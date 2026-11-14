@@ -25,11 +25,17 @@ import org.slf4j.LoggerFactory;
  * database's permissions) and takes {@code core.lock}: one core per home, a second one fails with {@code DB_LOCKED}
  * instead of sharing the database with it.
  *
- * <p>On file systems without POSIX permissions (Windows) the permissions are left to the ACLs of the user profile
- * (owner-only ACLs: UNVERIFIED, report 12 §6). On Windows the home also gets a medium mandatory label with
- * no-read-up, no-write-up and no-execute-up, inherited by everything in it ({@link NativeOs#closeToLowIntegrity}):
- * plugin hosts and MCP servers run at low integrity there, and read in it only the folders labelled low (a server's
- * work folder, a plugin's data folder: each keeps its label, so they are open to one another too).
+ * <p>On file systems without POSIX permissions (Windows) the access control lists stand for them. Inside the user's
+ * profile a folder hands down a list that is open to the user, SYSTEM and Administrators only, and nothing is
+ * changed. A home somewhere else ({@code D:\gaterook}) is handed down whatever its folder is open to, so its folders,
+ * {@code core.lock} and {@code gateway.db} get the profile folder's accounts instead ({@link OwnerOnlyAcl}), at every
+ * start; what is created in them afterwards is handed that down. What {@code AclFileAttributeView} can't do stays
+ * open: the list isn't protected against entries a folder above hands down later, and files that were in such a home
+ * before keep the list they had (NOT VERIFIED on Windows, report 12 §6). On Windows the home also gets a medium
+ * mandatory label with no-read-up, no-write-up and no-execute-up, inherited by everything in it
+ * ({@link NativeOs#closeToLowIntegrity}): plugin hosts and MCP servers run at low integrity there, and read in it
+ * only the folders labelled low (a server's work folder, a plugin's data folder: each keeps its label, so they are
+ * open to one another too).
  */
 public final class GatewayPaths implements AutoCloseable {
 
@@ -61,6 +67,10 @@ public final class GatewayPaths implements AutoCloseable {
       for (Path dir : new Path[] {root, root.resolve("logs"), root.resolve("backups"), root.resolve("tmp"),
           root.resolve("run")}) {
         ownerOnlyDirectory(dir);
+      }
+      String open = OwnerOnlyAcl.restrict(root);
+      if (open != null) {
+        log.warn("GateRook's home {} stays open to other accounts of this computer: {}", root, open);
       }
       if (NativeOs.isWindows()) {
         String why = NativeOs.closeToLowIntegrity(root);
@@ -144,7 +154,11 @@ public final class GatewayPaths implements AutoCloseable {
     }
   }
 
-  /** Creates {@code dir} if needed and makes it 0700. */
+  /**
+   * Creates {@code dir} if needed and makes it 0700. Without POSIX permissions, a folder whose access control list
+   * opens it to accounts the user's profile isn't open to gets the profile's accounts instead ({@link OwnerOnlyAcl});
+   * that is best effort, and a list that can't be changed stays as it is.
+   */
   public static void ownerOnlyDirectory(Path dir) throws IOException {
     if (posix()) {
       if (!Files.isDirectory(dir)) {
@@ -153,13 +167,16 @@ public final class GatewayPaths implements AutoCloseable {
       Files.setPosixFilePermissions(dir, OWNER_DIR);
     } else {
       Files.createDirectories(dir);
+      OwnerOnlyAcl.restrict(dir);
     }
   }
 
-  /** Makes an existing file 0600. */
+  /** Makes an existing file 0600; without POSIX permissions, private the way {@link #ownerOnlyDirectory} does. */
   public static void ownerOnlyFile(Path file) throws IOException {
     if (posix()) {
       Files.setPosixFilePermissions(file, OWNER_FILE);
+    } else {
+      OwnerOnlyAcl.restrict(file);
     }
   }
 
