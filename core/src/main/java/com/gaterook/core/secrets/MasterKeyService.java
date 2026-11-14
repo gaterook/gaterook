@@ -78,7 +78,9 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li><b>Start.</b> {@code KeysetLoader} read the file before the migrations; here, with the database: a keyset
  *       that holds every key id the stored data keys need and opens the purpose root is used; no keyset and nothing
  *       stored → a new one; otherwise {@link MasterKeyLock} is set ({@code MASTER_KEY_MISSING}/
- *       {@code MASTER_KEY_INVALID}) and the core starts locked.</li>
+ *       {@code MASTER_KEY_INVALID}) and the core starts locked. A usable keyset without a stored purpose root makes
+ *       new purpose keys only in a database that never had a key; one that had ({@link #hadKey}) lost its root and
+ *       starts locked too, since new purpose keys would leave every signed row unverified without a word.</li>
  *   <li><b>Rotation.</b> A new primary is written to the file at once (new secrets use it), in the transaction that
  *       stores the target in {@code master_key_state} and records the Setup change; then a virtual thread re-wraps
  *       every data key (ciphertexts stay), then the old keys are disabled once no data key needs them (counted again
@@ -198,6 +200,15 @@ public class MasterKeyService implements HmacKeys, InitializingBean, DisposableB
           // The key ids match but the stored root doesn't decrypt (a damaged row, another installation's key): the
           // same locked start as any key that doesn't open the stored data (§7.1 b), never a failed start.
           log.warn("The master key doesn't open its purpose keys ({}): locked", e.getMessage());
+          lock.lock(MasterKeyLock.Reason.MASTER_KEY_INVALID);
+          return;
+        }
+        if (root.isEmpty() && hadKey()) {
+          // The key is fine, but the purpose root it protects is gone from a database that had one. New purpose keys
+          // would turn every signed row into one "changed outside GateRook" without saying why: locked instead, like
+          // a root that doesn't decrypt, so the person sees it (the database's backup, or a new key).
+          log.warn("The purpose keys of this database are missing (setting {}), and it had a master key before: "
+              + "locked", MAC_ROOT_SETTING);
           lock.lock(MasterKeyLock.Reason.MASTER_KEY_INVALID);
           return;
         }
@@ -687,7 +698,13 @@ public class MasterKeyService implements HmacKeys, InitializingBean, DisposableB
     }
   }
 
-  /** Locked mode: puts the key from a backup in place after checking it opens every stored secret; no restart. */
+  /**
+   * Locked mode: puts the key from a backup in place after checking it opens every stored secret; no restart. The
+   * check decrypts: every data key still wrapped with the value under it, and the purpose root. The key ids only say
+   * which key a row names, and a keyset can name a key it doesn't hold. A backup that fails the check changes nothing.
+   * Neither does any backup when a database that had a key ({@link #hadKey}) has lost its purpose root: the backup
+   * doesn't hold it, and new purpose keys would leave every signed row unverified.
+   */
   public RestoreResult restore(Path source, char[] passphrase, String reason) {
     requireLocked();
     writes.lock();
@@ -716,13 +733,20 @@ public class MasterKeyService implements HmacKeys, InitializingBean, DisposableB
         throw new MasterKeyException(MasterKeyException.Problem.MISSING_KEYS, "This backup doesn't hold the key of "
             + "the stored secrets (" + missing.size() + " key id(s) missing). Was it made before the last rotation?");
       }
+      // Key ids can match by chance or by design; only decrypting proves that these are this installation's keys.
+      requireOpensSecrets(restored);
       Optional<byte[]> root;
       try {
-        // Key ids can match by chance; the purpose root really decrypting proves it is this installation's key.
         root = openPurposeRoot(restored);
       } catch (GeneralSecurityException e) {
         throw new MasterKeyException(MasterKeyException.Problem.MISSING_KEYS, "This backup doesn't open the stored "
             + "data: it is another GateRook's key, or the stored data is damaged.");
+      }
+      if (root.isEmpty() && hadKey()) {
+        throw new MasterKeyException(MasterKeyException.Problem.MISSING_KEYS, "The stored data is damaged: the "
+            + "integrity keys of this GateRook are missing from its database (setting " + MAC_ROOT_SETTING + "), and "
+            + "a key backup doesn't hold them. Put back a copy of the database that has them and restore the key "
+            + "then, or create a new key.");
       }
       replaceFile(restored, () -> record("master key", "missing", "restored from a backup", reason),
           root.orElse(null));
@@ -730,6 +754,7 @@ public class MasterKeyService implements HmacKeys, InitializingBean, DisposableB
       if (root.isPresent()) {
         derive(root.get());
       } else {
+        // Only a database that never had a key comes here: nothing in it was signed.
         newPurposeKeys();
       }
       lock.unlock();
@@ -898,6 +923,47 @@ public class MasterKeyService implements HmacKeys, InitializingBean, DisposableB
     return ids;
   }
 
+  /**
+   * Whether this database was protected by a master key before, so that purpose keys signed rows in it: a stored
+   * secret still needs a key, or the row of facts about the key exists, which is written with every key and every
+   * purpose root the gateway makes. Without either the database never had purpose keys (this start created it, or
+   * every start so far was locked), and making them takes nothing away.
+   */
+  private boolean hadKey() {
+    return !secretKeyIds().isEmpty()
+        || Boolean.TRUE.equals(readTx.execute(s -> states.existsById(MasterKeyStateEntity.ID)));
+  }
+
+  /**
+   * Proves that {@code handle} opens every stored secret: each data key still wrapped is unwrapped and the value under
+   * it decrypted, then zeroed. A batch at a time, like the rotation.
+   *
+   * @throws MasterKeyException {@code MISSING_KEYS} at the first version it doesn't open
+   */
+  private void requireOpensSecrets(KeysetHandle handle) {
+    String after = "";
+    while (after != null) {
+      String from = after;
+      after = readTx.execute(s -> {
+        String last = null;
+        for (SecretVersionEntity v : versions.findWrappedAfter(from, PageRequest.of(0, REWRAP_BATCH))) {
+          try {
+            byte[] plain = Envelope.open(handle, v.getSecret().getId(), v.getSecretVersion(), v.getCiphertext(),
+                v.getWrappedDek());
+            Arrays.fill(plain, (byte) 0);
+          } catch (GeneralSecurityException | RuntimeException e) {
+            // A wrong key under the right id, or a row that no key opens any more (no ciphertext, another format).
+            throw new MasterKeyException(MasterKeyException.Problem.MISSING_KEYS, "This backup doesn't open version "
+                + v.getSecretVersion() + " of the stored secret " + v.getSecret().getName() + ": it is another "
+                + "GateRook's key, or the stored data is damaged.");
+          }
+          last = v.getId();
+        }
+        return last;
+      });
+    }
+  }
+
   private MasterKeyStateEntity state() {
     return states.findById(MasterKeyStateEntity.ID).orElseGet(() -> states.save(new MasterKeyStateEntity()));
   }
@@ -1002,9 +1068,18 @@ public class MasterKeyService implements HmacKeys, InitializingBean, DisposableB
     }
   }
 
+  /**
+   * The first purpose keys of a database that never had a key: its keyset was there before it, or was just restored
+   * into it. The row of facts about the key comes with them: by it a later start or restore tells a database that
+   * lost its purpose root from one that never had any ({@link #hadKey}).
+   */
   private void newPurposeKeys() {
     byte[] plain = newRoot();
-    storePurposeRoot(sealRoot(handle(), plain));
+    Envelope.Sealed sealed = sealRoot(handle(), plain);
+    writeTx.executeWithoutResult(s -> {
+      storePurposeRoot(sealed);
+      state();
+    });
     derive(plain);
   }
 

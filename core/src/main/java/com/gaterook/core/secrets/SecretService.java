@@ -365,8 +365,16 @@ public class SecretService {
    * is tried first and becomes current only if the test passes ("Version 3 stays in use until then"); without one it
    * becomes current at once ({@code tested = null}).
    *
+   * <p>Replace is also the review of a secret whose row doesn't verify ({@code changed-outside}: edited in the
+   * database, or written before the current master key): its stored value is handed to no call and no review keeps
+   * it. The new value belongs to the owner and field the row shows, the row is signed again with them, its integrity
+   * alert ends and the Setup change names what it settled. Only a Replace without a test does that. With a test it is
+   * refused as changed outside GateRook, with the owner the row names for the person to check: the test would read
+   * the new version through the check that refuses the row.
+   *
    * @param value  zeroed before this returns
    * @param reason the person's comment; required when the owner is on prod
+   * @throws ProblemException 409 for a test before the Replace of a secret that was changed outside GateRook
    */
   public ReplaceResult replace(String id, char[] value, boolean testBefore, String reason) {
     try {
@@ -386,6 +394,19 @@ public class SecretService {
       }
       SecretOwners support = owners.get(owner.kind());
       boolean canTest = testBefore && support != null;
+      if (canTest && secret.getCurrentVersion() != null && !masterKey.locked() && !rows.verify(secret)) {
+        // The test would read the new version through the check that refuses this row, fail on that and leave the
+        // version pending. The answer names the owner the row has now: that is what the person has to check before
+        // a Replace without a test signs it.
+        throw ProblemException.conflict("Changed outside GateRook", secret.getName() + " was changed outside "
+            + "GateRook: no call gets its value, and a new one can't be tested before it is saved. Its row says it "
+            + "belongs to " + described.map(SecretOwners.Owner::label).orElse(owner.id()) + ", field "
+            + secret.getField() + ". If that is where it belongs, save the new value without the test: that signs "
+            + "the row again.");
+      }
+      if (!canTest) {
+        endStoreLeases(secret);
+      }
       int next = masterKey.sealing(() -> writeTx.execute(s -> {
         SecretEntity locked = secrets.findById(id).orElseThrow(() -> new NoSuchSecretException(id));
         int number = nextVersion(locked);
@@ -401,6 +422,7 @@ public class SecretService {
       }
       Optional<SecretOwners.TestOutcome> outcome = support.testWithVersion(owner.id(), secret.getField(), next);
       if (outcome.isEmpty() || outcome.get().ok()) {
+        endStoreLeases(secret);
         writeTx.executeWithoutResult(s -> promote(secrets.findById(id).orElseThrow(), next, reason, described,
             "replaced", outcome.isPresent()));
         afterChange();
@@ -705,6 +727,8 @@ public class SecretService {
             cache.evict(storeId, uri);
           }
         });
+      } else {
+        rows.forget(secret);
       }
       List<SecretVersionEntity> all = versions.findBySecretIdOrderBySecretVersionDesc(secret.getId());
       all.forEach(v -> v.destroy(now));
@@ -1017,7 +1041,12 @@ public class SecretService {
       state = !binding.integrity().verifyReference(secret) ? "changed-outside" : secret.getStore() == null
           ? "not-connected" : secret.getKind() == SecretKind.DYNAMIC ? "short-lived" : "reference";
     } else if (secret.getCurrentVersion() == null) {
+      // Nothing to hand out, whatever the row's MAC says: a new master key leaves every local secret like this.
       state = "needs-value";
+    } else if (!masterKey.locked() && !rows.verify(secret)) {
+      // Moved to another owner or field, or set back to an older version, outside the core: no call gets its value
+      // (resolve), and Secrets must not call it stored. A locked core can't check any MAC and reports nothing.
+      state = "changed-outside";
     } else {
       // "unconfirmed": a rotation at the source left a version the source may already use (the next Rotate settles
       // it); "testing": a new value waits after its test failed.
@@ -1068,6 +1097,9 @@ public class SecretService {
       String how, boolean provenAtSource) {
     Instant now = clock.instant();
     Integer before = secret.getCurrentVersion();
+    // A value whose row doesn't verify is handed to no call, and no review keeps it: the new value is the person's
+    // review of the row as Secrets shows it. The row is signed again below, and the Setup change says what it settled.
+    boolean changedOutside = before != null && !rows.intact(secret);
     for (SecretVersionEntity v : versions.findBySecretIdOrderBySecretVersionDesc(secret.getId())) {
       if (v.getSecretVersion() == number) {
         v.setState(SecretVersionState.CURRENT);
@@ -1089,11 +1121,31 @@ public class SecretService {
     }
     String label = described.map(SecretOwners.Owner::label).orElse(null);
     recorder.record(new SetupChangeRecorder.SetupChange(SetupChangeRecorder.What.SECRET, secret.getName(),
-        before == null ? "needs a value" : "v" + before, "v" + number + " (" + how + ")",
+        before == null ? "needs a value" : "v" + before + (changedOutside ? " (changed outside GateRook)" : ""),
+        "v" + number + " (" + how + ")",
         reason == null || reason.isBlank() ? null : reason, described.map(SecretOwners.Owner::env).orElse(null),
         null, secret.getOwnerKind() == SecretOwnerKind.CONNECTION ? label : null, null));
     // In this transaction: AFTER_COMMIT listeners (pools, ConnectionConfig.version) hear of it once it commits.
     publisher.publishEvent(new SecretVersionChanged(secret.getId(), owner(secret), secret.getField(), number));
+    if (secret.getOwnerKind() == SecretOwnerKind.STORE) {
+      // A store's sign-in: its client is made again from the new version by itself (StoreClients), but what the old
+      // sign-in read stays in the cache for up to five minutes, also when the new one may not read it.
+      String storeId = secret.getOwnerId();
+      afterCommit(() -> cache.evictStore(storeId));
+    }
+  }
+
+  /**
+   * The sign-in of an external store is about to change: the leases the store issued end there first, while its client
+   * still signs in as the identity that took them (best effort: Vault ends the others at their TTL), and the next call
+   * takes a new lease. Nothing is asked of a store inside a caller's transaction: a store's edit, the only caller that
+   * replaces a sign-in in one, ended the leases before it began.
+   */
+  private void endStoreLeases(SecretEntity secret) {
+    if (secret.getOwnerKind() == SecretOwnerKind.STORE
+        && !TransactionSynchronizationManager.isActualTransactionActive()) {
+      leases.revokeStore(secret.getOwnerId(), "its store's sign-in was replaced");
+    }
   }
 
   /**

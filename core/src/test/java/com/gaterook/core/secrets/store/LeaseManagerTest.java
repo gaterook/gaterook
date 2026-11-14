@@ -97,6 +97,22 @@ class LeaseManagerTest {
     assertThat(leases.all()).isEmpty();
   }
 
+  /** Before a store's address or sign-in changes its leases end; another store's stay, the next call gets a new one. */
+  @Test
+  void theLeasesOfOneStoreEndBeforeItChanges() {
+    login();
+    leases.login("sec_2", "st_2", ref, StoreCall.within(v -> { }, Duration.ofSeconds(5), clock));
+
+    assertThat(leases.revokeStore("st_1", "its store was edited")).isEqualTo(1);
+    verify(vault).revoke(eq("database/creds/prod-replica-readonly/lease1abcdefgh"), any());
+    verify(vault, never()).revoke(eq("database/creds/prod-replica-readonly/lease2abcdefgh"), any());
+    assertThat(leases.active("sec_1")).isEmpty();
+    assertThat(leases.active("sec_2")).isPresent();
+    assertThat(login().username()).isEqualTo("v-user-3");
+    assertThat(leases.revokeStore("st_1", "its store was edited")).isEqualTo(1);
+    assertThat(leases.revokeStore("st_1", "its store was edited")).as("nothing left to end").isZero();
+  }
+
   @Test
   void aChangedReferenceGetsANewLease() {
     login();

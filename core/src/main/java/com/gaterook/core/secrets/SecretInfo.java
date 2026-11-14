@@ -9,8 +9,10 @@ import java.util.List;
  *
  * @param source  {@code local} (encrypted here), {@code vault}, {@code gcp-sm}, {@code aws-sm}, {@code azure-kv}
  * @param version the version in use, or {@code null} when the secret needs a value
- * @param state   {@code stored}, {@code needs-value}, {@code testing} (a pending version); for a reference
- *                {@code reference}, {@code short-lived}, {@code not-connected} or {@code changed-outside}
+ * @param state   {@code stored}, {@code needs-value}, {@code testing} (a pending version) or {@code unconfirmed} (a
+ *                rotation without a clear answer); for a reference {@code reference}, {@code short-lived} or
+ *                {@code not-connected}; for either {@code changed-outside}: its row doesn't verify, and no call gets
+ *                it until it is reviewed (a value is replaced; a reference is replaced or confirmed with its store)
  * @param ref     where a reference points ({@code vault://kv/stage/db#password}), {@code null} for a local secret
  * @param store   the connected store a reference reads through, or {@code null}
  */
