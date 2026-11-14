@@ -219,6 +219,53 @@ class HttpExecutionTest {
   }
 
   @Test
+  void anApprovalRunsOnlyWithTheSecretHeadersItWasShownWith() throws Exception {
+    String post = "{\"method\":\"POST\",\"path\":\"/refunds\",\"json\":{\"amount\":100}}";
+    ConnectionConfig tenant = billing("\"secretHeaders\":[{\"name\":\"X-Tenant-Key\"}]");
+    Fixtures.Secrets both = Fixtures.Secrets.of(HttpSettings.TOKEN, "tok-cnry-4f2a9c")
+        .with("/secretHeaders/0/value", "tenant-cnry-81c3");
+    ActionPreview plain = connector.describeAction(call("http_request", post), billing(""));
+    ActionPreview keyed = connector.describeAction(call("http_request", post), tenant);
+    assertThat(keyed.text()).contains("X-Tenant-Key: " + ActionText.MASKED);
+    String changed = "The secret headers of the connection changed after approval. Not executed.";
+
+    // A secret header added after approval would go out with a request whose approver never saw it named.
+    assertThatThrownBy(() -> connector.execute(call("http_request", "{}"), tenant, both,
+        Fixtures.Context.approved(guard, plain.payload()))).hasMessage(changed);
+    // One taken away, or another in its place, isn't the request that was shown either.
+    assertThatThrownBy(() -> connector.execute(call("http_request", "{}"), billing(""), secrets,
+        Fixtures.Context.approved(guard, keyed.payload()))).hasMessage(changed);
+    assertThatThrownBy(() -> connector.execute(call("http_request", "{}"),
+        billing("\"secretHeaders\":[{\"name\":\"X-Other-Key\"}]"), both,
+        Fixtures.Context.approved(guard, keyed.payload()))).hasMessage(changed);
+    assertThat(server.getRequestCount()).isZero();
+
+    // A secret header of other methods is no part of this request: it runs, with the headers that were shown.
+    server.enqueue(new MockResponse.Builder().code(201).body("{}").build());
+    connector.execute(call("http_request", "{}"), billing("\"secretHeaders\":[{\"name\":\"X-Read-Key\","
+        + "\"methods\":[\"GET\"]}]"), both, Fixtures.Context.approved(guard, plain.payload()));
+    RecordedRequest seen = server.takeRequest(5, TimeUnit.SECONDS);
+    assertThat(seen.getHeaders().get("X-Read-Key")).isNull();
+    assertThat(seen.getHeaders().get("Authorization")).isEqualTo("Bearer tok-cnry-4f2a9c");
+  }
+
+  @Test
+  void aStoredRequestCantCarryTheKeyTheGatewayAdds() {
+    ConnectionConfig byQuery = cfg("billing-api", Env.DEV, billing("").config().toString()
+        .replace("{\"type\":\"bearer\"}", "{\"type\":\"apiKeyQuery\",\"queryName\":\"api_key\"}"));
+    ActionPreview approved = connector.describeAction(call("http_request", "{\"method\":\"POST\",\"path\":"
+        + "\"/refunds\",\"json\":{\"amount\":100}}"), byQuery);
+
+    // The request as it was asked for couldn't name the key's parameter; nor can one edited in the database.
+    ObjectNode edited = (ObjectNode) approved.payload().deepCopy();
+    edited.put("url", approved.payload().path("url").asString() + "?api_key=another");
+    assertThatThrownBy(() -> connector.execute(call("http_request", "{}"), byQuery,
+        Fixtures.Secrets.of(HttpSettings.API_KEY, "key-cnry-7d21"), Fixtures.Context.approved(guard, edited)))
+        .hasMessageContaining("carries the connection's key");
+    assertThat(server.getRequestCount()).isZero();
+  }
+
+  @Test
   void aChangeWithoutApprovalNeverLeaves() {
     assertThatThrownBy(() -> connector.execute(call("http_request", "{\"method\":\"DELETE\",\"path\":\"/refunds/re_1\"}"),
         billing(""), secrets, Fixtures.Context.of(guard)))

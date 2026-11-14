@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import okhttp3.HttpUrl;
 import tools.jackson.databind.JsonNode;
@@ -111,11 +112,7 @@ record PlannedRequest(String method, HttpUrl url, HttpUrl base, List<Header> hea
     }
     p.put("auth", authOf(settings));
     ArrayNode secret = p.putArray("secretHeaders");
-    for (HttpSettings.SecretHeader s : settings.secretHeaders()) {
-      if (s.appliesTo(method)) {
-        secret.add(s.name());
-      }
-    }
+    secretHeadersOf(settings, method).forEach(secret::add);
     if (operation != null) {
       p.putObject("operation").put("template", operation.templateId()).put("version", operation.version())
           .put("opKey", operation.opKey());
@@ -135,9 +132,27 @@ record PlannedRequest(String method, HttpUrl url, HttpUrl base, List<Header> hea
     };
   }
 
+  /** The secret headers the gateway adds to a request of {@code method}, by name, in the order it adds them. */
+  static List<String> secretHeadersOf(HttpSettings settings, String method) {
+    List<String> names = new ArrayList<>();
+    for (HttpSettings.SecretHeader s : settings.secretHeaders()) {
+      if (s.appliesTo(method)) {
+        names.add(s.name());
+      }
+    }
+    return names;
+  }
+
   /**
    * Reads a stored payload back. The checks the request passed when it was asked for are made again on what is stored:
    * a payload edited in the database (its MAC is the core's) can't send anything the connection doesn't allow.
+   *
+   * <p>What the gateway adds to the request, and what the payload only names, must still be what the person approved
+   * it with: the credentials, the secret headers of its method and, for a template's tool, the template, its version
+   * and its operation. The core refuses an approval whose connection or template changed before it gets here; the
+   * connector doesn't lean on that for the request it signs.
+   *
+   * @param operation the operation of the call that runs the payload, as its template gives it now, or {@code null}
    */
   static PlannedRequest fromPayload(JsonNode p, HttpSettings settings, Operation operation) throws Refusal {
     if (p == null || !p.isObject() || p.path("v").asInt(0) != PAYLOAD_VERSION) {
@@ -150,6 +165,15 @@ record PlannedRequest(String method, HttpUrl url, HttpUrl base, List<Header> hea
     String method = p.path("method").asString("").toUpperCase(Locale.ROOT);
     if (!RequestPlanner.METHODS.contains(method)) {
       throw Refusal.of("invalid-request", "The approved request has no method this connector sends. Not executed.");
+    }
+    List<String> shown = new ArrayList<>();
+    p.path("secretHeaders").forEach(name -> shown.add(name.asString("")));
+    if (!secretHeadersOf(settings, method).equals(shown)) {
+      throw Refusal.of("invalid-request", "The secret headers of the connection changed after approval. Not "
+          + "executed.");
+    }
+    if (!sameOperation(p.path("operation"), operation)) {
+      throw Refusal.of("invalid-request", "The template of the operation changed after approval. Not executed.");
     }
     HttpUrl url = HttpUrl.parse(p.path("url").asString(""));
     if (url == null) {
@@ -174,5 +198,21 @@ record PlannedRequest(String method, HttpUrl url, HttpUrl base, List<Header> hea
     PlannedRequest r = new PlannedRequest(method, url, base, headers, body, contentType, operation);
     RequestPlanner.checkStored(r, settings);
     return r;
+  }
+
+  /**
+   * Whether the operation a payload names is the one of the call that runs it: the same template, version and
+   * operation, or none on both sides (a request of {@code http_request} is no template's).
+   */
+  private static boolean sameOperation(JsonNode stored, Operation now) {
+    if (now == null) {
+      return stored.isMissingNode() || stored.isNull();
+    }
+    JsonNode template = stored.path("template");
+    JsonNode version = stored.path("version");
+    JsonNode opKey = stored.path("opKey");
+    return template.isString() && template.asString().equals(now.templateId())
+        && version.isIntegralNumber() && version.asLong() == now.version()
+        && Objects.equals(opKey.isString() ? opKey.asString() : null, now.opKey());
   }
 }
