@@ -11,6 +11,8 @@ import com.gaterook.core.platform.Taint;
 import com.gaterook.core.invocation.internal.ApprovedContext;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -66,6 +68,53 @@ class CallContextTest {
 
     assertThat(prod.masked(JSON.readTree("{\"owner\":\"ravi@acme.dev\"}")).path("owner").asString())
         .as("prod masks personal data by default").doesNotContain("ravi@acme.dev");
+  }
+
+  /**
+   * What a call's client hears while it runs is masked whole and only then cut. Cut first, a secret that falls
+   * across the cut leaves a start that is neither the value the taint knows nor the shape a rule looks for.
+   */
+  @Test
+  void progressAndLoggerNamesAreMaskedBeforeTheyAreCut() {
+    String secret = "cnryP-progress-secret-0042";
+    Taint taint = new Taint();
+    taint.add(secret);
+    List<String> heard = new ArrayList<>();
+    CallContext ctx = CallContext.builder("tc_progress", Env.STAGE, LIMITS, Clock.systemUTC()).handles(NO_HANDLES)
+        .taint(taint).mask(MaskPolicy.SECRETS_ONLY).listener(new CallListener() {
+          @Override
+          public boolean wantsProgress() {
+            return true;
+          }
+
+          @Override
+          public String logLevel() {
+            return "debug";
+          }
+
+          @Override
+          public void progress(double progress, Double total, String message) {
+            heard.add(message);
+          }
+
+          @Override
+          public void log(String level, String logger, JsonNode data) {
+            heard.add(logger);
+          }
+        }).build();
+
+    // The secret begins ten characters before each cut.
+    ctx.progress(1, 1.0, "x".repeat(CallContext.MAX_PROGRESS_CHARS - 10) + secret + " and the rest of the step");
+    ctx.clientLog("info", "y".repeat(CallContext.MAX_LOGGER_CHARS - 10) + secret, JSON.getNodeFactory().textNode("ok"));
+    ctx.progress(2, 2.0, "short " + secret);
+
+    assertThat(heard).containsExactly(
+        "x".repeat(CallContext.MAX_PROGRESS_CHARS - 10) + Masker.MASK + " a…‹truncated 23 chars›",
+        "y".repeat(CallContext.MAX_LOGGER_CHARS - 10) + Masker.MASK,
+        "short " + Masker.MASK);
+    for (int at = 0; at + 5 <= secret.length(); at++) {
+      assertThat(String.join("\n", heard)).doesNotContain(secret.substring(at, at + 5));
+    }
   }
 
   @Test
