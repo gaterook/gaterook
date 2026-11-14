@@ -112,7 +112,7 @@ export function referenceKind(value: string | null | undefined): string | null {
  * can write the store could send the credentials elsewhere (the core's ConnectionTargets).
  */
 const TARGET_KEYS: ReadonlySet<string> = new Set(['host', 'hostname', 'server', 'apiServer', 'url', 'uri', 'baseUrl',
-  'baseUrls', 'endpoint', 'address', 'command']);
+  'baseUrls', 'endpoint', 'address', 'command', 'account', 'databaseUrl', 'contactPoints', 'proxy']);
 
 export function isTargetKey(key: string): boolean {
   return TARGET_KEYS.has(key);

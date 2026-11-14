@@ -18,10 +18,11 @@ public final class ConnectionTargets {
   /**
    * Property names that name where a connection connects; an MCP server's {@code command} is the program its secrets
    * go to as environment variables, a Snowflake {@code account} the host its key signs in to
-   * ({@code <account>.snowflakecomputing.com}), a Realtime Database's {@code databaseUrl} where its token goes.
+   * ({@code <account>.snowflakecomputing.com}), a Realtime Database's {@code databaseUrl} where its token goes, a
+   * {@code proxy} the server every request with its credentials passes through.
    */
   private static final Set<String> TARGET_KEYS = Set.of("host", "hostname", "server", "apiServer", "url", "uri",
-      "baseUrl", "baseUrls", "endpoint", "address", "command", "account", "databaseUrl", "contactPoints");
+      "baseUrl", "baseUrls", "endpoint", "address", "command", "account", "databaseUrl", "contactPoints", "proxy");
 
   private ConnectionTargets() {}
 
