@@ -55,6 +55,28 @@ class PopularToolsTest {
     verify(publisher).publishEvent(new EndpointCatalogInvalidated("ep_dev"));
   }
 
+  /** The recount runs on the service's own timer: nothing else in the core would call it. */
+  @Test
+  void aStaleCountIsCountedAgainWithoutAnyoneAsking() throws Exception {
+    popular.recountEvery(Duration.ofMillis(20));
+    try {
+      calls("sql_query", "sentry_search_issues");
+      assertThat(popular.mostCalled(dev)).containsExactly("sql_query", "sentry_search_issues");
+
+      calls("sentry_search_issues", "sql_query");
+      clock.advance(Duration.ofHours(25));
+
+      long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+      while (!popular.mostCalled(dev).equals(List.of("sentry_search_issues", "sql_query"))
+          && System.nanoTime() < deadline) {
+        Thread.sleep(10);
+      }
+      assertThat(popular.mostCalled(dev)).containsExactly("sentry_search_issues", "sql_query");
+    } finally {
+      popular.destroy();
+    }
+  }
+
   @Test
   void anUnchangedCountNotifiesNobody() {
     calls("sql_query");
@@ -83,7 +105,7 @@ class PopularToolsTest {
   }
 
   private static final class MovingClock extends Clock {
-    private Instant now;
+    private volatile Instant now;
 
     MovingClock(Instant now) {
       this.now = now;
