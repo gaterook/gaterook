@@ -12,6 +12,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -248,13 +249,13 @@ class JsonRpcPeerTest {
    */
   @Test
   void aRequestUnderAnIdThatStillRunsIsRefusedAndTheFirstStillHearsItsCancel() throws Exception {
-    CountDownLatch started = new CountDownLatch(2);
+    Semaphore started = new Semaphore(0);
     AtomicInteger handled = new AtomicInteger();
     AtomicInteger cancelled = new AtomicInteger();
     host = new JsonRpcPeer(coreToHost.in(), hostToCore.out(), (m, p, c) -> {
       handled.incrementAndGet();
       c.onCancel(cancelled::incrementAndGet);
-      started.countDown();
+      started.release();
       try {
         Thread.sleep(Duration.ofMinutes(1));
       } catch (InterruptedException e) {
@@ -271,8 +272,9 @@ class JsonRpcPeerTest {
     assertThat(refusal).as("the answer to the second request").isNotNull();
     assertThat(refusal.path("id").asLong()).isEqualTo(7);
     assertThat(refusal.path("error").path("code").asInt()).isEqualTo(Gpp.INVALID_REQUEST);
-    assertThat(handled).hasValue(1);
     assertThat(host.inFlight()).isEqualTo(1);
+    assertThat(started.tryAcquire(5, TimeUnit.SECONDS)).as("the first request runs").isTrue();
+    assertThat(handled).hasValue(1);
 
     write(coreToHost, "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancel\",\"params\":{\"id\":7,\"reason\":\"deadline\"}}");
     JsonNode answer = answers.poll(5, TimeUnit.SECONDS);
@@ -284,7 +286,8 @@ class JsonRpcPeerTest {
     // Once a request is done its id is free again.
     assertThat(host.awaitIdle(Duration.ofSeconds(5))).isTrue();
     write(coreToHost, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"work\"}");
-    assertThat(started.await(5, TimeUnit.SECONDS)).as("the request that came after the first was done ran").isTrue();
+    assertThat(started.tryAcquire(5, TimeUnit.SECONDS)).as("a request that comes after the first is done runs")
+        .isTrue();
     write(coreToHost, "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancel\",\"params\":{\"id\":7,\"reason\":\"deadline\"}}");
     assertThat(answers.poll(5, TimeUnit.SECONDS).path("error").path("code").asInt()).isEqualTo(Gpp.CANCELLED);
     assertThat(handled).hasValue(2);
