@@ -137,8 +137,8 @@ class RowIntegrityIT {
       assertThat(secrets.get(id).state()).isEqualTo("stored");
       assertThat(alerts.has("secret", id)).as("the new value was its review").isFalse();
       assertThat(password(secrets, dev)).isEqualTo("pw-ri-state-v3");
-      assertThat(core.jdbc().queryForList("select change_from || ' → ' || change_to from setup_change where subject = ? "
-          + "order by id", String.class, name)).containsExactly("v1 → v2 (replaced)",
+      assertThat(core.jdbc().queryForList("select change_from || ' → ' || change_to from setup_change where subject "
+          + "= ? order by id", String.class, name)).containsExactly("v1 → v2 (replaced)",
               "v1 (changed outside GateRook) → v3 (replaced)");
 
       // No value left: it needs one, whatever its row says, and nothing is reported.
