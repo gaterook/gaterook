@@ -21,6 +21,14 @@ public interface SecretVersionRepository extends JpaRepository<SecretVersionEnti
   @Query("select distinct v.keyId from SecretVersionEntity v where v.wrappedDek is not null")
   List<Long> findKeyIdsInUse();
 
+  /**
+   * The data keys still wrapped whose id follows {@code after} ({@code ""}: from the first), a batch at a time: Restore
+   * proves that a backup really opens each of them. By id rather than by offset, so that a version destroyed meanwhile
+   * can't shift another one past the batch that would have read it.
+   */
+  @Query("select v from SecretVersionEntity v where v.wrappedDek is not null and v.id > :after order by v.id")
+  List<SecretVersionEntity> findWrappedAfter(String after, Pageable page);
+
   /** Re-wrap progress of a rotation: data keys not yet wrapped by the target key. */
   @Query("select count(v) from SecretVersionEntity v where v.wrappedDek is not null and v.keyId <> :keyId")
   long countWrappedByOtherKeys(long keyId);

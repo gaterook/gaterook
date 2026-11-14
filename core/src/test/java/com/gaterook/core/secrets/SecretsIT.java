@@ -15,6 +15,7 @@ import com.gaterook.core.platform.Taint;
 import com.gaterook.core.platform.TestGateway;
 import com.gaterook.core.platform.TestHttp;
 import com.gaterook.core.platform.boot.GatewayLauncher;
+import com.gaterook.core.secrets.internal.crypto.BackupCodec;
 import com.gaterook.core.secrets.internal.crypto.Envelope;
 import com.gaterook.core.secrets.internal.crypto.KeysetFile;
 import com.gaterook.core.secrets.internal.crypto.Keysets;
@@ -57,6 +58,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Local secrets and the master key on a real core (ARCHITECTURE.md M1.3, report 12 §8.1–8.2): first start, Replace,
@@ -709,6 +711,146 @@ class SecretsIT {
     assertThat(locked.getBean(HmacKeys.class).mac(HmacKeys.Purpose.ROW_MAC, new byte[1])).hasSize(32);
   }
 
+  /**
+   * Restore decrypts every stored secret with the backup before it changes anything. The rotation here stopped half
+   * way: the purpose root and two data keys are under the old key, one data key under the new one. A file with the old
+   * key and, under the new key's id, some other key holds every key id and opens the root; only the secret shows that
+   * it isn't this installation's keyset.
+   */
+  @Test
+  void aBackupThatNamesEveryKeyButCantOpenASecretIsNotRestored() throws Exception {
+    Path home = TestGateway.newHome("secrets-restore-proof");
+    ConfigurableApplicationContext core = start(home);
+    SecretService secrets = core.getBean(SecretService.class);
+    for (int i = 1; i <= 3; i++) {
+      secrets.createLocal(SecretOwner.connection("conn-" + i), "/credentials/password", "conn-" + i + "/password",
+          ("value-" + i + "-proof").toCharArray());
+    }
+    MasterKeyService masterKey = core.getBean(MasterKeyService.class);
+    masterKey.stopRotationAfter = 1;
+    masterKey.rotate("stopped half way");
+    long target = await(masterKey, "failed").targetKeyId();
+    Path genuine = home.getParent().resolve(home.getFileName() + "-backup.json");
+    masterKey.backup(genuine, null);
+    stop(core);
+    Files.delete(home.resolve("master.keyset"));
+
+    ObjectNode keyset = (ObjectNode) JSON.readTree(Files.readString(genuine));
+    JsonNode other = JSON.readTree(new String(BackupCodec.write(Keysets.generate(), null), StandardCharsets.UTF_8));
+    List<JsonNode> swapped = new ArrayList<>();
+    for (JsonNode key : keyset.path("key")) {
+      if (key.path("keyId").asLong() == target) {
+        ((ObjectNode) key.path("keyData")).set("value", other.path("key").get(0).path("keyData").path("value"));
+        swapped.add(key);
+      }
+    }
+    assertThat(swapped).as("the new primary's entry").hasSize(1);
+    Path otherKey = home.getParent().resolve(home.getFileName() + "-other-key.json");
+    Files.writeString(otherKey, JSON.writeValueAsString(keyset));
+
+    ConfigurableApplicationContext locked = start(home);
+    MasterKeyService lockedKey = locked.getBean(MasterKeyService.class);
+    assertThatThrownBy(() -> lockedKey.restore(otherKey, null, null)).isInstanceOf(MasterKeyException.class)
+        .hasMessageContaining("doesn't open version 1 of the stored secret conn-")
+        .satisfies(e -> assertThat(((MasterKeyException) e).problem())
+            .isEqualTo(MasterKeyException.Problem.MISSING_KEYS));
+    assertThat(locked.getBean(MasterKeyLock.class).reason()).contains(MasterKeyLock.Reason.MASTER_KEY_MISSING);
+    assertThat(home.resolve("master.keyset")).as("no key file was put in place").doesNotExist();
+    assertThat(jdbc(locked).queryForObject("select count(*) from setup_change where change_to = 'restored from a "
+        + "backup'", Integer.class)).isZero();
+
+    assertThat(lockedKey.restore(genuine, null, "the right file").secretsReadable()).isEqualTo(3);
+    await(lockedKey, "done");
+    for (int i = 1; i <= 3; i++) {
+      assertThat(resolve(locked.getBean(SecretService.class), "conn-" + i, "/credentials/password"))
+          .isEqualTo("value-" + i + "-proof");
+    }
+  }
+
+  /**
+   * The purpose root is a row of the database, and a key backup doesn't hold it. New purpose keys in its place would
+   * leave every signed row unverified with nobody told why: a database that had a key refuses the restore and starts
+   * locked instead, and nothing in it changes. With the row back, every row is as it was signed.
+   */
+  @Test
+  void aLostPurposeRootIsAnErrorAtRestoreAndAtStartNotNewPurposeKeys() throws Exception {
+    Path home = TestGateway.newHome("secrets-root-lost");
+    ConfigurableApplicationContext core = start(home);
+    SecretInfo devDb = core.getBean(SecretService.class).createLocal(SecretOwner.connection("dev-db"),
+        "/credentials/password", "dev-db/password", "pw-root-lost-1".toCharArray());
+    Path backup = home.getParent().resolve(home.getFileName() + "-backup.json");
+    core.getBean(MasterKeyService.class).backup(backup, null);
+    stop(core);
+    String rootRows = "select count(*) from setting where key = '" + MasterKeyService.MAC_ROOT_SETTING + "'";
+    assertThat(edit(home, "update setting set key = 'secrets.mac-root.away' where key = '"
+        + MasterKeyService.MAC_ROOT_SETTING + "'")).isEqualTo(1);
+    Files.delete(home.resolve("master.keyset"));
+
+    // Unlocking: the backup holds the right key, and no key can stand in for the root.
+    ConfigurableApplicationContext locked = start(home);
+    MasterKeyService lockedKey = locked.getBean(MasterKeyService.class);
+    assertThat(locked.getBean(MasterKeyLock.class).reason()).contains(MasterKeyLock.Reason.MASTER_KEY_MISSING);
+    assertThatThrownBy(() -> lockedKey.restore(backup, null, null)).isInstanceOf(MasterKeyException.class)
+        .hasMessageContaining("integrity keys of this GateRook are missing")
+        .hasMessageContaining(MasterKeyService.MAC_ROOT_SETTING);
+    assertThat(locked.getBean(MasterKeyLock.class).locked()).isTrue();
+    assertThat(home.resolve("master.keyset")).doesNotExist();
+    assertThat(jdbc(locked).queryForObject(rootRows, Integer.class)).as("no new purpose root").isZero();
+    stop(locked);
+
+    // Starting: the key file is back and fine, and the same database starts locked.
+    new KeysetFile(home).write(BackupCodec.read(Files.readAllBytes(backup), null), null);
+    ConfigurableApplicationContext again = start(home);
+    assertThat(again.getBean(MasterKeyLock.class).reason()).contains(MasterKeyLock.Reason.MASTER_KEY_INVALID);
+    assertThat(jdbc(again).queryForObject(rootRows, Integer.class)).as("no new purpose root").isZero();
+    assertThatThrownBy(() -> again.getBean(MasterKeyService.class).restore(backup, null, null))
+        .hasMessageContaining("integrity keys of this GateRook are missing");
+    stop(again);
+
+    assertThat(edit(home, "update setting set key = '" + MasterKeyService.MAC_ROOT_SETTING + "' where key = "
+        + "'secrets.mac-root.away'")).isEqualTo(1);
+    ConfigurableApplicationContext whole = start(home);
+    assertThat(whole.getBean(MasterKeyLock.class).locked()).isFalse();
+    assertThat(whole.getBean(SecretService.class).get(devDb.id()).state()).as("signed by the purpose keys it had")
+        .isEqualTo("stored");
+    assertThat(resolve(whole.getBean(SecretService.class), "dev-db", "/credentials/password"))
+        .isEqualTo("pw-root-lost-1");
+  }
+
+  /**
+   * A database that never had a key holds nothing signed: a key file that was there before it, or a key restored into
+   * a first start that couldn't read its file, gets the first purpose keys made. From then on it is a database that
+   * had a key, and losing the root is an error there too.
+   */
+  @Test
+  void aDatabaseThatNeverHadAKeyGetsItsFirstPurposeKeys() throws Exception {
+    Path kept = TestGateway.newHome("secrets-key-kept");
+    new KeysetFile(kept).write(Keysets.generate(), null);
+    ConfigurableApplicationContext core = start(kept);
+    assertThat(core.getBean(MasterKeyLock.class).locked()).isFalse();
+    assertThat(core.getBean(HmacKeys.class).mac(HmacKeys.Purpose.ROW_MAC, new byte[1])).hasSize(32);
+    stop(core);
+    assertThat(edit(kept, "update setting set key = 'secrets.mac-root.away' where key = '"
+        + MasterKeyService.MAC_ROOT_SETTING + "'")).isEqualTo(1);
+    ConfigurableApplicationContext lost = start(kept);
+    assertThat(lost.getBean(MasterKeyLock.class).reason()).as("it had purpose keys by now")
+        .contains(MasterKeyLock.Reason.MASTER_KEY_INVALID);
+    stop(lost);
+
+    Path unread = TestGateway.newHome("secrets-key-unread");
+    Files.writeString(unread.resolve("master.keyset"), "not a keyset");
+    Path backup = unread.getParent().resolve(unread.getFileName() + "-backup.json");
+    Files.write(backup, BackupCodec.write(Keysets.generate(), null));
+    ConfigurableApplicationContext locked = start(unread);
+    assertThat(locked.getBean(MasterKeyLock.class).reason()).contains(MasterKeyLock.Reason.MASTER_KEY_INVALID);
+    locked.getBean(MasterKeyService.class).restore(backup, null, null);
+    assertThat(locked.getBean(MasterKeyLock.class).locked()).isFalse();
+    assertThat(locked.getBean(HmacKeys.class).mac(HmacKeys.Purpose.ROW_MAC, new byte[1])).hasSize(32);
+    stop(locked);
+    ConfigurableApplicationContext again = start(unread);
+    assertThat(again.getBean(MasterKeyLock.class).locked()).as("the restored key and its purpose keys").isFalse();
+  }
+
   @Test
   void aKeyChangeThatCantBeRecordedLeavesEverythingAsItWas() throws Exception {
     Path home = TestGateway.newHome("secrets-failclosed");
@@ -913,6 +1055,14 @@ class SecretsIT {
   /** The core has no JdbcTemplate bean (JPA only, decision 3): one over its primary pool. */
   private static JdbcTemplate jdbc(ConfigurableApplicationContext context) {
     return new JdbcTemplate(context.getBean(DataSource.class));
+  }
+
+  /** Runs {@code sql} on the database of a stopped core, as another program would; returns the rows it changed. */
+  private static int edit(Path home, String sql) throws Exception {
+    try (java.sql.Connection db = java.sql.DriverManager.getConnection("jdbc:sqlite:" + home.resolve("gateway.db"));
+        java.sql.Statement statement = db.createStatement()) {
+      return statement.executeUpdate(sql);
+    }
   }
 
   /** Runs {@code ddl} on the writer pool. */

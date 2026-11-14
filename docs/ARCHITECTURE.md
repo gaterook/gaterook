@@ -138,6 +138,8 @@ Security-sensitive rows carry MACs, access tokens, OAuth sign-ins and their toke
 
 A local secret whose row doesn't verify is handed to no call, and Secrets shows it as changed outside instead of stored. Its review is a new value, never the stored one, which could be another owner's: replacing the value signs the row for the owner and field it shows, ends its integrity alert and says in Setup changes that the secret had been changed outside. A secret without a value (after a new master key) asks for one whatever its row says.
 
+The integrity keys derive from a purpose root that the master key protects in the database. A key backup is restored only after it decrypted every stored secret and that root: key ids that match prove nothing. A database that had a key but lost the root starts locked and refuses a restore, because new integrity keys would leave every signed row unverified without a reason shown; only a database that never had a key gets its first ones made.
+
 Use short transactions around state changes. Do not hold a database transaction while waiting for a human, a long poll, or an external resource. Approval state changes use versioned compare-and-set transitions so only one executor wins. Retention must respect export progress; weekly database backups exclude the master key, and restores must preserve the integrity model.
 
 ### 4.1 Full backup and recovery
