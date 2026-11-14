@@ -59,7 +59,7 @@ class MaskerTest {
       "xml-password      | <db><password>hunter2-prod-db</password></db>         | <db><password>‹masked›</password></db>",
       "xml-password      | <c:apiKey> AIza-like-but-not </c:apiKey>              | <c:apiKey> ‹masked› </c:apiKey>",
       "xml-password      | <passphrase>hunter2-prod-db</passphrase>              | <passphrase>‹masked›</passphrase>",
-      "xml-password      | <Password Type=\"text\">hunter2-prod-db</Password>    | <Password Type=\"text\">‹masked›</Password>",
+      "xml-password      | <Password Type=\"t\">hunter2-prod-db</Password>       | <Password Type=\"t\">‹masked›</Password>",
       "cli-password      | redis-cli -h cache -a hunter2-prod-db ping            | redis-cli -h cache -a ‹masked› ping",
       "cli-password      | mysql -uapp -phunter2-prod-db app                     | mysql -uapp -p‹masked› app",
       "cli-password      | sshpass -p hunter2-prod-db ssh app@host               | sshpass -p ‹masked› ssh app@host",
