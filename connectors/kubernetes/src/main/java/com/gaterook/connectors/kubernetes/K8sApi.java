@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
+import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpTimeoutException;
@@ -34,7 +35,8 @@ import tools.jackson.databind.json.JsonMapper;
  * needs reflection metadata in the native image.
  *
  * <p>Each request gets the time that is left of the call (and at most the connection's request timeout); no request
- * is retried by the client (report 08 §1: ten silent retries turned a 50 ms validation error into 19 s).
+ * is retried by the client (report 08 §1: ten silent retries turned a 50 ms validation error into 19 s). Before each
+ * one the API server's address is judged ({@link K8sAddresses}).
  */
 final class K8sApi {
 
@@ -54,6 +56,7 @@ final class K8sApi {
   static final int MAX_BODY = 16 << 20;
 
   private final HttpClient http;
+  private final URI server;
   private final String base;
   private final Duration requestTimeout;
   private final String token;
@@ -63,8 +66,10 @@ final class K8sApi {
    * @param token the bearer token of the connection, or {@code null}
    * @param exec the credential command that gives the token instead, or {@code null}
    */
-  K8sApi(HttpClient http, String base, Duration requestTimeout, String token, ExecCredentials exec) {
+  K8sApi(HttpClient http, URI server, Duration requestTimeout, String token, ExecCredentials exec) {
     this.http = http;
+    this.server = server;
+    String base = server.toString();
     this.base = base.endsWith("/") ? base : base + "/";
     this.requestTimeout = requestTimeout;
     this.token = token;
@@ -187,8 +192,11 @@ final class K8sApi {
 
   private HttpResponse<InputStream> exchange(String method, String path, Query query, String accept,
       String contentType, String body, ExecContext ctx, boolean streaming) throws ConnectorException {
+    K8sAddresses addresses = K8sAddresses.of(ctx);
     for (int attempt = 0; ; attempt++) {
       Duration timeout = timeout(ctx);
+      // Before the credential command runs and the token leaves: a refused address gets neither.
+      addresses.check(server);
       String bearer = token;
       if (exec != null) {
         bearer = exec.token(timeout);

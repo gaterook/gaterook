@@ -3,15 +3,19 @@ package com.gaterook.connectors.kubernetes;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connectors.kubernetes.YamlTrees.YamlException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -25,10 +29,26 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>A pasted kubeconfig is a secret and has no folder, so it must carry its certificates and keys inline
  * ({@code *-data}); a kubeconfig file may name files next to it, as kubectl allows.
+ *
+ * <p>Those file names are not the person's decision the way the cluster and the credential command are: Test
+ * connection shows and pins those two, not the files, and a kubeconfig file can come from anywhere (an AI app's import
+ * proposal may name one). So only what kubectl setups on a desktop need is read
+ * ({@link #file(String, String, boolean)}): regular files in the kubeconfig's own folder or, for certificates and
+ * keys, under the person's home folder (minikube keeps them in {@code ~/.minikube}), by their real path. A token
+ * file's content leaves this computer as the bearer token, so it must sit with the kubeconfig and hold one token and
+ * nothing else.
  */
 final class Kubeconfig {
 
   static final int MAX_BYTES = 1 << 20;
+  /** A token file's size: bearer tokens are JWTs of a few kilobytes at most. */
+  static final int MAX_TOKEN_BYTES = 16 << 10;
+
+  /**
+   * A bearer token: one line without spaces, of the characters HTTP gives one (RFC 6750 {@code b64token}) and the
+   * colon inside the tokens Rancher issues.
+   */
+  private static final Pattern BEARER_TOKEN = Pattern.compile("[A-Za-z0-9._~+/:-]+=*");
 
   /** One context of the file, for the form's "Context" list: names and servers are not secret. */
   record Context(String name, String server) {}
@@ -42,23 +62,31 @@ final class Kubeconfig {
   private final Map<String, JsonNode> contexts;
   private final String currentContext;
   private final Path dir;
+  /** The person's home folder, where a kubeconfig file may also name certificates and keys; {@code null}: nowhere. */
+  private final Path home;
 
   private Kubeconfig(Map<String, JsonNode> clusters, Map<String, JsonNode> users, Map<String, JsonNode> contexts,
-      String currentContext, Path dir) {
+      String currentContext, Path dir, Path home) {
     this.clusters = clusters;
     this.users = users;
     this.contexts = contexts;
     this.currentContext = currentContext;
     this.dir = dir;
+    this.home = home;
   }
 
   /** A pasted kubeconfig (the secret {@code /kubeconfig}). */
   static Kubeconfig pasted(String text) throws ConnectorException {
-    return parse(text, null);
+    return parse(text, null, null);
   }
 
   /** The kubeconfig file on this computer, read now (the gateway doesn't copy it). */
   static Kubeconfig file(Path path) throws ConnectorException {
+    return file(path, homeFolder());
+  }
+
+  /** {@code home}: the person's home folder ({@code user.home}), or {@code null}. */
+  static Kubeconfig file(Path path, Path home) throws ConnectorException {
     try {
       if (!Files.isRegularFile(path)) {
         throw ConnectorException.unavailable("The kubeconfig file " + path + " doesn't exist on this computer.", null);
@@ -66,13 +94,27 @@ final class Kubeconfig {
       if (Files.size(path) > MAX_BYTES) {
         throw ConnectorException.badInput("The kubeconfig file " + path + " is larger than 1 MB.");
       }
-      return parse(Files.readString(path, StandardCharsets.UTF_8), path.getParent());
+      // Absolute, so that the files it names are judged by where they are, whatever the working folder is.
+      return parse(Files.readString(path, StandardCharsets.UTF_8), path.toAbsolutePath().normalize().getParent(),
+          home);
     } catch (IOException e) {
       throw ConnectorException.unavailable("The kubeconfig file " + path + " can't be read: " + e.getMessage(), e);
     }
   }
 
-  private static Kubeconfig parse(String text, Path dir) throws ConnectorException {
+  private static Path homeFolder() {
+    String home = System.getProperty("user.home");
+    if (home == null || home.isBlank()) {
+      return null;
+    }
+    try {
+      return Path.of(home).toAbsolutePath().normalize();
+    } catch (InvalidPathException e) {
+      return null;
+    }
+  }
+
+  private static Kubeconfig parse(String text, Path dir, Path home) throws ConnectorException {
     List<JsonNode> docs;
     try {
       docs = YamlTrees.documents(text, MAX_BYTES);
@@ -84,7 +126,7 @@ final class Kubeconfig {
     }
     JsonNode root = docs.get(0);
     return new Kubeconfig(named(root, "clusters", "cluster"), named(root, "users", "user"),
-        named(root, "contexts", "context"), root.path("current-context").asString(null), dir);
+        named(root, "contexts", "context"), root.path("current-context").asString(null), dir, home);
   }
 
   private static Map<String, JsonNode> named(JsonNode root, String list, String item) throws ConnectorException {
@@ -215,7 +257,7 @@ final class Kubeconfig {
     }
     String token = user.path("token").asString(null);
     if (token == null && user.has("tokenFile")) {
-      token = file(user.path("tokenFile").asString(), "the token file of " + userName).strip();
+      token = file(user.path("tokenFile").asString(), "the token file of " + userName, true);
     }
     String cert = data(user, "client-certificate-data", "client-certificate", "the client certificate of "
         + userName);
@@ -245,23 +287,95 @@ final class Kubeconfig {
     if (path == null || path.isBlank()) {
       return null;
     }
-    return file(path, what);
+    return file(path, what, false);
   }
 
-  private String file(String path, String what) throws ConnectorException {
+  /**
+   * The text of a file the kubeconfig file names, relative to its folder like kubectl reads it.
+   *
+   * <p>Read only when it is a regular file inside the kubeconfig's own folder or, unless it is a token file, the
+   * person's home folder. Where it is, is judged twice: by the path as written, so that nothing outside those folders
+   * is even looked at, and by the real path, so that neither {@code ..} nor a symbolic link leads out of them; the
+   * real path is what is read, never more than the limit. A token file must then hold one bearer token: its content
+   * is sent to the API server, and one line of token characters can't be a key file or a credentials file.
+   *
+   * @param token whether the file's content is the bearer token
+   */
+  private String file(String path, String what, boolean token) throws ConnectorException {
     if (dir == null) {
       throw ConnectorException.badInput("The pasted kubeconfig refers to a file for " + what + ". Paste the -data "
           + "form instead: kubectl config view --raw --minify --flatten.");
     }
-    Path p = dir.resolve(path).normalize();
+    Path p;
     try {
-      if (Files.size(p) > MAX_BYTES) {
-        throw ConnectorException.badInput(what + " (" + p + ") is larger than 1 MB.");
+      p = dir.resolve(path).normalize();
+    } catch (InvalidPathException e) {
+      throw ConnectorException.badInput("The kubeconfig names a file for " + what + " whose path isn't valid.");
+    }
+    // The folders as the person wrote them and as the file system has them (a home behind a link, /tmp on macOS).
+    List<Path> real = new ArrayList<>();
+    List<Path> written = new ArrayList<>();
+    for (Path folder : token || home == null ? List.of(dir) : List.of(dir, home)) {
+      try {
+        Path there = folder.toRealPath();
+        // A file system's root is no such folder: it would stand for every file.
+        if (folder.getParent() != null && there.getParent() != null) {
+          written.add(folder);
+          real.add(there);
+        }
+      } catch (IOException e) {
+        // A folder that isn't there holds nothing to read.
       }
-      return Files.readString(p, StandardCharsets.UTF_8);
+    }
+    String allowed = token ? "the kubeconfig's own folder" : "the kubeconfig's folder and your home folder";
+    String instead = token ? "Move it there, or put the token into the kubeconfig."
+        : "Move it there, or put its content into the kubeconfig: kubectl config view --raw --flatten.";
+    if (!inside(p, written) && !inside(p, real)) {
+      throw ConnectorException.badInput("The kubeconfig names " + p + " for " + what + ", which is outside " + allowed
+          + ". " + instead);
+    }
+    int max = token ? MAX_TOKEN_BYTES : MAX_BYTES;
+    byte[] bytes;
+    try {
+      Path file = p.toRealPath();
+      if (!inside(file, real)) {
+        throw ConnectorException.badInput("The kubeconfig names " + p + " for " + what + ", which is a link to a "
+            + "file outside " + allowed + ". " + instead);
+      }
+      if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+        throw ConnectorException.badInput("The kubeconfig names " + p + " for " + what + ", which isn't a regular "
+            + "file.");
+      }
+      // Bounded by what is read, not by the size the file system reports: a file can grow, a device has no size.
+      try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+        bytes = in.readNBytes(max + 1);
+      }
     } catch (IOException e) {
       throw ConnectorException.unavailable("The kubeconfig names " + p + " for " + what + ", which can't be read.",
           e);
     }
+    if (bytes.length > max) {
+      throw ConnectorException.badInput(what + " (" + p + ") is larger than " + (token ? "16 KB." : "1 MB."));
+    }
+    String text = new String(bytes, StandardCharsets.UTF_8);
+    if (!token) {
+      return text;
+    }
+    String bearer = text.strip();
+    if (!bearer.isEmpty() && !BEARER_TOKEN.matcher(bearer).matches()) {
+      // Never quoted: whatever the file holds instead of a token may be a secret.
+      throw ConnectorException.badInput(what + " (" + p + ") doesn't hold one bearer token: a single line of "
+          + "letters, digits and - . _ ~ + / : =. Nothing of it was sent.");
+    }
+    return bearer;
+  }
+
+  private static boolean inside(Path file, List<Path> folders) {
+    for (Path folder : folders) {
+      if (file.startsWith(folder)) {
+        return true;
+      }
+    }
+    return false;
   }
 }
