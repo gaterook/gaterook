@@ -46,7 +46,9 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>An incoming request is counted in {@link #inFlight()} <em>before</em> its thread starts: a host that sees the
  *       end of its input waits for that count, so an answer is never lost to the race between EOF and a thread not
  *       yet scheduled (report 16 §1, pitfall 2).</li>
- *   <li>{@code $/cancel} interrupts the request it names and runs its {@link Incoming#onCancel} callbacks.</li>
+ *   <li>{@code $/cancel} interrupts the request it names and runs its {@link Incoming#onCancel} callbacks. It names
+ *       the request by its id, so a request under an id that still runs is answered {@code -32600} and not
+ *       started.</li>
  *   <li>A line that isn't a JSON object (a plugin's native code printing to stdout) is handed to
  *       {@link Options#strayLine} and skipped; the conversation goes on. A frame over the size limit ends it, and
  *       every call in flight with it, so this side never writes one: an answer over the limit becomes an error for
@@ -671,7 +673,12 @@ public final class JsonRpcPeer implements AutoCloseable {
     }
     Running r = new Running(id, method);
     String key = key(id);
-    running.put(key, r);
+    if (running.putIfAbsent(key, r) != null) {
+      // $/cancel and the answer name a request by its id alone: a second request under an id that still runs would
+      // take the first one's place here, and no cancel would reach the first any more.
+      respondError(id, Gpp.INVALID_REQUEST, "A request with this id is still running", null);
+      return;
+    }
     inFlight.incrementAndGet();
     try {
       requestThreads.newThread(() -> run(r, key, params)).start();
