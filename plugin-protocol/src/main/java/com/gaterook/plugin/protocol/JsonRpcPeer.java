@@ -552,6 +552,7 @@ public final class JsonRpcPeer implements AutoCloseable {
     String method = null;
     JsonNode params = null;
     boolean hasResult = false;
+    boolean resultPassedOver = false;
     Object result = null;
     JsonNode error = null;
     try (JsonParser p = GppJson.MAPPER.createParser(buffer, 0, length)) {
@@ -574,13 +575,26 @@ public final class JsonRpcPeer implements AutoCloseable {
           case "params" -> params = GppJson.MAPPER.readTree(p);
           case "result" -> {
             hasResult = true;
-            Pending waiting = id == null ? null : pending.get(key(id));
-            result = waiting != null && waiting.decoder() != null ? waiting.decoder().decode(p)
-                : GppJson.MAPPER.readTree(p);
+            if (id == null) {
+              // JSON gives the members of an object no order, and it is the id that says how a result is read (a
+              // secret straight into a char[], never as a tree that holds it as a String). A result that comes
+              // before its id is passed over here and read once the id is known.
+              resultPassedOver = true;
+              p.skipChildren();
+            } else {
+              Pending waiting = pending.get(key(id));
+              result = waiting != null && waiting.decoder() != null ? waiting.decoder().decode(p)
+                  : GppJson.MAPPER.readTree(p);
+            }
           }
           case "error" -> error = GppJson.MAPPER.readTree(p);
           default -> p.skipChildren();
         }
+      }
+      if (resultPassedOver && id != null && method == null) {
+        // An answer nobody waits for is dropped below: it isn't read at all.
+        Pending waiting = pending.get(key(id));
+        result = waiting == null ? null : readResult(buffer, length, waiting.decoder());
       }
     } catch (JacksonException | IllegalArgumentException e) {
       stray(buffer, length);
@@ -609,6 +623,27 @@ public final class JsonRpcPeer implements AutoCloseable {
       return;
     }
     stray(buffer, length);
+  }
+
+  /**
+   * Reads the result of the answer in {@code buffer} again from the start of the frame: with {@code decoder}, or as a
+   * tree without one. Every other member is passed over.
+   */
+  private static Object readResult(byte[] buffer, int length, RawDecoder<?> decoder) {
+    Object result = null;
+    try (JsonParser p = GppJson.MAPPER.createParser(buffer, 0, length)) {
+      p.nextToken();
+      while (p.nextToken() == JsonToken.PROPERTY_NAME) {
+        boolean isResult = "result".equals(p.currentName());
+        p.nextToken();
+        if (isResult) {
+          result = decoder != null ? decoder.decode(p) : GppJson.MAPPER.readTree(p);
+        } else {
+          p.skipChildren();
+        }
+      }
+    }
+    return result;
   }
 
   private void onNotification(String method, JsonNode params) {

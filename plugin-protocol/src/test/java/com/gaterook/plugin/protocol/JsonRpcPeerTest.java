@@ -220,6 +220,67 @@ class JsonRpcPeerTest {
   }
 
   /**
+   * JSON gives the members of an object no order, and the id of an answer says how its result is read: a secret
+   * whose id follows it is still read straight into a {@code char[]}, never into a tree that holds it as a String.
+   */
+  @Test
+  void aSecretIsReadAsCharsWhereverTheIdOfItsAnswerStands() throws Exception {
+    host = new JsonRpcPeer(coreToHost.in(), hostToCore.out(), (m, p, c) -> null,
+        JsonRpcPeer.Options.defaults().name("host").hostIds(true)).start();
+    JsonRpcPeer.Call<WireSecret> secret = host.request(Gpp.SECRETS_GET, obj("field", "/apiToken"),
+        SecretWire.secretDecoder());
+    JsonRpcPeer.Call<SecretWire.Login> login = host.request(Gpp.SECRETS_LOGIN, obj("field", "/login"),
+        SecretWire.loginDecoder());
+
+    coreToHost.out().write("""
+        {"result":{"value":"example-value-1","encoding":"utf8","version":"v3"},"jsonrpc":"2.0","id":"h1"}
+        {"jsonrpc":"2.0", "result" : {"username":"reader","password":"example-value-2"}, "id" : "h2"}
+        """.getBytes(StandardCharsets.UTF_8));
+
+    try (WireSecret s = secret.get(Duration.ofSeconds(5))) {
+      assertThat(new String(s.chars())).isEqualTo("example-value-1");
+      assertThat(s.version()).isEqualTo("v3");
+    }
+    SecretWire.Login l = login.get(Duration.ofSeconds(5));
+    try (WireSecret password = l.password()) {
+      assertThat(l.username()).isEqualTo("reader");
+      assertThat(new String(password.chars())).isEqualTo("example-value-2");
+    }
+  }
+
+  @Test
+  void answersAreReadWhateverTheOrderOfTheirMembers() throws Exception {
+    List<String> strays = new CopyOnWriteArrayList<>();
+    core = new JsonRpcPeer(hostToCore.in(), coreToHost.out(), (m, p, c) -> null,
+        JsonRpcPeer.Options.defaults().name("core").strayLine(strays::add)).start();
+    JsonRpcPeer.Call<JsonNode> first = core.request("a", null);
+    JsonRpcPeer.Call<JsonNode> second = core.request("b", null);
+    JsonRpcPeer.Call<JsonNode> third = core.request("c", null);
+    JsonRpcPeer.Call<JsonNode> fourth = core.request("d", null);
+
+    hostToCore.out().write("""
+        {"result":{"rows":[1,2,{"n":3}],"text":"one"},"id":1,"jsonrpc":"2.0"}
+        {"error":{"code":-32020,"message":"Denied","data":{"why":"late"}},"id":2,"jsonrpc":"2.0"}
+        {"result":"three","id":3}
+        {"jsonrpc":"2.0","result":{"text":"an answer without an id is nobody's"}}
+        {"id":4,"result":null,"jsonrpc":"2.0"}
+        """.getBytes(StandardCharsets.UTF_8));
+
+    JsonNode one = first.get(Duration.ofSeconds(5));
+    assertThat(one.path("text").asString()).isEqualTo("one");
+    assertThat(one.path("rows").path(2).path("n").asInt()).isEqualTo(3);
+    assertThatThrownBy(() -> second.get(Duration.ofSeconds(5)))
+        .isInstanceOfSatisfying(RpcException.class, e -> {
+          assertThat(e.code()).isEqualTo(Gpp.SECRET_DENIED);
+          assertThat(e.data().path("why").asString()).isEqualTo("late");
+        });
+    assertThat(third.get(Duration.ofSeconds(5)).asString()).isEqualTo("three");
+    assertThat(fourth.get(Duration.ofSeconds(5))).isNull();
+    // Frames are handled in order: the one before the last answer was a stray line by then.
+    assertThat(strays).hasSize(1).first().asString().contains("nobody's");
+  }
+
+  /**
    * The core bounds what a host can make it do at once (review 2026-10-27): a host runs a plugin's code and could
    * flood the core with requests, each a thread of its own. Over the bound, the answer is {@code -32012} at once.
    */
