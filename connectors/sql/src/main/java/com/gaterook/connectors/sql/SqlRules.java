@@ -35,8 +35,9 @@ final class SqlRules {
   static final int MAX_POSTGRES_STATEMENTS = 20;
 
   /** The policy of one call. */
+  /** @param database the database the call runs in, or {@code null} when the connection names none */
   record SqlPolicy(PolicyView view, SqlSyntax syntax, boolean denyDdl, Allowlist allowlist, List<String> deniedFunctions,
-      List<String> allowedFunctions, Set<String> builtIns, String defaultSchema) {
+      List<String> allowedFunctions, Set<String> builtIns, String defaultSchema, String database) {
 
     static SqlPolicy of(PolicyView view, ConnectionConfig cfg, boolean mysql) {
       return of(view, cfg, mysql, ConnectionSettings.of(cfg, mysql));
@@ -58,7 +59,7 @@ final class SqlRules {
       return new SqlPolicy(view, syntax, view.flag("denyDdl", false),
           Allowlist.of(view.strings("allowlist"), s.schemaAllowlist(), syntax, DatabaseSelection.selected(cfg)),
           view.strings("deniedFunctions"),
-          s.allowedFunctions(), FunctionRules.fromMetadata(cfg.metadata()), s.defaultSchema());
+          s.allowedFunctions(), FunctionRules.fromMetadata(cfg.metadata()), s.defaultSchema(), s.database());
     }
 
     boolean mysql() {
@@ -230,6 +231,15 @@ final class SqlRules {
 
   /** Every table of every statement on the allowlist; a statement whose tables can't be named fails a restriction. */
   private static Classification tables(Analysis a, SqlPolicy p) {
+    // With or without an allowlist: another database in front of a name is one this call wasn't made for.
+    for (StatementFacts s : a.statements()) {
+      for (String name : s.tables() == null ? List.<String>of() : s.tables()) {
+        if (IdentifierRules.otherDatabase(name, p.syntax(), p.database())) {
+          return Classification.deny(p.rule("table-not-allowed"), "A table name must stay in the database of the "
+              + "call: " + name + ".", "Use schema.table.");
+        }
+      }
+    }
     if (!p.allowlist().restricted() && !p.sqlServer()) {
       return null;
     }

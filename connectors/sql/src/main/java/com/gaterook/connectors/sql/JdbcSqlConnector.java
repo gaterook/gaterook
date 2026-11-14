@@ -303,6 +303,13 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
       }
       return;
     }
+    for (StatementFacts statement : analysis.statements()) {
+      for (String name : statement.tables() == null ? List.<String>of() : statement.tables()) {
+        if (IdentifierRules.otherDatabase(name, syntax(), settings.database())) {
+          throw ConnectorException.denied("Table " + name + " is outside the database of this call. Use schema.table.");
+        }
+      }
+    }
     if (!mysql() || !DatabaseSelection.configured(cfg)) return;
     Allowlist scope = Allowlist.of(List.of(), settings.schemaAllowlist(), true, DatabaseSelection.selected(cfg));
     for (StatementFacts statement : analysis.statements()) {
