@@ -197,8 +197,15 @@ public final class KubernetesConnector implements Connector {
       throw ConnectorException.denied("The call doesn't match the action that was approved. Not executed.");
     }
     if (plan instanceof Get g && g.allNamespaces()) {
-      plan = new Get(g.kind(), g.name(), scopes.take(call.callId(), s.namespace()), true, g.labelSelector(),
-          g.fieldSelector(), g.limit(), g.cursor(), g.wide(), g.events());
+      List<String> allowed = scopes.take(call.callId());
+      if (allowed == null) {
+        // Refused, not guessed: any namespace listed instead, the connection's own included, may be one the policy
+        // closes.
+        throw ConnectorException.denied("GateRook no longer holds the namespaces this listing was allowed for, so "
+            + "nothing was listed. Call " + KubernetesTools.GET + " again.");
+      }
+      plan = new Get(g.kind(), g.name(), allowed, true, g.labelSelector(), g.fieldSelector(), g.limit(), g.cursor(),
+          g.wide(), g.events());
     }
     K8sClients.Client client = client(cfg, s, secrets, ctx);
     try {
