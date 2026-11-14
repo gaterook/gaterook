@@ -326,7 +326,8 @@ class BridgeCliTest {
     // An answer that streams goes on event by event, comments and event names left out.
     java.util.List<String> streamed = new java.util.ArrayList<>();
     StdioBridge.events(new java.io.ByteArrayInputStream("event: message\ndata: a\r\ndata: b\r\n\r\n: keep\n\ndata: c\n"
-        .getBytes(java.nio.charset.StandardCharsets.UTF_8)), streamed::add);
+        .getBytes(java.nio.charset.StandardCharsets.UTF_8)), StdioBridge.MAX_ANSWER, bytes -> { },
+        (bytes, from, to) -> streamed.add(new String(bytes, from, to - from, StandardCharsets.UTF_8)));
     assertThat(streamed).containsExactly("a\nb", "c");
   }
 
