@@ -30,12 +30,13 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>A pasted kubeconfig is a secret and has no folder, so it must carry its certificates and keys inline
  * ({@code *-data}); a kubeconfig file may name files next to it, as kubectl allows.
  *
- * <p>Those names are not the person's decision the way the cluster and the credential command are: Test connection
- * shows and pins neither, and a kubeconfig file can come from anywhere (an AI app's import proposal may name one). So
- * only what kubectl setups on a desktop need is read ({@link #file(String, String, boolean)}): regular files in the
- * kubeconfig's own folder or, for certificates and keys, under the person's home folder (minikube keeps them in
- * {@code ~/.minikube}), by their real path. A token file's content leaves this computer as the bearer token, so it
- * must sit with the kubeconfig and hold one token and nothing else.
+ * <p>Those file names are not the person's decision the way the cluster and the credential command are: Test
+ * connection shows and pins those two, not the files, and a kubeconfig file can come from anywhere (an AI app's import
+ * proposal may name one). So only what kubectl setups on a desktop need is read
+ * ({@link #file(String, String, boolean)}): regular files in the kubeconfig's own folder or, for certificates and
+ * keys, under the person's home folder (minikube keeps them in {@code ~/.minikube}), by their real path. A token
+ * file's content leaves this computer as the bearer token, so it must sit with the kubeconfig and hold one token and
+ * nothing else.
  */
 final class Kubeconfig {
 
