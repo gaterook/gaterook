@@ -379,8 +379,12 @@ public final class SshConnector implements Connector {
     return SshResults.of(cfg, command.runbook(), command.wire(), r, ctx.limits().maxOutputBytes());
   }
 
-  /** What runs, and for how long at most. */
-  private record Command(String runbook, String wire, boolean readOnly, Duration limit) {
+  /**
+   * What runs, and for how long at most.
+   *
+   * @param freeText the line carries a text value an agent chose, quoted for a POSIX shell ({@link LoginShell})
+   */
+  private record Command(String runbook, String wire, boolean readOnly, Duration limit, boolean freeText) {
     String label() {
       return runbook == null ? SshTools.EXEC : runbook;
     }
@@ -397,6 +401,11 @@ public final class SshConnector implements Connector {
       throw ConnectorException.timeout("The call was cancelled before " + command.label() + " started.");
     }
     try {
+      if (command.freeText()) {
+        // Before the line reaches the host: a quoted text value is one word only for a POSIX login shell.
+        LoginShell.require(lease.session(), ctx.remaining().minus(STOP_MARGIN).minus(MIN_BUDGET), ctx,
+            "Runbook " + command.runbook(), SshSettings.of(cfg).target().username());
+      }
       Duration budget = min(command.limit(), ctx.remaining().minus(STOP_MARGIN));
       if (budget.compareTo(MIN_BUDGET) < 0) {
         throw ConnectorException.timeout("No time left to run " + command.label() + " after signing in. Raise "
@@ -433,7 +442,7 @@ public final class SshConnector implements Connector {
       throw ConnectorException.badInput(e.getMessage());
     }
     String wire = rb.render(values, s.advanced().remoteDeadline(), SshActions.remoteSeconds(rb));
-    return new Command(rb.name(), wire, true, limit(rb, ctx));
+    return new Command(rb.name(), wire, true, limit(rb, ctx), rb.freeText());
   }
 
   /**
@@ -456,7 +465,8 @@ public final class SshConnector implements Connector {
       if (problem != null) {
         throw ConnectorException.denied(problem + " Not executed.");
       }
-      return new Command(null, wire, false, commandTimeout(ctx.limits()));
+      // A person approved this exact line for this host: nothing in it is quoted by GateRook for an agent.
+      return new Command(null, wire, false, commandTimeout(ctx.limits()), false);
     }
     String name = payload.path("runbook").asString("");
     String changed = "Runbook " + name + " changed after approval. Not executed.";
@@ -477,7 +487,7 @@ public final class SshConnector implements Connector {
     if (!rendered.equals(wire)) {
       throw ConnectorException.denied(changed);
     }
-    return new Command(rb.name(), wire, rb.readOnly(), limit(rb, ctx));
+    return new Command(rb.name(), wire, rb.readOnly(), limit(rb, ctx), rb.freeText());
   }
 
   private static Duration limit(Runbook rb, ExecContext ctx) {

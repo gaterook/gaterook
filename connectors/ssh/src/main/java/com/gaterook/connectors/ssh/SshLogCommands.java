@@ -77,6 +77,12 @@ final class SshLogCommands {
     }
     SshExec.Result result;
     try {
+      // File names and search expressions are quoted for a POSIX shell: another login shell gets none of them.
+      LoginShell.require(session, remaining, ctx, "A log command", settings.ssh().target().username());
+      remaining = ctx.remaining().minus(FINISH_MARGIN);
+      if (remaining.isNegative() || remaining.isZero()) {
+        throw ConnectorException.timeout("The SSH log operation reached its deadline.");
+      }
       result = SshExec.run(session, wire, remaining, maxBytes + 1, STDERR_BYTES, ctx);
     } catch (SshExec.ChannelRefused e) {
       throw ConnectorException.unavailable("The SSH server refused the log command channel. Try again shortly.", e);

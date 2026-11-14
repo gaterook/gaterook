@@ -43,7 +43,8 @@ final class SshProbe {
       + "\"$(id -un)\" \"$(id -u)\" \"$(id -Gn)\" \"${SHELL:-}\"";
   private static final String SUDO = "if sudo -n true 2>/dev/null; then echo sudo=nopasswd; elif command -v sudo "
       + ">/dev/null 2>&1; then echo sudo=password; else echo sudo=none; fi";
-  private static final Set<String> POSIX_SHELLS = Set.of("sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "");
+  /** The fact that holds the login shell's name as {@link LoginShell} read it; empty when the host didn't say. */
+  private static final String LOGIN_SHELL = "login-shell";
 
   private final SshSessions sessions;
   private final Runbooks runbooks;
@@ -151,6 +152,18 @@ final class SshProbe {
 
   private Map<String, List<String>> probe(ClientSession session, SshSettings s, ConnectionConfig cfg, long deadline,
       ExecContext ctx) throws ConnectorException {
+    // The login shell first, in words every shell reads: the probe below is POSIX, and another shell runs none of it.
+    String shell;
+    try {
+      shell = LoginShell.of(session, left(deadline), ctx);
+    } catch (SshExec.ChannelRefused e) {
+      throw ConnectorException.resourceError("The host refused to run a command for this user.", e);
+    }
+    if (!shell.isEmpty() && !LoginShell.posix(shell)) {
+      Map<String, List<String>> named = new LinkedHashMap<>();
+      named.put(LOGIN_SHELL, List.of(shell));
+      return named;
+    }
     StringBuilder script = new StringBuilder(PROBE);
     if (s.advanced().probeSudo()) {
       script.append("; ").append(SUDO);
@@ -183,6 +196,7 @@ final class SshProbe {
         facts.computeIfAbsent(line.substring(0, eq), k -> new ArrayList<>()).add(line.substring(eq + 1).strip());
       }
     }
+    facts.put(LOGIN_SHELL, List.of(shell));
     return facts;
   }
 
@@ -191,8 +205,8 @@ final class SshProbe {
     String user = one(facts, "user");
     String uid = one(facts, "uid");
     String sudo = one(facts, "sudo");
-    String shellPath = one(facts, "shell");
-    String shell = shellPath == null ? "" : shellPath.substring(shellPath.lastIndexOf('/') + 1);
+    String loginShell = one(facts, LOGIN_SHELL);
+    String shell = loginShell == null ? "" : loginShell;
     List<String> groups = one(facts, "groups") == null ? List.of() : List.of(one(facts, "groups").split("\\s+"));
     List<String> has = facts.getOrDefault("has", List.of());
     boolean root = "0".equals(uid);
@@ -229,9 +243,12 @@ final class SshProbe {
       r = r.withHint(new TestResult.Hint(TestResult.Severity.WARNING, "ssh.docker-group", null, who + " is in the "
           + "docker group: it controls every container, which is close to root."));
     }
-    if (!POSIX_SHELLS.contains(shell)) {
-      r = r.withHint(new TestResult.Hint(TestResult.Severity.ERROR, "ssh.shell", null, "Login shell " + shell
-          + " isn't POSIX: runbooks can't be quoted safely."));
+    if (!LoginShell.posix(shell)) {
+      // Calls refuse it too (LoginShell): the person reads here why, before an agent does.
+      r = r.withHint(new TestResult.Hint(TestResult.Severity.ERROR, "ssh.shell", null, (shell.isEmpty()
+          ? "The login shell didn't say what it is" : "The login shell is " + LoginShell.shown(shell)
+              + ", not a POSIX shell") + ": runbooks with text parameters don't run, because their values are "
+          + "quoted for sh, bash, dash, zsh or ksh. Give the account one of these as its login shell."));
     }
     for (Runbooks.Entry e : runbooks.of(cfg.id())) {
       Runbook rb = e.runbook();
