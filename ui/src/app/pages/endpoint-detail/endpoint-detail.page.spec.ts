@@ -18,6 +18,7 @@ import { EventStream } from '../../core/events/event-stream';
 import { CoreStore } from '../../core/stores/core.store';
 import { EndpointsStore } from '../../core/stores/endpoints.store';
 import { TimeService } from '../../core/time/time.service';
+import { Announcer } from '../../kit/announcer';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { GwToolPolicyList } from '../../kit/elements/tool-policy-list/tool-policy-list';
 import { provideKitIcons } from '../../kit/icons';
@@ -25,7 +26,7 @@ import { ToastService } from '../../kit/toast.service';
 import { connected, kitClients, previewFor } from '../clients/clients.fixtures';
 import { EndpointDetailPage, SKELETON_DELAY_MS } from './endpoint-detail.page';
 import { EndpointDetailData } from './endpoint-detail.data';
-import { NOW, clientsView, connectionRow, connectionRows, detail, groups, policies, preview, settings, summary, tokens, wired } from './endpoint-detail.fixtures';
+import { NOW, clientsView, connectionRow, connectionRows, detail, groups, policies, preview, risk, settings, summary, tokens, wired } from './endpoint-detail.fixtures';
 
 /** The page against fake admin API services: what it shows for each answer, and what it asks the core to do. */
 
@@ -1089,5 +1090,134 @@ describe('Endpoint detail page', () => {
     await settle(fixture);
     expect(calls).toContain('get dev-billing');
     expect(text(el.querySelector('.gw-page-header__description'))).toBe('Billing on 1 connection. Agents read freely; anything that changes data waits for your approval.');
+  });
+
+  describe('an action answered after the route moved to another endpoint', () => {
+    /** The route goes to dev-copy while the core still works on what was asked for dev. */
+    async function moveOn(fixture: ComponentFixture<EndpointDetailPage>): Promise<void> {
+      detailAnswers = [() => Promise.resolve(detail({ endpoint: { slug: 'dev-copy' } }))];
+      fixture.componentRef.setInput('slug', 'dev-copy');
+      await settle(fixture);
+    }
+
+    /** Answers one call of the endpoints API only once `release` is called. */
+    function hold<T>(set: (answer: () => Promise<T>) => void, value: () => T): () => void {
+      const gate = deferred<void>();
+      set(() => gate.promise.then(value));
+      return () => gate.resolve();
+    }
+
+    it('says which endpoint a connection was removed from, and leaves the focus of the page shown now', async () => {
+      setup();
+      const api = TestBed.inject(EndpointsApi);
+      const release = hold((answer) => (api.removeConnection = answer), () => ({ stoppedTools: [] }));
+      const { fixture, el } = await render({ slug: 'dev', tab: 'connections' });
+      button(el.querySelector('#connections tbody tr')!, 'Remove').click();
+      await settle(fixture);
+      button(el.querySelector('#ep-dlg-remove')!, 'Remove dev-db from dev').click();
+      await settle(fixture);
+      await moveOn(fixture);
+      release();
+      await settle(fixture);
+
+      expect(toasts().at(-1)?.title).toBe('dev-db removed from dev');
+      // Add connection of dev-copy's page doesn't take the focus for a row that left dev.
+      expect(el.querySelector('#ep-conn-add')).not.toBeNull();
+      expect(document.activeElement).not.toBe(el.querySelector('#ep-conn-add'));
+    });
+
+    it('says which endpoint connections were added to', async () => {
+      setup();
+      const api = TestBed.inject(EndpointsApi);
+      const release = hold((answer) => (api.addConnection = answer), () => detail());
+      const { fixture, el } = await render({ slug: 'dev', tab: 'connections' });
+      el.querySelector<HTMLElement>('#ep-conn-add')!.click();
+      await settle(fixture);
+      const dialog = el.querySelector('#ep-dlg-add-conn')!;
+      dialog.querySelector<HTMLInputElement>('#ep-add-stage-db')!.click();
+      await settle(fixture);
+      dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+      await settle(fixture);
+      await moveOn(fixture);
+      release();
+      await settle(fixture);
+
+      expect(toasts().at(-1)?.title).toBe('stage-db added to dev');
+    });
+
+    it('says which endpoint a copy was made of', async () => {
+      setup();
+      const api = TestBed.inject(EndpointsApi);
+      const release = hold((answer) => (api.duplicate = answer), () => summary({ slug: 'dev-two' }));
+      const { fixture, el } = await render();
+      button(el.querySelector('#ep-menu')!, 'Duplicate').click();
+      await settle(fixture);
+      const input = el.querySelector<HTMLInputElement>('#ep-dup-slug')!;
+      input.value = 'dev-two';
+      input.dispatchEvent(new Event('input'));
+      await settle(fixture);
+      el.querySelector<HTMLFormElement>('#ep-dlg-duplicate form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+      await settle(fixture);
+      await moveOn(fixture);
+      release();
+      await settle(fixture);
+
+      expect(toasts().at(-1)).toMatchObject({ title: 'Endpoint dev-two created', body: 'A copy of dev without tokens or AI app links.' });
+    });
+
+    it('says which endpoint is in use again after Keep as stored', async () => {
+      setup(() => Promise.resolve(detail({ endpoint: { blockedReason: 'The stored row does not match its signature.' } })));
+      const api = TestBed.inject(EndpointsApi);
+      const release = hold((answer) => (api.confirmIntegrity = answer), () => summary());
+      const { fixture, el } = await render();
+      button(el, 'Keep as stored').click();
+      await settle(fixture);
+      button(el.querySelector('#ep-dlg-keep')!, 'Keep dev').click();
+      await settle(fixture);
+      await moveOn(fixture);
+      release();
+      await settle(fixture);
+
+      expect(toasts().at(-1)?.title).toBe('dev is in use again');
+    });
+
+    it('says which endpoint a risk warning was dismissed for, and shown again for', async () => {
+      setup();
+      const api = TestBed.inject(EndpointsApi);
+      const announce = vi.spyOn(TestBed.inject(Announcer), 'announce');
+      const dismissed = hold((answer) => (api.dismissRisk = answer), () => risk({ state: 'dismissed', dismissed: { by: 'you', reason: 'Reviewed' } }));
+      const { fixture } = await render();
+      fixture.debugElement.query(By.css('#ep-risk')).triggerEventHandler('dismiss', 'Reviewed');
+      await settle(fixture);
+      await moveOn(fixture);
+      dismissed();
+      await settle(fixture);
+      expect(announce.mock.calls.map((c) => c[0])).toContain('Risk warning dismissed for dev. The reason is in Setup changes.');
+
+      // Now from dev-copy, with the route going back to dev before the answer.
+      const restored = hold((answer) => (api.restoreRisk = answer), () => risk());
+      fixture.debugElement.query(By.css('#ep-risk')).triggerEventHandler('restore');
+      await settle(fixture);
+      detailAnswers = [() => Promise.resolve(detail())];
+      fixture.componentRef.setInput('slug', 'dev');
+      await settle(fixture);
+      restored();
+      await settle(fixture);
+      expect(announce.mock.calls.map((c) => c[0])).toContain('Risk warning shown again for dev-copy');
+    });
+
+    it('says which endpoint a split took a connection from', async () => {
+      setup();
+      const api = TestBed.inject(EndpointsApi);
+      const release = hold((answer) => (api.split = answer), () => summary({ slug: 'dev-billing' }));
+      const { fixture } = await render();
+      fixture.debugElement.query(By.css('gw-split-dialog')).triggerEventHandler('create', { move: ['billing-api'], newSlug: 'dev-billing', clients: [] });
+      await settle(fixture);
+      await moveOn(fixture);
+      release();
+      await settle(fixture);
+
+      expect(toasts().at(-1)).toMatchObject({ title: 'Endpoint dev-billing created', body: 'billing-api and its tools moved from dev.' });
+    });
   });
 });

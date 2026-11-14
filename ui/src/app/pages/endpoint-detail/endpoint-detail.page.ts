@@ -481,23 +481,27 @@ export class EndpointDetailPage {
   // ── Risk ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
   protected async dismissRisk(reason: string): Promise<void> {
+    const slug = this.ep();
     try {
       await this.data.dismissRisk(reason);
-      this.announcer.announce(`Risk warning dismissed for ${this.ep()}. The reason is in Setup changes.`);
+      this.announcer.announce(`Risk warning dismissed for ${slug}. The reason is in Setup changes.`);
       // The callout became its dismissed line: the keyboard goes to its one action, Show warning (kit).
-      this.focusAfterRender(() => this.host.querySelector<HTMLElement>('#ep-risk .gw-alert__actions .gw-btn'));
+      if (this.shows(slug)) this.focusAfterRender(() => this.host.querySelector<HTMLElement>('#ep-risk .gw-alert__actions .gw-btn'));
     } catch (e) {
       this.toast({ tone: 'danger', title: "The warning wasn't dismissed", body: this.errorText(e) });
     }
   }
 
   protected async restoreRisk(): Promise<void> {
+    const slug = this.ep();
     try {
       await this.data.restoreRisk();
-      this.announcer.announce(`Risk warning shown again for ${this.ep()}`);
-      this.focusAfterRender(
-        () => this.host.querySelector<HTMLElement>('#ep-risk .gw-alert__actions .gw-btn--link') ?? this.host.querySelector<HTMLElement>('#ep-risk .gw-alert__actions .gw-btn'),
-      );
+      this.announcer.announce(`Risk warning shown again for ${slug}`);
+      if (this.shows(slug)) {
+        this.focusAfterRender(
+          () => this.host.querySelector<HTMLElement>('#ep-risk .gw-alert__actions .gw-btn--link') ?? this.host.querySelector<HTMLElement>('#ep-risk .gw-alert__actions .gw-btn'),
+        );
+      }
     } catch (e) {
       this.toast({ tone: 'danger', title: "The warning wasn't shown again", body: this.errorText(e) });
     }
@@ -531,9 +535,10 @@ export class EndpointDetailPage {
 
   protected async onSplitCreate(request: SplitRequest): Promise<void> {
     const remaining = this.splitPreview()?.remaining ?? null;
+    const slug = this.ep();
     try {
       const created = await this.data.split(request);
-      const t = splitToast(created.slug, request.move[0] ?? '', this.ep(), remaining, request.clients);
+      const t = splitToast(created.slug, request.move[0] ?? '', slug, remaining, request.clients);
       this.toasts.show({
         tone: t.tone,
         title: t.title,
@@ -546,7 +551,7 @@ export class EndpointDetailPage {
           },
         ],
       });
-      this.focusAfterRender(() => this.host.querySelector<HTMLElement>('#ep-risk .gw-alert__actions .gw-btn') ?? this.host.querySelector<HTMLElement>('#ep-title'), true);
+      if (this.shows(slug)) this.focusAfterRender(() => this.host.querySelector<HTMLElement>('#ep-risk .gw-alert__actions .gw-btn') ?? this.host.querySelector<HTMLElement>('#ep-title'), true);
     } catch (e) {
       this.toast({ tone: 'danger', title: `${request.newSlug} wasn't created`, body: this.errorText(e) });
     }
@@ -576,12 +581,13 @@ export class EndpointDetailPage {
       return;
     }
     const newSlug = this.duplicateModel().slug.trim();
+    const slug = this.ep();
     this.duplicateBusy.set(true);
     this.duplicateError.set(null);
     try {
       await this.data.duplicate(newSlug);
       this.duplicateDialog()?.close('duplicate');
-      this.toast({ tone: 'success', title: `Endpoint ${newSlug} created`, body: `A copy of ${this.ep()} without tokens or AI app links.` });
+      this.toast({ tone: 'success', title: `Endpoint ${newSlug} created`, body: `A copy of ${slug} without tokens or AI app links.` });
     } catch (err) {
       this.duplicateError.set(this.errorText(err));
     } finally {
@@ -654,13 +660,14 @@ export class EndpointDetailPage {
 
   protected async confirmKeep(): Promise<void> {
     if (this.keepBusy()) return;
+    const slug = this.ep();
     this.keepBusy.set(true);
     this.keepError.set(null);
     try {
       await this.data.confirmIntegrity();
       this.keepDialog()?.close('kept');
-      this.toast({ tone: 'success', title: `${this.ep()} is in use again`, body: 'Agents can call it from their next call.' });
-      this.focusAfterRender(() => this.host.querySelector<HTMLElement>('#ep-title'));
+      this.toast({ tone: 'success', title: `${slug} is in use again`, body: 'Agents can call it from their next call.' });
+      if (this.shows(slug)) this.focusAfterRender(() => this.host.querySelector<HTMLElement>('#ep-title'));
     } catch (e) {
       this.keepError.set(this.errorText(e));
     } finally {
@@ -704,14 +711,15 @@ export class EndpointDetailPage {
     this.addTried.set(true);
     const names = [...this.picked()];
     if (this.addBusy() || !names.length) return;
+    const slug = this.ep();
     this.addBusy.set(true);
     try {
       const chosen = this.candidates().filter((c) => names.includes(c.row.name));
       const result = await this.data.addConnections(names);
       this.addDialog()?.close('add');
-      this.toast(addedToast(this.ep(), chosen.filter((c) => result.added.includes(c.row.name)), result.refused));
+      this.toast(addedToast(slug, chosen.filter((c) => result.added.includes(c.row.name)), result.refused));
       const first = result.added[0];
-      if (first) this.focusAfterRender(() => this.host.querySelector<HTMLElement>(`#ep-conn-${CSS.escape(first)}`));
+      if (first && this.shows(slug)) this.focusAfterRender(() => this.host.querySelector<HTMLElement>(`#ep-conn-${CSS.escape(first)}`));
     } finally {
       this.addBusy.set(false);
     }
@@ -727,14 +735,15 @@ export class EndpointDetailPage {
   protected async confirmRemove(): Promise<void> {
     const c = this.removing();
     if (!c || this.removeBusy()) return;
+    const slug = this.ep();
     this.removeBusy.set(true);
     this.removeError.set(null);
     try {
       await this.data.removeConnection(c.name);
       this.removeDialog()?.close('remove');
-      this.toast({ tone: 'success', title: `${c.name} removed from ${this.ep()}`, body: 'Add it back any time with Add connection.' });
+      this.toast({ tone: 'success', title: `${c.name} removed from ${slug}`, body: 'Add it back any time with Add connection.' });
       // The row is gone: the keyboard goes to Add connection (or to the empty state's).
-      this.focusAfterRender(() => this.host.querySelector<HTMLElement>('#ep-conn-add, #ep-conn-empty-add'));
+      if (this.shows(slug)) this.focusAfterRender(() => this.host.querySelector<HTMLElement>('#ep-conn-add, #ep-conn-empty-add'));
     } catch (e) {
       this.removeError.set(this.errorText(e));
     } finally {
@@ -812,6 +821,15 @@ export class EndpointDetailPage {
   /** The menu that held the item closes: focus goes back to its trigger (kit), not to the hidden item. */
   private menuTrigger(e: Event): HTMLElement | null {
     return (e.target as Element | null)?.closest('.gw-menu-host')?.querySelector<HTMLElement>('[aria-haspopup="menu"]') ?? null;
+  }
+
+  /**
+   * Whether the page still shows `slug`. An action can be answered after the route moved to another endpoint (a link,
+   * the palette, Back): what it did is still said, with the name of the endpoint it was done to, and the focus of the
+   * page shown by then is left where it is.
+   */
+  private shows(slug: string): boolean {
+    return this.ep() === slug;
   }
 
   /** Moves focus once the view shows the change; `onlyIfLost` leaves it alone unless it fell back to the body. */
