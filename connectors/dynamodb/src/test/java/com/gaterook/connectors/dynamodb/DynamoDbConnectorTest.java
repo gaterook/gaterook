@@ -201,6 +201,17 @@ class DynamoDbConnectorTest {
     assertThat(PartiQl.read("SELECT * FROM \"orders\" WHERE note = 'FROM secrets'").table()).isEqualTo("orders");
     assertThat(PartiQl.read("SELECT * FROM \"orders\".\"by_status\" WHERE status = 'x'").table()).isEqualTo("orders");
     assertThat(PartiQl.read("INSERT INTO \"or\"\"ders\" VALUE {'id': 'x'}").table()).isEqualTo("or\"ders");
+    // One statement has one table: with a second FROM, which of them names it is not the reader's to guess.
+    for (String twice : new String[] {"SELECT TRIM(BOTH ' ' FROM orders) FROM audit",
+        "SELECT * FROM orders WHERE id IN (SELECT id FROM audit)", "DELETE FROM orders WHERE x = SUBSTRING(y FROM 2)",
+        "INSERT INTO orders VALUE {'id': 'x'} INTO audit"}) {
+      PartiQl.Statement read = PartiQl.read(twice);
+      assertThat(read.table()).as(twice).isNull();
+      assertThat(read.problem()).as(twice).contains("couldn't find the table");
+    }
+    // The table's own name and a column may still spell the word, as a quoted name.
+    assertThat(PartiQl.read("SELECT \"from\" FROM \"orders\" WHERE \"from\" = 'x'").table()).isEqualTo("orders");
+    assertThat(PartiQl.read("UPDATE orders SET note = 'x' WHERE id = 'o-1'").table()).isEqualTo("orders");
   }
 
   @Test
