@@ -105,6 +105,13 @@ public class ApprovalExecutor implements DisposableBean {
       Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("approved-call-", 0).factory());
   /** Requests this process runs or is about to run: a {@code running} row outside this set was left by a stop. */
   private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
+  /**
+   * When the code behind a connector type last changed in this run (a plugin or a connector module updated), by type
+   * id. A request made before that was shown an action the earlier version described. The update rejects what still
+   * waits ({@code ApprovalCleanup}); a request approved a moment before it is already running by then, and is
+   * refused here before anything is sent.
+   */
+  private final Map<String, Instant> generationSwitched = new ConcurrentHashMap<>();
 
   /** How long a stop waits for approved calls in flight: the longest tool timeout, under the launcher's 20 s halt. */
   static final Duration STOP_WAIT = Duration.ofSeconds(15);
@@ -269,6 +276,12 @@ public class ApprovalExecutor implements DisposableBean {
     }
   }
 
+  /** In the transaction of the switch, like the rejection of what waits: the type's code is another from now on. */
+  @EventListener
+  void onPluginUpdated(com.gaterook.core.connectors.PluginGenerationSwitched switched) {
+    generationSwitched.put(switched.pluginId(), clock.instant());
+  }
+
   void run(String id) {
     ApprovalEntity a = readTx.execute(s -> approvals.findById(id).orElse(null));
     if (a == null || a.getStatus() != ApprovalStatus.RUNNING) {
@@ -347,6 +360,11 @@ public class ApprovalExecutor implements DisposableBean {
     }
     if (pair.config().version() != canonical.path("connection").path("version").asLong()) {
       return Check.refused(a.getConnectionName() + " changed after approval. Not executed.");
+    }
+    Instant switched = generationSwitched.get(pair.config().type());
+    if (switched != null && !a.getCreatedAt().isAfter(switched)) {
+      return Check.refused(pair.manifest().name() + " was updated after this request was made, ask again. Not "
+          + "executed.");
     }
     JsonNode template = canonical.path("template");
     if (template.isObject() != (pair.template() != null) || (pair.template() != null
