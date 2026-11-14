@@ -938,6 +938,33 @@ describe('connection-specific tool preview', () => {
     expect(text(p.q('#pv-rows .gw-card__description'))).toBe('2 tools · 2 read only');
   });
 
+  /** A type that a connector module adds: the person's own, installed from a file, unless GateRook's list pins it. */
+  function ordersModule(signed: boolean): void {
+    const module = { id: 'shop', version: '1.2.0', state: 'ready', step: null, sizeBytes: 2_700_000, installed: true, message: null, signed, listedVersion: null };
+    core.catalog = { groups: [{ name: 'Databases', cards: [{ ...structuredClone(CATALOG.groups[0].cards[0]),
+      type: 'orders', name: 'Orders', kind: 'built-in', version: '1.0.0', connections: 0, module,
+    }] }], installed: [] };
+    core.spec = { ...structuredClone(SPEC), type: 'orders', name: 'Orders' };
+  }
+
+  const previewModes = (p: Awaited<ReturnType<typeof open>>) => Array.from(p.el.querySelectorAll('#pv-rows .gw-tool-policy-list__row'))
+    .map((r) => [text(r.querySelector('code')), text(r.querySelector('.gw-mode'))]);
+
+  it('previews the tools of the person’s own module as the core starts them: every one in Approval, not by the modes it declares', async () => {
+    ordersModule(false);
+    const p = await open('/connections/new#step-4');
+    expect(core.toolRequests.at(-1)).toMatchObject({ type: 'orders' });
+    expect(text(p.q('#pv-rows .gw-card__description'))).toBe('3 tools · 3 approval');
+    expect(previewModes(p)).toEqual([['sql_list_schemas', 'Approval'], ['sql_query', 'Approval'], ['sql_execute', 'Approval']]);
+  });
+
+  it('previews the reads of one of GateRook’s own modules in Read only, as a built-in type', async () => {
+    ordersModule(true);
+    const p = await open('/connections/new#step-4');
+    expect(text(p.q('#pv-rows .gw-card__description'))).toBe('3 tools · 2 read only · 1 approval');
+    expect(previewModes(p)).toEqual([['sql_list_schemas', 'Read only'], ['sql_query', 'Read only'], ['sql_execute', 'Approval']]);
+  });
+
   it('does not substitute a category tool list when discovery fails and allows retry', async () => {
     cloudLogging();
     core.configuredTools = new ApiError('server', 503, { detail: 'Tool metadata is temporarily unavailable.' });

@@ -309,10 +309,14 @@ export interface ToolPreview {
  * The modes a new connection's tools start in on an endpoint, by the core's rules (`endpoints.ToolPairs.initial`):
  * nothing starts Off on a standard endpoint. Built-in tools take the manifest's default for the endpoint's env (prod
  * has its own), Approval where it says Off or Bypass; declared MCP reads and the declared reads of a signed plugin start
- * in Read only, their other tools in Approval. On a read-only endpoint nothing changes data or runs in Approval. The
- * core decides again when the connection is added; this is what the person agrees to.
+ * in Read only, their other tools in Approval. Every tool of a connector module that GateRook didn't sign starts in
+ * Approval, whatever modes it declares: such a module only says what its tools do. On a read-only endpoint nothing
+ * changes data or runs in Approval. The core decides again when the connection is added; this is what the person
+ * agrees to.
  *
  * @param signed for a plugin: whether the catalog key signed its build
+ * @param ownModule for a built-in type: a connector module that a person installed from a file serves it, one that
+ *                  GateRook's signed list doesn't pin (`ConnectorModuleRef.signed` is false)
  */
 export function toolPreview(
   tools: readonly ConnectorTool[],
@@ -320,12 +324,15 @@ export function toolPreview(
   dynamicTools: boolean,
   choice: EndpointChoice,
   signed = false,
+  ownModule = false,
 ): ToolPreview {
   const rows = tools.map((t): PreviewRow => {
     let mode = toolMode(choice.env === 'prod' ? t.prodDefaultMode : t.defaultMode);
     const declaredRead = readOnlyAllowed(t) && t.annotations.readOnlyHint === true && !t.annotations.destructiveHint;
     if (kind === 'mcp-server') mode = declaredRead ? 'READ_ONLY' : 'APPROVAL';
     else if (kind !== 'built-in') mode = signed && declaredRead && !mutating(t) ? 'READ_ONLY' : 'APPROVAL';
+    // ToolPairs.initial: a built-in tool that GateRook doesn't vouch for is never Read only by its own word.
+    else if (ownModule) mode = 'APPROVAL';
     else if (mode === 'BYPASS' || mode === 'OFF') mode = 'APPROVAL';
     if (choice.readOnly) {
       // ToolPairs.clampReadOnly: never Approval, never a tool that only changes data, Read only only where allowed.
@@ -379,9 +386,9 @@ export function isFirstRun(connections: number, endpoints: number | readonly End
  * The tools of the first endpoint, which Save reuses or creates: the type's default modes for that env, the same on
  * prod — reads run at once and anything that changes data waits for approval.
  */
-export function firstRunPreview(tools: readonly ConnectorTool[], kind: ConnectorKind, dynamicTools: boolean, env: Env, slug: string = env, signed = false): ToolPreview {
+export function firstRunPreview(tools: readonly ConnectorTool[], kind: ConnectorKind, dynamicTools: boolean, env: Env, slug: string = env, signed = false, ownModule = false): ToolPreview {
   const choice: EndpointChoice = { slug, description: '', meta: null, refusal: null, readOnly: false, published: false, env, warning: null };
-  return toolPreview(tools, kind, dynamicTools, choice, signed);
+  return toolPreview(tools, kind, dynamicTools, choice, signed, ownModule);
 }
 
 /** Tool names as the kit lists them: "sql_list_schemas, sql_describe_table and sql_query". */

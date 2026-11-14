@@ -522,16 +522,22 @@ export class ConnectionNewPage {
   protected readonly choices = computed<EndpointChoice[]>(() =>
     endpointChoices(this.endpoints() ?? [], this.current()),
   );
+  /**
+   * A connector module that the person installed from a file serves the chosen type, one that GateRook's signed list
+   * doesn't pin: the core starts every tool of it in Approval, whatever modes it declares (`ToolPairs.initial`).
+   */
+  private readonly ownModule = computed(() => (this.card()?.module ?? this.typeDetail()?.type.module)?.signed === false);
   protected readonly previews = computed(() => {
     const card = this.card();
     const tools = this.configuredTools();
     const kind = card?.kind ?? this.typeDetail()?.type.kind ?? 'built-in';
     const dynamic = card ? card.tools === null : false;
     const signed = card?.signed ?? this.typeDetail()?.type.signed ?? false;
+    const ownModule = this.ownModule();
     const chosen = this.chosen();
     return this.choices()
       .filter((c) => !c.refusal && chosen.includes(c.slug))
-      .map((c) => ({ choice: c, preview: toolPreview(tools, kind, dynamic, c, signed) }));
+      .map((c) => ({ choice: c, preview: toolPreview(tools, kind, dynamic, c, signed, ownModule) }));
   });
   /** The type's tools that change data; their initial modes are shown before saving. */
   protected readonly mutatingTools = computed(() =>
@@ -642,7 +648,7 @@ export class ConnectionNewPage {
     const card = this.card();
     const kind = card?.kind ?? this.typeDetail()?.type.kind ?? 'built-in';
     const signed = card?.signed ?? this.typeDetail()?.type.signed ?? false;
-    return firstRunPreview(this.configuredTools(), kind, card ? card.tools === null : false, this.current().env, this.firstEndpointSlug(), signed);
+    return firstRunPreview(this.configuredTools(), kind, card ? card.tools === null : false, this.current().env, this.firstEndpointSlug(), signed, this.ownModule());
   });
   /** "sql_execute" in "Anything that changes data, like sql_execute, waits for your approval." */
   protected readonly firstMutating = computed(() => this.mutatingTools()[0] ?? null);
