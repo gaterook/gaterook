@@ -224,6 +224,10 @@ public final class JsonRpcPeer implements AutoCloseable {
       return this;
     }
 
+    /**
+     * The largest frame, without its newline, that this side reads and writes; {@link Gpp#MAX_FRAME_BYTES} unless
+     * set. A peer doesn't write what it wouldn't read, so both sides of a conversation use the same limit.
+     */
     public Options maxFrameBytes(int value) {
       maxFrameBytes = value;
       return this;
