@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -29,6 +30,7 @@ class JsonRpcPeerWriteTimeoutTest {
   /** The input of a process that stopped reading: a write waits until the process ends, then fails. */
   private static final class Unread extends OutputStream {
     private final CountDownLatch ended = new CountDownLatch(1);
+    private final CountDownLatch closed = new CountDownLatch(1);
     private final AtomicInteger writes = new AtomicInteger();
 
     @Override
@@ -45,6 +47,11 @@ class JsonRpcPeerWriteTimeoutTest {
         Thread.currentThread().interrupt();
       }
       throw new IOException("Broken pipe");
+    }
+
+    @Override
+    public void close() {
+      closed.countDown();
     }
 
     void end() {
@@ -76,6 +83,53 @@ class JsonRpcPeerWriteTimeoutTest {
       assertThat(out.writes.get()).as("frames handed to the stream").isEqualTo(1);
 
       assertTimeoutPreemptively(Duration.ofSeconds(5), peer::close);
+    } finally {
+      out.end();
+    }
+  }
+
+  /**
+   * Closing ends the conversation, so it waits for no frame: not for one the other side doesn't read, whatever time
+   * that frame still has. Nothing more is accepted, the input closes at once, and the stream closes when the write
+   * that waits in it ends.
+   */
+  @Test
+  void closingDoesNotWaitForAFrameTheOtherSideDoesNotRead() throws Exception {
+    Unread out = new Unread();
+    CountDownLatch inputClosed = new CountDownLatch(1);
+    InputStream in = new InputStream() {
+      @Override
+      public int read() {
+        return -1;
+      }
+
+      @Override
+      public void close() {
+        inputClosed.countDown();
+      }
+    };
+    // A write timeout long enough that a close which waited for the frame is seen to wait.
+    JsonRpcPeer peer = new JsonRpcPeer(in, out, (method, params, call) -> null,
+        JsonRpcPeer.Options.defaults().name("core").writeTimeout(Duration.ofSeconds(30)));
+    Thread sender = Thread.ofPlatform().daemon().start(() -> peer.notify("host/log", GppJson.object()));
+    try {
+      for (int i = 0; i < 500 && out.writes.get() == 0; i++) {
+        Thread.sleep(10);
+      }
+      assertThat(out.writes.get()).as("the frame waits in the stream").isEqualTo(1);
+
+      assertTimeoutPreemptively(Duration.ofSeconds(5), peer::close);
+
+      assertThat(inputClosed.getCount()).as("the input is closed").isZero();
+      assertThatThrownBy(() -> peer.request(Gpp.HOST_PING, GppJson.object()).get(Duration.ofSeconds(1)))
+          .isInstanceOf(JsonRpcPeer.PeerClosedException.class);
+      assertThat(out.closed.getCount()).as("the stream stays open while the frame waits in it").isEqualTo(1);
+
+      out.end();
+      assertThat(out.closed.await(5, TimeUnit.SECONDS)).as("the stream closed when the write ended").isTrue();
+      sender.join(5_000);
+      assertThat(sender.isAlive()).as("the sender of the frame is told").isFalse();
+      assertThat(out.writes.get()).as("frames handed to the stream").isEqualTo(1);
     } finally {
       out.end();
     }

@@ -81,6 +81,8 @@ public final class Gpp {
 
   // ── Error codes (report 16 §4.3) ────────────────────────────────────────────────────────────────────────────
 
+  /** A request that can't be taken: its id is the id of a request that still runs. */
+  public static final int INVALID_REQUEST = -32600;
   public static final int METHOD_NOT_FOUND = -32601;
   public static final int INVALID_PARAMS = -32602;
   public static final int INTERNAL_ERROR = -32603;
