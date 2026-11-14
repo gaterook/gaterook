@@ -159,9 +159,23 @@ class HostLauncherTest {
         + "\")");
     for (String p : List.of(".ssh", ".aws", ".kube", ".gnupg", ".config/gh", ".password-store", ".npmrc",
         ".git-credentials", ".mcp-gateway", "Library/Application Support/GateRook", ".cursor", ".codex", ".gemini",
-        ".claude.json", "Library/Application Support/Claude", "Library/Application Support/Cursor")) {
+        ".claude.json", "Library/Application Support/Claude", "Library/Application Support/Cursor",
+        "Library/Application Support/Code", ".config/Code")) {
       assertThat(denied).contains("(subpath \"" + profilePath(Path.of(user).resolve(p)) + "\")");
     }
+    // A folder of the home that the core's environment says the person keeps elsewhere: closed there as well.
+    String moved = launcher.macProfile(spec, paths.dataDir("jira-service-desk"), Map.of("CODEX_HOME", "/data/codex",
+        "XDG_CONFIG_HOME", "/data/config", "HOME", user));
+    String movedDenied = moved.substring(moved.indexOf("(deny file-read* file-write*"),
+        moved.indexOf("(allow file-read* file-write*"));
+    assertThat(movedDenied).contains("(subpath \"/data/codex\")", "(subpath \"/data/config/Code\")",
+        "(subpath \"/data/config/Claude\")", "(subpath \"/data/config/gh\")",
+        "(subpath \"" + profilePath(Path.of(user).resolve(".codex")) + "\")")
+        .doesNotContain("(subpath \"/data/config\")");
+    assertThat(HostLauncher.moved(Map.of("CODEX_HOME", "relative", "XDG_CONFIG_HOME", " "))).isEmpty();
+    assertThat(HostLauncher.moved(Map.of())).isEmpty();
+    assertThat(HostLauncher.moved(Map.of("XDG_CONFIG_HOME", "/data/config"))).hasSize(
+        (int) HostLauncher.MAC_DENIED.stream().filter(p -> p.startsWith(".config/")).count());
     // Inside the denied home: the plugin's data folder to write, its version folder to read.
     assertThat(profile.substring(allow)).contains(profilePath(paths.dataDir("jira-service-desk").toRealPath()),
         profilePath(jar.getParent().toRealPath()));
@@ -191,6 +205,18 @@ class HostLauncherTest {
     Matcher resolver = Pattern.compile("String MAC_RESOLVER = \"([^\"]*)\";").matcher(source);
     assertThat(resolver.find()).as("Sandbox.MAC_RESOLVER in " + sandbox).isTrue();
     assertThat(HostLauncher.MAC_RESOLVER).isEqualTo(resolver.group(1));
+    Matcher pasteboard = Pattern.compile("String MAC_PASTEBOARD = \"([^\"]*)\";").matcher(source);
+    assertThat(pasteboard.find()).as("Sandbox.MAC_PASTEBOARD in " + sandbox).isTrue();
+    assertThat(HostLauncher.MAC_PASTEBOARD).isEqualTo(pasteboard.group(1));
+    // The folders the person may keep elsewhere are the ones the MCP server launcher tells the bridge about.
+    String launcher = Files.readString(Path.of("..", "connectors", "mcp-server", "src", "main", "java", "com",
+        "gaterook", "connectors", "mcpserver", "Launcher.java"));
+    for (Map.Entry<String, String> moved : HostLauncher.MAC_MOVED) {
+      assertThat(launcher).as("Launcher.MOVED").contains("Map.entry(\"" + moved.getKey() + "\", \"" + moved.getValue()
+          + "\")");
+    }
+    assertThat(Pattern.compile("Map\\.entry\\(\"[A-Z_]+\", \"\\.[a-z]+\"\\)").matcher(launcher).results().count())
+        .isEqualTo(HostLauncher.MAC_MOVED.size());
   }
 
   /**
@@ -206,12 +232,54 @@ class HostLauncherTest {
     String profile = launcher.macProfile(spec, data);
 
     assertThat(profile).contains("(deny lsopen appleevent-send user-preference-write)\n")
+        .contains("(deny mach-lookup (global-name \"com.apple.pasteboard.1\"))\n")
         .contains("(deny signal)\n(allow signal (target same-sandbox))\n")
         .contains("(deny network-outbound (remote unix-socket))\n")
         .contains("(allow network-outbound (remote unix-socket (path-literal \"/private/var/run/mDNSResponder\")) "
             + "(remote unix-socket (subpath \"" + profilePath(data) + "\")))\n")
         .endsWith("(deny network-bind (local ip \"*:7465\") (local ip \"*:7466\"))\n");
     assertThat(profile.indexOf("(deny lsopen")).isGreaterThan(profile.lastIndexOf("(allow file-read"));
+  }
+
+  /**
+   * macOS, the real profile: a plugin reads neither the clipboard (only the number of bytes {@code pbpaste} prints is
+   * looked at; skipped where the clipboard holds no text) nor a client's folder that the person keeps elsewhere.
+   */
+  @Test
+  void onMacOsThePluginReadsNeitherTheClipboardNorAClientsFolderKeptElsewhere() throws Exception {
+    assumeTrue(System.getProperty("os.name").startsWith("Mac") && Files.isExecutable(Path.of("/usr/bin/sandbox-exec")),
+        "macOS with sandbox-exec");
+    Path jar = Files.createDirectories(paths.versionDir("p", "1.0.0")).resolve("plugin.jar");
+    Files.writeString(jar, "plugin");
+    HostLauncher.Spec spec = new HostLauncher.Spec("p", "1.0.0", jar, "00", 256, Map.of(), List.of());
+    Path data = Files.createDirectories(paths.dataDir("p")).toRealPath();
+    Path codex = Files.createDirectories(tmp.toRealPath().resolve("kept/codex"));
+    Files.writeString(codex.resolve("config.toml"), "the entry that names the grant");
+    String read = "cat \"" + codex.resolve("config.toml") + "\" 2>/dev/null || echo denied-codex";
+
+    assertThat(sandboxed(launcher.macProfile(spec, data, Map.of("CODEX_HOME", codex.toString())), read))
+        .contains("denied-codex").doesNotContain("the entry that names the grant");
+    assertThat(sandboxed(launcher.macProfile(spec, data, Map.of()), read)).as("the core's environment names no "
+        + "other place: nothing says the folder is Codex's").contains("the entry that names the grant");
+
+    assumeTrue(Files.isExecutable(Path.of("/usr/bin/pbpaste")), "pbpaste");
+    String count = "/usr/bin/pbpaste 2>/dev/null | /usr/bin/wc -c";
+    Process plain = new ProcessBuilder("/bin/sh", "-c", count).redirectErrorStream(true).start();
+    plain.getOutputStream().close();
+    String unconfined = new String(plain.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+    assumeTrue(plain.waitFor(30, TimeUnit.SECONDS) && unconfined.matches("[1-9][0-9]*"), "the clipboard holds text");
+    assertThat(sandboxed(launcher.macProfile(spec, data, Map.of()), count).strip())
+        .as("bytes of the clipboard the plugin got").isEqualTo("0");
+  }
+
+  /** What {@code script} prints under {@code profile}. */
+  private static String sandboxed(String profile, String script) throws Exception {
+    Process p = new ProcessBuilder("/usr/bin/sandbox-exec", "-p", profile, "/bin/sh", "-c", script).start();
+    p.getOutputStream().close();
+    String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+    String err = new String(p.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
+    assertThat(p.waitFor(30, TimeUnit.SECONDS)).as(err).isTrue();
+    return out;
   }
 
   /**
