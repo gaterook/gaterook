@@ -392,6 +392,9 @@ public class SecretService {
       }
       SecretOwners support = owners.get(owner.kind());
       boolean canTest = testBefore && support != null;
+      if (!canTest) {
+        endStoreLeases(secret);
+      }
       int next = masterKey.sealing(() -> writeTx.execute(s -> {
         SecretEntity locked = secrets.findById(id).orElseThrow(() -> new NoSuchSecretException(id));
         int number = nextVersion(locked);
@@ -407,6 +410,7 @@ public class SecretService {
       }
       Optional<SecretOwners.TestOutcome> outcome = support.testWithVersion(owner.id(), secret.getField(), next);
       if (outcome.isEmpty() || outcome.get().ok()) {
+        endStoreLeases(secret);
         writeTx.executeWithoutResult(s -> promote(secrets.findById(id).orElseThrow(), next, reason, described,
             "replaced", outcome.isPresent()));
         afterChange();
@@ -1111,6 +1115,25 @@ public class SecretService {
         null, secret.getOwnerKind() == SecretOwnerKind.CONNECTION ? label : null, null));
     // In this transaction: AFTER_COMMIT listeners (pools, ConnectionConfig.version) hear of it once it commits.
     publisher.publishEvent(new SecretVersionChanged(secret.getId(), owner(secret), secret.getField(), number));
+    if (secret.getOwnerKind() == SecretOwnerKind.STORE) {
+      // A store's sign-in: its client is made again from the new version by itself (StoreClients), but what the old
+      // sign-in read stays in the cache for up to five minutes, also when the new one may not read it.
+      String storeId = secret.getOwnerId();
+      afterCommit(() -> cache.evictStore(storeId));
+    }
+  }
+
+  /**
+   * The sign-in of an external store is about to change: the leases the store issued end there first, while its client
+   * still signs in as the identity that took them (best effort: Vault ends the others at their TTL), and the next call
+   * takes a new lease. Nothing is asked of a store inside a caller's transaction: a store's edit, the only caller that
+   * replaces a sign-in in one, ended the leases before it began.
+   */
+  private void endStoreLeases(SecretEntity secret) {
+    if (secret.getOwnerKind() == SecretOwnerKind.STORE
+        && !TransactionSynchronizationManager.isActualTransactionActive()) {
+      leases.revokeStore(secret.getOwnerId(), "its store's sign-in was replaced");
+    }
   }
 
   /**
