@@ -364,7 +364,7 @@ public final class HostLauncher {
     JsonRpcPeer peer = new JsonRpcPeer(process.getInputStream(), process.getOutputStream(),
         new HostInbound(instance, secrets, handles, pluginLog), JsonRpcPeer.Options.defaults()
             .name("host-" + spec.id()).maxIncoming(MAX_INCOMING).writeTimeout(WRITE_TIMEOUT)
-            .strayLine(line -> pluginLog.stderr("stdout(non-JSON): " + line)));
+            .strayLine(pluginLog::stray));
     HostProcess host = new HostProcess(spec.generation(), instance, process, peer, pluginLog, started);
     Thread.ofVirtual().name("host-stderr-" + spec.id()).start(() -> pumpStderr(process, pluginLog));
     peer.start();

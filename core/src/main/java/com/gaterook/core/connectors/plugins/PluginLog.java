@@ -37,9 +37,11 @@ final class PluginLog implements AutoCloseable {
   /**
    * What of the end of such a read is never kept: the start of a value the cut fell into lies there, and a password,
    * key or token is shorter than this. A full read still keeps {@link #MAX_LINE} characters in any script: its
-   * 16,384 bytes are 5,461 characters or more.
+   * 16,384 bytes are 5,461 characters or more. A read shorter than four times this loses its last quarter instead.
    */
   static final int EDGE = 1_024;
+  /** What the peer keeps of a stdout line that isn't a frame ({@code JsonRpcPeer}): its cut, before the core masks. */
+  static final int STRAY_CHARS = 200;
 
   private final Path file;
   private final Clock clock;
@@ -77,6 +79,14 @@ final class PluginLog implements AutoCloseable {
    */
   synchronized void stderr(String raw, boolean cut) {
     append("[stderr] ", raw, cut);
+  }
+
+  /**
+   * A line of the host's stdout that isn't a frame, as the peer hands it on: cut to {@value #STRAY_CHARS} characters
+   * there, before anything masked it, so a line of that length is taken as one that went on.
+   */
+  synchronized void stray(String line) {
+    append("[stderr] ", "stdout(non-JSON): " + line, line.length() >= STRAY_CHARS);
   }
 
   /** A note of the gateway itself in the log ("Started …", "Stopped after 15 min idle"). */
@@ -134,16 +144,16 @@ final class PluginLog implements AutoCloseable {
    * leave both ends of that value in the log.
    *
    * <p>Only up to {@link #MAX_READ} of a line is masked: a plugin's line can be megabytes, and masking it costs that
-   * much. A value may lie across that end, or across the end of what {@link #lines} read ({@code cut}), so what was
-   * read then ends in the masker's cut mark, which masks the start of a handed-out value before it, and its last
-   * {@link #EDGE} characters are never kept: the start of any other secret the cut fell into is among them.
+   * much. A value may lie across that end, or across the end of what the reader took ({@code cut}: {@link #lines},
+   * {@link #stray}), so what was read then ends in the masker's cut mark, which masks the start of a handed-out value
+   * before it, and its end is never kept ({@link #EDGE}): the start of any other secret the cut fell into is there.
    */
   private void append(String prefix, String read, boolean cut) {
     boolean wentOn = cut || read.length() > MAX_READ;
     String bounded = read.length() <= MAX_READ ? read : read.substring(0, MAX_READ);
     String text = masker.text(wentOn ? bounded + CUT : bounded, taint, MaskPolicy.SECRETS_ONLY).text();
     if (wentOn) {
-      text = text.substring(0, Math.max(0, text.length() - EDGE));
+      text = text.substring(0, Math.max(0, text.length() - Math.min(EDGE, bounded.length() / 4)));
     }
     String line = (prefix + text).replace('\n', ' ').replace('\r', ' ');
     if (wentOn || line.length() > MAX_LINE) {

@@ -121,6 +121,27 @@ class PluginLogTest {
   }
 
   /**
+   * A stdout line that isn't a frame reaches the log as the peer cut it, to 200 characters and before any masking:
+   * the start of a value that the cut fell into is not kept, and a shorter line is masked and kept whole.
+   */
+  @Test
+  void aStrayStdoutLineCutByThePeerKeepsNoStartOfAValue() throws Exception {
+    String secret = "cnryS-stray-secret-0042";
+    Path file = tmp.resolve("stray.log");
+    try (PluginLog log = new PluginLog(file, Clock.systemUTC())) {
+      log.taint(secret);
+      String banner = "native banner ";
+      for (int before : new int[] {4, 6, 12}) {
+        log.stray(banner + "x".repeat(PluginLog.STRAY_CHARS - banner.length() - before) + secret.substring(0, before));
+      }
+      log.stray("short line with " + secret);
+      String written = Files.readString(file);
+      assertThat(written).contains("[stderr] stdout(non-JSON): native banner xxx",
+          "[stderr] stdout(non-JSON): short line with ‹masked›\n").doesNotContain("cnry");
+    }
+  }
+
+  /**
    * What is kept of a long line doesn't depend on its script. The end of a cut read is never kept, but that end is
    * short enough to leave a whole kept line of characters that take three bytes each.
    */
