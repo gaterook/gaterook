@@ -76,6 +76,10 @@ export function toLines(segments: readonly ActionSegment[], language: string | n
   });
 }
 
+/**
+ * A text as one segment, exactly as it is: nothing in it is inspected. Text shown to a person goes through
+ * `escapeHidden` or `inspectPlain` (unicode.ts) instead, as `<gw-code-block [text]>` does.
+ */
 export function textSegments(text: string): ActionSegment[] {
   return text ? [{ t: 'text', v: text }] : [];
 }

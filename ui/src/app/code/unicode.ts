@@ -11,6 +11,7 @@ const NAMES: Record<number, string> = {
   0x0020: 'trailing space',
   0x00a0: 'no-break space',
   0x00ad: 'soft hyphen',
+  0x034f: 'combining grapheme joiner',
   0x061c: 'Arabic letter mark',
   0x115f: 'Hangul choseong filler',
   0x1160: 'Hangul jungseong filler',
@@ -50,6 +51,7 @@ const NAMES: Record<number, string> = {
   0x2067: 'right-to-left isolate',
   0x2068: 'first strong isolate',
   0x2069: 'pop directional isolate',
+  0x2800: 'braille pattern blank',
   0x3000: 'ideographic space',
   0x3164: 'Hangul filler',
   0xfeff: 'zero width no-break space',
@@ -80,10 +82,17 @@ function invisibleName(cp: number): string {
   if (known) return known;
   // Tag characters spell ASCII nobody sees ("ASCII smuggling"): the title says which letter each one hides.
   if (cp >= 0xe0020 && cp <= 0xe007e) return `tag character ${cp === 0xe0020 ? 'space' : String.fromCodePoint(cp - 0xe0000)}`;
+  // Variation selectors 1–16 and 17–256 only pick how the character before them is drawn.
+  if (cp >= 0xfe00 && cp <= 0xfe0f) return `variation selector-${cp - 0xfe00 + 1}`;
+  if (cp >= 0xe0100 && cp <= 0xe01ef) return `variation selector-${cp - 0xe0100 + 17}`;
   const ch = String.fromCodePoint(cp);
   if (/\p{Cc}/u.test(ch)) return 'control character';
   if (/\p{Zs}/u.test(ch)) return 'space';
   if (/\p{Cf}/u.test(ch)) return 'format character';
+  if (MARK.test(ch)) return 'combining mark';
+  if (/\p{Co}/u.test(ch)) return 'private-use character';
+  if (/\p{Cs}/u.test(ch)) return 'unpaired surrogate';
+  if (/\p{Cn}/u.test(ch)) return 'unassigned code point';
   return 'invisible character';
 }
 
@@ -109,30 +118,65 @@ export function escapeOf(cp: number): string {
   return `‹U+${cp.toString(16).toUpperCase().padStart(4, '0')}›`;
 }
 
-const INVISIBLE_CATEGORY = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+// The general categories the server reads with `Character.getType`: control, format, line and paragraph separator,
+// unassigned, private use and surrogate. Which code points are assigned follows the Unicode version of each runtime.
+const INVISIBLE_CATEGORY = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cn}\p{Co}\p{Cs}]/u;
 const SPACE_SEPARATOR = /\p{Zs}/u;
 const LETTER = /\p{L}/u;
+const LETTER_OR_DIGIT = /[\p{L}\p{Nd}]/u;
+const MARK = /\p{M}/u;
+const OTHER_SYMBOL = /\p{So}/u;
+
+/** Unicode's Default_Ignorable_Code_Point, drawn as nothing: the ranges of `ActionInspector.defaultIgnorable()`. */
+function defaultIgnorable(cp: number): boolean {
+  return (
+    cp === 0x00ad ||
+    cp === 0x034f ||
+    cp === 0x061c ||
+    (cp >= 0x115f && cp <= 0x1160) ||
+    (cp >= 0x17b4 && cp <= 0x17b5) ||
+    (cp >= 0x180b && cp <= 0x180f) ||
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x202a && cp <= 0x202e) ||
+    (cp >= 0x2060 && cp <= 0x206f) ||
+    cp === 0x3164 ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    cp === 0xfeff ||
+    cp === 0xffa0 ||
+    (cp >= 0xfff0 && cp <= 0xfff8) ||
+    (cp >= 0x1bca0 && cp <= 0x1bca3) ||
+    (cp >= 0x1d173 && cp <= 0x1d17a) ||
+    (cp >= 0xe0000 && cp <= 0xe0fff)
+  );
+}
 
 /**
- * Whether a person can't see `cp`: the exact mirror of the server's `ActionInspector.invisible()` — control, format,
- * line and paragraph separator characters (tab, bidi controls, zero-width, BOM, tag characters), every space but
- * U+0020 (no-break and narrow spaces), the soft hyphen, the invisible operators U+2060–2064 and the Hangul fillers
- * (letters by category, blank on screen). Only `\n` is a line break, never escaped.
+ * Whether a person can't see `cp`: the mirror of the server's `ActionInspector.invisible(cp)` — control, format, line
+ * and paragraph separator characters (tab, bidi controls, zero-width, BOM), every space but U+0020 (no-break and
+ * narrow spaces), unassigned, private-use and surrogate code points, every default-ignorable code point (the soft
+ * hyphen, the combining grapheme joiner, variation selectors, tag characters, the Hangul fillers) and the blank
+ * braille pattern. Only `\n` is a line break, never escaped.
  */
 export function isInvisible(cp: number): boolean {
   if (cp === 0x0a) return false;
   const ch = String.fromCodePoint(cp);
-  return (
-    INVISIBLE_CATEGORY.test(ch) ||
-    (SPACE_SEPARATOR.test(ch) && cp !== 0x20) ||
-    cp === 0x00ad ||
-    (cp >= 0x2060 && cp <= 0x2064) ||
-    cp === 0xfeff ||
-    cp === 0x115f ||
-    cp === 0x1160 ||
-    cp === 0x3164 ||
-    cp === 0xffa0
-  );
+  return INVISIBLE_CATEGORY.test(ch) || (SPACE_SEPARATOR.test(ch) && cp !== 0x20) || defaultIgnorable(cp) || cp === 0x2800;
+}
+
+/** A combining mark (nonspacing, enclosing or spacing): it is drawn on the character before it. */
+function isMark(cp: number): boolean {
+  return MARK.test(String.fromCodePoint(cp));
+}
+
+/**
+ * {@link isInvisible}, and a combining mark with no letter or digit to sit on, as the server's
+ * `ActionInspector.invisible(cp, base)` has it: after a space, a quote or `#` it draws next to nothing. A text or
+ * emoji presentation selector (U+FE0E, U+FE0F) right after a symbol only picks how the symbol is drawn. `base` is the
+ * last code point before `cp` that is not a combining mark, -1 at the start of the text.
+ */
+export function isHidden(cp: number, base: number): boolean {
+  if (cp === 0xfe0e || cp === 0xfe0f) return base < 0 || !OTHER_SYMBOL.test(String.fromCodePoint(base));
+  return isInvisible(cp) || (isMark(cp) && (base < 0 || !LETTER_OR_DIGIT.test(String.fromCodePoint(base))));
 }
 
 /** A non-ASCII letter (`Character.isLetter(cp) && cp > 0x7f` on the server): it can pass for a Latin one. */
@@ -148,34 +192,72 @@ export function isConfusable(cp: number): boolean {
  * never hide one. `\r` right before `\n` is part of the line break, as on the server.
  */
 export function inspectPlain(text: string): ActionSegment[] {
-  const out: ActionSegment[] = [];
-  let run = '';
-  const flush = () => {
-    if (run) out.push({ t: 'text', v: run });
-    run = '';
-  };
-  const chars = Array.from(text);
-  for (let i = 0; i < chars.length; i++) {
-    const ch = chars[i];
-    const cp = ch.codePointAt(0) ?? 0;
-    const lineBreak = cp === 0x0a || (cp === 0x0d && chars[i + 1] === '\n');
-    if (!lineBreak && (isInvisible(cp) || (cp === 0x20 && trailingSpace(chars, i)))) {
-      flush();
-      out.push({ t: 'invisible', v: escapeOf(cp) });
-    } else if (!lineBreak && isConfusable(cp)) {
-      flush();
-      out.push({ t: 'confusable', v: ch });
-    } else {
-      run += ch;
-    }
-  }
-  flush();
-  return out;
+  return segmented(text, true);
 }
 
-/** A space is trailing when only spaces follow it before a line break or the end (the server's rule). */
-function trailingSpace(chars: readonly string[], at: number): boolean {
-  let j = at;
-  while (j < chars.length && chars[j] === ' ') j++;
-  return j >= chars.length || chars[j] === '\n' || chars[j] === '\r';
+/**
+ * Segments a whole text that is data rather than an action: a result, a log, an error or a snippet that a code block
+ * shows as plain text. What can't be seen at all or reorders the text becomes an escape, by the same list as
+ * {@link inspectPlain}: bidi controls, zero-width and tag characters, control characters, spaces other than U+0020,
+ * a combining mark with nothing to sit on. What lays such a text out stays as it is — tabs, spaces at the end of a
+ * line — and so do letters of every script, which are ordinary there: a text without hidden characters is shown,
+ * and copied, exactly as it is.
+ */
+export function escapeHidden(text: string): ActionSegment[] {
+  return segmented(text, false);
+}
+
+/**
+ * `action`: the text is (part of) an action, where tabs, trailing spaces and non-ASCII letters are marked too.
+ *
+ * One pass over the text by code point, with the plain runs cut out of it as they are: a code block hands whole
+ * results and logs to it, so nothing is built character by character.
+ */
+function segmented(text: string, action: boolean): ActionSegment[] {
+  const out: ActionSegment[] = [];
+  // Where the plain text not yet written out starts.
+  let run = 0;
+  const flush = (end: number): void => {
+    if (end > run) out.push({ t: 'text', v: text.slice(run, end) });
+  };
+  const mark = (t: 'invisible' | 'confusable', v: string, from: number, to: number): void => {
+    flush(from);
+    out.push({ t, v });
+    run = to;
+  };
+  // The last code point that is not a combining mark: what a mark after it sits on.
+  let base = -1;
+  let i = 0;
+  while (i < text.length) {
+    const cp = text.codePointAt(i) ?? 0;
+    const next = i + (cp > 0xffff ? 2 : 1);
+    if (cp > 0x20 && cp < 0x7f) {
+      // Printable ASCII, most of any text: never hidden, never a mark.
+      base = cp;
+      i = next;
+      continue;
+    }
+    if (cp === 0x20) {
+      // A run of spaces is read once: it is trailing when only a line break or the end follows (the server's rule).
+      let end = i;
+      while (end < text.length && text.charCodeAt(end) === 0x20) end++;
+      const after = end < text.length ? text.charCodeAt(end) : null;
+      if (action && (after === null || after === 0x0a || after === 0x0d)) {
+        flush(i);
+        for (let k = i; k < end; k++) out.push({ t: 'invisible', v: escapeOf(cp) });
+        run = end;
+      }
+      base = cp;
+      i = end;
+      continue;
+    }
+    const lineBreak = cp === 0x0a || (cp === 0x0d && text.charCodeAt(next) === 0x0a);
+    const layout = lineBreak || (!action && cp === 0x09);
+    if (!layout && isHidden(cp, base)) mark('invisible', escapeOf(cp), i, next);
+    else if (action && !lineBreak && isConfusable(cp)) mark('confusable', text.slice(i, next), i, next);
+    if (!isMark(cp)) base = cp;
+    i = next;
+  }
+  flush(text.length);
+  return out;
 }

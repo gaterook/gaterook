@@ -23,6 +23,7 @@ import { Env } from '../../../core/api/types';
 import { duration } from '../../../core/time/time-format';
 import { TimeService } from '../../../core/time/time.service';
 import { GwCodeBlock } from '../../../code/code-block';
+import { repeatedJsonKeys } from '../../../code/pretty-json';
 import { SqlDialect } from '../../../code/sql-lexer';
 import { GwDiff } from '../../../code/diff';
 import { ActivationGuard } from '../../activation-guard';
@@ -47,6 +48,7 @@ import {
   hiddenWarning,
   historySteps,
   markedParts,
+  repeatedKeysWarning,
   requestState,
   statusBadge,
   tokenText,
@@ -193,6 +195,15 @@ export class GwApprovalRequest {
     return `${r.tool} · ${target}`;
   });
   protected readonly hidden = computed(() => hiddenWarning(this.action()?.segments ?? []));
+  /** A JSON action, or an HTTP request's JSON body, that holds a key more than once inside one object. */
+  protected readonly repeatedKeys = computed(() => {
+    const a = this.action();
+    return a && !a.diff ? repeatedKeysWarning(repeatedJsonKeys(a.segments, a.language)) : null;
+  });
+  /** The warnings above the action that are read with it: about hidden characters, about repeated keys. */
+  protected readonly actionWarnings = computed(
+    () => [this.hidden() ? `${this.uid}-warning` : null, this.repeatedKeys() ? `${this.uid}-keys` : null].filter(Boolean).join(' ') || null,
+  );
   /** What the server's inspector found in the texts shown with the action: the target, Impact, warnings, the note. */
   protected readonly detailsHidden = computed(() => detailsWarning(this.r()));
   /** Hidden or look-alike characters anywhere in the request: in the action or in what is shown with it. */

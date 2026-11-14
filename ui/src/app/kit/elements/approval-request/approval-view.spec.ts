@@ -11,6 +11,7 @@ import {
   hiddenWarning,
   historySteps,
   markedParts,
+  repeatedKeysWarning,
   requestState,
   statusBadge,
   tokenText,
@@ -83,6 +84,40 @@ describe('approval-request view', () => {
     );
     expect(w.body.filter((p) => p.mono).map((p) => p.text)).toEqual(['‹U+202E›', 'о', 'оrders']);
     expect(hiddenWarning([{ t: 'text', v: 'SELECT 1' }])).toBeNull();
+  });
+
+  it('names the keys an object repeats, each as the text writes it', () => {
+    const one = repeatedKeysWarning([{ spellings: ['"amount"'], times: 2 }])!;
+    expect(one.title).toBe('Contains 1 repeated key');
+    expect(words(one.body)).toBe(
+      '"amount" appears 2 times in one object. The service that receives it may use another value than the one you read: some take the first, some the last. Deny unless you expected it.',
+    );
+    expect(one.body.filter((p) => p.mono).map((p) => p.text)).toEqual(['"amount"']);
+
+    const spelled = repeatedKeysWarning([
+      { spellings: ['"id"', String.raw`"\u0069d"`], times: 2 },
+      { spellings: ['"status"'], times: 3 },
+    ])!;
+    expect(spelled.title).toBe('Contains 2 repeated keys');
+    expect(words(spelled.body)).toBe(
+      String.raw`"id" and "\u0069d" are the same key in one object; "status" appears 3 times in one object. The service that receives them may use another value than the one you read: some take the first, some the last. Deny unless you expected them.`,
+    );
+    expect(spelled.body.filter((p) => p.mono).map((p) => p.text)).toEqual(['"id"', String.raw`"\u0069d"`, '"status"']);
+    expect(repeatedKeysWarning([])).toBeNull();
+  });
+
+  it('names three repeated keys, counts the rest, and cuts a long key', () => {
+    const key = (name: string) => ({ spellings: [`"${name}"`], times: 2 });
+    const w = repeatedKeysWarning([key('a'), key('b'), key('c'), key('d'), key('x'.repeat(100))])!;
+    expect(w.title).toBe('Contains 5 repeated keys');
+    expect(words(w.body)).toContain('"c" appears 2 times in one object; 2 more keys are repeated too. The service');
+    const long = repeatedKeysWarning([key('x'.repeat(100))])!;
+    expect(long.body[0]).toEqual({ text: `"${'x'.repeat(47)}…`, mono: true });
+    // One key written in five ways: three spellings are shown, the rest counted.
+    const spelled = repeatedKeysWarning([{ spellings: ['"a1"', '"a2"', '"a3"', '"a4"', '"a5"'], times: 5 }])!;
+    expect(words(spelled.body)).toContain('"a1", "a2", "a3" and 2 more spellings are the same key in one object.');
+    expect(spelled.body.filter((p) => p.mono)).toHaveLength(3);
+    expect(words(repeatedKeysWarning([key('a'), key('b'), key('c'), key('d')])!.body)).toContain('; 1 more key is repeated too.');
   });
 
   describe('the texts shown with the action', () => {

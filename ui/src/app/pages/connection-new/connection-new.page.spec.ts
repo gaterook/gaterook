@@ -938,6 +938,33 @@ describe('connection-specific tool preview', () => {
     expect(text(p.q('#pv-rows .gw-card__description'))).toBe('2 tools · 2 read only');
   });
 
+  /** A type that a connector module adds: the person's own, installed from a file, unless GateRook's list pins it. */
+  function ordersModule(signed: boolean): void {
+    const module = { id: 'shop', version: '1.2.0', state: 'ready', step: null, sizeBytes: 2_700_000, installed: true, message: null, signed, listedVersion: null };
+    core.catalog = { groups: [{ name: 'Databases', cards: [{ ...structuredClone(CATALOG.groups[0].cards[0]),
+      type: 'orders', name: 'Orders', kind: 'built-in', version: '1.0.0', connections: 0, module,
+    }] }], installed: [] };
+    core.spec = { ...structuredClone(SPEC), type: 'orders', name: 'Orders' };
+  }
+
+  const previewModes = (p: Awaited<ReturnType<typeof open>>) => Array.from(p.el.querySelectorAll('#pv-rows .gw-tool-policy-list__row'))
+    .map((r) => [text(r.querySelector('code')), text(r.querySelector('.gw-mode'))]);
+
+  it('previews the tools of the person’s own module as the core starts them: every one in Approval, not by the modes it declares', async () => {
+    ordersModule(false);
+    const p = await open('/connections/new#step-4');
+    expect(core.toolRequests.at(-1)).toMatchObject({ type: 'orders' });
+    expect(text(p.q('#pv-rows .gw-card__description'))).toBe('3 tools · 3 approval');
+    expect(previewModes(p)).toEqual([['sql_list_schemas', 'Approval'], ['sql_query', 'Approval'], ['sql_execute', 'Approval']]);
+  });
+
+  it('previews the reads of one of GateRook’s own modules in Read only, as a built-in type', async () => {
+    ordersModule(true);
+    const p = await open('/connections/new#step-4');
+    expect(text(p.q('#pv-rows .gw-card__description'))).toBe('3 tools · 2 read only · 1 approval');
+    expect(previewModes(p)).toEqual([['sql_list_schemas', 'Read only'], ['sql_query', 'Read only'], ['sql_execute', 'Approval']]);
+  });
+
   it('does not substitute a category tool list when discovery fails and allows retry', async () => {
     cloudLogging();
     core.configuredTools = new ApiError('server', 503, { detail: 'Tool metadata is temporarily unavailable.' });
@@ -1522,6 +1549,163 @@ describe('Add connection: wizard', () => {
     expect(p.q('#module-download')).toBeNull();
     expect(text(p.q('#step-2-title'))).toBe('Configure Cassandra');
     expect(document.getElementById('cf-connection-host')).not.toBeNull();
+  });
+
+  describe('a connector module that arrives after another card was chosen', () => {
+    /** PostgreSQL, built in, beside Cassandra, whose module downloads when it is chosen. */
+    function postgresAndCassandra(): void {
+      const module = { id: 'cassandra', version: '1.0.0', state: 'available', step: null, sizeBytes: 9_871_234, installed: false, message: null };
+      core.catalog = { groups: [{ name: 'Databases', cards: [
+        structuredClone(CATALOG.groups[0].cards[0]),
+        { ...structuredClone(CATALOG.groups[0].cards[0]), type: 'cassandra', name: 'Cassandra', kind: 'built-in', version: '1.0.0', tools: 3, connections: 0, module },
+      ] }], installed: [] };
+    }
+
+    const cassandraForm = (): ConnectionFormSpec => ({ ...structuredClone(SPEC), type: 'cassandra', name: 'Cassandra' });
+    const value = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value;
+
+    /** Cassandra chosen: Configure waits for its module. Returns what lets the download end, well or not. */
+    async function waitingForCassandra(p: Awaited<ReturnType<typeof open>>) {
+      p.q<HTMLInputElement>('#step-1 input[value="cassandra"]')!.click();
+      await p.settle();
+      p.button('Continue').click();
+      await p.settle();
+      expect(text(p.q('#module-download'))).toContain('Downloading Cassandra');
+    }
+
+    /** PostgreSQL instead: its form is here at once, and the person starts to fill it in. */
+    async function fillPostgres(p: Awaited<ReturnType<typeof open>>) {
+      core.pendingForm = null;
+      p.q<HTMLInputElement>('#step-1 input[value="postgres"]')!.click();
+      await p.settle();
+      p.button('Continue').click();
+      await p.settle();
+      expect(p.q('#module-download')).toBeNull();
+      expect(text(p.q('#step-2-title'))).toBe('Configure PostgreSQL');
+      await p.type('cf-name', 'orders-db');
+      await p.type('cf-connection-host', 'db.dev.internal');
+    }
+
+    const stillPostgres = (p: Awaited<ReturnType<typeof open>>) => {
+      expect(p.visible()).toEqual(['step-2']);
+      expect(text(p.q('#step-2-title'))).toBe('Configure PostgreSQL');
+      expect(value('cf-name')).toBe('orders-db');
+      expect(value('cf-connection-host')).toBe('db.dev.internal');
+      expect(p.q('#module-download')).toBeNull();
+      expect(p.q('#step-2 .gw-alert--danger')).toBeNull();
+    };
+
+    it('keeps the form the person is filling in when the download ends', async () => {
+      postgresAndCassandra();
+      let arrive!: (spec: ConnectionFormSpec) => void;
+      core.pendingForm = new Promise((done) => { arrive = done; });
+      const p = await open();
+      await waitingForCassandra(p);
+
+      p.page().go(1);
+      await p.settle();
+      await fillPostgres(p);
+
+      arrive(cassandraForm());
+      await p.settle();
+      stillPostgres(p);
+    });
+
+    it('keeps it when the download fails', async () => {
+      postgresAndCassandra();
+      let fail!: (error: unknown) => void;
+      core.pendingForm = new Promise((_, refuse) => { fail = refuse; });
+      const p = await open();
+      await waitingForCassandra(p);
+
+      p.page().go(1);
+      await p.settle();
+      await fillPostgres(p);
+
+      fail(new ApiError('not-found', 404, { title: 'Connector not found', detail: 'There is no connector type cassandra.' }));
+      await p.settle();
+      stillPostgres(p);
+    });
+
+    it('keeps the form of a wizard opened again by a link', async () => {
+      postgresAndCassandra();
+      let arrive!: (spec: ConnectionFormSpec) => void;
+      core.pendingForm = new Promise((done) => { arrive = done; });
+      const p = await open();
+      await waitingForCassandra(p);
+
+      // A link to Add connection for PostgreSQL: the same page starts over.
+      core.pendingForm = null;
+      await p.harness.navigateByUrl('/connections/new?type=postgres');
+      await p.settle();
+      expect(p.visible()).toEqual(['step-1']);
+      await fillPostgres(p);
+
+      arrive(cassandraForm());
+      await p.settle();
+      stillPostgres(p);
+    });
+
+    it('shows the form already here at once when the person returns to its card, without the other card’s download', async () => {
+      postgresAndCassandra();
+      const p = await open();
+      p.button('Continue').click();
+      await p.settle();
+      await p.type('cf-name', 'orders-db');
+      await p.type('cf-connection-host', 'db.dev.internal');
+
+      // Back to Cassandra, whose module starts to download; then back again to PostgreSQL before it is here.
+      let arrive!: (spec: ConnectionFormSpec) => void;
+      core.pendingForm = new Promise((done) => { arrive = done; });
+      p.page().go(1);
+      await p.settle();
+      await waitingForCassandra(p);
+      p.page().go(1);
+      await p.settle();
+      core.pendingForm = null;
+      p.q<HTMLInputElement>('#step-1 input[value="postgres"]')!.click();
+      await p.settle();
+      p.button('Continue').click();
+      await p.settle();
+      expect(text(p.q('#step-2-title'))).toBe('Configure PostgreSQL');
+      expect(p.q('#module-download')).toBeNull();
+      expect(document.getElementById('cf-connection-host')).not.toBeNull();
+
+      arrive(cassandraForm());
+      await p.settle();
+      expect(text(p.q('#step-2-title'))).toBe('Configure PostgreSQL');
+      expect(document.getElementById('cf-connection-host')).not.toBeNull();
+      expect(p.q('#module-download')).toBeNull();
+    });
+  });
+
+  it('drops the read that follows a save when the page has opened another connection by then', async () => {
+    const p = await open('/connections/dev-db');
+    const value = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value;
+    expect(value('cf-connection-host')).toBe('db.dev.internal');
+    // The read of the saved connection is slow.
+    let answer!: (detail: ConnectionDetail) => void;
+    vi.mocked(TestBed.inject(ConnectionsApi).get).mockImplementationOnce(() => new Promise((done) => { answer = done; }));
+    p.button('Save changes').click();
+    await p.settle();
+    expect(core.updates).toHaveLength(1);
+    expect(core.updates[0]).toMatchObject({ version: 3 });
+
+    // Meanwhile a link opens another connection on the same page.
+    core.detail = { ...structuredClone(DETAIL), name: 'reports-db', version: 7,
+      config: { connection: { host: 'reports.dev.internal', port: 5432, database: 'reports', sslMode: 'verify-full' }, credentials: { user: 'report_ro' } } } as ConnectionDetail;
+    await p.harness.navigateByUrl('/connections/reports-db');
+    await p.settle();
+    expect(value('cf-connection-host')).toBe('reports.dev.internal');
+
+    answer({ ...structuredClone(DETAIL), version: 4 });
+    await p.settle();
+    expect(value('cf-connection-host')).toBe('reports.dev.internal');
+    // What reports-db saves next is its own settings with its own version, not those dev-db has now.
+    p.button('Save changes').click();
+    await p.settle();
+    expect(core.updates).toHaveLength(2);
+    expect(core.updates[1]).toMatchObject({ version: 7, config: { connection: { host: 'reports.dev.internal' } } });
   });
 
   it('shows the types of GateRook’s modules as soon as the core has their list, while the page is open', async () => {
