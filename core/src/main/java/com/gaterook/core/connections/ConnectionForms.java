@@ -40,6 +40,15 @@ public final class ConnectionForms {
   }
 
   /**
+   * The password fields of the login a concrete user field belongs to ({@code /credentials/user} →
+   * {@code /credentials/password}; {@code /accounts/2/user} → {@code /accounts/2/password}).
+   */
+  public static List<String> loginPasswordFields(JsonNode configSchema, String userField) {
+    if (configSchema == null || userField == null || userField.lastIndexOf('/') < 0) return List.of();
+    return SecretFields.loginSecretsOf(SecretFields.templates(configSchema), userField);
+  }
+
+  /**
    * Where a config sends its credentials, in the list's words ({@code db.dev.internal:5432/app}, the form's default
    * port included): never user info, a query or a fragment. Empty when the config names no target.
    */
