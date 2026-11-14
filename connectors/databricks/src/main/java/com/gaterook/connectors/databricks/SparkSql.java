@@ -13,6 +13,7 @@ import java.util.Set;
  * {@code `…`} names with doubled backticks, {@code --} line comments, block comments and {@code /*+ … *}{@code /}
  * hints, so a semicolon or a keyword inside a string, a name or a comment is neither. Whatever this can't read with
  * certainty is {@link Kind#UNREADABLE}, and a call refuses it: an open quote or comment, a comment inside a comment, a
+ * hint that doesn't close with every quote and name in it closed (or that holds a comment or a semicolon), a
  * backslash in a raw or double-quoted string (readers disagree on what it does there), a {@code $} outside a string
  * (bodies of Python functions), {@code ${…}} (Spark replaces it before it reads the statement) and a control character.
  *
@@ -528,8 +529,25 @@ final class SparkSql {
         continue;
       }
       if (c == '/' && i + 2 < n && sql.charAt(i + 1) == '*' && sql.charAt(i + 2) == '+') {
-        // A hint: its contents are tokens, its */ two symbols.
-        i += 3;
+        // A hint. Spark reads its contents as tokens up to */, so whatever is open at that */ (a quote, a quoted
+        // name, a comment) would run on past it there, while a reader that ends a hint at its first */ would stop.
+        // A hint is read only when it closes with nothing open: then both readings are the same tokens.
+        int close = sql.indexOf("*/", i + 3);
+        if (close < 0) {
+          return new Scan(tokens, statements, parameters, "A hint isn't closed.");
+        }
+        String hint = sql.substring(i + 3, close);
+        if (hint.contains("/*") || hint.contains("--") || hint.indexOf(';') >= 0) {
+          return new Scan(tokens, statements, parameters, "A comment or a semicolon inside a hint isn't analyzed.");
+        }
+        Scan inside = scan(hint);
+        if (inside.problem() != null) {
+          return new Scan(tokens, statements, parameters, "Inside a hint: " + inside.problem());
+        }
+        tokens.addAll(inside.tokens());
+        parameters.addAll(inside.parameters());
+        pending = pending || !inside.tokens().isEmpty();
+        i = close + 2;
         continue;
       }
       if (c == '/' && i + 1 < n && sql.charAt(i + 1) == '*') {

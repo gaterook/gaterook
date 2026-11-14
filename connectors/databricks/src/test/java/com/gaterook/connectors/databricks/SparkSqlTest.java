@@ -33,6 +33,10 @@ class SparkSqlTest {
         Arguments.of("SELECT \"it's; fine\", 'a\\\\b;c\\td', r'C:/x' FROM t", Kind.READ, "SELECT"),
         Arguments.of("SELECT /*+ BROADCAST(s) */ o.id FROM main.sales.orders o JOIN main.sales.staging s ON "
             + "o.id = s.id", Kind.READ, "SELECT"),
+        // A hint whose quotes and names close inside it reads the same however its end is found.
+        Arguments.of("SELECT /*+ REPARTITION(4, `key col`), NOTE('a', \"b\") */ id FROM main.sales.orders",
+            Kind.READ, "SELECT"),
+        Arguments.of("SELECT /*+*/ 1", Kind.READ, "SELECT"),
         Arguments.of("SELECT amount::DECIMAL(12,2), raw:owner FROM t WHERE id = :id", Kind.READ, "SELECT"),
         Arguments.of("SELECT `read_files` FROM t", Kind.READ, "SELECT"),
         // Changes.
@@ -128,6 +132,15 @@ class SparkSqlTest {
         Arguments.of("SELECT 1; DELETE FROM main.sales.orders", Kind.FORBIDDEN, "script"),
         // What can't be read with certainty.
         Arguments.of("SELECT 'open", Kind.UNREADABLE, "statement"),
+        // A hint must close with nothing open in it: what is open at its */ ends in another place for a reader
+        // that takes the hint as tokens than for one that takes it as a comment.
+        Arguments.of("SELECT /*+ BROADCAST(s) id FROM t", Kind.UNREADABLE, "statement"),
+        Arguments.of("SELECT /*+ NOTE(\"a */ id FROM t -- \"", Kind.UNREADABLE, "statement"),
+        Arguments.of("SELECT /*+ NOTE('a */ id FROM t -- '", Kind.UNREADABLE, "statement"),
+        Arguments.of("SELECT /*+ NOTE(`a */ id FROM t -- `", Kind.UNREADABLE, "statement"),
+        Arguments.of("SELECT /*+ A -- b */ id FROM t", Kind.UNREADABLE, "statement"),
+        Arguments.of("SELECT /*+ A /* b */ id FROM t", Kind.UNREADABLE, "statement"),
+        Arguments.of("SELECT /*+ A; B */ id FROM t", Kind.UNREADABLE, "statement"),
         Arguments.of("SELECT 1 /* open", Kind.UNREADABLE, "statement"),
         Arguments.of("SELECT 1 /* outer /* inner */ ; DROP TABLE t */", Kind.UNREADABLE, "statement"),
         Arguments.of("SELECT r'a\\'; DROP TABLE t; --'", Kind.UNREADABLE, "statement"),
