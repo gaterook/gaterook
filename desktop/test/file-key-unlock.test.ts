@@ -40,6 +40,40 @@ describe('explicit OS-key-store unlock', () => {
     assert.equal((await gate.prepare()).fileKey, null);
   });
 
+  it('hands a helper core the session key without asking the OS, waiting or publishing a state', async () => {
+    let calls = 0;
+    const { gate, states } = setup(async () => { calls++; return keyPlan(); });
+    assert.equal(gate.unlocked(), null, 'nothing was unlocked yet');
+    assert.equal(gate.state(), null, 'and asking for the key requires no unlock');
+    const pending = gate.prepare();
+    assert.equal(gate.unlocked(), null, 'the person has not unlocked yet');
+    assert.equal(calls, 0);
+    await gate.unlock();
+    (await pending).fileKey!.fill(0); // the bootstrap writer zeroes its copy
+    const published = states.length;
+    const copy = gate.unlocked();
+    assert.deepEqual(copy, { fileKey: Buffer.alloc(32, 7), protection: 'os', note: null });
+    copy!.fileKey!.fill(0);
+    assert.deepEqual(gate.unlocked()?.fileKey, Buffer.alloc(32, 7), 'every caller gets a copy of its own');
+    assert.equal(calls, 1);
+    assert.equal(states.length, published);
+    assert.equal(gate.state(), null);
+    gate.close();
+    assert.equal(gate.unlocked(), null);
+  });
+
+  it('has no session key to hand out when the unlock gave none', async () => {
+    let calls = 0;
+    const { gate, states } = setup(async () => { calls++; return { fileKey: null, protection: 'off', note: 'the protected key is missing' }; });
+    const pending = gate.prepare();
+    await gate.unlock();
+    await pending;
+    const published = states.length;
+    assert.equal(gate.unlocked(), null);
+    assert.equal(calls, 1, 'unlike prepare(), it does not ask the OS again');
+    assert.equal(states.length, published);
+  });
+
   it('deduplicates clicks and closes exactly once after denial without another OS request', async () => {
     let resolve!: (plan: FileKeyPlan) => void;
     let calls = 0;

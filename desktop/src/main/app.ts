@@ -2,7 +2,7 @@
 // and supervises, the signing proxy, the event stream that drives notifications, badge and tray, the token broker,
 // the IPC of `window.gwDesktop`, updates, deep links (ARCHITECTURE.md §7.1–§7.4, A20).
 import { app, dialog, ipcMain, Menu, nativeTheme, protocol, safeStorage, session, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Broker } from '@gaterook/broker';
@@ -39,8 +39,8 @@ import { ShutdownSequence } from './shutdown.ts';
 import { createFullBackup, restoreFullBackup, type FullBackupHost, type RestoreContext } from './full-backup.ts';
 import { EndpointShares, endpointShareInArgv } from './endpoint-shares.ts';
 import { recoverFullRestore } from './full-backup-restore.ts';
+import { RestoreValidation, startRestoreValidator } from './full-backup-validator.ts';
 import { reportStartupFailure, StartupProblem } from './startup-failure.ts';
-import { privateDirectory } from './full-backup-files.ts';
 import { findDangerousSwitches } from './switches.ts';
 import { AppTray, markImage, setBadge } from './tray.ts';
 import { Updates } from './updater.ts';
@@ -157,6 +157,8 @@ export class Desktop {
   private shutdown: ShutdownSequence | null = null;
   private resetting = false;
   private fullBackupBusy = false;
+  /** A restore that still validates its backup: a quit request ends it (`beforeQuit`). */
+  private restoreValidation: RestoreValidation | null = null;
   private readonly endpointShares: EndpointShares;
   private endpointSharesSubscribed = false;
   /** A development smoke run (smoke.ts): no focus stealing, no notifications on screen. */
@@ -833,51 +835,22 @@ export class Desktop {
 
   // ── Quit ────────────────────────────────────────────────────────────────────────────────────────────────────
 
-  /** Imported SQLite data is validated in an isolated, empty home, including when the main database cannot start. */
-  private async fullRestoreContext(): Promise<RestoreContext> {
-    const paused = !this.supervisor.endpoint();
-    if (paused) await this.supervisor.pause();
-    let home: string | null = null;
-    let helper: CoreSupervisor | null = null;
-    try {
-      const temporary = join(realpathSync(this.layout.home), 'tmp');
-      privateDirectory(temporary);
-      home = mkdtempSync(join(temporary, 'full-validator-'));
-      const validatorHome = home;
-      const port = await findFreePort(17465, [this.config.port, this.config.publicPort]);
-      if (port === null) throw new Error('No local port is available for backup validation.');
-      const publicPort = await findFreePort(port + 1, [port, this.config.port, this.config.publicPort]);
-      if (publicPort === null) throw new Error('No second local port is available for backup validation.');
-      helper = new CoreSupervisor({ version: app.getVersion(), home: validatorHome, ports: () => ({ port, publicPort }),
-        command: () => {
-          const command = coreArgv(this.layout.core, { home: validatorHome, resources: this.layout.resources,
-            bridgeJar: this.layout.bridgeJar, pluginHostJar: this.layout.pluginHostJar });
-          return { ...command, env: coreEnv(process.env, false, { home: validatorHome }) };
-        },
-        fileKey: () => this.prepareFileKey(), log: () => undefined, restartDelaysMs: [],
-      });
-      const validator = helper;
-      const prepared = new Promise<ReadyCore>((resolve, reject) => {
-        validator.onReady((core) => resolve(core));
-        validator.onState((state) => {
-          if (state.kind === 'failed' || state.kind === 'stopped') reject(new Error('The recovery validator could not start. Check the core installation and try again.'));
-        });
-      });
-      await validator.start();
-      const core = await prepared;
-      return { home: validatorHome, core, current: () => validator.endpoint(), close: async () => {
-        try {
-          await validator.stop();
-          rmSync(validatorHome, { recursive: true, force: true });
-        } finally { if (paused) await this.supervisor.resume(false); }
-      } };
-    } catch (error) {
-      try {
-        await helper?.stop();
-        if (home) rmSync(home, { recursive: true, force: true });
-      } finally { if (paused) await this.supervisor.resume(false); }
-      throw error;
-    }
+  /**
+   * Imported SQLite data is validated in an isolated, empty home, including when the main database cannot start. The
+   * validator gets the file key this session already unlocked, never the unlock gate (full-backup-validator.ts).
+   */
+  private fullRestoreContext(signal: AbortSignal): Promise<RestoreContext> {
+    return startRestoreValidator({
+      home: this.layout.home, version: app.getVersion(), live: this.supervisor,
+      ports: () => ({ port: this.config.port, publicPort: this.config.publicPort }),
+      command: (home) => {
+        const command = coreArgv(this.layout.core, { home, resources: this.layout.resources,
+          bridgeJar: this.layout.bridgeJar, pluginHostJar: this.layout.pluginHostJar });
+        return { ...command, env: coreEnv(process.env, false, { home }) };
+      },
+      sessionKey: () => this.fileKeyUnlock.unlocked(),
+      signal,
+    });
   }
 
   private async fullBackup(restore: boolean, passphrase: unknown, confirmation?: unknown): Promise<{ cancelled: boolean; fileName?: string }> {
@@ -885,19 +858,27 @@ export class Desktop {
     if (this.endpointShares.isBusy()) throw new Error('Wait for the endpoint share operation to finish.');
     this.endpointShares.discard();
     this.fullBackupBusy = true;
+    // Until the person is asked to confirm, a restore has replaced nothing: a quit request ends it (beforeQuit).
+    const validation = new RestoreValidation();
+    this.restoreValidation = restore ? validation : null;
     let stopped = false;
     const host: FullBackupHost = {
       home: this.layout.home, version: app.getVersion(),
       saveDialog: (options) => this.window ? dialog.showSaveDialog(this.window.win, options) : dialog.showSaveDialog(options),
       openDialog: (options) => this.window ? dialog.showOpenDialog(this.window.win, options) : dialog.showOpenDialog(options),
-      confirmRestore: (options) => this.window ? dialog.showMessageBox(this.window.win, options) : dialog.showMessageBox(options),
+      confirmRestore: async (options) => {
+        validation.confirming();
+        return this.window ? dialog.showMessageBox(this.window.win, options) : dialog.showMessageBox(options);
+      },
       core: () => this.supervisor.endpoint(),
-      restoreContext: () => this.fullRestoreContext(),
+      restoreContext: () => this.fullRestoreContext(validation.signal),
       pause: async () => { await this.supervisor.pause(); },
       resume: async () => { await this.supervisor.resume(); },
       stop: async () => {
         this.updates?.stop();
         this.events.stop();
+        // As on quit and reset: a live start that waits at the unlock gate is released, so stopping never waits for it.
+        this.fileKeyUnlock.close();
         this.googleSignIn.close();
         await this.supervisor.stop();
         stopped = true;
@@ -923,10 +904,13 @@ export class Desktop {
       if (stopped) dialog.showErrorBox('GateRook restore needs attention',
         'GateRook will close. Reopen it to complete recovery before using this gateway.\n\n'
         + (error instanceof Error ? error.message : 'The restore did not finish.'));
-      throw error;
+      // A restore that quitting ended says so, whatever its interrupted step reported.
+      throw validation.signal.aborted ? validation.signal.reason : error;
     } finally {
+      this.restoreValidation = null;
       this.fullBackupBusy = false;
-      if (stopped) app.quit();
+      // The quit request that ended the validation is carried out now that its temporary core and files are gone.
+      if (stopped || validation.signal.aborted) app.quit();
     }
   }
 
@@ -988,7 +972,13 @@ export class Desktop {
 
   /** Quit stops the core first (stdin EOF), then lets Electron go. */
   beforeQuit(event: { preventDefault(): void }): void {
-    if (this.resetting || this.fullBackupBusy) { event.preventDefault(); return; }
+    if (this.resetting || this.fullBackupBusy) {
+      event.preventDefault();
+      // A reset, a backup being written and a confirmed restore finish first. A restore that still validates its backup
+      // has replaced nothing: the request ends it, a validator that hangs included, and fullBackup quits afterwards.
+      this.restoreValidation?.quit();
+      return;
+    }
     this.quitting = true;
     this.endpointShares.discard();
     if (this.stopped || this.shutdown?.completed) return;
