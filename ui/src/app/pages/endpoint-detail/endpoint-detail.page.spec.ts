@@ -12,6 +12,7 @@ import { EndpointDetail, EndpointSettings, EndpointSettingsUpdate, EndpointsApi,
 import { PoliciesApi } from '../../core/api/policies.api';
 import { SettingsApi } from '../../core/api/settings.api';
 import { OAuthApi, OAuthGrant } from '../../core/api/tunnel.api';
+import { JsonObject, ToolMode } from '../../core/api/types';
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { CoreStore } from '../../core/stores/core.store';
@@ -826,6 +827,43 @@ describe('Endpoint detail page', () => {
       // The stored mode with the new limits: a tool held in Approval stays held until a person picks its mode.
       { toolKey: 'sql_execute', connection: 'dev-db', mode: 'APPROVAL', overrides: { rowLimit: 5 }, version: 1 },
     ]);
+  });
+
+  it('saves a limit and the mode picked on leaving its field one after the other, without a conflict', async () => {
+    setup();
+    // A core that checks every change against the version of the tool's row, as the real one does.
+    const row = { mode: 'READ_ONLY' as ToolMode, overrides: null as JsonObject | null, version: 0 };
+    const answer = () => groups().map((g) => g.connection === 'dev-db'
+      ? { ...g, tools: g.tools.map((t) => t.toolKey === 'sql_query' ? { ...t, mode: row.mode, storedMode: row.mode, overrides: row.overrides, version: row.version } : t) }
+      : g);
+    const bodies: { readonly mode: ToolMode; readonly overrides?: JsonObject | null; readonly version: number }[] = [];
+    const api = TestBed.inject(EndpointsApi);
+    api.tools = () => Promise.resolve(answer());
+    api.setMode = (_slug, request) => {
+      bodies.push(request);
+      if (request.version !== row.version) return Promise.reject(new ApiError('conflict', 409, { detail: 'The tool changed since you opened it.' }));
+      row.mode = request.mode;
+      if (request.overrides !== undefined) row.overrides = request.overrides;
+      row.version += 1;
+      return Promise.resolve(answer());
+    };
+    const { fixture, el } = await render();
+    const limit = el.querySelector<HTMLInputElement>('input[id$="-dev-db-sql_query-rowLimit"]')!;
+    const approval = el.querySelector<HTMLInputElement>('input[name$="-dev-db-sql_query-mode"][value="approval"]')!;
+
+    // The field is left by clicking a mode of the same tool: its change event comes first, then the radio's, and
+    // both were read from the row as it was shown.
+    limit.value = '100';
+    limit.dispatchEvent(new Event('change', { bubbles: true }));
+    approval.click();
+    await settle(fixture);
+
+    expect(bodies.map((b) => [b.mode, b.overrides ?? null, b.version])).toEqual([['READ_ONLY', { rowLimit: 100 }, 0], ['APPROVAL', null, 1]]);
+    expect(toasts().filter((t) => t.tone === 'danger')).toEqual([]);
+    expect(toasts().map((t) => t.title)).toContain('Limits of sql_query saved');
+    expect(row).toEqual({ mode: 'APPROVAL', overrides: { rowLimit: 100 }, version: 2 });
+    expect(el.querySelector<HTMLInputElement>('input[name$="-dev-db-sql_query-mode"][value="approval"]')!.checked).toBe(true);
+    expect(el.querySelector<HTMLInputElement>('input[id$="-dev-db-sql_query-rowLimit"]')!.value).toBe('100');
   });
 
   describe('settings', () => {
