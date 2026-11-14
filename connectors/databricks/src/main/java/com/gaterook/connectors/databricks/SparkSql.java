@@ -109,6 +109,12 @@ final class SparkSql {
   /** What DESCRIBE describes when it isn't a table. */
   private static final Set<String> DESCRIBED = Set.of("SCHEMA", "DATABASE", "CATALOG", "FUNCTION", "QUERY",
       "VOLUME", "CONNECTION", "CREDENTIAL", "EXTERNAL", "STORAGE", "SHARE", "RECIPIENT", "PROVIDER");
+  /**
+   * What DESCRIBE describes that belongs to the workspace, not to a catalog or schema of the connection's lists:
+   * connections, credentials, external locations and Delta Sharing. They stay with people, to read as to change.
+   */
+  private static final Set<String> DESCRIBED_WORKSPACE = Set.of("CONNECTION", "CREDENTIAL", "EXTERNAL", "STORAGE",
+      "SHARE", "RECIPIENT", "PROVIDER");
 
   private static Map<String, String> forbidden() {
     String access = "sets access, which stays with people: Unity Catalog's grants are the boundary GateRook relies on.";
@@ -219,6 +225,12 @@ final class SparkSql {
     }
     if (first.equals("SHOW") && words.size() > 1) {
       type = "SHOW " + words.get(1);
+    }
+    if ((first.equals("DESCRIBE") || first.equals("DESC")) && words.size() > 1
+        && DESCRIBED_WORKSPACE.contains(words.get(1))) {
+      return Statement.refused(Kind.FORBIDDEN, type, "DESCRIBE " + words.get(1) + " isn't allowed through GateRook: "
+          + "connections, credentials, external locations, shares, recipients and providers are the workspace's own "
+          + "and stay with people.");
     }
     if (!first.equals("SHOW") && !first.equals("DESCRIBE") && !first.equals("DESC")) {
       for (String w : words) {
@@ -434,6 +446,15 @@ final class SparkSql {
         case "DESCRIBE", "DESC" -> {
           if (k + 1 < tokens.size() && !DESCRIBED.contains(tokens.get(k + 1).upper())) {
             add(out, Ref.TABLE, tokens, k + 1);
+          } else if (k + 1 < tokens.size() && tokens.get(k + 1).is("VOLUME")) {
+            // A volume lives in a schema, as a table does.
+            add(out, Ref.TABLE, tokens, k + 2);
+          } else if (k + 1 < tokens.size() && tokens.get(k + 1).is("FUNCTION")) {
+            // A function named with its schema; one without is a built-in or the default schema's.
+            Parsed function = parse(tokens, k + 2);
+            if (function != null && function.parts().size() >= 2) {
+              out.add(new Name(Ref.FUNCTION, function.parts()));
+            }
           }
         }
         case "LIKE" -> {

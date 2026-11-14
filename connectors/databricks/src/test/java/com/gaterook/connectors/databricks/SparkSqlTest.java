@@ -64,6 +64,12 @@ class SparkSqlTest {
         Arguments.of("COMMENT ON TABLE main.sales.orders IS 'Paid orders'", Kind.CHANGE, "COMMENT"),
         // Access control, files, data movement, procedures, session settings, scripting.
         Arguments.of("GRANT SELECT ON TABLE main.sales.orders TO `mallory@example.com`", Kind.FORBIDDEN, "GRANT"),
+        // What belongs to the workspace rather than to a catalog stays with people, to read as to change.
+        Arguments.of("DESCRIBE CONNECTION warehouse_pg", Kind.FORBIDDEN, "DESCRIBE"),
+        Arguments.of("DESCRIBE STORAGE CREDENTIAL lake", Kind.FORBIDDEN, "DESCRIBE"),
+        Arguments.of("DESC EXTERNAL LOCATION landing", Kind.FORBIDDEN, "DESC"),
+        Arguments.of("DESCRIBE RECIPIENT partner", Kind.FORBIDDEN, "DESCRIBE"),
+        Arguments.of("DESCRIBE SHARE quarterly", Kind.FORBIDDEN, "DESCRIBE"),
         Arguments.of("REVOKE ALL PRIVILEGES ON SCHEMA main.sales FROM analysts", Kind.FORBIDDEN, "REVOKE"),
         Arguments.of("COPY INTO main.sales.orders FROM 's3://acme-bucket/orders' FILEFORMAT = CSV", Kind.FORBIDDEN,
             "COPY"),
@@ -202,6 +208,11 @@ class SparkSqlTest {
     assertThat(names("SHOW CREATE TABLE hr.salaries")).isEqualTo("T:hr.salaries");
     assertThat(names("DESCRIBE DETAIL hr.salaries")).isEqualTo("T:hr.salaries");
     assertThat(names("DESCRIBE CATALOG hr_catalog")).isEqualTo("C:hr_catalog");
+    // A volume lives in a schema as a table does; a function is named with its schema or is a built-in.
+    assertThat(names("DESCRIBE VOLUME main.hr.payslips")).isEqualTo("T:main.hr.payslips");
+    assertThat(names("DESCRIBE FUNCTION EXTENDED main.hr.raise")).isEqualTo("F:main.hr.raise");
+    assertThat(names("DESC FUNCTION hr.raise")).isEqualTo("F:hr.raise");
+    assertThat(names("DESCRIBE FUNCTION upper")).isEmpty();
     assertThat(names("OPTIMIZE main.sales.orders")).isEqualTo("T:main.sales.orders");
     assertThat(SparkSql.read("UPDATE main.sales.orders SET a = 1").target()).isEqualTo("main.sales.orders");
     assertThat(SparkSql.read("CREATE SCHEMA main.scratch").target()).isEqualTo("main.scratch");

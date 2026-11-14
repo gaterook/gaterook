@@ -157,7 +157,8 @@ class DatabricksConnectorTest {
     for (String read : List.of("SELECT * FROM orders", "SELECT * FROM main.sales.orders",
         "SELECT * FROM crm.customers", "SELECT * FROM audit_eu.trail.events", "WITH x AS (SELECT 1) SELECT * FROM x",
         "SELECT o.id FROM orders o JOIN main.crm.customers c ON o.c = c.id", "SHOW TABLES",
-        "DESCRIBE TABLE main.sales.orders", "SELECT main.sales.discount(price) FROM orders")) {
+        "DESCRIBE TABLE main.sales.orders", "SELECT main.sales.discount(price) FROM orders",
+        "DESCRIBE FUNCTION main.sales.discount", "DESCRIBE FUNCTION upper", "DESCRIBE VOLUME main.sales.exports")) {
       assertThat(classify("databricks_query", sql(read), lists()).kind()).as(read)
           .isEqualTo(Classification.Kind.READ);
     }
@@ -166,7 +167,9 @@ class DatabricksConnectorTest {
         "SELECT * FROM orders o JOIN main.crm.c x ON o.id = x.id, hr.salaries s",
         "SELECT * FROM orders, hr.salaries", "SELECT * FROM orders WHERE id IN (SELECT id FROM other.x.y)",
         "SELECT main.hr.raise(1)", "SHOW CATALOGS", "SHOW SCHEMAS", "SHOW TABLES IN hr", "SHOW SCHEMAS IN other",
-        "DESCRIBE TABLE main.hr.salaries", "DESCRIBE SCHEMA hr", "SELECT * FROM a.b.c.d")) {
+        "DESCRIBE TABLE main.hr.salaries", "DESCRIBE SCHEMA hr", "SELECT * FROM a.b.c.d",
+        "DESCRIBE FUNCTION main.hr.raise", "DESCRIBE FUNCTION EXTENDED other.sales.discount",
+        "DESCRIBE VOLUME main.hr.payslips")) {
       Classification c = classify("databricks_query", sql(read), lists());
       assertThat(c.kind()).as(read).isEqualTo(Classification.Kind.DENY);
       assertThat(c.ruleId()).as(read).isEqualTo("dev.databricks.not-allowed");
