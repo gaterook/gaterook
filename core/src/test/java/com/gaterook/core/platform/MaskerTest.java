@@ -52,8 +52,14 @@ class MaskerTest {
       "kv-password       | DB_PASS=hunter2-prod-db                               | DB_PASS=‹masked›",
       "kv-password       | db_pass: hunter2-prod-db                              | db_pass: ‹masked›",
       "kv-password       | SPRING_DATASOURCE_PASSWORD=hunter2-prod-db            | SPRING_DATASOURCE_PASSWORD=‹masked›",
+      "kv-password       | ssh key passphrase=tr0ub4dor-horse                    | ssh key passphrase=‹masked›",
+      "kv-password       | KEY_PASSPHRASE: hunter2-prod-db                       | KEY_PASSPHRASE: ‹masked›",
+      "kv-password       | passwd: \"correct horse battery staple\" user=bob     | passwd: \"‹masked›\" user=bob",
+      "kv-password       | DB_PASSWORD: 'two words, one comma' ; next            | DB_PASSWORD: '‹masked›' ; next",
       "xml-password      | <db><password>hunter2-prod-db</password></db>         | <db><password>‹masked›</password></db>",
       "xml-password      | <c:apiKey> AIza-like-but-not </c:apiKey>              | <c:apiKey> ‹masked› </c:apiKey>",
+      "xml-password      | <passphrase>hunter2-prod-db</passphrase>              | <passphrase>‹masked›</passphrase>",
+      "xml-password      | <Password Type=\"text\">hunter2-prod-db</Password>    | <Password Type=\"text\">‹masked›</Password>",
       "cli-password      | redis-cli -h cache -a hunter2-prod-db ping            | redis-cli -h cache -a ‹masked› ping",
       "cli-password      | mysql -uapp -phunter2-prod-db app                     | mysql -uapp -p‹masked› app",
       "cli-password      | sshpass -p hunter2-prod-db ssh app@host               | sshpass -p ‹masked› ssh app@host",
@@ -314,6 +320,13 @@ class MaskerTest {
             "?pw=p%C3%A4ssw%C3%B6rd-42-xyz"),
         Arguments.of("cnry/slash/pass", "PHP json_encode",
             "{\"pw\":\"cnry\\/slash\\/pass\"}"),
+        Arguments.of("cnry/slash pass", "percent-encoding with lower-case hex digits", "pw=cnry%2fslash%20pass"),
+        Arguments.of("cnry/slash pass", "form encoding with lower-case hex digits (.NET HttpUtility.UrlEncode)",
+            "pw=cnry%2fslash+pass"),
+        Arguments.of("p\u00e4ssw\u00f6rd-42-xyz", "URL of UTF-8 with lower-case hex digits",
+            "?pw=p%c3%a4ssw%c3%b6rd-42-xyz"),
+        Arguments.of(all, "RFC 3986 with lower-case hex digits",
+            "pw=cnry-~%2a%27%28%29%21%20%3c%26%3d%3e%20p%c3%a4ss%2fw"),
         Arguments.of(all, "encodeURIComponent",
             "pw=cnry-~*'()!%20%3C%26%3D%3E%20p%C3%A4ss%2Fw"),
         Arguments.of(all, "RFC 3986", "pw=cnry-~%2A%27%28%29%21%20%3C%26%3D%3E%20p%C3%A4ss%2Fw"),
@@ -619,9 +632,76 @@ class MaskerTest {
   void credentialSpellingsThatAreNotCredentialsStay() {
     for (String text : List.of("pass: true, fail: false", "keyword: alpha", "compass=north", "bypass=1",
         "<token>ab</token> is two chars", "mysql -u app -e 'select 1'", "the password rotation: weekly",
-        "mysql -h db -P3306 -u app app", "sshpass -P assword: -f pwfile ssh app@host")) {
+        "mysql -h db -P3306 -u app app", "sshpass -P assword: -f pwfile ssh app@host",
+        "the passphrase rotation: weekly", "secret=\"\" user=bob", "secret: \"no\", retries: 3",
+        "<token kind=\"short\">ab</token> is two chars", "<secret hidden=\"true\"/> has no value",
+        "the secret of a good key is a token gesture")) {
       assertThat(masker.text(text, new Taint(), MaskPolicy.SECRETS_ONLY).text()).as(text).isEqualTo(text);
     }
+  }
+
+  /**
+   * A quoted value is one value up to its closing quote: the spaces, commas and brackets that end an unquoted value
+   * belong to it, and a backslash takes the next character with it. Read up to its first space, a passphrase of
+   * several words kept all but its first word, and one whose first word is shorter than three characters wasn't
+   * masked at all.
+   */
+  @Test
+  void aQuotedCredentialIsMaskedUpToItsClosingQuote() {
+    for (String[] c : List.of(
+        new String[] {"secret=\"correct horse battery staple\" user=bob", "secret=\"‹masked›\" user=bob"},
+        new String[] {"DB_PASSWORD: 'two words, one comma'  ; next", "DB_PASSWORD: '‹masked›'  ; next"},
+        new String[] {"{\"password\": \"pa ss, word\"}", "{\"password\": \"‹masked›\"}"},
+        new String[] {"{\"client_secret\": \"ab\\\"cd, ef gh\", \"scope\": \"read\"}",
+            "{\"client_secret\": \"‹masked›\", \"scope\": \"read\"}"},
+        new String[] {"api_key = 'it is <b>&amp;; odd}' and more", "api_key = '‹masked›' and more"},
+        new String[] {"passphrase: \"one two\"\npassphrase: 'three four'",
+            "passphrase: \"‹masked›\"\npassphrase: '‹masked›'"},
+        // Without a closing quote on its line the value is read as an unquoted one: its first word.
+        new String[] {"password: \"correct horse\nnext line", "password: \"‹masked› horse\nnext line"},
+        new String[] {"secret: 'tis a secret", "secret: '‹masked› a secret"},
+        // A backslash before the closing quote leaves the value open, so again its first word.
+        new String[] {"pwd=\"C:\\keys\\\" /f", "pwd=\"‹masked›\" /f"})) {
+      Masker.MaskedText masked = masker.text(c[0], new Taint(), MaskPolicy.SECRETS_ONLY);
+      assertThat(masked.text()).as(c[0]).isEqualTo(c[1]);
+      assertThat(masked.outcome().byRule()).as(c[0]).containsOnlyKeys("kv-password");
+    }
+    // The SQL spelling (PASSWORD = '…') stays the sql-password rule's: the quotes go with the value.
+    assertThat(masker.text("password=\"correct horse battery staple\" user=bob", new Taint(),
+        MaskPolicy.SECRETS_ONLY).text()).isEqualTo("password=" + MASK + " user=bob");
+  }
+
+  /** A tag that carries attributes is the same tag: WS-Security writes its password in one. */
+  @Test
+  void anXmlCredentialIsFoundInATagWithAttributes() {
+    String type = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordText";
+    for (String space : List.of(" ", "\n    ", "\t", "\r\n")) {
+      String text = "<wsse:UsernameToken><wsse:Username>app</wsse:Username><wsse:Password" + space + "Type=\"" + type
+          + "\">hunter2-prod-db</wsse:Password></wsse:UsernameToken>";
+      Masker.MaskedText masked = masker.text(text, new Taint(), MaskPolicy.SECRETS_ONLY);
+      assertThat(masked.text()).as(text).isEqualTo(text.replace("hunter2-prod-db", MASK));
+      assertThat(masked.outcome().byRule()).as(text).containsOnlyKeys("xml-password");
+    }
+    assertThat(masker.text("<apiKey scope=\"read\" env='prod'>k-12345-abcde</apiKey>", new Taint(),
+        MaskPolicy.SECRETS_ONLY).text()).isEqualTo("<apiKey scope=\"read\" env='prod'>" + MASK + "</apiKey>");
+  }
+
+  /** A passphrase is a credential by its name, like a password: as a key of a tree and in text. */
+  @Test
+  void aPassphraseIsACredentialByItsName() {
+    JsonNode tree = JSON.readTree("""
+        {"passphrase":"correct horse","keyPassphrase":"x1","ssh":{"private_key_passphrase":"pp-2"},
+         "passphraseHint":"a horse","hasPassphrase":true}""");
+
+    JsonNode out = masker.tree(tree, new Taint(), MaskPolicy.SECRETS_ONLY).tree();
+
+    assertThat(out.path("passphrase").asString()).isEqualTo(MASK);
+    assertThat(out.path("keyPassphrase").asString()).isEqualTo(MASK);
+    assertThat(out.at("/ssh/private_key_passphrase").asString()).isEqualTo(MASK);
+    assertThat(out.path("passphraseHint").asString()).as("not a passphrase by its name").isEqualTo("a horse");
+    assertThat(out.path("hasPassphrase").asBoolean()).isTrue();
+    assertThat(masker.log("ssh-keygen: key_passphrase=tr0ub4dor and <passphrase>horse-staple</passphrase>"))
+        .isEqualTo("ssh-keygen: key_passphrase=" + MASK + " and <passphrase>" + MASK + "</passphrase>");
   }
 
   /** {@code -P} is MySQL's port and sshpass's prompt, and one command's match must not hide the next password. */

@@ -64,6 +64,28 @@ class QuotedSecretsTest {
     assertThat(out).isEqualTo("ALTER USER app " + "PASSWORD " + MASK);
   }
 
+  static Stream<Arguments> quotedKeyValues() {
+    return Stream.of(
+        Arguments.of("double quotes", "\"", "xy zw"),
+        Arguments.of("single quotes", "'", "xy zw"),
+        Arguments.of("double quotes, escaped inside", "\"", "ab\\\"c d"),
+        Arguments.of("single quotes, escaped inside", "'", "ab\\'c d"));
+  }
+
+  /** The quoted value of {@code kv-password} is read the same way: in runs, without a frame per character. */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("quotedKeyValues")
+  void aLongQuotedKeyValueNeedsNoDeepStack(String name, String quote, String unit) throws InterruptedException {
+    int window = SecretRules.ALL.stream().filter(rule -> rule.id().equals("kv-password")).findFirst().orElseThrow()
+        .after();
+    String value = unit.repeat((window - 20) / unit.length());
+    String text = "client_secret: " + quote + value + quote + " next";
+
+    String out = onSmallStack(() -> SecretRules.apply(text, MASK, new MaskCounter()));
+
+    assertThat(out).isEqualTo("client_secret: " + quote + MASK + quote + " next");
+  }
+
   @Test
   void aClosedValueIsMaskedUpToItsClosingQuoteAndNoFurther() {
     String text = "ALTER ROLE app PASSWORD 'n3w-p@ss''word' VALID UNTIL '2027-01-01'";

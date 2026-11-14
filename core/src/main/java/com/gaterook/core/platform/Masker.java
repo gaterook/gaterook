@@ -70,13 +70,13 @@ public final class Masker {
   }
 
   /** Exact sensitive key names, normalized (lower case, no {@code -} or {@code _}). */
-  private static final Set<String> SENSITIVE_KEYS = Set.of("password", "passwd", "pwd", "secret", "clientsecret",
-      "token", "accesstoken", "refreshtoken", "idtoken", "sessiontoken", "apikey", "xapikey", "privatekey",
-      "authorization", "proxyauthorization", "cookie", "setcookie", "secretstring", "secretaccesskey",
+  private static final Set<String> SENSITIVE_KEYS = Set.of("password", "passwd", "pwd", "passphrase", "secret",
+      "clientsecret", "token", "accesstoken", "refreshtoken", "idtoken", "sessiontoken", "apikey", "xapikey",
+      "privatekey", "authorization", "proxyauthorization", "cookie", "setcookie", "secretstring", "secretaccesskey",
       "connectionstring", "authstring");
   /** Suffixes that make a key sensitive ({@code dbPassword}, {@code webhook_secret}, {@code githubToken}). */
-  private static final List<String> SENSITIVE_SUFFIXES = List.of("password", "passwd", "secret", "apikey",
-      "privatekey", "accesstoken", "refreshtoken", "secretkey", "token");
+  private static final List<String> SENSITIVE_SUFFIXES = List.of("password", "passwd", "passphrase", "secret",
+      "apikey", "privatekey", "accesstoken", "refreshtoken", "secretkey", "token");
   /** Cursors, not credentials: pagination of GCP, AWS and others must keep working. */
   private static final List<String> CURSOR_SUFFIXES = List.of("pagetoken", "nexttoken", "continuationtoken",
       "synctoken", "resumetoken", "cursortoken");
