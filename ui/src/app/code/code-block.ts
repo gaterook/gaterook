@@ -4,7 +4,7 @@ import { GwCopy } from '../kit/copy';
 import { literalParts } from '../kit/elements/shared/literals';
 import { GwIcon } from '../kit/icons';
 import { textSegments, toLines } from './code-lines';
-import { prettyJsonSegments } from './pretty-json';
+import { prettyActionSegments } from './pretty-json';
 import { SqlDialect } from './sql-lexer';
 
 let nextId = 0;
@@ -12,8 +12,9 @@ let nextId = 0;
 /**
  * `<gw-code-block>`: the kit's `gw-code-block` for an exact action or any literal text (ARCHITECTURE.md §8.5). It
  * draws the server's segments (`ActionInspector`: text, `gw-tok-invisible` escapes, `gw-tok-confusable` letters)
- * without changing their values. Opt-in JSON formatting changes structural whitespace only, with an Original view
- * of the server's segments. Copy copies the active view, escapes included. The body is a keyboard-scrollable region.
+ * without changing their values. Opt-in JSON formatting (a JSON text, or the JSON body of an HTTP request) changes
+ * structural whitespace only, with an Original view of the server's segments. Copy copies the active view, escapes
+ * included. The body is a keyboard-scrollable region.
  */
 @Component({
   selector: 'gw-code-block',
@@ -51,7 +52,7 @@ let nextId = 0;
             }
             @if (copy()) {
               <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [gwCopyFrom]="'#' + preId()">
-                <span class="gw-code-block__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg> Copy<span class="gw-sr-only"> {{ copyLabel() }}{{ showingPretty() ? ' (pretty JSON)' : '' }}</span></span>
+                <span class="gw-code-block__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg> Copy<span class="gw-sr-only"> {{ copyLabel() }}{{ prettyNote() }}</span></span>
                 <span class="gw-code-block__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg> Copied</span>
               </button>
             }
@@ -59,7 +60,7 @@ let nextId = 0;
         }
       </div>
     }
-    <div class="gw-code-block__body" tabindex="0" role="region" [attr.aria-label]="regionLabel() + (showingPretty() ? ' (pretty JSON)' : '')" [attr.aria-describedby]="describedBy()">
+    <div class="gw-code-block__body" tabindex="0" role="region" [attr.aria-label]="regionLabel() + prettyNote()" [attr.aria-describedby]="describedBy()">
       <pre class="gw-code-block__pre" [id]="preId()"><code>@for (line of lines(); track $index) {@if (lineSpans()) {<span class="gw-code-block__line">@for (p of line; track $index) {@if (p.cls) {<span [class]="p.cls" [attr.title]="p.title">{{ p.text }}</span>} @else {{{ p.text }}}}</span>} @else {@for (p of line; track $index) {@if (p.cls) {<span [class]="p.cls" [attr.title]="p.title">{{ p.text }}</span>} @else {{{ p.text }}}}}@if (!$last) {{{ newline }}}}</code></pre>
     </div>
   `,
@@ -69,14 +70,14 @@ export class GwCodeBlock {
   readonly segments = input<readonly ActionSegment[] | null>(null);
   /** Or plain text (a snippet, a config, a log). */
   readonly text = input<string | null>(null);
-  /** Syntax language: sql, json, sh, yaml, toml, http. Only JSON supports pretty formatting. */
+  /** Syntax language: sql, json, sh, yaml, toml, http. Only JSON and an HTTP request's JSON body support pretty formatting. */
   readonly language = input<string | null>(null);
   /**
    * The SQL dialect of the action's connection, when the page knows it: comments and literals are coloured as that
    * server reads them. Without it a SQL text is coloured only where every dialect GateRook reads agrees.
    */
   readonly dialect = input<SqlDialect | null>(null);
-  /** Offer whitespace-only Pretty / Original views for JSON objects and arrays. */
+  /** Offer whitespace-only Pretty / Original views for JSON objects and arrays, and for the JSON body of an HTTP request. */
   readonly pretty = input(false, { transform: booleanAttribute });
   /** Header label (overline): "SQL", "JSON". */
   readonly lang = input<string | null>(null);
@@ -106,10 +107,14 @@ export class GwCodeBlock {
   private readonly sourceText = computed(() => this.sourceSegments().map((s) => s.v).join(''));
   protected readonly prettyView = linkedSignal({ source: this.sourceText, computation: () => true });
   protected readonly formatted = computed(() => {
-    if (!this.pretty() || this.language()?.toLowerCase() !== 'json') return null;
-    const formatted = prettyJsonSegments(this.sourceSegments());
+    if (!this.pretty()) return null;
+    const formatted = prettyActionSegments(this.sourceSegments(), this.language());
     return formatted && formatted.map((s) => s.v).join('') !== this.sourceText() ? formatted : null;
   });
   protected readonly showingPretty = computed(() => this.prettyView() && this.formatted() !== null);
+  /** Said after the region's and the Copy button's names while the Pretty view shows. */
+  protected readonly prettyNote = computed(() =>
+    !this.showingPretty() ? '' : this.language()?.toLowerCase() === 'http' ? ' (pretty JSON body)' : ' (pretty JSON)',
+  );
   protected readonly lines = computed(() => toLines(this.showingPretty() ? this.formatted()! : this.sourceSegments(), this.language(), this.dialect()));
 }

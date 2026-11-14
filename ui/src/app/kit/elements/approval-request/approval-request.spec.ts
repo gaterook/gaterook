@@ -127,6 +127,59 @@ describe('approval JSON request views', () => {
     assertSafety();
   });
 
+  it('warns above a JSON action that repeats a key in one object, in both views', async () => {
+    const text = '{"update":"orders","q":{"id":7},"u":{"state":"queued","state":"paid"}}';
+    const detail = request('pending', [{ t: 'text', v: text }]);
+    const fixture = await render({ ...detail, action: { ...detail.action!, text } });
+    const host = fixture.nativeElement as HTMLElement;
+    const assertWarned = () => {
+      const warning = host.querySelector('[id$="-keys"]')!;
+      expect(warning.querySelector('.gw-alert__title')?.textContent).toBe('Contains 1 repeated key');
+      expect(warning.querySelector('.gw-alert__body')?.textContent).toContain('"state" appears 2 times in one object.');
+      expect(warning.querySelector('.gw-mono')?.textContent).toBe('"state"');
+      expect(host.querySelector('gw-code-block [role="region"]')?.getAttribute('aria-describedby')).toBe(warning.id);
+    };
+
+    expect(code(fixture).textContent).toContain('    "state": "queued",\n    "state": "paid"\n');
+    assertWarned();
+    chooseOriginal(fixture);
+    expect(code(fixture).textContent).toBe(text);
+    assertWarned();
+  });
+
+  it('reads the hidden-character and the repeated-key warnings with the action, and neither with an ordinary one', async () => {
+    const segments: ActionSegment[] = [
+      { t: 'text', v: '{"note":"before' },
+      { t: 'invisible', v: '‹U+202E›' },
+      { t: 'text', v: 'after","note":"again"}' },
+    ];
+    const marked = await render(request('pending', segments));
+    const host = marked.nativeElement as HTMLElement;
+    const ids = host.querySelector('gw-code-block [role="region"]')!.getAttribute('aria-describedby')!.split(' ');
+    expect(ids.map((id) => host.querySelector(`#${id} .gw-alert__title`)?.textContent)).toEqual([
+      'Contains 1 hidden character',
+      'Contains 1 repeated key',
+    ]);
+
+    const plain = await render(request());
+    expect(plain.nativeElement.querySelector('[id$="-keys"]')).toBeNull();
+    expect(plain.nativeElement.querySelector('gw-code-block [role="region"]').hasAttribute('aria-describedby')).toBe(false);
+  });
+
+  it('offers the Pretty view and the repeated-key warning for the JSON body of an HTTP request', async () => {
+    const head = 'POST https://billing.example.test/v1/refunds\nContent-Type: application/json\n\n';
+    const text = head + '{"amount":10,"currency":"EUR","amount":900}';
+    const detail = request('pending', [{ t: 'text', v: text }]);
+    const fixture = await render({ ...detail, tool: 'http_request', toolKey: 'http_request', action: { ...detail.action!, kind: 'http', language: 'http', text } });
+    const host = fixture.nativeElement as HTMLElement;
+
+    expect(code(fixture).textContent).toBe(head + '{\n  "amount": 10,\n  "currency": "EUR",\n  "amount": 900\n}');
+    expect(host.querySelector('[id$="-keys"] .gw-alert__body')?.textContent).toContain('"amount" appears 2 times in one object.');
+    chooseOriginal(fixture);
+    expect(code(fixture).textContent).toBe(text);
+    expect(host.querySelector('[id$="-keys"] .gw-alert__title')?.textContent).toBe('Contains 1 repeated key');
+  });
+
   it('keeps approval bound to the original digest after switching views', async () => {
     const detail = request();
     const before = JSON.stringify(detail);

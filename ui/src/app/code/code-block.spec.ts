@@ -68,11 +68,24 @@ describe('code block display format', () => {
     expect(view.element.querySelector<HTMLInputElement>('input[value="pretty"]')!.checked).toBe(true);
   });
 
+  it('formats the JSON body of an HTTP request, keeps its request line and headers, and says so', () => {
+    const head = 'POST https://billing.example.test/v1/refunds\nContent-Type: application/json\n\n';
+    const view = render(head + '{"order_id":48213,"amount":1999}', true, 'http');
+    expect(view.code()).toBe(head + '{\n  "order_id": 48213,\n  "amount": 1999\n}');
+    expect(view.element.querySelector('[role="region"]')!.getAttribute('aria-label')).toBe('Request (pretty JSON body)');
+    expect(view.element.querySelector('button')!.textContent).toContain('request (pretty JSON body)');
+    view.select('original');
+    expect(view.code()).toBe(head + '{"order_id":48213,"amount":1999}');
+    expect(view.element.querySelector('[role="region"]')!.getAttribute('aria-label')).toBe('Request');
+  });
+
   it('offers no formatting switch for unsupported, invalid, unchanged or non-opted-in text', () => {
     for (const [text, pretty, language] of [
       ['SELECT id FROM orders', true, 'sql'],
       ['{"unfinished":', true, 'json'],
       ['{\n  "id": 1\n}', true, 'json'],
+      ['GET https://billing.example.test/v1/refunds\nAccept: application/json', true, 'http'],
+      ['POST https://billing.example.test/v1/refunds\nContent-Type: text/plain\n\nduplicate charge', true, 'http'],
       [original, false, 'json'],
     ] as const) {
       const view = render(text, pretty, language);
