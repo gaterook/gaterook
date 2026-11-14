@@ -3,10 +3,16 @@ package com.gaterook.core.connectors.plugins;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gaterook.connector.api.Limits;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.SecretUnavailableException;
+import com.gaterook.core.connectors.CallContext;
+import com.gaterook.core.connectors.CallListener;
 import com.gaterook.core.platform.HmacKeys;
+import com.gaterook.core.platform.MaskPolicy;
+import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.SealedHandles;
+import com.gaterook.core.platform.Taint;
 import com.gaterook.plugin.protocol.Gpp;
 import com.gaterook.plugin.protocol.JsonRpcPeer;
 import com.gaterook.plugin.protocol.MemoryPipe;
@@ -20,6 +26,7 @@ import java.security.PublicKey;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -158,6 +165,61 @@ class SecretCallbackRegistryTest {
     assertThat(other.taintOverLimit()).as("a value too long to mask").isTrue();
     permit.close();
     other.close();
+  }
+
+  /**
+   * A module's progress message and logger name are cut to what a module may pass on, but only after they are
+   * masked: cut first, a value that falls across the cut would leave a start the call's masker no longer recognizes.
+   */
+  @Test
+  void aModulesProgressAndLoggerAreMaskedBeforeTheyAreCut() throws Exception {
+    SecretCallbackRegistry registry = new SecretCallbackRegistry();
+    start(registry);
+    String secret = "cnryH-module-secret-0042";
+    Taint taint = new Taint();
+    taint.add(secret);
+    List<String> heard = new CopyOnWriteArrayList<>();
+    CallContext ctx = CallContext.builder("tc_1", com.gaterook.connector.api.Env.DEV, new Limits(1000, 1000,
+        512 * 1024, 256 * 1024, 256 * 1024, 64 * 1024, 8192, Duration.ofSeconds(5), Duration.ofSeconds(30),
+        Duration.ofSeconds(10), Duration.ofDays(7)), Clock.systemUTC()).handles(handles).taint(taint)
+        .mask(MaskPolicy.SECRETS_ONLY).listener(new CallListener() {
+          @Override
+          public boolean wantsProgress() {
+            return true;
+          }
+
+          @Override
+          public String logLevel() {
+            return "debug";
+          }
+
+          @Override
+          public void progress(double progress, Double total, String message) {
+            heard.add(message);
+          }
+
+          @Override
+          public void log(String level, String logger, tools.jackson.databind.JsonNode data) {
+            heard.add(logger);
+          }
+        }).build();
+    SecretCallbackRegistry.Permit permit = registry.openForModule(1, "clickhouse@2.0.0", "c1", "tc_1",
+        Set.of("/apiToken"), new FakeSecrets(), ctx, log);
+
+    // The secret begins ten characters before each cut.
+    host.notify(Gpp.PROGRESS, Messages.progress(permit.token(), 1, 1.0,
+        "x".repeat(HostInbound.MAX_MESSAGE_CHARS - 10) + secret + " and the rest"));
+    host.notify(Gpp.CLIENT_LOG, Messages.clientLog(permit.token(), "info",
+        "y".repeat(HostInbound.MAX_LOGGER_CHARS - 10) + secret, com.gaterook.plugin.protocol.GppJson.MAPPER
+            .getNodeFactory().stringNode("ok")));
+    syncWith(permit);
+
+    assertThat(heard).containsExactly("x".repeat(HostInbound.MAX_MESSAGE_CHARS - 10) + Masker.MASK + " …",
+        "y".repeat(HostInbound.MAX_LOGGER_CHARS - 10) + Masker.MASK);
+    for (int at = 0; at + 5 <= secret.length(); at++) {
+      assertThat(String.join("\n", heard)).doesNotContain(secret.substring(at, at + 5));
+    }
+    permit.close();
   }
 
   /** Notifications are handled in order before a later answer: one request makes the core catch up. */

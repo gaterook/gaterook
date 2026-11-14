@@ -367,7 +367,7 @@ public final class HostLauncher {
     JsonRpcPeer peer = new JsonRpcPeer(process.getInputStream(), process.getOutputStream(),
         new HostInbound(instance, secrets, handles, pluginLog), JsonRpcPeer.Options.defaults()
             .name("host-" + spec.id()).maxIncoming(MAX_INCOMING).writeTimeout(WRITE_TIMEOUT)
-            .strayLine(line -> pluginLog.stderr("stdout(non-JSON): " + line)));
+            .strayLine(pluginLog::stray));
     HostProcess host = new HostProcess(spec.generation(), instance, process, peer, pluginLog, started);
     Thread.ofVirtual().name("host-stderr-" + spec.id()).start(() -> pumpStderr(process, pluginLog));
     peer.start();
@@ -820,9 +820,9 @@ public final class HostLauncher {
   }
 
   /**
-   * The host's stderr, line by line into the masked log; a line longer than {@link PluginLog#MAX_READ} is taken in
-   * pieces (review 2026-10-27: a plugin printing one endless line grew a reader's buffer until the core ran out of
-   * memory).
+   * The host's stderr, line by line into the masked log; of a line longer than {@link PluginLog#MAX_READ} only the
+   * start is taken (review 2026-10-27: a plugin printing one endless line grew a reader's buffer until the core ran
+   * out of memory).
    */
   private static void pumpStderr(Process process, PluginLog log) {
     try (InputStream err = process.getErrorStream()) {

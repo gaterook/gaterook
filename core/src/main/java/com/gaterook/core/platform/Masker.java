@@ -49,8 +49,11 @@ public final class Masker {
   /** What replaces a secret, everywhere. */
   public static final String MASK = "‹masked›";
 
-  /** How every connector's cut of a long value begins ({@code …‹truncated 12 chars›}, {@code …‹256 bytes›}). */
-  static final String CUT_MARK = "…‹";
+  /**
+   * How every connector's cut of a long value begins ({@code …‹truncated 12 chars›}, {@code …‹256 bytes›}). Text the
+   * core itself cuts before it is masked ends in it too: the start of a secret left before the mark is masked.
+   */
+  public static final String CUT_MARK = "…‹";
 
   private static final Masker STANDARD = new Masker(SecretFingerprints.process());
 
@@ -67,13 +70,13 @@ public final class Masker {
   }
 
   /** Exact sensitive key names, normalized (lower case, no {@code -} or {@code _}). */
-  private static final Set<String> SENSITIVE_KEYS = Set.of("password", "passwd", "pwd", "secret", "clientsecret",
-      "token", "accesstoken", "refreshtoken", "idtoken", "sessiontoken", "apikey", "xapikey", "privatekey",
-      "authorization", "proxyauthorization", "cookie", "setcookie", "secretstring", "secretaccesskey",
+  private static final Set<String> SENSITIVE_KEYS = Set.of("password", "passwd", "pwd", "passphrase", "secret",
+      "clientsecret", "token", "accesstoken", "refreshtoken", "idtoken", "sessiontoken", "apikey", "xapikey",
+      "privatekey", "authorization", "proxyauthorization", "cookie", "setcookie", "secretstring", "secretaccesskey",
       "connectionstring", "authstring");
   /** Suffixes that make a key sensitive ({@code dbPassword}, {@code webhook_secret}, {@code githubToken}). */
-  private static final List<String> SENSITIVE_SUFFIXES = List.of("password", "passwd", "secret", "apikey",
-      "privatekey", "accesstoken", "refreshtoken", "secretkey", "token");
+  private static final List<String> SENSITIVE_SUFFIXES = List.of("password", "passwd", "passphrase", "secret",
+      "apikey", "privatekey", "accesstoken", "refreshtoken", "secretkey", "token");
   /** Cursors, not credentials: pagination of GCP, AWS and others must keep working. */
   private static final List<String> CURSOR_SUFFIXES = List.of("pagetoken", "nexttoken", "continuationtoken",
       "synctoken", "resumetoken", "cursortoken");

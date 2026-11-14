@@ -1,5 +1,6 @@
 package com.gaterook.core.secrets.internal.crypto;
 
+import com.gaterook.core.platform.OwnerOnlyAcl;
 import com.google.crypto.tink.Aead;
 import com.google.crypto.tink.InsecureSecretKeyAccess;
 import com.google.crypto.tink.KeysetHandle;
@@ -151,7 +152,11 @@ public final class KeysetFile {
     return Files.getOwner(path).getName();
   }
 
-  /** Problems of the file itself: permissions wider than owner read/write ({@code perms}), a synced folder. */
+  /**
+   * Problems of the file itself: permissions wider than owner read/write ({@code perms}), a synced folder. Without
+   * POSIX permissions, {@code perms} is an access control list that opens the file to accounts the user's profile
+   * folder isn't open to ({@link OwnerOnlyAcl}).
+   */
   public List<String> problems() {
     List<String> problems = new ArrayList<>();
     try {
@@ -160,6 +165,8 @@ public final class KeysetFile {
         if (!OWNER_RW.containsAll(perms)) {
           problems.add("perms");
         }
+      } else if (!posix() && Files.exists(path) && OwnerOnlyAcl.openToOthers(path)) {
+        problems.add("perms");
       }
     } catch (IOException e) {
       problems.add("perms");
@@ -170,16 +177,32 @@ public final class KeysetFile {
     return problems;
   }
 
-  /** {@code Fix permissions}: the file 0400, its folder 0700. */
+  /**
+   * {@code Fix permissions}: the file 0400, its folder 0700; without POSIX permissions, both open to the accounts of
+   * the user's profile folder only.
+   *
+   * @throws IOException also when an access control list couldn't be changed, with the reason
+   */
   public void fixPermissions() throws IOException {
     if (posix()) {
       Files.setPosixFilePermissions(path.getParent(), PosixFilePermissions.fromString("rwx------"));
       Files.setPosixFilePermissions(path, READ_ONLY);
+      return;
+    }
+    String folder = OwnerOnlyAcl.restrict(path.getParent());
+    String file = OwnerOnlyAcl.restrict(path);
+    if (file != null || folder != null) {
+      throw new IOException(file != null ? path + ": " + file : path.getParent() + ": " + folder);
     }
   }
 
   /**
    * Writes {@code bytes} to {@code target} through a synced temporary file in the same folder and a rename.
+   *
+   * <p>Without POSIX permissions the temporary file is created with the access control list its folder hands down,
+   * and is made private ({@link OwnerOnlyAcl}) while it is still empty: a key or a backup written outside the user's
+   * profile is then open to the profile's accounts only. The rename keeps that list. Where the list can't be changed
+   * the file is written as before.
    *
    * @param readOnly 0400 when true (the key file), 0600 otherwise (backups)
    */
@@ -191,6 +214,7 @@ public final class KeysetFile {
       Files.createFile(temp, PosixFilePermissions.asFileAttribute(OWNER_RW));
     } else {
       Files.createFile(temp);
+      OwnerOnlyAcl.restrict(temp);
     }
     try {
       try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
