@@ -20,6 +20,8 @@ import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
@@ -131,9 +133,11 @@ class AotCacheManagerTest {
       Files.writeString(AotCacheManager.sealOf(sealed), seal);
       assertThat(manager.check(sealed)).as(seal).isEqualTo(Seal.BROKEN);
     }
+  }
 
-    // A link where the cache would be is not a cache.
-    Files.deleteIfExists(sealed);
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void aLinkWhereTheCacheWouldBeIsNotACache() throws Exception {
     Path target = Files.write(tmp.resolve("elsewhere.aot"), content());
     Files.createSymbolicLink(cache(), target);
     assertThat(manager.cacheFor(runtime.jreRelease(), hostJar)).isEmpty();

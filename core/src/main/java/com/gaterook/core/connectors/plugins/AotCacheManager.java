@@ -112,6 +112,10 @@ public final class AotCacheManager {
           }
           drop(cache);
         }
+        if (locked()) {
+          // What a training run writes couldn't be sealed: a later start, or the next install, builds it.
+          return;
+        }
         train(hostJar, cache);
       } catch (RuntimeException e) {
         log.info("The plugin host AOT cache couldn't be built: {}", e.toString());
@@ -166,7 +170,7 @@ public final class AotCacheManager {
   boolean install(Path built, Path cache) throws IOException {
     byte[] seal;
     try {
-      seal = seal(cache, sha256(built));
+      seal = seal(cache, sha256(built, LinkOption.NOFOLLOW_LINKS));
     } catch (IllegalStateException locked) {
       Files.deleteIfExists(built);
       return false;
@@ -186,7 +190,8 @@ public final class AotCacheManager {
         return Seal.BROKEN;
       }
       byte[] kept = HexFormat.of().parseHex(Files.readString(sealFile, StandardCharsets.US_ASCII));
-      return MessageDigest.isEqual(seal(cache, sha256(cache)), kept) ? Seal.HOLDS : Seal.BROKEN;
+      String content = sha256(cache, LinkOption.NOFOLLOW_LINKS);
+      return MessageDigest.isEqual(seal(cache, content), kept) ? Seal.HOLDS : Seal.BROKEN;
     } catch (IllegalStateException locked) {
       return Seal.UNKNOWN;
     } catch (IOException | IllegalArgumentException e) {
@@ -201,6 +206,16 @@ public final class AotCacheManager {
    */
   private byte[] seal(Path cache, String sha256) {
     return rowMac.sign(SEALED_AS, cache.getFileName().toString(), 0, rowMac.fields().put("sha256", sha256));
+  }
+
+  /** Whether the core has no master key now, so nothing can be sealed. */
+  private boolean locked() {
+    try {
+      rowMac.sign(SEALED_AS, "", 0, rowMac.fields());
+      return false;
+    } catch (IllegalStateException e) {
+      return true;
+    }
   }
 
   private void drop(Path cache) {
@@ -244,15 +259,16 @@ public final class AotCacheManager {
     }
   }
 
-  private static String sha256(Path file) throws IOException {
+  /** The SHA-256 of {@code file}; with {@code NOFOLLOW_LINKS}, of the file itself and never of where a link leads. */
+  private static String sha256(Path file, LinkOption... links) throws IOException {
     try {
       MessageDigest digest = MessageDigest.getInstance("SHA-256");
-      try (InputStream in = new DigestInputStream(Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS), digest)) {
+      try (InputStream in = new DigestInputStream(Files.newInputStream(file, links), digest)) {
         in.transferTo(java.io.OutputStream.nullOutputStream());
       }
       return HexFormat.of().formatHex(digest.digest());
     } catch (NoSuchAlgorithmException e) {
-      throw new IllegalStateException(e);
+      throw new IOException(e);
     }
   }
 }
