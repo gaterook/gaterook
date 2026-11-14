@@ -643,6 +643,61 @@ describe('EndpointDetailData', () => {
       expect(modeBodies.at(-1)).toMatchObject({ mode: 'OFF', version: 4 });
     });
 
+    it('still sends the second on the endpoint that was left, and takes no version from it for the endpoint shown now', async () => {
+      const data = setup();
+      const core = statefulCore();
+      await data.open('dev');
+      const limits = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'READ_ONLY', overrides: { rowLimit: 100 }, version: 4 });
+      const picked = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'APPROVAL', definitionHash: 'hash-sql_query', version: 4 });
+      await settled();
+      // The route moves on while both are on their way: the same connection and tool are on that endpoint too.
+      const stage: ToolGroup[] = [{ group: 'PostgreSQL', connection: 'dev-db', env: 'stage', tools: [tool('sql_query', 'READ_ONLY', { version: 4 })] }];
+      toolsAnswer = () => Promise.resolve(stage);
+      detailAnswer = () => Promise.resolve(detail({ endpoint: { slug: 'stage-readonly' } }));
+      await data.open('stage-readonly');
+
+      core.answers[0].resolve();
+      await limits;
+      // A mode picked on stage-readonly now, at the version its own row shows.
+      const onStage = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'OFF', definitionHash: 'hash-sql_query', version: 4 });
+      core.answers[1].resolve();
+      await picked;
+      expect(core.row).toEqual({ mode: 'APPROVAL', overrides: { rowLimit: 100 }, version: 6 });
+      await settled();
+      core.answers[2].resolve();
+      await onStage.catch(() => undefined);
+
+      expect(calls.filter((c) => c.startsWith('mode'))).toEqual(['mode sql_query READ_ONLY', 'mode sql_query APPROVAL', 'mode sql_query OFF']);
+      // dev's second change followed its first; the one for stage-readonly went with its own row's version.
+      expect(modeBodies.map((b) => (b as ToolPairChange).version)).toEqual([4, 5, 4]);
+      expect(data.groups()).toEqual(stage);
+    });
+
+    it('shows the answer to a change when only another endpoint’s change waits behind it', async () => {
+      const data = setup();
+      const core = statefulCore();
+      await data.open('dev');
+      const onDev = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'APPROVAL', definitionHash: 'hash-sql_query', version: 4 });
+      await settled();
+      // The route goes to another endpoint, where a mode is picked too, and comes back before the first is answered.
+      detailAnswer = () => Promise.resolve(detail({ endpoint: { slug: 'stage-readonly' } }));
+      await data.open('stage-readonly');
+      const onStage = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'OFF', definitionHash: 'hash-sql_query', version: 5 });
+      detailAnswer = () => Promise.resolve(detail());
+      await data.open('dev');
+      expect(shown(data)).toMatchObject({ mode: 'READ_ONLY', version: 4 });
+
+      core.answers[0].resolve();
+      await onDev;
+      // The answer of the change behind it is never drawn here, so this one is.
+      expect(shown(data)).toMatchObject({ mode: 'APPROVAL', version: 5 });
+      await settled();
+      core.answers[1].resolve();
+      await onStage;
+      expect(calls.filter((c) => c.startsWith('mode'))).toEqual(['mode sql_query APPROVAL', 'mode sql_query OFF']);
+      expect(shown(data)).toMatchObject({ mode: 'APPROVAL', version: 5 });
+    });
+
     it('sends two modes picked in a row in order, and the last one stays', async () => {
       const data = setup();
       const core = statefulCore();

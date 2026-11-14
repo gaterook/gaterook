@@ -135,10 +135,13 @@ export class EndpointDetailData {
   private liveTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly unsubscribe: (() => void)[] = [];
   private readonly typeCache = new Map<string, Record<string, string>>();
-  /** The changes of tool pairs, sent one after another ({@link setMode}), and how many of them wait or run. */
+  /** The changes of tool pairs, sent one after another ({@link setMode}), and how many of an endpoint's wait or run. */
   private toolChanges: Promise<void> = Promise.resolve();
-  private toolChangesOpen = 0;
-  /** `pair@version` a change of ours was sent with → the version the core gave that pair in its answer. */
+  private readonly toolChangesOpen = new Map<string, number>();
+  /**
+   * A pair of an endpoint at the version a change of ours was sent with → the version the core gave it in its answer.
+   * Kept only while changes are on their way.
+   */
   private readonly ownVersions = new Map<string, number>();
 
   constructor() {
@@ -149,7 +152,6 @@ export class EndpointDetailData {
   open(slug: string): Promise<void> {
     if (this.slugSignal() !== slug) {
       this.grantsRequest++;
-      this.ownVersions.clear();
       this.slugSignal.set(slug);
       this.detailSignal.set(null);
       this.groupsSignal.set(null);
@@ -384,19 +386,22 @@ export class EndpointDetailData {
   async setMode(change: ToolPairChange): Promise<void> {
     const slug = this.requireSlug();
     try {
-      await this.afterToolChanges(() => this.sendMode(slug, change));
+      await this.afterToolChanges(slug, () => this.sendMode(slug, change));
     } finally {
       // Counts in the header, the wiring and the risk follow the modes.
       await this.reloadDetail();
     }
   }
 
-  /** Runs `send` once the tool changes before it are answered, whatever became of them. */
-  private afterToolChanges<T>(send: () => Promise<T>): Promise<T> {
-    this.toolChangesOpen++;
+  /** Runs `send`, a change of `slug`'s tools, once the tool changes before it are answered, whatever became of them. */
+  private afterToolChanges<T>(slug: string, send: () => Promise<T>): Promise<T> {
+    this.toolChangesOpen.set(slug, (this.toolChangesOpen.get(slug) ?? 0) + 1);
     const sent = this.toolChanges.then(send).finally(() => {
+      const left = (this.toolChangesOpen.get(slug) ?? 1) - 1;
+      if (left > 0) this.toolChangesOpen.set(slug, left);
+      else this.toolChangesOpen.delete(slug);
       // What our own changes did to the versions matters only to the changes made while they were on their way.
-      if (--this.toolChangesOpen === 0) this.ownVersions.clear();
+      if (this.toolChangesOpen.size === 0) this.ownVersions.clear();
     });
     this.toolChanges = sent.then(
       () => undefined,
@@ -406,15 +411,16 @@ export class EndpointDetailData {
   }
 
   private async sendMode(slug: string, change: ToolPairChange): Promise<void> {
-    const pair = `${change.connection ?? ''}\n${change.toolKey}`;
+    // The same connection and tool on another endpoint is another row, with versions of its own.
+    const pair = `${slug}\n${change.connection ?? ''}\n${change.toolKey}`;
     // A mode alone says nothing about the limits: it can follow our own change of the pair without undoing it.
     const version = change.overrides === undefined ? this.versionAfterOurs(pair, change.version) : change.version;
     try {
       const groups = await this.endpoints.setMode(slug, version === change.version ? change : { ...change, version });
       const row = groups.find((g) => g.connection === change.connection)?.tools.find((t) => t.toolKey === change.toolKey);
       if (row && row.version !== version) this.ownVersions.set(`${pair}@${version}`, row.version);
-      // Every answer holds the changes before it, so the last one of a burst is the one to show.
-      if (this.shows(slug) && this.toolChangesOpen === 1) this.groupsSignal.set(groups);
+      // Every answer holds the changes before it, so the last one of this endpoint's burst is the one to show.
+      if (this.shows(slug) && this.toolChangesOpen.get(slug) === 1) this.groupsSignal.set(groups);
     } catch (e) {
       // A refusal: re-read what the core keeps, so the picker drops the mode it showed for the pick.
       if (this.shows(slug)) await this.reloadTools();
