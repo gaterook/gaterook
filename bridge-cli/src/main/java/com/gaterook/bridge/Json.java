@@ -32,6 +32,36 @@ final class Json {
     return v;
   }
 
+  /**
+   * The {@code id} of the JSON-RPC message that {@code start} begins, when that part says it: a string or a number
+   * that is a member of the message itself, not of anything in it, and is whole there. {@code null} when it doesn't
+   * (the id comes later, there is none, or this isn't the start of a JSON object).
+   */
+  static Object leadingId(String start) {
+    Json p = new Json(start);
+    try {
+      p.ws();
+      p.expect('{');
+      while (true) {
+        p.ws();
+        String name = p.string();
+        p.ws();
+        p.expect(':');
+        p.ws();
+        Object value = p.value(1);
+        if (name.equals("id")) {
+          // A string ends with its quote; a number is whole only when something follows it.
+          return value instanceof String || (value instanceof Number && p.i < p.s.length()) ? value : null;
+        }
+        p.ws();
+        p.expect(',');
+      }
+    } catch (RuntimeException e) {
+      // The part ends in the middle of a member, or it isn't JSON.
+      return null;
+    }
+  }
+
   private Object value(int depth) {
     if (depth > 64) {
       throw new IllegalArgumentException("too deep");

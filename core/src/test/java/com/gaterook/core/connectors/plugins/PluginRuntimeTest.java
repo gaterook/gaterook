@@ -229,7 +229,8 @@ class PluginRuntimeTest {
         HostRuntimeLocator locator = new HostRuntimeLocator(null, hostJar.toString(), runtime, true);
         assertThat(locator.managedHome()).contains(jre);
         var clock = java.time.Clock.systemUTC();
-        AotCacheManager aot = new AotCacheManager(locator, paths, true);
+        AotCacheManager aot = new AotCacheManager(locator, paths, new com.gaterook.core.platform.RowMac(
+            (purpose, bytes) -> new byte[32], com.gaterook.plugin.protocol.GppJson.MAPPER), true);
         aot.trainInBackground();
         long trainedBy = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         while (aot.cacheFor(locator.jreRelease(), hostJar).isEmpty() && System.nanoTime() < trainedBy) Thread.sleep(50);

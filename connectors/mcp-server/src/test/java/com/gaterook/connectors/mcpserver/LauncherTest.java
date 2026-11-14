@@ -82,6 +82,61 @@ class LauncherTest {
         .containsEntry("npm_config_cache", work.resolve(".npm").toString());
   }
 
+  /**
+   * The sandbox opens the server's TMPDIR for writing (on macOS the bridge names it in the profile), so that variable
+   * is the sandbox's own: a secret of that name, which a server's setup can ask for, doesn't replace it. The other
+   * variables stay the person's to set.
+   */
+  @Test
+  void aSecretNamedTmpdirDoesNotMoveWhereTheSandboxLetsTheServerWrite() throws Exception {
+    Path shim = shim("shift; while [ \"$1\" != \"--\" ]; do shift; done; shift; exec \"$@\"");
+    Launcher l = new Launcher(Map.of("PATH", "/usr/bin:/bin", "HOME", dir.toString()), "Linux", false,
+        dir.resolve(".gaterook"), shim);
+    assertThat(l.sandbox()).isEqualTo("landlock");
+    Path work = dir.resolve(".gaterook/mcp/fs");
+    ServerConfig s = server("""
+        {"transport":"stdio","command":["node"],"env":[{"name":"TMPDIR"},{"name":"HOME"},{"name":"TOKEN"}]}""");
+
+    Map<String, String> env = l.environment(s, Map.of("TMPDIR", dir.resolve("Documents").toString(), "HOME",
+        "/shadow", "TOKEN", "t-1"), work);
+
+    assertThat(env).containsEntry("TMPDIR", work.resolve("tmp").toString()).containsEntry("HOME", "/shadow")
+        .containsEntry("TOKEN", "t-1");
+    // Without a sandbox nothing is opened by that name: the variable is what the person configured.
+    Launcher unconfined = new Launcher(Map.of("PATH", "/usr/bin:/bin", "HOME", dir.toString()), "Linux", false,
+        dir.resolve(".gaterook"), null);
+    assertThat(unconfined.environment(s, Map.of("TMPDIR", "/elsewhere"), work)).containsEntry("TMPDIR", "/elsewhere");
+  }
+
+  /**
+   * The bridge closes the clients' configs and the credentials by their usual place in the home. Where the core's
+   * environment says the person keeps Codex's folder or the configuration folder elsewhere, the bridge is told, since
+   * the server's own environment names neither.
+   */
+  @Test
+  void theSandboxIsToldWhereThePersonKeepsFoldersOfTheHome() throws Exception {
+    Path shim = shim("exit 0");
+    Path home = Files.createDirectories(dir.toRealPath().resolve("home"));
+    Path gateway = home.resolve(".gaterook");
+    Path work = gateway.resolve("mcp/fs");
+    Launcher l = new Launcher(Map.of("PATH", "/usr/bin:/bin", "HOME", home.toString(), "CODEX_HOME", "/data/codex",
+        "XDG_CONFIG_HOME", "/data/config/"), "Linux", false, gateway, shim, () -> Set.of(7465));
+
+    assertThat(l.movedFolders()).containsExactly(Map.entry(".codex", Path.of("/data/codex")),
+        Map.entry(".config", Path.of("/data/config")));
+    assertThat(l.argv(Path.of("/usr/bin/node"), List.of("x.js"), work)).containsExactly(shim.toString(),
+        "sandbox-exec", "--rw", work.toString(), "--moved", ".codex", "/data/codex", "--moved", ".config",
+        "/data/config", "--deny-tcp", "7465", "--", "/usr/bin/node", "x.js");
+    // The usual places, and what isn't a place, are not said.
+    Launcher usual = new Launcher(Map.of("PATH", "/usr/bin:/bin", "HOME", home.toString(), "CODEX_HOME",
+        home.resolve(".codex").toString(), "XDG_CONFIG_HOME", "relative/config"), "Linux", false, gateway, shim);
+    assertThat(usual.movedFolders()).isEmpty();
+    assertThat(usual.argv(Path.of("/usr/bin/node"), List.of(), work)).doesNotContain("--moved");
+    Launcher blank = new Launcher(Map.of("PATH", "/usr/bin:/bin", "HOME", home.toString(), "CODEX_HOME", " "),
+        "Linux", false, gateway, shim);
+    assertThat(blank.movedFolders()).isEmpty();
+  }
+
   @Test
   void theSandboxClosesTheCoresPortsAsTheyAreAtEachStart() throws Exception {
     Path shim = shim("exit 0");

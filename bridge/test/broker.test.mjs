@@ -9,7 +9,7 @@ import { after, before, describe, it } from 'node:test';
 import {
   brokerInfoPath, createCoreClient, ping, readBrokerInfo, signRequest, startBroker,
 } from '../index.mjs';
-import { exchange, fakeCore, issued, SECRET, tempHome } from './helpers.mjs';
+import { exchange, fakeCore, INSTANCE, issued, SECRET, tempHome } from './helpers.mjs';
 
 const unix = process.platform !== 'win32';
 const req = (o) => JSON.stringify({ v: 1, op: 'token', client: 'codex', endpoint: 'dev', grant: 'gr_abcdefghijkl',
@@ -392,6 +392,40 @@ describe('createCoreClient', () => {
     } finally {
       await core.close();
       await new Promise((resolve) => { proxy.closeAllConnections(); proxy.close(resolve); });
+    }
+  });
+
+  it('reads at most 64 KiB of an answer, whatever answers on the core\'s port', async () => {
+    // Another program on the port, with or without the core's instance: its answer never ends.
+    let sent = 0;
+    const endless = http.createServer((r, res) => {
+      r.resume();
+      res.writeHead(200, { 'Content-Type': 'application/json', 'X-Gateway-Instance': INSTANCE });
+      const chunk = Buffer.alloc(16 * 1024, 0x20);
+      const more = () => {
+        while (!res.destroyed && sent < 64 * 1024 * 1024) {
+          sent += chunk.length;
+          if (!res.write(chunk)) return res.once('drain', more);
+        }
+        res.end();
+      };
+      more();
+    });
+    await new Promise((resolve) => endless.listen(0, '127.0.0.1', resolve));
+    const core = await fakeCore({ tokens: async () => ({ v: 1, ok: true, token: 'gwb_x', pad: 'x'.repeat(60_000) }) });
+    try {
+      const client = createCoreClient({ origin: `http://127.0.0.1:${endless.address().port}`, launchSecret: SECRET,
+        instanceNonce: INSTANCE });
+      await assert.rejects(client.request('/internal/bridge/tokens', { v: 1 }),
+        (e) => e.code === 'core_unavailable' && /too long/.test(e.message));
+      assert.ok(sent < 4 * 1024 * 1024, `the answer was cut off after ${sent} bytes were sent`);
+      // An answer within the limit is read as before.
+      const inside = await createCoreClient({ origin: core.origin, launchSecret: SECRET, instanceNonce: INSTANCE })
+        .request('/internal/bridge/tokens', { v: 1 });
+      assert.equal(inside.pad.length, 60_000);
+    } finally {
+      await core.close();
+      await new Promise((resolve) => { endless.closeAllConnections(); endless.close(resolve); });
     }
   });
 });

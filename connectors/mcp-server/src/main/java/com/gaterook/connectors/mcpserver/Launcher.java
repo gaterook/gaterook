@@ -57,6 +57,9 @@ final class Launcher {
   /** What {@code inheritEnv} may pass (config.schema.json). */
   static final Set<String> INHERITABLE = Set.of("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS",
       "SSL_CERT_FILE", "LANG");
+  /** The variables that move a folder of the home, each with the folder's name there ({@link #movedFolders}). */
+  private static final List<Map.Entry<String, String>> MOVED = List.of(Map.entry("CODEX_HOME", ".codex"),
+      Map.entry("XDG_CONFIG_HOME", ".config"));
 
   private final Map<String, String> coreEnv;
   private final boolean windows;
@@ -271,7 +274,8 @@ final class Launcher {
 
   /**
    * The environment of a server's process: PATH, the basic user variables, {@code inheritEnv} and the secrets.
-   * Sandboxed, HOME is the work folder (npx keeps its cache there and the person's home stays closed).
+   * Sandboxed, HOME is the work folder (npx keeps its cache there and the person's home stays closed), and TMPDIR is
+   * the {@code tmp} in it whatever the secrets name: the sandbox opens that folder for writing.
    */
   Map<String, String> environment(ServerConfig server, Map<String, String> secrets, Path workDir) {
     return environment(server.inheritEnv(), secrets, workDir, look().sandbox() != null);
@@ -322,6 +326,11 @@ final class Launcher {
     }
     // Last: a secret's variable is what the person configured, even if a basic one has the same name.
     env.putAll(secrets);
+    if (ownHome) {
+      // But not where the sandbox lets the process write: on macOS the bridge opens TMPDIR to it, so a variable of
+      // that name (a server's setup can ask for one) would open whatever folder its value names.
+      env.put("TMPDIR", workDir.resolve("tmp").toString());
+    }
     return env;
   }
 
@@ -359,6 +368,11 @@ final class Launcher {
       installation(command).ifPresent(tree -> {
         out.add("--ro");
         out.add(tree.toString());
+      });
+      movedFolders().forEach((folder, to) -> {
+        out.add("--moved");
+        out.add(folder);
+        out.add(to.toString());
       });
       for (int port : closedPorts()) {
         out.add("--deny-tcp");
@@ -428,6 +442,33 @@ final class Launcher {
         } catch (java.nio.file.InvalidPathException e) {
           // Not a path: XDG says to ignore it.
         }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The folders of the home that the person's environment keeps elsewhere, by their name in the home: Codex's at
+   * {@code CODEX_HOME}, the configuration folder at {@code XDG_CONFIG_HOME}. The bridge closes the client configs and
+   * credentials in them by their usual place in the home ({@code Sandbox.DENIED}); a server's own environment has
+   * neither variable and names its work folder as its home, so the bridge is told ({@code --moved}), and closes them
+   * where they are kept as well. Only what the core's environment says: a variable set in a shell alone isn't known
+   * to an application started from the desktop.
+   */
+  Map<String, Path> movedFolders() {
+    Map<String, Path> out = new LinkedHashMap<>();
+    for (Map.Entry<String, String> moved : MOVED) {
+      String value = coreEnv.get(moved.getKey());
+      if (value == null || value.isBlank()) {
+        continue;
+      }
+      try {
+        Path to = Path.of(value).normalize();
+        if (to.isAbsolute() && !to.equals(userHome.resolve(moved.getValue()).normalize())) {
+          out.put(moved.getValue(), to);
+        }
+      } catch (java.nio.file.InvalidPathException e) {
+        // Not a path: nothing is kept there.
       }
     }
     return out;
