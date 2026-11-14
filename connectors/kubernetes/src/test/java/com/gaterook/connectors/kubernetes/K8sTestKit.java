@@ -3,6 +3,7 @@ package com.gaterook.connectors.kubernetes;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.gaterook.connector.api.ConnectionConfig;
+import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.Limits;
@@ -186,6 +187,10 @@ final class K8sTestKit {
     JsonNode approvedPayload;
     Limits limits;
     final Handles handles = new Handles();
+    /** No egress guard of the core unless a test sets one: then no port of the core is known. */
+    Egress egress = (request, maxBytes) -> {
+      throw ConnectorException.denied("The Kubernetes connector uses its own client");
+    };
 
     Ctx(Env env) {
       this.env = env;
@@ -299,7 +304,7 @@ final class K8sTestKit {
 
     @Override
     public Egress egress() {
-      throw new UnsupportedOperationException("Kubernetes doesn't use the egress client");
+      return egress;
     }
 
     @Override

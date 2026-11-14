@@ -253,9 +253,9 @@ public final class KubernetesConnector implements Connector {
     }
     K8sClients.Client client;
     try {
-      client = clients.client(cfg.id(), cfg.version(), access, s.requestTimeoutMs());
+      client = clients.client(cfg.id(), cfg.version(), access, s.requestTimeoutMs(), ctx);
     } catch (ConnectorException e) {
-      return TestResult.failure("k8s.config", e.getMessage(), null).withMetadata(contexts);
+      return TestResult.failure(Probe.code(e, "k8s.config"), e.getMessage(), null).withMetadata(contexts);
     }
     try {
       TestResult r = Probe.test(cfg, s, access, client.api(), ctx);
@@ -356,7 +356,7 @@ public final class KubernetesConnector implements Connector {
             + "that was allowed. Test the connection to review it.");
       }
     }
-    return clients.client(cfg.id(), cfg.version(), access, s.requestTimeoutMs());
+    return clients.client(cfg.id(), cfg.version(), access, s.requestTimeoutMs(), ctx);
   }
 
   /**
