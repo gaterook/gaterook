@@ -173,6 +173,31 @@ class KubeconfigTest {
   }
 
   @Test
+  void aKubeconfigInTheHomeFolderItselfNamesNoTokenFile() throws Exception {
+    Path home = Files.createDirectories(dir.resolve("home"));
+    Files.writeString(home.resolve(".service-token"), "cnry-home-token\n");
+    Files.writeString(home.resolve("ca.crt"), CA);
+    Path kube = Files.createDirectories(home.resolve(".kube"));
+    Files.writeString(kube.resolve("token"), "kube-token\n");
+
+    // Every file of the person is "with" a kubeconfig in the home folder, or in a folder above it.
+    for (Path folder : List.of(home, dir)) {
+      Path file = Files.writeString(folder.resolve("config"), kubeconfig("tokenFile: "
+          + home.resolve(".service-token")));
+      assertThatThrownBy(() -> Kubeconfig.file(file, home).resolve("dev")).as(folder.toString())
+          .isInstanceOfSatisfying(ConnectorException.class, e -> {
+            assertThat(e.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT);
+            assertThat(e.getMessage()).contains("the token file of dev-user").contains("your home folder itself")
+                .doesNotContain("cnry-");
+          });
+    }
+    // Its certificates may still lie there, and a kubeconfig in a folder of the home keeps its token file.
+    assertThat(Kubeconfig.file(withCaFile(home, "ca.crt"), home).resolve("dev").caPem()).isEqualTo(CA);
+    Path below = Files.writeString(kube.resolve("config"), kubeconfig("tokenFile: token"));
+    assertThat(Kubeconfig.file(below, home).resolve("dev").token()).isEqualTo("kube-token");
+  }
+
+  @Test
   void aSymbolicLinkCantLeadOutOfTheKubeconfigsFolder() throws Exception {
     Path kube = Files.createDirectories(dir.resolve("kube"));
     Path elsewhere = Files.createDirectories(dir.resolve("elsewhere"));

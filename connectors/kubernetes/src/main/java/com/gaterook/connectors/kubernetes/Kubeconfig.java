@@ -36,7 +36,8 @@ import tools.jackson.databind.node.ObjectNode;
  * ({@link #file(String, String, boolean)}): regular files in the kubeconfig's own folder or, for certificates and
  * keys, under the person's home folder (minikube keeps them in {@code ~/.minikube}), by their real path. A token
  * file's content leaves this computer as the bearer token, so it must sit with the kubeconfig and hold one token and
- * nothing else.
+ * nothing else; a kubeconfig that lies in the home folder itself has every file of the person with it, so it names
+ * no token file.
  */
 final class Kubeconfig {
 
@@ -312,6 +313,11 @@ final class Kubeconfig {
     } catch (InvalidPathException e) {
       throw ConnectorException.badInput("The kubeconfig names a file for " + what + " whose path isn't valid.");
     }
+    if (token && holdsHome(dir)) {
+      throw ConnectorException.badInput("The kubeconfig names a file for " + what + ", and it lies in your home "
+          + "folder itself, where a file with it could be any file of yours. Move the kubeconfig and its token file "
+          + "into a folder of their own, or put the token into the kubeconfig.");
+    }
     // The folders as the person wrote them and as the file system has them (a home behind a link, /tmp on macOS).
     List<Path> real = new ArrayList<>();
     List<Path> written = new ArrayList<>();
@@ -368,6 +374,24 @@ final class Kubeconfig {
           + "letters, digits and - . _ ~ + / : =. Nothing of it was sent.");
     }
     return bearer;
+  }
+
+  /**
+   * Whether {@code folder} is the person's home folder or one above it, as written or by its real path: everything
+   * the person keeps is inside such a folder.
+   */
+  private boolean holdsHome(Path folder) {
+    if (home == null) {
+      return false;
+    }
+    if (home.startsWith(folder)) {
+      return true;
+    }
+    try {
+      return home.toRealPath().startsWith(folder.toRealPath());
+    } catch (IOException e) {
+      return false;
+    }
   }
 
   private static boolean inside(Path file, List<Path> folders) {
