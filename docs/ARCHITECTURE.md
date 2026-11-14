@@ -411,7 +411,7 @@ Shared interaction behavior is implemented by Angular directives/components with
 
 ### 8.3 Schema forms and editors
 
-The schema-form layer renders bounded JSON Schema plus supported `x-*` extensions. CodeMirror is lazy and used for editing; approval display uses server-inspected segments and diffs. The action inspector exposes bidi, zero-width, confusable, whitespace, and dialect-sensitive ambiguities rather than rendering them invisibly. Client copy cannot replace the server's canonical action.
+The schema-form layer renders bounded JSON Schema plus supported `x-*` extensions. CodeMirror is lazy and used for editing; approval display uses server-inspected segments and diffs. The action inspector exposes bidi, zero-width, confusable, whitespace, and dialect-sensitive ambiguities rather than rendering them invisibly. In JSON, an HTTP body and YAML it judges a character written as an escape (`\u202E`) as the character the receiving service will read: the escape is highlighted and counted like the character, and stays in the text as it is written. Client copy cannot replace the server's canonical action.
 
 A root field or a field directly inside a section can use `x-section` with an existing top-level section's JSON Pointer to change its display placement while retaining its configuration path. An empty object used only to group such fields is omitted from the saved configuration. Validation errors expand the section that displays the field.
 

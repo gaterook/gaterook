@@ -28,6 +28,12 @@ import java.util.Set;
  * the dialects of a language read quotes differently (PostgreSQL, MySQL, SQL Server or SQLite, POSIX sh or bash), a character
  * is inside a literal only if all of them agree. A literal still open at the end of the text is no literal: an apostrophe can't
  * hide the rest of the action. A message with any such segment never offers Approve in a channel (§7.4).
+ *
+ * <p>JSON, an HTTP body and YAML can also write a character as an escape ({@code \}{@code u202E}), which the service
+ * that receives the text turns into the character. An escape of a character outside ASCII is therefore judged as the
+ * character it stands for: one that would be {@code invisible} or {@code confusable} is such a segment, with the
+ * escape as it is written for its text, so the action stays complete and exact. An escape of an ASCII character
+ * stays text: read as a quote or a backslash it would change where a literal ends.
  */
 public final class ActionInspector {
 
@@ -66,6 +72,11 @@ public final class ActionInspector {
     if (text == null || text.isEmpty()) {
       return new Inspection(List.of(), 0, 0);
     }
+    // The text as its reader takes it: an escaped character outside ASCII in place of its escape.
+    Escapes escapes = Escapes.of(text, language);
+    if (escapes != null) {
+      text = escapes.read();
+    }
     boolean[] literal = literals(text, language);
     boolean[] lookAlike = literalLookAlikes(text, literal);
     List<Segment> out = new ArrayList<>();
@@ -78,16 +89,20 @@ public final class ActionInspector {
     while (i < text.length()) {
       int cp = text.codePointAt(i);
       int len = Character.charCount(cp);
+      // The escape this character was written as, which is what the approver gets to read; null for a character.
+      String written = escapes == null ? null : escapes.written()[i];
       boolean newline = cp == '\n' || (cp == '\r' && i + 1 < text.length() && text.charAt(i + 1) == '\n');
       boolean trailingSpace = cp == ' ' && isTrailing(text, i, trailingFrom);
       if (!newline && (invisible(cp, base) || trailingSpace)) {
         flush(run, out);
-        out.add(new Segment("invisible", String.format(Locale.ROOT, "‹U+%04X›", cp)));
+        out.add(new Segment("invisible", written != null ? written : String.format(Locale.ROOT, "‹U+%04X›", cp)));
         hidden++;
       } else if (Character.isLetter(cp) && cp > 0x7f && (!literal[i] || lookAlike[i])) {
         flush(run, out);
-        out.add(new Segment("confusable", new String(Character.toChars(cp))));
+        out.add(new Segment("confusable", written != null ? written : new String(Character.toChars(cp))));
         confusable++;
+      } else if (written != null) {
+        run.append(written);
       } else {
         run.appendCodePoint(cp);
       }
@@ -98,6 +113,96 @@ public final class ActionInspector {
     }
     flush(run, out);
     return new Inspection(List.copyOf(out), hidden, confusable);
+  }
+
+  /**
+   * A text with the escapes of characters outside ASCII replaced by those characters.
+   *
+   * @param read    the text as its reader takes it
+   * @param written for the first char of each replaced character in {@code read}, the escape it was written as;
+   *                {@code null} everywhere else
+   */
+  private record Escapes(String read, String[] written) {
+
+    /** {@code null} when the language has no such escapes or the text holds none of a character outside ASCII. */
+    static Escapes of(String text, String language) {
+      String lang = language == null ? "" : language.toLowerCase(Locale.ROOT);
+      boolean yaml = lang.equals("yaml") || lang.equals("yml");
+      if (!(yaml || lang.equals("json") || lang.equals("http")) || text.indexOf('\\') < 0) {
+        return null;
+      }
+      int n = text.length();
+      StringBuilder read = new StringBuilder(n);
+      List<String> written = new ArrayList<>(n);
+      boolean any = false;
+      int i = 0;
+      while (i < n) {
+        char c = text.charAt(i);
+        if (c != '\\' || i + 1 >= n) {
+          read.append(c);
+          written.add(null);
+          i++;
+          continue;
+        }
+        int digits = switch (text.charAt(i + 1)) {
+          case 'u' -> 4;
+          case 'U' -> yaml ? 8 : 0;
+          case 'x' -> yaml ? 2 : 0;
+          default -> 0;
+        };
+        int cp = digits == 0 ? -1 : hex(text, i + 2, digits);
+        if (cp < 0 || cp > Character.MAX_CODE_POINT) {
+          // Another escape, kept as its two characters: an escaped backslash escapes nothing after it.
+          read.append(c).append(text.charAt(i + 1));
+          written.add(null);
+          written.add(null);
+          i += 2;
+          continue;
+        }
+        int end = i + 2 + digits;
+        if (digits == 4 && Character.isHighSurrogate((char) cp) && end + 1 < n && text.charAt(end) == '\\'
+            && text.charAt(end + 1) == 'u') {
+          // Two escapes of one character: a pair of surrogates.
+          int low = hex(text, end + 2, 4);
+          if (low >= 0 && Character.isLowSurrogate((char) low)) {
+            cp = Character.toCodePoint((char) cp, (char) low);
+            end += 6;
+          }
+        }
+        if (cp <= 0x7f) {
+          // ASCII stays as written: read as a quote or a backslash it would move the end of a literal.
+          for (int k = i; k < end; k++) {
+            read.append(text.charAt(k));
+            written.add(null);
+          }
+        } else {
+          written.add(text.substring(i, end));
+          read.appendCodePoint(cp);
+          if (Character.charCount(cp) == 2) {
+            written.add(null);
+          }
+          any = true;
+        }
+        i = end;
+      }
+      return any ? new Escapes(read.toString(), written.toArray(String[]::new)) : null;
+    }
+
+    /** The value of {@code digits} hex digits from {@code at}, or -1 when they aren't there. */
+    private static int hex(String text, int at, int digits) {
+      if (at + digits > text.length()) {
+        return -1;
+      }
+      long value = 0;
+      for (int k = at; k < at + digits; k++) {
+        int d = Character.digit(text.charAt(k), 16);
+        if (d < 0 || text.charAt(k) > 0x7f) {
+          return -1;
+        }
+        value = value * 16 + d;
+      }
+      return value > Character.MAX_CODE_POINT ? Character.MAX_CODE_POINT + 1 : (int) value;
+    }
   }
 
   /** Where a {@code #} starts a comment: nowhere, at the start of a word (shell, YAML), anywhere (MySQL). */
