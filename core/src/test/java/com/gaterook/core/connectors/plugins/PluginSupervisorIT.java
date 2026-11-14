@@ -60,7 +60,7 @@ class PluginSupervisorIT {
     // gateway's readable cache, just as the packaged runtime is outside the user's protected client files.
     Path runtimeJar = Files.copy(hostJar(), paths.cache().resolve("plugin-host.jar"));
     HostRuntimeLocator runtime = new HostRuntimeLocator(null, runtimeJar.toAbsolutePath().toString());
-    AotCacheManager aot = new AotCacheManager(runtime, paths, false);
+    AotCacheManager aot = new AotCacheManager(runtime, paths, null, false);
     launcher = new HostLauncher(runtime, paths, new SecretCallbackRegistry(),
         new SealedHandles(new FixedKeys(), GppJson.MAPPER, Clock.systemUTC()), aot, corePorts::get, clock);
     supervisor = new PluginSupervisor("jira-service-desk", launcher, clock);

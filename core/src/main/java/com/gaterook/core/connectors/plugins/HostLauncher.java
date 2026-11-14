@@ -328,10 +328,13 @@ public final class HostLauncher {
     Path dataDir = paths.dataDir(spec.id());
     PluginLog pluginLog = new PluginLog(paths.log(spec.id()), clock);
     Instant started = clock.instant();
-    boolean aotUsed = aot.cacheFor(runtime.jreRelease(), hostJar).isPresent();
+    // Checked once for this start, like the JRE and the plugin's JAR: the cache whose seal holds, or none, goes to
+    // the first stage and to the host alike.
+    Optional<Path> cache = aot.cacheFor(runtime.jreRelease(), hostJar);
+    boolean aotUsed = cache.isPresent();
 
     String sandbox = sandboxForStart();
-    ProcessBuilder pb = new ProcessBuilder(command(java, hostJar, spec, dataDir, aotUsed, sandbox));
+    ProcessBuilder pb = new ProcessBuilder(command(java, hostJar, spec, dataDir, cache, sandbox));
     pb.directory(dataDir.toFile());
     pb.redirectErrorStream(false);
     pb.environment().clear();
@@ -481,9 +484,9 @@ public final class HostLauncher {
         tail.size()));
   }
 
-  List<String> command(Path java, Path hostJar, Spec spec, Path dataDir, boolean aotUsed, String sandbox) {
+  /** @param cache the AOT cache whose seal held when this start checked it ({@link AotCacheManager#cacheFor}) */
+  List<String> command(Path java, Path hostJar, Spec spec, Path dataDir, Optional<Path> cache, String sandbox) {
     List<String> argv = new ArrayList<>();
-    Optional<Path> cache = aot.cacheFor(runtime.jreRelease(), hostJar);
     if ("sandbox-exec".equals(sandbox)) {
       argv.add("/usr/bin/sandbox-exec");
       argv.add("-p");
@@ -510,7 +513,7 @@ public final class HostLauncher {
     argv.add("-Dfile.encoding=UTF-8");
     argv.add("-Dstdout.encoding=UTF-8");
     argv.add("-Djava.io.tmpdir=" + dataDir.resolve("tmp"));
-    if (aotUsed) {
+    if (cache.isPresent()) {
       argv.add("-Dgateway.host.aot=1");
     }
     argv.add("-cp");

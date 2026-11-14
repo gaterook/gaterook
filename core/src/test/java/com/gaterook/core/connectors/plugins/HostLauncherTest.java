@@ -18,6 +18,7 @@ import java.time.Clock;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -58,7 +59,7 @@ class HostLauncherTest {
     HostRuntimeLocator runtime = new HostRuntimeLocator(null, hostJar.toString());
     launcher = new HostLauncher(runtime, paths, new SecretCallbackRegistry(),
         new SealedHandles((purpose, data) -> new byte[32], GppJson.MAPPER, Clock.systemUTC()),
-        new AotCacheManager(runtime, paths, false), new HostPids(paths.pidFile()), corePorts::get,
+        new AotCacheManager(runtime, paths, null, false), new HostPids(paths.pidFile()), corePorts::get,
         Clock.systemUTC());
   }
 
@@ -72,7 +73,7 @@ class HostLauncherTest {
     HostRuntimeLocator missing = new HostRuntimeLocator(null, hostJar.toString(), null, true);
     HostLauncher waiting = new HostLauncher(missing, paths, new SecretCallbackRegistry(),
         new SealedHandles((purpose, data) -> new byte[32], GppJson.MAPPER, Clock.systemUTC()),
-        new AotCacheManager(missing, paths, false), corePorts::get, Clock.systemUTC());
+        new AotCacheManager(missing, paths, null, false), corePorts::get, Clock.systemUTC());
     // null means unknown: sandboxForStart retries after preparation. false would cache an unsandboxed launch.
     assertThat((Boolean) org.springframework.test.util.ReflectionTestUtils.invokeMethod(waiting, "probeLowIntegrity")).isNull();
     assertThat((Boolean) org.springframework.test.util.ReflectionTestUtils.invokeMethod(waiting, "probeLandlock")).isNull();
@@ -86,7 +87,7 @@ class HostLauncherTest {
         List.of());
     Path data = paths.dataDir("jira-service-desk");
 
-    List<String> argv = launcher.command(java, hostJar, spec, data, false, "landlock");
+    List<String> argv = launcher.command(java, hostJar, spec, data, Optional.empty(), "landlock");
 
     int stage = argv.indexOf(HostLauncher.SANDBOX_EXEC);
     int split = argv.indexOf("--");
@@ -112,7 +113,7 @@ class HostLauncherTest {
   void withoutASandboxTheHostIsStartedAsItIs() throws Exception {
     Path jar = Files.writeString(tmp.resolve("plugin.jar"), "plugin");
     HostLauncher.Spec spec = new HostLauncher.Spec("x", "1.0.0", jar, "00", 256, Map.of(), List.of());
-    List<String> argv = launcher.command(java, hostJar, spec, paths.dataDir("x"), false, null);
+    List<String> argv = launcher.command(java, hostJar, spec, paths.dataDir("x"), Optional.empty(), null);
     assertThat(argv.getFirst()).isEqualTo(java.toAbsolutePath().toString());
     assertThat(argv).doesNotContain(HostLauncher.SANDBOX_EXEC, "/usr/bin/sandbox-exec", "--deny-tcp");
   }
@@ -125,15 +126,38 @@ class HostLauncherTest {
 
     // A core asked for any free port: the one its web server bound joins the bootstrap's.
     corePorts.set(Set.of(7466, 51_234));
-    List<String> argv = launcher.command(java, hostJar, spec, data, false, "landlock");
+    List<String> argv = launcher.command(java, hostJar, spec, data, Optional.empty(), "landlock");
     assertThat(pairs(argv.subList(0, argv.indexOf("--")), "--deny-tcp")).containsExactly("7466", "51234");
     assertThat(launcher.macProfile(spec, data)).contains("(remote ip \"*:51234\")", "(local ip \"*:51234\")")
         .doesNotContain("*:7465");
 
     // None known: no port is closed.
     corePorts.set(Set.of());
-    assertThat(launcher.command(java, hostJar, spec, data, false, "landlock")).doesNotContain("--deny-tcp");
+    assertThat(launcher.command(java, hostJar, spec, data, Optional.empty(), "landlock"))
+        .doesNotContain("--deny-tcp");
     assertThat(launcher.macProfile(spec, data)).doesNotContain("(remote ip").doesNotContain("network-bind");
+  }
+
+  /**
+   * The AOT cache a start checked ({@code AotCacheManager.cacheFor}) is the one the first stage and the host both get,
+   * and the only one: {@code command} doesn't look for a file itself, so a cache that start refused isn't loaded.
+   */
+  @Test
+  void theHostAndItsFirstStageGetTheCacheTheStartCheckedOrNone() throws Exception {
+    Path jar = Files.writeString(tmp.resolve("plugin.jar"), "plugin");
+    HostLauncher.Spec spec = new HostLauncher.Spec("x", "1.0.0", jar, "00", 256, Map.of(), List.of());
+    Path data = paths.dataDir("x");
+    Path cache = Files.writeString(paths.cache().resolve("checked.aot"), "cache");
+
+    List<String> with = launcher.command(java, hostJar, spec, data, Optional.of(cache), "landlock");
+    int split = with.indexOf("--");
+    assertThat(with.subList(0, split)).contains("-XX:AOTCache=" + cache).containsSequence("--ro", cache.toString());
+    assertThat(with.subList(split + 1, with.size())).contains("-XX:AOTCache=" + cache, "-Dgateway.host.aot=1");
+
+    for (String sandbox : new String[] {"landlock", "sandbox-exec", null}) {
+      assertThat(launcher.command(java, hostJar, spec, data, Optional.empty(), sandbox)).as(String.valueOf(sandbox))
+          .noneMatch(a -> a.startsWith("-XX:AOTCache")).doesNotContain("-Dgateway.host.aot=1", cache.toString());
+    }
   }
 
   @Test
@@ -303,7 +327,7 @@ class HostLauncherTest {
         HostRuntimeLocator runtime = new HostRuntimeLocator(null, hostJar.toString());
         HostLauncher shortLauncher = new HostLauncher(runtime, shortPaths, new SecretCallbackRegistry(),
             new SealedHandles((purpose, d) -> new byte[32], GppJson.MAPPER, Clock.systemUTC()),
-            new AotCacheManager(runtime, shortPaths, false), new HostPids(shortPaths.pidFile()), corePorts::get,
+            new AotCacheManager(runtime, shortPaths, null, false), new HostPids(shortPaths.pidFile()), corePorts::get,
             Clock.systemUTC());
         Path jar = Files.createDirectories(shortPaths.versionDir("p", "1.0.0")).resolve("plugin.jar");
         Files.writeString(jar, "plugin");

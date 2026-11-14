@@ -5,6 +5,7 @@ import com.gaterook.core.connectors.ConnectorRegistry;
 import com.gaterook.core.platform.BuildFlags;
 import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.MasterKeyLock;
+import com.gaterook.core.platform.RowMac;
 import com.gaterook.core.platform.SealedHandles;
 import com.gaterook.core.platform.SettingStore;
 import java.io.IOException;
@@ -54,9 +55,9 @@ class PluginsConfiguration {
   }
 
   @Bean
-  AotCacheManager aotCacheManager(HostRuntimeLocator runtime, PluginPaths paths,
+  AotCacheManager aotCacheManager(HostRuntimeLocator runtime, PluginPaths paths, RowMac rowMac,
       @Value("${gateway.plugins.aot-cache:true}") boolean enabled) {
-    return new AotCacheManager(runtime, paths, enabled);
+    return new AotCacheManager(runtime, paths, rowMac, enabled);
   }
 
   @Bean
