@@ -2,6 +2,7 @@ package gaterook.plugins.rabbitmq;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import com.gaterook.connector.api.ActionPreview;
 import com.gaterook.connector.api.Classification;
@@ -12,6 +13,8 @@ import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolResult;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -158,6 +161,76 @@ class RabbitMqConnectorTest {
     assertThat(RabbitMqConnector.topicMatches("#", "anything.at.all")).isTrue();
     assertThat(RabbitMqConnector.topicMatches("*.failed", "orders.failed")).isTrue();
     assertThat(RabbitMqConnector.topicMatches("payments", "orders")).isFalse();
+  }
+
+  /**
+   * AMQP's topic matching as its definition reads, word by word with a retry at every {@code #}: the time doubles
+   * with each {@code #}, so it serves only as the reference for short patterns.
+   */
+  private static boolean byDefinition(String[] pattern, int i, String[] key, int j) {
+    if (i == pattern.length) {
+      return j == key.length;
+    }
+    if (pattern[i].equals("#")) {
+      for (int skip = j; skip <= key.length; skip++) {
+        if (byDefinition(pattern, i + 1, key, skip)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    return j < key.length && (pattern[i].equals("*") || pattern[i].equals(key[j]))
+        && byDefinition(pattern, i + 1, key, j + 1);
+  }
+
+  /** Every sequence of one to {@code longest} of {@code words}, joined by dots. */
+  private static List<String> sequences(List<String> words, int longest) {
+    List<String> all = new ArrayList<>(words);
+    List<String> last = words;
+    for (int n = 2; n <= longest; n++) {
+      List<String> next = new ArrayList<>();
+      for (String sequence : last) {
+        for (String word : words) {
+          next.add(sequence + "." + word);
+        }
+      }
+      all.addAll(next);
+      last = next;
+    }
+    return all;
+  }
+
+  @Test
+  void topicMatchingIsAmqpsDefinitionForEveryShortBindingAndRoutingKey() {
+    // Both wildcards, two words and the empty word (a key may hold two dots in a row, or none at all).
+    List<String> bindings = sequences(List.of("orders", "eu", "*", "#", ""), 4);
+    List<String> keys = sequences(List.of("orders", "eu", ""), 4);
+    int taken = 0;
+    for (String binding : bindings) {
+      String[] pattern = binding.split("\\.", -1);
+      for (String key : keys) {
+        boolean expected = byDefinition(pattern, 0, key.split("\\.", -1), 0);
+        assertThat(RabbitMqConnector.topicMatches(binding, key)).as("\"%s\" takes \"%s\"", binding, key)
+            .isEqualTo(expected);
+        taken += expected ? 1 : 0;
+      }
+    }
+    assertThat(bindings).hasSize(780);
+    assertThat(keys).hasSize(120);
+    assertThat(taken).as("pairs that match").isBetween(1_000, 780 * 120 - 1_000);
+  }
+
+  @Test
+  void aBindingKeyOfManyHashesIsMatchedAtOnce() {
+    // A binding key holds 255 bytes, which is over a hundred #. Retrying at every one of them never ended.
+    String hashes = "#.".repeat(100);
+    String key = "a" + ".a".repeat(99);
+    assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+      assertThat(RabbitMqConnector.topicMatches(hashes + "none", key)).isFalse();
+      assertThat(RabbitMqConnector.topicMatches(hashes + "a", key)).isTrue();
+      assertThat(RabbitMqConnector.topicMatches(hashes + "#", key)).isTrue();
+      assertThat(RabbitMqConnector.topicMatches("none." + hashes + "#", key)).isFalse();
+    });
   }
 
   @Test
