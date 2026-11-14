@@ -7,6 +7,7 @@ import com.gaterook.plugin.protocol.host.WireSecret;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -184,5 +185,56 @@ class JsonRpcPeerFrameLimitTest {
 
     assertThat(written(frame, params)).isEqualTo(whole);
     assertThat(written(frame - 1, params).length).as("bytes written of a frame one byte over the limit").isZero();
+  }
+
+  @Test
+  void theBufferOfAFrameKeepsNoMoreThanAFrameMayHold() {
+    JsonRpcPeer.WipedBuffer buffer = new JsonRpcPeer.WipedBuffer(1_000);
+    byte[] chunk = new byte[300];
+    Arrays.fill(chunk, (byte) 'x');
+    for (int i = 0; i < 3; i++) {
+      buffer.write(chunk, 0, chunk.length);
+    }
+    assertThat(buffer.over()).isFalse();
+    assertThat(buffer.size()).isEqualTo(900);
+
+    // An answer of any size is built into this buffer before it is refused: what is over the limit isn't kept.
+    for (int i = 0; i < 1_000; i++) {
+      buffer.write(chunk, 0, chunk.length);
+    }
+    buffer.write('\n');
+    assertThat(buffer.over()).isTrue();
+    assertThat(buffer.size()).isEqualTo(900);
+    assertThat(buffer.bytes().length).as("bytes held for a frame of at most 1,000 and its newline")
+        .isLessThanOrEqualTo(1_001);
+  }
+
+  @Test
+  void theBufferOfAFrameHoldsAFrameOfExactlyTheLimitAndItsNewline() {
+    JsonRpcPeer.WipedBuffer buffer = new JsonRpcPeer.WipedBuffer(1_000);
+    byte[] frame = new byte[1_000];
+    Arrays.fill(frame, (byte) 'x');
+    buffer.write(frame, 0, frame.length);
+    buffer.write('\n');
+    assertThat(buffer.over()).isFalse();
+    assertThat(buffer.size()).isEqualTo(1_001);
+    assertThat(Arrays.copyOf(buffer.bytes(), 1_000)).isEqualTo(frame);
+
+    buffer.wipe();
+    assertThat(buffer.bytes()).containsOnly((byte) 0);
+  }
+
+  @Test
+  void theBufferOfAFrameDoublesWithoutOverflowingAnInt() {
+    int most = JsonRpcPeer.WipedBuffer.MOST_BYTES;
+    // From 1 GiB on twice the length is no int: as one it is negative, and the buffer would grow by the bytes of
+    // each write instead, copying itself whole every time.
+    int gib = 1 << 30;
+    assertThat(JsonRpcPeer.WipedBuffer.grown(gib, gib + 1L, most)).isEqualTo(most);
+    assertThat(JsonRpcPeer.WipedBuffer.grown(gib / 2, gib / 2 + 1L, most)).isEqualTo(gib);
+    assertThat(JsonRpcPeer.WipedBuffer.grown(512, 513, most)).isEqualTo(1_024);
+    assertThat(JsonRpcPeer.WipedBuffer.grown(512, 5_000, most)).isEqualTo(5_000);
+    // Never past the limit, which is all a frame needs.
+    assertThat(JsonRpcPeer.WipedBuffer.grown(4_096, 4_097, 6_000)).isEqualTo(6_000);
   }
 }

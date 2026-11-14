@@ -805,18 +805,18 @@ public final class JsonRpcPeer implements AutoCloseable {
    * @throws OversizedFrame      the frame is larger than {@link Options#maxFrameBytes}: nothing was written
    */
   private void send(Consumer<JsonGenerator> body) {
-    WipedBuffer buffer = new WipedBuffer();
+    WipedBuffer buffer = new WipedBuffer(options.maxFrameBytes);
     boolean handedOver = false;
     try {
       try (JsonGenerator g = GppJson.MAPPER.createGenerator(buffer)) {
         body.accept(g);
       }
-      if (buffer.size() > options.maxFrameBytes) {
+      buffer.write('\n');
+      if (buffer.over()) {
         // The reader at the other end ends the conversation at a frame over the limit (FrameReader), as this side's
         // does: the limit counts the frame without its newline.
         throw new OversizedFrame();
       }
-      buffer.write('\n');
       if (writer == null) {
         synchronized (writeLock) {
           if (outputClosed) {
@@ -931,30 +931,64 @@ public final class JsonRpcPeer implements AutoCloseable {
     }
   }
 
-  /** A growable byte buffer that zeroes every array it leaves behind. */
-  private static final class WipedBuffer extends OutputStream {
+  /**
+   * A growable byte buffer that zeroes every array it leaves behind. It holds one frame and its newline and no more:
+   * of a frame over the limit it keeps nothing further and says so ({@link #over()}), so a frame that will not be
+   * sent doesn't fill the memory first.
+   */
+  static final class WipedBuffer extends OutputStream {
+    /** The longest array a virtual machine surely allocates. */
+    static final int MOST_BYTES = Integer.MAX_VALUE - 8;
+
+    private final int limit;
     private byte[] bytes = new byte[512];
     private int size;
+    private boolean over;
+
+    WipedBuffer(int maxFrameBytes) {
+      this.limit = Math.clamp(maxFrameBytes + 1L, 0, MOST_BYTES);
+    }
 
     @Override
     public void write(int b) {
-      ensure(size + 1);
-      bytes[size++] = (byte) b;
+      if (fits(size + 1L)) {
+        bytes[size++] = (byte) b;
+      }
     }
 
     @Override
     public void write(byte[] b, int off, int len) {
-      ensure(size + len);
-      System.arraycopy(b, off, bytes, size, len);
-      size += len;
+      if (fits((long) size + len)) {
+        System.arraycopy(b, off, bytes, size, len);
+        size += len;
+      }
     }
 
-    private void ensure(int capacity) {
+    /** Makes room for {@code capacity} bytes. False once that is over the limit: nothing is kept from then on. */
+    private boolean fits(long capacity) {
+      if (over || capacity > limit) {
+        over = true;
+        return false;
+      }
       if (capacity > bytes.length) {
-        byte[] bigger = Arrays.copyOf(bytes, Math.max(capacity, bytes.length * 2));
+        byte[] bigger = Arrays.copyOf(bytes, grown(bytes.length, capacity, limit));
         Arrays.fill(bytes, (byte) 0);
         bytes = bigger;
       }
+      return true;
+    }
+
+    /**
+     * The length an array of {@code length} bytes grows to for {@code capacity} bytes, which is within {@code limit}:
+     * twice its length, counted as a long (as an int it overflows from 1 GiB on), and never past the limit.
+     */
+    static int grown(int length, long capacity, int limit) {
+      return (int) Math.min(Math.max(capacity, 2L * length), limit);
+    }
+
+    /** Whether more was written than a frame and its newline may hold. */
+    boolean over() {
+      return over;
     }
 
     byte[] bytes() {
