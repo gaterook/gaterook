@@ -106,10 +106,10 @@ class RowIntegrityIT {
   }
 
   /**
-   * Secrets says that such a secret was changed outside, with its alert, instead of calling it stored. A new value is
-   * its review: the row is signed again as it shows, the alert ends and Setup changes say what the value settled. A
-   * secret that lost its value keeps asking for one, as after a new master key, and a deleted one takes its alert
-   * with it.
+   * Secrets says that such a secret was changed outside, with its alert, instead of calling it stored. A new value
+   * saved without a test is its review: the row is signed again as it shows, the alert ends and Setup changes say what
+   * the value settled. With a test first the Replace is refused and names the owner the row has. A secret that lost
+   * its value keeps asking for one, as after a new master key, and a deleted one takes its alert with it.
    */
   @Test
   void aSecretChangedOutsideSaysSoUntilItsValueIsReplaced() throws Exception {
@@ -132,6 +132,14 @@ class RowIntegrityIT {
       assertThat(alerts.current()).filteredOn(a -> a.kind().equals("secret")).singleElement()
           .satisfies(a -> assertThat(a.label()).isEqualTo(name));
       assertThatThrownBy(() -> password(secrets, dev)).hasMessageContaining("changed outside GateRook");
+
+      // A test first would read the new value through the check that refuses the row: refused, naming the owner the
+      // row has, and nothing is stored.
+      assertThatThrownBy(() -> secrets.replace(id, "pw-ri-state-v3".toCharArray(), true, null))
+          .isInstanceOf(ProblemException.class).hasMessageContaining("belongs to ri-state, field " + PASSWORD)
+          .satisfies(e -> assertThat(((ProblemException) e).title()).isEqualTo("Changed outside GateRook"));
+      assertThat(core.jdbc().queryForObject("select count(*) from secret_version where secret_id = ?", Integer.class,
+          id)).isEqualTo(2);
 
       secrets.replace(id, "pw-ri-state-v3".toCharArray(), false, "reviewed");
       assertThat(secrets.get(id).state()).isEqualTo("stored");

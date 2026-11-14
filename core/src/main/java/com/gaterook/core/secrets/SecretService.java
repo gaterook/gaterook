@@ -367,12 +367,14 @@ public class SecretService {
    *
    * <p>Replace is also the review of a secret whose row doesn't verify ({@code changed-outside}: edited in the
    * database, or written before the current master key): its stored value is handed to no call and no review keeps
-   * it, so it is not refused here. The new value belongs to the owner and field the row shows, the row is signed
-   * again with them, its integrity alert ends and the Setup change names what it settled. Such a value can't be tested
-   * first: the test reads the new version through the check that refuses the row.
+   * it. The new value belongs to the owner and field the row shows, the row is signed again with them, its integrity
+   * alert ends and the Setup change names what it settled. Only a Replace without a test does that. With a test it is
+   * refused as changed outside GateRook, with the owner the row names for the person to check: the test would read
+   * the new version through the check that refuses the row.
    *
    * @param value  zeroed before this returns
    * @param reason the person's comment; required when the owner is on prod
+   * @throws ProblemException 409 for a test before the Replace of a secret that was changed outside GateRook
    */
   public ReplaceResult replace(String id, char[] value, boolean testBefore, String reason) {
     try {
@@ -392,6 +394,16 @@ public class SecretService {
       }
       SecretOwners support = owners.get(owner.kind());
       boolean canTest = testBefore && support != null;
+      if (canTest && secret.getCurrentVersion() != null && !masterKey.locked() && !rows.verify(secret)) {
+        // The test would read the new version through the check that refuses this row, fail on that and leave the
+        // version pending. The answer names the owner the row has now: that is what the person has to check before
+        // a Replace without a test signs it.
+        throw ProblemException.conflict("Changed outside GateRook", secret.getName() + " was changed outside "
+            + "GateRook: no call gets its value, and a new one can't be tested before it is saved. Its row says it "
+            + "belongs to " + described.map(SecretOwners.Owner::label).orElse(owner.id()) + ", field "
+            + secret.getField() + ". If that is where it belongs, save the new value without the test: that signs "
+            + "the row again.");
+      }
       if (!canTest) {
         endStoreLeases(secret);
       }
