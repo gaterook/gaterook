@@ -99,7 +99,13 @@ class AzureClassifyTest {
       "/resourceGroups/rg/providers/Microsoft.Web/sites/api/publishxml",
       "/resourceGroups/rg/providers/Microsoft.Logic/workflows/w/triggers/t/listCallbackUrl",
       "/resourceGroups/rg/providers/Microsoft.Search/searchServices/s/listQueryKeys",
-      "/resourceGroups/rg/providers/Microsoft.ServiceBus/namespaces/n/authorizationRules/r/listKeys"})
+      "/resourceGroups/rg/providers/Microsoft.ServiceBus/namespaces/n/authorizationRules/r/listKeys",
+      "/resourceGroups/rg/providers/Microsoft.ApiManagement/service/apim/users/u1/token",
+      "/resourceGroups/rg/providers/Microsoft.Web/sites/api/functions/admin/token",
+      "/resourceGroups/rg/providers/Microsoft.ApiManagement/service/apim/gateways/g/generateToken",
+      "/resourceGroups/rg/providers/Microsoft.Example/things/t/issueToken",
+      "/resourceGroups/rg/providers/Microsoft.Example/things/t/createAccessToken",
+      "/resourceGroups/rg/providers/Microsoft.Example/things/t/acquireCredential"})
   void secretActionsAreRefusedWhateverTheMethod(String suffix) {
     for (String tool : new String[] {CallRequest.READ, CallRequest.CHANGE}) {
       for (String method : tool.equals(CallRequest.READ) ? new String[] {"GET", "POST"} : new String[] {"POST"}) {
