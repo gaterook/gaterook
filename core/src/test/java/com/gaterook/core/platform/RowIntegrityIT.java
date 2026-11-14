@@ -74,6 +74,30 @@ class RowIntegrityIT {
     }
   }
 
+  /**
+   * What the approval executor asks once more before it runs an approved call: a client grant whose revocation was
+   * cleared in the database is still revoked, as a token's is.
+   */
+  @Test
+  void aClientGrantRevivedOutsideTheCoreStaysRevokedForAnApprovedCall() {
+    try (TestCore core = TestCore.start("row-integrity-grants")) {
+      core.connection("ri-grant-db", "pgfake", Env.DEV, "db.test");
+      core.bean(EndpointService.class).create("ri-grant-ep", null, EndpointService.StartFrom.EMPTY, null);
+      core.bean(EndpointConnections.class).add("ri-grant-ep", "ri-grant-db", null);
+      TokenService tokens = core.bean(TokenService.class);
+      var grants = core.bean(com.gaterook.core.endpoints.ClientGrants.class);
+      String grant = grants.create(null, "cursor", "ri-grant-ep", "ri-window", null).id();
+      var bridge = com.gaterook.core.platform.Caller.Kind.BRIDGE;
+      assertThat(tokens.revoked(bridge, grant)).isFalse();
+
+      grants.revoke(grant, "done");
+      assertThat(tokens.revoked(bridge, grant)).isTrue();
+      core.jdbc().update("update client_grant set revoked_at = null where id = ?", grant);
+      assertThat(tokens.revoked(bridge, grant)).as("signed as revoked").isTrue();
+      assertThat(core.bean(IntegrityAlerts.class).has("client-grant", grant)).isTrue();
+    }
+  }
+
   @Test
   void aSecretMovedToAnotherConnectionOrSetBackIsNotHandedOut() throws Exception {
     try (TestCore core = TestCore.start("row-integrity-secrets")) {
