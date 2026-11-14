@@ -270,6 +270,8 @@ export class ConnectionNewPage {
   protected readonly activityQuery = activityQuery;
   /** Each start of the page (a new mode or subject); an answer for an older one is dropped. */
   private gen = 0;
+  /** Counts the forms asked for ({@link openType}): only the answer to the last one opens. */
+  private typeRun = 0;
 
   // ─── Step 1: the catalog ───
   protected readonly catalog = signal<ConnectorCatalog | null>(null);
@@ -1132,11 +1134,26 @@ export class ConnectionNewPage {
 
   // ─── Wizard ───
 
-  /** The form for a card: its type's schema with a Logs back end's preset, or a duplicate's copied settings. */
+  /**
+   * The form for a card: its type's schema with a Logs back end's preset, or a duplicate's copied settings.
+   *
+   * A form can take long to arrive (its request installs a connector module), and the person may go back and choose
+   * another card meanwhile. Only the last card asked for opens: an earlier answer is dropped when it comes, so it
+   * never replaces the form of the card chosen since, nor what was typed into it. False for a dropped answer.
+   */
   private async openType(key: string, initial = false): Promise<boolean> {
     const card = findCard(this.pickable(), key);
     if (!card && !this.copied) return false;
-    if (this.specCard() === key && this.spec()) return true;
+    const run = ++this.typeRun;
+    const gen = this.gen;
+    const latest = (): boolean => run === this.typeRun && gen === this.gen;
+    if (this.specCard() === key && this.spec()) {
+      // Its form is here. What a slower load of another card showed meanwhile (its download, its error) goes.
+      this.specState.set('ready');
+      this.specError.set(null);
+      this.moduleDownload.set(null);
+      return true;
+    }
     const type = card?.type ?? this.copied!.type;
     const keepCopy = this.mode() === 'duplicate' && this.copied?.type === type;
     // Another type keeps what the person typed of the gateway's own fields: the name and the environment.
@@ -1156,6 +1173,7 @@ export class ConnectionNewPage {
       // The form first: it is what installs a module, and the type's detail exists only once it is here.
       const spec = await this.typesApi.form(type);
       const detail = await this.typesApi.get(type).catch(() => null);
+      if (!latest()) return false;
       this.moduleDownload.set(null);
       if (module) void this.reloadCatalog();
       this.startConfig.set(keepCopy ? this.copied!.config : this.preset(card));
@@ -1169,6 +1187,7 @@ export class ConnectionNewPage {
       void this.loadPolicies();
       return true;
     } catch (e) {
+      if (!latest()) return false;
       this.specError.set(isApiError(e) ? e : null);
       this.specState.set('error');
       if (module) void this.explainModule(module.id, key);
@@ -2053,11 +2072,16 @@ export class ConnectionNewPage {
     this.announcer.announce('Changes discarded');
   }
 
-  /** The detail after a save: the form opens on the saved settings, the version follows. */
+  /**
+   * The detail after a save: the form opens on the saved settings, the version follows. An answer that comes after
+   * the page opened another connection is dropped (as in the two reads below): it is not that connection's.
+   */
   private async reloadDetail(): Promise<void> {
     const name = this.name()!;
+    const gen = this.gen;
     const healthRevision = this.healthRevision;
     const [detail, secrets] = await Promise.all([this.connections.get(name), this.secretsApi.list().catch(() => [] as SecretRow[])]);
+    if (gen !== this.gen) return;
     this.version = detail.version;
     this.startEnv.set(detail.env);
     this.startConfig.set(detail.config);
@@ -2067,10 +2091,11 @@ export class ConnectionNewPage {
   }
 
   private async refreshHealth(): Promise<void> {
+    const gen = this.gen;
     const healthRevision = this.healthRevision;
     try {
       const detail = await this.connections.get(this.name()!);
-      if (healthRevision === this.healthRevision) this.health.set(detail.health);
+      if (gen === this.gen && healthRevision === this.healthRevision) this.health.set(detail.health);
     } catch {
       // The next event or a reload brings it.
     }
@@ -2079,7 +2104,9 @@ export class ConnectionNewPage {
   /** The secrets after Replace or Rotate: the field shows the new version, the rest of the form stays as typed. */
   private async refreshSecrets(): Promise<void> {
     const name = this.name()!;
+    const gen = this.gen;
     const [detail, secrets] = await Promise.all([this.connections.get(name), this.secretsApi.list().catch(() => [] as SecretRow[])]);
+    if (gen !== this.gen) return;
     this.stored.set(this.enrich(detail.secrets, secrets));
     this.version = detail.version;
   }
