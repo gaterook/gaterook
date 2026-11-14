@@ -121,6 +121,22 @@ class PluginLogTest {
   }
 
   /**
+   * What is kept of a long line doesn't depend on its script. The end of a cut read is never kept, but that end is
+   * short enough to leave a whole kept line of characters that take three bytes each.
+   */
+  @Test
+  void aLongLineKeepsAsMuchInAnyScript() throws Exception {
+    Path file = tmp.resolve("script.log");
+    try (PluginLog log = new PluginLog(file, Clock.systemUTC())) {
+      String line = "語".repeat(20_000) + "\n";
+      PluginLog.lines(new ByteArrayInputStream(line.getBytes(StandardCharsets.UTF_8)), PluginLog.MAX_READ,
+          log::stderr);
+      assertThat(Files.readString(file))
+          .contains("[stderr] " + "語".repeat(PluginLog.MAX_LINE - "[stderr] ".length()) + "…\n");
+    }
+  }
+
+  /**
    * The taint goes before the pattern rules: a rule that masks the middle of a handed-out value (here its
    * {@code password=…} part) would otherwise leave the two ends of that value readable.
    */

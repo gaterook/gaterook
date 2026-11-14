@@ -34,6 +34,12 @@ final class PluginLog implements AutoCloseable {
   static final int MAX_LINE = 4_000;
   /** Ends what was read of a line that went on: the masker's cut mark, so it masks a value's start left before it. */
   private static final String CUT = Masker.CUT_MARK + "cut›";
+  /**
+   * What of the end of such a read is never kept: the start of a value the cut fell into lies there, and a password,
+   * key or token is shorter than this. A full read still keeps {@link #MAX_LINE} characters in any script: its
+   * 16,384 bytes are 5,461 characters or more.
+   */
+  static final int EDGE = 1_024;
 
   private final Path file;
   private final Clock clock;
@@ -130,14 +136,14 @@ final class PluginLog implements AutoCloseable {
    * <p>Only up to {@link #MAX_READ} of a line is masked: a plugin's line can be megabytes, and masking it costs that
    * much. A value may lie across that end, or across the end of what {@link #lines} read ({@code cut}), so what was
    * read then ends in the masker's cut mark, which masks the start of a handed-out value before it, and its last
-   * {@link #MAX_LINE} characters are never kept: the start of any other secret the cut fell into is among them.
+   * {@link #EDGE} characters are never kept: the start of any other secret the cut fell into is among them.
    */
   private void append(String prefix, String read, boolean cut) {
     boolean wentOn = cut || read.length() > MAX_READ;
     String bounded = read.length() <= MAX_READ ? read : read.substring(0, MAX_READ);
     String text = masker.text(wentOn ? bounded + CUT : bounded, taint, MaskPolicy.SECRETS_ONLY).text();
     if (wentOn) {
-      text = text.substring(0, Math.max(0, text.length() - MAX_LINE));
+      text = text.substring(0, Math.max(0, text.length() - EDGE));
     }
     String line = (prefix + text).replace('\n', ' ').replace('\r', ' ');
     if (wentOn || line.length() > MAX_LINE) {
