@@ -314,7 +314,9 @@ class ConnectionImportSummaryTest {
       assertThat(review.toString()).doesNotContain(CANARY);
       assertThat(review.at("/connections/0/secretSources/0").toString())
           .isEqualTo("{\"field\":\"/credentials/password\",\"source\":\"local\"}");
-      assertThat(review.at("/connections/1/secretSources/0/path").asString()).isEqualTo(credentials.toString());
+      // Where the file really is: the system's temporary folder is behind a link on macOS.
+      assertThat(review.at("/connections/1/secretSources/0/path").asString())
+          .isEqualTo(credentials.toRealPath().toString());
       assertThat(review.at("/connections/1/secretSources/0/jsonPointer").asString()).isEqualTo("/database/password");
       assertThat(review.at("/connections/2/secretSources/0/reference").asString())
           .isEqualTo("vault://secret/example/dev#password");
