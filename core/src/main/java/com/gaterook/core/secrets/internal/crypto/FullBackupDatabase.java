@@ -369,6 +369,9 @@ public final class FullBackupDatabase {
         f.put("sizeBytes", r.getLong("size_bytes"));
         f.put("catalogEntry", r.getString("catalog_entry"));
         if (r.getString("previous_sha256") != null) f.put("previousSha256", r.getString("previous_sha256"));
+        // As PluginStore signs a row: a connector module's flag, and the stored manifest of every row.
+        if (r.getBoolean("module")) f.put("module", true);
+        f.put("manifestSha256", com.gaterook.core.platform.CanonicalJson.sha256Hex(tree(r, "manifest")));
         verified(mac, "plugin", r, f);
         f.put("state", "DISABLED");
         update(c, "UPDATE plugin SET state='disabled', updated_at=?, version=version+1, mac=? WHERE id=?", now,
