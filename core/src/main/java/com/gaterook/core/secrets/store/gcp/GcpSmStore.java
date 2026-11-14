@@ -10,6 +10,7 @@ import com.gaterook.core.secrets.store.RemoteValue;
 import com.gaterook.core.secrets.store.SecretJson;
 import com.gaterook.core.secrets.store.SecretRef;
 import com.gaterook.core.secrets.store.SecretStore;
+import com.gaterook.core.secrets.store.StoreBody;
 import com.gaterook.core.secrets.store.StoreCall;
 import com.gaterook.core.secrets.store.StoreException;
 import com.google.auth.oauth2.GoogleCredentials;
@@ -52,6 +53,8 @@ public final class GcpSmStore implements SecretStore {
   /** The secret field of a service account key. */
   public static final String KEY = "/credentials/serviceAccountKey";
 
+  /** More than any answer: Secret Manager keeps at most 64 KiB in a version, Base64 in its JSON. */
+  private static final int MAX_BODY = 1 << 20;
   private static final Pattern PROJECT = Pattern.compile("[a-z][a-z0-9-]{4,28}[a-z0-9]");
   private static final List<String> TEST_PERMISSIONS = List.of("secretmanager.versions.access",
       "secretmanager.versions.add", "secretmanager.versions.destroy", "secretmanager.secrets.update",
@@ -312,12 +315,15 @@ public final class GcpSmStore implements SecretStore {
     }
     HttpResponse<byte[]> response;
     try {
-      response = http.send(r.build(), HttpResponse.BodyHandlers.ofByteArray());
+      response = http.send(r.build(), StoreBody.upTo(MAX_BODY));
     } catch (HttpConnectTimeoutException | ConnectException e) {
       throw StoreException.unavailable("Can't reach GCP Secret Manager: check the network, then test again.", e);
     } catch (HttpTimeoutException e) {
       throw StoreException.unavailable("GCP Secret Manager didn't answer in time.", e);
     } catch (IOException e) {
+      if (StoreBody.tooLarge(e)) {
+        throw StoreException.unavailable("GCP Secret Manager answered with more than 1 MB.", e);
+      }
       throw StoreException.unavailable("GCP Secret Manager can't be reached: " + e.getMessage(), e);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
