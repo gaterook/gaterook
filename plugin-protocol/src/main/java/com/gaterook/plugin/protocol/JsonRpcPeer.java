@@ -462,10 +462,15 @@ public final class JsonRpcPeer implements AutoCloseable {
     return closed;
   }
 
-  /** Closes the output (the other side sees the end of its input) and the input. */
+  /**
+   * Closes the output (the other side sees the end of its input) and the input. The conversation is over, so with a
+   * {@link Options#writeTimeout} this waits for no frame: the writer still writes those accepted before, in order,
+   * and closes the stream after them; behind a frame the other side doesn't read, when that write ends. Without a
+   * write timeout it waits, as a sender does, for the frame that is being written.
+   */
   @Override
   public void close() {
-    closeOutput();
+    closeOutput(false);
     try {
       in.close();
     } catch (IOException e) {
@@ -479,6 +484,11 @@ public final class JsonRpcPeer implements AutoCloseable {
    * that timeout: behind a frame the other side doesn't read, the stream closes when that write ends.
    */
   public void closeOutput() {
+    closeOutput(true);
+  }
+
+  /** {@code awaitWriter}: whether to wait, up to the write timeout, until the writer has closed the stream. */
+  private void closeOutput(boolean awaitWriter) {
     if (writer == null) {
       synchronized (writeLock) {
         if (outputClosed) {
@@ -501,7 +511,9 @@ public final class JsonRpcPeer implements AutoCloseable {
     } finally {
       writer.shutdown();
     }
-    awaitWrite(done, false);
+    if (awaitWriter) {
+      awaitWrite(done, false);
+    }
   }
 
   private void closeStream() {
