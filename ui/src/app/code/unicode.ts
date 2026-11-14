@@ -200,7 +200,8 @@ export function inspectPlain(text: string): ActionSegment[] {
  * shows as plain text. What can't be seen at all or reorders the text becomes an escape, by the same list as
  * {@link inspectPlain}: bidi controls, zero-width and tag characters, control characters, spaces other than U+0020,
  * a combining mark with nothing to sit on. What lays such a text out stays as it is — tabs, spaces at the end of a
- * line — and so do letters of every script, which are ordinary there: an honest text reads and copies exactly.
+ * line — and so do letters of every script, which are ordinary there: a text without hidden characters is shown,
+ * and copied, exactly as it is.
  */
 export function escapeHidden(text: string): ActionSegment[] {
   return segmented(text, false);

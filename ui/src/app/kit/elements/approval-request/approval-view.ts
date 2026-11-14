@@ -183,10 +183,14 @@ export function repeatedKeysWarning(keys: readonly RepeatedKey[]): { readonly ti
   };
   keys.slice(0, REPEATED_KEYS_NAMED).forEach((k, i) => {
     if (i > 0) text('; ');
-    k.spellings.forEach((s, j) => {
-      if (j > 0) text(j === k.spellings.length - 1 ? ' and ' : ', ');
+    // A key written in many ways is named by its first spellings; the rest are counted.
+    const spellings = k.spellings.slice(0, REPEATED_KEYS_NAMED);
+    const unnamed = k.spellings.length - spellings.length;
+    spellings.forEach((s, j) => {
+      if (j > 0) text(j === spellings.length - 1 && !unnamed ? ' and ' : ', ');
       mono(s);
     });
+    if (unnamed) text(` and ${unnamed} more ${unnamed === 1 ? 'spelling' : 'spellings'}`);
     text(k.spellings.length > 1 ? ' are the same key in one object' : ` appears ${k.times} times in one object`);
   });
   const more = keys.length - REPEATED_KEYS_NAMED;

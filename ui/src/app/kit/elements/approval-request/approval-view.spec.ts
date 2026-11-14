@@ -113,6 +113,10 @@ describe('approval-request view', () => {
     expect(words(w.body)).toContain('"c" appears 2 times in one object; 2 more keys are repeated too. The service');
     const long = repeatedKeysWarning([key('x'.repeat(100))])!;
     expect(long.body[0]).toEqual({ text: `"${'x'.repeat(47)}…`, mono: true });
+    // One key written in five ways: three spellings are shown, the rest counted.
+    const spelled = repeatedKeysWarning([{ spellings: ['"a1"', '"a2"', '"a3"', '"a4"', '"a5"'], times: 5 }])!;
+    expect(words(spelled.body)).toContain('"a1", "a2", "a3" and 2 more spellings are the same key in one object.');
+    expect(spelled.body.filter((p) => p.mono)).toHaveLength(3);
     expect(words(repeatedKeysWarning([key('a'), key('b'), key('c'), key('d')])!.body)).toContain('; 1 more key is repeated too.');
   });
 
