@@ -147,6 +147,20 @@ describe('approval JSON request views', () => {
     assertWarned();
   });
 
+  it('warns about a repeated key in a body indented with tabs, which has no Pretty view', async () => {
+    const tab: ActionSegment = { t: 'invisible', v: '‹U+0009›' };
+    const segments: ActionSegment[] = [{ t: 'text', v: '{\n' }, tab, { t: 'text', v: '"amount": 10,\n' }, tab, { t: 'text', v: '"amount": 900\n}' }];
+    const detail = request('pending', segments);
+    const fixture = await render({ ...detail, action: { ...detail.action!, text: '{\n\t"amount": 10,\n\t"amount": 900\n}' } });
+    const host = fixture.nativeElement as HTMLElement;
+
+    // The tabs are shown as the escapes they are, in the one view there is.
+    expect(host.querySelector('gw-code-block input[value="original"]')).toBeNull();
+    expect(code(fixture).textContent).toBe(segments.map((s) => s.v).join(''));
+    expect(host.querySelector('[id$="-keys"] .gw-alert__title')?.textContent).toBe('Contains 1 repeated key');
+    expect(host.querySelector('[id$="-keys"] .gw-alert__body')?.textContent).toContain('"amount" appears 2 times in one object.');
+  });
+
   it('reads the hidden-character and the repeated-key warnings with the action, and neither with an ordinary one', async () => {
     const segments: ActionSegment[] = [
       { t: 'text', v: '{"note":"before' },

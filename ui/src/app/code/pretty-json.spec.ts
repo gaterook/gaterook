@@ -1,6 +1,7 @@
 import { ActionSegment } from '../core/api/approvals.api';
 import { textSegments } from './code-lines';
 import { prettyActionSegments, prettyJsonSegments, repeatedJsonKeys } from './pretty-json';
+import { escapeOf } from './unicode';
 
 const format = (source: string) => prettyJsonSegments(textSegments(source));
 const text = (segments: readonly ActionSegment[] | null) =>
@@ -292,7 +293,54 @@ describe('repeated keys of a JSON action', () => {
     expect(repeatedJsonKeys(segments, 'json')).toEqual([{ spellings: ['"naмe"'], times: 2 }]);
   });
 
-  it('stays quiet where the text is not JSON that the Pretty view could format', () => {
+  describe('with whitespace between the tokens that the review shows as an escape', () => {
+    const shown = (v: string): ActionSegment => ({ t: 'text', v });
+    const hidden = (cp: number): ActionSegment => ({ t: 'invisible', v: escapeOf(cp) });
+    const TAB = 0x09;
+    const SPACE = 0x20;
+    const CR = 0x0d;
+
+    it('still finds them: a body indented with tabs, a space at the end of a line, a lone carriage return', () => {
+      const samples: ActionSegment[][] = [
+        [shown('{\n'), hidden(TAB), shown('"amount": 10,\n'), hidden(TAB), shown('"amount": 900\n}')],
+        [shown('{"amount":10,'), hidden(SPACE), shown('\n"amount":900}')],
+        [shown('{"amount":10,"amount":900}'), hidden(SPACE), hidden(SPACE)],
+        [shown('{"amount":10,'), hidden(CR), shown('"amount":900}')],
+        [hidden(TAB), shown('{"amount"'), hidden(TAB), shown(':10,"amount":'), hidden(TAB), shown('900}')],
+      ];
+      for (const segments of samples) {
+        // The Pretty view has nothing to offer: formatting would move a mark.
+        expect(prettyJsonSegments(segments)).toBeNull();
+        expect(repeatedJsonKeys(segments, 'json')).toEqual([{ spellings: ['"amount"'], times: 2 }]);
+      }
+      const body: ActionSegment[] = [shown('POST https://billing.example.test/v1/refunds\n\n{'), hidden(TAB), shown('"amount":10,"amount":900}')];
+      expect(prettyActionSegments(body, 'http')).toBeNull();
+      expect(repeatedJsonKeys(body, 'http')).toEqual([{ spellings: ['"amount"'], times: 2 }]);
+    });
+
+    it('keeps an escape inside a string as part of the name, where it is no whitespace', () => {
+      // The same name with a tab in it, twice; neither "ab" nor "a b" is that name.
+      const inKey: ActionSegment[] = [
+        shown('{"a'), hidden(TAB), shown('b":1,'), hidden(TAB), shown('"a'), hidden(TAB), shown('b":2,"ab":3,"a b":4}'),
+      ];
+      expect(repeatedJsonKeys(inKey, 'json')).toEqual([{ spellings: ['"a‹U+0009›b"'], times: 2 }]);
+      // A quote after a backslash doesn't end the string: the tab after it is still inside the name.
+      const afterQuote: ActionSegment[] = [shown(String.raw`{"k\"`), hidden(TAB), shown(String.raw`":1,"k\" ":2}`)];
+      expect(repeatedJsonKeys(afterQuote, 'json')).toEqual([]);
+      // A quote after two backslashes does: the tab after it is between two members.
+      const afterBackslash: ActionSegment[] = [shown(String.raw`{"k\\":1,`), hidden(TAB), shown(String.raw`"k\\":2}`)];
+      expect(repeatedJsonKeys(afterBackslash, 'json')).toEqual([{ spellings: [String.raw`"k\\"`], times: 2 }]);
+    });
+
+    it('takes no text for JSON because of it', () => {
+      // An escape inside a number or a word leaves no JSON, whatever it stands for.
+      expect(repeatedJsonKeys([shown('{"a":1'), hidden(TAB), shown('2,"a":3}')], 'json')).toEqual([]);
+      expect(repeatedJsonKeys([shown('{"a":tr'), hidden(TAB), shown('ue,"a":3}')], 'json')).toEqual([]);
+      expect(repeatedJsonKeys([shown('{"a":1,'), hidden(TAB), shown('"a":2')], 'json')).toEqual([]);
+    });
+  });
+
+  it('stays quiet where the text is not JSON', () => {
     for (const source of ['', '"a"', '{"a":1,"a":', '{"a":1,"a":2}{}', '{a:1,a:2}']) {
       expect(keys(source), source).toEqual([]);
     }

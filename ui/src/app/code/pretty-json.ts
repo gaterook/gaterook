@@ -128,12 +128,15 @@ export interface RepeatedKey {
 /**
  * The keys a JSON action preview (a `json` text, or the JSON body of an `http` request) repeats inside one object, in
  * reading order. A person reads one of the values while the service that receives the text may take another, so the
- * review names them. Keys are compared as a parser reads them, with escapes decoded. Empty where the text is not JSON
- * that the Pretty view could format.
+ * review names them. Keys are compared as a parser reads them, with escapes decoded. Empty where the text is not JSON.
+ *
+ * The text is read for its keys also where the Pretty view can't format it: a tab or a space at the end of a line
+ * between two tokens is shown as an escape, which formatting must not move, and it is whitespace all the same
+ * ({@link keyScanText}).
  */
 export function repeatedJsonKeys(segments: readonly ActionSegment[], language: string | null): RepeatedKey[] {
   const part = jsonPart(segments, language);
-  const scan = part && scanJson(part.json);
+  const scan = part && scanJson(part.json, true);
   if (!scan) return [];
   const { source, tokens } = scan;
   const repeated: { spellings: string[]; times: number }[] = [];
@@ -213,9 +216,13 @@ function jsonPart(segments: readonly ActionSegment[], language: string | null): 
   return { head, json };
 }
 
-/** The text of `segments` and its tokens when it is one JSON object or array within the bounds, else null. */
+/**
+ * The text of `segments` and its tokens when it is one JSON object or array within the bounds, else null.
+ * `forKeys`: the text is read for its keys only, as {@link keyScanText} gives it.
+ */
 function scanJson(
   segments: readonly ActionSegment[],
+  forKeys = false,
 ): { readonly source: string; readonly tokens: SourceRange[] } | null {
   if (segments.length > MAX_SEGMENTS) return null;
   let length = 0;
@@ -223,7 +230,7 @@ function scanJson(
     length += segment.v.length;
     if (length > MAX_INPUT_LENGTH) return null;
   }
-  const source = segments.map((segment) => segment.v).join('');
+  const source = forKeys ? keyScanText(segments) : segments.map((segment) => segment.v).join('');
   const tokens = scanTokens(source);
   if (!tokens?.length || !'{['.includes(source[tokens[0].start])) return null;
   try {
@@ -234,6 +241,36 @@ function scanJson(
     return null;
   }
   return { source, tokens };
+}
+
+/**
+ * The text of `segments` for reading its keys. The review shows a character nobody sees as an escape. Between two
+ * tokens that is a tab or a space at the end of a line far more often than anything else, and there it must not turn
+ * the text into something other than JSON: one such space would be enough to keep a repeated key from being found.
+ * So outside a string an escape reads as a space. Inside a string it stays as the review shows it: part of a name or
+ * of a value.
+ */
+function keyScanText(segments: readonly ActionSegment[]): string {
+  const pieces: string[] = [];
+  let inString = false;
+  // After a backslash inside a string: the next character is not a quote that ends it.
+  let escaped = false;
+  for (const segment of segments) {
+    if (segment.t === 'invisible') {
+      // One character to a parser, whatever it is.
+      escaped = false;
+      pieces.push(inString ? segment.v : ' ');
+      continue;
+    }
+    for (let index = 0; index < segment.v.length; index++) {
+      const char = segment.v[index];
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = inString;
+      else if (char === '"') inString = !inString;
+    }
+    pieces.push(segment.v);
+  }
+  return pieces.join('');
 }
 
 /** Locate source tokens before validation, limiting nesting without recursion. */
