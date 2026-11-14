@@ -207,53 +207,57 @@ export function escapeHidden(text: string): ActionSegment[] {
   return segmented(text, false);
 }
 
-/** `action`: the text is (part of) an action, where tabs, trailing spaces and non-ASCII letters are marked too. */
+/**
+ * `action`: the text is (part of) an action, where tabs, trailing spaces and non-ASCII letters are marked too.
+ *
+ * One pass over the text by code point, with the plain runs cut out of it as they are: a code block hands whole
+ * results and logs to it, so nothing is built character by character.
+ */
 function segmented(text: string, action: boolean): ActionSegment[] {
   const out: ActionSegment[] = [];
-  let run = '';
-  const flush = () => {
-    if (run) out.push({ t: 'text', v: run });
-    run = '';
+  // Where the plain text not yet written out starts.
+  let run = 0;
+  const flush = (end: number): void => {
+    if (end > run) out.push({ t: 'text', v: text.slice(run, end) });
   };
-  const chars = Array.from(text);
+  const mark = (t: 'invisible' | 'confusable', v: string, from: number, to: number): void => {
+    flush(from);
+    out.push({ t, v });
+    run = to;
+  };
   // The last code point that is not a combining mark: what a mark after it sits on.
   let base = -1;
-  for (let i = 0; i < chars.length; i++) {
-    const ch = chars[i];
-    const cp = ch.codePointAt(0) ?? 0;
+  let i = 0;
+  while (i < text.length) {
+    const cp = text.codePointAt(i) ?? 0;
+    const next = i + (cp > 0xffff ? 2 : 1);
     if (cp > 0x20 && cp < 0x7f) {
       // Printable ASCII, most of any text: never hidden, never a mark.
-      run += ch;
       base = cp;
+      i = next;
       continue;
     }
     if (cp === 0x20) {
       // A run of spaces is read once: it is trailing when only a line break or the end follows (the server's rule).
       let end = i;
-      while (end < chars.length && chars[end] === ' ') end++;
-      if (action && (end >= chars.length || chars[end] === '\n' || chars[end] === '\r')) {
-        flush();
+      while (end < text.length && text.charCodeAt(end) === 0x20) end++;
+      const after = end < text.length ? text.charCodeAt(end) : null;
+      if (action && (after === null || after === 0x0a || after === 0x0d)) {
+        flush(i);
         for (let k = i; k < end; k++) out.push({ t: 'invisible', v: escapeOf(cp) });
-      } else {
-        run += ' '.repeat(end - i);
+        run = end;
       }
       base = cp;
-      i = end - 1;
+      i = end;
       continue;
     }
-    const lineBreak = cp === 0x0a || (cp === 0x0d && chars[i + 1] === '\n');
+    const lineBreak = cp === 0x0a || (cp === 0x0d && text.charCodeAt(next) === 0x0a);
     const layout = lineBreak || (!action && cp === 0x09);
-    if (!layout && isHidden(cp, base)) {
-      flush();
-      out.push({ t: 'invisible', v: escapeOf(cp) });
-    } else if (action && !lineBreak && isConfusable(cp)) {
-      flush();
-      out.push({ t: 'confusable', v: ch });
-    } else {
-      run += ch;
-    }
+    if (!layout && isHidden(cp, base)) mark('invisible', escapeOf(cp), i, next);
+    else if (action && !lineBreak && isConfusable(cp)) mark('confusable', text.slice(i, next), i, next);
     if (!isMark(cp)) base = cp;
+    i = next;
   }
-  flush();
+  flush(text.length);
   return out;
 }
