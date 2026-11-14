@@ -1,7 +1,10 @@
 package com.gaterook.core.platform;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.io.IOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.AclEntry;
@@ -58,11 +61,15 @@ class OwnerOnlyAclTest {
         .setFlags(flags).build();
   }
 
-  /** A view over a list kept here; {@code stuck} ignores changes, as a file system that silently refuses them. */
+  /**
+   * A view over a list kept here; {@code stuck} ignores changes, as a file system that silently refuses them, and
+   * {@code refusedAfter} writes the next one fails, as for an account that lost the right to change the list.
+   */
   private static final class ListView implements AclFileAttributeView {
     private List<AclEntry> acl;
     private final boolean stuck;
     private final List<List<AclEntry>> written = new ArrayList<>();
+    private int refusedAfter = Integer.MAX_VALUE;
 
     ListView(List<AclEntry> acl, boolean stuck) {
       this.acl = List.copyOf(acl);
@@ -90,7 +97,10 @@ class OwnerOnlyAclTest {
     }
 
     @Override
-    public void setAcl(List<AclEntry> entries) {
+    public void setAcl(List<AclEntry> entries) throws IOException {
+      if (written.size() >= refusedAfter) {
+        throw new AccessDeniedException("D:\\gaterook");
+      }
       written.add(List.copyOf(entries));
       if (!stuck) {
         acl = List.copyOf(entries);
@@ -173,6 +183,23 @@ class OwnerOnlyAclTest {
     assertThat(why).contains("don't include the one GateRook runs as");
     assertThat(folder.getAcl()).as("the list it had").isEqualTo(ON_ANOTHER_DISK);
     assertThat(folder.written).hasSize(2);
+  }
+
+  @Test
+  void aListThatCannotBeChangedOrPutBackIsReportedWithTheReason() throws Exception {
+    ListView readOnly = new ListView(ON_ANOTHER_DISK, false);
+    readOnly.refusedAfter = 0;
+
+    // The change itself is refused: the caller of the view hears it, and the list is what it was.
+    assertThatThrownBy(() -> OwnerOnlyAcl.restrict(readOnly, PROFILE, true, () -> true))
+        .isInstanceOf(AccessDeniedException.class);
+    assertThat(readOnly.getAcl()).isEqualTo(ON_ANOTHER_DISK);
+
+    // The change shut the core out and the old list can't be put back: said as it is, not thrown.
+    ListView lost = new ListView(ON_ANOTHER_DISK, false);
+    lost.refusedAfter = 1;
+    assertThat(OwnerOnlyAcl.restrict(lost, PROFILE, true, () -> false)).contains("shut GateRook out",
+        "couldn't be put back", "AccessDeniedException");
   }
 
   @Test

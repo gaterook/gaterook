@@ -125,8 +125,12 @@ public final class OwnerOnlyAcl {
     }
     view.setAcl(wanted);
     if (!usable.getAsBoolean()) {
-      // Whoever runs the core must stay in: its owner can always put the old list back.
-      view.setAcl(before);
+      // Whoever runs the core must stay in: the owner of a path can always put its old list back.
+      try {
+        view.setAcl(before);
+      } catch (IOException | RuntimeException e) {
+        return "the new access list shut GateRook out, and the old one couldn't be put back (" + e + ")";
+      }
       return "the accounts of the user's profile folder don't include the one GateRook runs as";
     }
     return opensToOthers(view.getAcl(), trusted) ? "its access list didn't change" : null;
