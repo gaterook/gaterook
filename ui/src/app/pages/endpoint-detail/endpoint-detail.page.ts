@@ -600,7 +600,8 @@ export class EndpointDetailPage {
         tone: 'neutral',
         title: `Endpoint ${slug} disabled`,
         body: disableBody(this.cards(), slug, (this.data.tokens() ?? []).some((t) => t.state === 'active')),
-        actions: [{ label: 'Undo', onClick: () => void this.enable(true) }],
+        // The toast stays until it is dismissed: its Undo is for this endpoint, whichever one the page shows by then.
+        actions: [{ label: 'Undo', onClick: () => void this.enable(true, slug) }],
       });
     } catch (e) {
       this.toast({ tone: 'danger', title: `${slug} wasn't disabled`, body: this.errorText(e) });
@@ -609,12 +610,11 @@ export class EndpointDetailPage {
     }
   }
 
-  protected async enable(undo = false): Promise<void> {
+  protected async enable(undo = false, slug = this.ep()): Promise<void> {
     if (this.toggling()) return;
     this.toggling.set(true);
-    const slug = this.ep();
     try {
-      await this.data.enable();
+      await this.data.enable(slug);
       if (undo) this.announcer.announce(`Endpoint ${slug} is running again`);
       else this.toast({ tone: 'success', title: `Endpoint ${slug} is running again`, body: 'AI apps can call it from their next call.' });
     } catch (e) {

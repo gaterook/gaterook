@@ -626,8 +626,8 @@ export class EndpointDetailData {
     return s;
   }
 
-  async enable(): Promise<EndpointSummary> {
-    const slug = this.requireSlug();
+  /** `slug`: the endpoint an Undo was offered for, when it is no longer the one the page shows. */
+  async enable(slug: string = this.requireSlug()): Promise<EndpointSummary> {
     const s = await this.endpoints.enable(slug);
     if (this.shows(slug)) this.patchSummary(s);
     void this.store.load();

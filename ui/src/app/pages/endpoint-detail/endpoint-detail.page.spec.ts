@@ -574,6 +574,28 @@ describe('Endpoint detail page', () => {
     expect(calls.some((call) => call.startsWith('mode '))).toBe(false);
   });
 
+  it('undoes Disable on the endpoint it was offered for when the page shows another one by then', async () => {
+    setup();
+    const { fixture, el } = await render();
+    button(el.querySelector('#ep-menu')!, 'Disable').click();
+    await settle(fixture);
+    const undo = toasts().at(-1)!;
+    expect(undo.title).toBe('Endpoint dev disabled');
+
+    // The toast stays; a link opens another endpoint on the same page, one that is switched off on purpose.
+    detailAnswers = [() => Promise.resolve(detail({ endpoint: { slug: 'dev-copy', status: 'disabled' } }))];
+    fixture.componentRef.setInput('slug', 'dev-copy');
+    await settle(fixture);
+    expect(text(el.querySelector('#ep-status'))).toBe('Disabled');
+    calls.length = 0;
+    undo.actions[0].onClick?.();
+    await settle(fixture);
+
+    expect(calls.filter((c) => c.startsWith('enable'))).toEqual(['enable dev']);
+    // dev-copy stays as it is, on the page too.
+    expect(text(el.querySelector('#ep-status'))).toBe('Disabled');
+  });
+
   it('deletes after the confirmation, with what stops working and the AI apps it disconnects, then goes to Endpoints', async () => {
     setup();
     const { fixture, el } = await render();
