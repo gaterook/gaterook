@@ -49,8 +49,11 @@ public final class Masker {
   /** What replaces a secret, everywhere. */
   public static final String MASK = "‹masked›";
 
-  /** How every connector's cut of a long value begins ({@code …‹truncated 12 chars›}, {@code …‹256 bytes›}). */
-  static final String CUT_MARK = "…‹";
+  /**
+   * How every connector's cut of a long value begins ({@code …‹truncated 12 chars›}, {@code …‹256 bytes›}). Text the
+   * core itself cuts before it is masked ends in it too: the start of a secret left before the mark is masked.
+   */
+  public static final String CUT_MARK = "…‹";
 
   private static final Masker STANDARD = new Masker(SecretFingerprints.process());
 

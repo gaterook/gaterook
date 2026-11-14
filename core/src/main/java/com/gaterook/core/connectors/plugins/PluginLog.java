@@ -32,6 +32,8 @@ final class PluginLog implements AutoCloseable {
   static final int MAX_READ = 16 * 1024;
   /** What of one line is kept. */
   static final int MAX_LINE = 4_000;
+  /** Ends what was read of a line that went on: the masker's cut mark, so it masks a value's start left before it. */
+  private static final String CUT = Masker.CUT_MARK + "cut›";
 
   private final Path file;
   private final Clock clock;
@@ -54,18 +56,26 @@ final class PluginLog implements AutoCloseable {
 
   /** One line from the plugin's {@code log}, masked and kept. */
   synchronized void line(String logger, String level, String message) {
-    String text = mask((logger == null ? "" : logger + " ") + (message == null ? "" : message));
-    append("[" + level + "] " + text);
+    append("", "[" + level + "] " + (logger == null ? "" : logger + " ") + (message == null ? "" : message), false);
   }
 
   /** One line of the host's stderr, masked and kept. */
   synchronized void stderr(String raw) {
-    append("[stderr] " + mask(raw));
+    append("[stderr] ", raw, false);
+  }
+
+  /**
+   * One line of the host's stderr as {@link #lines} hands it on, masked and kept.
+   *
+   * @param cut whether the line went on after {@code raw}, which is then only its start
+   */
+  synchronized void stderr(String raw, boolean cut) {
+    append("[stderr] ", raw, cut);
   }
 
   /** A note of the gateway itself in the log ("Started …", "Stopped after 15 min idle"). */
   synchronized void note(String text) {
-    append("[gaterook] " + mask(text));
+    append("[gaterook] ", text, false);
   }
 
   /** The last lines, masked, for the UI. */
@@ -73,36 +83,37 @@ final class PluginLog implements AutoCloseable {
     return new ArrayList<>(tail);
   }
 
-  /** Masks a line read only up to {@link #MAX_READ}: a plugin's line can be megabytes, masking it costs that much. */
-  private String mask(String line) {
-    String bounded = line.length() <= MAX_READ ? line : line.substring(0, MAX_READ);
-    String rules = masker.log(bounded);
-    return masker.text(rules, taint, MaskPolicy.SECRETS_ONLY).text();
-  }
-
   /**
-   * Splits {@code in} into lines of at most {@code max} bytes each (a longer line comes in pieces), UTF-8 decoded,
-   * handing each to {@code line}; returns at the end of the stream. Never holds more than one piece.
+   * Splits {@code in} into lines, UTF-8 decoded, handing each to {@code line}; returns at the end of the stream. Of a
+   * line longer than {@code max} bytes only the start is handed on, marked as cut ({@code true}): the rest of it is
+   * read past and never held. One endless line so costs one buffer and one masking, and it is cut in one place only;
+   * handing it on in pieces would cut a value in it wherever a piece ends, and no piece would show the masker the
+   * whole value.
    */
-  static void lines(java.io.InputStream in, int max, java.util.function.Consumer<String> line)
+  static void lines(java.io.InputStream in, int max, java.util.function.BiConsumer<String, Boolean> line)
       throws java.io.IOException {
     byte[] buffer = new byte[max];
     int length = 0;
+    boolean past = false;
     int b;
     while ((b = in.read()) >= 0) {
       if (b == '\n') {
-        line.accept(decode(buffer, length));
+        if (!past) {
+          line.accept(decode(buffer, length), false);
+        }
         length = 0;
-        continue;
-      }
-      buffer[length++] = (byte) b;
-      if (length == max) {
-        line.accept(decode(buffer, length));
-        length = 0;
+        past = false;
+      } else if (!past) {
+        if (length == max) {
+          line.accept(decode(buffer, length), true);
+          past = true;
+        } else {
+          buffer[length++] = (byte) b;
+        }
       }
     }
-    if (length > 0) {
-      line.accept(decode(buffer, length));
+    if (!past && length > 0) {
+      line.accept(decode(buffer, length), false);
     }
   }
 
@@ -111,18 +122,32 @@ final class PluginLog implements AutoCloseable {
     return new String(bytes, 0, end, StandardCharsets.UTF_8);
   }
 
-  private void append(String body) {
-    String line = clip(body);
+  /**
+   * Masks what was read of one line, then keeps its start: no value is cut before the masker has seen it whole. One
+   * pass with the taint first: a pattern rule that ran before it and masked the middle of a handed-out value would
+   * leave both ends of that value in the log.
+   *
+   * <p>Only up to {@link #MAX_READ} of a line is masked: a plugin's line can be megabytes, and masking it costs that
+   * much. A value may lie across that end, or across the end of what {@link #lines} read ({@code cut}), so what was
+   * read then ends in the masker's cut mark, which masks the start of a handed-out value before it, and its last
+   * {@link #MAX_LINE} characters are never kept: the start of any other secret the cut fell into is among them.
+   */
+  private void append(String prefix, String read, boolean cut) {
+    boolean wentOn = cut || read.length() > MAX_READ;
+    String bounded = read.length() <= MAX_READ ? read : read.substring(0, MAX_READ);
+    String text = masker.text(wentOn ? bounded + CUT : bounded, taint, MaskPolicy.SECRETS_ONLY).text();
+    if (wentOn) {
+      text = text.substring(0, Math.max(0, text.length() - MAX_LINE));
+    }
+    String line = (prefix + text).replace('\n', ' ').replace('\r', ' ');
+    if (wentOn || line.length() > MAX_LINE) {
+      line = line.substring(0, Math.min(line.length(), MAX_LINE)) + "…";
+    }
     tail.addLast(line);
     while (tail.size() > TAIL) {
       tail.removeFirst();
     }
     write(clock.instant() + " " + line + "\n");
-  }
-
-  private static String clip(String s) {
-    String line = s.replace('\n', ' ').replace('\r', ' ');
-    return line.length() <= MAX_LINE ? line : line.substring(0, MAX_LINE) + "…";
   }
 
   private void write(String text) {
