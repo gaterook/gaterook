@@ -4,8 +4,9 @@ import { ApprovalDetail } from '../../../core/api/approvals.api';
 import { duration } from '../../../core/time/time-format';
 import { TimeService } from '../../../core/time/time.service';
 import { GwCodeBlock } from '../../../code/code-block';
+import { escapeHidden, inspectPlain } from '../../../code/unicode';
 import { GwIcon } from '../../icons';
-import { detailMarks, verifiedClient } from '../approval-request/approval-view';
+import { PreviewPart, detailMarks, markedParts, previewParts, verifiedClient } from '../approval-request/approval-view';
 import { clientName } from '../shared/client-mark';
 
 /**
@@ -42,6 +43,16 @@ export type NotificationChannel = 'desktop' | 'slack' | 'telegram' | 'toast';
 /** The longest statement each chat shows in full; above it Approve is dropped (never cut). */
 const LIMITS: Record<'slack' | 'telegram', number> = { slack: 3000, telegram: 4096 };
 
+/** A whole text of a request that the server didn't segment, inspected here with its rules (`inspectPlain`). */
+function inspectedParts(text: string): readonly PreviewPart[] {
+  return markedParts(text, inspectPlain(text), false);
+}
+
+/** The text of `parts` as it is drawn, escapes included. */
+function visible(parts: readonly PreviewPart[]): string {
+  return parts.map((p) => p.text).join('');
+}
+
 /**
  * `<figure gwNotificationPreview channel="slack" [request]="…">`: how one
  * approval request reaches the approver outside the window, with the same fields as the request. The desktop
@@ -53,7 +64,7 @@ const LIMITS: Record<'slack' | 'telegram', number> = { slack: 3000, telegram: 40
  */
 @Component({
   selector: 'figure[gwNotificationPreview]',
-  imports: [GwIcon, GwCodeBlock],
+  imports: [NgTemplateOutlet, GwIcon, GwCodeBlock],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-approval-notification__preview' },
   templateUrl: './approval-notification.html',
@@ -79,18 +90,43 @@ export class GwNotificationPreview {
   protected readonly prod = computed(() => this.r().env === 'prod');
   protected readonly titlePrefix = computed(() => (this.prod() ? 'PROD · ' : ''));
   /** Who asked, as the core's notices name them: the client the credential implies, else the credential's label. */
-  protected readonly who = computed(() => {
+  private readonly asker = computed(() => {
     const client = verifiedClient(this.r());
     return client ? clientName(client) : this.r().tokenLabel || 'an agent';
   });
+  /**
+   * {@link asker} as it is drawn. A credential's label can be someone else's words (the name an OAuth client
+   * registered with), so it is inspected as the other texts of a request are: a hidden character is written as its
+   * escape and a look-alike letter is boxed, and neither can reorder the line or pass for another name.
+   */
+  protected readonly who = computed(() => inspectedParts(this.asker()));
+  /** {@link who} for the screen-reader captions, escapes written out. */
+  protected readonly whoText = computed(() => visible(this.who()));
+  /** The credential's label next to the client's name (Slack), inspected like {@link who}. */
+  protected readonly token = computed(() => {
+    const label = this.r().tokenLabel;
+    return label && !this.prod() && this.asker() !== label ? inspectedParts(label) : null;
+  });
   protected readonly target = computed(() => this.r().connection ?? this.r().endpoint);
   protected readonly text = computed(() => this.r().action?.text ?? this.r().summary ?? '');
-  /** The one line a desktop notification has room for. */
-  protected readonly line = computed(() => {
-    const summary = this.r().summary;
-    if (summary) return summary;
-    return this.text().split('\n').find((l) => l.trim()) ?? '';
+  /**
+   * The action as a chat shows it and as the captions say it: the server's segments with their escapes, else the
+   * text with its hidden characters escaped (the code block does the same with plain text).
+   */
+  protected readonly shown = computed(() => {
+    const segments = this.r().action?.segments;
+    return (segments?.length ? segments : escapeHidden(this.text())).map((s) => s.v).join('');
   });
+  /**
+   * The one line a desktop notification has room for: the request's summary, else the first line of its action. A
+   * hidden character in it is written as its escape and a look-alike letter is boxed, as in a queue row.
+   */
+  protected readonly line = computed<readonly PreviewPart[]>(() => {
+    const r = this.r();
+    return r.summary ? inspectedParts(r.summary) : previewParts(r.action?.segments, this.text());
+  });
+  /** {@link line} for the screen-reader captions, escapes written out. */
+  protected readonly lineText = computed(() => visible(this.line()));
   protected readonly commentRequired = computed(() => this.r().commentPolicy === 'required');
   protected readonly decided = computed(() => this.r().status !== 'pending' && this.r().status !== 'running');
   /**

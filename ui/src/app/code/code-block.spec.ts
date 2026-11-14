@@ -105,6 +105,41 @@ describe('code block display format', () => {
     expect(view.code()).toBe(original);
   });
 
+  it('shows a hidden character of plain text as a named escape, so it cannot reorder what is read', async () => {
+    const write = vi.fn().mockResolvedValue(true);
+    TestBed.configureTestingModule({ providers: [{ provide: ClipboardWriter, useValue: { write } }] });
+    const view = render('connection refused: db\u202Elanretni.ved\u202C:5432\u200B', false, '');
+    const marks = [...view.element.querySelectorAll('.gw-tok-invisible')];
+    expect(marks.map((m) => [m.textContent, m.getAttribute('title')])).toEqual([
+      ['‹U+202E›', 'U+202E right-to-left override'],
+      ['‹U+202C›', 'U+202C pop directional formatting'],
+      ['‹U+200B›', 'U+200B zero width space'],
+    ]);
+    expect(view.code()).toBe('connection refused: db‹U+202E›lanretni.ved‹U+202C›:5432‹U+200B›');
+    expect(view.element.textContent).not.toMatch(/[\u202A-\u202E\u200B]/);
+    // Copy copies what is seen, as for the server's segments.
+    view.element.querySelector<HTMLButtonElement>('button')!.click();
+    await view.fixture.whenStable();
+    expect(write).toHaveBeenLastCalledWith(view.code());
+  });
+
+  it('leaves the layout and the letters of plain text as they are', () => {
+    const text = '{\n\t"name": "Ёжик",\n\t"city": "東京"  \n}';
+    const view = render(text, false, 'json');
+    expect(view.code()).toBe(text);
+    expect(view.element.querySelector('.gw-tok-invisible, .gw-tok-confusable')).toBeNull();
+  });
+
+  it('draws the server\'s segments as they are, without inspecting them again', () => {
+    const view = render();
+    view.fixture.componentRef.setInput('segments', [{ t: 'text', v: 'SELECT 1  ' }, { t: 'confusable', v: 'о' }]);
+    view.fixture.componentRef.setInput('language', 'sql');
+    view.fixture.detectChanges();
+    expect(view.code()).toBe('SELECT 1  о');
+    expect(view.element.querySelector('.gw-tok-invisible')).toBeNull();
+    expect(view.element.querySelector('.gw-tok-confusable')!.textContent).toBe('о');
+  });
+
   it('gives each block an independent native radio group controlling its own code', () => {
     const first = render();
     const second = render();

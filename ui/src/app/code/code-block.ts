@@ -3,9 +3,10 @@ import { ActionSegment } from '../core/api/approvals.api';
 import { GwCopy } from '../kit/copy';
 import { literalParts } from '../kit/elements/shared/literals';
 import { GwIcon } from '../kit/icons';
-import { textSegments, toLines } from './code-lines';
+import { toLines } from './code-lines';
 import { prettyActionSegments } from './pretty-json';
 import { SqlDialect } from './sql-lexer';
+import { escapeHidden } from './unicode';
 
 let nextId = 0;
 
@@ -68,7 +69,7 @@ let nextId = 0;
 export class GwCodeBlock {
   /** The server's segments (exact action). */
   readonly segments = input<readonly ActionSegment[] | null>(null);
-  /** Or plain text (a snippet, a config, a log). */
+  /** Or plain text (a snippet, a config, a log): shown with the characters nobody can see as escapes. */
   readonly text = input<string | null>(null);
   /** Syntax language: sql, json, sh, yaml, toml, http. Only JSON and an HTTP request's JSON body support pretty formatting. */
   readonly language = input<string | null>(null);
@@ -103,7 +104,11 @@ export class GwCodeBlock {
   protected readonly lineSpans = computed(() => this.lineSpansInput() ?? this.numbered());
   protected readonly showHeader = computed(() => !!(this.lang() || this.filename() || this.copy() || this.formatted()));
   protected readonly filenameParts = computed(() => literalParts(this.filename() ?? '', this.filenameLiterals()));
-  private readonly sourceSegments = computed(() => this.segments() ?? textSegments(this.text() ?? ''));
+  /**
+   * The server's segments as they are. Plain text gets the inspector's escapes for what can't be seen at all (bidi
+   * controls, zero-width and tag characters, control characters), so nothing in it hides or reorders what is read.
+   */
+  private readonly sourceSegments = computed(() => this.segments() ?? escapeHidden(this.text() ?? ''));
   private readonly sourceText = computed(() => this.sourceSegments().map((s) => s.v).join(''));
   protected readonly prettyView = linkedSignal({ source: this.sourceText, computation: () => true });
   protected readonly formatted = computed(() => {
