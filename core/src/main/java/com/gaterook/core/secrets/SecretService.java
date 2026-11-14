@@ -365,6 +365,12 @@ public class SecretService {
    * is tried first and becomes current only if the test passes ("Version 3 stays in use until then"); without one it
    * becomes current at once ({@code tested = null}).
    *
+   * <p>Replace is also the review of a secret whose row doesn't verify ({@code changed-outside}: edited in the
+   * database, or written before the current master key): its stored value is handed to no call and no review keeps
+   * it, so it is not refused here. The new value belongs to the owner and field the row shows, the row is signed
+   * again with them, its integrity alert ends and the Setup change names what it settled. Such a value can't be tested
+   * first: the test reads the new version through the check that refuses the row.
+   *
    * @param value  zeroed before this returns
    * @param reason the person's comment; required when the owner is on prod
    */
@@ -705,6 +711,8 @@ public class SecretService {
             cache.evict(storeId, uri);
           }
         });
+      } else {
+        rows.forget(secret);
       }
       List<SecretVersionEntity> all = versions.findBySecretIdOrderBySecretVersionDesc(secret.getId());
       all.forEach(v -> v.destroy(now));
@@ -1017,7 +1025,12 @@ public class SecretService {
       state = !binding.integrity().verifyReference(secret) ? "changed-outside" : secret.getStore() == null
           ? "not-connected" : secret.getKind() == SecretKind.DYNAMIC ? "short-lived" : "reference";
     } else if (secret.getCurrentVersion() == null) {
+      // Nothing to hand out, whatever the row's MAC says: a new master key leaves every local secret like this.
       state = "needs-value";
+    } else if (!masterKey.locked() && !rows.verify(secret)) {
+      // Moved to another owner or field, or set back to an older version, outside the core: no call gets its value
+      // (resolve), and Secrets must not call it stored. A locked core can't check any MAC and reports nothing.
+      state = "changed-outside";
     } else {
       // "unconfirmed": a rotation at the source left a version the source may already use (the next Rotate settles
       // it); "testing": a new value waits after its test failed.
@@ -1068,6 +1081,9 @@ public class SecretService {
       String how, boolean provenAtSource) {
     Instant now = clock.instant();
     Integer before = secret.getCurrentVersion();
+    // A value whose row doesn't verify is handed to no call, and no review keeps it: the new value is the person's
+    // review of the row as Secrets shows it. The row is signed again below, and the Setup change says what it settled.
+    boolean changedOutside = before != null && !rows.intact(secret);
     for (SecretVersionEntity v : versions.findBySecretIdOrderBySecretVersionDesc(secret.getId())) {
       if (v.getSecretVersion() == number) {
         v.setState(SecretVersionState.CURRENT);
@@ -1089,7 +1105,8 @@ public class SecretService {
     }
     String label = described.map(SecretOwners.Owner::label).orElse(null);
     recorder.record(new SetupChangeRecorder.SetupChange(SetupChangeRecorder.What.SECRET, secret.getName(),
-        before == null ? "needs a value" : "v" + before, "v" + number + " (" + how + ")",
+        before == null ? "needs a value" : "v" + before + (changedOutside ? " (changed outside GateRook)" : ""),
+        "v" + number + " (" + how + ")",
         reason == null || reason.isBlank() ? null : reason, described.map(SecretOwners.Owner::env).orElse(null),
         null, secret.getOwnerKind() == SecretOwnerKind.CONNECTION ? label : null, null));
     // In this transaction: AFTER_COMMIT listeners (pools, ConnectionConfig.version) hear of it once it commits.

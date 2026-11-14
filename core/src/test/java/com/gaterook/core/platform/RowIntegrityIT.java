@@ -6,10 +6,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.gaterook.connector.api.Env;
 import com.gaterook.core.audit.AuditQueries;
 import com.gaterook.core.audit.internal.AuditRetentionJob;
+import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.connectors.plugins.PluginCatalog;
 import com.gaterook.core.endpoints.EndpointConnections;
 import com.gaterook.core.endpoints.EndpointService;
 import com.gaterook.core.endpoints.TokenService;
+import com.gaterook.core.secrets.SecretInfo;
 import com.gaterook.core.secrets.SecretOwner;
 import com.gaterook.core.secrets.SecretService;
 import com.gaterook.core.secrets.ScopedSecretResolver;
@@ -100,6 +102,55 @@ class RowIntegrityIT {
       assertThat(password(secrets, prod)).isEqualTo("pw-ri-prod-v2");
       core.jdbc().update("update secret set current_version = 1 where id = ?", id);
       assertThatThrownBy(() -> password(secrets, prod)).hasMessageContaining("changed outside GateRook");
+    }
+  }
+
+  /**
+   * Secrets says that such a secret was changed outside, with its alert, instead of calling it stored. A new value is
+   * its review: the row is signed again as it shows, the alert ends and Setup changes say what the value settled. A
+   * secret that lost its value keeps asking for one, as after a new master key, and a deleted one takes its alert
+   * with it.
+   */
+  @Test
+  void aSecretChangedOutsideSaysSoUntilItsValueIsReplaced() throws Exception {
+    try (TestCore core = TestCore.start("row-integrity-secret-state")) {
+      String dev = core.connection("ri-state", "pgfake", Env.DEV, "db.test").id();
+      SecretService secrets = core.bean(SecretService.class);
+      IntegrityAlerts alerts = core.bean(IntegrityAlerts.class);
+      String id = core.jdbc().queryForObject("select id from secret where owner_id = ? and field = ?", String.class,
+          dev, PASSWORD);
+      String name = secrets.get(id).name();
+      secrets.replace(id, "pw-ri-state-v2".toCharArray(), false, null);
+      assertThat(secrets.get(id).state()).isEqualTo("stored");
+      assertThat(alerts.has("secret", id)).isFalse();
+
+      // An older version brought back.
+      core.jdbc().update("update secret set current_version = 1 where id = ?", id);
+      assertThat(secrets.get(id).state()).isEqualTo("changed-outside");
+      assertThat(secrets.list()).filteredOn(s -> s.id().equals(id)).extracting(SecretInfo::state)
+          .containsExactly("changed-outside");
+      assertThat(alerts.current()).filteredOn(a -> a.kind().equals("secret")).singleElement()
+          .satisfies(a -> assertThat(a.label()).isEqualTo(name));
+      assertThatThrownBy(() -> password(secrets, dev)).hasMessageContaining("changed outside GateRook");
+
+      secrets.replace(id, "pw-ri-state-v3".toCharArray(), false, "reviewed");
+      assertThat(secrets.get(id).state()).isEqualTo("stored");
+      assertThat(alerts.has("secret", id)).as("the new value was its review").isFalse();
+      assertThat(password(secrets, dev)).isEqualTo("pw-ri-state-v3");
+      assertThat(core.jdbc().queryForList("select change_from || ' → ' || change_to from setup_change where subject = ? "
+          + "order by id", String.class, name)).containsExactly("v1 → v2 (replaced)",
+              "v1 (changed outside GateRook) → v3 (replaced)");
+
+      // No value left: it needs one, whatever its row says, and nothing is reported.
+      core.jdbc().update("update secret set current_version = null where id = ?", id);
+      assertThat(secrets.get(id).state()).isEqualTo("needs-value");
+      assertThat(alerts.has("secret", id)).isFalse();
+
+      core.jdbc().update("update secret set current_version = 2 where id = ?", id);
+      assertThat(secrets.get(id).state()).isEqualTo("changed-outside");
+      assertThat(alerts.has("secret", id)).isTrue();
+      core.bean(ConnectionService.class).delete("ri-state", "ri-state", "gone");
+      assertThat(alerts.has("secret", id)).as("deleted with its connection").isFalse();
     }
   }
 
