@@ -1,10 +1,10 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, inject, input, numberAttribute } from '@angular/core';
-import { ApprovalDetail } from '../../../core/api/approvals.api';
+import { ActionSegment, ApprovalDetail } from '../../../core/api/approvals.api';
 import { duration } from '../../../core/time/time-format';
 import { TimeService } from '../../../core/time/time.service';
 import { GwCodeBlock } from '../../../code/code-block';
-import { escapeHidden, inspectPlain } from '../../../code/unicode';
+import { inspectPlain } from '../../../code/unicode';
 import { GwIcon } from '../../icons';
 import { PreviewPart, detailMarks, markedParts, previewParts, verifiedClient } from '../approval-request/approval-view';
 import { clientName } from '../shared/client-mark';
@@ -110,13 +110,15 @@ export class GwNotificationPreview {
   protected readonly target = computed(() => this.r().connection ?? this.r().endpoint);
   protected readonly text = computed(() => this.r().action?.text ?? this.r().summary ?? '');
   /**
-   * The action as a chat shows it and as the captions say it: the server's segments with their escapes, else the
-   * text with its hidden characters escaped (the code block does the same with plain text).
+   * The action as a chat shows it: the server's segments, else the request's summary inspected here as the core
+   * inspects what it sends to a channel, with every hidden character as its escape.
    */
-  protected readonly shown = computed(() => {
+  protected readonly segments = computed<readonly ActionSegment[]>(() => {
     const segments = this.r().action?.segments;
-    return (segments?.length ? segments : escapeHidden(this.text())).map((s) => s.v).join('');
+    return segments?.length ? segments : inspectPlain(this.text());
   });
+  /** {@link segments} for the screen-reader captions, escapes written out. */
+  protected readonly shown = computed(() => this.segments().map((s) => s.v).join(''));
   /**
    * The one line a desktop notification has room for: the request's summary, else the first line of its action. A
    * hidden character in it is written as its escape and a look-alike letter is boxed, as in a queue row.

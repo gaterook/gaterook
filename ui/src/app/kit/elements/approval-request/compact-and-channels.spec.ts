@@ -130,6 +130,18 @@ describe('channel previews show a request\'s texts inspected, like the request i
     for (const figure of [mac, win, slack, telegram, toast]) expect(figure.textContent).not.toContain('\u202E');
   });
 
+  it('shows a summary in a chat as the core sends it there: a tab and a trailing space as escapes, a look-alike letter boxed', async () => {
+    const request: NotificationRequest = { ...DEMO_REQUESTS.sql, action: null, summary: 'DELETE FROM \u043Erders\tWHERE id = 1 ' };
+    const [mac, , slack, telegram] = await previews(request);
+    for (const chat of [slack, telegram]) {
+      expect(chat.querySelector('gw-code-block code')!.textContent).toBe('DELETE FROM оrders‹U+0009›WHERE id = 1‹U+0020›');
+      expect(marks(chat.querySelector('gw-code-block')!, 'gw-tok-confusable')).toEqual([['о', 'U+043E Cyrillic small letter o']]);
+      expect(chat.querySelector('figcaption')!.textContent).toContain('Statement: DELETE FROM оrders‹U+0009›WHERE id = 1‹U+0020›.');
+    }
+    // The desktop line says the same.
+    expect(mac.querySelector('.gw-text-code-sm')!.textContent).toBe('DELETE FROM оrders‹U+0009›WHERE id = 1‹U+0020›');
+  });
+
   it('takes the line of a request without a summary from the server\'s segments, and its statement in a caption too', async () => {
     const segments: ActionSegment[] = [{ t: 'text', v: '\nDELETE FROM ' }, { t: 'confusable', v: 'о' }, { t: 'text', v: 'rders' }, { t: 'invisible', v: '‹U+200B›' }, { t: 'text', v: '\nWHERE id = 1' }];
     const request: NotificationRequest = {

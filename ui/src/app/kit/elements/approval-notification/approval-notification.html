@@ -44,7 +44,7 @@
         <div class="gw-approval-notification__blocks">
           <p class="gw-text-h2">{{ titlePrefix() }}Approval needed: <span class="gw-mono">{{ req.tool }}</span> on <span class="gw-mono">{{ target() }}</span></p>
           @if (decided()) {
-            <gw-code-block wrap [copy]="false" [segments]="req.action?.segments ?? null" [text]="text()" [language]="req.action?.language ?? null" regionLabel="Action" />
+            <gw-code-block wrap [copy]="false" [segments]="segments()" [language]="req.action?.language ?? null" regionLabel="Action" />
             @let o = outcome();
             <p class="gw-approval-notification__actions"><span [class]="'gw-badge gw-badge--' + o.tone"><svg [lucideIcon]="o.icon" class="gw-icon gw-badge__icon"></svg>{{ o.label }}</span><span class="gw-text-small gw-fg-secondary">{{ o.text }}</span></p>
           } @else {
@@ -59,7 +59,7 @@
               <div class="gw-kv__row"><dt class="gw-kv__key">AI app</dt><dd class="gw-kv__value"><ng-container [ngTemplateOutlet]="marked" [ngTemplateOutletContext]="{ $implicit: who() }" />@if (token(); as label) { · <code class="gw-code"><ng-container [ngTemplateOutlet]="marked" [ngTemplateOutletContext]="{ $implicit: label }" /></code>}</dd></div>
               <div class="gw-kv__row"><dt class="gw-kv__key">Auto-deny</dt><dd class="gw-kv__value gw-tabular">At {{ deadline() }}</dd></div>
             </dl>
-            <gw-code-block wrap [copy]="false" [segments]="req.action?.segments ?? null" [text]="text()" [language]="req.action?.language ?? null" regionLabel="Action" />
+            <gw-code-block wrap [copy]="false" [segments]="segments()" [language]="req.action?.language ?? null" regionLabel="Action" />
             <p class="gw-text-caption gw-fg-muted">
               @if (req.rule) {Rule <span class="gw-mono">{{ req.rule.id }}</span>}@if (noApprove(); as why) { · {{ why }}} @else if (ruleNote()) { · {{ ruleNote() }}}
             </p>
@@ -86,7 +86,7 @@
           <p class="gw-text-small gw-fg-danger">Runs on production</p>
         }
         <p class="gw-text-small"><span class="gw-mono">{{ req.tool }}</span> on <span class="gw-mono">{{ target() }}</span> <span [class]="'gw-env gw-env--' + req.env + ' gw-env--sm'">{{ req.env }}</span> from <ng-container [ngTemplateOutlet]="marked" [ngTemplateOutletContext]="{ $implicit: who() }" />@if (!decided()) { · endpoint <span class="gw-mono">{{ req.endpoint }}</span>}</p>
-        <gw-code-block wrap [copy]="false" [segments]="req.action?.segments ?? null" [text]="text()" [language]="req.action?.language ?? null" regionLabel="Action" />
+        <gw-code-block wrap [copy]="false" [segments]="segments()" [language]="req.action?.language ?? null" regionLabel="Action" />
         @if (decided()) {
           @let o = outcome();
           <p class="gw-approval-notification__actions"><span [class]="'gw-badge gw-badge--' + o.tone"><svg [lucideIcon]="o.icon" class="gw-icon gw-badge__icon"></svg>{{ o.label }}</span><span class="gw-text-small gw-fg-secondary">{{ o.text }}</span></p>
