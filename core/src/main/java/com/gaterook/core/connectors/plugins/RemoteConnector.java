@@ -468,19 +468,30 @@ final class RemoteConnector implements Connector, PluginBuild {
   }
 
   /**
-   * The port of the connection: its {@code port} field, else the default its config schema gives that field, else
-   * {@code null} (an entry that names the connection's port then grants nothing).
+   * The port of the connection: its {@code port} field, at the top of the form or in its {@code connection} group
+   * (where the SQL forms keep host and port), else the default its config schema gives that field, else {@code null}
+   * (an entry that names the connection's port then grants nothing).
    */
   static String connectionPort(ConnectionConfig cfg, JsonNode configSchema) {
     int port = cfg.integer("/port", -1);
+    if (port < 1) {
+      port = cfg.integer("/connection/port", -1);
+    }
     if (port < 1 && configSchema != null) {
-      JsonNode dflt = configSchema.path("properties").path("port").path("default");
+      JsonNode properties = configSchema.path("properties");
+      JsonNode dflt = properties.path("port").path("default");
+      if (!dflt.isIntegralNumber()) {
+        dflt = properties.path("connection").path("properties").path("port").path("default");
+      }
       port = dflt.isIntegralNumber() ? dflt.asInt() : -1;
     }
     return port >= 1 && port <= 65_535 ? String.valueOf(port) : null;
   }
 
-  /** The host of the connection, from a {@code baseUrl}/{@code url}/{@code endpoint} field, or a {@code host} field. */
+  /**
+   * The host of the connection, from a {@code baseUrl}/{@code url}/{@code endpoint} field, or a {@code host} field at
+   * the top of the form or in its {@code connection} group.
+   */
   static String connectionHost(ConnectionConfig cfg) {
     for (String field : List.of("/baseUrl", "/url", "/endpoint", "/serverUrl")) {
       String value = cfg.string(field);
@@ -496,6 +507,9 @@ final class RemoteConnector implements Connector, PluginBuild {
       }
     }
     String host = cfg.string("/host");
+    if (host == null || host.isBlank()) {
+      host = cfg.string("/connection/host");
+    }
     if (host == null || host.isBlank()) {
       return null;
     }

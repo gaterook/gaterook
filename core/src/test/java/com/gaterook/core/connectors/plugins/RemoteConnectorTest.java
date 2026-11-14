@@ -141,6 +141,30 @@ class RemoteConnectorTest {
     assertThat(RemoteConnector.connectionPort(config("{\"port\":70000}"), schema)).isNull();
   }
 
+  @Test
+  void tcpDestinationsAlsoTakeTheHostAndPortOfAConnectionGroup() {
+    // Where the SQL forms keep them, the port's default included.
+    tools.jackson.databind.JsonNode schema = GppJson.MAPPER.readTree("{\"type\":\"object\",\"properties\":"
+        + "{\"connection\":{\"type\":\"object\",\"properties\":{\"host\":{\"type\":\"string\"},"
+        + "\"port\":{\"type\":\"integer\",\"default\":1521}}}}}");
+    List<String> entries = List.of("{connection.host}:{connection.port}");
+    ConnectionConfig grouped = config("{\"connection\":{\"host\":\"DB.acme.internal\",\"port\":1522}}");
+    assertThat(RemoteConnector.resolved(entries, RemoteConnector.connectionHost(grouped),
+        RemoteConnector.connectionPort(grouped, schema))).containsExactly("db.acme.internal:1522");
+    ConnectionConfig defaultPort = config("{\"connection\":{\"host\":\"fd00::5\"}}");
+    assertThat(RemoteConnector.resolved(entries, RemoteConnector.connectionHost(defaultPort),
+        RemoteConnector.connectionPort(defaultPort, schema))).containsExactly("[fd00::5]:1521");
+    // What the top of the form says comes first.
+    ConnectionConfig both = config("{\"host\":\"top.acme.internal\",\"port\":5000,\"connection\":"
+        + "{\"host\":\"grouped.acme.internal\",\"port\":1522}}");
+    assertThat(RemoteConnector.resolved(entries, RemoteConnector.connectionHost(both),
+        RemoteConnector.connectionPort(both, schema))).containsExactly("top.acme.internal:5000");
+    // A connection that is one text, not a group of fields, fills nothing in.
+    ConnectionConfig text = config("{\"connection\":\"db.acme.internal:1521\"}");
+    assertThat(RemoteConnector.resolved(entries, RemoteConnector.connectionHost(text),
+        RemoteConnector.connectionPort(text, null))).isEmpty();
+  }
+
   private static ConnectionConfig config(String json) {
     return new ConnectionConfig("c_2", "ch", "clickhouse", Env.DEV, 1, (ObjectNode) GppJson.MAPPER.readTree(json),
         Set.of(), null);
