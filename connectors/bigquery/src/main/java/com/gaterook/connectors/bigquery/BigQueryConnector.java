@@ -136,6 +136,13 @@ public final class BigQueryConnector implements Connector {
         }
         GoogleSql.Statement st = GoogleSql.read(call.string("sql"));
         boolean read = BigQueryTools.QUERY.equals(call.tool());
+        if (st.kind() == GoogleSql.Kind.READ || st.kind() == GoogleSql.Kind.DML || st.kind() == GoogleSql.Kind.DDL) {
+          String metadata = metadataOffTheList(call.string("sql"), s);
+          if (metadata != null) {
+            return Classification.deny(policy.rule("table-not-allowed"), metadata, "Read it as "
+                + "dataset.INFORMATION_SCHEMA.… of a dataset of this connection, or call bigquery_list_tables.");
+          }
+        }
         return switch (st.kind()) {
           case UNREADABLE -> Classification.deny(policy.rule("unparsed"), st.problem() + " The gateway doesn't run "
               + "what it can't read.", "Rewrite it in plain GoogleSQL.");
@@ -172,6 +179,28 @@ public final class BigQueryConnector implements Connector {
             null);
       }
     }
+  }
+
+  /**
+   * Why the statement reads the INFORMATION_SCHEMA of a dataset off the connection's list, or {@code null}: BigQuery's
+   * dry run doesn't name these views among the tables a statement reads, so the list is applied to them here.
+   */
+  static String metadataOffTheList(String sql, BigQuerySettings s) {
+    if (s.datasets().isEmpty()) {
+      return null;
+    }
+    GoogleSql.Metadata metadata = GoogleSql.informationSchema(sql);
+    if (metadata.problem() != null) {
+      return metadata.problem() + " Only some datasets are open to agents on this connection.";
+    }
+    for (String[] dataset : metadata.datasets()) {
+      String project = dataset[0] == null ? s.project() : dataset[0];
+      if (!s.allows(project, dataset[1])) {
+        return "The statement reads the INFORMATION_SCHEMA of " + project + "." + dataset[1] + ", which isn't one of "
+            + "the datasets of this connection.";
+      }
+    }
+    return null;
   }
 
   /** The {@code [project, dataset, …]} a change names: a dataset for {@code … SCHEMA}, a table otherwise. */
@@ -578,6 +607,10 @@ public final class BigQueryConnector implements Connector {
     if (st.kind() != GoogleSql.Kind.READ) {
       throw ConnectorException.denied("bigquery_query only runs one statement the gateway reads as a read.");
     }
+    String metadata = metadataOffTheList(sql, s);
+    if (metadata != null) {
+      throw ConnectorException.denied(metadata);
+    }
     String problem = parameters(args.path("parameters"));
     if (problem != null) {
       throw ConnectorException.badInput(problem);
@@ -717,6 +750,10 @@ public final class BigQueryConnector implements Connector {
       if (target == null || !s.allows(target[0], target[1])) {
         throw ConnectorException.denied("The statement changes a dataset that isn't one of this connection's.");
       }
+    }
+    String metadata = metadataOffTheList(sql, s);
+    if (metadata != null) {
+      throw ConnectorException.denied(metadata + " Not executed.");
     }
     String problem = parameters(payload.path("parameters"));
     if (problem != null) {

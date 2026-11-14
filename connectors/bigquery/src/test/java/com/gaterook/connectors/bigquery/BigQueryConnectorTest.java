@@ -196,6 +196,36 @@ class BigQueryConnectorTest {
     assertThat(s.allows(P, "sales")).isFalse();
   }
 
+  /**
+   * BigQuery's dry run names the tables a statement reads, but not the INFORMATION_SCHEMA views: the connection's
+   * list of datasets is applied to them from the statement's text.
+   */
+  @Test
+  void informationSchemaIsReadOnlyForTheDatasetsOnTheList() {
+    for (String read : List.of("SELECT table_name FROM sales.INFORMATION_SCHEMA.TABLES",
+        "SELECT * FROM `acme-analytics.sales.INFORMATION_SCHEMA.COLUMNS`",
+        "SELECT * FROM `acme-analytics`.sales . INFORMATION_SCHEMA . COLUMNS",
+        "SELECT * FROM sales.orders WHERE note = 'hr.INFORMATION_SCHEMA.TABLES' -- region-us.INFORMATION_SCHEMA")) {
+      assertThat(classify("bigquery_query", sql(read), "sales").kind()).as(read).isEqualTo(Classification.Kind.READ);
+    }
+    for (String read : List.of("SELECT table_name FROM hr.INFORMATION_SCHEMA.TABLES",
+        "SELECT * FROM `other-project.sales.INFORMATION_SCHEMA.TABLES`",
+        "SELECT * FROM `other-project` . sales.INFORMATION_SCHEMA.TABLES",
+        "SELECT * FROM `region-us`.INFORMATION_SCHEMA.SCHEMATA", "SELECT * FROM INFORMATION_SCHEMA.SCHEMATA",
+        "SELECT * FROM `region-eu`.INFORMATION_SCHEMA.JOBS_BY_PROJECT",
+        "SELECT * FROM sales.orders o JOIN hr.information_schema.columns c ON true")) {
+      Classification c = classify("bigquery_query", sql(read), "sales");
+      assertThat(c.kind()).as(read).isEqualTo(Classification.Kind.DENY);
+      assertThat(c.ruleId()).as(read).isEqualTo("dev.bigquery.table-not-allowed");
+    }
+    // A change that reads another dataset's metadata on the way is refused the same.
+    assertThat(classify("bigquery_execute", sql("INSERT INTO sales.audit SELECT table_name FROM "
+        + "hr.INFORMATION_SCHEMA.TABLES"), "sales").kind()).isEqualTo(Classification.Kind.DENY);
+    // A connection with no list of datasets reads what its account may.
+    assertThat(classify("bigquery_query", sql("SELECT * FROM `region-us`.INFORMATION_SCHEMA.SCHEMATA")).kind())
+        .isEqualTo(Classification.Kind.READ);
+  }
+
   @Test
   void parametersAreNamedScalarValues() throws Exception {
     assertThat(classify("bigquery_query", "{\"sql\": \"SELECT * FROM sales.orders WHERE id = @id\", \"parameters\": "
