@@ -5,11 +5,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.gaterook.connector.api.ActionPreview;
 import com.gaterook.connector.api.Classification;
 import com.gaterook.connector.api.ConnectionConfig;
+import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ConnectorManifest;
 import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.PolicyView;
 import com.gaterook.connector.api.ToolCall;
+import com.gaterook.plugin.protocol.Gpp;
 import com.gaterook.plugin.protocol.GppJson;
+import com.gaterook.plugin.protocol.RpcException;
 import java.time.Clock;
 import java.util.List;
 import java.util.Set;
@@ -105,6 +108,30 @@ class RemoteConnectorTest {
     assertThat(denied.kind()).isEqualTo(Classification.Kind.DENY);
     assertThat(denied.reason()).startsWith("Closed yyy").endsWith("…").hasSize(RemoteConnector.MAX_PLUGIN_TEXT);
     assertThat(denied.hint()).startsWith("Reopen it first").doesNotContain("\u0007");
+  }
+
+  @Test
+  void anApprovedChangeWhosePluginFailedHasAnUnknownOutcome() {
+    RemoteConnector connector = connector(true);
+    // The plugin's code threw, or its answer was over the frame limit and never left the host: either way it ran.
+    RpcException failed = new RpcException(Gpp.INTERNAL_ERROR, "The answer is larger than a frame may be.");
+
+    ConnectorException change = connector.connectorError(failed, "jira_add_comment", true);
+    assertThat(change.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN);
+    assertThat(change.getMessage()).contains("Jira Service Desk failed while it ran jira_add_comment")
+        .contains("It may have done it");
+    // A read can be asked again, and a call the host never started did nothing.
+    assertThat(connector.connectorError(failed, "jira_get_request", false).kind())
+        .isEqualTo(ConnectorException.Kind.RESOURCE_ERROR);
+    assertThat(connector.connectorError(new RpcException(Gpp.HOST_BUSY, "busy"), "jira_add_comment", true).kind())
+        .isEqualTo(ConnectorException.Kind.RESOURCE_UNAVAILABLE);
+    // What the plugin itself reports keeps its kind; a timeout it reports for an approved change is unknown too.
+    assertThat(connector.connectorError(new RpcException(Gpp.CONNECTOR_ERROR, "No such request",
+        GppJson.object().put("kind", "BAD_INPUT")), "jira_add_comment", true).kind())
+        .isEqualTo(ConnectorException.Kind.BAD_INPUT);
+    assertThat(connector.connectorError(new RpcException(Gpp.CONNECTOR_ERROR, "Timed out",
+        GppJson.object().put("kind", "TIMEOUT")), "jira_add_comment", true).kind())
+        .isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN);
   }
 
   private static RemoteConnector connector(boolean signed) {

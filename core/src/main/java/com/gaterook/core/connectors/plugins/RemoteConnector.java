@@ -46,7 +46,8 @@ import tools.jackson.databind.JsonNode;
  * {@code callToken} the host asks secrets with.
  *
  * <p>The manifest comes from the database, so the registry and {@code tools/list} never start a host. A timeout on an
- * approved change is {@code OUTCOME_UNKNOWN} — the core never resends it; a stuck host is replaced by the supervisor.
+ * approved change, or a failure of the plugin's code while it ran one, is {@code OUTCOME_UNKNOWN} — the core never
+ * resends it; a stuck host is replaced by the supervisor.
  */
 final class RemoteConnector implements Connector, PluginBuild {
 
@@ -372,7 +373,7 @@ final class RemoteConnector implements Connector, PluginBuild {
         }
       }
     } catch (RpcException e) {
-      throw connectorError(e, call, tool, ctx);
+      throw connectorError(e, call.tool(), tool.nature() != ToolDefinition.Nature.READ && ctx.approved());
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw ConnectorException.timeout("The call was cancelled.");
@@ -402,12 +403,17 @@ final class RemoteConnector implements Connector, PluginBuild {
 
   // ── Errors and egress ───────────────────────────────────────────────────────────────────────────────────────
 
-  private ConnectorException connectorError(RpcException e, ToolCall call, ToolDefinition tool, ExecContext ctx) {
+  /**
+   * What a failed {@code connector/execute} means for the call.
+   *
+   * @param approvedChange whether the call is a change a person approved: the core never sends one twice
+   */
+  ConnectorException connectorError(RpcException e, String what, boolean approvedChange) {
     if (e.code() == Gpp.CONNECTOR_ERROR) {
       JsonNode data = e.data();
       ConnectorException.Kind kind = parseKind(data);
       if (kind == ConnectorException.Kind.OUTCOME_UNKNOWN
-          || (kind == ConnectorException.Kind.TIMEOUT && tool.nature() != ToolDefinition.Nature.READ && ctx.approved())) {
+          || (kind == ConnectorException.Kind.TIMEOUT && approvedChange)) {
         return ConnectorException.outcomeUnknown(e.getMessage(), null);
       }
       return new ConnectorException(kind, e.getMessage(), null);
@@ -416,10 +422,13 @@ final class RemoteConnector implements Connector, PluginBuild {
       return ConnectorException.unavailable(manifest.name() + " isn't ready: " + e.getMessage(), null);
     }
     if (e.code() == Gpp.CANCELLED) {
-      return ConnectorException.timeout(manifest.name() + " cancelled " + call.tool() + ".");
+      return ConnectorException.timeout(manifest.name() + " cancelled " + what + ".");
     }
-    // An exception inside the plugin's code.
-    return ConnectorException.resourceError(manifest.name() + " failed: " + e.getMessage(), null);
+    // An exception inside the plugin's code, or an answer the host couldn't send (one over the frame limit): the
+    // plugin ran, so the outcome of an approved change is unknown.
+    return approvedChange ? ConnectorException.outcomeUnknown(manifest.name() + " failed while it ran " + what
+        + ": " + e.getMessage() + " It may have done it. Check before you try again.", null)
+        : ConnectorException.resourceError(manifest.name() + " failed: " + e.getMessage(), null);
   }
 
   private static ConnectorException.Kind parseKind(JsonNode data) {
