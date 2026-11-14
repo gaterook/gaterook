@@ -188,17 +188,18 @@ class HostLauncherTest {
       assertThat(denied).contains("(subpath \"" + profilePath(Path.of(user).resolve(p)) + "\")");
     }
     // A folder of the home that the core's environment says the person keeps elsewhere: closed there as well.
-    String moved = launcher.macProfile(spec, paths.dataDir("jira-service-desk"), Map.of("CODEX_HOME", "/data/codex",
-        "XDG_CONFIG_HOME", "/data/config", "HOME", user));
+    Path codexHome = tmp.resolve("kept").resolve("codex").toAbsolutePath();
+    Path configHome = tmp.resolve("kept").resolve("config").toAbsolutePath();
+    String moved = launcher.macProfile(spec, paths.dataDir("jira-service-desk"), Map.of("CODEX_HOME",
+        codexHome.toString(), "XDG_CONFIG_HOME", configHome.toString(), "HOME", user));
     String movedDenied = moved.substring(moved.indexOf("(deny file-read* file-write*"),
         moved.indexOf("(allow file-read* file-write*"));
-    assertThat(movedDenied).contains("(subpath \"/data/codex\")", "(subpath \"/data/config/Code\")",
-        "(subpath \"/data/config/Claude\")", "(subpath \"/data/config/gh\")",
-        "(subpath \"" + profilePath(Path.of(user).resolve(".codex")) + "\")")
-        .doesNotContain("(subpath \"/data/config\")");
+    assertThat(movedDenied).contains(subpath(codexHome), subpath(configHome.resolve("Code")),
+        subpath(configHome.resolve("Claude")), subpath(configHome.resolve("gh")),
+        subpath(Path.of(user).resolve(".codex"))).doesNotContain(subpath(configHome));
     assertThat(HostLauncher.moved(Map.of("CODEX_HOME", "relative", "XDG_CONFIG_HOME", " "))).isEmpty();
     assertThat(HostLauncher.moved(Map.of())).isEmpty();
-    assertThat(HostLauncher.moved(Map.of("XDG_CONFIG_HOME", "/data/config"))).hasSize(
+    assertThat(HostLauncher.moved(Map.of("XDG_CONFIG_HOME", configHome.toString()))).hasSize(
         (int) HostLauncher.MAC_DENIED.stream().filter(p -> p.startsWith(".config/")).count());
     // Inside the denied home: the plugin's data folder to write, its version folder to read.
     assertThat(profile.substring(allow)).contains(profilePath(paths.dataDir("jira-service-desk").toRealPath()),
@@ -428,6 +429,11 @@ class HostLauncherTest {
 
   private static String profilePath(Path path) {
     return path.toString().replace("\\", "\\\\").replace("\"", "\\\"");
+  }
+
+  /** The profile's rule for {@code path} and what lies in it. */
+  private static String subpath(Path path) {
+    return "(subpath \"" + profilePath(path) + "\")";
   }
 
   private static List<String> pairs(List<String> args, String flag) {
