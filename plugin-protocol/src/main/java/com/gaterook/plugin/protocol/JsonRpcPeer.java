@@ -48,7 +48,9 @@ import tools.jackson.databind.node.ObjectNode;
  *       yet scheduled (report 16 §1, pitfall 2).</li>
  *   <li>{@code $/cancel} interrupts the request it names and runs its {@link Incoming#onCancel} callbacks.</li>
  *   <li>A line that isn't a JSON object (a plugin's native code printing to stdout) is handed to
- *       {@link Options#strayLine} and skipped; the conversation goes on. A frame over the size limit ends it.</li>
+ *       {@link Options#strayLine} and skipped; the conversation goes on. A frame over the size limit ends it, and
+ *       every call in flight with it, so this side never writes one: an answer over the limit becomes an error for
+ *       its request, a request fails for its caller, a notification is dropped.</li>
  *   <li>Writes are whole frames under one lock, built in a buffer that is zeroed after the write; a
  *       {@link RawResult} writes a value (a secret) straight from its {@code char[]} and a {@link RawDecoder} reads
  *       one straight into a {@code char[]}, so neither becomes a {@code String} on the way. With
@@ -110,6 +112,15 @@ public final class JsonRpcPeer implements AutoCloseable {
     }
   }
 
+  /** A frame of this side is over {@link Options#maxFrameBytes}: nothing of it was written. */
+  private static final class OversizedFrame extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+
+    OversizedFrame() {
+      super(null, null, false, false);
+    }
+  }
+
   /** A request this side sent. */
   public static final class Call<T> {
     private final Object id;
@@ -137,7 +148,8 @@ public final class JsonRpcPeer implements AutoCloseable {
     /**
      * Waits for the answer.
      *
-     * @throws RpcException        the error the other side answered with
+     * @throws RpcException        the error the other side answered with, or {@code -32602} for a request that was
+     *                             larger than a frame may be and so wasn't sent
      * @throws TimeoutException    no answer in time (the request stays pending: cancel it)
      * @throws PeerClosedException the other side went away first
      */
@@ -370,11 +382,15 @@ public final class JsonRpcPeer implements AutoCloseable {
     } catch (PeerClosedException e) {
       pending.remove(key);
       future.completeExceptionally(e);
+    } catch (OversizedFrame e) {
+      // Nothing was written, so only this request fails: the conversation and its other calls go on.
+      pending.remove(key);
+      future.completeExceptionally(new RpcException(Gpp.INVALID_PARAMS, notSent("The request " + method)));
     }
     return new Call<>(id, method, future);
   }
 
-  /** A notification; quietly dropped when the other side is gone. */
+  /** A notification; quietly dropped when the other side is gone, or when it is larger than a frame may be. */
   public void notify(String method, JsonNode params) {
     try {
       send(g -> {
@@ -391,6 +407,8 @@ public final class JsonRpcPeer implements AutoCloseable {
       });
     } catch (PeerClosedException e) {
       // Nobody is listening any more.
+    } catch (OversizedFrame e) {
+      // Nothing waits for a notification, and writing this one would end the conversation.
     }
   }
 
@@ -638,7 +656,7 @@ public final class JsonRpcPeer implements AutoCloseable {
       if (r.cancelled && result == null) {
         respondError(r.id, Gpp.CANCELLED, "Cancelled", null);
       } else {
-        respond(r.id, result);
+        respond(r.id, r.method, result);
       }
     } catch (RpcException e) {
       respondError(r.id, e.code(), e.getMessage(), e.data());
@@ -675,10 +693,18 @@ public final class JsonRpcPeer implements AutoCloseable {
     return data;
   }
 
-  private void respond(Object id, Object result) {
+  private void respond(Object id, String method, Object result) {
+    if (!sendResult(id, result)) {
+      // The request is still answered, and the other side keeps the conversation and the calls it has in flight.
+      respondError(id, Gpp.INTERNAL_ERROR, notSent("The answer to " + method), null);
+    }
+  }
+
+  /** False when the result is larger than a frame may be, and so wasn't sent. */
+  private boolean sendResult(Object id, Object result) {
     if (result instanceof RawResult raw) {
       try {
-        sendQuietly(g -> {
+        return answer(g -> {
           header(g, id);
           g.writeName("result");
           raw.write(g);
@@ -687,10 +713,9 @@ public final class JsonRpcPeer implements AutoCloseable {
       } finally {
         raw.dispose();
       }
-      return;
     }
     JsonNode node = result == null ? NullNode.getInstance() : (JsonNode) result;
-    sendQuietly(g -> {
+    return answer(g -> {
       header(g, id);
       g.writeName("result");
       g.writeTree(node);
@@ -698,22 +723,48 @@ public final class JsonRpcPeer implements AutoCloseable {
     });
   }
 
+  /** What a caller is told about a frame that was over the limit. */
+  private String notSent(String what) {
+    return what + " is larger than " + options.maxFrameBytes + " bytes, the most a frame may hold: it wasn't sent";
+  }
+
+  /** The most characters of an error's message that are sent when the whole error is larger than a frame may be. */
+  private static final int MAX_ERROR_CHARS = 1_000;
+
   private void respondError(Object id, int code, String message, JsonNode data) {
-    sendQuietly(g -> {
+    String text = message == null ? "Error" : message;
+    if (answer(error(id, code, text, data))) {
+      return;
+    }
+    // An exception's message and data are as long as their author made them. The code and the start of the message
+    // still answer the request; they go without the data when that is what doesn't fit.
+    String start = text;
+    if (text.length() > MAX_ERROR_CHARS) {
+      // Never half of a surrogate pair: the generator refuses one.
+      int end = Character.isHighSurrogate(text.charAt(MAX_ERROR_CHARS - 1)) ? MAX_ERROR_CHARS - 1 : MAX_ERROR_CHARS;
+      start = text.substring(0, end) + "…";
+    }
+    if (!answer(error(id, code, start, data)) && data != null) {
+      answer(error(id, code, start, null));
+    }
+  }
+
+  private static Consumer<JsonGenerator> error(Object id, int code, String message, JsonNode data) {
+    return g -> {
       header(g, id);
       g.writeName("error");
       g.writeStartObject();
       g.writeName("code");
       g.writeNumber(code);
       g.writeName("message");
-      g.writeString(message == null ? "Error" : message);
+      g.writeString(message);
       if (data != null) {
         g.writeName("data");
         g.writeTree(data);
       }
       g.writeEndObject();
       g.writeEndObject();
-    });
+    };
   }
 
   private static void header(JsonGenerator g, Object id) {
@@ -732,20 +783,38 @@ public final class JsonRpcPeer implements AutoCloseable {
     }
   }
 
-  private void sendQuietly(Consumer<JsonGenerator> body) {
+  /**
+   * Sends an answer. False when it is larger than a frame may be, and so wasn't sent; an answer that has nobody to go
+   * to counts as sent.
+   */
+  private boolean answer(Consumer<JsonGenerator> body) {
     try {
       send(body);
     } catch (PeerClosedException e) {
       // The answer has nobody to go to.
+    } catch (OversizedFrame e) {
+      return false;
     }
+    return true;
   }
 
+  /**
+   * Writes one frame, or hands it to the writer.
+   *
+   * @throws PeerClosedException the output is closed, failed, or the other side stopped reading
+   * @throws OversizedFrame      the frame is larger than {@link Options#maxFrameBytes}: nothing was written
+   */
   private void send(Consumer<JsonGenerator> body) {
     WipedBuffer buffer = new WipedBuffer();
     boolean handedOver = false;
     try {
       try (JsonGenerator g = GppJson.MAPPER.createGenerator(buffer)) {
         body.accept(g);
+      }
+      if (buffer.size() > options.maxFrameBytes) {
+        // The reader at the other end ends the conversation at a frame over the limit (FrameReader), as this side's
+        // does: the limit counts the frame without its newline.
+        throw new OversizedFrame();
       }
       buffer.write('\n');
       if (writer == null) {
