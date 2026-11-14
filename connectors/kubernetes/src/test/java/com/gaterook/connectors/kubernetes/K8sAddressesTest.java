@@ -24,6 +24,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -49,7 +50,7 @@ class K8sAddressesTest {
   private static final String GET_PODS = "{\"kind\":\"pods\"}";
 
   private final Map<String, String> token = Map.of(K8sSettings.TOKEN, "cnry-sa-token-4d1x");
-  /** Names the core's resolver answers itself, like a DNS server a person doesn't control. */
+  /** Names the core's resolver answers itself, like a DNS server a person doesn't control; "": no answer. */
   private final Map<String, String> names = new ConcurrentHashMap<>();
   private final List<EgressClients> guards = new ArrayList<>();
   private FakeApiServer api;
@@ -184,6 +185,29 @@ class K8sAddressesTest {
     }
   }
 
+  @Test
+  void aNameWithoutAnAnswerIsRefusedUnlessAProxyResolvesIt() throws Exception {
+    names.put("k8s.nowhere.invalid", "");
+    ConnectionConfig direct = cfg("https://k8s.nowhere.invalid:6443", null);
+
+    // The client would ask for the name again, and nobody would judge what it was told then.
+    assertThatThrownBy(() -> connector.execute(call("k8s_get", GET_PODS), direct, secrets(token), core(otherPort())))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_UNAVAILABLE);
+          assertThat(e.getMessage()).contains("k8s.nowhere.invalid can't be resolved");
+        });
+    assertThat(connector.test(direct, secrets(token), core(otherPort())).error().code()).isEqualTo("k8s.unreachable");
+
+    // A proxy resolves the name in this computer's place: the request goes to it with the name as it is.
+    try (ConnectProxy proxy = new ConnectProxy(InetAddress.getByName("127.0.0.1"))) {
+      connector.health(cfg("https://k8s.nowhere.invalid:6443", "http://127.0.0.1:" + proxy.port()), secrets(token),
+          core(otherPort()));
+
+      assertThat(proxy.targets).isNotEmpty().allMatch("k8s.nowhere.invalid:6443"::equals);
+    }
+    assertThat(api.requests).isEmpty();
+  }
+
   // ── fixtures ────────────────────────────────────────────────────────────────────────────────────────────────
 
   /** A token connection to {@code server} with the fake API server's certificate as its CA. */
@@ -203,6 +227,9 @@ class K8sAddressesTest {
   private K8sTestKit.Ctx core(int corePort) {
     HostResolver resolver = host -> {
       String address = names.get(host);
+      if (address != null && address.isEmpty()) {
+        throw new UnknownHostException(host);
+      }
       return address != null ? List.of(InetAddress.getByName(address)) : HostResolver.SYSTEM.resolve(host);
     };
     EgressClients egress = new EgressClients(new EgressClients.Settings("GateRook/test", Set.of(corePort), resolver));

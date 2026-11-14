@@ -57,6 +57,8 @@ final class K8sApi {
 
   private final HttpClient http;
   private final URI server;
+  /** Whether the connection's HTTPS proxy carries the requests, and so resolves the API server's name. */
+  private final boolean viaProxy;
   private final String base;
   private final Duration requestTimeout;
   private final String token;
@@ -65,10 +67,13 @@ final class K8sApi {
   /**
    * @param token the bearer token of the connection, or {@code null}
    * @param exec the credential command that gives the token instead, or {@code null}
+   * @param viaProxy whether the client sends through the connection's HTTPS proxy
    */
-  K8sApi(HttpClient http, URI server, Duration requestTimeout, String token, ExecCredentials exec) {
+  K8sApi(HttpClient http, URI server, Duration requestTimeout, String token, ExecCredentials exec,
+      boolean viaProxy) {
     this.http = http;
     this.server = server;
+    this.viaProxy = viaProxy;
     String base = server.toString();
     this.base = base.endsWith("/") ? base : base + "/";
     this.requestTimeout = requestTimeout;
@@ -196,7 +201,7 @@ final class K8sApi {
     for (int attempt = 0; ; attempt++) {
       Duration timeout = timeout(ctx);
       // Before the credential command runs and the token leaves: a refused address gets neither.
-      addresses.check(server);
+      addresses.check(server, viaProxy);
       String bearer = token;
       if (exec != null) {
         bearer = exec.token(timeout);

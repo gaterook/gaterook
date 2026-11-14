@@ -175,8 +175,8 @@ final class K8sClients implements AutoCloseable {
     hb.addOrReplaceInterceptor(TokenRefreshInterceptor.NAME, null);
     hb.addOrReplaceInterceptor(ImpersonatorInterceptor.NAME, null);
     HttpClient http = hb.build();
-    return new Client(new K8sApi(http, access.server(), Duration.ofMillis(requestTimeoutMs), access.token(), exec),
-        access, exec, http);
+    return new Client(new K8sApi(http, access.server(), Duration.ofMillis(requestTimeoutMs), access.token(), exec,
+        proxy != null), access, exec, http);
   }
 
   private static KeyManager[] keyManagers(Config config) throws Exception {

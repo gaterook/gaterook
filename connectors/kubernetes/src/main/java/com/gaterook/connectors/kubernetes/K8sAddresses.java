@@ -50,19 +50,26 @@ final class K8sAddresses {
   /**
    * Judges every address of the API server's host at its port, right before a request is sent there. The JDK's HTTP
    * client resolves the name again and offers no hook for the egress guard, so this judges the name's answer rather
-   * than each connection; the JVM's address cache normally gives both the same answer. Behind a proxy the name is the
-   * proxy's to resolve: what it resolves to here is judged all the same. A name that doesn't resolve is left to the
-   * client or the proxy, which reports it.
+   * than each connection; the JVM's address cache normally gives both the same answer.
    *
-   * @throws ConnectorException {@code DENIED} with the reason
+   * <p>A name without an answer is refused when the client connects by itself: it would ask again, and nobody would
+   * judge what it was told then. Behind a proxy the name is the proxy's to resolve: what it resolves to here is judged
+   * all the same, and a name this computer can't resolve goes to the proxy as it is.
+   *
+   * @param viaProxy whether the connection's HTTPS proxy carries the request
+   * @throws ConnectorException {@code DENIED} with the reason; {@code RESOURCE_UNAVAILABLE} when the name doesn't
+   *     resolve and no proxy resolves it instead
    */
-  void check(URI server) throws ConnectorException {
+  void check(URI server, boolean viaProxy) throws ConnectorException {
     try {
       judged(server.getHost(), server.getPort() >= 0 ? server.getPort() : 443);
     } catch (HostDeniedException e) {
       throw ConnectorException.denied(e.getMessage());
     } catch (UnknownHostException e) {
-      // The client fails to resolve it too, and says so.
+      if (!viaProxy) {
+        throw ConnectorException.unavailable("The API server " + server.getHost() + " can't be resolved. Check the "
+            + "server address of the connection and the VPN.", e);
+      }
     }
   }
 
