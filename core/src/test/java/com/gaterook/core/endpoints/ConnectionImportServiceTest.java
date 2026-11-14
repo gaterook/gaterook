@@ -662,61 +662,12 @@ class ConnectionImportServiceTest {
     var session = start();
     ConnectionImportFiles.StagedSecret staged = mock(ConnectionImportFiles.StagedSecret.class);
     when(staged.source()).thenReturn("reference");
-    ConnectionImportFiles.StagedSecret password = mock(ConnectionImportFiles.StagedSecret.class);
-    when(password.source()).thenReturn("reference");
     when(files.read(session.id())).thenReturn(new ConnectionImportFiles.Prepared(manifest(),
-        Map.of("db", Map.of("/credentials/username", staged, "/credentials/password", password))));
+        Map.of("db", Map.of("/credentials/username", staged))));
     service.submit(session.id(), session.submissionToken(), "ep-source", "caller", null);
     assertThat(service.get(session.id()).status()).isEqualTo("review");
     verify(staged, never()).resolve();
-    verify(password, never()).resolve();
     verifyNoInteractions(connections, wiring);
-  }
-
-  @Test
-  void aLoginUserIsReadFromAStoreOnlyBesideAPasswordReadFromAStore() {
-    // The user's value isn't masked: a proposal can't name a store value for it beside a password it made up.
-    for (String passwordSource : List.of("none", "local", "file", "vault-dynamic")) {
-      var session = start();
-      ConnectionImportFiles.StagedSecret staged = mock(ConnectionImportFiles.StagedSecret.class);
-      when(staged.source()).thenReturn("reference");
-      Map<String, ConnectionImportFiles.StagedSecret> fields = new java.util.LinkedHashMap<>();
-      fields.put("/credentials/username", staged);
-      if (!passwordSource.equals("none")) {
-        ConnectionImportFiles.StagedSecret password = mock(ConnectionImportFiles.StagedSecret.class);
-        when(password.source()).thenReturn(passwordSource);
-        fields.put("/credentials/password", password);
-      }
-      when(files.read(session.id())).thenReturn(new ConnectionImportFiles.Prepared(manifest(), Map.of("db", fields)));
-      assertThatThrownBy(() -> service.submit(session.id(), session.submissionToken(), "ep-source", "caller", null))
-          .isInstanceOf(ProblemException.class).hasMessageContaining("password is read from a store too");
-      assertThat(service.get(session.id()).status()).isEqualTo("awaiting");
-      verify(staged, never()).resolve();
-    }
-    verifyNoInteractions(connections, wiring);
-  }
-
-  @Test
-  void aProposedUserReferenceDoesNotOutliveItsStorePasswordAtCommit() {
-    var session = start();
-    ConnectionImportFiles.StagedSecret user = mock(ConnectionImportFiles.StagedSecret.class);
-    when(user.source()).thenReturn("reference");
-    when(user.resolve()).thenAnswer(i -> SecretInput.reference("vault://kv/example/dev#username", "store-example"));
-    ConnectionImportFiles.StagedSecret password = mock(ConnectionImportFiles.StagedSecret.class);
-    when(password.source()).thenReturn("reference");
-    when(files.read(session.id())).thenReturn(new ConnectionImportFiles.Prepared(manifest(),
-        Map.of("db", Map.of("/credentials/username", user, "/credentials/password", password))));
-    service.submit(session.id(), session.submissionToken(), "ep-source", "caller", null);
-    when(connections.referenceConnected(any(SecretInput.class))).thenReturn(true);
-
-    // The person typed another password: the user the proposal wanted read from a store has no store login left.
-    var selection = selection("dev");
-    var typed = new ConnectionImportService.Selection(selection.candidateId(), selection.name(), selection.env(),
-        selection.config(), Map.of("/credentials/password", SecretInput.local("typed-test-value".toCharArray())), null);
-    assertThatThrownBy(() -> service.commit(session.id(), "dev", List.of(typed), null))
-        .isInstanceOf(ProblemException.class).hasMessageContaining("needs that login's password read from a store");
-    verify(password, never()).resolve();
-    verify(connections, never()).create(anyString(), anyString(), any(), any(), any(), any(), any());
   }
 
   @Test

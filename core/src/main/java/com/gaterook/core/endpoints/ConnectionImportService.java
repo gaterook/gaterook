@@ -334,13 +334,6 @@ public class ConnectionImportService {
                 if (!"reference".equals(entry.getValue().source())) {
                   throw invalid("A login user accepts only an external-store reference; type literal users in config.", "/manifest");
                 }
-                // The rule referenceOnlyFields states: a user's value isn't masked, so a store names it only for a
-                // login whose password a store holds too, never beside a password made up for the proposal.
-                var staged = prepared.secrets().getOrDefault(candidate.path("id").asString(), Map.of());
-                if (ConnectionForms.loginPasswordFields(connector.configSchema(), field).stream().map(staged::get)
-                    .noneMatch(password -> password != null && "reference".equals(password.source()))) {
-                  throw invalid("A login user is read from a store only when that login's password is read from a store too.", "/manifest");
-                }
               } else {
                 throw invalid("A staged credential does not match a connector secret field.", "/manifest");
               }
@@ -569,24 +562,6 @@ public class ConnectionImportService {
                   missing.add(entry.getKey() + ": Configure the credential source.");
                   merged.remove(entry.getKey());
                   input.clear();
-                }
-              }
-              // A user reference the proposal staged holds only while that login's password still comes from a
-              // store: the person may have typed another password since, or its store isn't connected.
-              ConnectorManifest connector = registry.manifest(type).orElse(null);
-              var staged = pending.prepared == null ? Map.<String, ConnectionImportFiles.StagedSecret>of()
-                  : pending.prepared.secrets().getOrDefault(selection.candidateId(), Map.of());
-              for (String field : new ArrayList<>(merged.keySet())) {
-                if (connector == null || !staged.containsKey(field)
-                    || (selection.secrets() != null && selection.secrets().containsKey(field))
-                    || ConnectionForms.loginUserReferences(connector.configSchema()).stream()
-                        .noneMatch(reference -> pointerMatches(reference.pointer(), field))) continue;
-                if (ConnectionForms.loginPasswordFields(connector.configSchema(), field).stream().map(merged::get)
-                    .noneMatch(password -> password != null && !password.isLocal() && !password.dynamic())) {
-                  if (!selection.allowIncomplete()) throw invalid("A login user proposed from a store needs that login's password read from a store too. Type the user, or choose a store for the password.", "/selections/" + index + "/secrets");
-                  sources.add(sourceSummary(field, merged.get(field)));
-                  missing.add(field + ": Type the user, or choose its source.");
-                  merged.remove(field).clear();
                 }
               }
             } catch (RuntimeException e) {
