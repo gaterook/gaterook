@@ -138,6 +138,23 @@ class OwnerOnlyAclTest {
   }
 
   @Test
+  void anAccountTheProfileFolderNamesOnlyForItselfIsNoneOfItsFilesAccounts() throws Exception {
+    // Windows lets an application capability pass through the profile folder: an entry for that folder alone.
+    UserPrincipal capability = new Account("S-1-15-3-65536-599108337-2355189375");
+    List<AclEntry> profile = new ArrayList<>(PROFILE);
+    profile.add(allow(capability, EnumSet.of(AclEntryPermission.EXECUTE, AclEntryPermission.SYNCHRONIZE), Set.of()));
+
+    assertThat(OwnerOnlyAcl.trusted(profile)).containsExactly(SYSTEM, ADMINISTRATORS, ANN);
+    assertThat(OwnerOnlyAcl.privateEntries(profile, true)).extracting(AclEntry::principal)
+        .containsExactly(SYSTEM, ADMINISTRATORS, ANN);
+    // A file in the profile isn't open to it, so a path that names it is open to someone else.
+    ListView home = new ListView(List.of(allow(ANN, ALL, HANDED_DOWN), allow(capability,
+        EnumSet.of(AclEntryPermission.EXECUTE), HANDED_DOWN)), false);
+    assertThat(OwnerOnlyAcl.restrict(home, profile, true, () -> true)).isNull();
+    assertThat(home.getAcl()).extracting(AclEntry::principal).containsExactly(SYSTEM, ADMINISTRATORS, ANN);
+  }
+
+  @Test
   void aFolderGetsTheProfilesAccountsAndHandsThemDownAFileGetsThemForItself() throws Exception {
     ListView folder = new ListView(ON_ANOTHER_DISK, false);
     ListView file = new ListView(ON_ANOTHER_DISK, false);

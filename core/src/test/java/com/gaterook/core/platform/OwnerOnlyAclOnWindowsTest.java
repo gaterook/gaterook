@@ -25,8 +25,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * {@link OwnerOnlyAcl} on a real NTFS volume: what Windows does with the lists {@link OwnerOnlyAclTest} decides on.
- * It runs on Windows only and was written on another system, where it is skipped: until it has passed on Windows,
- * that part is not verified.
+ * It runs on Windows only and is skipped elsewhere; it passed on Windows 11.
  *
  * <p>It works in a folder under {@code target} that is open to an account the user's profile doesn't name, the way a
  * folder on another disk is: when the build folder isn't open like that already, the test adds an account from the
@@ -82,6 +81,16 @@ class OwnerOnlyAclOnWindowsTest {
 
     assertThat(OwnerOnlyAcl.openToOthers(dir)).isFalse();
     assertThat(acl(dir)).extracting(AclEntry::principal).doesNotContain(stranger);
+    // Exactly the accounts a file in the profile is open to: not one the profile folder names for itself alone.
+    assertThat(acl(dir)).extracting(AclEntry::principal).containsExactlyInAnyOrderElementsOf(
+        OwnerOnlyAcl.trusted(acl(Path.of(System.getProperty("user.home")))));
+    Path inProfile = Files.createTempFile(Path.of(System.getProperty("user.home")), "owner-only-acl-", ".txt");
+    try {
+      assertThat(acl(dir)).extracting(AclEntry::principal).containsExactlyInAnyOrderElementsOf(
+          acl(inProfile).stream().map(AclEntry::principal).distinct().toList());
+    } finally {
+      Files.deleteIfExists(inProfile);
+    }
     assertThat(Files.isReadable(dir) && Files.isWritable(dir)).as("the core is still in").isTrue();
     Path after = Files.writeString(dir.resolve("after.txt"), "made after");
     assertThat(OwnerOnlyAcl.openToOthers(after)).as("what is created now is private too").isFalse();
@@ -96,6 +105,31 @@ class OwnerOnlyAclOnWindowsTest {
     assertThat(Files.readString(before)).isEqualTo("made before");
     // A second pass changes nothing and reports nothing.
     assertThat(OwnerOnlyAcl.restrict(dir)).isNull();
+  }
+
+  @Test
+  void aHomeThatWasOpenIsClosedWithTheFilesThatWereInIt() throws Exception {
+    Path home = Files.createDirectory(dir.resolve("home"));
+    Path backups = Files.createDirectory(home.resolve("backups"));
+    Path plugin = Files.createDirectories(home.resolve("plugins").resolve("acme"));
+    Path key = Files.writeString(home.resolve("master.keyset"), "{\"cnry\":\"not a key\"}");
+    Path backup = Files.writeString(backups.resolve("gateway-2026-11-01.db"), "not a database");
+    Path deeper = Files.writeString(plugin.resolve("plugin.jar"), "not a jar");
+    assertThat(List.of(home, backups, key, backup, deeper)).allMatch(OwnerOnlyAcl::openToOthers);
+
+    try (GatewayPaths opened = GatewayPaths.open(home)) {
+      assertThat(opened.home()).isEqualTo(home);
+      assertThat(List.of(home, backups, key, backup, home.resolve("core.lock"), home.resolve("logs")))
+          .noneMatch(OwnerOnlyAcl::openToOthers);
+      assertThat(Files.readString(key)).isEqualTo("{\"cnry\":\"not a key\"}");
+      assertThat(OwnerOnlyAcl.openToOthers(Files.writeString(backups.resolve("gateway-2026-11-08.db"), "new")))
+          .isFalse();
+      // What lay deeper keeps its list: a plugin's folder is closed where the core opens it.
+      assertThat(OwnerOnlyAcl.openToOthers(deeper)).isTrue();
+    }
+    // The next start finds a private home and writes nothing.
+    assertThat(OwnerOnlyAcl.restrictFilesIn(home)).isZero();
+    assertThat(OwnerOnlyAcl.restrict(home)).isNull();
   }
 
   @Test

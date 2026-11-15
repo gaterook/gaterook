@@ -29,9 +29,11 @@ import org.slf4j.LoggerFactory;
  * profile a folder hands down a list that is open to the user, SYSTEM and Administrators only, and nothing is
  * changed. A home somewhere else ({@code D:\gaterook}) is handed down whatever its folder is open to, so its folders,
  * {@code core.lock} and {@code gateway.db} get the profile folder's accounts instead ({@link OwnerOnlyAcl}), at every
- * start; what is created in them afterwards is handed that down. What {@code AclFileAttributeView} can't do stays
- * open: the list isn't protected against entries a folder above hands down later, and files that were in such a home
- * before keep the list they had (NOT VERIFIED on Windows, report 12 §6). On Windows the home also gets a medium
+ * start; what is created in them afterwards is handed that down, and the files that were directly in the home, its
+ * logs, backups, {@code tmp} and {@code run} before are closed at the start that finds the folder open. What
+ * {@code AclFileAttributeView} can't do stays open: the list isn't protected against entries a folder above hands
+ * down later, and what lay deeper in such a home before (a plugin's or a server's folder) keeps the list it had
+ * (checked on Windows 11, report 12 §6). On Windows the home also gets a medium
  * mandatory label with no-read-up, no-write-up and no-execute-up, inherited by everything in it
  * ({@link NativeOs#closeToLowIntegrity}): plugin hosts and MCP servers run at low integrity there, and read in it
  * only the folders labelled low (a server's work folder, a plugin's data folder: each keeps its label, so they are
@@ -64,13 +66,22 @@ public final class GatewayPaths implements AutoCloseable {
   public static GatewayPaths open(Path home) {
     Path root = home.toAbsolutePath().normalize();
     try {
+      int stillOpen = 0;
       for (Path dir : new Path[] {root, root.resolve("logs"), root.resolve("backups"), root.resolve("tmp"),
           root.resolve("run")}) {
+        // Asked before the folder is closed: what was in an open folder keeps the list it was created with.
+        boolean wasOpen = OwnerOnlyAcl.openToOthers(dir);
         ownerOnlyDirectory(dir);
+        if (wasOpen) {
+          stillOpen += OwnerOnlyAcl.restrictFilesIn(dir);
+        }
       }
       String open = OwnerOnlyAcl.restrict(root);
       if (open != null) {
         log.warn("GateRook's home {} stays open to other accounts of this computer: {}", root, open);
+      } else if (stillOpen > 0) {
+        log.warn("{} file(s) in GateRook's home {} stay open to other accounts of this computer: their access lists "
+            + "couldn't be changed", stillOpen, root);
       }
       if (NativeOs.isWindows()) {
         String why = NativeOs.closeToLowIntegrity(root);
