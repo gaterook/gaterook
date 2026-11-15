@@ -69,8 +69,27 @@ const CONFUSABLE_SCRIPTS: readonly [number, number, string][] = [
   [0xff00, 0xffef, 'Fullwidth'],
 ];
 
-/** "U+202E right-to-left override" for an escape `‹U+202E›` (as the server writes it). */
+/**
+ * The code point of an escape an action wrote itself, which the server passes on as written instead of the character
+ * it stands for (`ActionInspector`, JSON, HTTP and YAML actions): `\u202e`, a surrogate pair `\ud83d\ude00`, and
+ * in YAML `\U0001F600` and `\x85`. Null when `text` is none of these.
+ */
+export function writtenEscape(text: string): number | null {
+  const pair = /^\\u([Dd][89ABab][0-9A-Fa-f]{2})\\u([Dd][C-Fc-f][0-9A-Fa-f]{2})$/.exec(text);
+  if (pair) return (parseInt(pair[1], 16) - 0xd800) * 0x400 + (parseInt(pair[2], 16) - 0xdc00) + 0x10000;
+  const one = /^\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|x([0-9A-Fa-f]{2}))$/.exec(text);
+  if (!one) return null;
+  const cp = parseInt(one[1] ?? one[2] ?? one[3], 16);
+  return cp <= 0x10ffff ? cp : null;
+}
+
+/**
+ * "U+202E right-to-left override" for an escape `‹U+202E›` (as the server writes it), and for an escape the action
+ * wrote itself (`\u202e`).
+ */
 export function invisibleTitle(escape: string): string {
+  const written = writtenEscape(escape);
+  if (written !== null) return `U+${written.toString(16).toUpperCase().padStart(4, '0')} ${invisibleName(written)}`;
   const m = /U\+([0-9A-Fa-f]{4,6})/.exec(escape);
   if (!m) return escape;
   const cp = parseInt(m[1], 16);
@@ -96,8 +115,13 @@ function invisibleName(cp: number): string {
   return 'invisible character';
 }
 
-/** "U+043E Cyrillic small letter o" (best effort: script and case; the code point is always right). */
+/**
+ * "U+043E Cyrillic small letter o" (best effort: script and case; the code point is always right). `ch` is the letter,
+ * or the escape the action wrote it as (`\u043e`).
+ */
 export function confusableTitle(ch: string): string {
+  const written = writtenEscape(ch);
+  if (written !== null) ch = String.fromCodePoint(written);
   const cp = ch.codePointAt(0) ?? 0;
   const hex = cp.toString(16).toUpperCase().padStart(4, '0');
   const script = CONFUSABLE_SCRIPTS.find(([from, to]) => cp >= from && cp <= to)?.[2] ?? 'Non-ASCII';

@@ -3,7 +3,7 @@ import { ActionSegment } from '../core/api/approvals.api';
 import { textSegments, toLines } from './code-lines';
 import { GwDiff, diffRows } from './diff';
 import { highlightLine } from './highlight';
-import { confusableTitle, escapeHidden, inspectPlain, invisibleTitle, isHidden, isInvisible } from './unicode';
+import { confusableTitle, escapeHidden, inspectPlain, invisibleTitle, isHidden, isInvisible, writtenEscape } from './unicode';
 
 const text = (lines: ReturnType<typeof toLines>) => lines.map((l) => l.map((p) => p.text).join('')).join('\n');
 const classes = (s: string, lang: string) => highlightLine(s, lang).tokens.map((t) => [t.cls, t.text]);
@@ -95,6 +95,35 @@ describe('code: unicode names and escapes', () => {
     expect(invisibleTitle('‹U+200B›')).toBe('U+200B zero width space');
     expect(invisibleTitle('‹U+0007›')).toBe('U+0007 control character');
     expect(confusableTitle('Α')).toBe('U+0391 Greek capital letter ALPHA');
+  });
+
+  it('names an escape the action wrote itself by the character it stands for', () => {
+    // The server passes such an escape on as written (a JSON, HTTP or YAML action), flagged like the character.
+    expect(writtenEscape('\\u202e')).toBe(0x202e);
+    expect(writtenEscape('\\ud83d\\ude00')).toBe(0x1f600);
+    expect(writtenEscape('\\U0001F600')).toBe(0x1f600);
+    expect(writtenEscape('\\x85')).toBe(0x85);
+    for (const other of ['\\n', '\\u20', '‹U+202E›', '\\U00110000', 'a', '']) expect(writtenEscape(other)).toBeNull();
+    expect(invisibleTitle('\\u202e')).toBe('U+202E right-to-left override');
+    expect(invisibleTitle('\\U000E0041')).toBe('U+E0041 tag character A');
+    expect(invisibleTitle('\\ud83d')).toBe('U+D83D unpaired surrogate');
+    expect(confusableTitle('\\u043e')).toBe('U+043E Cyrillic small letter o');
+    expect(confusableTitle('\\u0391')).toBe('U+0391 Greek capital letter ALPHA');
+
+    // In a line the escape stays the text the action has: six characters of a JSON string, boxed and named.
+    const written: ActionSegment[] = [
+      { t: 'text', v: '{"note":"refund' },
+      { t: 'invisible', v: '\\u202e' },
+      { t: 'text', v: 'dnufer","to":"' },
+      { t: 'confusable', v: '\\u043e' },
+      { t: 'text', v: 'ps"}' },
+    ];
+    const parts = toLines(written, 'json').flat();
+    expect(parts.map((part) => part.text).join('')).toBe(written.map((segment) => segment.v).join(''));
+    expect(parts.find((part) => part.cls === 'gw-tok-invisible')).toMatchObject({ text: '\\u202e', title: 'U+202E right-to-left override' });
+    expect(parts.find((part) => part.cls === 'gw-tok-confusable')).toMatchObject({ text: '\\u043e', title: 'U+043E Cyrillic small letter o' });
+    // The string around it is still one string to the highlighter: the brace after it closes the object.
+    expect(parts.at(-1)).toMatchObject({ text: '}' });
   });
 
   it('escapes what a diff line hides: bidi, zero width, tabs, trailing spaces', () => {
