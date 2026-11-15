@@ -4,6 +4,7 @@ import static com.gaterook.connectors.kubernetes.K8sTestKit.ctx;
 import static com.gaterook.connectors.kubernetes.K8sTestKit.secrets;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
@@ -112,6 +113,158 @@ class KubeconfigTest {
     assertThat(r.caPem()).isEqualTo(CA);
     assertThat(r.token()).isEqualTo("cnry-file-token");
     assertThatThrownBy(() -> Kubeconfig.file(dir.resolve("missing"))).hasMessageContaining("doesn't exist");
+  }
+
+  // ── which files a kubeconfig file may name ──────────────────────────────────────────────────────────────────
+
+  /** {@code kube/config} with a CA file instead of the inline CA. */
+  private Path withCaFile(Path kube, String caPath) throws Exception {
+    return Files.writeString(kube.resolve("config"), kubeconfig("token: t").replace("certificate-authority-data: "
+        + b64(CA), "certificate-authority: " + caPath));
+  }
+
+  @Test
+  void aKubeconfigFileCantNameFilesElsewhereOnThisComputer() throws Exception {
+    Path kube = Files.createDirectories(dir.resolve("kube"));
+    Path home = Files.createDirectories(dir.resolve("home"));
+    Path elsewhere = Files.createDirectories(dir.resolve("elsewhere"));
+    Files.writeString(elsewhere.resolve("token"), "cnry-elsewhere-token\n");
+    Files.writeString(elsewhere.resolve("ca.crt"), CA);
+    Files.writeString(home.resolve("token"), "cnry-home-token\n");
+
+    // A token file is sent to the API server: only one that sits with the kubeconfig, not even one under the home.
+    for (String tokenFile : List.of("../elsewhere/token", elsewhere.resolve("token").toString(),
+        home.resolve("token").toString())) {
+      Path file = Files.writeString(kube.resolve("config"), kubeconfig("tokenFile: " + tokenFile));
+      assertThatThrownBy(() -> Kubeconfig.file(file, home).resolve("dev")).as(tokenFile)
+          .isInstanceOfSatisfying(ConnectorException.class, e -> {
+            assertThat(e.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT);
+            assertThat(e.getMessage()).contains("the token file of dev-user")
+                .contains("outside the kubeconfig's own folder").doesNotContain("cnry-");
+          });
+    }
+    for (String ca : List.of("../elsewhere/ca.crt", elsewhere.resolve("ca.crt").toString())) {
+      Path file = withCaFile(kube, ca);
+      assertThatThrownBy(() -> Kubeconfig.file(file, home).resolve("dev")).as(ca)
+          .isInstanceOfSatisfying(ConnectorException.class, e -> {
+            assertThat(e.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT);
+            assertThat(e.getMessage()).contains("the CA of dev-cluster")
+                .contains("outside the kubeconfig's folder and your home folder");
+          });
+    }
+  }
+
+  @Test
+  void certificatesAndKeysMayAlsoLieUnderTheHomeFolder() throws Exception {
+    Path kube = Files.createDirectories(dir.resolve("work"));
+    Path home = Files.createDirectories(dir.resolve("home"));
+    // Where minikube keeps them, named by their whole path.
+    Path ca = Files.writeString(Files.createDirectories(home.resolve(".minikube")).resolve("ca.crt"), CA);
+    Path file = withCaFile(kube, ca.toString());
+
+    assertThat(Kubeconfig.file(file, home).resolve("dev").caPem()).isEqualTo(CA);
+    // A folder whose name merely starts like the home's is another folder; without a home only the kubeconfig's
+    // own folder counts.
+    assertThatThrownBy(() -> Kubeconfig.file(file, Files.createDirectories(dir.resolve("hom"))).resolve("dev"))
+        .hasMessageContaining("outside the kubeconfig's folder and your home folder");
+    assertThatThrownBy(() -> Kubeconfig.file(file, null).resolve("dev")).hasMessageContaining("outside");
+    // A file system's root as the home would stand for every file: it opens nothing.
+    assertThatThrownBy(() -> Kubeconfig.file(file, home.getRoot()).resolve("dev")).hasMessageContaining("outside");
+  }
+
+  @Test
+  void aKubeconfigInTheHomeFolderItselfNamesNoTokenFile() throws Exception {
+    Path home = Files.createDirectories(dir.resolve("home"));
+    Files.writeString(home.resolve(".service-token"), "cnry-home-token\n");
+    Files.writeString(home.resolve("ca.crt"), CA);
+    Path kube = Files.createDirectories(home.resolve(".kube"));
+    Files.writeString(kube.resolve("token"), "kube-token\n");
+
+    // Every file of the person is "with" a kubeconfig in the home folder, or in a folder above it.
+    for (Path folder : List.of(home, dir)) {
+      Path file = Files.writeString(folder.resolve("config"), kubeconfig("tokenFile: "
+          + home.resolve(".service-token")));
+      assertThatThrownBy(() -> Kubeconfig.file(file, home).resolve("dev")).as(folder.toString())
+          .isInstanceOfSatisfying(ConnectorException.class, e -> {
+            assertThat(e.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT);
+            assertThat(e.getMessage()).contains("the token file of dev-user").contains("your home folder itself")
+                .doesNotContain("cnry-");
+          });
+    }
+    // Its certificates may still lie there, and a kubeconfig in a folder of the home keeps its token file.
+    assertThat(Kubeconfig.file(withCaFile(home, "ca.crt"), home).resolve("dev").caPem()).isEqualTo(CA);
+    Path below = Files.writeString(kube.resolve("config"), kubeconfig("tokenFile: token"));
+    assertThat(Kubeconfig.file(below, home).resolve("dev").token()).isEqualTo("kube-token");
+  }
+
+  @Test
+  void aSymbolicLinkCantLeadOutOfTheKubeconfigsFolder() throws Exception {
+    Path kube = Files.createDirectories(dir.resolve("kube"));
+    Path elsewhere = Files.createDirectories(dir.resolve("elsewhere"));
+    Files.writeString(elsewhere.resolve("token"), "cnry-elsewhere-token\n");
+    Files.writeString(kube.resolve("real-token"), "kube-token\n");
+    try {
+      Files.createSymbolicLink(kube.resolve("file-link"), elsewhere.resolve("token"));
+      Files.createSymbolicLink(kube.resolve("folder-link"), elsewhere);
+      Files.createSymbolicLink(kube.resolve("own-link"), kube.resolve("real-token"));
+    } catch (java.io.IOException | UnsupportedOperationException e) {
+      assumeTrue(false, "this file system makes no symbolic links: " + e);
+    }
+    Path file = kube.resolve("config");
+
+    for (String tokenFile : List.of("file-link", "folder-link/token")) {
+      Files.writeString(file, kubeconfig("tokenFile: " + tokenFile));
+      assertThatThrownBy(() -> Kubeconfig.file(file, null).resolve("dev")).as(tokenFile)
+          .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.getMessage())
+              .contains("a link to a file outside the kubeconfig's own folder").doesNotContain("cnry-"));
+    }
+    // A link that stays in the folder is the file it leads to.
+    Files.writeString(file, kubeconfig("tokenFile: own-link"));
+    assertThat(Kubeconfig.file(file, null).resolve("dev").token()).isEqualTo("kube-token");
+  }
+
+  @Test
+  void onlyARegularFileIsRead() throws Exception {
+    Files.createDirectories(dir.resolve("certs"));
+    Path file = withCaFile(dir, "certs");
+
+    assertThatThrownBy(() -> Kubeconfig.file(file).resolve("dev"))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT);
+          assertThat(e.getMessage()).contains("isn't a regular file");
+        });
+  }
+
+  @Test
+  void aTokenFileMustHoldOneBearerToken() throws Exception {
+    Path file = Files.writeString(dir.resolve("config"), kubeconfig("tokenFile: token"));
+    Path token = dir.resolve("token");
+
+    // What other files hold: several lines, words, settings, JSON. None of it is sent, none of it is quoted.
+    for (String content : List.of("cnry-line-one\ncnry-line-two\n", "cnry words with spaces\n",
+        "[default]\naws_secret_access_key = cnry-key\n", "{\"cnry-key\":\"value\"}\n",
+        "https://user:cnry@host.example\n")) {
+      Files.writeString(token, content);
+      assertThatThrownBy(() -> Kubeconfig.file(file).resolve("dev")).as(content)
+          .isInstanceOfSatisfying(ConnectorException.class, e -> {
+            assertThat(e.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT);
+            assertThat(e.getMessage()).contains("the token file of dev-user")
+                .contains("doesn't hold one bearer token").doesNotContain("cnry");
+          });
+    }
+    Files.writeString(token, "a".repeat(Kubeconfig.MAX_TOKEN_BYTES + 1));
+    assertThatThrownBy(() -> Kubeconfig.file(file).resolve("dev")).hasMessageContaining("larger than 16 KB");
+
+    // Tokens as clusters issue them: a JWT, an OpenShift token, a Rancher token, base64 with padding; the line break
+    // is not part of one.
+    for (String bearer : List.of("eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzYSJ9.c2lnbmF0dXJl", "sha256~kR3-xY_z",
+        "kubeconfig-user-x7k2q:9d4lw8n2", "dG9rZW4=", "a".repeat(Kubeconfig.MAX_TOKEN_BYTES - 1))) {
+      Files.writeString(token, bearer + "\n");
+      assertThat(Kubeconfig.file(file).resolve("dev").token()).isEqualTo(bearer);
+    }
+    // An empty token file is no token, as before.
+    Files.writeString(token, "\n");
+    assertThat(Kubeconfig.file(file).resolve("dev").token()).isNull();
   }
 
   @Test

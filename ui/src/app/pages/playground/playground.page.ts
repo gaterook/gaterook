@@ -230,6 +230,14 @@ export class PlaygroundPage {
       if (!run) return;
       untracked(() => this.outStatus.set(runStatus(run.tool, runDecision(run.call, null), run.call, resultTable(run.call.structured))));
     });
+    // Another endpoint: what the last run said, and why one didn't run, was about the endpoint before it.
+    effect(() => {
+      this.slug();
+      untracked(() => {
+        this.runError.set(null);
+        this.outStatus.set('');
+      });
+    });
   }
 
   // ─── Endpoint ───
@@ -410,6 +418,8 @@ export class PlaygroundPage {
     this.outStatus.set(`Running ${c.name}`);
     const outcome = await this.data.run({ tool: c.name, arguments: form.value(), connection, env });
     if (!outcome.ok) {
+      // Another endpoint opened while the call was on its way: its failure is not this endpoint's.
+      if (this.slug() !== slug) return;
       this.runError.set(outcome.error);
       this.outStatus.set(`${c.name} didn't run. ${this.errorText(outcome.error)}`);
       return;

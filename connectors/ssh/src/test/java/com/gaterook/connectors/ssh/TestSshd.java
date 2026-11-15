@@ -54,6 +54,11 @@ final class TestSshd implements AutoCloseable {
   final AtomicInteger refusedChannels = new AtomicInteger();
   /** Like OpenSSH's MaxSessions: more session channels at a time on one connection are refused. */
   volatile int maxChannelsPerSession = Integer.MAX_VALUE;
+  /**
+   * The account's login shell as sshd puts it into {@code SHELL}. Commands still run with {@code /bin/sh}: a test
+   * that names another shell checks what GateRook refuses to send, not how that shell would read it.
+   */
+  volatile String loginShell = "/bin/sh";
   private final Map<Session, AtomicInteger> openChannels = new ConcurrentHashMap<>();
 
   private TestSshd(SshServer server, KeyPair hostKey) {
@@ -196,6 +201,7 @@ final class TestSshd implements AutoCloseable {
       env.addSignalListener(this);
       ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", command);
       pb.environment().put("LC_ALL", "C.UTF-8");
+      pb.environment().put("SHELL", sshd.loginShell);
       process = pb.start();
       sshd.processes.add(process);
       Thread input = Thread.ofVirtual().start(() -> copy(in, process.getOutputStream(), true));

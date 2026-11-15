@@ -8,6 +8,7 @@ import com.gaterook.plugin.protocol.RpcException;
 import java.time.Duration;
 import java.util.Optional;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -66,11 +67,12 @@ final class HostInbound implements JsonRpcPeer.Handler {
       case Gpp.TAINT_ADD -> secrets.taintAdd(hostInstance, params);
       case Gpp.PROGRESS -> services(params).ifPresent(ctx -> ctx.progress(params.path("progress").asDouble(0),
           params.path("total").isNumber() ? Double.valueOf(params.get("total").asDouble()) : null,
-          clip(params.path("message").asString(null), MAX_MESSAGE_CHARS)));
+          maskedThenClipped(ctx, params.path("message").asString(null), MAX_MESSAGE_CHARS)));
       case Gpp.CLIENT_LOG -> services(params).ifPresent(ctx -> {
         JsonNode data = params.path("data");
         if (com.gaterook.plugin.protocol.Canonical.bytes(data).length <= MAX_PAYLOAD_BYTES) {
-          ctx.clientLog(params.path("level").asString("info"), clip(params.path("logger").asString(null), 64), data);
+          ctx.clientLog(params.path("level").asString("info"),
+              maskedThenClipped(ctx, params.path("logger").asString(null), MAX_LOGGER_CHARS), data);
         }
       });
       default -> {
@@ -79,8 +81,9 @@ final class HostInbound implements JsonRpcPeer.Handler {
     }
   }
 
-  /** The longest progress message a module's call passes on. */
+  /** The longest progress message a module's call passes on, and the longest logger name of its log messages. */
   static final int MAX_MESSAGE_CHARS = 500;
+  static final int MAX_LOGGER_CHARS = 64;
 
   /**
    * The context of a live call of a connector module. A plugin's call has none: a plugin can't draw on the quotas
@@ -110,6 +113,18 @@ final class HostInbound implements JsonRpcPeer.Handler {
     ObjectNode o = GppJson.object();
     o.set("tree", tree.isMissingNode() ? GppJson.MAPPER.nullNode() : ctx.masked(tree));
     return o;
+  }
+
+  /**
+   * {@code text} for the call's client, at most {@code max} characters. A longer one is masked as the call's answer
+   * will be before it is cut: a cut made first could fall inside a secret and leave a start of it that the masker,
+   * which the call's context applies afterwards, no longer recognizes.
+   */
+  private static String maskedThenClipped(com.gaterook.connector.api.ExecContext ctx, String text, int max) {
+    if (text == null || text.length() <= max) {
+      return text;
+    }
+    return clip(ctx.masked(JsonNodeFactory.instance.stringNode(text)).asString(), max);
   }
 
   private static String clip(String text, int max) {

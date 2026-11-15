@@ -269,8 +269,12 @@ final class RequestPlanner {
     }
   }
 
-  /** {@link #checkConnection} plus the header rules, for a request read back from an approval. */
+  /**
+   * {@link #checkConnection} plus the rules of the query and the headers, for a request read back from an approval:
+   * neither carries what the gateway adds itself.
+   */
   static void checkStored(PlannedRequest r, HttpSettings s) throws Refusal {
+    checkQueryNames(r.url(), s);
     List<PlannedRequest.Header> agentHeaders = new ArrayList<>();
     for (PlannedRequest.Header h : r.headers()) {
       String value = s.defaultHeaders().get(h.name());

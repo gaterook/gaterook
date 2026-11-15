@@ -5,7 +5,7 @@ import { ApiError } from '../../core/api/api-error';
 import { ClientsApi, ClientsView } from '../../core/api/clients.api';
 import { ConnectionsApi } from '../../core/api/connections.api';
 import { ConnectorTypesApi } from '../../core/api/connector-types.api';
-import { EndpointDetail, EndpointsApi, TokensApi, ToolGroup, ToolRow } from '../../core/api/endpoints.api';
+import { EndpointCheck, EndpointDetail, EndpointsApi, TokensApi, ToolGroup, ToolRow } from '../../core/api/endpoints.api';
 import { PoliciesApi } from '../../core/api/policies.api';
 import { SettingsApi } from '../../core/api/settings.api';
 import { OAuthApi, OAuthGrant } from '../../core/api/tunnel.api';
@@ -13,7 +13,7 @@ import { EventStream } from '../../core/events/event-stream';
 import { EndpointsStore } from '../../core/stores/endpoints.store';
 import { DEMO_GRANTS } from '../../dev/fixtures-clients';
 import { connected } from '../clients/clients.fixtures';
-import { EndpointDetailData, LIVE_RELOAD_MS, builtInDescriptions } from './endpoint-detail.data';
+import { EndpointDetailData, LIVE_RELOAD_MS, ToolPairChange, builtInDescriptions } from './endpoint-detail.data';
 import { clientsView, connectionRows, detail, groups, policies, risk, settings, summary, tokens, tool } from './endpoint-detail.fixtures';
 
 /** The page's data service against fake admin API services and a fake event stream. */
@@ -40,12 +40,21 @@ let addAnswer: (name: string) => Promise<EndpointDetail>;
 let grantsAnswer: () => Promise<unknown>;
 let clientsAnswer: () => Promise<ClientsView>;
 let settingsBodies: unknown[];
+let toolsAnswer: (slug: string) => Promise<ToolGroup[]>;
+let checkAnswer: () => Promise<EndpointCheck>;
+/** While set, the fakes that go through `held` answer only once it resolves (a slow core). */
+let hold: Promise<void> | null;
+const held = <T>(answer: () => T): Promise<T> => (hold ?? Promise.resolve()).then(answer);
+const CHECK: EndpointCheck = { tools: 18, revisions: 2, instructionsChars: 827, instructionsMax: 4000, gatewayP95Ms: 3, problems: [], text: '' };
 
 function setup(): EndpointDetailData {
   events = new FakeEvents();
   calls = [];
   settingsBodies = [];
   modeBodies = [];
+  hold = null;
+  toolsAnswer = () => Promise.resolve(groups());
+  checkAnswer = () => Promise.resolve(CHECK);
   detailAnswer = () => Promise.resolve(detail());
   setModeAnswer = () => Promise.resolve(groups());
   confirmAnswer = () => Promise.reject(new ApiError('conflict', 409, { detail: 'The tool changed.' }));
@@ -59,9 +68,9 @@ function setup(): EndpointDetailData {
     },
     tools: (slug) => {
       calls.push(`tools ${slug}`);
-      return Promise.resolve(groups());
+      return toolsAnswer(slug);
     },
-    check: () => Promise.resolve({ tools: 18, revisions: 2, instructionsChars: 827, instructionsMax: 4000, gatewayP95Ms: 3, problems: [], text: '' }),
+    check: () => checkAnswer(),
     setMode: (slug, change) => {
       calls.push(`mode ${change.toolKey} ${change.mode}`);
       modeBodies.push(change);
@@ -86,11 +95,11 @@ function setup(): EndpointDetailData {
     previewConnection: (slug, name) => (name === 'stage-db' ? Promise.resolve({ connection: name } as never) : Promise.reject(new Error('down'))),
     dismissRisk: (slug, reason) => {
       calls.push(`dismiss ${reason}`);
-      return Promise.resolve(risk({ state: 'dismissed', dismissed: { by: 'you', reason } }));
+      return held(() => risk({ state: 'dismissed', dismissed: { by: 'you', reason } }));
     },
     disable: (slug) => {
       calls.push(`disable ${slug}`);
-      return Promise.resolve(summary({ status: 'disabled' }));
+      return held(() => summary({ status: 'disabled' }));
     },
     delete: (slug, confirm) => {
       calls.push(`delete ${slug} ${confirm}`);
@@ -98,7 +107,7 @@ function setup(): EndpointDetailData {
     },
     updateSettings: (slug, update) => {
       settingsBodies.push(update);
-      return Promise.resolve(settings({ instructions: update.instructions ?? null, version: 9 }));
+      return held(() => settings({ instructions: update.instructions ?? null, version: 9 }));
     },
   };
   TestBed.configureTestingModule({
@@ -132,7 +141,7 @@ function setup(): EndpointDetailData {
         },
       },
       { provide: ConnectionsApi, useValue: { list: () => Promise.resolve({ items: connectionRows(), facets: {}, total: 10 }) } },
-      { provide: ConnectorTypesApi, useValue: { get: (t: string) => Promise.resolve({ tools: [{ name: `${t}_tool`, description: `What ${t}_tool does.` }] }) } },
+      { provide: ConnectorTypesApi, useValue: { get: (t: string) => held(() => ({ tools: [{ name: `${t}_tool`, description: `What ${t}_tool does.` }] })) } },
       { provide: PoliciesApi, useValue: { all: () => Promise.resolve(policies()) } },
       { provide: SettingsApi, useValue: { get: () => Promise.resolve({ name: 'authorization', values: { clientRegistration: 'cimd' }, version: 0, updatedAt: null }) } },
       {
@@ -158,6 +167,9 @@ function deferred<T>() {
   const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
 }
+
+/** Lets every promise that can go on do so. */
+const settled = (): Promise<void> => new Promise((done) => setTimeout(done));
 
 describe('EndpointDetailData', () => {
   it('loads the endpoint with its tools, tokens, clients, connections, policies and tool sentences', async () => {
@@ -420,6 +432,286 @@ describe('EndpointDetailData', () => {
     await data.open('dev');
     const called = await data.calledToday('billing-api', Date.parse('2026-10-22T14:30:00+02:00'));
     expect([...called]).toEqual([['codex', 'http_request']]);
+  });
+
+  describe('an answer that arrives after the route moved to another endpoint', () => {
+    const stageGroups = (): ToolGroup[] => [{ group: 'PostgreSQL', connection: 'stage-db', env: 'stage', tools: [tool('sql_query', 'READ_ONLY', { version: 7 })] }];
+
+    /** The route moves from dev to stage-readonly, whose answers are told apart from dev's. */
+    async function moveToStage(data: EndpointDetailData): Promise<void> {
+      hold = null;
+      detailAnswer = () => Promise.resolve(detail({ endpoint: { slug: 'stage-readonly', description: 'Stage, read only' }, settings: { version: 3 } }));
+      toolsAnswer = () => Promise.resolve(stageGroups());
+      checkAnswer = () => Promise.resolve({ ...CHECK, instructionsChars: 12 });
+      await data.open('stage-readonly');
+    }
+
+    const shownIsStage = (data: EndpointDetailData): void => {
+      expect(data.summary()).toMatchObject({ slug: 'stage-readonly', description: 'Stage, read only', status: 'running' });
+      expect(data.groups()).toEqual(stageGroups());
+      expect(data.settings()).toMatchObject({ version: 3, instructions: null });
+      expect(data.risk()?.state).toBe('present');
+      expect(data.check()?.instructionsChars).toBe(12);
+    };
+
+    it('leaves the endpoint shown now as it is: modes, a confirmation, added connections, settings, the risk, Disable', async () => {
+      const data = setup();
+      await data.open('dev');
+      const mode = deferred<ToolGroup[]>();
+      const confirm = deferred<ToolGroup[]>();
+      const add = deferred<EndpointDetail>();
+      const core = deferred<void>();
+      setModeAnswer = () => mode.promise;
+      confirmAnswer = () => confirm.promise;
+      addAnswer = () => add.promise;
+      hold = core.promise;
+      // Asked on dev, every one still on its way...
+      const asked = [
+        data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'APPROVAL', version: 0 }),
+        data.confirmReadOnly({ toolKey: 'sql_query', connection: 'dev-db', definitionHash: 'hash-sql_query' }),
+        data.addConnections(['stage-db']),
+        data.updateSettings({ instructions: 'Be careful.' }),
+        data.dismissRisk('sandbox only'),
+        data.disable(),
+      ];
+      // ...when a link leads to another endpoint.
+      await moveToStage(data);
+      shownIsStage(data);
+      // Nothing the page re-reads afterwards is answered: only the late answers themselves could change what it shows.
+      detailAnswer = () => new Promise(() => undefined);
+      toolsAnswer = () => new Promise(() => undefined);
+
+      mode.resolve(groups());
+      confirm.resolve(groups());
+      add.resolve(detail());
+      core.resolve();
+      const [saved, dismissed, disabled] = await Promise.all(asked.slice(3));
+      await settled();
+
+      // Each did what it was asked on dev and says so; none of it is drawn over stage-readonly.
+      expect(calls).toContain('mode sql_query APPROVAL');
+      expect(calls).toContain('add stage-db');
+      expect(saved).toMatchObject({ instructions: 'Be careful.', version: 9 });
+      expect(dismissed).toMatchObject({ state: 'dismissed' });
+      expect(disabled).toMatchObject({ status: 'disabled' });
+      shownIsStage(data);
+    });
+
+    it('re-reads nothing of the endpoint left when its mode or confirmation is refused', async () => {
+      const data = setup();
+      await data.open('dev');
+      const mode = deferred<ToolGroup[]>();
+      const confirm = deferred<ToolGroup[]>();
+      setModeAnswer = () => mode.promise;
+      confirmAnswer = () => confirm.promise;
+      const asked = [
+        data.setMode({ toolKey: 'sql_execute', connection: 'dev-db', mode: 'READ_ONLY', version: 0 }),
+        data.confirmReadOnly({ toolKey: 'sql_query', connection: 'dev-db', definitionHash: 'hash-sql_query' }),
+      ];
+      await moveToStage(data);
+      calls.length = 0;
+      mode.reject(new ApiError('unprocessable', 422, { detail: 'Read only is not allowed.' }));
+      confirm.reject(new ApiError('conflict', 409, { detail: 'The tool changed.' }));
+      const outcomes = await Promise.allSettled(asked);
+      expect(outcomes.map((o) => o.status)).toEqual(['rejected', 'rejected']);
+      expect(calls.some((c) => c.startsWith('tools'))).toBe(false);
+      shownIsStage(data);
+    });
+
+    it('keeps the check of the endpoint shown now when the one that follows a settings save comes late', async () => {
+      const data = setup();
+      await data.open('dev');
+      const late = deferred<EndpointCheck>();
+      checkAnswer = () => late.promise;
+      await data.updateSettings({ instructions: 'Be careful.' });
+      await moveToStage(data);
+      late.resolve({ ...CHECK, instructionsChars: 999 });
+      await Promise.resolve();
+      await Promise.resolve();
+      shownIsStage(data);
+    });
+
+    it('keeps the tool sentences of the endpoint left out of the one shown now', async () => {
+      const data = setup();
+      const types = deferred<void>();
+      hold = types.promise;
+      const first = data.open('dev');
+      await settled();
+      // dev's connector types are still being read when the route moves on; the next endpoint's answer waits too.
+      const next = deferred<EndpointDetail>();
+      hold = null;
+      detailAnswer = () => next.promise;
+      void data.open('stage-readonly');
+      types.resolve();
+      await first;
+      expect(data.descriptions()).toEqual({});
+      next.resolve(detail({ endpoint: { slug: 'stage-readonly' } }));
+      await data.refresh();
+      expect(data.descriptions()['list_connections']).toBe(builtInDescriptions('stage-readonly')['list_connections']);
+    });
+  });
+
+  describe('two changes of one tool made in one gesture', () => {
+    /** A core that keeps one pair's row, checks the version of every change against it and answers one at a time. */
+    function statefulCore() {
+      const row = { mode: 'READ_ONLY' as ToolRow['mode'], overrides: null as ToolRow['overrides'], version: 4 };
+      const answers: { resolve: () => void }[] = [];
+      const answer = (): ToolGroup[] =>
+        groups().map((g) => g.connection === 'dev-db' ? { ...g, tools: g.tools.map((t) => t.toolKey === 'sql_query' ? { ...t, mode: row.mode, storedMode: row.mode, overrides: row.overrides, version: row.version } : t) } : g);
+      toolsAnswer = () => Promise.resolve(answer());
+      setModeAnswer = () => {
+        const change = modeBodies.at(-1) as ToolPairChange;
+        const gate = deferred<void>();
+        answers.push({ resolve: () => gate.resolve() });
+        return gate.promise.then(() => {
+          if (change.version !== row.version) throw new ApiError('conflict', 409, { detail: 'Changed elsewhere.' });
+          row.mode = change.mode;
+          if (change.overrides !== undefined) row.overrides = change.overrides;
+          row.version += 1;
+          return answer();
+        });
+      };
+      return { row, answers };
+    }
+
+    const shown = (data: EndpointDetailData) => data.groups()!.find((g) => g.connection === 'dev-db')!.tools.find((t) => t.toolKey === 'sql_query')!;
+
+    it('sends them one after another, the mode with the version its own limits change produced', async () => {
+      const data = setup();
+      const core = statefulCore();
+      await data.open('dev');
+      expect(shown(data).version).toBe(4);
+
+      // A limit field is left by clicking a mode of the same tool: both were read from the row at version 4.
+      const limits = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'READ_ONLY', overrides: { rowLimit: 100 }, version: 4 });
+      const picked = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'APPROVAL', definitionHash: 'hash-sql_query', version: 4 });
+      await settled();
+      // The mode waits for the answer to the limits.
+      expect(modeBodies).toHaveLength(1);
+      core.answers[0].resolve();
+      await limits;
+      expect(modeBodies).toHaveLength(2);
+      expect(modeBodies[1]).toEqual({ toolKey: 'sql_query', connection: 'dev-db', mode: 'APPROVAL', definitionHash: 'hash-sql_query', version: 5 });
+      // The answer in between is not drawn: the list keeps showing the pick until the last answer.
+      expect(shown(data)).toMatchObject({ mode: 'READ_ONLY', overrides: null, version: 4 });
+      core.answers[1].resolve();
+      await picked;
+      expect(core.row).toEqual({ mode: 'APPROVAL', overrides: { rowLimit: 100 }, version: 6 });
+      expect(shown(data)).toMatchObject({ mode: 'APPROVAL', overrides: { rowLimit: 100 }, version: 6 });
+    });
+
+    it('still refuses the second when someone else changed the tool in between', async () => {
+      const data = setup();
+      const core = statefulCore();
+      await data.open('dev');
+      const limits = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'READ_ONLY', overrides: { rowLimit: 100 }, version: 4 });
+      const picked = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'APPROVAL', definitionHash: 'hash-sql_query', version: 4 });
+      await settled();
+      core.answers[0].resolve();
+      await limits;
+      // Another window switched the tool off: the row is at 6 now, not at the 5 our limits change left it at.
+      core.row.mode = 'OFF';
+      core.row.version = 6;
+      core.answers[1].resolve();
+      await expect(picked).rejects.toThrow('Changed elsewhere.');
+      expect(modeBodies[1]).toMatchObject({ mode: 'APPROVAL', version: 5 });
+      // The list re-reads what the core keeps.
+      expect(shown(data)).toMatchObject({ mode: 'OFF', overrides: { rowLimit: 100 }, version: 6 });
+    });
+
+    it('sends a change read from a row nobody of ours touched as it is, and limits read before our own change too', async () => {
+      const data = setup();
+      const core = statefulCore();
+      await data.open('dev');
+      // A mode, then limits read before it was answered: the limits carry the mode they were read with, so they go
+      // with their own version and the core refuses them instead of putting that mode back.
+      const picked = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'APPROVAL', definitionHash: 'hash-sql_query', version: 4 });
+      const limits = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'READ_ONLY', overrides: { rowLimit: 100 }, version: 4 });
+      await settled();
+      core.answers[0].resolve();
+      await picked;
+      core.answers[1].resolve();
+      await expect(limits).rejects.toThrow('Changed elsewhere.');
+      expect(modeBodies.map((b) => (b as ToolPairChange).version)).toEqual([4, 4]);
+      expect(core.row).toEqual({ mode: 'APPROVAL', overrides: null, version: 5 });
+
+      // Later, with the list read again, a stale version is not sent on by an old change of ours.
+      const stale = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'OFF', definitionHash: 'hash-sql_query', version: 4 });
+      await settled();
+      core.answers[2].resolve();
+      await expect(stale).rejects.toThrow('Changed elsewhere.');
+      expect(modeBodies.at(-1)).toMatchObject({ mode: 'OFF', version: 4 });
+    });
+
+    it('still sends the second on the endpoint that was left, and takes no version from it for the endpoint shown now', async () => {
+      const data = setup();
+      const core = statefulCore();
+      await data.open('dev');
+      const limits = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'READ_ONLY', overrides: { rowLimit: 100 }, version: 4 });
+      const picked = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'APPROVAL', definitionHash: 'hash-sql_query', version: 4 });
+      await settled();
+      // The route moves on while both are on their way: the same connection and tool are on that endpoint too.
+      const stage: ToolGroup[] = [{ group: 'PostgreSQL', connection: 'dev-db', env: 'stage', tools: [tool('sql_query', 'READ_ONLY', { version: 4 })] }];
+      toolsAnswer = () => Promise.resolve(stage);
+      detailAnswer = () => Promise.resolve(detail({ endpoint: { slug: 'stage-readonly' } }));
+      await data.open('stage-readonly');
+
+      core.answers[0].resolve();
+      await limits;
+      // A mode picked on stage-readonly now, at the version its own row shows.
+      const onStage = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'OFF', definitionHash: 'hash-sql_query', version: 4 });
+      core.answers[1].resolve();
+      await picked;
+      expect(core.row).toEqual({ mode: 'APPROVAL', overrides: { rowLimit: 100 }, version: 6 });
+      await settled();
+      core.answers[2].resolve();
+      await onStage.catch(() => undefined);
+
+      expect(calls.filter((c) => c.startsWith('mode'))).toEqual(['mode sql_query READ_ONLY', 'mode sql_query APPROVAL', 'mode sql_query OFF']);
+      // dev's second change followed its first; the one for stage-readonly went with its own row's version.
+      expect(modeBodies.map((b) => (b as ToolPairChange).version)).toEqual([4, 5, 4]);
+      expect(data.groups()).toEqual(stage);
+    });
+
+    it('shows the answer to a change when only another endpoint’s change waits behind it', async () => {
+      const data = setup();
+      const core = statefulCore();
+      await data.open('dev');
+      const onDev = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'APPROVAL', definitionHash: 'hash-sql_query', version: 4 });
+      await settled();
+      // The route goes to another endpoint, where a mode is picked too, and comes back before the first is answered.
+      detailAnswer = () => Promise.resolve(detail({ endpoint: { slug: 'stage-readonly' } }));
+      await data.open('stage-readonly');
+      const onStage = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'OFF', definitionHash: 'hash-sql_query', version: 5 });
+      detailAnswer = () => Promise.resolve(detail());
+      await data.open('dev');
+      expect(shown(data)).toMatchObject({ mode: 'READ_ONLY', version: 4 });
+
+      core.answers[0].resolve();
+      await onDev;
+      // The answer of the change behind it is never drawn here, so this one is.
+      expect(shown(data)).toMatchObject({ mode: 'APPROVAL', version: 5 });
+      await settled();
+      core.answers[1].resolve();
+      await onStage;
+      expect(calls.filter((c) => c.startsWith('mode'))).toEqual(['mode sql_query APPROVAL', 'mode sql_query OFF']);
+      expect(shown(data)).toMatchObject({ mode: 'APPROVAL', version: 5 });
+    });
+
+    it('sends two modes picked in a row in order, and the last one stays', async () => {
+      const data = setup();
+      const core = statefulCore();
+      await data.open('dev');
+      const off = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'OFF', definitionHash: 'hash-sql_query', version: 4 });
+      const approval = data.setMode({ toolKey: 'sql_query', connection: 'dev-db', mode: 'APPROVAL', definitionHash: 'hash-sql_query', version: 4 });
+      await settled();
+      core.answers[0].resolve();
+      await off;
+      core.answers[1].resolve();
+      await approval;
+      expect(modeBodies.map((b) => [(b as ToolPairChange).mode, (b as ToolPairChange).version])).toEqual([['OFF', 4], ['APPROVAL', 5]]);
+      expect(shown(data)).toMatchObject({ mode: 'APPROVAL', version: 6 });
+    });
   });
 
   it('stops listening when it is destroyed', async () => {

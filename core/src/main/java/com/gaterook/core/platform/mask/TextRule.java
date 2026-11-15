@@ -21,15 +21,31 @@ import java.util.regex.Pattern;
  * @param toWindowEnd whether {@code \z} in the pattern also matches at the end of the literal's window, not only at
  *                 the end of the text: a value whose end lies beyond the window is then masked to the window's end
  *                 instead of not at all ({@link #toWindowEnd})
+ * @param first    the character every match starts with, or {@code -1} when the pattern doesn't say
+ *                 ({@link #startingWith})
  */
 public record TextRule(String id, List<String> literals, Pattern pattern, int group, int before, int after,
-    boolean toWindowEnd) {
+    boolean toWindowEnd, int first) {
 
   /** What {@code byRule} reports for the windows masked whole because the value's work budget was spent. */
   static final String WORK_LIMIT = "work-limit";
 
   public static TextRule of(String id, String regex, int group, int before, int after, String... literals) {
     return create(id, regex, group, before, after, false, literals);
+  }
+
+  /**
+   * This rule, told that its pattern begins with the character {@code first}, so that every match starts with it. A
+   * start position that holds another character is then passed over without a match attempt, and a literal with no
+   * such character within reach before it belongs to no match. For a rule whose literals also occur where nothing
+   * can match (the end of a tag's name, in prose) this keeps each of them at a few character comparisons.
+   */
+  public TextRule startingWith(char first) {
+    String regex = pattern.pattern();
+    if (!regex.startsWith(String.valueOf(first)) && !regex.startsWith("(?i)" + first)) {
+      throw new IllegalArgumentException("The pattern of " + id + " doesn't begin with " + first);
+    }
+    return new TextRule(id, literals, pattern, group, before, after, toWindowEnd, first);
   }
 
   /**
@@ -52,7 +68,7 @@ public record TextRule(String id, List<String> literals, Pattern pattern, int gr
         throw new IllegalArgumentException("Prefilter literals are lower case: " + literal);
       }
     }
-    return new TextRule(id, List.of(literals), Pattern.compile(regex), group, before, after, toWindowEnd);
+    return new TextRule(id, List.of(literals), Pattern.compile(regex), group, before, after, toWindowEnd, -1);
   }
 
   /**
@@ -68,7 +84,7 @@ public record TextRule(String id, List<String> literals, Pattern pattern, int gr
     String text = work.text();
     int length = text.length();
     if (work.spent()) {
-      withhold(starts, 0, count, length, ranges, counter);
+      withhold(starts, 0, count, text, ranges, counter);
       return;
     }
     Matcher m = pattern.matcher(work);
@@ -95,6 +111,12 @@ public record TextRule(String id, List<String> literals, Pattern pattern, int gr
         // long secrets, but do not ask the regex engine to search thousands of impossible starting positions.
         int candidate = Math.max(from, at - before);
         while (candidate <= at) {
+          if (first >= 0 && text.charAt(candidate) != first) {
+            // Nothing of this rule starts here: no attempt, and no later literal has to come back to it.
+            candidate++;
+            untried = candidate;
+            continue;
+          }
           work.charge(Work.ATTEMPT);
           m.region(candidate, windowEnd);
           untried = candidate + 1;
@@ -121,19 +143,24 @@ public record TextRule(String id, List<String> literals, Pattern pattern, int gr
         nextStart = Math.max(nextStart, candidate);
       }
     } catch (Work.Spent e) {
-      withhold(starts, literal, count, length, ranges, counter);
+      withhold(starts, literal, count, text, ranges, counter);
     }
   }
 
   /**
    * Masks the windows of the literals {@code starts[from, count)} whole. A secret of this rule lies between
    * {@code before} characters before its literal and {@code after} characters after it, so this covers whatever the
-   * rule would have found there. Overlapping windows become one range.
+   * rule would have found there. Overlapping windows become one range. A literal that no match can belong to
+   * ({@link #startingWith}: none of its start positions holds the first character) has nothing to cover.
    */
-  private void withhold(int[] starts, int from, int count, int length, LongList ranges, MaskCounter counter) {
+  private void withhold(int[] starts, int from, int count, String text, LongList ranges, MaskCounter counter) {
+    int length = text.length();
     int start = -1;
     int end = -1;
     for (int i = from; i < count; i++) {
+      if (!canStartBefore(text, starts[i])) {
+        continue;
+      }
       int windowStart = Math.max(0, starts[i] - before);
       int windowEnd = Math.min(length, starts[i] + after);
       if (start >= 0 && windowStart <= end) {
@@ -151,5 +178,21 @@ public record TextRule(String id, List<String> literals, Pattern pattern, int gr
       ranges.add(((long) start << 32) | end);
       counter.hit(WORK_LIMIT);
     }
+  }
+
+  /**
+   * Whether a match can start within reach before the literal at {@code at}: always, unless the rule knows its first
+   * character and none of the {@code before} positions before the literal, nor the literal's own, holds it.
+   */
+  private boolean canStartBefore(String text, int at) {
+    if (first < 0) {
+      return true;
+    }
+    for (int i = at, low = Math.max(0, at - before); i >= low; i--) {
+      if (text.charAt(i) == first) {
+        return true;
+      }
+    }
+    return false;
   }
 }

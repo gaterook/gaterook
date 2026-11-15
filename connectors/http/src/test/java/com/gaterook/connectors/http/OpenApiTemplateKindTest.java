@@ -2,6 +2,7 @@ package com.gaterook.connectors.http;
 
 import static com.gaterook.connectors.http.Fixtures.cfg;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gaterook.connector.api.ActionPreview;
 import com.gaterook.connector.api.ConnectionConfig;
@@ -467,6 +468,39 @@ class OpenApiTemplateKindTest {
         .containsEntry("http.operation", "POST /refunds");
     assertThat(action.payload().path("operation").toString())
         .isEqualTo("{\"template\":\"tpl_billing\",\"version\":3,\"opKey\":\"POST /refunds\"}");
+  }
+
+  @Test
+  void anApprovedTemplateCallRunsOnlyAsTheTemplateItWasApprovedWith() throws Exception {
+    TemplateKind.CompiledTool tool = KIND.compile(billingDefinition(), BILLING).tools().get(0);
+    HttpConnector connector = new HttpConnector();
+    HttpSettings settings = HttpSettings.of(BILLING);
+    var refund = templateCall(tool, "{\"body\":{\"order_id\":1,\"amount\":1,\"currency\":\"EUR\"}}");
+    JsonNode approved = connector.describeAction(refund, BILLING).payload();
+    String changed = "The template of the operation changed after approval. Not executed.";
+
+    // The template as the person approved it: the stored request is read back.
+    assertThat(PlannedRequest.fromPayload(approved, settings, HttpConnector.operation(refund)).line())
+        .isEqualTo("POST /v1/refunds");
+    // A later version of the template, another of its operations, another template: the stored request was built
+    // by none of them.
+    for (var now : List.of(new com.gaterook.connector.api.ToolCall.TemplateBinding("tpl_billing", 4, tool.opKey(),
+        tool.binding()), new com.gaterook.connector.api.ToolCall.TemplateBinding("tpl_billing", 3, "PUT /tree",
+        tool.binding()), new com.gaterook.connector.api.ToolCall.TemplateBinding("tpl_other", 3, tool.opKey(),
+        tool.binding()))) {
+      var call = new com.gaterook.connector.api.ToolCall("tc_tpl", refund.tool(), "billing-api", refund.arguments(),
+          now);
+      assertThatThrownBy(() -> connector.execute(call, BILLING,
+          Fixtures.Secrets.of(HttpSettings.TOKEN, "tok-cnry-4f2a9c"), Fixtures.Context.approved(null, approved)))
+          .as(now.templateId() + " v" + now.version() + " " + now.opKey()).hasMessage(changed);
+    }
+    // A template's request doesn't run as http_request's, nor the other way round.
+    assertThatThrownBy(() -> PlannedRequest.fromPayload(approved, settings, null))
+        .hasMessage(changed);
+    JsonNode plain = connector.describeAction(Fixtures.call("http_request", "{\"method\":\"POST\",\"path\":"
+        + "\"/refunds\",\"json\":{}}"), BILLING).payload();
+    assertThatThrownBy(() -> PlannedRequest.fromPayload(plain, settings,
+        HttpConnector.operation(refund))).hasMessage(changed);
   }
 
   // ── Hostile documents: the import ends in seconds whatever a file tries ─────────────────────────────────────

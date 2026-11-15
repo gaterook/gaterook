@@ -46,6 +46,19 @@ export const LIVE_RELOAD_MS = 2_000;
 export type Availability = 'loading' | 'ready' | 'not-available' | 'failed';
 
 /**
+ * A change of one tool pair as the page sends it: the mode a person chose (with the definition the row showed), or the
+ * pair's limits alone (`overrides`, with the mode it has). `version` is the row's, as the list showed it.
+ */
+export interface ToolPairChange {
+  readonly toolKey: string;
+  readonly connection: string | null;
+  readonly mode: ToolMode;
+  readonly definitionHash?: string | null;
+  readonly overrides?: JsonObject | null;
+  readonly version: number;
+}
+
+/**
  * The endpoint page's data (ARCHITECTURE.md §6 endpoint-detail, §8.4): `GET /api/endpoints/{slug}` (header, wiring,
  * risk, settings), `/tools`, `/tokens`, the clients of this computer (K1), the connections list (host, latency, the
  * ones not on the endpoint yet), the environments' policies (inherited limits), the connector types' tool
@@ -122,6 +135,14 @@ export class EndpointDetailData {
   private liveTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly unsubscribe: (() => void)[] = [];
   private readonly typeCache = new Map<string, Record<string, string>>();
+  /** The changes of tool pairs, sent one after another ({@link setMode}), and how many of an endpoint's wait or run. */
+  private toolChanges: Promise<void> = Promise.resolve();
+  private readonly toolChangesOpen = new Map<string, number>();
+  /**
+   * A pair of an endpoint at the version a change of ours was sent with → the version the core gave it in its answer.
+   * Kept only while changes are on their way.
+   */
+  private readonly ownVersions = new Map<string, number>();
 
   constructor() {
     inject(DestroyRef).onDestroy(() => this.stop());
@@ -212,7 +233,7 @@ export class EndpointDetailData {
       this.endpoints.check(slug).catch(() => null),
       this.settingsApi.get('authorization').then((s) => s.values).catch(() => null),
       this.reloadClients(),
-      this.loadDescriptions(detail),
+      this.loadDescriptions(detail, slug),
       // Other endpoints: taken slugs (Duplicate, Split), the published one (Authorization), Connect's choices.
       this.store.list() ? Promise.resolve() : this.store.load().catch(() => undefined),
     ]);
@@ -291,7 +312,7 @@ export class EndpointDetailData {
   }
 
   /** Tool sentences from the connector types of the endpoint's connections (cached per type). */
-  private async loadDescriptions(detail: EndpointDetail): Promise<void> {
+  private async loadDescriptions(detail: EndpointDetail, slug: string): Promise<void> {
     const types = [...new Set(detail.connections.map((c) => c.type))].filter((t) => !this.typeCache.has(t));
     await Promise.all(
       types.map((t) =>
@@ -303,7 +324,15 @@ export class EndpointDetailData {
     );
     const all: Record<string, string> = { ...builtInDescriptions(detail.endpoint.slug) };
     for (const c of detail.connections) Object.assign(all, this.typeCache.get(c.type) ?? {});
-    this.descriptionsSignal.set(all);
+    if (this.shows(slug)) this.descriptionsSignal.set(all);
+  }
+
+  /**
+   * Whether the page still shows `slug`. An action started on one endpoint can be answered after the route moved to
+   * another (a link, the palette, a split's new endpoint): its answer must not land on the endpoint shown now.
+   */
+  private shows(slug: string): boolean {
+    return this.slugSignal() === slug;
   }
 
   private onHealth(h: { readonly name: string; readonly state: string; readonly latencyMs?: number; readonly message: string | null; readonly checkedAt: string }): void {
@@ -344,19 +373,71 @@ export class EndpointDetailData {
     await this.reloadDetail();
   }
 
-  /** One pair's mode or limits; the core answers with every group (a change can move other pairs' locks). */
-  async setMode(change: { readonly toolKey: string; readonly connection: string | null; readonly mode: ToolMode; readonly definitionHash?: string | null; readonly overrides?: JsonObject | null; readonly version: number }): Promise<void> {
+  /**
+   * One pair's mode or limits; the core answers with every group (a change can move other pairs' locks).
+   *
+   * The changes go to the core one after another. Each carries the version of the pair's row as the list showed it,
+   * and two made in one gesture (a limit field left by clicking a mode of the same tool) are both read from the same
+   * row, so the core would refuse the second as a conflict with the first. A mode chosen that way follows our own
+   * earlier change with the version that change gave the pair. Nothing else is sent on: a change made anywhere else
+   * since the list was shown is still refused, and so is a save of limits that was read before an earlier change of
+   * ours, since it would put back the mode and the limits it was read with.
+   */
+  async setMode(change: ToolPairChange): Promise<void> {
     const slug = this.requireSlug();
     try {
-      this.groupsSignal.set(await this.endpoints.setMode(slug, change));
-    } catch (e) {
-      // A refusal: re-read what the core keeps, so the picker drops the mode it showed for the pick.
-      await this.reloadTools();
-      throw e;
+      await this.afterToolChanges(slug, () => this.sendMode(slug, change));
     } finally {
       // Counts in the header, the wiring and the risk follow the modes.
       await this.reloadDetail();
     }
+  }
+
+  /** Runs `send`, a change of `slug`'s tools, once the tool changes before it are answered, whatever became of them. */
+  private afterToolChanges<T>(slug: string, send: () => Promise<T>): Promise<T> {
+    this.toolChangesOpen.set(slug, (this.toolChangesOpen.get(slug) ?? 0) + 1);
+    const sent = this.toolChanges.then(send).finally(() => {
+      const left = (this.toolChangesOpen.get(slug) ?? 1) - 1;
+      if (left > 0) this.toolChangesOpen.set(slug, left);
+      else this.toolChangesOpen.delete(slug);
+      // What our own changes did to the versions matters only to the changes made while they were on their way.
+      if (this.toolChangesOpen.size === 0) this.ownVersions.clear();
+    });
+    this.toolChanges = sent.then(
+      () => undefined,
+      () => undefined,
+    );
+    return sent;
+  }
+
+  private async sendMode(slug: string, change: ToolPairChange): Promise<void> {
+    // The same connection and tool on another endpoint is another row, with versions of its own.
+    const pair = `${slug}\n${change.connection ?? ''}\n${change.toolKey}`;
+    // A mode alone says nothing about the limits: it can follow our own change of the pair without undoing it.
+    const version = change.overrides === undefined ? this.versionAfterOurs(pair, change.version) : change.version;
+    try {
+      const groups = await this.endpoints.setMode(slug, version === change.version ? change : { ...change, version });
+      const row = groups.find((g) => g.connection === change.connection)?.tools.find((t) => t.toolKey === change.toolKey);
+      if (row && row.version !== version) this.ownVersions.set(`${pair}@${version}`, row.version);
+      // Every answer holds the changes before it, so the last one of this endpoint's burst is the one to show.
+      if (this.shows(slug) && this.toolChangesOpen.get(slug) === 1) this.groupsSignal.set(groups);
+    } catch (e) {
+      // A refusal: re-read what the core keeps, so the picker drops the mode it showed for the pick.
+      if (this.shows(slug)) await this.reloadTools();
+      throw e;
+    }
+  }
+
+  /** The version a pair has after our own changes that were sent with `version`; `version` itself without any. */
+  private versionAfterOurs(pair: string, version: number): number {
+    let current = version;
+    // Versions only grow, so the chain ends; the bound is for a core that would ever answer otherwise.
+    for (let hops = 0; hops < 32; hops++) {
+      const next = this.ownVersions.get(`${pair}@${current}`);
+      if (next === undefined) break;
+      current = next;
+    }
+    return current;
   }
 
   /** "Set all to…" for the tools the list showed (`tools`, with the definitions they showed). */
@@ -379,14 +460,14 @@ export class EndpointDetailData {
     try {
       const confirmed = await this.endpoints.confirmReadOnly(slug, c);
       const row = confirmed.find((g) => g.connection === c.connection)?.tools.find((t) => t.toolKey === c.toolKey);
-      this.groupsSignal.set(
+      const groups =
         row && row.mode !== 'READ_ONLY'
           ? await this.endpoints.setMode(slug, { toolKey: c.toolKey, connection: c.connection, mode: 'READ_ONLY', definitionHash: c.definitionHash, version: row.version })
-          : confirmed,
-      );
+          : confirmed;
+      if (this.shows(slug)) this.groupsSignal.set(groups);
     } catch (e) {
       // The definition changed since the page loaded (another hash), or the core refused: show what it keeps.
-      await this.reloadTools();
+      if (this.shows(slug)) await this.reloadTools();
       throw e;
     } finally {
       await this.reloadDetail();
@@ -413,7 +494,7 @@ export class EndpointDetailData {
     for (const name of names) {
       try {
         const detail = await this.endpoints.addConnection(slug, name);
-        this.detailSignal.set(detail);
+        if (this.shows(slug)) this.detailSignal.set(detail);
         added.push(name);
       } catch (e) {
         refused.push({ name, reason: isApiError(e) ? e.detail : 'The core didn’t answer.' });
@@ -441,14 +522,16 @@ export class EndpointDetailData {
   // ── Risk and split ────────────────────────────────────────────────────────────────────────────────────────────
 
   async dismissRisk(reason: string): Promise<EndpointRisk> {
-    const risk = await this.endpoints.dismissRisk(this.requireSlug(), reason);
-    this.patchRisk(risk);
+    const slug = this.requireSlug();
+    const risk = await this.endpoints.dismissRisk(slug, reason);
+    if (this.shows(slug)) this.patchRisk(risk);
     return risk;
   }
 
   async restoreRisk(): Promise<EndpointRisk> {
-    const risk = await this.endpoints.restoreRisk(this.requireSlug());
-    this.patchRisk(risk);
+    const slug = this.requireSlug();
+    const risk = await this.endpoints.restoreRisk(slug);
+    if (this.shows(slug)) this.patchRisk(risk);
     return risk;
   }
 
@@ -542,15 +625,17 @@ export class EndpointDetailData {
   // ── Endpoint ──────────────────────────────────────────────────────────────────────────────────────────────────
 
   async disable(): Promise<EndpointSummary> {
-    const s = await this.endpoints.disable(this.requireSlug());
-    this.patchSummary(s);
+    const slug = this.requireSlug();
+    const s = await this.endpoints.disable(slug);
+    if (this.shows(slug)) this.patchSummary(s);
     void this.store.load();
     return s;
   }
 
-  async enable(): Promise<EndpointSummary> {
-    const s = await this.endpoints.enable(this.requireSlug());
-    this.patchSummary(s);
+  /** `slug`: the endpoint an Undo was offered for, when it is no longer the one the page shows. */
+  async enable(slug: string = this.requireSlug()): Promise<EndpointSummary> {
+    const s = await this.endpoints.enable(slug);
+    if (this.shows(slug)) this.patchSummary(s);
     void this.store.load();
     return s;
   }
@@ -585,9 +670,19 @@ export class EndpointDetailData {
     const slug = this.requireSlug();
     const version = this.detailSignal()?.settings.version ?? 0;
     const settings = await this.endpoints.updateSettings(slug, { ...update, version });
+    // Saved for the endpoint it was asked for; the page shows another one by now.
+    if (!this.shows(slug)) return settings;
     this.detailSignal.update((d) => (d ? { ...d, settings } : d));
     // The header (sign-in badge, revisions), the wiring and the check follow the settings.
-    void Promise.all([this.reloadDetail(), this.endpoints.check(slug).then((c) => this.checkSignal.set(c)).catch(() => undefined)]);
+    void Promise.all([
+      this.reloadDetail(),
+      this.endpoints
+        .check(slug)
+        .then((c) => {
+          if (this.shows(slug)) this.checkSignal.set(c);
+        })
+        .catch(() => undefined),
+    ]);
     if (update.oauthEnabled === true) void this.reloadGrants();
     return settings;
   }

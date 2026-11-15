@@ -7,6 +7,7 @@ import com.gaterook.core.connectors.internal.persistence.PluginRepository;
 import com.gaterook.core.connectors.internal.persistence.PluginState;
 import com.gaterook.core.platform.CanonicalJson;
 import com.gaterook.core.platform.IntegrityAlerts;
+import com.gaterook.core.platform.LegacyRows;
 import com.gaterook.core.platform.RowMac;
 import com.gaterook.plugin.protocol.PluginManifest;
 import java.util.List;
@@ -21,9 +22,14 @@ import tools.jackson.databind.node.ObjectNode;
  * from, its SHA-256 and its stored manifest, signed with {@link RowMac} over the fields that matter for safety. A row
  * that doesn't verify ("Changed outside GateRook") is reported and treated as absent until a person reviews it, so
  * a JAR swapped on disk or a state flipped in the file can't make the core load it.
+ *
+ * <p>The MAC covers the stored manifest of every row (a module's since V93, a plugin's since V94): the registry
+ * publishes a plugin's tools with the default modes and risk of that manifest and opens the hosts and TCP targets it
+ * lists, without starting the host. A plugin's row from before V94 is signed again once, by the start that applies
+ * the migration ({@link LegacyRows}); after it, a row whose MAC leaves the manifest out no longer verifies.
  */
 @Component
-public class PluginStore {
+public class PluginStore implements LegacyRows {
 
   static final String TABLE = "plugin";
 
@@ -97,15 +103,39 @@ public class PluginStore {
   }
 
   void sign(PluginEntity row) {
-    row.setMac(rowMac.sign(TABLE, row.getId(), row.getVersion(), macFields(row)));
+    row.setMac(rowMac.sign(TABLE, row.getId(), row.getVersion(), macFields(row, true)));
     repository.saveAndFlush(row);
   }
 
   boolean verify(PluginEntity row) {
-    return rowMac.verify(TABLE, row.getId(), row.getVersion(), macFields(row), row.getMac());
+    return rowMac.verify(TABLE, row.getId(), row.getVersion(), macFields(row, true), row.getMac());
   }
 
-  private JsonNode macFields(PluginEntity row) {
+  @Override
+  public String migration() {
+    return "94";
+  }
+
+  /**
+   * Signs a plugin's row again, with its manifest, when its MAC is the one an older version wrote: over every field
+   * but the manifest, which that version stored unsigned. As with every row from before its MAC, what is there at
+   * the upgrade is taken as it is; an edit of the manifest after this start is one no MAC covers any more.
+   */
+  @Override
+  public String signLegacyRows() {
+    int signed = 0;
+    for (PluginEntity row : repository.findAll()) {
+      if (!row.isModule() && !verify(row) && rowMac.verify(TABLE, row.getId(), row.getVersion(),
+          macFields(row, false), row.getMac())) {
+        sign(row);
+        signed++;
+      }
+    }
+    return signed == 0 ? null : signed + (signed == 1 ? " plugin" : " plugins");
+  }
+
+  /** @param manifest {@code false} only for the field set of a plugin's row from before V94 */
+  private JsonNode macFields(PluginEntity row, boolean manifest) {
     ObjectNode f = rowMac.fields();
     f.put("currentVersion", row.getCurrentVersion());
     f.put("previousVersion", row.getPreviousVersion());
@@ -119,9 +149,13 @@ public class PluginStore {
     if (row.getPreviousSha256() != null) {
       f.put("previousSha256", row.getPreviousSha256());
     }
-    // Since V93, and only for a module: its manifest decides what the core trusts (tools, modes, classification).
+    // Since V93 only for a module: the flag itself, which says its connectors are trusted as the built-in ones are.
     if (row.isModule()) {
       f.put("module", true);
+    }
+    // A module's since V93, a plugin's since V94: the manifest decides what the core publishes and opens (tools,
+    // default modes, risk, the hosts and TCP targets the egress lets through).
+    if (manifest || row.isModule()) {
       f.put("manifestSha256", CanonicalJson.sha256Hex(rowMac.tree(row.getManifest())));
     }
     return f;

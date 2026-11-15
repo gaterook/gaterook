@@ -305,6 +305,50 @@ class McpIT {
     assertThat(dev.legacyCall("drop_everything", args()).status()).isEqualTo(200);
   }
 
+  /**
+   * Describing a connection signs in to it and reads it without a person, like reading one of its resources: only
+   * while one of its tools on the endpoint runs at once.
+   */
+  @Test
+  void describeConnectionDoesNotReadAConnectionWhoseToolsAllWaitForAPerson() {
+    core.connection("held-db", "pgfake", Env.DEV, "db.held.internal");
+    EndpointService endpoints = core.bean(EndpointService.class);
+    endpoints.create("held", null, EndpointService.StartFrom.EMPTY, null);
+    core.bean(EndpointConnections.class).add("held", "held-db", null);
+    var modes = core.bean(com.gaterook.core.endpoints.EndpointTools.class);
+    for (String tool : com.gaterook.core.endpoints.CoreTools.WITH_MODE) {
+      modes.setMode("held", tool, null, com.gaterook.connector.api.ToolDefinition.Mode.READ_ONLY, null, null,
+          endpoints.snapshot("held").coreTool(tool).orElseThrow().rowVersion(), null);
+    }
+    McpClient agent = new McpClient(core.bean(LocalListener.class).port(), "held", core.bean(TokenService.class)
+        .issue("held", "held-agent", 7, null).token());
+    assertThat(agent.legacyCall("describe_connection", args("connection", "held-db")).result().path("isError")
+        .asBoolean()).as("while sql_query is Read only").isFalse();
+
+    // Every tool of the connection now waits for a person or is Off.
+    List<String> keys = endpoints.snapshot("held").pairs().stream().map(p -> p.toolKey()).toList();
+    for (String key : keys) {
+      var pair = endpoints.snapshot("held").pairs().stream().filter(p -> p.toolKey().equals(key)).findFirst()
+          .orElseThrow();
+      modes.setMode("held", key, "held-db", pair.tool().name().equals("sql_query")
+          ? com.gaterook.connector.api.ToolDefinition.Mode.APPROVAL : com.gaterook.connector.api.ToolDefinition.Mode.OFF,
+          null, null, pair.rowVersion(), null);
+    }
+
+    McpClient.Answer refused = agent.legacyCall("describe_connection", args("connection", "held-db"));
+    SpecSchemas.assertValid("2025-11-25", "CallToolResult", refused.result());
+    assertThat(refused.result().path("isError").asBoolean()).isTrue();
+    assertThat(refused.result().at("/content/0/text").asString()).isEqualTo("describe_connection reads held-db "
+        + "without a person, and every tool of held-db on held is Off or waits for approval. Ask the user to set one "
+        + "of its tools to Read only.");
+    assertThat(refused.body().toString()).doesNotContain("db.held.internal");
+    assertThat(core.jdbc().queryForObject("select count(*) from tool_call where token_label = 'held-agent' and "
+        + "decision = 'denied' and rule_id = 'dev.core.no-read-tool'", Integer.class)).isEqualTo(1);
+    // The list of connections names it still: nothing is read for that.
+    assertThat(agent.legacyCall("list_connections", args()).result().at("/structuredContent/connections/0/name")
+        .asString()).isEqualTo("held-db");
+  }
+
   @Test
   void theCoreToolsAnswerThroughTheMaskerOfTheirEnvironment() {
     // A visible setting with personal data in it, on prod (where the policy masks personal data by default).
@@ -702,6 +746,43 @@ class McpIT {
     assertThat(FakeConnectors.EXECUTIONS).isEmpty();
     assertThat(core.jdbc().queryForObject("select decision from tool_call where approval_id = ? and phase = "
         + "'resolved'", String.class, waiting.id())).isEqualTo("rejected");
+  }
+
+  /**
+   * A request approved a moment before its connector's plugin is updated is already running when the update rejects
+   * what waits. It was shown an action the earlier version described, so it is refused before anything is sent.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  void aRequestMadeBeforeItsPluginWasUpdatedDoesNotRunOnceApproved() {
+    FakeConnectors.EXECUTIONS.clear();
+    Object executor = core.context().getBean("approvalExecutor");
+    Map<String, java.time.Instant> switched = (Map<String, java.time.Instant>)
+        org.springframework.test.util.ReflectionTestUtils.getField(executor, "generationSwitched");
+    try {
+      new TransactionTemplate(core.bean(PlatformTransactionManager.class)).executeWithoutResult(s -> core.context()
+          .publishEvent(new PluginGenerationSwitched("pgfake", "1.3.0", "1.4.0")));
+      assertThat(switched).as("the update is remembered for the type").containsKey("pgfake");
+
+      // Made after the update: runs as approved.
+      ApprovalView fresh = request("DELETE FROM orders WHERE id = 51;");
+      approvals.decide(fresh.id(), ApprovalService.Decision.APPROVE, "app", null, fresh.digest());
+      TestCore.await(() -> approvals.find(fresh.id()).orElseThrow().status().equals("completed"), "the fresh call");
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(1);
+
+      // Made before an update that happens while it is being approved: the update's time is after its creation.
+      ApprovalView earlier = request("DELETE FROM orders WHERE id = 52;");
+      switched.put("pgfake", java.time.Instant.now().plusSeconds(60));
+      approvals.decide(earlier.id(), ApprovalService.Decision.APPROVE, "app", null, earlier.digest());
+      TestCore.await(() -> !approvals.find(earlier.id()).orElseThrow().status().equals("running"), "the refusal");
+      ApprovalView refused = approvals.find(earlier.id()).orElseThrow();
+      assertThat(refused.status()).isEqualTo("rejected");
+      assertThat(refused.decidedVia()).isEqualTo("core");
+      assertThat(refused.error()).contains("was updated after this request was made, ask again");
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(1);
+    } finally {
+      switched.remove("pgfake");
+    }
   }
 
   @Test

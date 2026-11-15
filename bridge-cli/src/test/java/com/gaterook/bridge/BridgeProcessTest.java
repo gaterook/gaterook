@@ -1,6 +1,7 @@
 package com.gaterook.bridge;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -113,6 +114,64 @@ class BridgeProcessTest {
           + "\"2025-11-25\"}}");
       assertThat(broker.requests).hasSize(2);
       assertThat(r.out() + r.err()).doesNotContain("gwb_t");
+    } finally {
+      http.stop(0);
+    }
+  }
+
+  /**
+   * The shim's JVM has a heap of 64 MiB ({@code BridgeShimInstaller}): an answer that fits a quarter of it goes on
+   * whole, a larger one is answered with an error for its request, and the bridge keeps answering either way.
+   */
+  @Test
+  void stdioWithTheShimsHeapPassesAnAnswerItCanHoldAndSaysWhenItCannot() throws Exception {
+    assumeFalse(BridgeProcess.nativeBinary(), "the native executable isn't started with a heap limit");
+    HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    http.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
+    http.createContext("/mcp/dev", ex -> {
+      Object id = Json.get(Json.parse(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)), "id");
+      // 12 MiB for request 1, 20 MiB for request 2, a short answer for the others.
+      int padding = Long.valueOf(1).equals(id) ? 12 << 20 : Long.valueOf(2).equals(id) ? 20 << 20 : 2;
+      byte[] head = ("{\"jsonrpc\":\"2.0\",\"id\":" + Json.write(id) + ",\"result\":{\"text\":\"")
+          .getBytes(StandardCharsets.UTF_8);
+      byte[] text = new byte[64 * 1024];
+      java.util.Arrays.fill(text, (byte) 'x');
+      ex.getResponseHeaders().add("X-Gateway-Bridge-Instance", "inst-1");
+      ex.getResponseHeaders().add("Content-Type", "application/json");
+      ex.sendResponseHeaders(200, head.length + padding + 3L);
+      try (var body = ex.getResponseBody()) {
+        body.write(head);
+        for (int sent = 0; sent < padding; sent += text.length) {
+          body.write(text, 0, Math.min(text.length, padding - sent));
+        }
+        body.write("\"}}".getBytes(StandardCharsets.UTF_8));
+      } catch (IOException e) {
+        // The bridge closed an answer it doesn't take.
+      }
+      ex.close();
+    });
+    http.start();
+    int port = http.getAddress().getPort();
+    try (FakeBroker broker = new FakeBroker(home, r -> issued(port, "gwb_t1"))) {
+      String stdin = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"}\n"
+          + "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\"}\n"
+          + "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}\n";
+      BridgeProcess.Result r = BridgeProcess.run(List.of("-Xshare:auto", "-Xmx64m"), List.of("stdio", "--endpoint",
+          "dev", "--grant", GRANT, "--client", "cursor"), Map.of("GW_HOME", home.toString()), stdin,
+          Duration.ofSeconds(120));
+      assertThat(r.code()).as(r.err()).isZero();
+      Map<String, String> answers = new java.util.HashMap<>();
+      for (String line : r.out().split("\n")) {
+        answers.put(line.substring(0, Math.min(line.length(), 24)), line);
+      }
+      assertThat(answers).as(r.err()).hasSize(3);
+      String whole = answers.get("{\"jsonrpc\":\"2.0\",\"id\":1,");
+      assertThat(whole).as("the answer of 12 MiB, whole").isNotNull().hasSize(42 + (12 << 20) + 3).endsWith("x\"}}");
+      assertThat(answers.get("{\"jsonrpc\":\"2.0\",\"id\":2,")).isEqualTo("{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":"
+          + "{\"code\":-32603,\"message\":\"The answer is larger than 15 MiB.\"}}");
+      assertThat(answers.get("{\"jsonrpc\":\"2.0\",\"id\":3,")).isEqualTo("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":"
+          + "{\"text\":\"xx\"}}");
+      assertThat(r.err()).doesNotContain("OutOfMemoryError");
     } finally {
       http.stop(0);
     }

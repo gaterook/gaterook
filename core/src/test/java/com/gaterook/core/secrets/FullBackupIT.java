@@ -179,6 +179,49 @@ class FullBackupIT {
     }
   }
 
+  /**
+   * The backup checks a plugin's row and signs it again as disabled with the fields the plugin store signs: the
+   * stored manifest of every row, and a connector module's flag.
+   */
+  @Test
+  void aConnectorModulesRowIsCheckedAndDisabledWithItsManifestAndItsFlag() throws Exception {
+    try (TestCore core = TestCore.start("full-backup-module-row")) {
+      byte[] jar = "fixture module contents".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(jar));
+      Instant now = Instant.now();
+      PluginStore store = core.bean(PluginStore.class);
+      TransactionTemplate tx = new TransactionTemplate(core.bean(PlatformTransactionManager.class));
+      PluginEntity module = tx.execute(status -> {
+        PluginEntity row = core.bean(PluginRepository.class).saveAndFlush(PluginEntity.module("backup-module", "1.0.0",
+            true, PluginSource.CATALOG, sha, jar.length, Map.of("id", "backup-module", "version", "1.0.0"), now));
+        ReflectionTestUtils.invokeMethod(store, "sign", row);
+        return row;
+      });
+      Path directory = stage(core, "module1");
+      FullBackupService service = core.bean(FullBackupService.class);
+      byte[] portable = service.snapshot(directory.toString());
+      try {
+        Path artifact = directory.resolve("plugins/backup-module/1.0.0/plugin.jar");
+        Files.createDirectories(artifact.getParent());
+        Files.write(artifact, jar);
+        byte[] protectedKey = service.validate(directory.toString(), portable);
+        Arrays.fill(protectedKey, (byte) 0);
+        try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + directory.resolve("gateway.db"));
+            var s = c.createStatement();
+            var r = s.executeQuery("SELECT state,version,mac FROM plugin WHERE id='backup-module'")) {
+          assertThat(r.next()).isTrue();
+          assertThat(r.getString("state")).isEqualTo("disabled");
+          module.setState(PluginState.DISABLED, now);
+          ReflectionTestUtils.setField(module, "version", r.getLong("version"));
+          module.setMac(r.getBytes("mac"));
+          assertThat((Boolean) ReflectionTestUtils.invokeMethod(store, "verify", module)).isTrue();
+        }
+      } finally {
+        Arrays.fill(portable, (byte) 0);
+      }
+    }
+  }
+
   @Test
   void requiresMatchingPluginFilesAndSafelyResignsDisabledPluginAndMcpStartupSettings() throws Exception {
     try (TestCore core = TestCore.start("full-backup-plugin-inventory")) {

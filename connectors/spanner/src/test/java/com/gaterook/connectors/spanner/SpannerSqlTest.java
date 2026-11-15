@@ -63,6 +63,42 @@ class SpannerSqlTest {
     }
   }
 
+  /**
+   * A statement hint ends at the brace outside its quoted values. Cut at a brace inside one, the rest would begin
+   * with half a quoted token, and every quote after it would pair with the wrong one.
+   */
+  @Test
+  void aStatementHintEndsAtTheBraceOutsideItsQuotedValues() {
+    assertThat(read("@{TAG=\"a}b\"} SELECT 1").kind()).isEqualTo(Kind.READ);
+    assertThat(read("@{TAG=\"a}b\"} UPDATE Orders SET note = 'x' WHERE id = 1")).extracting(
+        SpannerSql.Statement::kind, SpannerSql.Statement::type, SpannerSql.Statement::target)
+        .containsExactly(Kind.DML, "UPDATE", "Orders");
+    assertThat(read("@{TAG=`a}b`} DELETE FROM Orders WHERE true").target()).isEqualTo("Orders");
+    // What follows the hint is read as it is: a function that calls another service isn't hidden behind it.
+    assertThat(read("@{TAG=\"a}SELECT 1 \"} SELECT * FROM ML.PREDICT(MODEL m, TABLE t) WHERE c = \"v\"").kind())
+        .isEqualTo(Kind.FORBIDDEN);
+    // A hint whose quoted value never closes is no hint that ends.
+    assertThat(read("@{TAG=\"a} SELECT 1").kind()).isEqualTo(Kind.UNREADABLE);
+  }
+
+  /** Where the two dialects end a quoted token in different places, neither reading is taken. */
+  @Test
+  void quotingTheDialectsEndDifferentlyIsRefused() {
+    for (String q : new String[] {
+        // GoogleSQL: one triple-quoted string. PostgreSQL: a string that starts with an escaped quote.
+        "SELECT '''a'b''' AS x", "SELECT \"\"\"a\"b\"\"\" AS x",
+        // GoogleSQL: an escaped quote inside the string. PostgreSQL: the end of the string.
+        "SELECT 'a\\' AS x, 'b' AS y", "SELECT \"a\\\" AS x, \"b\" AS y", "SELECT 'a\\\\\\' AS x, 'b'"}) {
+      assertThat(read(q).kind()).as(q).isEqualTo(Kind.UNREADABLE);
+    }
+    // A backslash before another character, an escaped backslash at the end, an empty string and a doubled quote
+    // end in the same place for both.
+    for (String q : new String[] {"SELECT 'a\\nb' AS x", "SELECT 'a\\\\' AS x", "SELECT '' AS x",
+        "SELECT 'it''s' AS x", "SELECT \"a\"\"b\" FROM t"}) {
+      assertThat(read(q).kind()).as(q).isEqualTo(Kind.READ);
+    }
+  }
+
   @Test
   void quotedSemicolonsAndKeywordsAreNotStatements() {
     assertThat(SpannerSql.scan("SELECT 'a;b', \"c;d\", `e;f`, $$g;h$$ FROM t;").statements()).isEqualTo(1);

@@ -132,6 +132,11 @@ final class PartiQl {
       return null;
     }
     int at = m.end();
+    if (kind != Kind.UPDATE && m.find()) {
+      // DynamoDB's statements have one table and no subquery: a second FROM (or INTO) is an expression's own, and
+      // which of them names the table is not this reader's to guess.
+      return null;
+    }
     if (at < code.length() && code.charAt(at) == '\u0001') {
       for (int k = 0; k < nameAt.size(); k++) {
         if (nameAt.get(k) + 1 == at) {

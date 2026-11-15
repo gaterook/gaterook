@@ -84,6 +84,7 @@ export class CoreSupervisor {
   private crashes = 0;
   private restartTimer: NodeJS.Timeout | null = null;
   private startPromise: Promise<void> | null = null;
+  private waitingForKey = false;
   private shuttingDown = false;
   private paused = false;
   private readonly stateListeners: Listener<DesktopCoreState>[] = [];
@@ -145,6 +146,14 @@ export class CoreSupervisor {
   /** The core's process id, while one runs. */
   pid(): number | null {
     return this.run?.child.pid ?? null;
+  }
+
+  /**
+   * Whether a start still waits for its file key: with OS protection, for the person to unlock GateRook. `restart`,
+   * `stop` and `pause` wait for such a start, so a caller that can't let the person unlock meanwhile asks first.
+   */
+  awaitingKey(): boolean {
+    return this.waitingForKey;
   }
 
   /**
@@ -233,6 +242,7 @@ export class CoreSupervisor {
     const ports = this.o.ports();
     const meta: StartMeta = { port: ports.port, publicPort: ports.publicPort, version: this.o.version };
     let key: { fileKey: Buffer | null; protection: string };
+    this.waitingForKey = true;
     try {
       key = await this.o.fileKey();
     } catch (e) {
@@ -243,6 +253,8 @@ export class CoreSupervisor {
         detail: 'The encryption key could not be prepared. Check the native unlock helper and restart GateRook.',
         portOwner: null, log: null, ...meta });
       return;
+    } finally {
+      this.waitingForKey = false;
     }
     if (this.shuttingDown || this.paused) {
       key.fileKey?.fill(0);

@@ -235,6 +235,13 @@ public final class StoreAdmin implements SecretOwners {
       Map<String, char[]> given = signInValues(kind, values);
       String name = newName == null || newName.isBlank() ? current.getName() : newName.strip();
       checkName(name);
+      // Leases end at the Vault that issued them, under the sign-in that took them, while both are still the store's:
+      // once the edit commits, a renewal or a revocation of their ids would go to the new address with the new
+      // sign-in. Best effort, as for Disconnect, and not for an edit that is refused at once below; the next call
+      // takes a new lease from the store as edited.
+      if (current.getVersion() == version && binding.integrity().verifyStore(current)) {
+        leases.revokeStore(current.getId(), "its store was edited");
+      }
       writeTx.executeWithoutResult(s -> {
         ExternalStoreEntity row = stores.findById(current.getId()).orElseThrow(() -> notFound(idOrName));
         if (row.getVersion() != version) {
@@ -339,8 +346,18 @@ public final class StoreAdmin implements SecretOwners {
     return out;
   }
 
-  /** The person reviewed a store changed outside GateRook: it and its references are signed as they are. */
+  /**
+   * The person reviewed a store changed outside GateRook: it and its references are signed as they are. What the
+   * store issued and what was read from it came from the settings it had before: its leases are forgotten here (no
+   * client is made of a row nobody vouches for, so none of their ids is sent anywhere; Vault ends them at their TTL)
+   * and its cached values are dropped.
+   */
   public SecretStores.StoreInfo confirmIntegrity(String idOrName, String reason) {
+    ExternalStoreEntity seen = readTx.execute(s -> find(idOrName));
+    boolean changed = !binding.integrity().verifyStore(seen);
+    if (changed) {
+      leases.revokeStore(seen.getId(), "its store was changed outside GateRook");
+    }
     String id = writeTx.execute(s -> {
       ExternalStoreEntity row = find(idOrName);
       boolean storeOk = binding.integrity().verifyStore(row);
@@ -358,6 +375,9 @@ public final class StoreAdmin implements SecretOwners {
       return row.getId();
     });
     clients.drop(id);
+    if (changed) {
+      cache.evictStore(id);
+    }
     return get(id);
   }
 

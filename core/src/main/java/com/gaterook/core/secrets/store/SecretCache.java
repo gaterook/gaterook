@@ -57,7 +57,7 @@ public final class SecretCache {
     }
   }
 
-  /** Forgets every value of a store (its settings changed, it was disconnected). */
+  /** Forgets every value of a store (its settings or its sign-in changed, it was disconnected). */
   public void evictStore(String storeId) {
     entries.entrySet().removeIf(e -> {
       if (e.getKey().storeId().equals(storeId)) {

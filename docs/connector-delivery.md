@@ -177,7 +177,7 @@ An installation takes these steps: the Java runtime (downloaded once when the ap
 An installed module follows the list. When the list has a higher version that the build can run, the module updates by itself: soon after the start, every six hours, and whenever the list is checked again. Nobody is asked. `gateway.modules.auto-update=false` turns the checks off.
 
 - The new version's host starts beside the old one and takes over; the old one finishes the calls it has and stops.
-- What waits for approval on the module's connections is rejected with "Connector updated to 1.0.1, ask again": it was prepared and described by the old code.
+- What waits for approval on the module's connections is rejected with "Connector updated to 1.0.1, ask again": it was prepared and described by the old code. A request that was approved a moment before the update is already running by then; it is refused before anything is sent, for the same reason.
 - The version before is kept for a week. `POST /api/modules/{id}/rollback` returns to it, and an update then installs only a version past the one that was rolled back from.
 - A package the list revokes is switched off: its host stops and its connector types leave the endpoints. The best listed version that isn't revoked replaces it, at once.
 - An update that fails leaves the installed version as it is and is tried again after six hours.

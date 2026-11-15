@@ -21,7 +21,7 @@ Like PostgreSQL before version 15, CockroachDB lets every user create tables in 
 
 `sql_list_schemas`, `sql_describe_table`, `sql_query` and `sql_execute` behave as on PostgreSQL. Every read runs in a `READ ONLY` transaction that is rolled back, with the policy's statement timeout set for that transaction only; CockroachDB refuses a write, a sequence's `nextval` and `SELECT … FOR UPDATE` in it, whatever the user's grants. Before a change is put to a person, CockroachDB's `EXPLAIN` checks that the statement can run and estimates its rows. Results keep CockroachDB's types: `INT8`, `DECIMAL`, `BOOL`, `TIMESTAMPTZ`, `BYTES`, `JSONB`, arrays and `UUID`.
 
-The differences GateRook accounts for: CockroachDB names itself in a session parameter rather than in `server_version` (which reads `13.0.0`), has no `EXPLAIN (FORMAT JSON)`, and refuses privilege checks of its virtual `crdb_internal` tables, which listings and Test connection leave out, as they hold cluster internals rather than data.
+The differences GateRook accounts for: CockroachDB names itself in a session parameter rather than in `server_version` (which reads `13.0.0`), has no `EXPLAIN (FORMAT JSON)`, and refuses privilege checks of its virtual `crdb_internal` tables, which listings and Test connection leave out, as they hold cluster internals rather than data. Unlike PostgreSQL, a CockroachDB statement can read another database of the cluster by naming it (`other_db.public.orders`); GateRook refuses a table name whose database isn't the one the call runs in, on PostgreSQL connections of either server, so a connection stays in the databases selected for it.
 
 ## Verify
 

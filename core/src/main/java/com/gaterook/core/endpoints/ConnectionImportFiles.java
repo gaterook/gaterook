@@ -30,11 +30,13 @@ import tools.jackson.databind.node.ObjectNode;
 public class ConnectionImportFiles {
 
   private static final int SECRET_BYTES = 64 * 1024;
+  private final Path home;
   private final Path directory;
   private final JsonMapper json;
   private boolean cleanupFailed;
 
   public ConnectionImportFiles(GatewayPaths paths, JsonMapper json) {
+    this.home = paths.home();
     this.directory = paths.home().resolve("connection-imports");
     this.json = json;
     removeOrphans();
@@ -203,9 +205,11 @@ public class ConnectionImportFiles {
     private final Path file;
     private final String pointer;
     private final JsonMapper json;
+    /** GateRook's home, whose files are never a credential source; {@code null} for a source that names no file. */
+    private final Path home;
 
     private StagedSecret(String source, char[] value, String reference, String store, Path file, String pointer,
-        JsonMapper json) {
+        JsonMapper json, Path home) {
       this.source = source;
       this.value = value;
       this.reference = reference;
@@ -213,6 +217,7 @@ public class ConnectionImportFiles {
       this.file = file;
       this.pointer = pointer;
       this.json = json;
+      this.home = home;
     }
 
     /** Inert provenance used to validate a staged field without reading its value. */
@@ -225,7 +230,8 @@ public class ConnectionImportFiles {
           ? SecretInput.dynamic(reference, store) : SecretInput.reference(reference, store);
       byte[] bytes = null;
       try {
-        bytes = readBytes(file, SECRET_BYTES);
+        // Checked again here: a folder on the way may have become a link since the person saw the path.
+        bytes = readBytes(reviewedFile(file, home), SECRET_BYTES);
         if (pointer != null) {
           JsonNode selected = json.readTree(bytes).at(pointer);
           if (!selected.isString()) throw invalid("The selected JSON file key must contain a string secret.");
@@ -271,7 +277,7 @@ public class ConnectionImportFiles {
     if (source.equals("local")) {
       JsonNode value = input.path("value");
       if (!value.isString() || value.asString().length() > SECRET_BYTES) throw invalid("A literal secret must be a string of at most 64 KiB.");
-      return new StagedSecret(source, value.asString().toCharArray(), null, null, null, null, json);
+      return new StagedSecret(source, value.asString().toCharArray(), null, null, null, null, json, null);
     }
     if (source.equals("file")) {
       Path file;
@@ -282,7 +288,16 @@ public class ConnectionImportFiles {
       if (pointer != null && (!pointer.startsWith("/") || pointer.matches(".*~(?:[^01]|$).*"))) {
         throw invalid("jsonPointer must be an RFC 6901 pointer to a string in a JSON file.");
       }
-      return new StagedSecret(source, null, null, null, file.normalize(), pointer, json);
+      // The review shows where the file really is: a folder on the way may be a link to anywhere.
+      Path named = file.normalize();
+      Path shown = named;
+      try {
+        shown = named.toRealPath();
+      } catch (IOException e) {
+        // Not there now: the review shows the path as named, and reading it requires that to be the real path.
+      }
+      if (inside(named, home) || inside(shown, home)) throw ownFile();
+      return new StagedSecret(source, null, null, null, shown, pointer, json, home);
     }
     String reference = text(input, "ref", 1024, true);
     // These are inert references. The secrets module performs canonical parsing and store binding on confirmation.
@@ -292,7 +307,42 @@ public class ConnectionImportFiles {
     if (source.equals("vault-dynamic") && !reference.matches("vault://[^?#]+/creds/[^/?#]+")) {
       throw invalid("Dynamic credentials require a Vault credentials role reference.");
     }
-    return new StagedSecret(source, null, reference, text(input, "store", 128, false), null, null, json);
+    return new StagedSecret(source, null, reference, text(input, "store", 128, false), null, null, json, null);
+  }
+
+  /**
+   * The file a credential is read from when it is exactly the file the review showed. A path that leads through a
+   * symbolic link, in any of its folders, names another file than the one the person read there (a folder of the
+   * analyzed repository may be a link to anywhere), so the review shows the real path and the read requires the path
+   * to still be it. And nothing in GateRook's own home is a credential source: its keyset and database are what the
+   * credentials are protected with.
+   *
+   * @throws IOException when the file isn't there
+   */
+  private static Path reviewedFile(Path file, Path home) throws IOException {
+    Path real = file.toRealPath();
+    if (!real.equals(file)) {
+      throw invalid("A credential file's path leads through a symbolic link that the review didn't show. Start a "
+          + "new import that names the file by its real path.");
+    }
+    if (inside(real, home)) throw ownFile();
+    return real;
+  }
+
+  /** Whether a path lies in GateRook's home, as the home is named or as its links resolve. */
+  private static boolean inside(Path file, Path home) {
+    if (home == null) return false;
+    Path named = home.toAbsolutePath().normalize();
+    if (file.startsWith(named)) return true;
+    try {
+      return file.startsWith(home.toRealPath());
+    } catch (IOException e) {
+      return false;
+    }
+  }
+
+  private static ProblemException ownFile() {
+    return invalid("GateRook's own files are never a credential source.");
   }
 
   private Path path(String id) {

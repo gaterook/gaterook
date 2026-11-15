@@ -68,11 +68,24 @@ describe('code block display format', () => {
     expect(view.element.querySelector<HTMLInputElement>('input[value="pretty"]')!.checked).toBe(true);
   });
 
+  it('formats the JSON body of an HTTP request, keeps its request line and headers, and says so', () => {
+    const head = 'POST https://billing.example.test/v1/refunds\nContent-Type: application/json\n\n';
+    const view = render(head + '{"order_id":48213,"amount":1999}', true, 'http');
+    expect(view.code()).toBe(head + '{\n  "order_id": 48213,\n  "amount": 1999\n}');
+    expect(view.element.querySelector('[role="region"]')!.getAttribute('aria-label')).toBe('Request (pretty JSON body)');
+    expect(view.element.querySelector('button')!.textContent).toContain('request (pretty JSON body)');
+    view.select('original');
+    expect(view.code()).toBe(head + '{"order_id":48213,"amount":1999}');
+    expect(view.element.querySelector('[role="region"]')!.getAttribute('aria-label')).toBe('Request');
+  });
+
   it('offers no formatting switch for unsupported, invalid, unchanged or non-opted-in text', () => {
     for (const [text, pretty, language] of [
       ['SELECT id FROM orders', true, 'sql'],
       ['{"unfinished":', true, 'json'],
       ['{\n  "id": 1\n}', true, 'json'],
+      ['GET https://billing.example.test/v1/refunds\nAccept: application/json', true, 'http'],
+      ['POST https://billing.example.test/v1/refunds\nContent-Type: text/plain\n\nduplicate charge', true, 'http'],
       [original, false, 'json'],
     ] as const) {
       const view = render(text, pretty, language);
@@ -90,6 +103,41 @@ describe('code block display format', () => {
     expect(view.element.querySelector('button')).toBeNull();
     view.select('original');
     expect(view.code()).toBe(original);
+  });
+
+  it('shows a hidden character of plain text as a named escape, so it cannot reorder what is read', async () => {
+    const write = vi.fn().mockResolvedValue(true);
+    TestBed.configureTestingModule({ providers: [{ provide: ClipboardWriter, useValue: { write } }] });
+    const view = render('connection refused: db\u202Elanretni.ved\u202C:5432\u200B', false, '');
+    const marks = [...view.element.querySelectorAll('.gw-tok-invisible')];
+    expect(marks.map((m) => [m.textContent, m.getAttribute('title')])).toEqual([
+      ['‹U+202E›', 'U+202E right-to-left override'],
+      ['‹U+202C›', 'U+202C pop directional formatting'],
+      ['‹U+200B›', 'U+200B zero width space'],
+    ]);
+    expect(view.code()).toBe('connection refused: db‹U+202E›lanretni.ved‹U+202C›:5432‹U+200B›');
+    expect(view.element.textContent).not.toMatch(/[\u202A-\u202E\u200B]/);
+    // Copy copies what is seen, as for the server's segments.
+    view.element.querySelector<HTMLButtonElement>('button')!.click();
+    await view.fixture.whenStable();
+    expect(write).toHaveBeenLastCalledWith(view.code());
+  });
+
+  it('leaves the layout and the letters of plain text as they are', () => {
+    const text = '{\n\t"name": "Ёжик",\n\t"city": "東京"  \n}';
+    const view = render(text, false, 'json');
+    expect(view.code()).toBe(text);
+    expect(view.element.querySelector('.gw-tok-invisible, .gw-tok-confusable')).toBeNull();
+  });
+
+  it('draws the server\'s segments as they are, without inspecting them again', () => {
+    const view = render();
+    view.fixture.componentRef.setInput('segments', [{ t: 'text', v: 'SELECT 1  ' }, { t: 'confusable', v: 'о' }]);
+    view.fixture.componentRef.setInput('language', 'sql');
+    view.fixture.detectChanges();
+    expect(view.code()).toBe('SELECT 1  о');
+    expect(view.element.querySelector('.gw-tok-invisible')).toBeNull();
+    expect(view.element.querySelector('.gw-tok-confusable')!.textContent).toBe('о');
   });
 
   it('gives each block an independent native radio group controlling its own code', () => {

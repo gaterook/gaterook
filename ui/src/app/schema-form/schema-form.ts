@@ -267,11 +267,13 @@ export class SchemaForm {
 
   /**
    * A text field a reference may fill (`vault://kv/prod/db#username`), as the core reads them: not a field with a
-   * unit, a list of options or a file picker, and never one that says where the credentials go (a host, a URL).
+   * unit, a list of options or a file picker, never one that says where the credentials go (a host, a URL, a proxy),
+   * and never one only the person sets (a trusted host key, a pinned account).
    */
   textReferable(node: SchemaNode): boolean {
     return node.kind === 'text' && !node.unit && !node.optionsFrom && !isTargetKey(node.key)
-      && node.schema['x-file-picker'] === undefined && node.schema['x-local-path'] !== true;
+      && node.schema['x-file-picker'] === undefined && node.schema['x-local-path'] !== true
+      && node.schema['x-person-only'] !== true;
   }
 
   /**

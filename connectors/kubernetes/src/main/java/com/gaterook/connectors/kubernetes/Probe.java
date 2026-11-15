@@ -64,7 +64,7 @@ final class Probe {
           + "or the kubeconfig user." : "The API server answered /version with " + e.code + ": " + e.getMessage(),
           checks, started);
     } catch (ConnectorException e) {
-      return failure("k8s.unreachable", e.getMessage(), checks, started);
+      return failure(code(e, "k8s.unreachable"), e.getMessage(), checks, started);
     }
     String gitVersion = version.path("gitVersion").asString("unknown");
     checks.add(new Check("version", true, latency, gitVersion + " · " + version.path("platform").asString("")));
@@ -198,6 +198,18 @@ final class Probe {
       result = result.withHint(h);
     }
     return result;
+  }
+
+  /**
+   * The error code of a failed test: an address GateRook refuses to connect to is neither a wrong form nor an API
+   * server that is down, and a proxy that doesn't resolve is the latter.
+   */
+  static String code(ConnectorException e, String otherwise) {
+    return switch (e.kind()) {
+      case DENIED -> "k8s.refused";
+      case RESOURCE_UNAVAILABLE -> "k8s.unreachable";
+      default -> otherwise;
+    };
   }
 
   /** {@code /version} only: cheap enough for every few minutes. */

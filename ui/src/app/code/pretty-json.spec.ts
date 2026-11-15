@@ -1,6 +1,7 @@
 import { ActionSegment } from '../core/api/approvals.api';
 import { textSegments } from './code-lines';
-import { prettyJsonSegments } from './pretty-json';
+import { prettyActionSegments, prettyJsonSegments, repeatedJsonKeys } from './pretty-json';
+import { escapeOf } from './unicode';
 
 const format = (source: string) => prettyJsonSegments(textSegments(source));
 const text = (segments: readonly ActionSegment[] | null) =>
@@ -190,5 +191,161 @@ describe('display-only JSON formatting', () => {
     const source =
       '['.repeat(64) + Array.from({ length: 9_000 }, () => '0').join(',') + ']'.repeat(64);
     expect(format(source)).toBeNull();
+  });
+});
+
+describe('display-only formatting of an HTTP request', () => {
+  const head = 'POST https://billing.example.test/v1/refunds\nContent-Type: application/json\nAuthorization: ‹masked›\n\n';
+  const formatHttp = (source: string) => prettyActionSegments(textSegments(source), 'http');
+
+  it('formats the JSON body and leaves the request line and headers as they are', () => {
+    expect(text(formatHttp(head + '{"order_id":48213,"items":[1,2]}'))).toBe(
+      head + '{\n  "order_id": 48213,\n  "items": [\n    1,\n    2\n  ]\n}',
+    );
+    expect(text(formatHttp(head.replaceAll('\n', '\r\n') + '[{"id":1}]'))).toBe(
+      head.replaceAll('\n', '\r\n') + '[\n  {\n    "id": 1\n  }\n]',
+    );
+  });
+
+  it('keeps the marks of the headers and of the body, whole and in place', () => {
+    const segments: ActionSegment[] = [
+      { t: 'text', v: 'POST https://billing.example.test/v1/' },
+      { t: 'confusable', v: 'а' },
+      { t: 'text', v: 'pi\nContent-Type: application/json\n\n{"note":"a' },
+      { t: 'invisible', v: '‹U+202E›' },
+      { t: 'text', v: 'b"}' },
+    ];
+    const formatted = prettyActionSegments(segments, 'http')!;
+    expect(text(formatted)).toBe(
+      'POST https://billing.example.test/v1/аpi\nContent-Type: application/json\n\n{\n  "note": "a‹U+202E›b"\n}',
+    );
+    expect(formatted.filter((segment) => segment.t !== 'text')).toEqual([segments[1], segments[3]]);
+    expect(formatted).toContain(segments[1]);
+    expect(formatted).toContain(segments[3]);
+  });
+
+  it('offers nothing without a body, for a body that is not one JSON object or array, or for another language', () => {
+    for (const source of [
+      'GET https://billing.example.test/v1/refunds\nAccept: application/json',
+      head,
+      head + 'amount=10&currency=EUR',
+      head + '{"index":{}}\n{"field":1}\n',
+      head + '"text"',
+    ]) {
+      expect(formatHttp(source), source).toBeNull();
+    }
+    expect(prettyActionSegments(textSegments('{"a":1}'), 'yaml')).toBeNull();
+    expect(prettyActionSegments(textSegments('{"a":1}'), null)).toBeNull();
+    expect(text(prettyActionSegments(textSegments('{"a":1}'), 'JSON'))).toBe('{\n  "a": 1\n}');
+  });
+
+  it('falls back when the blank line before the body is inside a mark', () => {
+    const segments: ActionSegment[] = [
+      { t: 'text', v: 'POST https://billing.example.test/v1/refunds' },
+      { t: 'invisible', v: '\n\n{' },
+      { t: 'text', v: '"a":1}' },
+    ];
+    expect(prettyActionSegments(segments, 'http')).toBeNull();
+  });
+});
+
+describe('repeated keys of a JSON action', () => {
+  const keys = (source: string, language = 'json') => repeatedJsonKeys(textSegments(source), language);
+
+  it('names a key that one object holds more than once, with how many times, in reading order', () => {
+    expect(keys('{"amount":10,"currency":"EUR","amount":900}')).toEqual([{ spellings: ['"amount"'], times: 2 }]);
+    expect(keys('{"x":1,"y":{"z":1,"z":2},"x":2,"x":3}')).toEqual([
+      { spellings: ['"z"'], times: 2 },
+      { spellings: ['"x"'], times: 3 },
+    ]);
+    expect(keys('[{"id":1,"id":2},{"id":3}]')).toEqual([{ spellings: ['"id"'], times: 2 }]);
+  });
+
+  it('does not take the same key in different objects, or a value, for a repeated key', () => {
+    expect(keys('{"a":1,"b":{"a":2},"c":[{"a":3},{"a":4}]}')).toEqual([]);
+    expect(keys('{"id":1,"ID":2,"name":"id","list":["id","id"]}')).toEqual([]);
+    expect(keys('{"__proto__":1,"constructor":2,"toString":3}')).toEqual([]);
+  });
+
+  it('compares keys as a parser reads them and gives every spelling as the text writes it', () => {
+    expect(keys(String.raw`{"id":1,"\u0069d":2}`)).toEqual([{ spellings: ['"id"', String.raw`"\u0069d"`], times: 2 }]);
+    expect(keys(String.raw`{"a\/b":1,"a/b":2,"a\/b":3}`)).toEqual([
+      { spellings: [String.raw`"a\/b"`, '"a/b"'], times: 3 },
+    ]);
+  });
+
+  it('reads the JSON body of an HTTP request, and no other language', () => {
+    const request = 'POST https://billing.example.test/v1/refunds\nContent-Type: application/json\n\n{"amount":10,"amount":900}';
+    expect(keys(request, 'http')).toEqual([{ spellings: ['"amount"'], times: 2 }]);
+    expect(keys('GET https://billing.example.test/v1/refunds\nAccept: application/json', 'http')).toEqual([]);
+    expect(keys('{"amount":10,"amount":900}', 'sql')).toEqual([]);
+    expect(repeatedJsonKeys(textSegments('{"amount":10,"amount":900}'), null)).toEqual([]);
+  });
+
+  it('reads keys across segment boundaries and marks', () => {
+    const segments: ActionSegment[] = [
+      { t: 'text', v: '{"na' },
+      { t: 'confusable', v: 'м' },
+      { t: 'text', v: 'e":1,"na' },
+      { t: 'confusable', v: 'м' },
+      { t: 'text', v: 'e":2,"name":3}' },
+    ];
+    expect(repeatedJsonKeys(segments, 'json')).toEqual([{ spellings: ['"naмe"'], times: 2 }]);
+  });
+
+  describe('with whitespace between the tokens that the review shows as an escape', () => {
+    const shown = (v: string): ActionSegment => ({ t: 'text', v });
+    const hidden = (cp: number): ActionSegment => ({ t: 'invisible', v: escapeOf(cp) });
+    const TAB = 0x09;
+    const SPACE = 0x20;
+    const CR = 0x0d;
+
+    it('still finds them: a body indented with tabs, a space at the end of a line, a lone carriage return', () => {
+      const samples: ActionSegment[][] = [
+        [shown('{\n'), hidden(TAB), shown('"amount": 10,\n'), hidden(TAB), shown('"amount": 900\n}')],
+        [shown('{"amount":10,'), hidden(SPACE), shown('\n"amount":900}')],
+        [shown('{"amount":10,"amount":900}'), hidden(SPACE), hidden(SPACE)],
+        [shown('{"amount":10,'), hidden(CR), shown('"amount":900}')],
+        [hidden(TAB), shown('{"amount"'), hidden(TAB), shown(':10,"amount":'), hidden(TAB), shown('900}')],
+      ];
+      for (const segments of samples) {
+        // The Pretty view has nothing to offer: formatting would move a mark.
+        expect(prettyJsonSegments(segments)).toBeNull();
+        expect(repeatedJsonKeys(segments, 'json')).toEqual([{ spellings: ['"amount"'], times: 2 }]);
+      }
+      const body: ActionSegment[] = [shown('POST https://billing.example.test/v1/refunds\n\n{'), hidden(TAB), shown('"amount":10,"amount":900}')];
+      expect(prettyActionSegments(body, 'http')).toBeNull();
+      expect(repeatedJsonKeys(body, 'http')).toEqual([{ spellings: ['"amount"'], times: 2 }]);
+    });
+
+    it('keeps an escape inside a string as part of the name, where it is no whitespace', () => {
+      // The same name with a tab in it, twice; neither "ab" nor "a b" is that name.
+      const inKey: ActionSegment[] = [
+        shown('{"a'), hidden(TAB), shown('b":1,'), hidden(TAB), shown('"a'), hidden(TAB), shown('b":2,"ab":3,"a b":4}'),
+      ];
+      expect(repeatedJsonKeys(inKey, 'json')).toEqual([{ spellings: ['"a‹U+0009›b"'], times: 2 }]);
+      // A quote after a backslash doesn't end the string: the tab after it is still inside the name.
+      const afterQuote: ActionSegment[] = [shown(String.raw`{"k\"`), hidden(TAB), shown(String.raw`":1,"k\" ":2}`)];
+      expect(repeatedJsonKeys(afterQuote, 'json')).toEqual([]);
+      // A quote after two backslashes does: the tab after it is between two members.
+      const afterBackslash: ActionSegment[] = [shown(String.raw`{"k\\":1,`), hidden(TAB), shown(String.raw`"k\\":2}`)];
+      expect(repeatedJsonKeys(afterBackslash, 'json')).toEqual([{ spellings: [String.raw`"k\\"`], times: 2 }]);
+    });
+
+    it('takes no text for JSON because of it', () => {
+      // An escape inside a number or a word leaves no JSON, whatever it stands for.
+      expect(repeatedJsonKeys([shown('{"a":1'), hidden(TAB), shown('2,"a":3}')], 'json')).toEqual([]);
+      expect(repeatedJsonKeys([shown('{"a":tr'), hidden(TAB), shown('ue,"a":3}')], 'json')).toEqual([]);
+      expect(repeatedJsonKeys([shown('{"a":1,'), hidden(TAB), shown('"a":2')], 'json')).toEqual([]);
+    });
+  });
+
+  it('stays quiet where the text is not JSON', () => {
+    for (const source of ['', '"a"', '{"a":1,"a":', '{"a":1,"a":2}{}', '{a:1,a:2}']) {
+      expect(keys(source), source).toEqual([]);
+    }
+    expect(keys('{"a":1,"a":2,"v":"' + 'x'.repeat(256 * 1024) + '"}')).toEqual([]);
+    expect(keys('['.repeat(64) + '{"a":1,"a":2}' + ']'.repeat(64))).toEqual([]);
+    expect(keys('['.repeat(63) + '{"a":1,"a":2}' + ']'.repeat(63))).toHaveLength(1);
   });
 });

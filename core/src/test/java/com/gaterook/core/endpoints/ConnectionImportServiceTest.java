@@ -24,6 +24,7 @@ import com.gaterook.core.platform.LocalListener;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.LinkedHashMap;
@@ -510,6 +511,25 @@ class ConnectionImportServiceTest {
     assertThat(service.open(session.id(), "ep-source", "caller").path("count").asInt()).isEqualTo(1);
     verify(events, times(2)).publish(eq("ui.open"), any());
     verifyNoInteractions(connections, wiring);
+  }
+
+  /**
+   * Nobody asks about an abandoned import again, so nothing that only runs on a request would drop it: the service's
+   * own timer does, with the private file and the staged values.
+   */
+  @Test
+  void anAbandonedSessionIsDroppedAtItsEndWithoutAnotherRequest() {
+    service.sweepEvery(Duration.ofMillis(20));
+    try {
+      var abandoned = start();
+      verify(files, never()).delete(abandoned.id());
+
+      when(clock.instant()).thenReturn(NOW.plus(ConnectionImportService.LIFETIME));
+
+      verify(files, org.mockito.Mockito.timeout(5_000)).delete(abandoned.id());
+    } finally {
+      service.close();
+    }
   }
 
   @Test

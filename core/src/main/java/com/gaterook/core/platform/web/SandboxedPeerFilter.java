@@ -12,9 +12,9 @@ import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.LongPredicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -26,9 +26,12 @@ import org.slf4j.LoggerFactory;
  * come from any address of 127.0.0.0/8, which any process can bind and connect from, written as IPv4 or as an
  * IPv4-mapped IPv6 address; the core's listeners are bound to 127.0.0.1, so none comes from {@code ::1}. The Electron
  * app, a tunnel agent and other programs' sandboxed processes (a browser's) aren't refused: medium, or not the core's.
- * A peer that can't be identified is let through to the usual checks, and so is a process whose parent ended before
- * it connected (Windows keeps no lineage beyond a live parent): a residual of this filter. Elsewhere the filter does
- * nothing: the OS sandboxes close the ports there.
+ * Windows keeps no lineage beyond a live parent, so a sandboxed process whose parent ended can't be traced to the
+ * core any more: it is refused as well when every process between it and the break runs below medium integrity, as
+ * a process the core sandboxes and everything that process starts do (a token can't raise its own level), while
+ * another program's sandboxed process hangs on its own living medium parent (a browser's on the browser). A peer
+ * that can't be identified is let through to the usual checks. Elsewhere the filter does nothing: the OS sandboxes
+ * close the ports there.
  */
 final class SandboxedPeerFilter implements Filter {
 
@@ -48,11 +51,14 @@ final class SandboxedPeerFilter implements Filter {
 
     /** The integrity level RID of {@code pid}, 0 for an AppContainer, -1 unknown. */
     int level(long pid);
+
+    /** The live parent of {@code pid}; empty when it ended, was never known, or {@code pid} is gone. */
+    OptionalLong parent(long pid);
   }
 
   private final boolean active;
   private final Peers peers;
-  private final LongPredicate descendsFromCore;
+  private final long core;
   private final Set<Long> reported = ConcurrentHashMap.newKeySet();
 
   SandboxedPeerFilter() {
@@ -66,13 +72,20 @@ final class SandboxedPeerFilter implements Filter {
       public int level(long pid) {
         return NativeOs.integrityLevel(pid);
       }
-    }, SandboxedPeerFilter::descendsFromThisProcess);
+
+      @Override
+      public OptionalLong parent(long pid) {
+        Optional<ProcessHandle> parent = ProcessHandle.of(pid).flatMap(ProcessHandle::parent);
+        return parent.isPresent() ? OptionalLong.of(parent.get().pid()) : OptionalLong.empty();
+      }
+    }, ProcessHandle.current().pid());
   }
 
-  SandboxedPeerFilter(boolean active, Peers peers, LongPredicate descendsFromCore) {
+  /** @param core the pid of this core */
+  SandboxedPeerFilter(boolean active, Peers peers, long core) {
     this.active = active;
     this.peers = peers;
-    this.descendsFromCore = descendsFromCore;
+    this.core = core;
   }
 
   @Override
@@ -98,7 +111,7 @@ final class SandboxedPeerFilter implements Filter {
     }
     int level = peers.level(pid);
     // The level first: it is cheap, and a medium peer (the app, a tunnel agent) never needs its parents walked.
-    if (level < 0 || level >= MEDIUM_RID || !descendsFromCore.test(pid)) {
+    if (level < 0 || level >= MEDIUM_RID || !sandboxedByCore(pid)) {
       return false;
     }
     if (reported.add(pid)) {
@@ -123,16 +136,31 @@ final class SandboxedPeerFilter implements Filter {
     }
   }
 
-  /** Whether {@code pid} has this process among its parents. */
-  static boolean descendsFromThisProcess(long pid) {
-    long self = ProcessHandle.current().pid();
-    Optional<ProcessHandle> p = ProcessHandle.of(pid);
-    for (int i = 0; i < MAX_ANCESTORS && p.isPresent(); i++) {
-      p = p.get().parent();
-      if (p.isPresent() && p.get().pid() == self) {
+  /**
+   * Whether a peer below medium integrity is one the core sandboxes: the core is among its living parents, or its
+   * lineage breaks (a parent that ended) before any parent at medium integrity or above. Such an orphan was started
+   * by a process that ran sandboxed too, and nothing shows whose it was; another program's sandboxed process has a
+   * living parent at medium (the browser, the app that started it), and from there on only the core itself counts.
+   */
+  private boolean sandboxedByCore(long pid) {
+    long current = pid;
+    boolean belowMedium = true;
+    for (int i = 0; i < MAX_ANCESTORS; i++) {
+      OptionalLong parent = peers.parent(current);
+      if (parent.isEmpty()) {
+        return belowMedium;
+      }
+      current = parent.getAsLong();
+      if (current == core) {
         return true;
       }
+      if (belowMedium) {
+        int level = peers.level(current);
+        // An unreadable parent (a system service) isn't one of the sandbox's own processes either.
+        belowMedium = level >= 0 && level < MEDIUM_RID;
+      }
     }
-    return false;
+    // Deeper than any real tree: still inside the sandbox when nothing above was medium.
+    return belowMedium;
   }
 }

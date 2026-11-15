@@ -279,6 +279,14 @@ public final class SshLogsConnector implements Connector {
               }
             }
             SshLogFiles.directory(opened.sftp(), settings.root(), ctx);
+            // Reading and searching run commands the login shell must read the POSIX way: listing alone hides that.
+            try {
+              LoginShell.require(opened.session(), ctx.remaining(), ctx, "Reading a log",
+                  settings.ssh().target().username());
+            } catch (SshExec.ChannelRefused e) {
+              throw ConnectorException.unavailable("The SSH server refused the command channel that log reads use. "
+                  + "Try again shortly.", e);
+            }
           }
           details.put("root", settings.root()).put("selectedFiles", settings.allowedFiles().size());
         }

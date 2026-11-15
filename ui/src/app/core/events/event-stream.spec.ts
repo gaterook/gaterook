@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { DesktopBridge } from '../desktop/desktop-bridge';
 import { EVENT_STREAM_FETCH, EventStream, STREAM_SILENCE_MS } from './event-stream';
 
 /** A fetch whose every call opens a stream the test writes to and ends. */
@@ -50,6 +51,99 @@ describe('EventStream across core restarts', () => {
     expect(server.calls.length).toBe(3);
     expect(server.calls[2].headers['Last-Event-ID']).toBeUndefined();
     expect(events.reopened()).toBe(1);
+    events.stop();
+    vi.useRealTimers();
+    await tick();
+  });
+});
+
+describe('EventStream over the desktop relay', () => {
+  /** Electron's main relaying the core's events over IPC: the test delivers them through `relay.deliver`. */
+  function desktopRelay() {
+    const relay = { deliver: null as ((type: string, data: unknown, id: string | null) => void) | null, stop: vi.fn() };
+    const desktop: Partial<DesktopBridge> = {
+      available: true,
+      onEvent: (cb) => {
+        relay.deliver = cb;
+        return relay.stop;
+      },
+    };
+    return { relay, desktop };
+  }
+
+  it('stays connected once the relay takes over a response that cannot be streamed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { relay, desktop } = desktopRelay();
+    // The app:// protocol answered, without a body to read.
+    const fetchFn = vi.fn(() => Promise.resolve(new Response(null, { status: 200 })));
+    TestBed.configureTestingModule({
+      providers: [{ provide: EVENT_STREAM_FETCH, useValue: fetchFn }, { provide: DesktopBridge, useValue: desktop }],
+    });
+    const events = TestBed.inject(EventStream);
+    const seen: unknown[] = [];
+    events.on('approval.requested', (d) => seen.push(d));
+
+    events.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events.connected()).toBe(true);
+    expect(events.failing()).toBe(0);
+    relay.deliver!('approval.requested', { id: 'ap_aaaaaaaaaaaa' }, '7');
+    expect(seen).toEqual([{ id: 'ap_aaaaaaaaaaaa' }]);
+
+    // The relay is the stream from now on: nothing is fetched again, and no watchdog drops it.
+    await vi.advanceTimersByTimeAsync(STREAM_SILENCE_MS * 2);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(events.connected()).toBe(true);
+
+    events.stop();
+    expect(relay.stop).toHaveBeenCalledTimes(1);
+    expect(events.connected()).toBe(false);
+    vi.useRealTimers();
+    await tick();
+  });
+
+  it('stays connected, and no longer failing, once the relay takes over after the fetch kept failing', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { relay, desktop } = desktopRelay();
+    const fetchFn = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')));
+    TestBed.configureTestingModule({
+      providers: [{ provide: EVENT_STREAM_FETCH, useValue: fetchFn }, { provide: DesktopBridge, useValue: desktop }],
+    });
+    const events = TestBed.inject(EventStream);
+
+    events.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events.connected()).toBe(false);
+    expect(events.failing()).toBe(1);
+    // Three attempts fail (after 4 s, then 8 s more); the fourth, 16 s later, gives way to the relay.
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(events.failing()).toBe(3);
+    expect(relay.deliver).toBeNull();
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+    expect(relay.deliver).not.toBeNull();
+    expect(events.connected()).toBe(true);
+    expect(events.failing()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(STREAM_SILENCE_MS * 2);
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+    expect(events.connected()).toBe(true);
+    events.stop();
+    vi.useRealTimers();
+    await tick();
+  });
+
+  it('keeps trying to fetch in a browser, where there is no relay', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const fetchFn = vi.fn(() => Promise.resolve(new Response(null, { status: 200 })));
+    TestBed.configureTestingModule({ providers: [{ provide: EVENT_STREAM_FETCH, useValue: fetchFn }] });
+    const events = TestBed.inject(EventStream);
+    events.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events.connected()).toBe(false);
+    expect(events.failing()).toBe(1);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
     events.stop();
     vi.useRealTimers();
     await tick();

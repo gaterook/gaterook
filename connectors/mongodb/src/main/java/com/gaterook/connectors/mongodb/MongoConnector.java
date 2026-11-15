@@ -70,6 +70,12 @@ import tools.jackson.databind.node.ObjectNode;
  */
 public final class MongoConnector implements Connector {
 
+  static {
+    // Before any call, test or health check, which would otherwise initialize the driver's codec classes from two
+    // threads at once and could leave both waiting for each other.
+    BsonClasses.ready();
+  }
+
   public static final String TYPE = "mongodb";
 
   private static final List<String> TOOLS = List.of(MongoTools.FIND, MongoTools.AGGREGATE,

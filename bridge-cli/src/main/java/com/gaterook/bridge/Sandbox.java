@@ -24,9 +24,10 @@ import java.util.TreeSet;
 import java.util.stream.IntStream;
 
 /**
- * {@code gw-bridge sandbox-exec [--ro <path>]… [--rw <path>]… [--deny-tcp <port>]… [--no-defaults]
- * [--allow-unsandboxed] [--appcontainer] -- <command> [args…]} (ARCHITECTURE.md §7.5): starts an MCP server, or
- * anything the core runs on the person's behalf, confined to what it needs. On Linux (Landlock, kernel 5.13 or later) the bridge restricts
+ * {@code gw-bridge sandbox-exec [--ro <path>]… [--rw <path>]… [--deny-tcp <port>]… [--moved <folder> <path>]…
+ * [--no-defaults] [--allow-unsandboxed] [--appcontainer] -- <command> [args…]} (ARCHITECTURE.md §7.5): starts an MCP
+ * server, or anything the core runs on the person's behalf, confined to what it needs. On Linux (Landlock, kernel 5.13
+ * or later) the bridge restricts
  * itself — {@code PR_SET_NO_NEW_PRIVS}, a Landlock ruleset that reads only the {@code --ro} paths and writes only the
  * {@code --rw} paths — and then {@code execve}s the command, which inherits the restriction and can't lift it. The
  * rest of {@code $HOME}, GateRook's data included, can't be opened.
@@ -49,7 +50,11 @@ import java.util.stream.IntStream;
  * …) ({@link Closed}; a read-only path elsewhere in the person's home, such as an nvm tree or a tool's environment in
  * {@code ~/.local/share}, is opened): such a {@code --ro} path is left
  * out and said on stderr, such a {@code --rw} path refused (exit 3) on every system. A writable path may lie in
- * GateRook's home or in its folder of all work folders, wherever that lies, where the work folders are.
+ * GateRook's home or in its folder of all work folders, wherever that lies, where the work folders are. The
+ * {@link #DENIED} paths are named by their usual place in the home; {@code --moved <folder> <path>} says that the
+ * person keeps a folder of the home at another path ({@code CODEX_HOME} for {@code .codex}, {@code XDG_CONFIG_HOME}
+ * for {@code .config}, as the core's environment has them: the command's own names its work folder as its home), and
+ * what is closed in that folder is closed there too ({@link Closed#moved}).
  *
  * <p>On macOS the command runs under {@code sandbox-exec} with a profile that denies reading GateRook's home, its
  * folder of all work folders (also where a link at {@code mcp} leads), the usual credential folders and the configs of
@@ -58,7 +63,8 @@ import java.util.stream.IntStream;
  * the person's own tools, written from inside, would run unconfined later. Nor may it have anything outside the
  * sandbox act for it: it can't open applications, scripts or documents through Launch Services, send Apple events,
  * write preferences, signal a process outside its sandbox, or connect to a Unix socket other than the system's
- * resolver and its own folders' (a container command-line tool also reaches its engine's) ({@link #macProfile}).
+ * resolver and its own folders' (a container command-line tool also reaches its engine's), and it reaches no
+ * pasteboard: neither what the person copied nor what they paste next is its to have ({@link #macProfile}).
  * The core gives a server its work folder as {@code HOME}, so {@code npx} and {@code uvx} keep their caches there.
  * Reading is open there except for the denied paths, so {@code --ro} adds nothing; {@code --no-defaults} can't be
  * honored and is refused with exit 4 unless {@code --allow-unsandboxed}. Seatbelt judges the path a link leads to, and
@@ -72,7 +78,8 @@ import java.util.stream.IntStream;
  * a job that ends it with the bridge ({@link WindowsSandbox}), or, with
  * {@code --appcontainer}, in an AppContainer of its work folder that the bridge creates it in
  * ({@link WindowsAppContainer}); {@code --ro} and
- * {@code --deny-tcp} need nothing there (the core refuses its sandboxed processes' connections itself). Elsewhere, or
+ * {@code --deny-tcp} need nothing there (the core refuses its sandboxed processes' connections itself), and
+ * {@code --moved} changes nothing there (low integrity closes no reading of the account's files). Elsewhere, or
  * when Landlock is unavailable, it refuses with exit 4, unless {@code --allow-unsandboxed} says to run it as it is (the
  * core then shows "Not sandboxed on this system"). Exit codes: 3 wrong arguments, 4 no sandbox, 126/127 the command
  * can't run.
@@ -130,10 +137,11 @@ final class Sandbox {
 
   /**
    * The parsed command line; {@code deniedPorts} ascending. {@code appContainer}: on Windows, the command in an
-   * AppContainer instead of at low integrity ({@link WindowsAppContainer}); ignored elsewhere.
+   * AppContainer instead of at low integrity ({@link WindowsAppContainer}); ignored elsewhere. {@code moved}: the
+   * folders of the home that the person keeps elsewhere, by their name in the home ({@link Closed#moved}).
    */
   record Request(List<String> readOnly, List<String> readWrite, Set<Integer> deniedPorts, boolean defaults,
-      boolean allowUnsandboxed, boolean appContainer, List<String> command) {}
+      boolean allowUnsandboxed, boolean appContainer, Map<String, String> moved, List<String> command) {}
 
   private Sandbox() {}
 
@@ -141,6 +149,7 @@ final class Sandbox {
     List<String> ro = new ArrayList<>();
     List<String> rw = new ArrayList<>();
     Set<Integer> ports = new TreeSet<>();
+    Map<String, String> moved = new java.util.LinkedHashMap<>();
     boolean defaults = true;
     boolean allow = false;
     boolean appContainer = false;
@@ -154,13 +163,22 @@ final class Sandbox {
             throw new IllegalArgumentException("sandbox-exec needs a command after --");
           }
           return new Request(List.copyOf(ro), List.copyOf(rw), Collections.unmodifiableSet(ports), defaults, allow,
-              appContainer, command);
+              appContainer, Collections.unmodifiableMap(moved), command);
         }
         case "--ro", "--rw" -> {
           if (i + 1 >= args.size()) {
             throw new IllegalArgumentException(a + " needs a path");
           }
           (a.equals("--ro") ? ro : rw).add(args.get(++i));
+        }
+        case "--moved" -> {
+          String folder = i + 1 < args.size() ? args.get(++i) : "";
+          String to = i + 1 < args.size() ? args.get(++i) : "";
+          if (folder.isBlank() || folder.startsWith("/") || List.of(folder.split("/")).contains("..")
+              || !Path.of(to).isAbsolute()) {
+            throw new IllegalArgumentException("--moved needs a folder of the home and the path it is kept at");
+          }
+          moved.put(folder, to);
         }
         case "--deny-tcp" -> {
           String port = i + 1 < args.size() ? args.get(++i) : "";
@@ -185,10 +203,11 @@ final class Sandbox {
     } catch (IllegalArgumentException e) {
       err.println(e.getMessage());
       err.println("usage: gw-bridge sandbox-exec [--ro <path>]… [--rw <path>]… [--deny-tcp <port>]… "
-          + "[--no-defaults] [--allow-unsandboxed] [--appcontainer] -- <command> [args…]");
+          + "[--moved <folder> <path>]… [--no-defaults] [--allow-unsandboxed] [--appcontainer] -- <command> "
+          + "[args…]");
       return 3;
     }
-    Closed closed = Closed.of(env);
+    Closed closed = Closed.of(env, r.moved());
     for (String rw : r.readWrite()) {
       String why = closed.refusal(Path.of(rw), true);
       if (why != null) {
@@ -341,8 +360,10 @@ final class Sandbox {
   /**
    * Under the person's home, what the command may neither read nor write: GateRook's earlier home and its desktop
    * app's storage, the credentials of tools and registries, and the configs of the AI apps (GateRook's clients hold a
-   * gateway token or name its grants; Claude Code's, Cursor's and Antigravity's own sign-ins). The plugin host's
-   * profile on macOS denies the same list ({@code HostLauncher.MAC_DENIED}).
+   * gateway token or name its grants; Claude Code's, Cursor's and Antigravity's own sign-ins; VS Code's folder holds
+   * its sign-in to an endpoint, and its MCP configuration whatever token a person wrote there). The plugin host's
+   * profile on macOS denies the same list ({@code HostLauncher.MAC_DENIED}). Where the person keeps one of these
+   * folders elsewhere, the core says so ({@code --moved}, {@link Closed#moved}).
    */
   static final List<String> DENIED = List.of(".mcp-gateway", "Library/Application Support/GateRook",
       ".config/GateRook", ".ssh", ".aws", ".config/gcloud", ".kube", "Library/Keychains", ".docker", ".netrc",
@@ -353,7 +374,7 @@ final class Sandbox {
       "Library/Application Support/ngrok", ".codex", ".cursor", ".gemini", ".claude", ".claude.json",
       ".config/github-copilot", "Library/Application Support/Claude", ".config/Claude",
       "Library/Application Support/Cursor", ".config/Cursor", "Library/Application Support/Antigravity",
-      ".config/Antigravity");
+      ".config/Antigravity", "Library/Application Support/Code", ".config/Code");
 
   /**
    * Under the person's home, the folders many programs keep their files in (the XDG base folders, {@code ~/.local}
@@ -382,6 +403,13 @@ final class Sandbox {
    */
   static final List<String> MAC_CLOSED = List.of("lsopen", "appleevent-send", "user-preference-write");
 
+  /**
+   * The pasteboard server's Mach service, which the macOS profile closes: the clipboard holds what the person copied
+   * last, a password from a password manager or the token GateRook just showed them, and what a command put there
+   * would be pasted elsewhere. The plugin host's profile closes the same ({@code HostLauncher.MAC_PASTEBOARD}).
+   */
+  static final String MAC_PASTEBOARD = "com.apple.pasteboard.1";
+
   /** The system's resolver: a name is looked up through this Unix socket on macOS. */
   static final String MAC_RESOLVER = "/private/var/run/mDNSResponder";
 
@@ -397,13 +425,42 @@ final class Sandbox {
   /**
    * What no grant may open: the person's home (from the account, not {@code HOME}, which the core sets to the work
    * folder), GateRook's home ({@code GW_HOME}, which its shim exports), its folder of all work folders and the
-   * {@link #DENIED} paths in the home.
+   * {@link #DENIED} paths in the home, also where the person keeps their folders instead ({@link #moved}).
    */
   record Closed(Path home, Path gateway, List<Path> credentials) {
 
     static Closed of(Map<String, String> env) {
+      return of(env, Map.of());
+    }
+
+    /** @param moved the folders of the home that the person keeps elsewhere ({@code --moved}) */
+    static Closed of(Map<String, String> env, Map<String, String> moved) {
       Path home = Path.of(System.getProperty("user.home"));
-      return new Closed(home, BrokerClient.home(env), DENIED.stream().map(home::resolve).toList());
+      List<Path> credentials = new ArrayList<>(DENIED.stream().map(home::resolve).toList());
+      credentials.addAll(moved(moved));
+      return new Closed(home, BrokerClient.home(env), List.copyOf(credentials));
+    }
+
+    /**
+     * The {@link #DENIED} paths as they lie where the person keeps a folder of the home instead: the command's own
+     * environment doesn't say, since the core makes its work folder its home, so the core passes what its own says
+     * ({@code CODEX_HOME} for {@code .codex}, {@code XDG_CONFIG_HOME} for {@code .config}). A path that is the folder
+     * lies at the new place, one in the folder lies in it; the usual places stay closed as well.
+     *
+     * @param moved the new place of each folder, by its name in the home
+     */
+    static List<Path> moved(Map<String, String> moved) {
+      List<Path> out = new ArrayList<>();
+      moved.forEach((folder, to) -> {
+        for (String denied : DENIED) {
+          if (denied.equals(folder)) {
+            out.add(Path.of(to));
+          } else if (denied.startsWith(folder + "/")) {
+            out.add(Path.of(to, denied.substring(folder.length() + 1)));
+          }
+        }
+      });
+      return out;
     }
 
     /**
@@ -834,12 +891,13 @@ final class Sandbox {
   /**
    * SBPL: reading as usual, except GateRook's home, its folder of all work folders and the {@link #DENIED} paths (the
    * credentials and the configs of the AI apps: Cursor's and Antigravity's may hold a token, Codex's and Claude's
-   * name grants); writing nowhere but the {@code --rw} paths, the temporary folders and the devices. The rest of the
-   * home stays closed to writes, the caches the person's own tools share included: a login item, a shell profile,
-   * another app's settings, a repository's hooks or a package planted from inside would run unconfined later. The
-   * core gives a server its work folder as {@code HOME}, so {@code npx} and {@code uvx} cache there. The folders
-   * above a {@code --rw} path may be stat-ed, not read: GateRook's home is closed, yet the work folders of its MCP
-   * servers live in it. Later rules win in SBPL, whichever is narrower, so the allows that reopen the work folders
+   * name grants, VS Code's holds its sign-in), also where the person keeps their folders instead
+   * ({@link Closed#moved}); writing nowhere but the {@code --rw} paths, the temporary folders and the devices. The rest
+   * of the home stays closed to writes, the caches the person's own tools share included: a login item, a shell
+   * profile, another app's settings, a repository's hooks or a package planted from inside would run unconfined
+   * later. The core gives a server its work folder as {@code HOME}, so {@code npx} and {@code uvx} cache there. The
+   * folders above a {@code --rw} path may be stat-ed, not read: GateRook's home is closed, yet the work folders of
+   * its MCP servers live in it. Later rules win in SBPL, whichever is narrower, so the allows that reopen the work folders
    * come after the denial, and a {@code --rw} path that would reopen a denied one is refused before
    * ({@link Closed#refusal}). Seatbelt compares {@code subpath} with the canonical path only — a rule for
    * {@code /tmp/x} doesn't stop reading {@code /private/tmp/x} — so a denied path is written as given and as the
@@ -864,9 +922,10 @@ final class Sandbox {
    * person's SSH agent, a container engine, a terminal multiplexer's or an editor's socket would each act for it
    * outside the sandbox. A container command-line tool ({@link #CONTAINER_CLIS}) reaches its engine's socket
    * ({@code containerSockets}), since that is what it is started for. Seatbelt judges a socket by the path it really
-   * has, so a link to another socket opens nothing. Mach services stay open (the keychain daemon and the pasteboard
-   * among them); a hard link in a writable folder to a file elsewhere, and a launchd job, were already refused under
-   * this profile (checked on macOS 27).
+   * has, so a link to another socket opens nothing. The pasteboard server ({@link #MAC_PASTEBOARD}) is closed too:
+   * the clipboard carries what the person copied last, and what a command put there would be pasted elsewhere. The
+   * other Mach services stay open (the keychain daemon among them); a hard link in a writable folder to a file
+   * elsewhere, and a launchd job, were already refused under this profile (checked on macOS 27).
    *
    * <p>The network is open but for the {@code --deny-tcp} ports, which the command may neither connect to nor bind,
    * on every host: Seatbelt takes only {@code *} or {@code localhost} as a host, and a rule for {@code localhost} lets
@@ -933,6 +992,7 @@ final class Sandbox {
       b.append(")\n");
     }
     b.append("(deny ").append(String.join(" ", MAC_CLOSED)).append(")\n");
+    b.append("(deny mach-lookup (global-name ").append(sbplString(MAC_PASTEBOARD)).append("))\n");
     b.append("(deny signal)\n(allow signal (target same-sandbox))\n");
     b.append("(deny network-outbound (remote unix-socket))\n");
     b.append("(allow network-outbound\n  (remote unix-socket (path-literal ").append(sbplString(MAC_RESOLVER))

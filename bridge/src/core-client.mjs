@@ -5,6 +5,13 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 
+/**
+ * The most of an answer the client reads: the core's answers here are a few hundred bytes, and the bridges take no
+ * more than this from the broker either. The answer is held before the core's instance is checked, so without a limit
+ * another program on the core's port could make Electron's main process hold whatever it sends.
+ */
+export const MAX_ANSWER_BYTES = 64 * 1024;
+
 /** X-Gateway-Auth for one request; the reference is the core's platform.LaunchSecret.sign. */
 export function signRequest(launchSecret, method, target, ts = Date.now(), nonce = crypto.randomBytes(16)
   .toString('base64url')) {
@@ -45,7 +52,15 @@ export function createCoreClient({ origin, launchSecret, instanceNonce, timeoutM
           },
         }, (res) => {
           const chunks = [];
-          res.on('data', (c) => chunks.push(c));
+          let size = 0;
+          res.on('data', (c) => {
+            size += c.length;
+            if (size > MAX_ANSWER_BYTES) {
+              req.destroy(Object.assign(new Error('The core\'s answer is too long'), { code: 'core_unavailable' }));
+              return;
+            }
+            chunks.push(c);
+          });
           res.on('end', () => {
             if (instanceNonce && res.headers['x-gateway-instance'] !== instanceNonce) {
               reject(Object.assign(new Error('Another program answers on the core\'s port'), { code: 'core_unavailable' }));

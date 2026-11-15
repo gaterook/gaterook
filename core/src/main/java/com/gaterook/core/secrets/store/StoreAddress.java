@@ -91,25 +91,38 @@ public final class StoreAddress {
    * Judges what a store's address resolves to, right before a request: every address at the address's port, by the
    * rules of {@link #check}, whatever the name. The JDK client resolves the name again when it connects, so this
    * judges the name's answer rather than each connection (ARCHITECTURE.md §9, fixed human-configured clients); the
-   * JVM's address cache normally gives both the same answer. A name that doesn't resolve here is left to the client
-   * or the system proxy, which report it.
+   * JVM's address cache normally gives both the same answer.
+   *
+   * <p>A name without an answer here is refused when the client connects by itself: it would ask again, and nobody
+   * would judge what it was told then. Only a request that a proxy carries may go out with such a name, since the
+   * proxy resolves it and this computer never does.
    *
    * @param address   an address {@link #check} returned
    * @param corePorts the core's listeners
-   * @throws StoreException {@code INVALID} with the address that isn't allowed
+   * @param viaProxy  whether a proxy carries the request and resolves the name in this computer's place
+   * @throws StoreException {@code INVALID} with the address that isn't allowed, {@code UNAVAILABLE} when the name
+   *                        doesn't resolve and no proxy resolves it instead
    */
-  public static void checkResolved(URI address, Set<Integer> corePorts, HostResolver resolver) {
+  public static void checkResolved(URI address, Set<Integer> corePorts, HostResolver resolver, boolean viaProxy) {
     String host = address.getHost();
     int port = address.getPort() > 0 ? address.getPort() : "https".equalsIgnoreCase(address.getScheme()) ? 443 : 80;
     Optional<InetAddress> literal = AddressPolicy.canonicalIp(host);
-    List<InetAddress> resolved;
+    List<InetAddress> resolved = null;
+    UnknownHostException unknown = null;
     try {
       resolved = literal.isPresent() ? List.of(literal.get()) : resolver.resolve(host);
     } catch (UnknownHostException e) {
-      return;
+      unknown = e;
+    }
+    if (resolved == null || resolved.isEmpty()) {
+      if (viaProxy) {
+        return;
+      }
+      throw StoreException.unavailable(host + " doesn't resolve. Check the store's address and the VPN, then test "
+          + "again.", unknown);
     }
     AddressPolicy policy = policy(corePorts);
-    for (InetAddress a : resolved == null ? List.<InetAddress>of() : resolved) {
+    for (InetAddress a : resolved) {
       AddressPolicy.Verdict v = policy.check(host, a, port);
       if (!v.allowed()) {
         throw StoreException.invalid(v.text());

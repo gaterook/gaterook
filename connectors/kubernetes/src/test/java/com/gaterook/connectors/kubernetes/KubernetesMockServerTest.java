@@ -175,13 +175,38 @@ class KubernetesMockServerTest {
   }
 
   @Test
-  void anExecuteWithoutItsClassificationListsTheConnectionsNamespaceOnly() throws Exception {
+  void anExecuteWithoutItsClassificationListsNothing() throws Exception {
     api.json("GET", "/api/v1/namespaces/app-dev/pods", PODS_TABLE.formatted("", "app-dev", "app-dev"));
+    api.json("GET", "/api/v1/namespaces/web/pods", PODS_TABLE.formatted("", "web", "web"));
+    ToolCall all = call("tc_once", "k8s_get", "{\"kind\":\"pods\",\"allNamespaces\":true}");
+    // The policy allows web only; app-dev is the connection's own namespace.
+    connector.classify(all, cfg, policy(Env.DEV, "{\"namespaces\":[\"web\"]}"));
+    run(all, ctx(Env.DEV));
 
-    run(call("k8s_get", "{\"kind\":\"pods\",\"allNamespaces\":true}"), ctx(Env.DEV));
+    // The allowed namespaces are handed out once. A call without them is refused: listing the connection's own
+    // namespace instead would read one this policy doesn't allow.
+    for (ToolCall unknown : List.of(all, call("k8s_get", "{\"kind\":\"pods\",\"allNamespaces\":true}"))) {
+      assertThatThrownBy(() -> run(unknown, ctx(Env.DEV))).isInstanceOfSatisfying(ConnectorException.class, e -> {
+        assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED);
+        assertThat(e.getMessage()).contains("nothing was listed").contains("Call k8s_get again");
+      });
+    }
+    assertThat(api.requests).extracting(FakeApiServer.Request::path).containsExactly("/api/v1/namespaces/web/pods");
+  }
 
-    assertThat(api.requests).extracting(FakeApiServer.Request::path).containsExactly(
-        "/api/v1/namespaces/app-dev/pods");
+  @Test
+  void classificationsDroppedToMakeRoomAreForgottenNotReplaced() {
+    ClassifiedScopes scopes = new ClassifiedScopes();
+    // One more than it keeps: a quarter of the earlier ones make room.
+    for (int i = 0; i <= 4096; i++) {
+      scopes.put("tc_" + i, List.of("web"));
+    }
+
+    long forgotten = java.util.stream.IntStream.rangeClosed(0, 4096).filter(i -> scopes.take("tc_" + i) == null)
+        .count();
+
+    assertThat(forgotten).isEqualTo(1024);
+    assertThat(scopes.take("tc_never-classified")).isNull();
   }
 
   @Test

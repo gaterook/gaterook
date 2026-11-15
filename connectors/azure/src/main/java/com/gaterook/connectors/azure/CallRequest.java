@@ -57,6 +57,9 @@ record CallRequest(String tool, String method, ResourceIds.Parsed path, String r
   private static final List<String> SECRET_WORDS = List.of("key", "secret", "credential", "connectionstring",
       "password", "token", "sas", "callbackurl", "publishingprofile", "dataplaneaccess", "appsetting", "fullurl",
       "deliveryattribute");
+  /** How the name of an action that hands out a credential starts, besides {@code list} and {@code regenerate}. */
+  private static final List<String> ISSUING = List.of("generate", "get", "fetch", "issue", "create", "acquire",
+      "exchange", "retrieve");
   /**
    * App Service configuration resources ({@code …/sites/<app>/config/<name>}) that hold values: app settings,
    * connection strings, mounted storage with its access key, metadata, publishing credentials, legacy auth settings.
@@ -162,8 +165,9 @@ record CallRequest(String tool, String method, ResourceIds.Parsed path, String r
   /**
    * The segment that names a credential-handing action, or {@code null}: {@code listKeys}, {@code listSecrets},
    * {@code listCredentials}, {@code listConnectionStrings}, {@code listClusterUserCredential}, {@code listAccountSas},
-   * {@code listCallbackUrl}, {@code regenerateKey}, {@code generateCredentials}, {@code publishxml}, App Service's
-   * {@code config/<name>/list} (app settings, connection strings, publishing credentials, auth settings).
+   * {@code listCallbackUrl}, {@code regenerateKey}, {@code generateCredentials}, {@code issueToken},
+   * {@code createToken}, a bare {@code token}, {@code publishxml}, App Service's {@code config/<name>/list} (app
+   * settings, connection strings, publishing credentials, auth settings).
    */
   static String secretAction(ResourceIds.Parsed path) {
     List<String> segments = path.segments();
@@ -179,8 +183,10 @@ record CallRequest(String tool, String method, ResourceIds.Parsed path, String r
       boolean credentialWord = SECRET_WORDS.stream().anyMatch(s::contains);
       boolean list = s.startsWith("list") && credentialWord;
       boolean regenerate = s.startsWith("regenerate") || s.startsWith("rotatekey");
-      boolean issue = (s.startsWith("generate") || s.startsWith("get") || s.startsWith("fetch")) && credentialWord;
-      boolean named = s.equals("publishxml") || s.equals("readonlykeys") || s.contains("withsecrets");
+      boolean issue = ISSUING.stream().anyMatch(s::startsWith) && credentialWord;
+      // …/users/<id>/token of API Management and …/functions/admin/token of App Service answer with a token.
+      boolean named = s.equals("publishxml") || s.equals("readonlykeys") || s.contains("withsecrets")
+          || s.equals("token");
       boolean webConfigList = s.equals("list") && i >= 4 && segments.get(i - 2).equalsIgnoreCase("config");
       if (list || regenerate || issue || named) {
         return segment;

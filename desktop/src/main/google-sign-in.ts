@@ -21,7 +21,13 @@ interface Options {
   readonly terminate?: (child: ChildProcess) => void;
 }
 
-/** Absolute search paths only: never use the application's working directory as executable search input. */
+/**
+ * Absolute search paths only: never use the application's working directory as executable search input. The inherited
+ * PATH keeps its order and comes first. A GUI app started from Finder, the Dock or a desktop launcher has a bare one,
+ * so on macOS and Linux the folders of the system and its package managers follow, then the folders the SDK's own
+ * installer uses in the home folder. A downloads folder is never searched: a file that merely arrived there must not
+ * be the `gcloud` that runs.
+ */
 export function gcloudPaths(platform: NodeJS.Platform, home: string, env: NodeJS.ProcessEnv): string[] {
   const path = platform === 'win32' ? win32 : posix;
   const inherited = (env['PATH'] ?? env['Path'] ?? '').split(path.delimiter).filter((entry) => path.isAbsolute(entry));
@@ -29,10 +35,9 @@ export function gcloudPaths(platform: NodeJS.Platform, home: string, env: NodeJS
     ? [env['LOCALAPPDATA'], env['ProgramFiles'], env['ProgramFiles(x86)']]
       .filter((entry): entry is string => !!entry && path.isAbsolute(entry))
       .map((entry) => path.join(entry, 'Google', 'Cloud SDK', 'google-cloud-sdk', 'bin'))
-    : [path.join(home, 'google-cloud-sdk', 'bin'), path.join(home, 'Downloads', 'google-cloud-sdk', 'bin'),
-      path.join(home, '.local', 'google-cloud-sdk', 'bin'),
-      '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/snap/bin',
-      '/opt/homebrew/share/google-cloud-sdk/bin', '/usr/local/share/google-cloud-sdk/bin'];
+    : ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/snap/bin',
+      '/opt/homebrew/share/google-cloud-sdk/bin', '/usr/local/share/google-cloud-sdk/bin',
+      path.join(home, 'google-cloud-sdk', 'bin'), path.join(home, '.local', 'google-cloud-sdk', 'bin')];
   return [...new Set([...inherited, ...defaults])];
 }
 

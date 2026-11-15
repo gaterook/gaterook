@@ -35,6 +35,15 @@ final class BridgeProcess {
   /** Runs {@code gw-bridge args…} with only {@code env} (plus {@code PATH}), {@code stdin} as its input. */
   static Result run(List<String> args, Map<String, String> env, String stdin, Duration timeout)
       throws IOException, InterruptedException {
+    return run(List.of(), args, env, stdin, timeout);
+  }
+
+  /**
+   * {@link #run(List, Map, String, Duration)} on a child JVM that also gets {@code jvmOptions} (the shim's
+   * {@code -Xmx64m}); the native executable takes none.
+   */
+  static Result run(List<String> jvmOptions, List<String> args, Map<String, String> env, String stdin,
+      Duration timeout) throws IOException, InterruptedException {
     List<String> argv = new ArrayList<>();
     if (nativeBinary()) {
       Path binary = Path.of(BINARY).toAbsolutePath();
@@ -44,8 +53,9 @@ final class BridgeProcess {
       argv.add(binary.toString());
     } else {
       argv.addAll(List.of(ProcessHandle.current().info().command().orElse("java"), "-XX:+UseSerialGC",
-          "-XX:TieredStopAtLevel=1", "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
-          "com.gaterook.bridge.Main"));
+          "-XX:TieredStopAtLevel=1", "--enable-native-access=ALL-UNNAMED"));
+      argv.addAll(jvmOptions);
+      argv.addAll(List.of("-cp", System.getProperty("java.class.path"), "com.gaterook.bridge.Main"));
     }
     argv.addAll(args);
     ProcessBuilder pb = new ProcessBuilder(argv);

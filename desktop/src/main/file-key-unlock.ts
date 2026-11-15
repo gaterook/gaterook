@@ -36,11 +36,22 @@ export class FileKeyUnlock {
     return this.current;
   }
 
+  /**
+   * A copy of the file key this session already unlocked, with its `protection`, or null: nothing was unlocked yet, the
+   * unlock gave no key, or the gate is closed. It never asks the OS, opens no prompt, publishes no state and waits
+   * for nobody: for a helper core that must not go through the gate (the full-restore validator).
+   */
+  unlocked(): FileKeyPlan | null {
+    if (this.closed || !this.cached?.fileKey) return null;
+    return { ...this.cached, fileKey: Buffer.from(this.cached.fileKey), note: null };
+  }
+
   /** Only a successful unlock grants consent for later core restarts in this app session. */
   prepare(): Promise<FileKeyPlan> {
     if (this.closed) return Promise.resolve(CANCELLED);
     // The core zeroes its bootstrap copy. Keep a separate session copy so a core restart never asks the OS again.
-    if (this.cached?.fileKey) return Promise.resolve({ ...this.cached, fileKey: Buffer.from(this.cached.fileKey), note: null });
+    const session = this.unlocked();
+    if (session) return Promise.resolve(session);
     if (this.pending) return this.pending;
     this.pending = new Promise((resolve) => { this.resolve = resolve; });
     const pending = this.pending;

@@ -8,11 +8,15 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -217,6 +221,137 @@ class JsonRpcPeerTest {
       assertThat(s.bytes()).containsExactly(value);
       assertThat(s.chars()).isEmpty();
     }
+  }
+
+  /** The frames a peer writes into {@code pipe}, for a test that plays the other side by hand. */
+  private static BlockingQueue<JsonNode> frames(MemoryPipe pipe) {
+    BlockingQueue<JsonNode> frames = new LinkedBlockingQueue<>();
+    Thread.ofPlatform().daemon().start(() -> {
+      FrameReader reader = new FrameReader(pipe.in(), Gpp.MAX_FRAME_BYTES);
+      try {
+        for (int n = reader.next(); n >= 0; n = reader.next()) {
+          frames.add(GppJson.MAPPER.readTree(reader.buffer(), 0, n));
+        }
+      } catch (IOException e) {
+        // The pipe broke: the test is over.
+      }
+    });
+    return frames;
+  }
+
+  private static void write(MemoryPipe pipe, String frame) throws IOException {
+    pipe.out().write((frame + "\n").getBytes(StandardCharsets.UTF_8));
+  }
+
+  /**
+   * {@code $/cancel} and an answer name a request by its id alone. A second request under an id that still runs is
+   * refused: it would take the first one's place, and no cancel would reach the first any more.
+   */
+  @Test
+  void aRequestUnderAnIdThatStillRunsIsRefusedAndTheFirstStillHearsItsCancel() throws Exception {
+    Semaphore started = new Semaphore(0);
+    AtomicInteger handled = new AtomicInteger();
+    AtomicInteger cancelled = new AtomicInteger();
+    host = new JsonRpcPeer(coreToHost.in(), hostToCore.out(), (m, p, c) -> {
+      handled.incrementAndGet();
+      c.onCancel(cancelled::incrementAndGet);
+      started.release();
+      try {
+        Thread.sleep(Duration.ofMinutes(1));
+      } catch (InterruptedException e) {
+        throw new RpcException(Gpp.CANCELLED, "Cancelled");
+      }
+      return obj("done", "yes");
+    }, JsonRpcPeer.Options.defaults().name("host").hostIds(true)).start();
+    BlockingQueue<JsonNode> answers = frames(hostToCore);
+
+    write(coreToHost, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"work\"}");
+    write(coreToHost, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"work\"}");
+
+    JsonNode refusal = answers.poll(5, TimeUnit.SECONDS);
+    assertThat(refusal).as("the answer to the second request").isNotNull();
+    assertThat(refusal.path("id").asLong()).isEqualTo(7);
+    assertThat(refusal.path("error").path("code").asInt()).isEqualTo(Gpp.INVALID_REQUEST);
+    assertThat(host.inFlight()).isEqualTo(1);
+    assertThat(started.tryAcquire(5, TimeUnit.SECONDS)).as("the first request runs").isTrue();
+    assertThat(handled).hasValue(1);
+
+    write(coreToHost, "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancel\",\"params\":{\"id\":7,\"reason\":\"deadline\"}}");
+    JsonNode answer = answers.poll(5, TimeUnit.SECONDS);
+    assertThat(answer).as("the answer of the first request").isNotNull();
+    assertThat(answer.path("id").asLong()).isEqualTo(7);
+    assertThat(answer.path("error").path("code").asInt()).isEqualTo(Gpp.CANCELLED);
+    assertThat(cancelled).hasValue(1);
+
+    // Once a request is done its id is free again.
+    assertThat(host.awaitIdle(Duration.ofSeconds(5))).isTrue();
+    write(coreToHost, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"work\"}");
+    assertThat(started.tryAcquire(5, TimeUnit.SECONDS)).as("a request that comes after the first is done runs")
+        .isTrue();
+    write(coreToHost, "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancel\",\"params\":{\"id\":7,\"reason\":\"deadline\"}}");
+    assertThat(answers.poll(5, TimeUnit.SECONDS).path("error").path("code").asInt()).isEqualTo(Gpp.CANCELLED);
+    assertThat(handled).hasValue(2);
+  }
+
+  /**
+   * JSON gives the members of an object no order, and the id of an answer says how its result is read: a secret
+   * whose id follows it is still read straight into a {@code char[]}, never into a tree that holds it as a String.
+   */
+  @Test
+  void aSecretIsReadAsCharsWhereverTheIdOfItsAnswerStands() throws Exception {
+    host = new JsonRpcPeer(coreToHost.in(), hostToCore.out(), (m, p, c) -> null,
+        JsonRpcPeer.Options.defaults().name("host").hostIds(true)).start();
+    JsonRpcPeer.Call<WireSecret> secret = host.request(Gpp.SECRETS_GET, obj("field", "/apiToken"),
+        SecretWire.secretDecoder());
+    JsonRpcPeer.Call<SecretWire.Login> login = host.request(Gpp.SECRETS_LOGIN, obj("field", "/login"),
+        SecretWire.loginDecoder());
+
+    coreToHost.out().write("""
+        {"result":{"value":"example-value-1","encoding":"utf8","version":"v3"},"jsonrpc":"2.0","id":"h1"}
+        {"jsonrpc":"2.0", "result" : {"username":"reader","password":"example-value-2"}, "id" : "h2"}
+        """.getBytes(StandardCharsets.UTF_8));
+
+    try (WireSecret s = secret.get(Duration.ofSeconds(5))) {
+      assertThat(new String(s.chars())).isEqualTo("example-value-1");
+      assertThat(s.version()).isEqualTo("v3");
+    }
+    SecretWire.Login l = login.get(Duration.ofSeconds(5));
+    try (WireSecret password = l.password()) {
+      assertThat(l.username()).isEqualTo("reader");
+      assertThat(new String(password.chars())).isEqualTo("example-value-2");
+    }
+  }
+
+  @Test
+  void answersAreReadWhateverTheOrderOfTheirMembers() throws Exception {
+    List<String> strays = new CopyOnWriteArrayList<>();
+    core = new JsonRpcPeer(hostToCore.in(), coreToHost.out(), (m, p, c) -> null,
+        JsonRpcPeer.Options.defaults().name("core").strayLine(strays::add)).start();
+    JsonRpcPeer.Call<JsonNode> first = core.request("a", null);
+    JsonRpcPeer.Call<JsonNode> second = core.request("b", null);
+    JsonRpcPeer.Call<JsonNode> third = core.request("c", null);
+    JsonRpcPeer.Call<JsonNode> fourth = core.request("d", null);
+
+    hostToCore.out().write("""
+        {"result":{"rows":[1,2,{"n":3}],"text":"one"},"id":1,"jsonrpc":"2.0"}
+        {"error":{"code":-32020,"message":"Denied","data":{"why":"late"}},"id":2,"jsonrpc":"2.0"}
+        {"result":"three","id":3}
+        {"jsonrpc":"2.0","result":{"text":"an answer without an id is nobody's"}}
+        {"id":4,"result":null,"jsonrpc":"2.0"}
+        """.getBytes(StandardCharsets.UTF_8));
+
+    JsonNode one = first.get(Duration.ofSeconds(5));
+    assertThat(one.path("text").asString()).isEqualTo("one");
+    assertThat(one.path("rows").path(2).path("n").asInt()).isEqualTo(3);
+    assertThatThrownBy(() -> second.get(Duration.ofSeconds(5)))
+        .isInstanceOfSatisfying(RpcException.class, e -> {
+          assertThat(e.code()).isEqualTo(Gpp.SECRET_DENIED);
+          assertThat(e.data().path("why").asString()).isEqualTo("late");
+        });
+    assertThat(third.get(Duration.ofSeconds(5)).asString()).isEqualTo("three");
+    assertThat(fourth.get(Duration.ofSeconds(5))).isNull();
+    // Frames are handled in order: the one before the last answer was a stray line by then.
+    assertThat(strays).hasSize(1).first().asString().contains("nobody's");
   }
 
   /**

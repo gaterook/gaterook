@@ -953,5 +953,12 @@ final class SqlClassifier {
       dml++;
       return super.visit(insert, context);
     }
+
+    /** PostgreSQL 17 takes MERGE in a WITH item, as it takes the other three. */
+    @Override
+    public <S> Void visit(Merge merge, S context) {
+      dml++;
+      return super.visit(merge, context);
+    }
   }
 }

@@ -91,6 +91,17 @@ public class CoreToolsHandler {
           + ", and the gateway's own tools don't wait for a person. Ask the user to set it to Read only."), callId,
           r.span().traceId(), null);
     }
+    // Describing a connection signs in to it and reads it without a person, as reading one of its resources does
+    // (ResourcesHandler): only while one of its tools on this endpoint runs at once. A connection whose tools are all
+    // Off or wait for approval is not read behind them.
+    EndpointSnapshot.Pair read = wired == null ? null : readPair(s, wired);
+    if (CoreTools.DESCRIBE_CONNECTION.equals(tool.name()) && wired != null && read == null) {
+      received(call, AuditWriter.Received.of(AuditWriter.Verdict.DENIED, null, s.env().id() + ".core.no-read-tool"));
+      r.span().error("denied");
+      return ResultWriter.callToolResult(r.env(), ToolResult.error(tool.name() + " reads " + connection
+          + " without a person, and every tool of " + connection + " on " + s.slug() + " is Off or waits for "
+          + "approval. Ask the user to set one of its tools to Read only."), callId, r.span().traceId(), null);
+    }
     // The same first gate as every connector call (§5 step 7): without a verified policy there are no trusted masking
     // rules or limits, and describe_connection would hand the connection's secrets to its connector on defaults.
     Env unverified = engine.unverified(s.env(), wired == null ? null : wired.config().env());
@@ -110,9 +121,9 @@ public class CoreToolsHandler {
       if (wired == null) {
         result = ToolResult.error("Connection " + connection + " is not available on " + s.slug() + ".");
       } else {
-        ConnectorInvoker.Outcome described = describe(r, s, wired, args.path("object").asString(null), callId);
+        ConnectorInvoker.Outcome described = describe(r, s, wired, read, args.path("object").asString(null), callId);
         resourceMs = described.resourceMs();
-        result = describeResult(s, wired, described, describeMask(s, wired));
+        result = describeResult(s, wired, read, described, engine.maskPolicy(read.view(), wired.config()));
       }
     }
     Limits limits = policies.limits(s.env());
@@ -182,24 +193,26 @@ public class CoreToolsHandler {
     return ToolResult.json(out, text.toString().strip());
   }
 
+  /**
+   * A pair of the connection that runs at once on this endpoint, or {@code null}: Read only, a permanent Bypass, or a
+   * temporary bypass of a tool that is Read only without it. The rule {@code resources/list} offers a connection's
+   * resources by.
+   */
+  private static EndpointSnapshot.Pair readPair(EndpointSnapshot s, EndpointSnapshot.Wired w) {
+    return s.pairs().stream().filter(p -> p.config().id().equals(w.config().id()) && (p.mode() == Mode.READ_ONLY
+        || (p.mode() == Mode.BYPASS && (p.bypassUntil() == null || p.storedMode() == Mode.READ_ONLY))))
+        .findFirst().orElse(null);
+  }
+
+  /** Through the limits and the masking of {@code read}, the pair that lets the connection be read here. */
   private ConnectorInvoker.Outcome describe(McpRequest r, EndpointSnapshot s, EndpointSnapshot.Wired w,
-      String object, String callId) {
-    EndpointSnapshot.Pair any = s.pairs().stream().filter(p -> p.config().id().equals(w.config().id())).findFirst()
-        .orElse(null);
-    Limits limits = any == null ? policies.limits(w.config().env(), w.config().type())
-        : engine.view(any.view(), w.config()).limits();
+      EndpointSnapshot.Pair read, String object, String callId) {
+    Limits limits = engine.view(read.view(), w.config()).limits();
     ToolCall call = new ToolCall(callId, CoreTools.DESCRIBE_CONNECTION, w.config().name(),
         JsonNodeFactory.instance.objectNode(), null);
     return invoker.describe(new ConnectorInvoker.Request(callId, w.config(), call, limits,
-        describeMask(s, w), r.span().traceId(), r.span().traceparent(),
+        engine.maskPolicy(read.view(), w.config()), r.span().traceId(), r.span().traceparent(),
         () -> snapshots.requireAvailable(s.id(), w.config().name())), object);
-  }
-
-  /** The masking of describe_connection: the one its limits come from, a pair of the connection on the endpoint. */
-  private MaskPolicy describeMask(EndpointSnapshot s, EndpointSnapshot.Wired w) {
-    EndpointSnapshot.Pair any = s.pairs().stream().filter(p -> p.config().id().equals(w.config().id())).findFirst()
-        .orElse(null);
-    return any == null ? policies.maskPolicy(w.config().env()) : engine.maskPolicy(any.view(), w.config());
   }
 
   /**
@@ -213,8 +226,8 @@ public class CoreToolsHandler {
         r.resultBytes());
   }
 
-  private ToolResult describeResult(EndpointSnapshot s, EndpointSnapshot.Wired w, ConnectorInvoker.Outcome d,
-      MaskPolicy policy) {
+  private ToolResult describeResult(EndpointSnapshot s, EndpointSnapshot.Wired w, EndpointSnapshot.Pair read,
+      ConnectorInvoker.Outcome d, MaskPolicy policy) {
     ConnectionConfig cfg = w.config();
     ObjectNode out = JsonNodeFactory.instance.objectNode();
     out.put("name", cfg.name());
@@ -226,9 +239,7 @@ public class CoreToolsHandler {
     if (w.manifest().configSchema() != null) {
       collectVisible(w.manifest().configSchema(), "", cfg, visible);
     }
-    EndpointSnapshot.Pair any = s.pairs().stream().filter(p -> p.config().id().equals(cfg.id())).findFirst()
-        .orElse(null);
-    Limits l = any == null ? policies.limits(cfg.env(), cfg.type()) : engine.view(any.view(), cfg).limits();
+    Limits l = engine.view(read.view(), cfg).limits();
     ObjectNode limits = out.putObject("limits");
     limits.put("maxRows", l.maxRows());
     limits.put("maxLines", l.maxLines());

@@ -228,14 +228,16 @@ public class TokenService implements PrincipalStatus {
 
   /**
    * Whether a named token or a grant was revoked (or never existed): what the approval executor checks once more
-   * before it runs an approved call. A token that merely expired is not revoked: the person's decision stands.
+   * before it runs an approved call. A token that merely expired is not revoked: the person's decision stands. A row
+   * that isn't as the core wrote it counts as revoked, for a grant as for a token: its revocation may have been
+   * edited away in the database.
    */
   @Override
   public boolean revoked(Caller.Kind kind, String principalId) {
     return Boolean.TRUE.equals(readTx.execute(s -> switch (kind) {
       case LOCAL_TOKEN -> tokens.findById(principalId).map(t -> t.getRevokedAt() != null || !tokenRows.verify(t))
           .orElse(true);
-      case BRIDGE -> grants.findById(principalId).map(ClientGrantEntity::isRevoked).orElse(true);
+      case BRIDGE -> grants.findById(principalId).map(g -> g.isRevoked() || !grantRows.verify(g)).orElse(true);
       case PLAYGROUND, OAUTH -> false;
     }));
   }

@@ -46,7 +46,7 @@ class ConnectionImportStoresIT {
     ObjectNode proposal = (ObjectNode) manifest.path("stores").get(0);
     proposal.putObject("secrets").putObject("/auth/secretId").put("source", "local").put("value", FakeVault.SECRET_ID);
     ((ObjectNode) proposal.path("secrets")).putObject("/auth/token").put("source", "file")
-        .put("path", core.home().resolve("missing-unused-token").toString());
+        .put("path", core.home().toRealPath().resolveSibling("missing-unused-token").toString());
     ObjectNode candidate = manifest.withArray("connections").addObject().put("id", "database")
         .put("name", "vault-import-db").put("type", "pgfake").put("env", "dev");
     candidate.set("config", connectionConfig());
@@ -92,7 +92,8 @@ class ConnectionImportStoresIT {
     JsonNode session = session();
     ObjectNode manifest = manifest("file-vault");
     ObjectNode proposal = (ObjectNode) manifest.path("stores").get(0);
-    Path source = core.home().resolve("selected-vault-secret-id");
+    // Outside GateRook's own home, whose files are never a credential source; by its real path, as the review shows it.
+    Path source = core.home().toRealPath().resolveSibling("selected-vault-secret-id-" + System.nanoTime());
     proposal.putObject("secrets").putObject("/auth/secretId").put("source", "file").put("path", source.toString());
     stage(session, manifest);
     ObjectNode request = args("name", "file-vault");

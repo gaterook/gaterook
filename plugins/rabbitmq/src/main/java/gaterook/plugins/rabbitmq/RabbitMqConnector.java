@@ -514,24 +514,32 @@ public final class RabbitMqConnector implements Connector {
     };
   }
 
-  /** AMQP topic matching: {@code *} is one word, {@code #} zero or more, words split on dots. */
+  /**
+   * AMQP topic matching: {@code *} is one word, {@code #} zero or more, words split on dots. One pass over the
+   * pattern's words keeps how many of the key's first words they can have taken so far, so the time is the pattern's
+   * words times the key's, however many {@code #} a binding key holds (trying every length at each {@code #} in turn
+   * doubles the time with each of them, and a binding key is whatever somebody declared on the broker).
+   */
   static boolean topicMatches(String pattern, String key) {
-    return topic(pattern.split("\\.", -1), 0, key.split("\\.", -1), 0);
-  }
-
-  private static boolean topic(String[] p, int i, String[] k, int j) {
-    if (i == p.length) {
-      return j == k.length;
-    }
-    if (p[i].equals("#")) {
-      for (int skip = j; skip <= k.length; skip++) {
-        if (topic(p, i + 1, k, skip)) {
-          return true;
+    String[] words = key.split("\\.", -1);
+    // taken[n]: the pattern's words so far match the key's first n words exactly.
+    boolean[] taken = new boolean[words.length + 1];
+    taken[0] = true;
+    for (String p : pattern.split("\\.", -1)) {
+      if (p.equals("#")) {
+        // Zero or more words: after any count that was reached, every larger one.
+        for (int n = 1; n <= words.length; n++) {
+          taken[n] |= taken[n - 1];
         }
+      } else {
+        // Exactly one word: each count that was reached grows by one where the next word is the pattern's.
+        for (int n = words.length; n > 0; n--) {
+          taken[n] = taken[n - 1] && (p.equals("*") || p.equals(words[n - 1]));
+        }
+        taken[0] = false;
       }
-      return false;
     }
-    return j < k.length && (p[i].equals("*") || p[i].equals(k[j])) && topic(p, i + 1, k, j + 1);
+    return taken[words.length];
   }
 
   /**

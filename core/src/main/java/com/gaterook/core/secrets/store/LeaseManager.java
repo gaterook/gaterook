@@ -28,8 +28,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * field, shared by its calls — a pool built on it keeps its user — instead of a database user per call. While in use
  * the lease is renewed after two thirds of its duration; a new one is taken when less than a minute is left (the
  * maximum TTL was reached or renewal failed), and the connector replaces its pool on the new version. A lease nobody
- * used for {@link #IDLE} is revoked, as are all leases when the core stops; leases a crashed core left behind
- * ({@code secret_lease} rows not revoked) are revoked at the next start. The password lives only in memory.
+ * used for {@link #IDLE} is revoked, as are all leases when the core stops and a store's leases before the store is
+ * disconnected or its address or sign-in changes; leases a crashed core left behind ({@code secret_lease} rows not
+ * revoked) are revoked at the next start. The password lives only in memory.
  */
 public final class LeaseManager implements AutoCloseable {
 
@@ -184,10 +185,19 @@ public final class LeaseManager implements AutoCloseable {
 
   /** Revokes every lease of a store (it is being disconnected); returns how many. */
   public int revokeStore(String storeId) {
+    return revokeStore(storeId, "its store was disconnected");
+  }
+
+  /**
+   * Revokes every lease of a store because of {@code why}; returns how many. Called before the store's address or
+   * sign-in changes: a lease is renewed and revoked through the store as it is at that moment, so afterwards its id
+   * would go to another server, or under a sign-in that never took it. The next call takes a new lease.
+   */
+  public int revokeStore(String storeId, String why) {
     int n = 0;
     for (Lease l : List.copyOf(active.values())) {
       if (l.storeId.equals(storeId) && active.remove(l.secretId, l)) {
-        retire(l, "its store was disconnected");
+        retire(l, why);
         n++;
       }
     }

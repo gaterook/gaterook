@@ -34,7 +34,7 @@ app.on('will-quit', () => broker.close());
 | Export | Contract |
 | --- | --- |
 | `startBroker(options)` | Returns `{path, infoPath, close()}`. Creates a random Unix socket (directory 0700, socket 0600) or Windows named pipe and a restricted `run/broker.json`. A live existing broker yields `EADDRINUSE`; an abandoned socket can be replaced. |
-| `createCoreClient({origin, launchSecret, instanceNonce?, timeoutMs?})` | Signed requests to the core's bridge token/confirmation routes; origin must be loopback HTTP. |
+| `createCoreClient({origin, launchSecret, instanceNonce?, timeoutMs?})` | Signed requests to the core's bridge token/confirmation routes; origin must be loopback HTTP. It reads at most 64 KiB of an answer: a longer one fails the request as `core_unavailable`, whatever answers on the core's port. |
 | `signRequest(secret, method, target, ts?, nonce?)` | `ts.nonce.base64url(HMAC-SHA256(secret, "METHOD\|target\|ts\|nonce"))`. |
 | `ping(address, ms?)` | Broker liveness check. |
 | `readBrokerInfo(home)`, `brokerInfoPath(home)`, `randomBrokerPath(home, platform?)` | Broker discovery and path helpers. |
@@ -66,6 +66,8 @@ npm test -w bridge
 ```
 
 The bridge discovers the broker through `GW_BROKER` (a `broker.json` path) or `GW_HOME`. It refreshes a cached token before expiry and retries authentication once after a 401. The core's `McpbBuilder` includes this script as `server/gw-bridge.mjs`. An installed extension keeps that copy when the application updates: the core records the `bridge` version of each grant's last token request, and AI apps offers Reinstall extension, a new `.mcpb` for the same grant, when it is older than the application. The Java/native equivalent lives in `bridge-cli/` and supports `headers`, `stdio`, and `sandbox-exec`.
+
+Both stdio bridges bound what they hold, whatever the client or the endpoint sends. A line of stdin is read up to 1 MiB, the most the core takes as a request: a longer one is never sent, and is answered with the JSON-RPC error `-32600` when the part that was read says its `id`, else dropped with a line on stderr. At most 64 messages are in flight, and stdin isn't read meanwhile; the Java bridge also holds at most 2 MiB of them. An answer, or one event of an answer's stream, is read up to 64 MiB, and a larger one is answered with a JSON-RPC error for its request instead of being passed on cut. The Java bridge holds an answer as bytes, at most a quarter of its heap (15 MiB under the launcher's `-Xmx64m` JVM; the native executable has the 64 MiB) and only one answer beyond 16 KiB at a time, and writes its output as UTF-8 whatever the locale.
 
 After the client's legacy `initialize`, both stdio bridges send `X-Gateway-Bridge-Client` with each later legacy request: base64url JSON of the declared `capabilities` and the client's `name`, `title`, and `version`, omitted when longer than 4,096 characters. The core prefers it to the grant's last remembered initialization. Clients sharing a grant, such as Claude Desktop's chat and its Code sessions, therefore keep their own capabilities, including MCP Apps approval cards, and so does a client whose core restarted.
 
