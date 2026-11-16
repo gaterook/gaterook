@@ -16,12 +16,21 @@ class SqlHints implements RuntimeHintsRegistrar {
 
   /** pgjdbc instantiates {@code sslfactory} by name with the connection's properties: PostgresDialect names it. */
   static final String PG_SSL_FACTORY = "com.gaterook.connectors.sql.PostgresSslFactory";
+  /**
+   * The socket factories of a connection through an SSH tunnel (SqlTunnel), made by name: pgjdbc's
+   * {@code socketFactory} and the SQL Server driver's {@code socketFactoryClass}, and MySQL Connector/J's.
+   */
+  static final String TUNNEL_SOCKET_FACTORY = "com.gaterook.connectors.sql.TunnelSocketFactory";
+  static final String MYSQL_TUNNEL_SOCKET_FACTORY = "com.gaterook.connectors.sql.MysqlTunnelSocketFactory";
 
   @Override
   public void registerHints(RuntimeHints hints, ClassLoader classLoader) {
     // Tool, connection, policy and template schemas are read with getResourceAsStream: null in native without this.
     hints.resources().registerPattern("connectors/sql/*.schema.json");
     hints.reflection().registerType(TypeReference.of(PG_SSL_FACTORY), MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS);
+    hints.reflection().registerType(TypeReference.of(TUNNEL_SOCKET_FACTORY), MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS);
+    hints.reflection().registerType(TypeReference.of(MYSQL_TUNNEL_SOCKET_FACTORY),
+        MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS);
     // sqlite-jdbc's native code calls progress() on the handler's own class through JNI.
     hints.jni().registerType(TypeReference.of(SQLITE_DEADLINE), MemberCategory.INVOKE_DECLARED_METHODS);
   }

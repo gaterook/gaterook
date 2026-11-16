@@ -14,7 +14,7 @@ import { TimeService } from '../../core/time/time.service';
 import { ClipboardWriter } from '../../kit/clipboard';
 import { COPIED_MS } from '../../kit/copy';
 import { GwCodeBlock } from '../../code/code-block';
-import { ConnectionFormValue, DatabaseDiscoveryRequest, GwConnectionForm, SuggestionRequest } from '../../kit/elements/connection-form/connection-form';
+import { ConnectionFormValue, DatabaseDiscoveryRequest, DatabaseDiscoveryTrust, GwConnectionForm, SuggestionRequest } from '../../kit/elements/connection-form/connection-form';
 import { GwConnectionTest, TestState } from '../../kit/elements/connection-form/connection-test';
 import { FileBrowseRequest, FileBrowseTrust } from '../../kit/elements/connection-form/remote-files';
 import { ProjectDiscoveryRequest } from '../../kit/elements/connection-form/cloud-projects';
@@ -713,6 +713,20 @@ export class ConnectionImportPage {
       const result = await this.connections.databases({ type: candidate.type, ...value });
       if (form === this.form()) form.completeDatabaseDiscovery(request.key, result);
     } catch (e) { if (form === this.form()) form.completeDatabaseDiscovery(request.key, null, this.message(e)); }
+  }
+
+  /** Loading databases stopped for a trust (an SSH tunnel's host key): trust it in this draft, then load again. */
+  async trustDatabases(event: DatabaseDiscoveryTrust): Promise<void> {
+    const form = this.form();
+    if (!form) return;
+    try {
+      const result = await this.connections.confirmDraft(event.confirmationId);
+      if (form !== this.form()) return;
+      form.state().model.update(model => mergeConfig(model, result.config) as JsonObject);
+      afterNextRender(() => {
+        if (!this.destroy.destroyed && form === this.form()) form.reloadDatabases();
+      }, { injector: this.injector });
+    } catch (e) { if (form === this.form()) form.completeDatabaseDiscovery(event.key, null, this.message(e)); }
   }
 
   async discoverProjects(request: ProjectDiscoveryRequest): Promise<void> {

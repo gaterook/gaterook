@@ -60,8 +60,13 @@ final class ChromaBackend extends VectorBackend implements VectorConnector.Recor
   }
 
   @Override
+  boolean tunnels() {
+    return true;
+  }
+
+  @Override
   ServiceHttp.Endpoint endpoint(ConnectionConfig cfg) throws ConnectorException {
-    return new ServiceHttp.Endpoint(ServiceHttp.base(cfg.string("/url"), "https://api.trychroma.com", "/api/v2",
+    return new ServiceHttp.Endpoint(url(cfg, "https://api.trychroma.com", "/api/v2",
         "/api/v1"), ca(cfg));
   }
 
@@ -304,7 +309,7 @@ final class ChromaBackend extends VectorBackend implements VectorConnector.Recor
     }
     ConnectionConfig where = StoreSuggestions.with(StoreSuggestions.with(c.cfg(), "tenant", tenant), "database",
         database);
-    StoreSuggestions.offerList(this, c.cfg(), collections(new Call(where, c.secrets(), c.ctx())), out);
+    StoreSuggestions.offerList(this, c.cfg(), collections(c.with(where)), out);
   }
 
   @Override

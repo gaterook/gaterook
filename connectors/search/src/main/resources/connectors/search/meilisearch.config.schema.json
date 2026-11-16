@@ -21,7 +21,7 @@
       "examples": [
         "https://ms-0123456789ab-1234.lon.meilisearch.io"
       ],
-      "description": "Meilisearch's address with https:// (and its port, 7700 for a server of your own), optionally with a path prefix. Plain http:// only to this computer."
+      "description": "Meilisearch's address with https:// (and its port, 7700 for a server of your own), optionally with a path prefix. Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
     },
     "indexes": {
       "type": "array",

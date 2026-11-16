@@ -8,6 +8,7 @@ import com.gaterook.connector.api.Suggestions;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudEndpoints;
 import com.gaterook.connectors.cloudauth.CloudLocal;
+import com.gaterook.connectors.ssh.SshTunnels;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -35,6 +36,12 @@ final class LogsSuggestions {
 
   static Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope,
       CloudCredentials cloud, CloudLocal local) {
+    return suggest(cfg, secrets, ctx, scope, cloud, local, null);
+  }
+
+  /** The same through the connection's SSH tunnel ({@code route}, {@code null} without one). */
+  static Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope,
+      CloudCredentials cloud, CloudLocal local, SshTunnels.Route route) {
     JsonNode c = cfg.config();
     String backend = c == null || !c.isObject() ? null : text(c, "/backend");
     if (backend == null) {
@@ -59,7 +66,7 @@ final class LogsSuggestions {
     ConnectionConfig own = new ConnectionConfig("suggest-" + UUID.randomUUID(), cfg.name(), cfg.type(), cfg.env(),
         cfg.version(), c, cfg.secretFields(), cfg.metadata());
     try (Clients clients = new Clients()) {
-      Backend.Call call = new Backend.Call(own, secrets, ctx, clients, cloud, 256);
+      Backend.Call call = new Backend.Call(own, secrets, ctx, clients, cloud, 256, route);
       switch (backend) {
         case "loki" -> LokiSuggestions.service(settings(cfg, Settings.Loki.class), call, out);
         case "opensearch", "elasticsearch" -> SearchSuggestions.service(cfg, call, out);

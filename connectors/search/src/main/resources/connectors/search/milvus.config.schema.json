@@ -21,7 +21,7 @@
       "examples": [
         "https://in03-0123456789abcdef.serverless.gcp-us-west1.cloud.zilliz.com"
       ],
-      "description": "Milvus's address with https:// and its port (19530 by default), or the public endpoint of a Zilliz Cloud cluster. Plain http:// only to this computer."
+      "description": "Milvus's address with https:// and its port (19530 by default), or the public endpoint of a Zilliz Cloud cluster. Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
     },
     "database": {
       "type": "string",

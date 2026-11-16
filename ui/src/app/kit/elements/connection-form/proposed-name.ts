@@ -33,6 +33,8 @@ const ADDRESS_KEYS = ['host', 'hostname', 'address', 'endpoint', 'url', 'uri', '
 const GENERIC_LABELS = new Set(['www', 'api', 'app', 'mcp', 'rest', 'console', 'portal']);
 /** The longest name proposed. */
 const MAX_LENGTH = 63;
+/** The section of the SSH server a connection reaches its server through. */
+const TUNNEL = 'sshTunnel';
 
 /**
  * The name a new connection gets until the person types one, from what it points to: the one database chosen, a
@@ -40,16 +42,19 @@ const MAX_LENGTH = 63;
  * instance or a cluster, a list's first item (a GCP project scope, a bucket, a log group, a zone, a base URL's host),
  * an account or a profile, else the host (`postgres-local` for this computer). Values read from a secret store, values
  * still at their default, IDs that read as numbers or UUIDs, and names already taken (`-2`, `-3` then) are never
- * proposed as they are.
+ * proposed as they are. The SSH server of a connection's tunnel is the way in, not the resource: it names nothing,
+ * except that `localhost` through it is that server's own computer (`db-vm` for a database on `db-vm.example.com`).
  */
 export function proposeName(nodes: readonly SchemaNode[], model: JsonValue, type: string,
   databases: readonly (string | number)[], taken: readonly string[]): ProposedName | null {
-  const shown = nodes.filter((n) => n.kind !== 'object' && n.kind !== 'secret' && isVisible(n, model));
+  const visible = nodes.filter((n) => n.kind !== 'object' && n.kind !== 'secret' && isVisible(n, model));
+  const shown = visible.filter((n) => n.path[0] !== TUNNEL);
   // A value read from a secret store at call time (vault://…) or a placeholder isn't known here.
   const text = (n: SchemaNode): string => {
     const v = getAt(model, n.path);
     return typeof v === 'string' && !referenceKind(v) && !v.includes('{') ? v.trim() : '';
   };
+  const tunnel = visible.filter((n) => n.path[0] === TUNNEL && n.key === 'host').map(text).find((h) => h) ?? '';
   const byKey = (keys: readonly string[]) => keys.flatMap((k) => shown.filter((n) => n.key === k && text(n)));
   const candidates: { readonly value: string | null; readonly from: string }[] = [];
   if (databases.length === 1 && typeof databases[0] === 'string') {
@@ -78,6 +83,12 @@ export function proposeName(nodes: readonly SchemaNode[], model: JsonValue, type
   for (const n of byKey(ADDRESS_KEYS)) {
     const host = hostOf(text(n));
     if (host === null) continue;
+    if (isLocal(host) && tunnel) {
+      // Through an SSH tunnel localhost is the SSH server's computer, named after that server.
+      const server = hostOf(tunnel);
+      candidates.push({ value: server === null ? null : hostLabel(server), from: 'the SSH host' });
+      continue;
+    }
     candidates.push(isLocal(host)
       ? { value: `${type}-local`, from: 'this computer' }
       : { value: hostLabel(host), from: `the ${lowerFirst(n.title)}` });

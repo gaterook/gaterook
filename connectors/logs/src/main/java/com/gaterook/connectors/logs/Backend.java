@@ -2,11 +2,13 @@ package com.gaterook.connectors.logs;
 
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
+import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.HealthResult;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
+import com.gaterook.connectors.ssh.SshTunnels;
 import java.time.Duration;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -25,7 +27,27 @@ sealed interface Backend permits LokiBackend, GcpLoggingBackend, CloudWatchBacke
    * @param maxChars longest message kept per entry (the policy's cell limit, 8 KB)
    */
   record Call(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Clients clients, CloudCredentials cloud,
-      int maxChars) {}
+      int maxChars, SshTunnels.Route tunnel) {
+
+    Call(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Clients clients, CloudCredentials cloud,
+        int maxChars) {
+      this(cfg, secrets, ctx, clients, cloud, maxChars, null);
+    }
+
+    /** The HTTP proxy of the connection's SSH tunnel to {@code base}'s host and port, or {@code null} without one. */
+    SshTunnels.HttpProxy proxy(java.net.URI base) throws ConnectorException {
+      if (tunnel == null) {
+        return null;
+      }
+      int port = base.getPort() >= 0 ? base.getPort() : "https".equalsIgnoreCase(base.getScheme()) ? 443 : 80;
+      try {
+        return tunnel.httpProxy(base.getHost(), port);
+      } catch (java.io.IOException e) {
+        throw ConnectorException.unavailable("The SSH tunnel to " + tunnel.address() + " couldn't start its proxy: "
+            + e.getMessage(), e);
+      }
+    }
+  }
 
   /**
    * Entries of {@code [fromNs, toNs]} (both inclusive), newest first, at most {@code want}.

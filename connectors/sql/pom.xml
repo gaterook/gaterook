@@ -67,6 +67,11 @@
       <groupId>com.zaxxer</groupId>
       <artifactId>HikariCP</artifactId>
     </dependency>
+    <!-- SSH tunnels (docs/ssh-tunnels.md): the SSH connector's client, host keys and sign-in. -->
+    <dependency>
+      <groupId>com.gaterook</groupId>
+      <artifactId>connectors-ssh</artifactId>
+    </dependency>
 
     <!-- Registration of the built-in beans, .boot subpackage only (ARCHITECTURE.md §2.3). -->
     <dependency>
@@ -78,6 +83,14 @@
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- The in-process SSH server of the tunnel tests (testing.TunnelSshd). -->
+    <dependency>
+      <groupId>com.gaterook</groupId>
+      <artifactId>connectors-ssh</artifactId>
+      <version>${project.version}</version>
+      <type>test-jar</type>
       <scope>test</scope>
     </dependency>
     <!-- Golden answers against the tools' output schemas (report 04 §8). -->

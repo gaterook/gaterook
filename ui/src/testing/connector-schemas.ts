@@ -116,6 +116,119 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         }
       },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
+      },
       "advanced": {
         "type": "object",
         "title": "Advanced",
@@ -195,6 +308,185 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
       "path": "/connection/databases",
       "legacyPath": "/connection/database",
       "required": true
+    },
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      }
     }
   },
   "mysql": {
@@ -307,6 +599,119 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         }
       },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
+      },
       "advanced": {
         "type": "object",
         "title": "Advanced",
@@ -375,6 +780,185 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "x-database-selection": {
       "path": "/connection/databases",
       "legacyPath": "/connection/database"
+    },
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      }
     }
   },
   "oracle": {
@@ -473,6 +1057,119 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         }
       },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
+      },
       "advanced": {
         "type": "object",
         "title": "Advanced",
@@ -525,6 +1222,185 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
             "description": "Where table names without a schema resolve. Empty: the user's own schema. Unquoted names use uppercase; double-quote a case-sensitive name."
           }
         }
+      }
+    },
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -637,6 +1513,119 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         }
       },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
+      },
       "advanced": {
         "type": "object",
         "title": "Advanced",
@@ -696,6 +1685,185 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "x-database-selection": {
       "path": "/connection/databases",
       "legacyPath": "/connection/database"
+    },
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      }
     }
   },
   "sqlite": {
@@ -1128,6 +2296,119 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         }
       },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
+      },
       "advanced": {
         "type": "object",
         "title": "Advanced",
@@ -1176,6 +2457,185 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     },
     "x-database-selection": {
       "path": "/connection/databases"
+    },
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      }
     }
   },
   "redis": {
@@ -1301,6 +2761,119 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         }
       },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
+      },
       "advanced": {
         "type": "object",
         "title": "Advanced",
@@ -1375,6 +2948,185 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
             "description": "Reads don't change LRU/LFU (Redis 7.2+, CLIENT NO-TOUCH)."
           }
         }
+      }
+    },
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -2648,6 +4400,119 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "title": "CA certificate (PEM)",
         "description": "Only for a private CA. Empty: the system trust store."
       },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
+      },
       "advanced": {
         "type": "object",
         "title": "Advanced",
@@ -2686,7 +4551,186 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           ]
         }
       }
-    ]
+    ],
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      }
+    }
   },
   "athena": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -3746,7 +5790,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "examples": [
           "https://prometheus.example.com"
         ],
-        "description": "Where the server answers, with any path before /api/v1: https://mimir.example.com/prometheus for Mimir. Plain http:// only to this computer."
+        "description": "Where the server answers, with any path before /api/v1: https://mimir.example.com/prometheus for Mimir. Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
       },
       "tenant": {
         "type": "string",
@@ -3853,6 +5897,119 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "x-widget": "textarea",
         "description": "Only for a server whose certificate a private CA signed. GateRook then trusts this CA as well as the system's."
       },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
+      },
       "advanced": {
         "type": "object",
         "title": "Advanced",
@@ -3890,6 +6047,185 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         }
       }
+    },
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      }
     }
   },
   "influxdb": {
@@ -3916,7 +6252,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "examples": [
           "https://influxdb.example.com:8181"
         ],
-        "description": "The server's address with https:// and its port, optionally with a path prefix. Plain http:// only to this computer."
+        "description": "The server's address with https:// and its port, optionally with a path prefix. Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
       },
       "version": {
         "title": "Server",
@@ -4064,6 +6400,119 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ]
       },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
+      },
       "advanced": {
         "type": "object",
         "title": "Advanced",
@@ -4107,6 +6556,185 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
             "description": "Only for a server whose certificate comes from a private CA."
           }
         }
+      }
+    },
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -4176,7 +6804,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "examples": [
           "https://xyz.us-east4-0.gcp.cloud.qdrant.io:6333"
         ],
-        "description": "Qdrant's REST address with https:// and its port (6333 by default), optionally with a path prefix. Plain http:// only to this computer."
+        "description": "Qdrant's REST address with https:// and its port (6333 by default), optionally with a path prefix. Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
       },
       "collections": {
         "type": "array",
@@ -4259,6 +6887,119 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ]
       },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
+      },
       "advanced": {
         "type": "object",
         "title": "Advanced",
@@ -4274,6 +7015,185 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
             "description": "Only for a server whose certificate comes from a private CA."
           }
         }
+      }
+    },
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -4300,7 +7220,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "examples": [
           "https://in03-0123456789abcdef.serverless.gcp-us-west1.cloud.zilliz.com"
         ],
-        "description": "Milvus's address with https:// and its port (19530 by default), or the public endpoint of a Zilliz Cloud cluster. Plain http:// only to this computer."
+        "description": "Milvus's address with https:// and its port (19530 by default), or the public endpoint of a Zilliz Cloud cluster. Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
       },
       "database": {
         "type": "string",
@@ -4433,6 +7353,119 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ]
       },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
+      },
       "advanced": {
         "type": "object",
         "title": "Advanced",
@@ -4448,6 +7481,185 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
             "description": "Only for a server whose certificate comes from a private CA."
           }
         }
+      }
+    },
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -4474,7 +7686,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "examples": [
           "https://abc123.c0.europe-west3.gcp.weaviate.cloud"
         ],
-        "description": "Weaviate's REST address with https:// (and its port, 8080 for a server of your own), optionally with a path prefix. Plain http:// only to this computer."
+        "description": "Weaviate's REST address with https:// (and its port, 8080 for a server of your own), optionally with a path prefix. Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
       },
       "collections": {
         "type": "array",
@@ -4557,6 +7769,119 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ]
       },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
+      },
       "advanced": {
         "type": "object",
         "title": "Advanced",
@@ -4572,6 +7897,185 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
             "description": "Only for a server whose certificate comes from a private CA."
           }
         }
+      }
+    },
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -4598,7 +8102,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "examples": [
           "https://api.trychroma.com"
         ],
-        "description": "Chroma's address with https:// (Chroma Cloud: https://api.trychroma.com) and its port for a server of your own (8000 by default). Plain http:// only to this computer."
+        "description": "Chroma's address with https:// (Chroma Cloud: https://api.trychroma.com) and its port for a server of your own (8000 by default). Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
       },
       "tenant": {
         "type": "string",
@@ -4704,6 +8208,119 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ]
       },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
+      },
       "advanced": {
         "type": "object",
         "title": "Advanced",
@@ -4719,6 +8336,185 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
             "description": "Only for a server whose certificate comes from a private CA."
           }
         }
+      }
+    },
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -4802,7 +8598,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "examples": [
           "https://ms-0123456789ab-1234.lon.meilisearch.io"
         ],
-        "description": "Meilisearch's address with https:// (and its port, 7700 for a server of your own), optionally with a path prefix. Plain http:// only to this computer."
+        "description": "Meilisearch's address with https:// (and its port, 7700 for a server of your own), optionally with a path prefix. Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
       },
       "indexes": {
         "type": "array",
@@ -4885,6 +8681,119 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ]
       },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
+      },
       "advanced": {
         "type": "object",
         "title": "Advanced",
@@ -4900,6 +8809,185 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
             "description": "Only for a server whose certificate comes from a private CA."
           }
         }
+      }
+    },
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -4926,7 +9014,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "examples": [
           "https://xyz.a1.typesense.net"
         ],
-        "description": "Typesense's address with https:// (and its port, 8108 for a server of your own), optionally with a path prefix. Plain http:// only to this computer."
+        "description": "Typesense's address with https:// (and its port, 8108 for a server of your own), optionally with a path prefix. Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
       },
       "apiKey": {
         "type": "string",
@@ -4957,6 +9045,119 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         ],
         "description": "The collections agents may use; * matches any characters, such as products_*. Empty: every collection the credentials see."
       },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
+      },
       "advanced": {
         "type": "object",
         "title": "Advanced",
@@ -4972,6 +9173,185 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
             "description": "Only for a server whose certificate comes from a private CA."
           }
         }
+      }
+    },
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -7145,10 +11525,302 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "x-widget": "textarea",
         "title": "CA certificate (PEM)",
         "description": "PEM of the CA that signed Loki's certificate. Empty: the CAs this computer trusts."
+      },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object"
+    "type": "object",
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      }
+    }
   },
   "cloudwatch": {
     "title": "AWS CloudWatch",
@@ -7517,6 +12189,119 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "x-widget": "textarea",
         "title": "CA certificate (PEM)",
         "description": "PEM of the CA that signed the server's certificate, such as a demo setup's root-ca.pem. Empty: the CAs this computer trusts."
+      },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7632,6 +12417,183 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
             }
           }
         ]
+      },
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -7786,11 +12748,303 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "x-widget": "textarea",
         "title": "CA certificate (PEM)",
         "description": "PEM of the CA that signed the server's certificate; Elasticsearch writes its own to config/certs/http_ca.crt. Empty: the CAs this computer trusts."
+      },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
-    "additionalProperties": false
+    "additionalProperties": false,
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      }
+    }
   },
   "kubernetes": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -9883,6 +15137,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
     "sections": [
       "/connection",
       "/credentials",
+      "/sshTunnel",
       "/advanced"
     ],
     "loose": [],
@@ -9903,6 +15158,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/credentials/password"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ],
       "/advanced": [
@@ -10056,6 +15379,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "unit": null,
         "options": [],
         "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
         "multiline": false,
         "envDefault": {},
         "prodForbidden": null,
@@ -10262,6 +15980,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
     "sections": [
       "/connection",
       "/credentials",
+      "/sshTunnel",
       "/advanced"
     ],
     "loose": [],
@@ -10284,6 +16003,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/credentials/password"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ],
       "/advanced": [
@@ -10434,6 +16221,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "unit": null,
         "options": [],
         "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
         "multiline": false,
         "envDefault": {},
         "prodForbidden": null,
@@ -10620,6 +16802,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
     "sections": [
       "/connection",
       "/credentials",
+      "/sshTunnel",
       "/advanced"
     ],
     "loose": [],
@@ -10639,6 +16822,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/credentials/password"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ],
       "/advanced": [
@@ -10770,6 +17021,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "unit": null,
         "options": [],
         "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
         "multiline": false,
         "envDefault": {},
         "prodForbidden": null,
@@ -10936,6 +17582,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
     "sections": [
       "/connection",
       "/credentials",
+      "/sshTunnel",
       "/advanced"
     ],
     "loose": [],
@@ -10958,6 +17605,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/credentials/password"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ],
       "/advanced": [
@@ -11105,6 +17820,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "unit": null,
         "options": [],
         "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
         "multiline": false,
         "envDefault": {},
         "prodForbidden": null,
@@ -11680,6 +18790,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
     "sections": [
       "/connection",
       "/credentials",
+      "/sshTunnel",
       "/advanced"
     ],
     "loose": [],
@@ -11710,6 +18821,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/credentials/password"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ],
       "/advanced": [
@@ -11908,6 +19087,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "unit": null,
         "options": [],
         "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
         "multiline": false,
         "envDefault": {},
         "prodForbidden": null,
@@ -12127,6 +19701,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
     "sections": [
       "/connection",
       "/credentials",
+      "/sshTunnel",
       "/advanced"
     ],
     "loose": [],
@@ -12146,6 +19721,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/credentials/password"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ],
       "/advanced": [
@@ -12293,6 +19936,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "unit": null,
         "options": [],
         "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
         "multiline": false,
         "envDefault": {},
         "prodForbidden": null,
@@ -14000,6 +22038,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
   "trino": {
     "sections": [
       "/auth",
+      "/sshTunnel",
       "/advanced"
     ],
     "loose": [
@@ -14023,6 +22062,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/auth/user"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ],
       "/advanced": [
@@ -14213,6 +22320,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "unit": null,
         "options": [],
         "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
         "multiline": false,
         "envDefault": {},
         "prodForbidden": null,
@@ -15875,6 +24377,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
   "prometheus": {
     "sections": [
       "/auth",
+      "/sshTunnel",
       "/advanced"
     ],
     "loose": [
@@ -15895,6 +24398,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/auth/secret"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ],
       "/advanced": [
@@ -16045,6 +24616,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/advanced",
         "kind": "object",
         "title": "Advanced",
@@ -16133,6 +25099,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
   "influxdb": {
     "sections": [
       "/auth",
+      "/sshTunnel",
       "/advanced"
     ],
     "loose": [
@@ -16154,6 +25121,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/auth/password"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ],
       "/advanced": [
@@ -16329,6 +25364,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/advanced",
         "kind": "object",
         "title": "Advanced",
@@ -16479,6 +25909,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
   "qdrant": {
     "sections": [
       "/auth",
+      "/sshTunnel",
       "/advanced"
     ],
     "loose": [
@@ -16492,6 +25923,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/auth/apiKey"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ],
       "/advanced": [
@@ -16589,6 +26088,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/advanced",
         "kind": "object",
         "title": "Advanced",
@@ -16637,6 +26531,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
   "milvus": {
     "sections": [
       "/auth",
+      "/sshTunnel",
       "/advanced"
     ],
     "loose": [
@@ -16657,6 +26552,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/auth/password"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ],
       "/advanced": [
@@ -16807,6 +26770,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/advanced",
         "kind": "object",
         "title": "Advanced",
@@ -16857,6 +27215,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
   "weaviate": {
     "sections": [
       "/auth",
+      "/sshTunnel",
       "/advanced"
     ],
     "loose": [
@@ -16870,6 +27229,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/auth/apiKey"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ],
       "/advanced": [
@@ -16967,6 +27394,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/advanced",
         "kind": "object",
         "title": "Advanced",
@@ -17015,6 +27837,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
   "chroma": {
     "sections": [
       "/auth",
+      "/sshTunnel",
       "/advanced"
     ],
     "loose": [
@@ -17030,6 +27853,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/auth/token"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ],
       "/advanced": [
@@ -17160,6 +28051,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/advanced",
         "kind": "object",
         "title": "Advanced",
@@ -17273,6 +28559,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
   "meilisearch": {
     "sections": [
       "/auth",
+      "/sshTunnel",
       "/advanced"
     ],
     "loose": [
@@ -17286,6 +28573,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/auth/apiKey"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ],
       "/advanced": [
@@ -17383,6 +28738,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/advanced",
         "kind": "object",
         "title": "Advanced",
@@ -17430,6 +29180,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
   },
   "typesense": {
     "sections": [
+      "/sshTunnel",
       "/advanced"
     ],
     "loose": [
@@ -17438,6 +29189,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
       "/indexes"
     ],
     "rows": {
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
       "/advanced": [
         [
           "/advanced/caCertificate"
@@ -17487,6 +29306,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "unit": null,
         "options": [],
         "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
         "multiline": false,
         "envDefault": {},
         "prodForbidden": null,
@@ -20882,7 +33096,8 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
   },
   "loki": {
     "sections": [
-      "/auth"
+      "/auth",
+      "/sshTunnel"
     ],
     "loose": [
       "/backend",
@@ -20903,6 +33118,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/auth/secret"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ]
     },
@@ -21054,6 +33337,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "options": [],
         "when": [
           "auth.mode in [\"basic\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
         ],
         "multiline": false,
         "envDefault": {},
@@ -21337,7 +34015,8 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
   },
   "opensearch": {
     "sections": [
-      "/auth"
+      "/auth",
+      "/sshTunnel"
     ],
     "loose": [
       "/backend",
@@ -21393,6 +34072,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/auth/awsCredentials/sessionSeconds"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ]
     },
@@ -21759,6 +34506,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "prodForbidden": null,
         "optionsFrom": null,
         "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
       }
     ],
     "defaults": {
@@ -21778,7 +34920,8 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
   },
   "elasticsearch": {
     "sections": [
-      "/auth"
+      "/auth",
+      "/sshTunnel"
     ],
     "loose": [
       "/backend",
@@ -21802,6 +34945,74 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/auth/secret"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
         ]
       ]
     },
@@ -21972,6 +35183,401 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "options": [],
         "when": [
           "auth.mode in [\"bearer\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
         ],
         "multiline": false,
         "envDefault": {},

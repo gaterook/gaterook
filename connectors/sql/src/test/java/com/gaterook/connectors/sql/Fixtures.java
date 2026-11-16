@@ -284,6 +284,13 @@ final class Fixtures {
       versions.put(ConnectionSettings.PASSWORD, version);
     }
 
+    /** Another field's value, such as the SSH tunnel's password ({@code /sshTunnel/credentials/password}). */
+    Secrets with(String field, String value) {
+      values.put(field, value.toCharArray());
+      versions.put(field, "1");
+      return this;
+    }
+
     static Login login(String user, String password, String version, Instant notAfter) {
       return new Login(user, secret(password, version, notAfter), version, notAfter);
     }

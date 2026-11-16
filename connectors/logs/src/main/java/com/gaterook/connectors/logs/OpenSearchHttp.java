@@ -2,19 +2,26 @@ package com.gaterook.connectors.logs;
 
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ExecContext;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.egress.EgressDenial;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
 import java.net.UnknownHostException;
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
+import org.apache.hc.client5.http.DnsResolver;
+import org.apache.hc.client5.http.SchemePortResolver;
 import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
 import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.config.RequestConfig;
@@ -22,13 +29,18 @@ import org.apache.hc.client5.http.impl.DefaultSchemePortResolver;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.DefaultHttpClientConnectionOperator;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.client5.http.impl.routing.DefaultRoutePlanner;
+import org.apache.hc.client5.http.io.HttpClientConnectionOperator;
 import org.apache.hc.client5.http.protocol.HttpClientContext;
 import org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder;
 import org.apache.hc.client5.http.ssl.DefaultHostnameVerifier;
+import org.apache.hc.client5.http.ssl.TlsSocketStrategy;
 import org.apache.hc.core5.http.Header;
+import org.apache.hc.core5.http.URIScheme;
+import org.apache.hc.core5.http.config.RegistryBuilder;
 import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
 import org.apache.hc.core5.io.CloseMode;
 import org.apache.hc.core5.util.Timeout;
@@ -52,6 +64,16 @@ final class OpenSearchHttp {
    */
   static BoundedResponse send(HttpRequest signedRequest, String target, String body, ExecContext ctx, long maxBytes,
       SSLContext ssl, String service) throws ConnectorException {
+    return send(signedRequest, target, body, ctx, maxBytes, ssl, service, null);
+  }
+
+  /**
+   * The same through the connection's SSH tunnel ({@code tunnel}, {@code null} without one): the client's socket is a
+   * channel of the tunnel to the request's host and port, the name is the SSH server's to resolve, and TLS stays this
+   * client's, its host name checked against the URL's host.
+   */
+  static BoundedResponse send(HttpRequest signedRequest, String target, String body, ExecContext ctx, long maxBytes,
+      SSLContext ssl, String service, SshTunnels.Route tunnel) throws ConnectorException {
     long millis = Math.min(Http.MAX_REQUEST.toMillis(), ctx.remaining().minus(Http.MARGIN).toMillis());
     if (millis <= 0 || ctx.cancelled()) {
       throw ConnectorException.timeout("The " + service + " request deadline has expired.");
@@ -93,8 +115,11 @@ final class OpenSearchHttp {
     try {
       var tls = ClientTlsStrategyBuilder.create().setSslContext(ssl)
           .setHostnameVerifier(new DefaultHostnameVerifier()).buildClassic();
-      manager = PoolingHttpClientConnectionManagerBuilder.create().setTlsSocketStrategy(tls)
-          .setDnsResolver(BackendAddresses.of(ctx).dns()).setMaxConnTotal(1).setMaxConnPerRoute(1)
+      PoolingHttpClientConnectionManagerBuilder connections = tunnel == null
+          ? PoolingHttpClientConnectionManagerBuilder.create() : new Tunneled(tunnel, signedRequest.uri());
+      manager = connections.setTlsSocketStrategy(tls)
+          .setDnsResolver(tunnel == null ? BackendAddresses.of(ctx).dns() : Tunneled.NAMES).setMaxConnTotal(1)
+          .setMaxConnPerRoute(1)
           .setDefaultConnectionConfig(ConnectionConfig.custom().setConnectTimeout(timeout).setSocketTimeout(timeout)
               .build()).build();
       client = HttpClients.custom().setConnectionManager(manager)
@@ -159,6 +184,46 @@ final class OpenSearchHttp {
       if (manager != null) {
         manager.close(CloseMode.IMMEDIATE);
       }
+    }
+  }
+
+  /**
+   * Connections of one request through an SSH tunnel: each socket is a channel to the request's host and port, and the
+   * name "resolves" to an address that only carries it, so the channel goes to the name and nothing is asked of this
+   * computer's resolver.
+   */
+  static final class Tunneled extends PoolingHttpClientConnectionManagerBuilder {
+
+    /** The request's own name, unresolved here: the tunnel's dialer refuses any other. */
+    static final DnsResolver NAMES = new DnsResolver() {
+      @Override
+      public InetAddress[] resolve(String host) throws UnknownHostException {
+        return new InetAddress[] {InetAddress.getByAddress(host, new byte[4])};
+      }
+
+      @Override
+      public List<InetSocketAddress> resolve(String host, int port) throws UnknownHostException {
+        return List.of(new InetSocketAddress(InetAddress.getByAddress(host, new byte[4]), port));
+      }
+
+      @Override
+      public String resolveCanonicalHostname(String host) {
+        return host;
+      }
+    };
+
+    private final SshTunnels.Dialer dialer;
+
+    Tunneled(SshTunnels.Route tunnel, URI uri) {
+      int port = uri.getPort() >= 0 ? uri.getPort() : "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
+      this.dialer = tunnel.dialer(uri.getHost(), port);
+    }
+
+    @Override
+    protected HttpClientConnectionOperator createConnectionOperator(SchemePortResolver schemePortResolver,
+        DnsResolver dnsResolver, TlsSocketStrategy tlsSocketStrategy) {
+      return new DefaultHttpClientConnectionOperator(proxy -> dialer.socket(), schemePortResolver, dnsResolver,
+          RegistryBuilder.<TlsSocketStrategy>create().register(URIScheme.HTTPS.id, tlsSocketStrategy).build());
     }
   }
 }

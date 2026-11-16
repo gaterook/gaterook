@@ -1,6 +1,7 @@
 package com.gaterook.connectors.mongodb;
 
 import com.gaterook.connector.api.ConnectionConfig;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.mongodb.client.MongoClient;
 import java.time.Duration;
 import java.time.Instant;
@@ -28,7 +29,8 @@ final class MongoClientCache implements AutoCloseable {
 
   /** What the cache needs to build a client. */
   interface Factory {
-    MongoClient create(MongoSettings settings, MongoLogin login, Duration readTimeout);
+    /** @param route the connection's SSH tunnel, {@code null} without one */
+    MongoClient create(MongoSettings settings, MongoLogin login, Duration readTimeout, SshTunnels.Route route);
   }
 
   private final Factory factory;
@@ -107,6 +109,15 @@ final class MongoClientCache implements AutoCloseable {
    * needed. {@code login} stays the caller's.
    */
   Lease acquire(ConnectionConfig cfg, MongoSettings settings, MongoLogin login, Duration readTimeout) {
+    return acquire(cfg, settings, login, readTimeout, null);
+  }
+
+  /**
+   * The same through the connection's SSH tunnel: a client is built for one version of the connection, and so is its
+   * route, so a client keeps the route it was built with.
+   */
+  Lease acquire(ConnectionConfig cfg, MongoSettings settings, MongoLogin login, Duration readTimeout,
+      SshTunnels.Route route) {
     Object build = new Object();
     synchronized (this) {
       if (closed) {
@@ -124,7 +135,7 @@ final class MongoClientCache implements AutoCloseable {
     MongoLogin owned = new MongoLogin(login.user(), login.password().clone(), login.version(), login.notAfter());
     Entry candidate;
     try {
-      candidate = new Entry(cfg.version(), owned, readTimeout, factory.create(settings, owned, readTimeout));
+      candidate = new Entry(cfg.version(), owned, readTimeout, factory.create(settings, owned, readTimeout, route));
     } catch (RuntimeException | Error e) {
       owned.close();
       synchronized (this) {

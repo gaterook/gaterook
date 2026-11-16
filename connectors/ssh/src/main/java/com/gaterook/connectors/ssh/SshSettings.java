@@ -135,7 +135,8 @@ record SshSettings(Target target, Credentials credentials, HostKeyConfig hostKey
     return new Target(host.toLowerCase(Locale.ROOT), port, user);
   }
 
-  private static Credentials credentials(JsonNode n, String pointer) throws ConnectorException {
+  /** The sign-in at {@code pointer}: the connection's, the bastion's, or a database's SSH tunnel ({@link SshTunnels}). */
+  static Credentials credentials(JsonNode n, String pointer) throws ConnectorException {
     String methodId = n.path("method").asString("vaultSshCa");
     Path privateKeyPath = "privateKeyFile".equals(methodId)
         ? PrivateKeys.path(n.path("privateKeyPath").asString(null)) : null;
@@ -161,7 +162,7 @@ record SshSettings(Target target, Credentials credentials, HostKeyConfig hostKey
     return new Credentials(pointer, method, vault, certificate.isEmpty() ? null : certificate, privateKeyPath);
   }
 
-  private static HostKeyConfig hostKeys(JsonNode n, String pointer) {
+  static HostKeyConfig hostKeys(JsonNode n, String pointer) {
     List<String> pinned = new ArrayList<>();
     for (JsonNode p : n.path("pinned")) {
       if (p.isString() && !p.asString().isBlank()) {

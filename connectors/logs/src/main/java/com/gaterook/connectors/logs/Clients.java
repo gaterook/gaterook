@@ -2,6 +2,7 @@ package com.gaterook.connectors.logs;
 
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.Pem;
 import com.gaterook.connectors.support.TrustStores;
 import java.net.URI;
@@ -50,12 +51,21 @@ final class Clients implements AutoCloseable {
 
   /** The client of an HTTP backend; {@code caCertificate} is the connection's private CA (PEM) or {@code null}. */
   HttpClient http(ConnectionConfig cfg, String caCertificate) throws ConnectorException {
-    String fingerprint = caCertificate == null ? "" : Integer.toHexString(caCertificate.hashCode());
+    return http(cfg, caCertificate, null);
+  }
+
+  /**
+   * The same through the HTTP proxy of the connection's SSH tunnel ({@code proxy}, {@code null} without one): a client
+   * belongs to one version of the connection, and so does the tunnel's route.
+   */
+  HttpClient http(ConnectionConfig cfg, String caCertificate, SshTunnels.HttpProxy proxy) throws ConnectorException {
+    String fingerprint = (caCertificate == null ? "" : Integer.toHexString(caCertificate.hashCode()))
+        + (proxy == null ? "" : "|" + Integer.toHexString(System.identityHashCode(proxy.selector())));
     Versioned<HttpClient> current = http.get(cfg.id());
     if (current != null && current.version() == cfg.version() && current.fingerprint().equals(fingerprint)) {
       return current.client();
     }
-    HttpClient client = Http.client(caCertificate == null ? null : sslContext(caCertificate));
+    HttpClient client = Http.client(caCertificate == null ? null : sslContext(caCertificate), proxy);
     Versioned<HttpClient> replaced = http.put(cfg.id(), new Versioned<>(cfg.version(), fingerprint, client));
     if (replaced != null && replaced.client() != client) {
       // Calls in flight on the old version finish; nothing new starts on it.

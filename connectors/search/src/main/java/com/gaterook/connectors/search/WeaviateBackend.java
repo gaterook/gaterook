@@ -75,8 +75,13 @@ final class WeaviateBackend extends VectorBackend implements VectorConnector.Rec
   }
 
   @Override
+  boolean tunnels() {
+    return true;
+  }
+
+  @Override
   ServiceHttp.Endpoint endpoint(ConnectionConfig cfg) throws ConnectorException {
-    return new ServiceHttp.Endpoint(ServiceHttp.base(cfg.string("/url"),
+    return new ServiceHttp.Endpoint(url(cfg,
         "https://abc123.c0.europe-west3.gcp.weaviate.cloud", "/v1"), ca(cfg));
   }
 

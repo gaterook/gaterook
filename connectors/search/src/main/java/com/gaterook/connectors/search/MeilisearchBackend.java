@@ -59,8 +59,13 @@ final class MeilisearchBackend extends SearchBackend {
   }
 
   @Override
+  boolean tunnels() {
+    return true;
+  }
+
+  @Override
   ServiceHttp.Endpoint endpoint(ConnectionConfig cfg) throws ConnectorException {
-    return new ServiceHttp.Endpoint(ServiceHttp.base(cfg.string("/url"),
+    return new ServiceHttp.Endpoint(url(cfg,
         "https://ms-0123456789ab-1234.lon.meilisearch.io", "/indexes"), ca(cfg));
   }
 

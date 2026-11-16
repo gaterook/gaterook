@@ -25,6 +25,7 @@ import com.gaterook.connectors.sql.SqlClassifier.StatementFacts;
 import com.gaterook.connectors.sql.SqlDialect.ServerInfo;
 import com.gaterook.connectors.sql.SqlExecutor.BoundSql;
 import com.gaterook.connectors.sql.SqlRules.SqlPolicy;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.SchemaResources;
 import java.io.IOException;
@@ -86,16 +87,21 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
   private final SqlExecutor executor;
   private final TestProbe probe;
   private final CallPolicies policies = new CallPolicies();
+  /** SSH tunnels of a server's connections (docs/ssh-tunnels.md); {@code null} for a database file. */
+  private final SshTunnels tunnels;
 
   public JdbcSqlConnector(SqlDialect dialect) {
     this.dialect = Objects.requireNonNull(dialect, "dialect");
     SchemaResources schemas = SchemaResources.of(JdbcSqlConnector.class, SCHEMA_DIRECTORY);
+    boolean server = dialect.syntax() != SqlSyntax.SQLITE;
+    this.tunnels = server ? new SshTunnels() : null;
+    JsonNode config = schemas.load(dialect.configSchemaName());
     this.manifest = ConnectorManifest.builder(dialect.type(), BuiltIn.VERSION, ConnectorManifest.Kind.BUILT_IN)
         .name(dialect.displayName())
         .icon("database")
         .group("Databases")
         .description(dialect.description())
-        .configSchema(schemas.load(dialect.configSchemaName()))
+        .configSchema(server ? SshTunnels.withTunnel(config) : config)
         .policySchema(schemas.load("policy"))
         .tools(SqlTools.definitions(schemas))
         .build();
@@ -174,7 +180,7 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
     } catch (ConnectorException e) {
       throw new IllegalArgumentException(e.getMessage(), e);
     }
-    String target = cfg.name() + " · " + s.target();
+    String target = cfg.name() + " · " + s.target() + SshTunnels.via(cfg);
     if (call.template() != null) {
       return describeTemplate(call, cfg, s, target);
     }
@@ -1027,20 +1033,59 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
 
   // ── Test connection, health, rotation ───────────────────────────────────────────────────────────────────────
 
+  /** Through the SSH tunnel first when the connection has one: its host key, its sign-in, then the database. */
   @Override
   public TestResult test(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
-    return probe.test(cfg, secrets, ctx);
+    if (tunnels == null) {
+      return probe.test(cfg, secrets, ctx);
+    }
+    return tunnels.test(cfg, secrets, ctx, route -> through(route, () -> probe.test(cfg, secrets, ctx)));
   }
 
   @Override
   public TestResult discoverDatabases(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
-    return probe.discoverDatabases(cfg, secrets, ctx);
+    if (tunnels == null) {
+      return probe.discoverDatabases(cfg, secrets, ctx);
+    }
+    return tunnels.test(cfg, secrets, ctx, route -> through(route, () -> probe.discoverDatabases(cfg, secrets, ctx)));
   }
 
-  /** Setup help for the form ({@link SqlSuggestions}). */
+  /**
+   * Setup help for the form ({@link SqlSuggestions}). Through an SSH tunnel, Host is as the SSH server sees it: what
+   * listens on this computer says nothing about it, so only the service is asked, through the tunnel.
+   */
   @Override
   public Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope) {
-    return SqlSuggestions.suggest(dialect, probe, cfg, secrets, ctx, scope);
+    if (tunnels == null || !SshTunnels.configured(cfg)) {
+      return SqlSuggestions.suggest(dialect, probe, cfg, secrets, ctx, scope);
+    }
+    if (scope == Suggestions.Scope.LOCAL) {
+      return Suggestions.none();
+    }
+    return tunnels.suggest(cfg, secrets, ctx,
+        route -> through(route, () -> SqlSuggestions.suggest(dialect, probe, cfg, secrets, ctx, scope)));
+  }
+
+  /** {@code work} with the call's route where direct connections find it ({@link SqlTunnel#ROUTE}). */
+  private static <T, X extends Exception> T through(SshTunnels.Route route, ScopedValue.CallableOp<T, X> work)
+      throws X {
+    return route == null ? work.call() : ScopedValue.where(SqlTunnel.ROUTE, route).call(work);
+  }
+
+  /**
+   * The route of this version of the connection for its calls, its session open with this call's secrets; {@code null}
+   * without a tunnel.
+   */
+  private SshTunnels.Route route(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
+    if (tunnels == null) {
+      return null;
+    }
+    SshTunnels.Route route = tunnels.route(cfg);
+    if (route != null) {
+      route.open(secrets, ctx);
+    }
+    return route;
   }
 
   /**
@@ -1050,11 +1095,17 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
   @Override
   public HealthResult health(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     ConnectionSettings s = ConnectionSettings.of(cfg, dialect);
+    SshTunnels.Route route;
     try {
       dialect.checkTarget(s, ctx);
+      route = route(cfg, secrets, ctx);
     } catch (ConnectorException e) {
       return HealthResult.unreachable(e.getMessage());
     }
+    return through(route, () -> healthOf(cfg, s, secrets, ctx));
+  }
+
+  private HealthResult healthOf(ConnectionConfig cfg, ConnectionSettings s, SecretResolver secrets, ExecContext ctx) {
     try (Credentials login = Credentials.resolve(cfg, secrets);
          Connection c = connect(s, login, ctx)) {
       try (Statement st = c.createStatement()) {
@@ -1079,8 +1130,9 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
    */
   private Connection connect(ConnectionSettings s, Credentials login, ExecContext ctx)
       throws SQLException, IOException {
-    ConnectionSettings bounded = dialect.resolveTransport(s.withConnectTimeoutAtMost(TestProbe.BUDGET_MS),
-        TestProbe.BUDGET_MS);
+    SshTunnels.Dialer tunnel = SqlTunnel.dialer(dialect, s);
+    ConnectionSettings bounded = SqlTunnel.within(tunnel, () -> dialect.resolveTransport(
+        s.withConnectTimeoutAtMost(TestProbe.BUDGET_MS), TestProbe.BUDGET_MS));
     Properties props = dialect.properties(bounded, TestProbe.certificates(ctx), TestProbe.BUDGET_MS);
     if (login.user() != null) {
       props.setProperty("user", login.user());
@@ -1089,7 +1141,7 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
       props.setProperty("password", new String(login.password()));
     }
     try {
-      Connection c = dialect.driver().connect(dialect.url(bounded), props);
+      Connection c = SqlTunnel.connect(dialect, tunnel, dialect.driver(), dialect.url(bounded), props);
       if (c == null) {
         throw new SQLException("The driver doesn't take this URL.", "08001");
       }
@@ -1124,6 +1176,16 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
       throw ConnectorException.badInput("A new password has at least 16 characters.");
     }
     ConnectionSettings s = ConnectionSettings.of(cfg, dialect);
+    SshTunnels.Route route = route(cfg, current, ctx);
+    through(route, () -> {
+      rotateAt(cfg, s, current, field, next, ctx);
+      return null;
+    });
+    pools.drop(cfg.id());
+  }
+
+  private void rotateAt(ConnectionConfig cfg, ConnectionSettings s, SecretResolver current, String field, char[] next,
+      ExecContext ctx) throws ConnectorException {
     boolean opened = false;
     try (Credentials login = Credentials.resolve(cfg, current);
          Connection c = connect(s, login, ctx)) {
@@ -1146,7 +1208,6 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
     } catch (IOException e) {
       throw ConnectorException.badInput("The CA certificate can't be used: " + e.getMessage());
     }
-    pools.drop(cfg.id());
   }
 
   /**
@@ -1173,9 +1234,11 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
   private SqlPools.Pool pool(ConnectionConfig cfg, ConnectionSettings s, SecretResolver secrets, ExecContext ctx,
       boolean write) throws ConnectorException {
     dialect.checkTarget(s, ctx);
+    // The tunnel's session first, with this call's secrets: the pool's new connections are its channels.
+    SshTunnels.Route route = route(cfg, secrets, ctx);
     Credentials login = Credentials.resolve(cfg, secrets);
     try {
-      return pools.pool(cfg, s, login, TestProbe.certificates(ctx), write);
+      return pools.pool(cfg, s, login, TestProbe.certificates(ctx), write, SqlTunnel.dialer(dialect, route, s));
     } catch (IOException e) {
       throw ConnectorException.badInput("The CA certificate of " + cfg.name() + " can't be used: " + e.getMessage());
     } catch (IllegalStateException e) {
@@ -1191,16 +1254,25 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
   @Override
   public void onConnectionChanged(String connectionId) {
     pools.drop(connectionId);
+    if (tunnels != null) {
+      tunnels.forget(connectionId);
+    }
   }
 
   @Override
   public void onConnectionRemoved(String connectionId) {
     pools.drop(connectionId);
+    if (tunnels != null) {
+      tunnels.forget(connectionId);
+    }
   }
 
   @Override
   public void close() {
     pools.close();
+    if (tunnels != null) {
+      tunnels.close();
+    }
   }
 
   private static String blankToNull(String s) {

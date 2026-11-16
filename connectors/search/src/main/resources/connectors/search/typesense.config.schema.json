@@ -21,7 +21,7 @@
       "examples": [
         "https://xyz.a1.typesense.net"
       ],
-      "description": "Typesense's address with https:// (and its port, 8108 for a server of your own), optionally with a path prefix. Plain http:// only to this computer."
+      "description": "Typesense's address with https:// (and its port, 8108 for a server of your own), optionally with a path prefix. Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
     },
     "apiKey": {
       "type": "string",

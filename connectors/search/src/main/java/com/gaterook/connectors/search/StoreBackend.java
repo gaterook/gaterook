@@ -5,6 +5,7 @@ import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.Suggestions;
 import com.gaterook.connector.api.TestResult;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.Glob;
 import com.gaterook.connectors.support.Pem;
 import java.security.cert.X509Certificate;
@@ -37,6 +38,14 @@ abstract class StoreBackend implements AutoCloseable {
 
   /** The connection's address for texts and the guard, without I/O. */
   abstract ServiceHttp.Endpoint endpoint(ConnectionConfig cfg) throws ConnectorException;
+
+  /**
+   * Whether a connection of this type may reach its server through an SSH tunnel (docs/ssh-tunnels.md): a server
+   * people run themselves, at the URL they typed ({@link #url}). A vendor's own hosts never go through one.
+   */
+  boolean tunnels() {
+    return false;
+  }
 
   /** The headers that sign a request in, the secrets resolved and tainted; empty without credentials. */
   abstract Map<String, List<String>> auth(Call c) throws ConnectorException;
@@ -140,7 +149,7 @@ abstract class StoreBackend implements AutoCloseable {
       headers.putAll(r.headers());
     }
     headers.putAll(auth(c, r));
-    ServiceHttp.Response response = ServiceHttp.send(c.ctx(), endpoint, new ServiceHttp.Request(r.method(), r.uri(),
+    ServiceHttp.Response response = ServiceHttp.send(c, endpoint, new ServiceHttp.Request(r.method(), r.uri(),
         headers, r.body(), r.what(), r.change()), maxBytes);
     answered(c, response);
     return response;
@@ -194,6 +203,14 @@ abstract class StoreBackend implements AutoCloseable {
       c.ctx().taint(value);
       return value;
     }
+  }
+
+  /**
+   * The base URL a person typed ({@code url}), checked as {@link ServiceHttp#base(String, boolean, String, String...)}
+   * checks it: through the connection's SSH tunnel, if it has one, the host is as the SSH server sees it.
+   */
+  static java.net.URI url(ConnectionConfig cfg, String example, String... apiPaths) throws ConnectorException {
+    return ServiceHttp.base(cfg.string("/url"), SshTunnels.configured(cfg), example, apiPaths);
   }
 
   /** The connection's private CA ({@code advanced.caCertificate}), or none. */

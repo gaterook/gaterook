@@ -1,5 +1,6 @@
 package com.gaterook.connectors.sql;
 
+import com.gaterook.connectors.ssh.SshTunnels;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -19,7 +20,8 @@ import java.util.concurrent.TimeUnit;
  * guess.
  *
  * <p>Only the 8 bytes of the request are sent, and the socket closes after the answer: no handshake, no startup
- * message, no user name. The server logs an incomplete startup packet for it.
+ * message, no user name. The server logs an incomplete startup packet for it. Through an SSH tunnel the request goes
+ * as a channel of the tunnel, like the connection that follows.
  */
 final class PostgresTls {
 
@@ -45,8 +47,11 @@ final class PostgresTls {
     }
     String name = host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
     long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(1, timeoutMs));
-    try (Socket socket = new Socket()) {
-      socket.connect(new InetSocketAddress(name, port), remaining(deadline));
+    // Through the connection's SSH tunnel when its connect runs with one: the question goes where the login will.
+    SshTunnels.Dialer tunnel = SshTunnels.Dialer.CURRENT.isBound() ? SshTunnels.Dialer.CURRENT.get() : null;
+    try (Socket socket = tunnel == null ? new Socket() : tunnel.socket()) {
+      socket.connect(tunnel == null ? new InetSocketAddress(name, port) : InetSocketAddress.createUnresolved(name,
+          port), remaining(deadline));
       socket.setSoTimeout(remaining(deadline));
       socket.setTcpNoDelay(true);
       OutputStream out = socket.getOutputStream();

@@ -6,6 +6,7 @@ import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connectors.influxdb.InfluxSettings.AuthMethod;
 import com.gaterook.connectors.influxdb.InfluxSettings.Family;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.Pem;
@@ -60,8 +61,24 @@ final class InfluxHttp implements AutoCloseable {
   private final HttpClient shared = newClient(null);
   private final Map<String, Versioned> clients = new ConcurrentHashMap<>();
 
-  /** One call's way to the server. */
-  record Call(ConnectionConfig cfg, InfluxSettings settings, SecretResolver secrets, ExecContext ctx) {}
+  /**
+   * The SSH tunnel of the call in progress, when its connection has one (docs/ssh-tunnels.md): a {@link Call} made in
+   * its scope goes through it.
+   */
+  static final ScopedValue<SshTunnels.Route> ROUTE = ScopedValue.newInstance();
+
+  /**
+   * One call's way to the server.
+   *
+   * @param tunnel the connection's SSH tunnel, {@code null} without one
+   */
+  record Call(ConnectionConfig cfg, InfluxSettings settings, SecretResolver secrets, ExecContext ctx,
+      SshTunnels.Route tunnel) {
+
+    Call(ConnectionConfig cfg, InfluxSettings settings, SecretResolver secrets, ExecContext ctx) {
+      this(cfg, settings, secrets, ctx, ROUTE.isBound() ? ROUTE.get() : null);
+    }
+  }
 
   /**
    * One request: a fixed path of the API and its parameters.
@@ -194,7 +211,10 @@ final class InfluxHttp implements AutoCloseable {
 
   private HttpRequest build(Call c, Request r) throws ConnectorException {
     URI uri = uri(c.settings(), r.path(), r.query());
-    Addresses.of(c.ctx()).check(uri);
+    // Through an SSH tunnel the SSH server resolves and reaches the host; this computer's answer for it means nothing.
+    if (c.tunnel() == null) {
+      Addresses.of(c.ctx()).check(uri);
+    }
     Duration left = c.ctx().remaining().minus(MARGIN);
     if (left.isNegative() || left.isZero()) {
       throw ConnectorException.timeout(r.what() + " didn't answer in time.");
@@ -326,15 +346,17 @@ final class InfluxHttp implements AutoCloseable {
   /** The client of a connection: the shared one, or one that trusts the connection's private CA too. */
   private HttpClient client(Call c) throws ConnectorException {
     String ca = c.settings().caCertificate();
-    if (ca == null) {
+    SshTunnels.HttpProxy proxy = proxy(c);
+    if (ca == null && proxy == null) {
       return shared;
     }
-    String fingerprint = Integer.toHexString(ca.hashCode()) + ":" + ca.length();
+    String fingerprint = (ca == null ? "" : Integer.toHexString(ca.hashCode()) + ":" + ca.length())
+        + (proxy == null ? "" : "|" + Integer.toHexString(System.identityHashCode(proxy.selector())));
     Versioned current = clients.get(c.cfg().id());
     if (current != null && current.version() == c.cfg().version() && current.fingerprint().equals(fingerprint)) {
       return current.client();
     }
-    HttpClient client = newClient(sslContext(ca));
+    HttpClient client = newClient(ca == null ? null : sslContext(ca), proxy);
     Versioned replaced = clients.put(c.cfg().id(), new Versioned(c.cfg().version(), fingerprint, client));
     if (replaced != null && replaced.client() != client) {
       // Requests in flight on the old version finish; nothing new starts on it.
@@ -344,6 +366,11 @@ final class InfluxHttp implements AutoCloseable {
   }
 
   private static HttpClient newClient(SSLContext ssl) {
+    return newClient(ssl, null);
+  }
+
+  /** Through an SSH tunnel's HTTP proxy when {@code proxy} isn't {@code null}; TLS stays this client's. */
+  private static HttpClient newClient(SSLContext ssl, SshTunnels.HttpProxy proxy) {
     HttpClient.Builder b = HttpClient.newBuilder()
         .version(HttpClient.Version.HTTP_1_1)
         .followRedirects(HttpClient.Redirect.NEVER)
@@ -352,7 +379,22 @@ final class InfluxHttp implements AutoCloseable {
     if (ssl != null) {
       b.sslContext(ssl);
     }
-    return b.build();
+    return proxy == null ? b.build() : proxy.client(b);
+  }
+
+  /** The HTTP proxy of the call's SSH tunnel to the server's host and port, or {@code null} without one. */
+  private static SshTunnels.HttpProxy proxy(Call c) throws ConnectorException {
+    if (c.tunnel() == null) {
+      return null;
+    }
+    URI base = c.settings().base();
+    int port = base.getPort() >= 0 ? base.getPort() : "https".equalsIgnoreCase(base.getScheme()) ? 443 : 80;
+    try {
+      return c.tunnel().httpProxy(base.getHost(), port);
+    } catch (IOException e) {
+      throw ConnectorException.unavailable("The SSH tunnel to " + c.tunnel().address() + " couldn't start its proxy: "
+          + e.getMessage(), e);
+    }
   }
 
   private static SSLContext sslContext(String pem) throws ConnectorException {

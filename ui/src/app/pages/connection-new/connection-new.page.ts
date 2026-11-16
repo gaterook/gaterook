@@ -35,7 +35,7 @@ import { AccessChanges, GwAccessSwitch } from '../../kit/access-switch';
 import { GwAriaDisabled } from '../../kit/aria-disabled';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwToggle } from '../../kit/disclosure';
-import { ConnectionFormValue, DatabaseDiscoveryRequest, GwConnectionForm, InitialCredentialReference, ProdDefault, SuggestionRequest, signInTarget } from '../../kit/elements/connection-form/connection-form';
+import { ConnectionFormValue, DatabaseDiscoveryRequest, DatabaseDiscoveryTrust, GwConnectionForm, InitialCredentialReference, ProdDefault, SuggestionRequest, signInTarget } from '../../kit/elements/connection-form/connection-form';
 import { FileBrowseRequest, FileBrowseTrust } from '../../kit/elements/connection-form/remote-files';
 import { ProjectDiscoveryRequest } from '../../kit/elements/connection-form/cloud-projects';
 import { databaseSelection, removeConfigPath } from '../../kit/elements/connection-form/database-selection';
@@ -1492,6 +1492,27 @@ export class ConnectionNewPage {
       } else if (error?.kind === 'unprocessable') {
         this.applyFormErrors(error, true, request.value.name);
       }
+    }
+  }
+
+  /**
+   * Loading databases stopped for a trust (the host key of an SSH tunnel's server): the core records it for this
+   * draft and returns the trusted settings, which join the form; then the form loads its databases again.
+   */
+  async trustDatabases(event: DatabaseDiscoveryTrust): Promise<void> {
+    const form = this.form();
+    if (!form) return;
+    const gen = this.gen;
+    try {
+      const result = await this.connections.confirmDraft(event.confirmationId);
+      if (gen !== this.gen || form !== this.form()) return;
+      form.state().model.update((model) => merge(model, result.config) as JsonObject);
+      afterNextRender(() => {
+        if (gen === this.gen && form === this.form()) form.reloadDatabases();
+      }, { injector: this.injector });
+    } catch (e) {
+      if (gen === this.gen && form === this.form()) form.completeDatabaseDiscovery(event.key, null,
+        isApiError(e) ? e.detail : 'Could not trust the host key. Load databases again to retry.');
     }
   }
 

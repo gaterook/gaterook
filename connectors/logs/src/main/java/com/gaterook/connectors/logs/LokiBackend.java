@@ -348,7 +348,7 @@ final class LokiBackend implements Backend {
   }
 
   private HttpClient client() throws ConnectorException {
-    return call.clients().http(call.cfg(), s.caCertificate());
+    return call.clients().http(call.cfg(), s.caCertificate(), call.proxy(s.base()));
   }
 
   private static JsonNode parse(Http.Response r) throws ConnectorException {

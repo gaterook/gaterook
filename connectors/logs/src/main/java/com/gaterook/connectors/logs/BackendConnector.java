@@ -17,6 +17,7 @@ import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudLocal;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.SchemaResources;
 import java.time.Clock;
 import java.util.LinkedHashSet;
@@ -75,7 +76,8 @@ public final class BackendConnector implements Connector {
     this.manifest = ConnectorManifest.builder(type, shared.version(), shared.kind()).name(name)
         .icon(isSearch(type) ? "database" : "scroll-text")
         .group(isSearch(type) ? "Databases" : "Logs").description(description)
-        .configSchema(configurationSchema(shared.configSchema(), type))
+        .configSchema(tunneled(type) ? SshTunnels.withTunnel(configurationSchema(shared.configSchema(), type))
+            : configurationSchema(shared.configSchema(), type))
         .policySchema(isSearch(type) ? null : shared.policySchema())
         .tools(LogsTools.forBackend(shared.tools(), type, false))
         .access(new ConnectorManifest.RequiredAccess(List.of(), List.of(), files)).build();
@@ -241,6 +243,11 @@ public final class BackendConnector implements Connector {
       for (String reference : references) definitions.set(reference, shared.path("$defs").path(reference).deepCopy());
     }
     return schema;
+  }
+
+  /** A service a person runs themselves, reached at its URL: it may sit behind an SSH server (docs/ssh-tunnels.md). */
+  private static boolean tunneled(String type) {
+    return type.equals("loki") || isSearch(type);
   }
 
   private static boolean isSearch(String type) {

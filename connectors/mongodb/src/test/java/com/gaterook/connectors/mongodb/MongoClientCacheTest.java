@@ -29,7 +29,7 @@ class MongoClientCacheTest {
     MongoClient slow = mock(MongoClient.class);
     MongoClient fast = mock(MongoClient.class);
     try (var login = login();
-         var cache = new MongoClientCache((settings, owned, timeout) -> {
+         var cache = new MongoClientCache((settings, owned, timeout, route) -> {
            if (settings.parsed().firstHost().equals("slow.example.test")) {
              started.countDown();
              await(release);
@@ -67,7 +67,7 @@ class MongoClientCacheTest {
     var owned = new AtomicReference<MongoLogin>();
     MongoClient client = mock(MongoClient.class);
     try (var login = login();
-         var cache = new MongoClientCache((settings, copy, timeout) -> {
+         var cache = new MongoClientCache((settings, copy, timeout, route) -> {
            owned.set(copy);
            started.countDown();
            await(release);
@@ -100,7 +100,7 @@ class MongoClientCacheTest {
     MongoClient unused = mock(MongoClient.class);
     MongoClient winner = mock(MongoClient.class);
     try (var login = login();
-         var cache = new MongoClientCache((settings, owned, timeout) -> {
+         var cache = new MongoClientCache((settings, owned, timeout, route) -> {
            if (calls.getAndIncrement() == 0) {
              unusedLogin.set(owned);
              started.countDown();
@@ -139,7 +139,7 @@ class MongoClientCacheTest {
     var owned = new AtomicReference<MongoLogin>();
     MongoClient client = mock(MongoClient.class);
     try (var login = login();
-         var cache = new MongoClientCache((settings, copy, timeout) -> {
+         var cache = new MongoClientCache((settings, copy, timeout, route) -> {
            owned.set(copy);
            started.countDown();
            await(release);
@@ -172,7 +172,7 @@ class MongoClientCacheTest {
     MongoClient older = mock(MongoClient.class);
     MongoClient newer = mock(MongoClient.class);
     try (var login = login();
-         var cache = new MongoClientCache((settings, owned, timeout) -> {
+         var cache = new MongoClientCache((settings, owned, timeout, route) -> {
            if (settings.parsed().firstHost().equals("old.example.test")) {
              started.countDown();
              await(release);
