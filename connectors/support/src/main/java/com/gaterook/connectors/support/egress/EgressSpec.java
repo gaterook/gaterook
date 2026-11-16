@@ -4,6 +4,7 @@ import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import javax.net.SocketFactory;
 
 /**
  * What one guarded client may do: its connection pool, the address policy, timeouts and TLS. A connector builds one per
@@ -16,9 +17,13 @@ import java.util.Objects;
  * @param connectTimeout TCP and TLS handshake
  * @param callTimeout    the whole call, unless a request sets its own
  * @param tls            trust and pins for https
+ * @param tunnel         the sockets of the connection's SSH tunnel to its one server, or {@code null}: then names are
+ *                       resolved and addresses judged on this computer. Through a tunnel the SSH server resolves the
+ *                       name and connects; the factory reaches that one host and port only. A client is cached by
+ *                       its spec, so a tunnel's factory must stay the same object for the same route and target.
  */
 public record EgressSpec(String poolKey, AddressPolicy policy, Duration connectTimeout, Duration callTimeout,
-    Tls tls) {
+    Tls tls, SocketFactory tunnel) {
 
   public EgressSpec {
     if (poolKey == null || poolKey.isBlank()) {
@@ -30,17 +35,28 @@ public record EgressSpec(String poolKey, AddressPolicy policy, Duration connectT
     tls = tls == null ? Tls.PLATFORM : tls;
   }
 
+  /** A spec without a tunnel: this computer resolves and connects, the guard judges every address. */
+  public EgressSpec(String poolKey, AddressPolicy policy, Duration connectTimeout, Duration callTimeout, Tls tls) {
+    this(poolKey, policy, connectTimeout, callTimeout, tls, null);
+  }
+
   /** Defaults: 5 s to connect, 10 s per call, the platform's CAs (report 10 §4, kit "Tool timeout 10 s"). */
   public static EgressSpec of(String poolKey, AddressPolicy policy) {
     return new EgressSpec(poolKey, policy, Duration.ofSeconds(5), Duration.ofSeconds(10), Tls.PLATFORM);
   }
 
   public EgressSpec withTimeouts(Duration connect, Duration call) {
-    return new EgressSpec(poolKey, policy, connect, call, tls);
+    return new EgressSpec(poolKey, policy, connect, call, tls, tunnel);
   }
 
   public EgressSpec withTls(Tls value) {
-    return new EgressSpec(poolKey, policy, connectTimeout, callTimeout, value);
+    return new EgressSpec(poolKey, policy, connectTimeout, callTimeout, value, tunnel);
+  }
+
+  /** The same spec through an SSH tunnel's sockets ({@link #tunnel}). */
+  public EgressSpec withTunnel(SocketFactory sockets) {
+    return new EgressSpec(poolKey, policy, connectTimeout, callTimeout, tls, Objects.requireNonNull(sockets,
+        "sockets"));
   }
 
   /**

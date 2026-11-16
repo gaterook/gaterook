@@ -4,6 +4,7 @@ import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.SecretResolver;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.Pem;
 import com.gaterook.connectors.support.TrustStores;
@@ -51,7 +52,20 @@ final class PrometheusApi implements AutoCloseable {
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
   /** One call's way to the server. */
-  record Call(ConnectionConfig cfg, PrometheusSettings settings, SecretResolver secrets, ExecContext ctx) {}
+  /**
+   * The SSH tunnel of the call in progress, when its connection has one (docs/ssh-tunnels.md): a {@link Call} made in
+   * its scope goes through it.
+   */
+  static final ScopedValue<SshTunnels.Route> ROUTE = ScopedValue.newInstance();
+
+  /** @param tunnel the connection's SSH tunnel, {@code null} without one */
+  record Call(ConnectionConfig cfg, PrometheusSettings settings, SecretResolver secrets, ExecContext ctx,
+      SshTunnels.Route tunnel) {
+
+    Call(ConnectionConfig cfg, PrometheusSettings settings, SecretResolver secrets, ExecContext ctx) {
+      this(cfg, settings, secrets, ctx, ROUTE.isBound() ? ROUTE.get() : null);
+    }
+  }
 
   /**
    * One answer.
@@ -87,8 +101,11 @@ final class PrometheusApi implements AutoCloseable {
     }
     String timeout = plan.evaluates ? Math.max(100, left.minus(TRANSFER).toMillis()) + "ms" : null;
     URI uri = uri(call.settings(), plan, timeout);
-    // Where the request goes is judged before any credential is resolved for it.
-    Addresses.of(ctx).check(uri);
+    // Where the request goes is judged before any credential is resolved for it; through an SSH tunnel the SSH
+    // server resolves and reaches the host, so this computer's answer for it means nothing.
+    if (call.tunnel() == null) {
+      Addresses.of(ctx).check(uri);
+    }
     HttpRequest.Builder request = HttpRequest.newBuilder(uri).GET().header("Accept", "application/json")
         .timeout(left.compareTo(MAX_REQUEST) > 0 ? MAX_REQUEST : left);
     if (call.settings().tenant() != null) {
@@ -98,7 +115,7 @@ final class PrometheusApi implements AutoCloseable {
     if (authorization != null) {
       request.header("Authorization", authorization);
     }
-    HttpClient client = client(call.cfg(), call.settings());
+    HttpClient client = client(call.cfg(), call.settings(), proxy(call));
     long started = System.nanoTime();
     try {
       HttpResponse<InputStream> r = client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
@@ -177,9 +194,11 @@ final class PrometheusApi implements AutoCloseable {
   }
 
   /** The client of a connection: HTTP/1.1, no proxy, no redirects, the system's CAs and the connection's own. */
-  private HttpClient client(ConnectionConfig cfg, PrometheusSettings s) throws ConnectorException {
+  private HttpClient client(ConnectionConfig cfg, PrometheusSettings s, SshTunnels.HttpProxy proxy)
+      throws ConnectorException {
     String ca = s.caCertificate();
-    String fingerprint = ca == null ? "" : Integer.toHexString(ca.hashCode()) + ":" + ca.length();
+    String fingerprint = (ca == null ? "" : Integer.toHexString(ca.hashCode()) + ":" + ca.length())
+        + (proxy == null ? "" : "|" + Integer.toHexString(System.identityHashCode(proxy.selector())));
     Versioned current = clients.get(cfg.id());
     if (current != null && current.version() == cfg.version() && current.fingerprint().equals(fingerprint)) {
       return current.client();
@@ -192,13 +211,29 @@ final class PrometheusApi implements AutoCloseable {
     if (ca != null) {
       b.sslContext(sslContext(ca));
     }
-    HttpClient client = b.build();
+    // Through an SSH tunnel's HTTP proxy, which reaches only the server's host and port; TLS stays this client's.
+    HttpClient client = proxy == null ? b.build() : proxy.client(b);
     Versioned replaced = clients.put(cfg.id(), new Versioned(cfg.version(), fingerprint, client));
     if (replaced != null && replaced.client() != client) {
       // Calls in flight on the old version finish; nothing new starts on it.
       replaced.client().shutdown();
     }
     return client;
+  }
+
+  /** The HTTP proxy of the call's SSH tunnel to the server's host and port, or {@code null} without one. */
+  private static SshTunnels.HttpProxy proxy(Call call) throws ConnectorException {
+    if (call.tunnel() == null) {
+      return null;
+    }
+    URI base = call.settings().base();
+    int port = base.getPort() >= 0 ? base.getPort() : "https".equalsIgnoreCase(base.getScheme()) ? 443 : 80;
+    try {
+      return call.tunnel().httpProxy(base.getHost(), port);
+    } catch (java.io.IOException e) {
+      throw ConnectorException.unavailable("The SSH tunnel to " + call.tunnel().address() + " couldn't start its "
+          + "proxy: " + e.getMessage(), e);
+    }
   }
 
   private static SSLContext sslContext(String pem) throws ConnectorException {

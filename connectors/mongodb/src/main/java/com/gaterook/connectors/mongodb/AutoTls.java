@@ -1,5 +1,6 @@
 package com.gaterook.connectors.mongodb;
 
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoCommandException;
 import com.mongodb.MongoException;
@@ -37,6 +38,11 @@ final class AutoTls {
   private AutoTls() {}
 
   static MongoSettings resolve(MongoSettings settings, Duration budget) {
+    return resolve(settings, budget, null);
+  }
+
+  /** The same through an SSH tunnel's {@code route}: the handshake and {@code hello} go where the client will. */
+  static MongoSettings resolve(MongoSettings settings, Duration budget, SshTunnels.Route route) {
     if (!settings.autoTls()) {
       return settings;
     }
@@ -52,7 +58,7 @@ final class AutoTls {
       // A dead first seed must not consume the time reserved for every other seed.
       long hostDeadline = System.nanoTime() + remaining / (hosts.size() - i);
       try {
-        boolean tls = bounded(() -> detect(settings, address, hostDeadline), hostDeadline);
+        boolean tls = bounded(() -> detect(settings, address, hostDeadline, route), hostDeadline);
         return settings.withTls(tls);
       } catch (IOException e) {
         failure = new MongoSocketException("Could not determine the MongoDB connection type", address, e);
@@ -73,23 +79,27 @@ final class AutoTls {
     throw new MongoTimeoutException("No time remained to determine the MongoDB connection type.");
   }
 
-  private static boolean detect(MongoSettings settings, ServerAddress address, long deadline) throws IOException {
+  private static boolean detect(MongoSettings settings, ServerAddress address, long deadline,
+      SshTunnels.Route route) throws IOException {
     try {
-      handshake(settings, address, deadline);
+      handshake(settings, address, deadline, route);
       return true;
     } catch (IOException e) {
       if (settings.caCertificate() != null || !mayBePlaintext(e)) {
         throw e;
       }
       // Plain mongod closes a TLS ClientHello. Confirm MongoDB on a separate connection with no credentials.
-      hello(address, deadline);
+      hello(address, deadline, route);
       return false;
     }
   }
 
-  private static void handshake(MongoSettings settings, ServerAddress address, long deadline) throws IOException {
-    try (Socket transport = new Socket()) {
-      transport.connect(new InetSocketAddress(address.getHost(), address.getPort()), remainingMillis(deadline));
+  private static void handshake(MongoSettings settings, ServerAddress address, long deadline,
+      SshTunnels.Route route) throws IOException {
+    try (Socket transport = route == null ? new Socket() : route.dialer(address.getHost(), address.getPort())
+        .socket()) {
+      transport.connect(route == null ? new InetSocketAddress(address.getHost(), address.getPort())
+          : InetSocketAddress.createUnresolved(address.getHost(), address.getPort()), remainingMillis(deadline));
       try (SSLSocket socket = (SSLSocket) ClientSettings.sslContext(settings).getSocketFactory()
           .createSocket(transport, address.getHost(), address.getPort(), true)) {
         socket.setSoTimeout(remainingMillis(deadline));
@@ -103,8 +113,9 @@ final class AutoTls {
     }
   }
 
-  private static void hello(ServerAddress address, long deadline) throws IOException {
+  private static void hello(ServerAddress address, long deadline, SshTunnels.Route route) throws IOException {
     int timeout = remainingMillis(deadline);
+    SshTunnels.Socks socks = ClientSettings.socks(route);
     MongoClientSettings candidate = MongoClientSettings.builder()
         .applicationName(ClientSettings.APPLICATION)
         .readPreference(ReadPreference.primaryPreferred())
@@ -112,8 +123,13 @@ final class AutoTls {
         .timeout(timeout, TimeUnit.MILLISECONDS)
         .applyToClusterSettings(c -> c.hosts(List.of(address)).mode(ClusterConnectionMode.SINGLE)
             .serverSelectionTimeout(timeout, TimeUnit.MILLISECONDS))
-        .applyToSocketSettings(s -> s.connectTimeout(timeout, TimeUnit.MILLISECONDS)
-            .readTimeout(timeout, TimeUnit.MILLISECONDS))
+        .applyToSocketSettings(s -> {
+          s.connectTimeout(timeout, TimeUnit.MILLISECONDS).readTimeout(timeout, TimeUnit.MILLISECONDS);
+          if (socks != null) {
+            s.applyToProxySettings(proxy -> proxy.host(socks.host()).port(socks.port()).username(socks.username())
+                .password(socks.password()));
+          }
+        })
         .applyToConnectionPoolSettings(p -> p.maxSize(1).minSize(0))
         .applyToSslSettings(s -> s.enabled(false))
         .build();

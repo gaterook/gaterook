@@ -19,6 +19,10 @@ settings establish or leaves the status unknown. It does not require granting se
 Membership of `db_datareader` is reported as read access: the empty schema that each fixed database role owns gives
 no way to create or change objects.
 
+A server that only a bastion host can reach is connected [through an SSH tunnel](ssh-tunnels.md). The driver resolves
+every host name on this computer; when it can't resolve the server's name, GateRook gives it `127.0.0.1`, still
+connects through the tunnel to the name you entered and verifies the certificate against that name.
+
 ## Bound reads and review exact SQL
 
 The connector provides the same tools as MySQL: `sql_list_schemas`, `sql_describe_table`, `sql_query` and `sql_execute`.

@@ -10,6 +10,7 @@ import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.TestResult.Hint;
 import com.gaterook.connector.api.TestResult.Severity;
 import com.gaterook.connectors.sql.SqlDialect.ServerInfo;
+import com.gaterook.connectors.ssh.SshTunnels;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
@@ -167,11 +168,14 @@ final class TestProbe {
 
   Opened open(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, ConnectionSettings s, int budget) {
     ConnectionSettings bounded = s.withConnectTimeoutAtMost(budget);
+    // Through the SSH tunnel of the call, when the connection has one: Auto's question and the connect alike.
+    SshTunnels.Dialer tunnel = SqlTunnel.dialer(dialect, bounded);
     Properties props;
     try {
       // The CA first: a certificate that can't be used is said before anything goes to the server.
       props = dialect.properties(bounded, certificates(ctx), budget);
-      ConnectionSettings resolved = dialect.resolveTransport(bounded, budget);
+      ConnectionSettings asked = bounded;
+      ConnectionSettings resolved = SqlTunnel.within(tunnel, () -> dialect.resolveTransport(asked, budget));
       if (resolved != bounded) {
         bounded = resolved;
         props = dialect.properties(bounded, certificates(ctx), budget);
@@ -191,7 +195,7 @@ final class TestProbe {
       long connectStart = System.nanoTime();
       Connection c;
       try {
-        c = dialect.driver().connect(dialect.url(bounded), props);
+        c = SqlTunnel.connect(dialect, tunnel, dialect.driver(), dialect.url(bounded), props);
         if (c == null) {
           throw new SQLException("The driver doesn't take this URL.", "08001");
         }
@@ -475,6 +479,10 @@ final class TestProbe {
     }
     String state = SqlErrors.state(e);
     int code = e.getErrorCode();
+    SshTunnels.TunnelException tunnel = SshTunnels.TunnelException.in(e);
+    if (tunnel != null) {
+      return TestResult.failure(tunnel.code(), tunnel.getMessage(), technical);
+    }
     for (Throwable t = e; t != null; t = t.getCause()) {
       if (t instanceof UnknownHostException) {
         return TestResult.failure("sql.unknown-host", "Can't resolve " + s.host() + ". Check the VPN or the host "

@@ -24,6 +24,7 @@ import com.gaterook.connectors.influxdb.InfluxHttp.Request;
 import com.gaterook.connectors.influxdb.InfluxHttp.Response;
 import com.gaterook.connectors.influxdb.InfluxSettings.AuthMethod;
 import com.gaterook.connectors.influxdb.InfluxSettings.Family;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.LocalPorts;
 import com.gaterook.connectors.support.SchemaResources;
@@ -95,6 +96,8 @@ public final class InfluxDbConnector implements Connector {
   private static final Duration LOCAL_PING = Duration.ofMillis(1500);
 
   private final InfluxHttp http = new InfluxHttp();
+  /** SSH tunnels of the connections that have one (docs/ssh-tunnels.md). */
+  private final SshTunnels tunnels = new SshTunnels();
   private final ConnectorManifest manifest;
 
   public InfluxDbConnector() {
@@ -105,10 +108,29 @@ public final class InfluxDbConnector implements Connector {
         .group("Databases")
         .description("Databases, measurements and SQL or InfluxQL reads of InfluxDB 3, 2.x and 1.x. Writes wait "
             + "for approval.")
-        .configSchema(schemas.load("config"))
+        .configSchema(SshTunnels.withTunnel(schemas.load("config")))
         .tools(InfluxTools.definitions(schemas))
         .access(ConnectorManifest.RequiredAccess.none())
         .build();
+  }
+
+  /**
+   * The route of this version of the connection for its calls, its SSH session open with this call's secrets;
+   * {@code null} without a tunnel (docs/ssh-tunnels.md).
+   */
+  private SshTunnels.Route route(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
+    SshTunnels.Route route = tunnels.route(cfg);
+    if (route != null) {
+      route.open(secrets, ctx);
+    }
+    return route;
+  }
+
+  /** {@code work} with {@code route} where the calls made in it find it; directly without one. */
+  private static <T, X extends Exception> T through(SshTunnels.Route route, ScopedValue.CallableOp<T, X> work)
+      throws X {
+    return route == null ? work.call() : ScopedValue.where(InfluxHttp.ROUTE, route).call(work);
   }
 
   @Override
@@ -540,7 +562,7 @@ public final class InfluxDbConnector implements Connector {
       InfluxSettings s = InfluxSettings.of(cfg);
       String db = call.string("database");
       if (s.family() == Family.V3 && db != null) {
-        Databases known = databases(new Call(cfg, s, secrets, ctx));
+        Databases known = databases(new Call(cfg, s, secrets, ctx, route(cfg, secrets, ctx)));
         if (!known.names().contains(db)) {
           List<String> warnings = new ArrayList<>(preview.warnings());
           warnings.add("Database " + db + " doesn't exist yet: InfluxDB 3 creates it with this write. Check its "
@@ -560,7 +582,7 @@ public final class InfluxDbConnector implements Connector {
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
     InfluxSettings s = InfluxSettings.of(cfg);
-    Call c = new Call(cfg, s, secrets, ctx);
+    Call c = new Call(cfg, s, secrets, ctx, route(cfg, secrets, ctx));
     return switch (call.tool()) {
       case InfluxTools.LIST_DATABASES -> listDatabases(c);
       case InfluxTools.LIST_MEASUREMENTS -> listMeasurements(c, arguments(call, ctx));
@@ -841,8 +863,13 @@ public final class InfluxDbConnector implements Connector {
 
   // ── Test connection, health, describe ───────────────────────────────────────────────────────────────────────
 
+  /** Through the SSH tunnel first when the connection has one: its host key, its sign-in, then InfluxDB. */
   @Override
   public TestResult test(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
+    return tunnels.test(cfg, secrets, ctx, route -> through(route, () -> testDirect(cfg, secrets, ctx)));
+  }
+
+  private TestResult testDirect(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     InfluxSettings s;
     try {
       s = InfluxSettings.of(cfg);
@@ -922,6 +949,17 @@ public final class InfluxDbConnector implements Connector {
    */
   @Override
   public Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope) {
+    if (SshTunnels.configured(cfg)) {
+      // Through a tunnel the URL is as the SSH server sees it: what answers on this computer says nothing about it.
+      if (scope == Suggestions.Scope.LOCAL) {
+        return Suggestions.none();
+      }
+      return tunnels.suggest(cfg, secrets, ctx, route -> through(route, () -> {
+        Suggestions.Builder out = Suggestions.builder();
+        service(cfg, secrets, ctx, out);
+        return out.build();
+      }));
+    }
     Suggestions.Builder out = Suggestions.builder();
     InfluxSuggestions.local(cfg, LocalPorts::listening, Path.of(System.getProperty("user.home"), ".influxdbv2",
         "configs"), uri -> InfluxSuggestions.ping(uri, LOCAL_PING), out);
@@ -1118,7 +1156,8 @@ public final class InfluxDbConnector implements Connector {
       InfluxSettings s = InfluxSettings.of(cfg);
       String path = s.family() == Family.V1 ? "/ping" : "/health";
       long started = System.nanoTime();
-      Response r = http.send(new Call(cfg, s, secrets, ctx), Request.get(path, "InfluxDB health"),
+      Response r = http.send(new Call(cfg, s, secrets, ctx, route(cfg, secrets, ctx)), Request.get(path,
+          "InfluxDB health"),
           InfluxHttp.MAX_ERROR_BODY);
       if (!r.ok()) {
         return HealthResult.unreachable("InfluxDB answered " + r.status() + " to " + path + ": "
@@ -1159,16 +1198,19 @@ public final class InfluxDbConnector implements Connector {
   @Override
   public void onConnectionChanged(String connectionId) {
     http.evict(connectionId);
+    tunnels.forget(connectionId);
   }
 
   @Override
   public void onConnectionRemoved(String connectionId) {
     http.evict(connectionId);
+    tunnels.forget(connectionId);
   }
 
   @Override
   public void close() {
     http.close();
+    tunnels.close();
   }
 
   private static long ms(long startNanos) {

@@ -18,6 +18,7 @@ import com.gaterook.connector.api.TestResult.Hint;
 import com.gaterook.connector.api.TestResult.Severity;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.LocalPorts;
 import com.gaterook.connectors.support.SchemaResources;
@@ -48,6 +49,8 @@ public final class PrometheusConnector implements Connector {
   private static final JsonNodeFactory F = JsonNodeFactory.instance;
 
   private final Clock clock;
+  /** SSH tunnels of the connections that have one (docs/ssh-tunnels.md). */
+  private final SshTunnels tunnels = new SshTunnels();
   private final PrometheusApi api = new PrometheusApi();
   private final ConnectorManifest manifest;
 
@@ -60,7 +63,7 @@ public final class PrometheusConnector implements Connector {
         .group("Databases")
         .description("PromQL queries, series, labels, targets, rules and alerts of Prometheus-compatible servers. "
             + "Read only.")
-        .configSchema(schemas.load("config"))
+        .configSchema(SshTunnels.withTunnel(schemas.load("config")))
         .tools(PrometheusTools.definitions(schemas))
         .access(ConnectorManifest.RequiredAccess.none())
         .build();
@@ -155,6 +158,11 @@ public final class PrometheusConnector implements Connector {
   @Override
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
+    return through(route(cfg, secrets, ctx), () -> executeDirect(call, cfg, secrets, ctx));
+  }
+
+  private ToolResult executeDirect(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
     PrometheusSettings s = PrometheusSettings.of(cfg);
     Plan plan;
     try {
@@ -213,7 +221,15 @@ public final class PrometheusConnector implements Connector {
   /** A local server; the server's kind, its sign-in, tenant and API path ({@link PrometheusSuggestions}). */
   @Override
   public Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope) {
-    return PrometheusSuggestions.suggest(cfg, secrets, ctx, scope, api, LocalPorts::listening);
+    if (!SshTunnels.configured(cfg)) {
+      return PrometheusSuggestions.suggest(cfg, secrets, ctx, scope, api, LocalPorts::listening);
+    }
+    // Through a tunnel the URL is as the SSH server sees it: what answers on this computer says nothing about it.
+    if (scope == Suggestions.Scope.LOCAL) {
+      return Suggestions.none();
+    }
+    return tunnels.suggest(cfg, secrets, ctx, route -> through(route,
+        () -> PrometheusSuggestions.suggest(cfg, secrets, ctx, scope, api, port -> false)));
   }
 
   /**
@@ -223,6 +239,10 @@ public final class PrometheusConnector implements Connector {
    */
   @Override
   public TestResult test(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
+    return tunnels.test(cfg, secrets, ctx, route -> through(route, () -> testDirect(cfg, secrets, ctx)));
+  }
+
+  private TestResult testDirect(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     PrometheusSettings s;
     try {
       s = PrometheusSettings.of(cfg);
@@ -360,6 +380,16 @@ public final class PrometheusConnector implements Connector {
   /** The build information, or a query of {@code vector(1)} where the server reports none. */
   @Override
   public HealthResult health(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
+    SshTunnels.Route route;
+    try {
+      route = route(cfg, secrets, ctx);
+    } catch (ConnectorException e) {
+      return HealthResult.unreachable(e.getMessage());
+    }
+    return through(route, () -> healthDirect(cfg, secrets, ctx));
+  }
+
+  private HealthResult healthDirect(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     try {
       PrometheusSettings s = PrometheusSettings.of(cfg);
       PrometheusApi.Call c = new PrometheusApi.Call(cfg, s, secrets, ctx);
@@ -411,16 +441,38 @@ public final class PrometheusConnector implements Connector {
   @Override
   public void onConnectionChanged(String connectionId) {
     api.evict(connectionId);
+    tunnels.forget(connectionId);
   }
 
   @Override
   public void onConnectionRemoved(String connectionId) {
     api.evict(connectionId);
+    tunnels.forget(connectionId);
   }
 
   @Override
   public void close() {
     api.close();
+    tunnels.close();
+  }
+
+  /**
+   * The route of this version of the connection for its calls, its SSH session open with this call's secrets;
+   * {@code null} without a tunnel (docs/ssh-tunnels.md).
+   */
+  private SshTunnels.Route route(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
+    SshTunnels.Route route = tunnels.route(cfg);
+    if (route != null) {
+      route.open(secrets, ctx);
+    }
+    return route;
+  }
+
+  /** {@code work} with {@code route} where the calls made in it find it; directly without one. */
+  private static <T, X extends Exception> T through(SshTunnels.Route route, ScopedValue.CallableOp<T, X> work)
+      throws X {
+    return route == null ? work.call() : ScopedValue.where(PrometheusApi.ROUTE, route).call(work);
   }
 
   private static long ms(long startNanos) {

@@ -20,6 +20,7 @@ import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudLocal;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.SchemaResources;
 import java.time.Clock;
@@ -54,6 +55,8 @@ public final class LogsConnector implements Connector {
   private final CloudCredentials cloud;
   private final CloudLocal local;
   private final Clock clock;
+  /** SSH tunnels of the connections that have one: Loki, OpenSearch, Elasticsearch (docs/ssh-tunnels.md). */
+  private final SshTunnels tunnels = new SshTunnels();
   private final Clients clients = new Clients();
   /**
    * The Logs policy section only reaches {@code classify} ({@link PolicyView}); {@code execute} sees the call's
@@ -183,6 +186,7 @@ public final class LogsConnector implements Connector {
     }
   }
 
+  /** Through the SSH tunnel first when the connection has one: its host key, its sign-in, then the service. */
   @Override
   public TestResult test(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     Settings s;
@@ -191,7 +195,7 @@ public final class LogsConnector implements Connector {
     } catch (Settings.InvalidSettingsException e) {
       return TestResult.failure("logs.config", e.getMessage(), null);
     }
-    return backend(s, cfg, secrets, ctx).test();
+    return tunnels.test(cfg, secrets, ctx, route -> backend(s, cfg, secrets, ctx, route).test());
   }
 
   /**
@@ -200,7 +204,15 @@ public final class LogsConnector implements Connector {
    */
   @Override
   public Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope) {
-    return LogsSuggestions.suggest(cfg, secrets, ctx, scope, cloud, local);
+    if (!SshTunnels.configured(cfg)) {
+      return LogsSuggestions.suggest(cfg, secrets, ctx, scope, cloud, local);
+    }
+    // Through a tunnel the URL is as the SSH server sees it: what answers on this computer says nothing about it.
+    if (scope == Suggestions.Scope.LOCAL) {
+      return Suggestions.none();
+    }
+    return tunnels.suggest(cfg, secrets, ctx,
+        route -> LogsSuggestions.suggest(cfg, secrets, ctx, scope, cloud, local, route));
   }
 
   @Override
@@ -214,8 +226,8 @@ public final class LogsConnector implements Connector {
   @Override
   public HealthResult health(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     try {
-      return backend(Settings.parse(cfg), cfg, secrets, ctx).health();
-    } catch (Settings.InvalidSettingsException e) {
+      return backend(Settings.parse(cfg), cfg, secrets, ctx, route(cfg, secrets, ctx)).health();
+    } catch (Settings.InvalidSettingsException | ConnectorException e) {
       return HealthResult.unreachable(e.getMessage());
     }
   }
@@ -246,7 +258,7 @@ public final class LogsConnector implements Connector {
               + "through Approval or explicit Bypass.");
         }
       }
-      return ((OpenSearchBackend) backend(s, cfg, secrets, ctx)).execute(request);
+      return ((OpenSearchBackend) backend(s, cfg, secrets, ctx, route(cfg, secrets, ctx))).execute(request);
     }
     Decided d = decided.remove(call.callId() == null ? "" : call.callId());
     LogsRequest.PolicyLimits limits = d != null ? d.limits() : LogsRequest.PolicyLimits.defaults(cfg.env());
@@ -259,7 +271,7 @@ public final class LogsConnector implements Connector {
     } catch (LogsRequest.Refusal e) {
       throw ConnectorException.badInput(e.getMessage() + (e.hint == null ? "" : " " + e.hint));
     }
-    Backend backend = backend(s, cfg, secrets, ctx);
+    Backend backend = backend(s, cfg, secrets, ctx, route(cfg, secrets, ctx));
     return r.tool() == LogsRequest.Tool.SEARCH ? Search.run(backend, r, s, cfg, ctx) : Tail.run(backend, r, s, cfg,
         ctx);
   }
@@ -273,7 +285,7 @@ public final class LogsConnector implements Connector {
     } catch (Settings.InvalidSettingsException e) {
       throw ConnectorException.badInput("The settings of " + cfg.name() + " can't be used: " + e.getMessage());
     }
-    ObjectNode out = backend(s, cfg, secrets, ctx).describe(object);
+    ObjectNode out = backend(s, cfg, secrets, ctx, route(cfg, secrets, ctx)).describe(object);
     out.put("backend", s.backend());
     out.put("title", s.title());
     out.put("language", s instanceof Settings.OpenSearch os && os.fullApi() ? os.title() + " REST / JSON Query DSL"
@@ -293,6 +305,7 @@ public final class LogsConnector implements Connector {
   public void onConnectionChanged(String connectionId) {
     clients.evict(connectionId);
     cloud.evict(connectionId);
+    tunnels.forget(connectionId);
   }
 
   @Override
@@ -303,11 +316,27 @@ public final class LogsConnector implements Connector {
   @Override
   public void close() {
     clients.close();
+    tunnels.close();
   }
 
-  private Backend backend(Settings s, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
+  /** A backend for one call, through the connection's SSH tunnel when {@code route} isn't {@code null}. */
+  private Backend backend(Settings s, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx,
+      SshTunnels.Route route) {
     return Backend.of(s, new Backend.Call(cfg, secrets, ctx, clients, cloud, Math.max(256, ctx.limits()
-        .maxCellChars())));
+        .maxCellChars()), route));
+  }
+
+  /**
+   * The route of this version of the connection for its calls, its SSH session open with this call's secrets;
+   * {@code null} without a tunnel (docs/ssh-tunnels.md).
+   */
+  private SshTunnels.Route route(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
+    SshTunnels.Route route = tunnels.route(cfg);
+    if (route != null) {
+      route.open(secrets, ctx);
+    }
+    return route;
   }
 
   private static Settings.OpenSearch openSearch(Settings settings) throws ConnectorException {

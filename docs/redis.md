@@ -8,6 +8,8 @@ The Redis connector reads keys with `redis_get` and lists keys with `redis_scan`
 
 While you fill in the form, GateRook offers `localhost` for **Host** when a server answers on port 6379, and once the form can sign in it lists the server's logical databases with their keys under **Database**.
 
+A server that only a bastion host can reach is connected [through an SSH tunnel](ssh-tunnels.md). Auto chooses the transport through the tunnel as it does directly; Host and Port are then as the SSH server sees them.
+
 | Tool | Required value arguments | Behavior and result |
 | --- | --- | --- |
 | `redis_set` | `value`: string | Creates or replaces a key with a string, replacing any previous type. Returns `applied`; `false` means its condition was not met. |

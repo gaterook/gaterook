@@ -1,6 +1,7 @@
 package com.gaterook.connectors.sql;
 
 import com.gaterook.connector.api.ConnectorException;
+import com.gaterook.connectors.ssh.SshTunnels;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
@@ -263,6 +264,10 @@ final class SqlErrors {
 
   /** What went wrong on the way to the server, in the kit's tone. */
   static String reach(SQLException e, String connection) {
+    SshTunnels.TunnelException tunnel = SshTunnels.TunnelException.in(e);
+    if (tunnel != null) {
+      return tunnel.getMessage();
+    }
     if (hostNameMismatch(e)) {
       return "TLS to " + connection + " failed: the certificate doesn't match the host.";
     }

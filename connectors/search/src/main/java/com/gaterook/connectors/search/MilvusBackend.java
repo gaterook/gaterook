@@ -71,8 +71,13 @@ final class MilvusBackend extends VectorBackend {
   }
 
   @Override
+  boolean tunnels() {
+    return true;
+  }
+
+  @Override
   ServiceHttp.Endpoint endpoint(ConnectionConfig cfg) throws ConnectorException {
-    return new ServiceHttp.Endpoint(ServiceHttp.base(cfg.string("/url"),
+    return new ServiceHttp.Endpoint(url(cfg,
         "https://in03-0123456789abcdef.serverless.gcp-us-west1.cloud.zilliz.com", "/v2/vectordb", "/v1/vector"),
         ca(cfg));
   }
@@ -282,7 +287,7 @@ final class MilvusBackend extends VectorBackend {
               + ".");
           return;
         }
-        listed = new Call(StoreSuggestions.with(c.cfg(), "database", databases.getFirst()), c.secrets(), c.ctx());
+        listed = c.with(StoreSuggestions.with(c.cfg(), "database", databases.getFirst()));
       }
     }
     StoreSuggestions.offerList(this, c.cfg(), collections(listed), out);

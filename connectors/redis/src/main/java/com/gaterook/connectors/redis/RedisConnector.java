@@ -17,6 +17,7 @@ import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolResult;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.LocalPorts;
 import com.gaterook.connectors.support.SchemaResources;
@@ -47,6 +48,8 @@ public final class RedisConnector implements Connector {
   public static final String TYPE = "redis";
 
   private final ConnectorManifest manifest;
+  /** SSH tunnels of the connections that have one (docs/ssh-tunnels.md). */
+  private final SshTunnels tunnels = new SshTunnels();
   private final RedisClients clients;
 
   public RedisConnector() {
@@ -60,10 +63,31 @@ public final class RedisConnector implements Connector {
         .icon("layers")
         .group("Databases")
         .description("Read and write values, and scan keys by pattern. Writes require approval by default.")
-        .configSchema(schemas.load("config"))
+        .configSchema(SshTunnels.withTunnel(schemas.load("config")))
         .tools(RedisTools.definitions(schemas))
         .build();
     this.clients = new RedisClients(clock);
+  }
+
+  /**
+   * A session of the connection's pool, through its SSH tunnel when it has one (docs/ssh-tunnels.md): the tunnel's
+   * session is opened with this call's secrets, and a pool made now connects through the tunnel as long as it lives.
+   */
+  private RedisSession open(ConnectionConfig cfg, RedisSettings s, SecretResolver secrets, Instant deadline,
+      ExecContext ctx) throws ConnectorException {
+    SshTunnels.Route route = tunnels.route(cfg);
+    if (route == null) {
+      return clients.open(cfg, s, Credentials.resolve(s, secrets), deadline);
+    }
+    route.open(secrets, ctx);
+    return ScopedValue.where(GuardedSocketFactory.ROUTE, route)
+        .call(() -> clients.open(cfg, s, Credentials.resolve(s, secrets), deadline));
+  }
+
+  /** {@code work} with {@code route} where the socket factories made in it find it; directly without one. */
+  private static <T, X extends Exception> T through(SshTunnels.Route route, ScopedValue.CallableOp<T, X> work)
+      throws X {
+    return route == null ? work.call() : ScopedValue.where(GuardedSocketFactory.ROUTE, route).call(work);
   }
 
   @Override
@@ -107,8 +131,13 @@ public final class RedisConnector implements Connector {
     }
   }
 
+  /** Through the SSH tunnel first when the connection has one: its host key, its sign-in, then Redis. */
   @Override
   public TestResult test(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
+    return tunnels.test(cfg, secrets, ctx, route -> through(route, () -> testDirect(cfg, secrets, ctx)));
+  }
+
+  private TestResult testDirect(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     RedisSettings s;
     try {
       s = RedisSettings.parse(cfg);
@@ -130,7 +159,15 @@ public final class RedisConnector implements Connector {
   /** {@code localhost} on this computer; signed in, the server's databases and keys ({@link RedisSuggestions}). */
   @Override
   public Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope) {
-    return RedisSuggestions.suggest(cfg, secrets, ctx, scope, LocalPorts::listening);
+    if (!SshTunnels.configured(cfg)) {
+      return RedisSuggestions.suggest(cfg, secrets, ctx, scope, LocalPorts::listening);
+    }
+    // Through a tunnel the host is as the SSH server sees it: what answers on this computer says nothing about it.
+    if (scope == Suggestions.Scope.LOCAL) {
+      return Suggestions.none();
+    }
+    return tunnels.suggest(cfg, secrets, ctx,
+        route -> through(route, () -> RedisSuggestions.suggest(cfg, secrets, ctx, scope, port -> false)));
   }
 
   /** {@code PING} on the pool, at most 2 s; over 1 s is "Slow" (report 05 §5). */
@@ -143,7 +180,7 @@ public final class RedisConnector implements Connector {
       return HealthResult.unreachable(e.getMessage());
     }
     Instant deadline = earlier(ctx.clock().instant().plus(Duration.ofSeconds(2)), ctx.deadline());
-    try (RedisSession session = clients.open(cfg, s, Credentials.resolve(s, secrets), deadline)) {
+    try (RedisSession session = open(cfg, s, secrets, deadline, ctx)) {
       long t0 = System.nanoTime();
       session.call(Cmd.PING);
       return HealthResult.healthy((System.nanoTime() - t0) / 1_000_000);
@@ -187,7 +224,7 @@ public final class RedisConnector implements Connector {
       case RedisRequest.Scan sc -> sc.count();
       case RedisWrite w -> w.items();
     });
-    try (RedisSession session = clients.open(cfg, s, Credentials.resolve(s, secrets), ctx.deadline())) {
+    try (RedisSession session = open(cfg, s, secrets, ctx.deadline(), ctx)) {
       ctx.onCancel(session::abort);
       if (r instanceof RedisWrite write) {
         write.checkLimits(ctx);
@@ -237,7 +274,7 @@ public final class RedisConnector implements Connector {
       out.put("reads", "Pass database with redis_get or redis_scan to choose one of the selected databases.");
       return Optional.of(out);
     }
-    try (RedisSession session = clients.open(cfg, s, Credentials.resolve(s, secrets), ctx.deadline())) {
+    try (RedisSession session = open(cfg, s, secrets, ctx.deadline(), ctx)) {
       ctx.onCancel(session::abort);
       return Optional.of(RedisDescribe.describe(session, object));
     } catch (JedisException e) {
@@ -248,16 +285,19 @@ public final class RedisConnector implements Connector {
   @Override
   public void onConnectionChanged(String connectionId) {
     clients.evict(connectionId);
+    tunnels.forget(connectionId);
   }
 
   @Override
   public void onConnectionRemoved(String connectionId) {
     clients.evict(connectionId);
+    tunnels.forget(connectionId);
   }
 
   @Override
   public void close() {
     clients.close();
+    tunnels.close();
   }
 
   /** The pools (tests). */

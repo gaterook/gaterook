@@ -4,7 +4,8 @@
   Zilliz Cloud, Weaviate and Chroma behind the vector_* tools; Algolia, Meilisearch, Typesense and Azure AI Search
   behind the search_* tools. Their REST APIs through the core's guarded egress, with no vendor SDK; reads run at once,
   every write and delete waits for approval. Azure AI Search signs in with a key or with Microsoft Entra ID tokens of
-  the core's CloudCredentials. Spring only in the .boot subpackage.
+  the core's CloudCredentials. A server of a person's own may sit behind an SSH tunnel. Spring only in the .boot
+  subpackage.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
@@ -36,6 +37,12 @@
       <groupId>com.gaterook</groupId>
       <artifactId>connectors-cloud-auth</artifactId>
     </dependency>
+    <!-- SSH tunnels to servers of a person's own (docs/ssh-tunnels.md): the SSH connector's client, host keys and
+         sign-in. -->
+    <dependency>
+      <groupId>com.gaterook</groupId>
+      <artifactId>connectors-ssh</artifactId>
+    </dependency>
     <dependency>
       <groupId>tools.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
@@ -53,6 +60,14 @@
       <optional>true</optional>
     </dependency>
 
+    <!-- The in-process SSH server of the tunnel tests (testing.TunnelSshd). -->
+    <dependency>
+      <groupId>com.gaterook</groupId>
+      <artifactId>connectors-ssh</artifactId>
+      <version>${project.version}</version>
+      <type>test-jar</type>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>

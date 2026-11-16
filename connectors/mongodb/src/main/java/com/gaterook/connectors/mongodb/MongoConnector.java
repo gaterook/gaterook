@@ -20,6 +20,7 @@ import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.mongodb.Ejson.BadArgument;
 import com.gaterook.connectors.mongodb.PipelineValidator.Verdict;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.LocalPorts;
 import com.gaterook.connectors.support.SchemaResources;
@@ -84,6 +85,8 @@ public final class MongoConnector implements Connector {
   private final ConnectorManifest manifest;
   private final SrvDns dns;
   private final MongoProbe probe;
+  /** SSH tunnels of the connections that have one (docs/ssh-tunnels.md). */
+  private final SshTunnels tunnels = new SshTunnels();
   private final MongoClientCache clients;
 
   /** The connector with the system's DNS servers. */
@@ -103,13 +106,26 @@ public final class MongoConnector implements Connector {
         .icon("leaf")
         .group("Databases")
         .description("Find, aggregate and update documents. Updates require approval by default.")
-        .configSchema(schemas.load("config"))
+        .configSchema(SshTunnels.withTunnel(schemas.load("config")))
         .tools(MongoTools.definitions(schemas))
         .build();
     this.dns = new SrvDns(nameservers);
     this.probe = new MongoProbe(dns);
-    this.clients = new MongoClientCache((s, login, readTimeout) -> MongoClients.create(ClientSettings.build(s,
-        login, dns, Duration.ofMillis(s.serverSelectionTimeoutMs()), readTimeout)), Instant::now);
+    this.clients = new MongoClientCache((s, login, readTimeout, route) -> MongoClients.create(ClientSettings.build(s,
+        login, dns, Duration.ofMillis(s.serverSelectionTimeoutMs()), readTimeout, route)), Instant::now);
+  }
+
+  /**
+   * The route of this version of the connection for its calls, its SSH session open with this call's secrets;
+   * {@code null} without a tunnel (docs/ssh-tunnels.md).
+   */
+  private SshTunnels.Route route(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
+    SshTunnels.Route route = tunnels.route(cfg);
+    if (route != null) {
+      route.open(secrets, ctx);
+    }
+    return route;
   }
 
   @Override
@@ -215,7 +231,8 @@ public final class MongoConnector implements Connector {
     payload.put("maxTimeMS", maxTimeMs);
     NumberFormat numbers = NumberFormat.getIntegerInstance(Locale.US);
     return ActionPreview.of(ActionPreview.Kind.JSON, "json", Ejson.relaxed(command),
-            cfg.name() + " · " + s.target(args.database()), verb + " " + ns + " · " + cfg.name() + " (" + cfg.env().id() + ")")
+            cfg.name() + " · " + s.target(args.database()) + SshTunnels.via(cfg), verb + " " + ns + " · " + cfg.name()
+                + " (" + cfg.env().id() + ")")
         .withFields(List.of(new ActionPreview.Field("Database", args.database()),
             new ActionPreview.Field("Collection", args.collection()),
             new ActionPreview.Field("Read preference", s.readPreference()),
@@ -235,7 +252,8 @@ public final class MongoConnector implements Connector {
     String target = (s.parsed() == null ? "?" : String.join(",", s.parsed().hosts()) + "/" + args.database())
         + " · primary";
     return ActionPreview.of(ActionPreview.Kind.JSON, "json", Ejson.relaxed(wireCommand(args, 1, maxTimeMs)),
-            cfg.name() + " · " + target, verb + " " + ns + " · " + cfg.name() + " (" + cfg.env().id() + ")")
+            cfg.name() + " · " + target + SshTunnels.via(cfg), verb + " " + ns + " · " + cfg.name() + " ("
+                + cfg.env().id() + ")")
         .withFields(List.of(new ActionPreview.Field("Database", args.database()),
             new ActionPreview.Field("Collection", args.collection()),
             new ActionPreview.Field("Documents affected", args.many() ? "all matching documents" : "at most one"),
@@ -337,8 +355,9 @@ public final class MongoConnector implements Connector {
     if (maxTime <= 0) {
       throw ConnectorException.timeout("No time was left for the query on " + cfg.name() + ".");
     }
+    SshTunnels.Route route = route(cfg, secrets, ctx);
     try (MongoLogin login = MongoLogin.resolve(s, secrets);
-         MongoClientCache.Lease lease = clients.acquire(cfg, s, login, readTimeout(limits))) {
+         MongoClientCache.Lease lease = clients.acquire(cfg, s, login, readTimeout(limits), route)) {
       maxTime = Math.min(maxTime, ctx.remaining().toMillis() - 100);
       if (maxTime <= 0) {
         throw ConnectorException.timeout("No time was left for the query on " + cfg.name() + ".");
@@ -349,12 +368,12 @@ public final class MongoConnector implements Connector {
       } catch (MongoException e) {
         // An update that may have reached the server is an unknown outcome, never "unreachable".
         throw args instanceof MongoArgs.Update u ? MongoErrors.update(e, cfg.name(), s, client, u.many())
-            : MongoErrors.call(e, cfg.name(), s, client);
+            : MongoTunnel.call(route, MongoErrors.call(e, cfg.name(), s, client));
       }
     } catch (MongoException | IllegalArgumentException e) {
       // The client couldn't be built: the connection string (its TXT lookup) or the TLS settings.
-      throw MongoErrors.call(e instanceof MongoException me ? me : new MongoException(e.getMessage(), e),
-          cfg.name(), s, null);
+      throw MongoTunnel.call(route, MongoErrors.call(e instanceof MongoException me ? me
+          : new MongoException(e.getMessage(), e), cfg.name(), s, null));
     }
   }
 
@@ -468,25 +487,44 @@ public final class MongoConnector implements Connector {
 
   // ── test, health, describe ──────────────────────────────────────────────────────────────────────────────────
 
+  /** Through the SSH tunnel first when the connection has one: its host key, its sign-in, then MongoDB. */
   @Override
   public TestResult test(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
-    return probe.test(cfg, secrets, ctx);
+    return tunnels.test(cfg, secrets, ctx, route -> probe.test(cfg, secrets, ctx, route));
   }
 
   @Override
   public TestResult discoverDatabases(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
-    return probe.test(cfg, secrets, ctx);
+    return tunnels.test(cfg, secrets, ctx, route -> probe.test(cfg, secrets, ctx, route));
   }
 
-  /** {@code localhost} on this computer; signed in, the databases the user may read ({@link MongoSuggestions}). */
+  /**
+   * {@code localhost} on this computer; signed in, the databases the user may read ({@link MongoSuggestions}).
+   * Through an SSH tunnel the host is as the SSH server sees it: only the service is asked, through the tunnel.
+   */
   @Override
   public Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope) {
-    return MongoSuggestions.suggest(cfg, secrets, ctx, scope, dns, LocalPorts::listening);
+    if (!SshTunnels.configured(cfg)) {
+      return MongoSuggestions.suggest(cfg, secrets, ctx, scope, dns, LocalPorts::listening);
+    }
+    if (scope == Suggestions.Scope.LOCAL) {
+      return Suggestions.none();
+    }
+    return tunnels.suggest(cfg, secrets, ctx,
+        route -> MongoSuggestions.suggest(cfg, secrets, ctx, scope, dns, LocalPorts::listening, route));
   }
 
   @Override
   public HealthResult health(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
-    return probe.health(cfg, secrets, ctx, clients);
+    SshTunnels.Route route;
+    try {
+      route = route(cfg, secrets, ctx);
+    } catch (ConnectorException e) {
+      return HealthResult.unreachable(e.getMessage());
+    }
+    HealthResult h = probe.health(cfg, secrets, ctx, clients, route);
+    String tunnel = h.state() == HealthResult.State.UNREACHABLE ? MongoTunnel.message(route) : null;
+    return tunnel == null ? h : HealthResult.unreachable(tunnel);
   }
 
   @Override
@@ -496,19 +534,20 @@ public final class MongoConnector implements Connector {
     if (!s.usable()) {
       throw ConnectorException.badInput(cfg.name() + " can't be used: " + s.problemText());
     }
+    SshTunnels.Route route = route(cfg, secrets, ctx);
     try (MongoLogin login = MongoLogin.resolve(s, secrets);
-         MongoClientCache.Lease lease = clients.acquire(cfg, s, login, readTimeout(ctx.limits()))) {
+         MongoClientCache.Lease lease = clients.acquire(cfg, s, login, readTimeout(ctx.limits()), route)) {
       try {
         return Optional.of(MongoDescribe.describe(lease.client(), s, new Namespaces(s.namespaceAllowlist(), s.databases()), ctx,
             object));
       } catch (MongoDescribe.ObjectRefused e) {
         throw ConnectorException.denied(e.getMessage());
       } catch (MongoException e) {
-        throw MongoErrors.call(e, cfg.name(), s, lease.client());
+        throw MongoTunnel.call(route, MongoErrors.call(e, cfg.name(), s, lease.client()));
       }
     } catch (MongoException | IllegalArgumentException e) {
-      throw MongoErrors.call(e instanceof MongoException me ? me : new MongoException(e.getMessage(), e),
-          cfg.name(), s, null);
+      throw MongoTunnel.call(route, MongoErrors.call(e instanceof MongoException me ? me
+          : new MongoException(e.getMessage(), e), cfg.name(), s, null));
     }
   }
 
@@ -517,16 +556,19 @@ public final class MongoConnector implements Connector {
   @Override
   public void onConnectionChanged(String connectionId) {
     clients.drop(connectionId);
+    tunnels.forget(connectionId);
   }
 
   @Override
   public void onConnectionRemoved(String connectionId) {
     clients.drop(connectionId);
+    tunnels.forget(connectionId);
   }
 
   @Override
   public void close() {
     clients.close();
+    tunnels.close();
   }
 
   /** How many clients are open now (tests of the cache's lifecycle). */

@@ -14,6 +14,8 @@ The default schema is the authenticated user's schema. Set **Default schema** to
 
 **Test connection** reads what the user may do from Oracle's dictionary views, without write probes. Session privileges such as `CREATE SESSION` do not count as schema changes, and the grants Oracle gives `PUBLIC` on its own schemas do not count as writes, so a user with only `CREATE SESSION` and `SELECT` grants is reported as read-only.
 
+A listener that only a bastion host can reach is connected [through an SSH tunnel](ssh-tunnels.md). The Oracle driver connects through a SOCKS listener on `127.0.0.1` that takes one connection to the listener's host and port while the driver connects; name a listener that serves the database itself, because a redirect to another host (a RAC SCAN listener's) is refused.
+
 ## Bound reads and review database changes
 
 `sql_query` runs one analyzed read in an explicit read-only transaction and rolls it back when finished. Row, response-size and timeout limits apply. Oracle statement timeouts use JDBC cancellation rounded up to whole seconds. `sql_list_schemas` lists accessible tables and views within the allowlist; `sql_describe_table` returns their columns and constraints. SQL query templates bind parameter values through JDBC; boolean parameters use `1` and `0` for compatibility with Oracle 19c.

@@ -21,7 +21,7 @@
       "examples": [
         "https://abc123.c0.europe-west3.gcp.weaviate.cloud"
       ],
-      "description": "Weaviate's REST address with https:// (and its port, 8080 for a server of your own), optionally with a path prefix. Plain http:// only to this computer."
+      "description": "Weaviate's REST address with https:// (and its port, 8080 for a server of your own), optionally with a path prefix. Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
     },
     "collections": {
       "type": "array",

@@ -209,27 +209,32 @@ final class AutoTls {
     @Override
     public synchronized InputStream getInputStream() throws IOException {
       if (in == null) {
-        in = new FilterInputStream(super.getInputStream()) {
-          @Override
-          public int read() throws IOException {
-            int b = super.read();
-            if (b >= 0) {
-              seen(new byte[] {(byte) b}, 0, 1);
-            }
-            return b;
-          }
-
-          @Override
-          public int read(byte[] b, int off, int len) throws IOException {
-            int n = super.read(b, off, len);
-            if (n > 0) {
-              seen(b, off, n);
-            }
-            return n;
-          }
-        };
+        in = watch(super.getInputStream());
       }
       return in;
+    }
+
+    /** {@code raw}, counted and its first bytes kept: this socket's own stream, or a tunnel channel's. */
+    InputStream watch(InputStream raw) {
+      return new FilterInputStream(raw) {
+        @Override
+        public int read() throws IOException {
+          int b = super.read();
+          if (b >= 0) {
+            seen(new byte[] {(byte) b}, 0, 1);
+          }
+          return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+          int n = super.read(b, off, len);
+          if (n > 0) {
+            seen(b, off, n);
+          }
+          return n;
+        }
+      };
     }
 
     private synchronized void seen(byte[] b, int off, int n) {

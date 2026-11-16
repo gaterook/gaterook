@@ -2,6 +2,7 @@ package com.gaterook.connectors.redis;
 
 import com.gaterook.connector.api.ActionPreview;
 import com.gaterook.connector.api.ConnectionConfig;
+import com.gaterook.connectors.ssh.SshTunnels;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -17,7 +18,7 @@ final class Actions {
   private Actions() {}
 
   static ActionPreview preview(RedisRequest r, RedisSettings s, ConnectionConfig cfg) {
-    String target = cfg.name() + " · " + s.hostPort() + "/" + s.database();
+    String target = cfg.name() + " · " + s.hostPort() + "/" + s.database() + SshTunnels.via(cfg);
     return switch (r) {
       case RedisRequest.Get g -> get(g, s, cfg, target);
       case RedisRequest.Scan sc -> scan(sc, cfg, target);

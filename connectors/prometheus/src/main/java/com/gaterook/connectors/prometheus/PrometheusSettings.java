@@ -2,6 +2,7 @@ package com.gaterook.connectors.prometheus;
 
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.egress.AddressPolicy;
 import com.gaterook.connectors.support.egress.UrlRules;
 import java.net.InetAddress;
@@ -40,7 +41,7 @@ record PrometheusSettings(URI base, String tenant, Auth auth, String username, S
 
   static PrometheusSettings of(ConnectionConfig cfg) throws ConnectorException {
     JsonNode c = cfg.config();
-    URI base = base(text(c, "url"));
+    URI base = base(text(c, "url"), SshTunnels.configured(cfg));
     String tenant = text(c, "tenant");
     if (tenant != null && !TENANT.matcher(tenant).matches()) {
       throw ConnectorException.badInput("A tenant has letters, digits and !._*'()- only; several are joined by |.");
@@ -81,6 +82,14 @@ record PrometheusSettings(URI base, String tenant, Auth auth, String username, S
    * add. What a name resolves to and the gateway's own ports are judged before each request ({@link Addresses}).
    */
   static URI base(String url) throws ConnectorException {
+    return base(url, false);
+  }
+
+  /**
+   * @param tunneled the connection goes through an SSH tunnel: "this computer" is then the SSH server's, whose own
+   *                 loopback a credential reaches inside the tunnel without crossing a network (docs/ssh-tunnels.md)
+   */
+  static URI base(String url, boolean tunneled) throws ConnectorException {
     if (url == null) {
       throw ConnectorException.badInput("Enter the server's URL, such as https://prometheus.example.com.");
     }
@@ -103,8 +112,10 @@ record PrometheusSettings(URI base, String tenant, Auth auth, String username, S
       }
     }
     if (parsed.scheme().equals("http") && !loopbackHost(host)) {
-      throw ConnectorException.badInput("Plain http:// reaches only this computer (localhost, 127.0.0.1). Use "
-          + "https:// for " + host + ".");
+      throw ConnectorException.badInput(tunneled
+          ? "Through an SSH tunnel plain http:// reaches only the SSH server's own computer (localhost, 127.0.0.1). "
+              + "Use https:// for " + host + "."
+          : "Plain http:// reaches only this computer (localhost, 127.0.0.1). Use https:// for " + host + ".");
     }
     String path = parsed.encodedPath();
     while (path.endsWith("/")) {

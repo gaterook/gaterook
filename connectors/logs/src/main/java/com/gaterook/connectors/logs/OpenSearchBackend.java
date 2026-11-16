@@ -439,7 +439,7 @@ final class OpenSearchBackend implements Backend {
     OpenSearchHttp.BoundedResponse response = OpenSearchHttp.send(request(request.method(), request.path(),
         request.body(), request.contentType(), s.fullApi() ? API_SESSION_POLICY : SESSION_POLICY).build(),
         request.path(), request.body(), call.ctx(), call.ctx().limits().maxResponseBytes(), client().sslContext(),
-        s.title());
+        s.title(), call.tunnel());
     ObjectNode out = JsonNodeFactory.instance.objectNode().put("status", response.status())
         .put("contentType", response.contentType()).put("truncated", response.truncated());
     if (!response.truncated() && !response.body().isBlank()) {
@@ -541,7 +541,7 @@ final class OpenSearchBackend implements Backend {
   }
 
   private HttpClient client() throws ConnectorException {
-    return call.clients().http(call.cfg(), s.caCertificate());
+    return call.clients().http(call.cfg(), s.caCertificate(), call.proxy(s.base()));
   }
 
   private JsonNode json(Http.Response r, String what) throws ConnectorException {

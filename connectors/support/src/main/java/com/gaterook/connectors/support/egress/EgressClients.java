@@ -6,6 +6,7 @@ import com.gaterook.connectors.support.TrustStores;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
+import java.net.InetAddress;
 import java.net.Proxy;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
@@ -31,6 +32,7 @@ import okhttp3.CertificatePinner;
 import okhttp3.ConnectionPool;
 import okhttp3.ConnectionSpec;
 import okhttp3.CookieJar;
+import okhttp3.Dns;
 import okhttp3.EventListener;
 import okhttp3.Headers;
 import okhttp3.HttpUrl;
@@ -63,6 +65,10 @@ import okio.BufferedSource;
  *   <li>has no cookie jar, no cache and no interceptors: since OkHttp 5.4 an interceptor can swap the DNS, socket
  *       factory and proxy of a chain, so none is ever added.</li>
  * </ul>
+ *
+ * <p>A spec with an SSH tunnel ({@link EgressSpec#tunnel}) is the exception to the first rule: its server is reached
+ * by the SSH server, which resolves the name itself, so its client resolves nothing here and connects only through the
+ * tunnel's sockets, which reach that one host and port. Everything else holds for it too.
  */
 public final class EgressClients implements AutoCloseable {
 
@@ -100,6 +106,11 @@ public final class EgressClients implements AutoCloseable {
   private final OkHttpClient base;
   private final Map<String, ConnectionPool> pools = new ConcurrentHashMap<>();
   private final Map<EgressSpec, OkHttpClient> clients = new ConcurrentHashMap<>();
+  /**
+   * Clients through SSH tunnels, the most recently used few: a route's sockets name the client, and a test's route
+   * lives for one test, so the cache of every route ever opened would only grow.
+   */
+  private final Recent tunneled = new Recent();
 
   public EgressClients(Settings settings) {
     this.settings = Objects.requireNonNull(settings, "settings");
@@ -122,6 +133,11 @@ public final class EgressClients implements AutoCloseable {
    * with another DNS, socket factory or proxy.
    */
   public OkHttpClient client(EgressSpec spec) {
+    if (spec.tunnel() != null) {
+      synchronized (tunneled) {
+        return tunneled.computeIfAbsent(spec, this::build);
+      }
+    }
     return clients.computeIfAbsent(spec, this::build);
   }
 
@@ -281,6 +297,9 @@ public final class EgressClients implements AutoCloseable {
       pool.evictAll();
     }
     clients.keySet().removeIf(spec -> spec.poolKey().equals(poolKey));
+    synchronized (tunneled) {
+      tunneled.keySet().removeIf(spec -> spec.poolKey().equals(poolKey));
+    }
   }
 
   @Override
@@ -288,6 +307,9 @@ public final class EgressClients implements AutoCloseable {
     pools.values().forEach(ConnectionPool::evictAll);
     pools.clear();
     clients.clear();
+    synchronized (tunneled) {
+      tunneled.clear();
+    }
     base.dispatcher().cancelAll();
     base.dispatcher().executorService().shutdown();
   }
@@ -295,11 +317,15 @@ public final class EgressClients implements AutoCloseable {
   private OkHttpClient build(EgressSpec spec) {
     AddressPolicy policy = spec.policy().withCorePorts(settings.corePorts().get());
     OkHttpClient.Builder builder = base.newBuilder()
-        .dns(new GuardDns(settings.resolver(), policy))
-        .socketFactory(new GuardSocketFactory(policy))
         .connectionPool(pools.computeIfAbsent(spec.poolKey(), key -> new ConnectionPool(4, 1, TimeUnit.MINUTES)))
         .connectTimeout(spec.connectTimeout())
         .callTimeout(spec.callTimeout());
+    if (spec.tunnel() != null) {
+      // The SSH server resolves the name and connects: an address this computer has for it means nothing there.
+      builder.dns(new TunnelDns()).socketFactory(spec.tunnel());
+    } else {
+      builder.dns(new GuardDns(settings.resolver(), policy)).socketFactory(new GuardSocketFactory(policy));
+    }
     EgressSpec.Tls tls = spec.tls();
     ConnectionSpec modern = new ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
         .tlsVersions(tls.tls13Only() ? new TlsVersion[] {TlsVersion.TLS_1_3}
@@ -389,5 +415,36 @@ public final class EgressClients implements AutoCloseable {
   /** The pool keys currently holding connections (tests, diagnostics). */
   Collection<String> poolKeys() {
     return pools.keySet();
+  }
+
+  /**
+   * Names of a client through an SSH tunnel: one placeholder address ({@code 0.0.0.0}) that carries the name, never
+   * connected to: the tunnel's socket takes the name from it and the SSH server resolves it. A name the guard never
+   * accepts is still refused. Each client has its own, so OkHttp never shares a pooled connection with another client.
+   */
+  private static final class TunnelDns implements Dns {
+    @Override
+    public List<InetAddress> lookup(String hostname) throws UnknownHostException {
+      var syntax = AddressPolicy.checkHostSyntax(hostname);
+      if (syntax.isPresent()) {
+        throw new HostDeniedException(hostname, syntax.get());
+      }
+      return List.of(InetAddress.getByAddress(hostname, new byte[4]));
+    }
+  }
+
+  /** The tunnels' clients, least recently used first; past {@link #MAX} the oldest goes. */
+  private static final class Recent extends LinkedHashMap<EgressSpec, OkHttpClient> {
+    private static final long serialVersionUID = 1L;
+    private static final int MAX = 32;
+
+    Recent() {
+      super(16, 0.75f, true);
+    }
+
+    @Override
+    protected boolean removeEldestEntry(Map.Entry<EgressSpec, OkHttpClient> eldest) {
+      return size() > MAX;
+    }
   }
 }

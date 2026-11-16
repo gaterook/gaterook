@@ -2,6 +2,7 @@ package com.gaterook.connectors.search;
 
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ExecContext;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.egress.AddressPolicy;
 import com.gaterook.connectors.support.egress.Cidr;
@@ -31,6 +32,10 @@ import tools.jackson.databind.json.JsonMapper;
  * once. As for the log, search and Vault clients (ARCHITECTURE.md §9), every private range stays allowed for a server
  * a person typed in; link-local, cloud metadata and reserved addresses and the core's own ports never are. Plain http
  * goes only to this computer. TLS trusts the platform's CAs and the connection's private CA, if it has one.
+ *
+ * <p>A connection with an SSH tunnel (docs/ssh-tunnels.md) reaches its server through the SSH server, which resolves
+ * the URL's host and connects to it: the guard's client then takes its sockets from the tunnel, pinned to that host
+ * and port, and plain http goes only to the SSH server's own computer.
  *
  * <p>Agents never choose a host or a path: each backend builds the request from checked arguments on the connection's
  * base URL (or a vendor's fixed host). A request runs against the call's deadline, at most {@link #MAX_REQUEST}, and an
@@ -140,6 +145,14 @@ final class ServiceHttp {
    * @param apiPaths path endings that belong to the API, refused in the URL ({@code /v1}, {@code /api/v2})
    */
   static URI base(String url, String example, String... apiPaths) throws ConnectorException {
+    return base(url, false, example, apiPaths);
+  }
+
+  /**
+   * The same for a connection that may reach its server through an SSH tunnel: through one, the host is as the SSH
+   * server sees it, and plain http reaches only the SSH server's own computer (its localhost).
+   */
+  static URI base(String url, boolean tunneled, String example, String... apiPaths) throws ConnectorException {
     if (url == null || url.isBlank()) {
       throw ConnectorException.badInput("Enter the server's URL, such as " + example + ".");
     }
@@ -162,8 +175,10 @@ final class ServiceHttp {
       }
     }
     if (parsed.scheme().equals("http") && !loopbackHost(host)) {
-      throw ConnectorException.badInput("Plain http:// reaches only this computer (localhost). Use https:// for "
-          + host + ".");
+      throw ConnectorException.badInput(tunneled
+          ? "Through an SSH tunnel plain http:// goes only to the SSH server's own computer (localhost, 127.0.0.1 or "
+              + "::1): use https:// for " + host + "."
+          : "Plain http:// reaches only this computer (localhost). Use https:// for " + host + ".");
     }
     String path = parsed.encodedPath();
     while (path.endsWith("/")) {
@@ -198,11 +213,16 @@ final class ServiceHttp {
   /**
    * Sends {@code r} and reads at most {@code maxBytes} of its answer (an error answer at most {@link #MAX_ERROR}).
    * Any status comes back: callers decide what a 404 means. No connection, a timeout or a refusal of the guard is an
-   * exception; a change whose answer is lost after it was sent is {@code OUTCOME_UNKNOWN}, a read's is not.
+   * exception; a change whose answer is lost after it was sent is {@code OUTCOME_UNKNOWN}, a read's is not. Through
+   * the call's SSH tunnel, its session opens first with the call's secrets.
    */
-  static Response send(ExecContext ctx, Endpoint endpoint, Request r, long maxBytes) throws ConnectorException {
+  static Response send(Call c, Endpoint endpoint, Request r, long maxBytes) throws ConnectorException {
+    ExecContext ctx = c.ctx();
     if (ctx.cancelled()) {
       throw ConnectorException.timeout(r.what() + " was cancelled.");
+    }
+    if (c.tunnel() != null) {
+      c.tunnel().open(c.secrets(), ctx);
     }
     Duration left = ctx.remaining().minus(MARGIN);
     if (left.isNegative() || left.isZero()) {
@@ -221,7 +241,7 @@ final class ServiceHttp {
         left.compareTo(MAX_REQUEST) > 0 ? MAX_REQUEST : left);
     ExecContext.EgressResponse response;
     try {
-      response = egress(ctx, endpoint).send(request, Math.max(maxBytes, MAX_ERROR));
+      response = egress(ctx, endpoint, c.tunnel()).send(request, Math.max(maxBytes, MAX_ERROR));
     } catch (ConnectorException e) {
       if (e.kind() == ConnectorException.Kind.OUTCOME_UNKNOWN) {
         if (r.change()) {
@@ -231,6 +251,12 @@ final class ServiceHttp {
         }
         throw ConnectorException.unavailable("The connection to " + endpoint.target() + " ended before " + r.what()
             + " answered. Nothing changed; try again.", e);
+      }
+      SshTunnels.TunnelException tunnel = c.tunnel() == null ? null : SshTunnels.TunnelException.in(e);
+      if (tunnel != null) {
+        // The channel never opened, so nothing was sent: the tunnel's own words say why.
+        throw "ssh-tunnel.blocked".equals(tunnel.code()) ? ConnectorException.denied(tunnel.getMessage())
+            : ConnectorException.unavailable(tunnel.getMessage(), e);
       }
       throw e;
     }
@@ -248,11 +274,17 @@ final class ServiceHttp {
 
   /**
    * The egress of a call: the core's guard with the connection's address rules and TLS, or, without the guard (a
-   * plugin host, a test), the context's own egress, which can't trust a private CA.
+   * plugin host, a test), the context's own egress, which can't trust a private CA or use a tunnel. Through
+   * {@code tunnel}, the guard's client connects with the tunnel's sockets to the endpoint's host and port only.
    */
-  static ExecContext.Egress egress(ExecContext ctx, Endpoint endpoint) throws ConnectorException {
+  static ExecContext.Egress egress(ExecContext ctx, Endpoint endpoint, SshTunnels.Route tunnel)
+      throws ConnectorException {
     Optional<GuardedEgress> guard = GuardedEgress.of(ctx);
     if (guard.isEmpty()) {
+      if (tunnel != null) {
+        throw ConnectorException.unavailable("An SSH tunnel needs GateRook's own network guard, which this call "
+            + "doesn't have.", null);
+      }
       if (!endpoint.ca().isEmpty()) {
         throw ConnectorException.unavailable("A private CA certificate needs GateRook's own network guard, which "
             + "this call doesn't have.", null);
@@ -263,7 +295,13 @@ final class ServiceHttp {
     AddressPolicy policy = AddressPolicy.builder().allowPrivate(endpoint.plain() ? LOOPBACK : PRIVATE).build();
     EgressSpec.Tls tls = endpoint.ca().isEmpty() ? EgressSpec.Tls.PLATFORM
         : new EgressSpec.Tls(endpoint.ca(), true, List.of(), false);
-    return new GuardedEgress(g.clients(), new EgressSpec(g.spec().poolKey(), policy, CONNECT, MAX_REQUEST, tls));
+    EgressSpec spec = new EgressSpec(g.spec().poolKey(), policy, CONNECT, MAX_REQUEST, tls);
+    if (tunnel != null) {
+      URI base = endpoint.base();
+      int port = base.getPort() >= 0 ? base.getPort() : "https".equalsIgnoreCase(base.getScheme()) ? 443 : 80;
+      spec = spec.withTunnel(tunnel.dialer(base.getHost(), port).sockets());
+    }
+    return new GuardedEgress(g.clients(), spec);
   }
 
   private static boolean hasHeader(Map<String, List<String>> headers, String name) {

@@ -6,6 +6,7 @@ import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.SecretUnavailableException;
 import com.gaterook.connector.api.Suggestions;
 import com.gaterook.connector.api.Suggestions.Option;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoException;
 import com.mongodb.client.MongoClient;
@@ -39,10 +40,21 @@ final class MongoSuggestions {
   /** @param listening whether something accepts a TCP connection on a loopback port ({@code LocalPorts::listening}) */
   static Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope,
       DnsClient dns, IntPredicate listening) {
+    return suggest(cfg, secrets, ctx, scope, dns, listening, null);
+  }
+
+  /**
+   * The same through the connection's SSH tunnel ({@code route}): the host is then as the SSH server sees it, so what
+   * answers on this computer isn't offered.
+   */
+  static Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope,
+      DnsClient dns, IntPredicate listening, SshTunnels.Route route) {
     Suggestions.Builder out = Suggestions.builder();
-    local(cfg, listening, out);
+    if (route == null) {
+      local(cfg, listening, out);
+    }
     if (scope == Suggestions.Scope.SERVICE) {
-      service(cfg, secrets, ctx, dns, out);
+      service(cfg, secrets, ctx, dns, out, route);
     }
     return out.build();
   }
@@ -66,7 +78,7 @@ final class MongoSuggestions {
 
   /** Signs in as Test connection does and lists the databases the user may read. */
   private static void service(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, DnsClient dns,
-      Suggestions.Builder out) {
+      Suggestions.Builder out, SshTunnels.Route route) {
     MongoSettings s = MongoSettings.of(cfg);
     if (!s.usable()) {
       out.note(s.problemText());
@@ -82,7 +94,7 @@ final class MongoSuggestions {
       MongoClient client;
       try {
         MongoClientSettings settings = ClientSettings.build(s, login, dns,
-            Duration.ofMillis(Math.min(s.serverSelectionTimeoutMs(), budget)), Duration.ofMillis(budget));
+            Duration.ofMillis(Math.min(s.serverSelectionTimeoutMs(), budget)), Duration.ofMillis(budget), route);
         used = s.withTls(settings.getSslSettings().isEnabled());
         client = MongoClients.create(settings);
       } catch (MongoException | IllegalArgumentException e) {

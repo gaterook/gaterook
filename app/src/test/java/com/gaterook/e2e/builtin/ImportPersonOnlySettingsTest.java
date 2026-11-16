@@ -211,8 +211,17 @@ class ImportPersonOnlySettingsTest {
       if (!templates.isEmpty()) marked.put(m.id(), templates);
     });
     assertThat(marked).containsOnlyKeys("kubernetes", "ssh", "ssh-logs", "http", "aws", "azure", "azure-monitor", "logs",
-        "sqlite", "azure-ai-search");
+        "sqlite", "azure-ai-search", "chroma", "elasticsearch", "influxdb", "loki", "meilisearch", "milvus",
+        "mongodb", "mysql", "opensearch", "oracle", "postgres", "prometheus", "qdrant", "redis", "sqlserver", "trino",
+        "typesense", "weaviate");
     assertThat(marked.get("sqlite")).containsExactly("/connection/file");
+    // The SSH tunnel of a server's connection (docs/ssh-tunnels.md): its trusted host keys are the person's alone.
+    for (String tunneled : List.of("postgres", "mysql", "sqlserver", "oracle", "mongodb", "redis", "trino",
+        "prometheus", "influxdb", "loki", "opensearch", "elasticsearch", "qdrant", "milvus", "weaviate", "chroma",
+        "meilisearch", "typesense")) {
+      assertThat(marked.get(tunneled)).as(tunneled).containsExactly("/sshTunnel/hostKeys/knownHosts",
+          "/sshTunnel/hostKeys/pinned");
+    }
     assertThat(marked.get("ssh")).containsExactly("/hostKeys/knownHosts", "/hostKeys/pinned",
         "/jump/hostKeys/knownHosts", "/jump/hostKeys/pinned");
     assertThat(marked.get("http")).containsExactly("/tls/caCertificates", "/tls/pins");

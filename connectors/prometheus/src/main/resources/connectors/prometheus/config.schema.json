@@ -20,7 +20,7 @@
       "examples": [
         "https://prometheus.example.com"
       ],
-      "description": "Where the server answers, with any path before /api/v1: https://mimir.example.com/prometheus for Mimir. Plain http:// only to this computer."
+      "description": "Where the server answers, with any path before /api/v1: https://mimir.example.com/prometheus for Mimir. Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
     },
     "tenant": {
       "type": "string",

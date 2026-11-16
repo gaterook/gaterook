@@ -6,7 +6,7 @@ import { ConnectionFormSpec } from '../../../core/api/connector-types.api';
 import { StoredSecret, TestOutcome } from '../../../core/api/connections.api';
 import { Env, JsonObject } from '../../../core/api/types';
 import { provideKitIcons } from '../../icons';
-import { ConnectionFormValue, DatabaseDiscoveryRequest, GwConnectionForm, InitialCredentialReference } from './connection-form';
+import { ConnectionFormValue, DatabaseDiscoveryRequest, DatabaseDiscoveryTrust, GwConnectionForm, InitialCredentialReference } from './connection-form';
 
 /** The form spec the core serves for a type (`GET /api/connector-types/{type}/form`), from the stored schemas. */
 function spec(type: string): ConnectionFormSpec {
@@ -25,7 +25,7 @@ function spec(type: string): ConnectionFormSpec {
 
 @Component({
   imports: [GwConnectionForm],
-  template: `<form gwConnectionForm idPrefix="cf" aria-label="New connection" [spec]="spec()" [mode]="mode()" [stored]="stored()" [initialReferences]="references()" name="dev-cluster" [env]="env()" [config]="config()" (save)="saved.push($event)" (discoverDatabases)="discoveries.push($event)"></form>`,
+  template: `<form gwConnectionForm idPrefix="cf" aria-label="New connection" [spec]="spec()" [mode]="mode()" [stored]="stored()" [initialReferences]="references()" name="dev-cluster" [env]="env()" [config]="config()" (save)="saved.push($event)" (discoverDatabases)="discoveries.push($event)" (trustDatabases)="trusts.push($event)"></form>`,
 })
 class Host {
   readonly spec = signal(spec('kubernetes'));
@@ -36,6 +36,7 @@ class Host {
   readonly references = signal<readonly InitialCredentialReference[]>([]);
   readonly saved: ConnectionFormValue[] = [];
   readonly discoveries: DatabaseDiscoveryRequest[] = [];
+  readonly trusts: DatabaseDiscoveryTrust[] = [];
   readonly form = viewChild.required(GwConnectionForm);
 }
 
@@ -282,6 +283,36 @@ describe('connection form: database discovery', () => {
     expect(host.saved).toHaveLength(1);
     expect(host.saved[0].config['connection']).toMatchObject({ databases: ['app', 'reports'] });
     expect(host.saved[0].config['connection']).not.toHaveProperty('database');
+  });
+
+  it('asks to trust an SSH tunnel host key that loading databases stopped for, then loads again', async () => {
+    const { el, host, settle, load } = await databaseForm('postgres');
+    const request = await load();
+    const fingerprint = 'SHA256:' + 'A'.repeat(43);
+    host.form().completeDatabaseDiscovery(request.key, {
+      ...discovered([]), ok: false, details: null, confirmationId: 'cf-tunnel',
+      needsConfirmation: { kind: 'host-key', text: 'First connection to the SSH server bastion.example.test:22 of this tunnel.',
+        data: { kind: 'host-key', host: 'bastion.example.test', port: 22, tunnel: true, keyType: 'ssh-ed25519', fingerprint } },
+    });
+    await settle();
+    expect(el.textContent).toContain('Check the host key of bastion.example.test:22');
+    expect(el.textContent).toContain(fingerprint);
+    expect(el.textContent).not.toContain("Couldn't load databases");
+    expect(host.form().databaseSelectionValid()).toBe(false);
+
+    const trust = [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('Trust host key and load databases'))!;
+    trust.click();
+    await settle();
+    expect(host.trusts).toEqual([{ key: request.key, confirmationId: 'cf-tunnel' }]);
+    expect(el.textContent).toContain('Connecting and loading databases');
+
+    // The page applied the trusted key to the draft: the form loads again with it.
+    host.form().reloadDatabases();
+    await settle();
+    expect(host.discoveries).toHaveLength(2);
+    host.form().completeDatabaseDiscovery(host.discoveries.at(-1)!.key, discovered(['app']));
+    await settle();
+    expect(el.textContent).toContain('1 databases available');
   });
 
   it('ignores a late response after credentials change and requires a fresh nonempty selection', async () => {

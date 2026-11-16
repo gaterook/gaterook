@@ -9,6 +9,7 @@ import com.gaterook.connector.api.SecretUnavailableException;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.TestResult.Hint;
 import com.gaterook.connector.api.TestResult.Severity;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.mongodb.MongoCommandException;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoException;
@@ -65,6 +66,11 @@ final class MongoProbe {
   }
 
   TestResult test(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
+    return test(cfg, secrets, ctx, null);
+  }
+
+  /** Through the connection's SSH tunnel when {@code route} isn't {@code null}. */
+  TestResult test(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, SshTunnels.Route route) {
     MongoSettings s = MongoSettings.of(cfg);
     if (!s.usable()) {
       MongoSettings.Problem p = s.problems().getFirst();
@@ -82,16 +88,16 @@ final class MongoProbe {
       MongoClient client;
       try {
         MongoClientSettings settings = ClientSettings.build(s, login, dns,
-            Duration.ofMillis(Math.min(s.serverSelectionTimeoutMs(), budget)), Duration.ofMillis(budget));
+            Duration.ofMillis(Math.min(s.serverSelectionTimeoutMs(), budget)), Duration.ofMillis(budget), route);
         s = s.withTls(settings.getSslSettings().isEnabled());
         client = MongoClients.create(settings);
       } catch (MongoException | IllegalArgumentException e) {
-        return MongoErrors.test(e, s, null);
+        return MongoTunnel.failure(route, MongoErrors.test(e, s, null));
       }
       try (client) {
         return probe(client, cfg, s, auto, login, checks);
       } catch (MongoException e) {
-        return MongoErrors.test(e, s, client).withChecks(checks);
+        return MongoTunnel.failure(route, MongoErrors.test(e, s, client).withChecks(checks));
       }
     } catch (SecretUnavailableException e) {
       return TestResult.failure("mongo.secret", e.getMessage(), null);
@@ -174,6 +180,12 @@ final class MongoProbe {
 
   /** {@code ping} through a client that is open now, else through one of its own. */
   HealthResult health(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, MongoClientCache cache) {
+    return health(cfg, secrets, ctx, cache, null);
+  }
+
+  /** Through the connection's SSH tunnel when {@code route} isn't {@code null}. */
+  HealthResult health(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, MongoClientCache cache,
+      SshTunnels.Route route) {
     MongoSettings s = MongoSettings.of(cfg);
     if (!s.usable()) {
       return HealthResult.unreachable(s.problemText());
@@ -192,7 +204,7 @@ final class MongoProbe {
     long budget = Math.max(1_000, Math.min(BUDGET_MS, ctx.remaining().toMillis()));
     try (MongoLogin login = MongoLogin.resolve(s, secrets);
          MongoClient client = MongoClients.create(ClientSettings.build(s, login, dns,
-             Duration.ofMillis(Math.min(s.serverSelectionTimeoutMs(), budget)), Duration.ofMillis(budget)))) {
+             Duration.ofMillis(Math.min(s.serverSelectionTimeoutMs(), budget)), Duration.ofMillis(budget), route))) {
       try {
         client.getDatabase("admin").runCommand(ping, BsonDocument.class);
         long t = System.nanoTime();

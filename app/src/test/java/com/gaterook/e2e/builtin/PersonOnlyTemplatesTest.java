@@ -26,8 +26,11 @@ class PersonOnlyTemplatesTest {
           template.replace("*", "0"))).as(manifest.id() + " " + template).isTrue());
       if (!templates.isEmpty()) marked.put(manifest.id(), templates.size());
     }
-    // The comparison found marks (schemas without any would otherwise make it pass for nothing).
+    // The comparison found marks (schemas without any would otherwise make it pass for nothing), the trusted host keys
+    // of the SSH tunnel (docs/ssh-tunnels.md) among them.
     assertThat(marked).containsOnlyKeys("aws", "azure", "azure-ai-search", "azure-monitor", "http", "kubernetes", "logs", "sqlite",
-        "ssh", "ssh-logs");
+        "ssh", "ssh-logs", "chroma", "elasticsearch", "influxdb", "loki", "meilisearch", "milvus", "mongodb",
+        "mysql", "opensearch", "oracle", "postgres", "prometheus", "qdrant", "redis", "sqlserver", "trino",
+        "typesense", "weaviate");
   }
 }

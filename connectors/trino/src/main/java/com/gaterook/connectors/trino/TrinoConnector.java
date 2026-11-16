@@ -19,6 +19,7 @@ import com.gaterook.connector.api.TestResult.Hint;
 import com.gaterook.connector.api.TestResult.Severity;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.SchemaResources;
 import com.gaterook.connectors.trino.TrinoHttp.Call;
@@ -62,6 +63,8 @@ public final class TrinoConnector implements Connector {
   private static final Pattern NAME = Pattern.compile("[^\\p{Cntrl}]{1,255}");
 
   private final TrinoHttp http = new TrinoHttp();
+  /** SSH tunnels of the connections that have one (docs/ssh-tunnels.md). */
+  private final SshTunnels tunnels = new SshTunnels();
   private final ConnectorManifest manifest;
 
   public TrinoConnector() {
@@ -71,7 +74,7 @@ public final class TrinoConnector implements Connector {
         .icon("database")
         .group("Databases")
         .description("Catalogs, schemas and SQL reads checked by Trino's own plan. Changes wait for approval.")
-        .configSchema(schemas.load("config"))
+        .configSchema(SshTunnels.withTunnel(schemas.load("config")))
         .tools(TrinoTools.definitions(schemas))
         .access(ConnectorManifest.RequiredAccess.none())
         .build();
@@ -297,7 +300,7 @@ public final class TrinoConnector implements Connector {
       return PreparedAction.approval(preview, null);
     }
     TrinoSettings s = TrinoSettings.of(cfg);
-    Call c = new Call(cfg, s, secrets, ctx);
+    Call c = new Call(cfg, s, secrets, ctx, route(cfg, secrets, ctx));
     TrinoSql.Statement st = TrinoSql.read(call.string("sql"));
     List<Field> impact = new ArrayList<>();
     try {
@@ -442,7 +445,7 @@ public final class TrinoConnector implements Connector {
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
     TrinoSettings s = TrinoSettings.of(cfg);
-    Call c = new Call(cfg, s, secrets, ctx);
+    Call c = new Call(cfg, s, secrets, ctx, route(cfg, secrets, ctx));
     return switch (call.tool()) {
       case TrinoTools.LIST_CATALOGS -> listCatalogs(c, arguments(call, ctx));
       case TrinoTools.LIST_SCHEMAS -> listSchemas(c, arguments(call, ctx));
@@ -741,8 +744,13 @@ public final class TrinoConnector implements Connector {
 
   // ── Test connection, health, describe ───────────────────────────────────────────────────────────────────────
 
+  /** Through the SSH tunnel first when the connection has one: its host key, its sign-in, then the coordinator. */
   @Override
   public TestResult test(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
+    return tunnels.test(cfg, secrets, ctx, route -> through(route, () -> testDirect(cfg, secrets, ctx)));
+  }
+
+  private TestResult testDirect(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     TrinoSettings s;
     try {
       s = TrinoSettings.of(cfg);
@@ -849,7 +857,34 @@ public final class TrinoConnector implements Connector {
    */
   @Override
   public Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope) {
-    return TrinoSuggestions.suggest(http, cfg, secrets, ctx, scope);
+    if (!SshTunnels.configured(cfg)) {
+      return TrinoSuggestions.suggest(http, cfg, secrets, ctx, scope);
+    }
+    // Through a tunnel the URL is as the SSH server sees it: what answers on this computer says nothing about it.
+    if (scope == Suggestions.Scope.LOCAL) {
+      return Suggestions.none();
+    }
+    return tunnels.suggest(cfg, secrets, ctx,
+        route -> through(route, () -> TrinoSuggestions.suggest(http, cfg, secrets, ctx, scope)));
+  }
+
+  /**
+   * The route of this version of the connection for its calls, its SSH session open with this call's secrets;
+   * {@code null} without a tunnel (docs/ssh-tunnels.md).
+   */
+  private SshTunnels.Route route(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
+    SshTunnels.Route route = tunnels.route(cfg);
+    if (route != null) {
+      route.open(secrets, ctx);
+    }
+    return route;
+  }
+
+  /** {@code work} with {@code route} where the calls made in it find it; directly without one. */
+  private static <T, X extends Exception> T through(SshTunnels.Route route, ScopedValue.CallableOp<T, X> work)
+      throws X {
+    return route == null ? work.call() : ScopedValue.where(TrinoHttp.ROUTE, route).call(work);
   }
 
   @Override
@@ -857,7 +892,7 @@ public final class TrinoConnector implements Connector {
     try {
       TrinoSettings s = TrinoSettings.of(cfg);
       long started = System.nanoTime();
-      JsonNode info = http.info(new Call(cfg, s, secrets, ctx));
+      JsonNode info = http.info(new Call(cfg, s, secrets, ctx, route(cfg, secrets, ctx)));
       if (info.path("starting").asBoolean(false)) {
         return HealthResult.unreachable(s.engine().title + " is starting.");
       }
@@ -897,16 +932,19 @@ public final class TrinoConnector implements Connector {
   @Override
   public void onConnectionChanged(String connectionId) {
     http.evict(connectionId);
+    tunnels.forget(connectionId);
   }
 
   @Override
   public void onConnectionRemoved(String connectionId) {
     http.evict(connectionId);
+    tunnels.forget(connectionId);
   }
 
   @Override
   public void close() {
     http.close();
+    tunnels.close();
   }
 
   private static long ms(long startNanos) {

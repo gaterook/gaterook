@@ -1226,6 +1226,39 @@ describe('Add connection: wizard', () => {
     expect(core.created[0]).toMatchObject({ env: 'prod', config: { connection: { databases: ['app'] } } });
   });
 
+  it('trusts the SSH tunnel host key that loading databases stopped for, then loads them through the tunnel', async () => {
+    mongoDb();
+    const fingerprint = 'SHA256:' + 'B'.repeat(43);
+    const pinned = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    core.nextDiscovery = outcome({ ok: false, confirmationId: 'cf-tunnel', needsConfirmation: { kind: 'host-key',
+      text: 'First connection to the SSH server bastion.example.test:22 of this tunnel.',
+      data: { kind: 'host-key', host: 'bastion.example.test', port: 22, tunnel: true, keyType: 'ssh-ed25519', fingerprint } } });
+    core.pendingConfirm = Promise.resolve({ kind: 'host-key', config: { sshTunnel: { hostKeys: { pinned: [pinned] } } },
+      retest: null });
+    const p = await open('/connections/new#step-2');
+    await p.type('cf-name', 'tunneled-mongo');
+    await p.type('cf-connection-host', 'mongo.internal');
+    await p.type('cf-credentials-user', 'reader');
+    await p.type('cf-credentials-password', 'local-password');
+    await p.type('cf-sshTunnel-host', 'bastion.example.test');
+    await p.type('cf-sshTunnel-username', 'tunnel');
+    await p.type('cf-sshTunnel-credentials-privateKeyPath', '/keys/id_ed25519');
+    p.button('Load databases').click();
+    await p.settle();
+    expect(text(p.q('#cf-form'))).toContain('Check the host key of bastion.example.test:22');
+    expect(text(p.q('#cf-form'))).toContain(fingerprint);
+
+    core.nextDiscovery = outcome({ ok: true, details: { databases: ['app'] } });
+    p.button('Trust host key and load databases').click();
+    await p.settle();
+    expect(TestBed.inject(ConnectionsApi).confirmDraft).toHaveBeenCalledExactlyOnceWith('cf-tunnel');
+    expect(core.discoveries).toHaveLength(2);
+    expect(core.discoveries[0].config['sshTunnel']).toMatchObject({ host: 'bastion.example.test', username: 'tunnel' });
+    expect(core.discoveries[1].config['sshTunnel']).toMatchObject({ host: 'bastion.example.test',
+      hostKeys: { pinned: [pinned] } });
+    expect(p.q<HTMLInputElement>('#cf-database-0')).not.toBeNull();
+  });
+
   // Auto, the default, becomes TLS on prod; a transport the person chose (Without TLS) stays as chosen.
   it.each(['auto', false])('refreshes selected MongoDB databases with production settings before testing and saving (initial TLS: %s)', async (initialTls) => {
     mongoDb();

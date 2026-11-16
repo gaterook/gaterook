@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
+import javax.net.ssl.SSLSocketFactory;
 import mockwebserver3.Dispatcher;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
@@ -30,6 +31,14 @@ final class FakeServer implements AutoCloseable {
   private final MockWebServer server = new MockWebServer();
 
   FakeServer() throws IOException {
+    this(null);
+  }
+
+  /** The same server over TLS with {@code tls}'s certificate, when it isn't {@code null}. */
+  FakeServer(SSLSocketFactory tls) throws IOException {
+    if (tls != null) {
+      server.useHttps(tls);
+    }
     server.setDispatcher(new Dispatcher() {
       @Override
       public MockResponse dispatch(RecordedRequest request) {
@@ -53,6 +62,10 @@ final class FakeServer implements AutoCloseable {
   /** {@code http://127.0.0.1:<port>}: plain http goes to this computer. */
   String url() {
     return "http://127.0.0.1:" + server.getPort();
+  }
+
+  int port() {
+    return server.getPort();
   }
 
   FakeServer on(String prefix, Function<RecordedRequest, MockResponse> answer) {

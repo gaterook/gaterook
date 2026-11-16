@@ -16,6 +16,7 @@ import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.search.Args.Refused;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.Glob;
 import com.gaterook.connectors.support.SchemaResources;
@@ -47,6 +48,8 @@ final class SearchConnector implements Connector {
 
   private final SearchBackend backend;
   private final ConnectorManifest manifest;
+  /** SSH tunnels of the connections that have one (docs/ssh-tunnels.md): servers of a person's own only. */
+  private final SshTunnels tunnels = new SshTunnels();
 
   SearchConnector(SearchBackend backend) {
     this.backend = Objects.requireNonNull(backend, "backend");
@@ -56,7 +59,8 @@ final class SearchConnector implements Connector {
         .icon("search")
         .group("Databases")
         .description(backend.description())
-        .configSchema(schemas.load(backend.type() + ".config"))
+        .configSchema(backend.tunnels() ? SshTunnels.withTunnel(schemas.load(backend.type() + ".config"))
+            : schemas.load(backend.type() + ".config"))
         .tools(SearchTools.definitions(schemas))
         .access(ConnectorManifest.RequiredAccess.none())
         .build();
@@ -318,8 +322,9 @@ final class SearchConnector implements Connector {
     } catch (Refused r) {
       return PreparedAction.reject(r.getMessage());
     }
-    Call c = new Call(cfg, secrets, ctx);
+    Call c;
     try {
+      c = call(cfg, secrets, ctx);
       change = change.withResolved(backend.resolve(c, change));
     } catch (ConnectorException e) {
       return PreparedAction.reject(e.getMessage());
@@ -410,10 +415,23 @@ final class SearchConnector implements Connector {
 
   private String target(ConnectionConfig cfg) {
     try {
-      return cfg.name() + " · " + backend.endpoint(cfg).target();
+      return cfg.name() + " · " + backend.endpoint(cfg).target() + via(cfg);
     } catch (ConnectorException e) {
       return cfg.name();
     }
+  }
+
+  /** " via bastion.example.com:22" when the connection goes through an SSH tunnel, "" otherwise. */
+  private String via(ConnectionConfig cfg) {
+    return backend.tunnels() ? SshTunnels.via(cfg) : "";
+  }
+
+  /**
+   * A call of the connection: through the route of its SSH tunnel when its type and its settings have one, whose
+   * session opens with the call's secrets before the first request.
+   */
+  private Call call(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) throws ConnectorException {
+    return new Call(cfg, secrets, ctx, backend.tunnels() ? tunnels.route(cfg) : null);
   }
 
   // ── Execution ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -421,7 +439,7 @@ final class SearchConnector implements Connector {
   @Override
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
-    Call c = new Call(cfg, secrets, ctx);
+    Call c = call(cfg, secrets, ctx);
     JsonNode args = arguments(call, ctx);
     int maxRows = Math.max(1, ctx.limits().maxRows());
     try {
@@ -551,7 +569,11 @@ final class SearchConnector implements Connector {
     } catch (ConnectorException e) {
       return TestResult.failure(backend.type() + ".settings", e.getMessage(), null);
     }
-    return backend.test(new Call(cfg, secrets, ctx));
+    if (!backend.tunnels()) {
+      return backend.test(new Call(cfg, secrets, ctx));
+    }
+    // Through the SSH tunnel first when the connection has one: its host key, its sign-in, then the server.
+    return tunnels.test(cfg, secrets, ctx, route -> backend.test(new Call(cfg, secrets, ctx, route)));
   }
 
   /**
@@ -560,7 +582,7 @@ final class SearchConnector implements Connector {
    */
   @Override
   public Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope) {
-    return StoreSuggestions.suggest(backend, cfg, secrets, ctx, scope);
+    return StoreSuggestions.suggest(backend, cfg, secrets, ctx, scope, tunnels);
   }
 
   @Override
@@ -589,15 +611,18 @@ final class SearchConnector implements Connector {
   @Override
   public void onConnectionChanged(String connectionId) {
     backend.forget(connectionId);
+    tunnels.forget(connectionId);
   }
 
   @Override
   public void onConnectionRemoved(String connectionId) {
     backend.forget(connectionId);
+    tunnels.forget(connectionId);
   }
 
   @Override
   public void close() {
     backend.close();
+    tunnels.close();
   }
 }
