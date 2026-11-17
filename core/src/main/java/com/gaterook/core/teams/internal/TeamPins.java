@@ -1,0 +1,141 @@
+package com.gaterook.core.teams.internal;
+
+import com.gaterook.core.platform.RowMac;
+import com.gaterook.core.teams.internal.persistence.TeamPinEntity;
+import com.gaterook.core.teams.internal.persistence.TeamPinRepository;
+import com.gaterook.teams.protocol.DeviceCertificates;
+import com.gaterook.teams.protocol.EcKeys;
+import com.gaterook.teams.protocol.ProtocolException;
+import com.gaterook.teams.protocol.TeamsJson;
+import com.gaterook.teams.protocol.VerifiedIdentity;
+import java.security.interfaces.ECPublicKey;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Optional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * The devices of other people this home verified itself (docs/teams.md §4). A
+ * device certificate is checked against the identity providers' own keys, never the Team Service's word, and its key
+ * is pinned with the account it serves. Later statements of that device verify against the pin alone. A device id
+ * that shows up with another account is refused; a revoked device stays a tombstone and is never pinned again.
+ */
+@Component
+public class TeamPins {
+
+  private static final Logger log = LoggerFactory.getLogger(TeamPins.class);
+  static final String TABLE = "team_pin";
+
+  /**
+   * A verified device.
+   *
+   * @param newDevice the first time this home saw it: the UI marks a first grant to it <b>New device</b>
+   */
+  public record Pinned(String deviceId, ECPublicKey key, VerifiedIdentity identity, boolean newDevice) {}
+
+  private final TeamPinRepository repository;
+  private final RowMac rowMac;
+  private final TeamsConfig config;
+  private final KeySets keySets;
+  private final Clock clock;
+
+  public TeamPins(TeamPinRepository repository, RowMac rowMac, TeamsConfig config, KeySets keySets, Clock clock) {
+    this.repository = repository;
+    this.rowMac = rowMac;
+    this.config = config;
+    this.keySets = keySets;
+    this.clock = clock;
+  }
+
+  /**
+   * Verifies {@code certificate} as {@code expected} requires and pins its device.
+   *
+   * @throws ProtocolException when the certificate doesn't verify, names a revoked device, or a device pinned for
+   *                           another account
+   */
+  public synchronized Pinned verify(DeviceCertificates.Certificate certificate,
+      DeviceCertificates.Expectation expected) {
+    DeviceCertificates.Verified v = DeviceCertificates.verify(certificate, config.providers(), keySets, expected,
+        clock);
+    Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+    Instant iat = v.identity().issuedAt().truncatedTo(ChronoUnit.SECONDS);
+    Optional<TeamPinEntity> existing = repository.findById(v.deviceId());
+    if (existing.isPresent()) {
+      TeamPinEntity pin = existing.get();
+      if (!verified(pin)) {
+        throw new ProtocolException("changed", "The pin of this device was changed outside GateRook");
+      }
+      if (TeamPinEntity.REVOKED.equals(pin.state())) {
+        throw new ProtocolException("revoked", "This device was removed and can't be trusted again");
+      }
+      if (!pin.accountKey().equals(v.identity().accountKey())) {
+        throw new ProtocolException("wrong-account", "This device belongs to another account");
+      }
+      if (iat.isAfter(pin.tokenIat())) {
+        pin.reconfirmed(v.hash(), iat);
+        save(pin);
+      }
+      return new Pinned(v.deviceId(), v.deviceKey(), v.identity(), false);
+    }
+    TeamPinEntity pin = new TeamPinEntity(v.deviceId(), v.identity().accountKey(),
+        TeamsJson.MAPPER.writeValueAsString(EcKeys.jwk(v.deviceKey())), v.hash(), iat, now);
+    save(pin);
+    return new Pinned(v.deviceId(), v.deviceKey(), v.identity(), true);
+  }
+
+  /** The pinned key of {@code deviceId}, when it is pinned, not revoked and its row verifies. */
+  public Optional<ECPublicKey> key(String deviceId) {
+    if (deviceId == null || !TeamsJson.isId(deviceId)) {
+      return Optional.empty();
+    }
+    return repository.findById(deviceId).filter(p -> TeamPinEntity.PINNED.equals(p.state())).filter(this::verified)
+        .map(p -> EcKeys.fromJwk(TeamsJson.MAPPER.readTree(p.publicJwk())));
+  }
+
+  /** The account a pinned device serves. */
+  public Optional<String> account(String deviceId) {
+    return repository.findById(deviceId).filter(this::verified).map(TeamPinEntity::accountKey);
+  }
+
+  /** Turns {@code deviceId} into a tombstone: nothing it signs is trusted again. */
+  public synchronized void revoke(String deviceId, String accountKey, String publicJwk) {
+    TeamPinEntity pin = repository.findById(deviceId).orElse(null);
+    if (pin == null) {
+      Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+      pin = new TeamPinEntity(deviceId, accountKey, publicJwk, "-", now, now);
+    }
+    pin.revoke();
+    save(pin);
+    log.info("Team device {} is revoked on this home", deviceId);
+  }
+
+  private boolean verified(TeamPinEntity p) {
+    boolean ok = rowMac.verify(TABLE, p.deviceId(), p.version(), fields(p), p.mac());
+    if (!ok) {
+      log.warn("The pin of team device {} was changed outside GateRook; it is not used", p.deviceId());
+    }
+    return ok;
+  }
+
+  private void save(TeamPinEntity pin) {
+    TeamPinEntity saved = repository.saveAndFlush(pin);
+    saved.mac(rowMac.sign(TABLE, saved.deviceId(), saved.version(), fields(saved)));
+    repository.saveAndFlush(saved);
+  }
+
+  private ObjectNode fields(TeamPinEntity p) {
+    ObjectNode f = rowMac.fields();
+    f.put("accountKey", p.accountKey());
+    f.put("publicJwk", p.publicJwk());
+    f.put("state", p.state());
+    f.put("certificateHash", p.certificateHash());
+    f.put("tokenIat", p.tokenIat().getEpochSecond());
+    f.put("firstVerifiedAt", p.firstVerifiedAt().getEpochSecond());
+    f.put("reconfirmedAt", p.reconfirmedAt() == null ? null : p.reconfirmedAt().getEpochSecond());
+    return f;
+  }
+}

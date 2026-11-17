@@ -16,7 +16,13 @@ public enum Ingress {
   PLAYGROUND,
 
   /** {@code 127.0.0.1:7466} behind the tunnel: only OAuth tokens of the tunnel's authorization server. */
-  TUNNEL;
+  TUNNEL,
+
+  /**
+   * A teammate's call through remote access, over an authenticated peer session of a live grant (docs/teams.md §7):
+   * never an HTTP listener; the call is dispatched in process with the share's restricted endpoint.
+   */
+  TEAM_PEER;
 
   /**
    * Request attribute the tunnel's ingress filter sets on what it lets through on the public port; the local guard

@@ -1,0 +1,119 @@
+package com.gaterook.core.teams.internal;
+
+import com.gaterook.teams.protocol.IdentityProvider;
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+/**
+ * Where team features sign in and which Team Service they talk to. A release pins GateRook's client ids at Google and
+ * Microsoft; an identity provider without a client id is not offered. A fixed test provider exists only when
+ * {@code gateway.teams.test.enabled} is set, for development and tests against a local fake.
+ */
+@Component
+public class TeamsConfig {
+
+  /**
+   * GateRook's multitenant public client at Microsoft Entra (any work or school tenant, redirect
+   * {@code http://localhost/callback}, scopes openid, profile, email and offline_access, optional ID token claims
+   * {@code acct}, {@code email} and {@code xms_edov}). A client id is no secret.
+   */
+  public static final String ENTRA_CLIENT_ID = "adbb2b68-b37c-4d40-9f9f-6e76ff5e6021";
+
+  /** How the browser signs in at one identity provider. */
+  public record Endpoints(String provider, URI authorize, URI token, String scopes, String loopbackHost,
+      Map<String, String> extra, String clientId, String clientSecret) {}
+
+  private final URI serviceUrl;
+  private final String googleClientId;
+  private final String googleClientSecret;
+  private final String entraClientId;
+  private final boolean testEnabled;
+  private final String testIssuer;
+  private final String testClientId;
+  private final String testKeySet;
+  private final String testAuthorize;
+  private final String testToken;
+
+  public TeamsConfig(@Value("${gateway.teams.url:https://teams.gaterook.com}") String serviceUrl,
+      @Value("${gateway.teams.google.client-id:}") String googleClientId,
+      @Value("${gateway.teams.google.client-secret:}") String googleClientSecret,
+      @Value("${gateway.teams.entra.client-id:" + ENTRA_CLIENT_ID + "}") String entraClientId,
+      @Value("${gateway.teams.test.enabled:false}") boolean testEnabled,
+      @Value("${gateway.teams.test.issuer:}") String testIssuer,
+      @Value("${gateway.teams.test.client-id:}") String testClientId,
+      @Value("${gateway.teams.test.key-set:}") String testKeySet,
+      @Value("${gateway.teams.test.authorize:}") String testAuthorize,
+      @Value("${gateway.teams.test.token:}") String testToken) {
+    this.serviceUrl = URI.create(serviceUrl.endsWith("/") ? serviceUrl.substring(0, serviceUrl.length() - 1)
+        : serviceUrl);
+    this.googleClientId = googleClientId.strip();
+    this.googleClientSecret = googleClientSecret.strip();
+    this.entraClientId = entraClientId.strip();
+    this.testEnabled = testEnabled;
+    this.testIssuer = testIssuer.strip();
+    this.testClientId = testClientId.strip();
+    this.testKeySet = testKeySet.strip();
+    this.testAuthorize = testAuthorize.strip();
+    this.testToken = testToken.strip();
+  }
+
+  public URI serviceUrl() {
+    return serviceUrl;
+  }
+
+  /** The providers whose ID tokens this build accepts, its own and its peers'. */
+  public List<IdentityProvider> providers() {
+    List<IdentityProvider> out = new ArrayList<>();
+    if (!googleClientId.isEmpty()) {
+      out.add(new IdentityProvider.Google(googleClientId));
+    }
+    if (!entraClientId.isEmpty()) {
+      out.add(new IdentityProvider.Entra(entraClientId));
+    }
+    if (testEnabled && !testIssuer.isEmpty()) {
+      out.add(new IdentityProvider.Fixed("test", testIssuer, testClientId, URI.create(testKeySet)));
+    }
+    return out;
+  }
+
+  /** The key set addresses this build may fetch: a provider's own, never one a peer or the Team Service names. */
+  public boolean allowedKeySet(URI uri) {
+    String s = uri.toString();
+    if (!googleClientId.isEmpty() && s.equals("https://www.googleapis.com/oauth2/v3/certs")) {
+      return true;
+    }
+    if (!entraClientId.isEmpty() && s.matches(
+        "https://login\\.microsoftonline\\.com/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+            + "/discovery/v2\\.0/keys")) {
+      return true;
+    }
+    return testEnabled && !testKeySet.isEmpty() && s.equals(testKeySet);
+  }
+
+  /** How to sign in with {@code provider}, when this build offers it. */
+  public Optional<Endpoints> endpoints(String provider) {
+    return switch (provider) {
+      case "google" -> googleClientId.isEmpty() ? Optional.empty() : Optional.of(new Endpoints("google",
+          URI.create("https://accounts.google.com/o/oauth2/v2/auth"), URI.create("https://oauth2.googleapis.com/token"),
+          "openid email profile", "127.0.0.1", Map.of("access_type", "offline"), googleClientId, googleClientSecret));
+      case "entra" -> entraClientId.isEmpty() ? Optional.empty() : Optional.of(new Endpoints("entra",
+          URI.create("https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize"),
+          URI.create("https://login.microsoftonline.com/organizations/oauth2/v2.0/token"),
+          "openid profile email offline_access", "localhost", Map.of(), entraClientId, ""));
+      case "test" -> testEnabled && !testAuthorize.isEmpty() ? Optional.of(new Endpoints("test",
+          URI.create(testAuthorize), URI.create(testToken), "openid email profile", "127.0.0.1", Map.of(),
+          testClientId, "")) : Optional.empty();
+      default -> Optional.empty();
+    };
+  }
+
+  /** The providers a person can sign in with in this build. */
+  public List<String> offered() {
+    return List.of("google", "entra", "test").stream().filter(p -> endpoints(p).isPresent()).toList();
+  }
+}

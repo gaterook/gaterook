@@ -25,7 +25,7 @@ class ModularityTests {
   /** The module table of ARCHITECTURE.md §2.2, in its order. */
   private static final List<String> MODULES = List.of("platform", "settings", "secrets", "audit", "connectors",
       "connections", "templates", "mcpservers", "policy", "endpoints", "invocation", "approvals", "mcp", "playground",
-      "clients", "tunnel", "oauth", "notifications", "insights", "admin");
+      "clients", "tunnel", "oauth", "notifications", "insights", "teams", "admin");
 
   private static final ApplicationModules modules = ApplicationModules.of(GatewayApplication.class);
 
@@ -128,9 +128,10 @@ class ModularityTests {
         assertThat(deps).as(module + " may use the shared platform").contains("platform");
       }
     });
-    // Nothing below mcp depends on it: only the playground calls through it and admin serves the UI.
+    // Nothing below mcp depends on it: only the playground and teammates' remote access (teams) call through it,
+    // and admin serves the UI.
     assertThat(declared.entrySet().stream().filter(e -> e.getValue().contains("mcp")).map(Map.Entry::getKey))
-        .containsExactlyInAnyOrder("playground", "admin");
+        .containsExactlyInAnyOrder("playground", "teams", "admin");
     // admin is the top: nobody depends on it.
     assertThat(declared.values()).noneMatch(deps -> deps.contains("admin"));
     assertThat(cycleIn(declared)).as("a cycle in allowedDependencies").isEmpty();

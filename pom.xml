@@ -27,6 +27,7 @@
   <modules>
     <module>connector-api</module>
     <module>plugin-protocol</module>
+    <module>teams-protocol</module>
     <module>third-party/sshd-nofs</module>
     <module>connectors/support</module>
     <module>connectors/cloud-auth</module>
@@ -182,6 +183,11 @@
       <dependency>
         <groupId>com.gaterook</groupId>
         <artifactId>plugin-protocol</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.gaterook</groupId>
+        <artifactId>teams-protocol</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

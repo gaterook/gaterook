@@ -4,7 +4,8 @@
  * and SettingStore (table setting); LocalGuardFilter and LaunchSecret; Caller and Ingress with the Authenticator SPI
  * (CallerAuthenticator tries the Authenticator beans of an ingress); PublicHostname (written by tunnel); Masker and
  * Taint; the SetupChangeRecorder port (implemented by audit) and the HmacKeys port (implemented by secrets); RowMac;
- * EventBus (SSE), Ids, Clock, NativeOs (FFM), CoreHints and HandleCodec.
+ * EventBus (SSE), Ids, Clock, NativeOs (FFM), CoreHints, HandleCodec, and LoopbackCallback (the redirect
+ * listener of browser sign-ins on this computer).
  *
  * <p>Depends on no other module.
  */

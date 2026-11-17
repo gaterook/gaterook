@@ -42,6 +42,10 @@ export class ApiClient {
     return this.send<T>('PUT', path, body, query);
   }
 
+  patch<T>(path: string, body: unknown, query?: Query): Promise<T> {
+    return this.send<T>('PATCH', path, body, query);
+  }
+
   delete<T>(path: string, body?: unknown, query?: Query): Promise<T> {
     return this.send<T>('DELETE', path, body, query);
   }

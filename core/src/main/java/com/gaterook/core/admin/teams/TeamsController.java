@@ -1,0 +1,79 @@
+package com.gaterook.core.admin.teams;
+
+import com.gaterook.core.teams.Teams;
+import java.util.List;
+import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * Team features (docs/teams.md §3, §13): the signed-in account, signing in with Google or Microsoft in the
+ * person's browser, signing out, and the account's devices. Companies, groups and their teams are in
+ * {@link OrganizationsController}. The renderer starts a sign-in and names it by its
+ * id; Electron main asks {@code /internal/team-sign-ins/{id}/authorization} for the page and opens it.
+ */
+@RestController
+@RegisterReflectionForBinding({Teams.Status.class, Teams.Account.class, Teams.ThisDevice.class, Teams.SignIn.class,
+    Teams.Device.class, TeamsController.StartSignIn.class, TeamsController.SignOut.class,
+    TeamsController.AuthorizationPage.class})
+class TeamsController {
+
+  /** {@code account}: {@code same} keeps this computer's key for the account it serves, {@code new} makes one. */
+  record StartSignIn(String provider, String account) {}
+
+  record SignOut(Boolean removeDevice) {}
+
+  record AuthorizationPage(String url) {}
+
+  private final Teams teams;
+
+  TeamsController(Teams teams) {
+    this.teams = teams;
+  }
+
+  @GetMapping("/api/teams/status")
+  Teams.Status status() {
+    return teams.status();
+  }
+
+  @PostMapping("/api/teams/sign-ins")
+  ResponseEntity<Teams.SignIn> startSignIn(@RequestBody StartSignIn request) {
+    boolean same = request != null && "same".equals(request.account());
+    return ResponseEntity.status(HttpStatus.CREATED).body(teams.startSignIn(request == null ? null
+        : request.provider(), same));
+  }
+
+  @GetMapping("/api/teams/sign-ins/{id}")
+  Teams.SignIn signIn(@PathVariable String id) {
+    return teams.signIn(id);
+  }
+
+  @DeleteMapping("/api/teams/sign-ins/{id}")
+  ResponseEntity<Void> cancelSignIn(@PathVariable String id) {
+    teams.cancelSignIn(id);
+    return ResponseEntity.noContent().build();
+  }
+
+  /** Electron main asks for the page to open; it checks the address again before opening it. */
+  @GetMapping("/internal/team-sign-ins/{id}/authorization")
+  AuthorizationPage authorizationPage(@PathVariable String id) {
+    return new AuthorizationPage(teams.signInPage(id));
+  }
+
+  @PostMapping("/api/teams/sign-out")
+  ResponseEntity<Void> signOut(@RequestBody(required = false) SignOut request) {
+    teams.signOut(request != null && Boolean.TRUE.equals(request.removeDevice()));
+    return ResponseEntity.noContent().build();
+  }
+
+  @GetMapping("/api/teams/devices")
+  List<Teams.Device> devices() {
+    return teams.devices();
+  }
+}

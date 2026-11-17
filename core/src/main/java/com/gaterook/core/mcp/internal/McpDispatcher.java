@@ -50,6 +50,10 @@ public class McpDispatcher {
   /** RFC 5424 severities as MCP names them, least severe first. */
   static final List<String> LOG_LEVELS = List.of("debug", "info", "notice", "warning", "error", "critical",
       "alert", "emergency");
+  /** What a teammate's GateRook may ask through remote access. */
+  private static final Set<String> PEER_METHODS = Set.of("initialize", "ping", "server/discover", "tools/list",
+      "tools/call");
+
   private static final Set<String> MODERN_METHODS = Set.of("server/discover", "tools/list", "tools/call",
       "resources/list", "resources/templates/list", "resources/read", "prompts/list", "prompts/get",
       "completion/complete", "tasks/get", "tasks/update", "tasks/cancel");
@@ -131,6 +135,10 @@ public class McpDispatcher {
     Set<String> methods = env.era() == Era.MODERN ? MODERN_METHODS : LEGACY_METHODS;
     if (!methods.contains(env.method())) {
       return error(env, JsonRpc.METHOD_NOT_FOUND, "Method not found: " + env.method(), null);
+    }
+    if (caller.kind() == Caller.Kind.TEAM_PEER && !PEER_METHODS.contains(env.method())) {
+      // Remote access carries tools only (docs/teams.md §7): no resources, prompts, subscriptions or tasks.
+      return error(env, JsonRpc.METHOD_NOT_FOUND, "Teammates can list and call tools only: " + env.method(), null);
     }
     List<String> revisions = revisions(snapshot);
     if (!revisions.contains(env.era().revision())) {
@@ -449,9 +457,11 @@ public class McpDispatcher {
   private ObjectNode toolsList(McpRequest r) {
     boolean ui = r.env().supportsUi();
     boolean tasks = r.env().era() == Era.LEGACY && Era.LEGACY_VERSION.equals(r.env().version());
+    boolean peer = r.caller().kind() == Caller.Kind.TEAM_PEER;
     List<ToolCatalog.PublishedTool> all = r.catalog().tools().stream().filter(t -> r.catalog().listed(t.name()))
         .filter(t -> ui || (!CoreTools.APPROVAL_CARD_ACTION.equals(t.name())
-            && !CoreTools.OPEN_CONNECTION_IMPORT.equals(t.name()) && !t.appOnly())).toList();
+            && !CoreTools.OPEN_CONNECTION_IMPORT.equals(t.name()) && !t.appOnly()))
+        .filter(t -> !peer || !t.core() || CoreTools.FOR_TEAM_PEERS.contains(t.name())).toList();
     String listHash = r.catalog().listHash() + (ui ? ":ui" : ":text");
     int offset = cursor(r.env(), listHash);
     ObjectNode out = JsonNodeFactory.instance.objectNode();

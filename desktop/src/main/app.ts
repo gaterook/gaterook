@@ -1,7 +1,7 @@
 // GateRook's main process after the switch check (main.ts): the window and its app:// scheme, the core it starts
 // and supervises, the signing proxy, the event stream that drives notifications, badge and tray, the token broker,
 // the IPC of `window.gwDesktop`, updates, deep links (ARCHITECTURE.md §7.1–§7.4, A20).
-import { app, dialog, ipcMain, Menu, nativeTheme, protocol, safeStorage, session, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { app, dialog, ipcMain, Menu, nativeTheme, protocol, safeStorage, session, shell, systemPreferences, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -27,6 +27,7 @@ import { OsFileKey } from './os-file-key.ts';
 import { chooseDatabaseFile, chooseFile, choosePrivateKeyFile, chooseRepository, chooseVaultTokenFile, openClientConfig, openMcpb, reveal, type FilesOptions } from './files.ts';
 import { databaseKind } from './database-file-picker.ts';
 import { mcpSignInPage, signInEnded } from './mcp-sign-in.ts';
+import { acceptProxyRole, approveTeamRequest, teamSignInUrl } from './team-sign-in.ts';
 import { isTrustedSender } from './ipc-guard.ts';
 import { GoogleSignIn } from './google-sign-in.ts';
 import { resolveLayout, type Layout } from './layout.ts';
@@ -535,6 +536,31 @@ export class Desktop {
     }
   }
 
+  /**
+   * The person verifies themself before a team approval (docs/teams.md §6): Touch ID where the Mac has it, otherwise a
+   * dialog of main's own that the page can't answer. Resolves false when they cancel.
+   */
+  private async verifyUser(reason: string): Promise<boolean> {
+    if (process.platform === 'darwin' && systemPreferences.canPromptTouchID()) {
+      try {
+        await systemPreferences.promptTouchID(reason);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    const options = {
+      type: 'question' as const,
+      buttons: ['Approve', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      message: 'Confirm in GateRook',
+      detail: `GateRook will ${reason}.`,
+    };
+    const answer = this.window ? await dialog.showMessageBox(this.window.win, options) : await dialog.showMessageBox(options);
+    return answer.response === 0;
+  }
+
   private storeLoginSettings(s: { openAtLogin: boolean; startHidden: boolean }): void {
     if (this.resetting || this.quitting) return;
     if (this.config.openAtLogin !== s.openAtLogin || this.config.startHidden !== s.startHidden) {
@@ -773,6 +799,13 @@ export class Desktop {
     handle(IPC.openMcpSignIn, async (id) => {
       await shell.openExternal(await mcpSignInPage(this.supervisor.endpoint(), id));
     });
+    handle(IPC.openTeamSignIn, async (id) => {
+      await shell.openExternal(await teamSignInUrl(this.supervisor.endpoint(), id));
+    });
+    handle(IPC.approveTeamRequest, (share, request, who, title) =>
+      approveTeamRequest(this.supervisor.endpoint(), (reason) => this.verifyUser(reason), share, request, who, title));
+    handle(IPC.acceptProxyRole, (org, name) =>
+      acceptProxyRole(this.supervisor.endpoint(), (reason) => this.verifyUser(reason), org, name));
     handle(IPC.openClientConfig, (id) => openClientConfig(files, id));
     handle(IPC.reveal, (kind) => reveal(files, kind));
     handle(IPC.applyGeneral, (raw) => {

@@ -27,6 +27,11 @@
       <groupId>com.gaterook</groupId>
       <artifactId>plugin-protocol</artifactId>
     </dependency>
+    <!-- Team features: device keys, statements, device certificates, GSP/1. -->
+    <dependency>
+      <groupId>com.gaterook</groupId>
+      <artifactId>teams-protocol</artifactId>
+    </dependency>
     <!-- Egress guard for the catalog, plugin downloads and OpenAPI by URL. -->
     <dependency>
       <groupId>com.gaterook</groupId>

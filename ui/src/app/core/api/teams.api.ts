@@ -1,0 +1,385 @@
+import { Injectable, inject } from '@angular/core';
+import { ApiClient } from './api-client';
+import { Iso } from './types';
+
+/** The signed-in account (docs/teams.md §3, §5). */
+export interface TeamAccount {
+  /** The account's id at the Team Service (`ac_…`). */
+  readonly id: string;
+  readonly provider: string;
+  readonly email: string | null;
+  readonly name: string | null;
+  readonly organization: string | null;
+  /** `signed-in`, `session-ended` (sign in again) or `revalidation-failed` (sign in before the deadline). */
+  readonly state: string;
+  readonly signedInAt: Iso | null;
+  readonly revalidateBy: Iso | null;
+}
+
+/** `GET /api/teams/status`. */
+export interface TeamsStatus {
+  /** The identity providers this build signs in with: `google`, `entra`, and `test` in development. */
+  readonly providers: readonly string[];
+  readonly account: TeamAccount | null;
+  /** This home's device key: its id and the address of the account it serves. */
+  readonly device: { readonly id: string; readonly accountLabel: string | null; readonly provider: string | null } | null;
+}
+
+export interface TeamSignIn {
+  readonly id: string;
+  /** `waiting`, `signed-in`, `failed`, `cancelled` or `expired`. */
+  readonly state: string;
+  readonly provider: string;
+  readonly message: string | null;
+  readonly email: string | null;
+}
+
+export interface TeamDevice {
+  readonly id: string;
+  readonly name: string;
+  readonly platform: string;
+  readonly appVersion: string;
+  readonly state: string;
+  readonly createdAt: Iso | null;
+  readonly lastSeenAt: Iso | null;
+  readonly current: boolean;
+}
+
+export interface OrgPerson {
+  readonly id: string;
+  readonly name: string;
+  readonly email: string;
+  readonly organization: string;
+  readonly provider: string;
+}
+
+export interface OrgMember {
+  readonly person: OrgPerson;
+  /** `owner`, `admin` or `member`. */
+  readonly role: string;
+  readonly external: boolean;
+  readonly state: string;
+}
+
+export interface OrgTeam {
+  readonly id: string;
+  readonly org: string;
+  readonly name: string;
+  readonly role: string | null;
+  readonly members: readonly { readonly person: OrgPerson; readonly role: string }[];
+}
+
+/** A company or a group (docs/teams.md §6). */
+export interface Org {
+  readonly id: string;
+  /** `company` or `group`. */
+  readonly kind: string;
+  readonly name: string;
+  /** The person's role; null for a company of their domain they may ask to join. */
+  readonly role: string | null;
+  readonly allowExternal: boolean;
+  readonly version: string;
+  readonly sources: readonly { readonly id: string; readonly provider: string; readonly domain: string | null; readonly tenant: string | null }[];
+  readonly members: readonly OrgMember[];
+  readonly teams: readonly OrgTeam[];
+  /** Members it may have (5 unless support raised it), and members plus pending invitations now. */
+  readonly memberLimit: number;
+  readonly memberCount: number;
+}
+
+export interface OrgInvitation {
+  readonly id: string;
+  readonly org: string;
+  readonly orgName: string;
+  readonly kind: string;
+  readonly role: string;
+  readonly invitedBy: string;
+  readonly expiresAt: Iso | null;
+}
+
+export interface JoinRequest {
+  readonly id: string;
+  readonly person: OrgPerson;
+  readonly createdAt: Iso | null;
+}
+
+export interface ShareGrant {
+  readonly id: string;
+  readonly share: string;
+  readonly person: string | null;
+  readonly email: string | null;
+  readonly external: boolean;
+  readonly state: string;
+  readonly expiresAt: Iso;
+  readonly windowOpen: boolean;
+  readonly windowUntil: Iso | null;
+  readonly sessions: number;
+}
+
+/** A share this computer offers. */
+export interface Share {
+  readonly id: string;
+  readonly org: string;
+  readonly team: string | null;
+  readonly endpointId: string | null;
+  /** `remote` or `copy`. */
+  readonly mode: string;
+  readonly env: string;
+  readonly title: string;
+  /** `anytime` or `ask`. */
+  readonly access: string;
+  /** `auto` or `confirm`. */
+  readonly updates: string;
+  readonly state: string;
+  readonly expiresAt: Iso;
+  readonly version: number;
+  readonly grants: readonly ShareGrant[];
+}
+
+/** A request to a share, as this computer verified it. */
+export interface ShareRequest {
+  readonly id: string;
+  readonly share: string;
+  readonly name: string | null;
+  readonly email: string | null;
+  readonly organization: string | null;
+  readonly provider: string | null;
+  readonly external: boolean;
+  readonly newDevice: boolean;
+  readonly device: string | null;
+  readonly securityCode: string | null;
+  readonly state: string;
+  /** Why it can't be approved, or null. */
+  readonly problem: string | null;
+}
+
+export interface NewShare {
+  readonly endpoint: string;
+  readonly org: string;
+  readonly team: string | null;
+  readonly title: string;
+  readonly mode: 'remote' | 'copy';
+  readonly invitees: readonly { readonly address: string; readonly external: boolean }[];
+  readonly tools: readonly { readonly connection: string; readonly tool: string; readonly ceiling: string }[];
+  readonly access: 'anytime' | 'ask';
+  readonly updates: 'auto' | 'confirm';
+  readonly expiresAt: Iso | null;
+}
+
+/** A proxy of an organization (docs/teams.md §6): a relay, a serving proxy, or both. */
+export interface OrgProxy {
+  readonly account: string;
+  readonly name: string;
+  readonly email: string;
+  readonly device: string | null;
+  /** `relay`, `serve`. */
+  readonly roles: readonly string[];
+  readonly team: string | null;
+  /** `designated` (waiting for the member), `active` or `withdrawn`. */
+  readonly state: string;
+  readonly online: boolean;
+  readonly until: Iso | null;
+}
+
+/** A proxy role this computer accepted. */
+export interface ProxyRole {
+  readonly org: string;
+  readonly roles: readonly string[];
+  readonly team: string | null;
+  readonly state: string;
+  readonly until: Iso | null;
+}
+
+export interface RelayedSession {
+  readonly session: string;
+  readonly org: string;
+  readonly bytes: number;
+  readonly since: Iso;
+}
+
+export interface WindowRequest {
+  readonly grant: string;
+  readonly share: string;
+  readonly title: string;
+  readonly person: string | null;
+  readonly at: Iso;
+}
+
+/** GateRook Teams: the account, companies and groups, and shares (`/api/teams/*`, `/api/orgs/*`). */
+@Injectable({ providedIn: 'root' })
+export class TeamsApi {
+  private readonly api = inject(ApiClient);
+
+  status(): Promise<TeamsStatus> {
+    return this.api.get<TeamsStatus>('/api/teams/status');
+  }
+
+  /** `account`: `same` keeps this computer's key for the account it serves, `new` signs in another account. */
+  startSignIn(provider: string, account: 'same' | 'new'): Promise<TeamSignIn> {
+    return this.api.post<TeamSignIn>('/api/teams/sign-ins', { provider, account });
+  }
+
+  signIn(id: string): Promise<TeamSignIn> {
+    return this.api.get<TeamSignIn>(`/api/teams/sign-ins/${encodeURIComponent(id)}`);
+  }
+
+  cancelSignIn(id: string): Promise<void> {
+    return this.api.delete<void>(`/api/teams/sign-ins/${encodeURIComponent(id)}`);
+  }
+
+  signOut(removeDevice: boolean): Promise<void> {
+    return this.api.post<void>('/api/teams/sign-out', { removeDevice });
+  }
+
+  devices(): Promise<TeamDevice[]> {
+    return this.api.get<TeamDevice[]>('/api/teams/devices');
+  }
+
+  orgs(): Promise<Org[]> {
+    return this.api.get<Org[]>('/api/orgs');
+  }
+
+  org(id: string): Promise<Org> {
+    return this.api.get<Org>(`/api/orgs/${encodeURIComponent(id)}`);
+  }
+
+  createOrg(name: string, kind: 'company' | 'group'): Promise<Org> {
+    return this.api.post<Org>('/api/orgs', { name, kind });
+  }
+
+  setExternal(org: Org, allowExternal: boolean): Promise<Org> {
+    return this.api.patch<Org>(`/api/orgs/${encodeURIComponent(org.id)}`, { allowExternal, version: org.version });
+  }
+
+  deleteOrg(id: string): Promise<void> {
+    return this.api.delete<void>(`/api/orgs/${encodeURIComponent(id)}`);
+  }
+
+  bindSource(org: string): Promise<unknown> {
+    return this.api.post<unknown>(`/api/orgs/${encodeURIComponent(org)}/sources`);
+  }
+
+  invite(org: string, addresses: readonly string[], role: 'member' | 'admin'): Promise<void> {
+    return this.api.post<void>(`/api/orgs/${encodeURIComponent(org)}/invitations`, { addresses, role });
+  }
+
+  setRole(org: string, account: string, role: string): Promise<OrgMember> {
+    return this.api.patch<OrgMember>(`/api/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(account)}`,
+      { role });
+  }
+
+  removeMember(org: string, account: string): Promise<void> {
+    return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(account)}`);
+  }
+
+  leave(org: string): Promise<void> {
+    return this.api.post<void>(`/api/orgs/${encodeURIComponent(org)}/leave`);
+  }
+
+  askToJoin(org: string): Promise<void> {
+    return this.api.post<void>(`/api/orgs/${encodeURIComponent(org)}/join-requests`);
+  }
+
+  joinRequests(org: string): Promise<JoinRequest[]> {
+    return this.api.get<JoinRequest[]>(`/api/orgs/${encodeURIComponent(org)}/join-requests`);
+  }
+
+  decide(request: string, approve: boolean): Promise<void> {
+    return this.api.post<void>(`/api/org-join-requests/${encodeURIComponent(request)}/decision`, { approve });
+  }
+
+  invitations(): Promise<OrgInvitation[]> {
+    return this.api.get<OrgInvitation[]>('/api/org-invitations');
+  }
+
+  acceptInvitation(id: string): Promise<Org> {
+    return this.api.post<Org>(`/api/org-invitations/${encodeURIComponent(id)}/acceptance`);
+  }
+
+  declineInvitation(id: string): Promise<void> {
+    return this.api.post<void>(`/api/org-invitations/${encodeURIComponent(id)}/decline`);
+  }
+
+  createTeam(org: string, name: string): Promise<OrgTeam> {
+    return this.api.post<OrgTeam>(`/api/orgs/${encodeURIComponent(org)}/teams`, { name });
+  }
+
+  deleteTeam(org: string, team: string): Promise<void> {
+    return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}`);
+  }
+
+  setTeamMember(org: string, team: string, account: string, role: 'admin' | 'member'): Promise<void> {
+    return this.api.put<void>(`/api/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/members/`
+      + encodeURIComponent(account), { role });
+  }
+
+  removeTeamMember(org: string, team: string, account: string): Promise<void> {
+    return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/members/`
+      + encodeURIComponent(account));
+  }
+
+  shares(): Promise<Share[]> {
+    return this.api.get<Share[]>('/api/teams/shares');
+  }
+
+  createShare(share: NewShare): Promise<Share> {
+    return this.api.post<Share>('/api/teams/shares', share);
+  }
+
+  requests(share: string): Promise<ShareRequest[]> {
+    return this.api.get<ShareRequest[]>(`/api/teams/shares/${encodeURIComponent(share)}/requests`);
+  }
+
+  deny(request: string): Promise<void> {
+    return this.api.post<void>(`/api/teams/requests/${encodeURIComponent(request)}/denial`);
+  }
+
+  pause(share: string, paused: boolean): Promise<Share> {
+    return this.api.post<Share>(`/api/teams/shares/${encodeURIComponent(share)}/pause`, { paused });
+  }
+
+  revoke(share: string): Promise<void> {
+    return this.api.post<void>(`/api/teams/shares/${encodeURIComponent(share)}/revocation`);
+  }
+
+  revokeGrant(grant: string): Promise<void> {
+    return this.api.post<void>(`/api/teams/grants/${encodeURIComponent(grant)}/revocation`);
+  }
+
+  allowWindow(grant: string, duration: '1h' | '8h' | 'forever'): Promise<ShareGrant> {
+    return this.api.post<ShareGrant>(`/api/teams/grants/${encodeURIComponent(grant)}/window`, { duration });
+  }
+
+  closeWindow(grant: string): Promise<ShareGrant> {
+    return this.api.delete<ShareGrant>(`/api/teams/grants/${encodeURIComponent(grant)}/window`);
+  }
+
+  windowRequests(): Promise<WindowRequest[]> {
+    return this.api.get<WindowRequest[]>('/api/teams/window-requests');
+  }
+
+  proxies(org: string): Promise<OrgProxy[]> {
+    return this.api.get<OrgProxy[]>(`/api/orgs/${encodeURIComponent(org)}/proxies`);
+  }
+
+  designate(org: string, account: string, roles: readonly string[]): Promise<void> {
+    return this.api.put<void>(`/api/orgs/${encodeURIComponent(org)}/proxies/${encodeURIComponent(account)}`,
+      { roles, team: null, until: null });
+  }
+
+  withdrawProxy(org: string, account: string): Promise<void> {
+    return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/proxies/${encodeURIComponent(account)}`);
+  }
+
+  proxyRoles(): Promise<ProxyRole[]> {
+    return this.api.get<ProxyRole[]>('/api/teams/proxy-roles');
+  }
+
+  stopProxy(org: string): Promise<void> {
+    return this.api.post<void>(`/api/teams/proxy-roles/${encodeURIComponent(org)}/stop`);
+  }
+
+  relays(): Promise<RelayedSession[]> {
+    return this.api.get<RelayedSession[]>('/api/teams/relays');
+  }
+}

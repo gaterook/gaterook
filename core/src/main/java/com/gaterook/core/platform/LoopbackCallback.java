@@ -1,4 +1,4 @@
-package com.gaterook.core.mcpservers.internal.oauth;
+package com.gaterook.core.platform;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -10,11 +10,13 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -96,7 +98,7 @@ public final class LoopbackCallback implements AutoCloseable {
     LoopbackCallback cb = new LoopbackCallback(localhost ? "localhost" : "127.0.0.1", path, bound,
         List.copyOf(sockets), handler);
     for (ServerSocket s : cb.sockets) {
-      Thread.ofVirtual().name("mcp-sign-in-callback-" + bound).start(() -> cb.accept(s));
+      Thread.ofVirtual().name("sign-in-callback-" + bound).start(() -> cb.accept(s));
     }
     return cb;
   }
@@ -186,7 +188,7 @@ public final class LoopbackCallback implements AutoCloseable {
     }
     Page page;
     try {
-      page = handler.handle(OAuthHttp.query(q < 0 ? "" : target.substring(q + 1)));
+      page = handler.handle(query(q < 0 ? "" : target.substring(q + 1)));
     } catch (RuntimeException e) {
       page = new Page(500, "Sign-in failed", "GateRook couldn't finish the sign-in. Go back to GateRook and try "
           + "again.", true);
@@ -195,6 +197,25 @@ public final class LoopbackCallback implements AutoCloseable {
     if (page.done()) {
       close();
     }
+  }
+
+  /** {@code a=b&c=d} of a query, decoded; repeated names keep their first value, malformed escapes are left out. */
+  public static Map<String, String> query(String raw) {
+    Map<String, String> out = new LinkedHashMap<>();
+    if (raw == null || raw.isEmpty()) {
+      return out;
+    }
+    for (String part : raw.split("&")) {
+      int eq = part.indexOf('=');
+      String k = eq < 0 ? part : part.substring(0, eq);
+      String v = eq < 0 ? "" : part.substring(eq + 1);
+      try {
+        out.putIfAbsent(URLDecoder.decode(k, StandardCharsets.UTF_8), URLDecoder.decode(v, StandardCharsets.UTF_8));
+      } catch (IllegalArgumentException e) {
+        // A malformed escape: that parameter is left out.
+      }
+    }
+    return out;
   }
 
   /** The request line and headers, without the body; {@code null} when the request is too big or cut off. */

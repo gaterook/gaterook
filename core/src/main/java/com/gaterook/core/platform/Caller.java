@@ -15,8 +15,12 @@ import java.util.Objects;
  */
 public record Caller(Kind kind, String principalId, String label, String clientHint, Ingress ingress, String ip) {
 
-  /** Stored as {@code approval.principal_kind} and {@code tool_call.principal_kind}. */
-  public enum Kind { LOCAL_TOKEN, BRIDGE, OAUTH, PLAYGROUND }
+  /**
+   * Stored as {@code approval.principal_kind} and {@code tool_call.principal_kind}. {@code TEAM_PEER}: a teammate's
+   * call through remote access (docs/teams.md §7); its principal id is the grant's id, and the teams module answers
+   * whether it may still act.
+   */
+  public enum Kind { LOCAL_TOKEN, BRIDGE, OAUTH, PLAYGROUND, TEAM_PEER }
 
   public Caller {
     Objects.requireNonNull(kind, "kind");

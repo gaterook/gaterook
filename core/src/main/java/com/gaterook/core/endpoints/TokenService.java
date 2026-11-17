@@ -238,7 +238,7 @@ public class TokenService implements PrincipalStatus {
       case LOCAL_TOKEN -> tokens.findById(principalId).map(t -> t.getRevokedAt() != null || !tokenRows.verify(t))
           .orElse(true);
       case BRIDGE -> grants.findById(principalId).map(g -> g.isRevoked() || !grantRows.verify(g)).orElse(true);
-      case PLAYGROUND, OAUTH -> false;
+      case PLAYGROUND, OAUTH, TEAM_PEER -> false;
     }));
   }
 

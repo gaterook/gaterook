@@ -65,6 +65,15 @@ const gwDesktop = {
   openMcpSignIn(id: string): Promise<void> {
     return ipcRenderer.invoke(IPC.openMcpSignIn, String(id));
   },
+  openTeamSignIn(id: string): Promise<void> {
+    return ipcRenderer.invoke(IPC.openTeamSignIn, String(id));
+  },
+  approveTeamRequest(share: string, request: string, who: string, title: string): Promise<unknown> {
+    return ipcRenderer.invoke(IPC.approveTeamRequest, String(share), String(request), String(who), String(title));
+  },
+  acceptProxyRole(org: string, name: string): Promise<unknown> {
+    return ipcRenderer.invoke(IPC.acceptProxyRole, String(org), String(name));
+  },
   openClientConfig(client: string): Promise<void> {
     return ipcRenderer.invoke(IPC.openClientConfig, String(client));
   },

@@ -101,6 +101,10 @@ export interface GatewayEvents {
   'mcp-server.state': { readonly name: string; readonly state: string; readonly [key: string]: unknown };
   /** A sign-in in the browser changed (`id`), or a stored server's sign-in did (`server`, `needs-sign-in`). */
   'mcp-server.sign-in': { readonly id?: string; readonly server: string; readonly state: string; readonly message?: string };
+  /** A GateRook Teams sign-in moved on: `signed-in`, `failed`, `cancelled` or `expired` (docs/teams.md §3). */
+  'team.sign-in': { readonly id: string; readonly state: string };
+  /** A teammate asked the host to open access through this computer (an "ask me each time" share). */
+  'team.window-request': { readonly grant: string; readonly share: string; readonly title: string; readonly person: string };
   'clients.drift': { readonly client: string; readonly [key: string]: unknown };
 }
 

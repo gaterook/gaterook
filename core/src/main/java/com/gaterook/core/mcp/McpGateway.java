@@ -10,6 +10,7 @@ import com.gaterook.core.mcp.internal.Instructions;
 import com.gaterook.core.mcp.internal.JsonRpc;
 import com.gaterook.core.mcp.internal.McpDispatcher;
 import com.gaterook.core.platform.Caller;
+import com.gaterook.core.platform.Ingress;
 import java.util.Optional;
 import java.util.function.Function;
 import org.springframework.stereotype.Component;
@@ -91,6 +92,28 @@ public class McpGateway {
     }
     McpDispatcher.Reply reply = dispatcher.dispatch(env, caller, snapshot.get(), header.apply(BridgeClient.HEADER),
         stream);
+    return new Response(reply.status(), reply.body());
+  }
+
+  /**
+   * A teammate's request through remote access (docs/teams.md §7). The teams module checked the grant, the session
+   * and the budgets, and passes the shared endpoint already restricted to the share's tools and mode ceilings; the
+   * request runs through the same dispatcher as every other call. Never reached over HTTP.
+   *
+   * @throws IllegalArgumentException for a caller that isn't a teammate's
+   */
+  public Response handlePeer(EndpointSnapshot restricted, Caller caller, ObjectNode request,
+      Function<String, String> header, Stream stream) {
+    if (caller.kind() != Caller.Kind.TEAM_PEER || caller.ingress() != Ingress.TEAM_PEER) {
+      throw new IllegalArgumentException("Only a teammate's call takes the peer entry");
+    }
+    Envelope env;
+    try {
+      env = EraResolver.resolve(request, header);
+    } catch (EraResolver.Rejected e) {
+      return new Response(400, JsonRpc.error(e.id(), e.code(), e.getMessage(), e.data()));
+    }
+    McpDispatcher.Reply reply = dispatcher.dispatch(env, caller, restricted, null, stream);
     return new Response(reply.status(), reply.body());
   }
 
