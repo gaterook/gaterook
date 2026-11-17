@@ -4,6 +4,7 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { CoreStore } from '../../core/stores/core.store';
 import { Announcer } from '../../kit/announcer';
 import { GwHowItWorks, GwHowItWorksStep } from '../../kit/elements/how-it-works/how-it-works';
+import { connectorMark } from '../../kit/elements/shared/connector-categories';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { GwTabs, selectFromFragment } from '../../kit/tabs';
@@ -24,6 +25,18 @@ import { GwTemplatesPanel, TemplateAction } from './panels/templates.panel';
 
 /** The first render waits this long before it shows placeholders (kit: "when it takes longer than 300 ms"). */
 export const SKELETON_DELAY_MS = 300;
+
+/** Built-in types whose vendor marks the first way to add a connector shows first, where they are installed and on. */
+const FEATURED_TYPES = ['postgres', 'mysql', 'mongodb', 'redis', 'opensearch', 'kubernetes', 'aws'];
+/** How many marks the first way shows; a badge counts the other built-in types. */
+const WAY_MARKS = 7;
+
+/** A built-in type's mark on the first way's card: it opens Add connection at that type. */
+export interface WayMark {
+  readonly type: string;
+  readonly name: string;
+  readonly src: string;
+}
 
 /**
  * Connectors (ARCHITECTURE.md §8.4 "connectors"): the types of resource the gateway
@@ -113,6 +126,39 @@ export class ConnectorsPage {
   }));
 
   protected readonly plural = plural;
+
+  /**
+   * What each of the three ways to add a connector holds (how-it-works cards): the built-in types, with the marks
+   * that open Add connection at their type; the templates, with two of their names; and what is installed from
+   * plugins, modules of your own and MCP servers. A way's part is unknown until its list answered.
+   */
+  protected readonly ways = computed(() => {
+    const views = this.installed();
+    const builtIn = views?.filter((view) => view.kind === 'built-in') ?? null;
+    const rank = (type: string) => (FEATURED_TYPES.indexOf(type) + FEATURED_TYPES.length + 1) % (FEATURED_TYPES.length + 1);
+    const marks = (builtIn ?? [])
+      .filter((view) => view.state === 'enabled')
+      .map((view) => ({ type: view.id, name: view.name, src: connectorMark(view.id) }))
+      .filter((mark): mark is WayMark => mark.src !== null)
+      .sort((a, b) => rank(a.type) - rank(b.type))
+      .slice(0, WAY_MARKS);
+    const templates = this.data.templates.value() ?? null;
+    const modules = views ? new Set(views.filter((view) => view.kind === 'module').map((view) => view.module?.id ?? view.id)).size : 0;
+    const plugins = views?.filter((view) => view.kind === 'plugin').length ?? 0;
+    const servers = views?.filter((view) => view.kind === 'mcp-server').length ?? 0;
+    // Each card's marks are null while there is nothing to list (or it isn't known yet), so the card shows none.
+    return {
+      builtIn: builtIn && { count: plural(builtIn.length, 'type'), marks: marks.length ? { marks, more: builtIn.length - marks.length } : null },
+      templates: templates && {
+        count: plural(templates.length, 'template'),
+        marks: templates.length ? { names: templates.slice(0, 2).map((template) => template.name), more: Math.max(0, templates.length - 2) } : null,
+      },
+      extensions: views && {
+        count: `${(plugins + modules + servers).toLocaleString('en-US')} installed`,
+        marks: plugins || modules || servers ? { plugins, modules, servers } : null,
+      },
+    };
+  });
 
   /**
    * What the Catalog offers: GateRook's own modules that aren't installed, and the signed catalog's entries. Known
@@ -563,6 +609,12 @@ export class ConnectorsPage {
   }
 
   /** The menu item's menu trigger: the item itself is hidden once the menu closes. */
+  /** "an" before a vowel sound: an OpenSearch, an AWS, an SSH connection; a PostgreSQL, a GCP one. */
+  protected article(name: string): 'a' | 'an' {
+    const acronym = /^[A-Z0-9]{2,}$/.test(name.split(/\s/)[0]);
+    return /^[aeiou]/i.test(name) || (acronym && /^[FHLMNRSX]/.test(name)) ? 'an' : 'a';
+  }
+
   private triggerOf(e: Event): HTMLElement | null {
     const target = e.currentTarget as HTMLElement | null;
     return target?.closest('.gw-menu-host')?.querySelector<HTMLElement>('[aria-haspopup="menu"]') ?? target;

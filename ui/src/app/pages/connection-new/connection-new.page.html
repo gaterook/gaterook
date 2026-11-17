@@ -167,8 +167,9 @@
     }
   }
 } @else {
-  <!-- Wizard progress: the steps before the current one are complete and show the choice made there. -->
-  <ol class="gw-stepper" id="add-steps" aria-label="Add connection">
+  <!-- Wizard progress on a compact stage: the steps before the current one are complete and show the choice made there. -->
+  <div class="gw-stage gw-stage--compact">
+  <ol class="gw-stepper gw-stepper--raised" id="add-steps" aria-label="Add connection">
     @for (s of steps(); track s.n) {
       <li class="gw-stepper__step" [attr.data-state]="s.state" [attr.aria-current]="s.current ? 'step' : null">
         <span class="gw-stepper__marker" aria-hidden="true">@switch (s.state) {@case ('complete') {<svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg>} @case ('error') {<svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg>} @default {<span>{{ s.n }}</span>}}</span>
@@ -183,6 +184,7 @@
       </li>
     }
   </ol>
+  </div>
 
   <!-- ───────────── Step 1 · Choose (connector types, then MCP servers, in one picker) ─────────────
        One search for everything: it filters the connector types and the MCP section as you type, asks the Official MCP
@@ -225,7 +227,10 @@
                 <div class="gw-alert__actions"><a class="gw-btn gw-btn--sm" routerLink="/connections" [queryParams]="{ notConnectedTo: endpoint() }">Connect existing services</a></div>
               </div>
             }
-            <search class="gw-connector-card__search">
+            <!-- The search, its hint and the list as one column: the search, the Show switch and Jump to stay pinned to the
+                 top while the list scrolls under them. -->
+            <div class="gw-connector-card__browse">
+            <search class="gw-connector-card__search gw-connector-card__search--sticky">
               <div class="gw-toolbar">
                 <div class="gw-toolbar__start">
                   <div class="gw-search">
@@ -242,11 +247,30 @@
                     <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="type-show" value="connectors" [checked]="showKind() === 'connectors'" (change)="setShow('connectors')"><span class="gw-segmented__label"><svg lucideIcon="database" class="gw-icon gw-icon--sm"></svg>Connectors</span></label>
                     <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="type-show" value="mcp" [checked]="showKind() === 'mcp'" (change)="setShow('mcp')"><span class="gw-segmented__label"><svg lucideIcon="plug" class="gw-icon gw-icon--sm"></svg>MCP servers</span></label>
                   </fieldset>
+                  <!-- Scrolls to a category of the list below. Choosing one that the search or Show has hidden clears them first. -->
+                  @let jump = jumpTargets();
+                  <div class="gw-menu-host gw-tooltip gw-tooltip--end">
+                    <button class="gw-btn" type="button" aria-haspopup="menu" [gwMenuTrigger]="jumpMenu" aria-labelledby="type-jump-tip"><svg lucideIcon="list-tree" class="gw-icon"></svg><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+                    <span class="gw-tooltip__bubble" role="tooltip" id="type-jump-tip">Jump to a category</span>
+                    <div class="gw-menu gw-menu--right" gwMenu #jumpMenu="gwMenu" id="type-jump" role="menu" aria-label="Jump to a category" hidden (picked)="jumpTo($event.value)">
+                      @if (jump.connectors.length) {
+                        <p class="gw-menu__note" aria-hidden="true">Connectors</p>
+                        @for (g of jump.connectors; track g.name) {
+                          <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.data-value]="g.name"><svg [lucideIcon]="g.icon" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">{{ g.name }}</span></button>
+                        }
+                        <div class="gw-menu__divider" role="separator"></div>
+                      }
+                      <p class="gw-menu__note" aria-hidden="true">MCP servers</p>
+                      @for (g of jump.mcp; track g.name) {
+                        <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.data-value]="g.name"><svg [lucideIcon]="g.icon" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">{{ g.name }}</span></button>
+                      }
+                    </div>
+                  </div>
                 </div>
               </div>
-              <p class="gw-field__hint" id="type-search-hint">Also searches {{ registryWords() }}. A pasted MCP configuration, <span class="gw-mono">claude mcp add</span> command, URL or PostgreSQL connection string fills in the rest.</p>
               <p class="gw-sr-only" role="status">{{ typeCountText() }}</p>
             </search>
+            <p class="gw-field__hint" id="type-search-hint">Also searches {{ registryWords() }}. A pasted MCP configuration, <span class="gw-mono">claude mcp add</span> command, URL or PostgreSQL connection string fills in the rest.</p>
             @if (pasteRead(); as read) {
               @if (read.kind === 'error') {
                 <div class="gw-alert gw-alert--warning gw-alert--compact" role="alert" id="paste-error">
@@ -287,6 +311,7 @@
                 }
               </div>
             }
+            </div>
             @if (nothingMatches() && !pasteRead()) {
               <div class="gw-empty gw-empty--compact">
                 <span class="gw-empty__icon"><svg lucideIcon="search-x" class="gw-icon"></svg></span>
@@ -296,6 +321,10 @@
               </div>
             }
             <div class="gw-form__actions">
+              <!-- What is chosen: the card's own mark and name, so the choice stays in sight at the end of a long list. -->
+              @if (card(); as chosen) {
+                <p class="gw-connector-card__chosen" id="type-chosen"><span class="gw-text-caption gw-fg-muted">Chosen</span>{{ ' ' }}<span aria-hidden="true">@if (chosenMark(); as src) {<span class="gw-icon-tile gw-icon-tile--sm gw-icon-tile--mark"><img [src]="src" alt=""></span>} @else {<span class="gw-icon-tile gw-icon-tile--sm gw-icon-tile--neutral"><svg [lucideIcon]="chosen.icon" class="gw-icon gw-icon--sm"></svg></span>}</span><strong class="gw-text-ui">{{ chosen.name }}</strong></p>
+              }
               @if (mcpNote(); as note) {
                 <p class="gw-form__note"><svg lucideIcon="shield-check" class="gw-icon"></svg>{{ note }}</p>
               } @else if (!selected() && showKind() === 'mcp') {

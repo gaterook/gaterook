@@ -863,6 +863,95 @@ describe('Add connection: MCP servers', () => {
   });
 });
 
+describe('Add connection: the list of what to connect', () => {
+  type Opened = Awaited<ReturnType<typeof open>>;
+  const titles = (p: Opened) => Array.from(p.el.querySelectorAll('#type-picker .gw-connector-card__group-title')).map((h) => text(h));
+  const show = async (p: Opened, kind: 'all' | 'connectors' | 'mcp') => {
+    p.q<HTMLInputElement>(`#step-1 .gw-segmented input[value="${kind}"]`)!.click();
+    await p.settle();
+  };
+  const pick = async (p: Opened, value: string) => {
+    p.q<HTMLInputElement>(`#type-picker input[value="${value}"]`)!.click();
+    await p.settle();
+  };
+
+  it('stands the wizard’s progress on a compact stage, its steps raised off the tint', async () => {
+    const p = await open();
+    const stepper = p.q('#add-steps')!;
+    expect(stepper.classList).toContain('gw-stepper--raised');
+    expect([...stepper.parentElement!.classList]).toEqual(['gw-stage', 'gw-stage--compact']);
+  });
+
+  it('keeps the search, the Show switch and Jump to pinned above the list, with the hint under them', async () => {
+    const p = await open();
+    const browse = p.q('#step-1 .gw-connector-card__browse')!;
+    const search = browse.firstElementChild!;
+    expect(search.tagName.toLowerCase()).toBe('search');
+    expect(search.classList).toContain('gw-connector-card__search--sticky');
+    expect(search.querySelector('#type-search')).not.toBeNull();
+    expect(search.querySelector('.gw-segmented')).not.toBeNull();
+    expect(search.nextElementSibling?.id).toBe('type-search-hint');
+    expect(browse.querySelector(':scope > #type-picker')).not.toBeNull();
+    const jump = search.querySelector<HTMLButtonElement>('.gw-menu-host > button[aria-haspopup="menu"]')!;
+    expect(text(document.getElementById(jump.getAttribute('aria-labelledby')!))).toBe('Jump to a category');
+    expect(jump.getAttribute('aria-controls')).toBe('type-jump');
+    expect(jump.getAttribute('aria-expanded')).toBe('false');
+    // Every category of the list, in its order: the connector categories, then the MCP servers.
+    const menu = p.q('#type-jump')!;
+    expect(menu.getAttribute('role')).toBe('menu');
+    expect(Array.from(menu.querySelectorAll('[role="menuitem"]')).map((item) => text(item))).toEqual(titles(p));
+    expect(Array.from(menu.querySelectorAll('.gw-menu__note')).map((note) => text(note))).toEqual(['Connectors', 'MCP servers']);
+  });
+
+  it('jumps to a category, showing it again first when the search or Show hides it', async () => {
+    const scrolled: string[] = [];
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      value(this: Element, options?: ScrollIntoViewOptions) { scrolled.push(`${text(this)} ${options?.block}`); },
+    });
+    try {
+      const p = await open();
+      const announce = vi.spyOn(TestBed.inject(Announcer), 'announce');
+      const all = titles(p);
+      await p.type('type-search', 'postgres');
+      await show(p, 'connectors');
+      expect(titles(p)).not.toContain('Popular MCP servers');
+      const jump = p.q<HTMLButtonElement>('#step-1 .gw-menu-host > button[aria-haspopup="menu"]')!;
+      jump.click();
+      await p.settle();
+      expect(jump.getAttribute('aria-expanded')).toBe('true');
+      Array.from(p.q('#type-jump')!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+        .find((item) => text(item) === 'Popular MCP servers')!.click();
+      await p.settle();
+      expect(p.q<HTMLInputElement>('#type-search')!.value).toBe('');
+      expect(p.q<HTMLInputElement>('#step-1 .gw-segmented input[value="all"]')!.checked).toBe(true);
+      expect(titles(p)).toEqual(all);
+      expect(scrolled).toEqual(['Popular MCP servers start']);
+      expect(announce).toHaveBeenCalledWith('Showing Popular MCP servers');
+      expect(jump.getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    }
+  });
+
+  it('repeats the chosen card’s mark and name beside Continue, and nothing while nothing is chosen', async () => {
+    const p = await open('/connections/new?show=mcp');
+    expect(p.q('#type-chosen')).toBeNull();
+    await pick(p, 'mcp-server');
+    const chosen = p.q('#type-chosen')!;
+    expect(chosen.closest('.gw-form__actions')?.firstElementChild).toBe(chosen);
+    expect(text(chosen)).toBe('Chosen External MCP server');
+    expect(chosen.querySelector('[aria-hidden="true"] .gw-icon-tile--sm.gw-icon-tile--mark img')?.getAttribute('src')).toBe('assets/integrations/mcp.svg');
+    await show(p, 'all');
+    await pick(p, 'postgres');
+    expect(text(p.q('#type-chosen'))).toBe('Chosen PostgreSQL');
+    expect(p.q('#type-chosen img')?.getAttribute('src')).toBe('assets/integrations/postgresql.svg');
+    // A choice the Show switch hides is no longer chosen.
+    await show(p, 'mcp');
+    expect(p.q('#type-chosen')).toBeNull();
+  });
+});
+
 describe('Redis production connections', () => {
   it('tests and saves Without TLS with a warning and no confirmation', async () => {
     core.spec = { ...structuredClone(SPEC), type: 'redis', name: 'Redis', schema: CONNECTOR_FORMS['redis'] };
