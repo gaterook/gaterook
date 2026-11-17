@@ -832,7 +832,7 @@ describe('Overview guide', () => {
     expect(text(el.querySelector('[data-map-hub] .gw-text-overline'))).toBe('Step 2 · Set the boundaries');
   });
 
-  it('says when the selected endpoint isn’t connected to an AI app, and leads the apps with Connect an AI app', async () => {
+  it('says when the selected endpoint isn’t connected to an AI app, and leads its apps with Connect an AI app', async () => {
     TestBed.inject(Router).resetConfig([{ path: 'clients', children: [] }]);
     const { fixture, el } = await render();
     const line = () => text(el.querySelector('[aria-labelledby="ov-apps-title"] .gw-setup-map__network-step-text > p:last-child'));
@@ -843,6 +843,7 @@ describe('Overview guide', () => {
     expect(nextSteps(el)).toEqual(['apps: Next step']);
     expect(line()).toBe('stage-readonly isn’t connected to an AI app yet. Connect one to use its services.');
     const card = el.querySelector('#ov-connect-app')!;
+    // No app is set up for the endpoint, so no access line runs to the apps: the card leads them.
     expect(card.parentElement!.firstElementChild).toBe(card);
     expect(card.classList).toContain('gw-setup-map__network-empty');
     expect(text(card.querySelector('.gw-empty__title'))).toBe('Connect an AI app to use stage-readonly');
@@ -869,18 +870,30 @@ describe('Overview guide', () => {
     const { el } = await render();
     expect(nextSteps(el)).toEqual(['apps: Next step']);
     expect(text(app(el, 'claude-desktop'))).toContain('Awaiting connection');
-    expect(text(el.querySelector('#ov-connect-app .gw-empty__text')))
+    const guide = el.querySelector('#ov-connect-app')!;
+    expect(text(guide.querySelector('.gw-empty__text')))
       .toBe('8 services are shared through dev, but Claude Desktop isn’t connected yet. Finish its setup in AI apps, or connect another app.');
+    // After the apps, so the dashed line to the app being set up doesn't cross it.
+    expect(guide.parentElement!.lastElementChild).toBe(guide);
+    expect(guide.querySelector('a.gw-btn--primary')).not.toBeNull();
   });
 
-  it('asks for a service before an app on an endpoint that shares none, and nothing while it is paused', async () => {
+  it('still asks for an AI app on an endpoint that shares no service, after the service, and nothing while it is paused', async () => {
     savedConnections = savedConnections.map((connection) => ({ ...connection,
       usedBy: connection.usedBy.filter((slug) => slug !== 'stage-readonly') }));
     const { fixture, el } = await render();
     await selectEndpoint(fixture, el, 'stage-readonly');
+    // The services come first: Start here is theirs, and the app's card offers its action without competing.
     expect(nextSteps(el)).toEqual(['services: Start here']);
-    expect(el.querySelector('#ov-connect-app')).toBeNull();
     expect(text(el.querySelector('#ov-apps-scope'))).toBe('stage-readonly isn’t connected to an AI app yet');
+    const card = el.querySelector('#ov-connect-app')!;
+    expect(card.parentElement!.firstElementChild).toBe(card);
+    expect(text(card.querySelector('.gw-empty__title'))).toBe('Connect an AI app to use stage-readonly');
+    expect(text(card.querySelector('.gw-empty__text')))
+      .toBe('No AI app is connected to stage-readonly yet. Add a service to it, then connect an app to use it.');
+    const connect = byText<HTMLAnchorElement>(card, 'a', 'Connect an AI app')!;
+    expect(href(connect)).toBe('/clients?endpoint=stage-readonly');
+    expect(connect.classList).not.toContain('gw-btn--primary');
     await selectEndpoint(fixture, el, 'dev');
     switchOf(endpointCard(el, 'dev')).click();
     await settle(fixture);
