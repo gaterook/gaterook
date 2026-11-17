@@ -9,8 +9,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Client instance claims (spec §7.4): what an identity provider's ID token commits to through its {@code nonce}. The
- * nonce is the base64url SHA-256 of the canonical cic, so the provider signs the device key without knowing it.
+ * Client instance claims (docs/teams.md §4): what an identity provider's ID token commits to through its {@code nonce}.
+ * The nonce is the base64url SHA-256 of the canonical cic, so the provider signs the device key without knowing it.
  */
 public final class Cic {
 

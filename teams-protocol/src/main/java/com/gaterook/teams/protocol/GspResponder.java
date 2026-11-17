@@ -5,8 +5,8 @@ import java.util.Set;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The side that was asked for a session (spec §13.4). It checks {@code hello} against the rendezvous it knows of,
- * encapsulates to the initiator's ephemeral key, signs {@code reply}, and accepts no application frame before
+ * The side that was asked for a session (docs/teams.md §10). It checks {@code hello} against the rendezvous it knows
+ * of, encapsulates to the initiator's ephemeral key, signs {@code reply}, and accepts no application frame before
  * {@code finish} verified.
  */
 public final class GspResponder {

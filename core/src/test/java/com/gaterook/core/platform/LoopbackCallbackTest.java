@@ -1,4 +1,4 @@
-package com.gaterook.core.mcpservers.internal.oauth;
+package com.gaterook.core.platform;
 
 import static org.assertj.core.api.Assertions.assertThat;
 

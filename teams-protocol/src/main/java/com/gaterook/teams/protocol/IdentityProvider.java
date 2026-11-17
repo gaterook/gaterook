@@ -9,8 +9,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The rules for one identity provider's ID tokens (spec §7.1). A release pins GateRook's client id at Google and at
- * Microsoft; only a test or development build adds a {@link Fixed} provider, for a local fake.
+ * The rules for one identity provider's ID tokens (docs/teams.md §3). A release pins GateRook's client id at Google and
+ * at Microsoft; only a test or development build adds a {@link Fixed} provider, for a local fake.
  */
 public sealed interface IdentityProvider permits IdentityProvider.Google, IdentityProvider.Entra,
     IdentityProvider.Fixed {

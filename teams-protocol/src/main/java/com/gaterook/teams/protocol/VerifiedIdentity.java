@@ -3,7 +3,7 @@ package com.gaterook.teams.protocol;
 import java.time.Instant;
 
 /**
- * A person as an identity provider vouched for them in a verified ID token (spec §7.1).
+ * A person as an identity provider vouched for them in a verified ID token (docs/teams.md §3).
  *
  * @param provider     {@code google}, {@code entra} or a configured test provider's id
  * @param accountKey   the immutable account key: {@code google:<sub>}, {@code entra:<tid>:<oid>}, {@code <id>:<sub>}
@@ -23,7 +23,7 @@ public record VerifiedIdentity(String provider, String accountKey, String organi
 
   /**
    * Whether this identity may accept an invitation to {@code address} from a source of {@code sourceOrganization}
-   * (spec §8.4): the same organization, not a guest, and an address the provider vouches for.
+   * (docs/teams.md §6): the same organization, not a guest, and an address the provider vouches for.
    */
   public boolean matchesInvitation(String address, String sourceOrganization) {
     if (guest || organization == null || sourceOrganization == null || !organization.equals(sourceOrganization)) {

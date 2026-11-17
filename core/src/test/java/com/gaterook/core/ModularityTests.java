@@ -25,7 +25,7 @@ class ModularityTests {
   /** The module table of ARCHITECTURE.md §2.2, in its order. */
   private static final List<String> MODULES = List.of("platform", "settings", "secrets", "audit", "connectors",
       "connections", "templates", "mcpservers", "policy", "endpoints", "invocation", "approvals", "mcp", "playground",
-      "clients", "tunnel", "oauth", "notifications", "insights", "admin");
+      "clients", "tunnel", "oauth", "notifications", "insights", "teams", "admin");
 
   private static final ApplicationModules modules = ApplicationModules.of(GatewayApplication.class);
 

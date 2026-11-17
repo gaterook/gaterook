@@ -15,7 +15,7 @@ import com.gaterook.core.connectors.EnvironmentPolicies;
 import com.gaterook.core.mcpservers.internal.oauth.AppBinding;
 import com.gaterook.core.mcpservers.internal.oauth.Discovery;
 import com.gaterook.core.mcpservers.internal.oauth.GateRookApps;
-import com.gaterook.core.mcpservers.internal.oauth.LoopbackCallback;
+import com.gaterook.core.platform.LoopbackCallback;
 import com.gaterook.core.mcpservers.internal.oauth.MicrosoftIdentityPlatform;
 import com.gaterook.core.mcpservers.internal.oauth.OAuthClient;
 import com.gaterook.core.mcpservers.internal.oauth.OAuthHttp;

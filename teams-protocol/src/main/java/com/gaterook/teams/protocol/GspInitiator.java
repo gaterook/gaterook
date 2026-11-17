@@ -6,10 +6,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The side that asked for a session (spec §13.4): the source of a Mode C transfer, the recipient of Mode R calls. It
- * sends {@code hello} with an ephemeral X-Wing key, verifies {@code reply}, and answers with {@code finish}. It sends
- * nothing else before the reply verified, and erases its ephemeral key and the shared secret once the traffic keys
- * exist.
+ * The side that asked for a session (docs/teams.md §10): the source of a Mode C transfer, the recipient of Mode R
+ * calls. It sends {@code hello} with an ephemeral X-Wing key, verifies {@code reply}, and answers with {@code finish}.
+ * It sends nothing else before the reply verified, and erases its ephemeral key and the shared secret once the traffic
+ * keys exist.
  */
 public final class GspInitiator {
 

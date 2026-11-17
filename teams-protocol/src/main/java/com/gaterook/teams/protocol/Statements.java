@@ -8,7 +8,7 @@ import java.util.function.Function;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Signed statements (spec §14.2, §14.3): a JCS payload with {@code v}, {@code id}, {@code type}, {@code iat} and
+ * Signed statements (docs/teams.md §11): a JCS payload with {@code v}, {@code id}, {@code type}, {@code iat} and
  * {@code team}, signed by a device as a compact JWS whose {@code typ} names the type. A verifier states the type it
  * expects and resolves the signer's key from its own pins; a statement of another type, or one whose header and
  * payload disagree, is refused.
@@ -18,7 +18,7 @@ public final class Statements {
   /** Largest statement, as a compact JWS (spec N7). */
   public static final int MAX_CHARS = 16 * 1024;
 
-  /** The statement types of spec §14.3. */
+  /** The statement types of docs/teams.md §11. */
   public enum Type {
     OFFER("offer"),
     ACCESS_REQUEST("access-request"),

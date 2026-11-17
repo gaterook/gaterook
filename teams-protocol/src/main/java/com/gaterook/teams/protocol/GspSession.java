@@ -13,7 +13,7 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * The frames of an established GSP/1 session (spec §13.5). Each frame is a clear header ({@code type}, a 64-bit
+ * The frames of an established GSP/1 session (docs/teams.md §10). Each frame is a clear header ({@code type}, a 64-bit
  * {@code seq}, {@code len}) and an AES-256-GCM ciphertext with the header as associated data and the nonce
  * {@code nonce base XOR seq}. Sequence numbers start at 0 in each direction and only go up; a gap, a repeat or a failed
  * tag is a {@link ProtocolException}, after which the caller closes the session. The first frame each way is
@@ -171,7 +171,7 @@ public final class GspSession implements AutoCloseable {
     return new Frame(type, plaintext);
   }
 
-  /** Whether the initiator should rekey now (spec §13.5: every 2^20 frames, or every 60 minutes by the caller's clock). */
+  /** Whether the initiator should rekey now (docs/teams.md §10): every 2^20 frames, or 60 minutes by its clock. */
   public boolean needsRekey() {
     return initiator && Math.max(sendSeq, recvSeq) >= REKEY_AFTER_FRAMES;
   }

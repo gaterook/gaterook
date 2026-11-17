@@ -7,9 +7,9 @@ import java.util.regex.Pattern;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The strict compact JWS profile of statements (spec §14.2): ES256 only, a protected header with exactly {@code alg},
- * {@code kid} and {@code typ}, nothing that names a key by URL or carries one ({@code jku}, {@code jwk}, {@code x5u},
- * {@code x5c}) and no {@code crit}. The key always comes from the verifier's own pins, by {@code kid}.
+ * The strict compact JWS profile of statements (docs/teams.md §11): ES256 only, a protected header with exactly {@code
+ * alg}, {@code kid} and {@code typ}, nothing that names a key by URL or carries one ({@code jku}, {@code jwk}, {@code
+ * x5u}, {@code x5c}) and no {@code crit}. The key always comes from the verifier's own pins, by {@code kid}.
  */
 public final class Jws {
 

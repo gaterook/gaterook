@@ -13,9 +13,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Device certificates (spec §7.4): an identity provider's ID token whose nonce commits to a cic, plus the device's own
- * signature over both. A peer verifies one with the provider's published keys, which it fetches itself, so the Team
- * Service can't bind a key of its choosing to a person.
+ * Device certificates (docs/teams.md §4): an identity provider's ID token whose nonce commits to a cic, plus the
+ * device's own signature over both. A peer verifies one with the provider's published keys, which it fetches itself, so
+ * the Team Service can't bind a key of its choosing to a person.
  */
 public final class DeviceCertificates {
 
@@ -84,10 +84,10 @@ public final class DeviceCertificates {
   }
 
   /**
-   * Verifies a certificate (spec §7.4): the cic, the provider's issuer and audience rules, the token's signature with
-   * the provider's own keys, the nonce, the device's signature, and for {@code accept} and {@code reconfirm} the
-   * freshness rules. The token's {@code exp} is deliberately ignored: a certificate proves a binding at {@code iat},
-   * it is not a session.
+   * Verifies a certificate (docs/teams.md §4): the cic, the provider's issuer and audience rules, the token's signature
+   * with the provider's own keys, the nonce, the device's signature, and for {@code accept} and {@code reconfirm} the
+   * freshness rules. The token's {@code exp} is deliberately ignored: a certificate proves a binding at {@code iat}, it
+   * is not a session.
    */
   public static Verified verify(Certificate cert, List<IdentityProvider> providers, IdTokens.KeySource keys,
       Expectation expected, Clock clock) {

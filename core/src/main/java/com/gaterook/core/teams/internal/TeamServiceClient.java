@@ -1,0 +1,151 @@
+package com.gaterook.core.teams.internal;
+
+import com.gaterook.teams.protocol.DeviceKey;
+import com.gaterook.teams.protocol.Dpop;
+import com.gaterook.teams.protocol.TeamsJson;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicReference;
+import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * Talks to the Team Service (its contract, version 1): JSON over HTTPS, every request but the challenge with a DPoP
+ * proof of this home's device key, and the access token when there is one. A {@code use_dpop_nonce} answer is retried
+ * once with the server's nonce. The service is not trusted for keys, identities or approvals: callers verify every
+ * statement and certificate it returns themselves.
+ */
+@Component
+public class TeamServiceClient {
+
+  /** An answer other than 2xx, or no answer at all ({@code status} 0). */
+  public static final class Failure extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+    private final int status;
+    private final String code;
+    private final String title;
+
+    Failure(int status, String code, String title, String detail) {
+      super(detail == null || detail.isBlank() ? title : detail);
+      this.status = status;
+      this.code = code == null ? "" : code;
+      this.title = title == null ? "" : title;
+    }
+
+    public int status() {
+      return status;
+    }
+
+    public String code() {
+      return code;
+    }
+
+    public String title() {
+      return title;
+    }
+
+    /** The service refused the session: signed out elsewhere, revoked, or a reused refresh token. */
+    public boolean sessionEnded() {
+      return status == 401 && !code.equals("use-dpop-nonce");
+    }
+  }
+
+  private static final int MAX_BODY = 1024 * 1024;
+  private static final Duration TIMEOUT = Duration.ofSeconds(20);
+
+  private final TeamsConfig config;
+  private final TeamHttp http;
+  private final Clock clock;
+  private final SecureRandom random = new SecureRandom();
+  private final AtomicReference<String> nonce = new AtomicReference<>();
+
+  public TeamServiceClient(TeamsConfig config, TeamHttp http, Clock clock) {
+    this.config = config;
+    this.http = http;
+    this.clock = clock;
+  }
+
+  /** {@code POST /v1/auth/challenges}: a single-use challenge for an enrollment certificate. */
+  public JsonNode challenge() {
+    return send("POST", "/v1/auth/challenges", TeamsJson.object(), null, null, false);
+  }
+
+  /**
+   * A request signed with {@code key}'s DPoP proof; {@code accessToken} {@code null} for the routes that take none
+   * ({@code /v1/auth/sessions}, {@code /v1/auth/tokens}).
+   *
+   * @return the answer's JSON, {@code null} for 204
+   * @throws Failure for any other answer
+   */
+  public JsonNode call(String method, String path, JsonNode body, DeviceKey key, String accessToken) {
+    return send(method, path, body, key, accessToken, true);
+  }
+
+  private JsonNode send(String method, String path, JsonNode body, DeviceKey key, String accessToken,
+      boolean retryNonce) {
+    URI uri = URI.create(config.serviceUrl() + path);
+    HttpRequest.Builder b = HttpRequest.newBuilder(uri).timeout(TIMEOUT).header("Accept", "application/json");
+    String used = nonce.get();
+    if (key != null) {
+      b.header("DPoP", Dpop.create(key, method, uri, accessToken, used, clock.instant(), random));
+    }
+    if (accessToken != null) {
+      b.header("Authorization", "DPoP " + accessToken);
+    }
+    if (body != null) {
+      b.header("Content-Type", "application/json").method(method,
+          HttpRequest.BodyPublishers.ofByteArray(TeamsJson.MAPPER.writeValueAsBytes(body)));
+    } else {
+      b.method(method, HttpRequest.BodyPublishers.noBody());
+    }
+    HttpResponse<byte[]> r;
+    try {
+      r = http.client().send(b.build(), HttpResponse.BodyHandlers.ofByteArray());
+    } catch (IOException e) {
+      throw new Failure(0, "unreachable", "Team Service unreachable", "GateRook couldn't reach "
+          + uri.getHost() + ": " + e.getMessage());
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new Failure(0, "interrupted", "Interrupted", "The request to the Team Service was interrupted.");
+    }
+    r.headers().firstValue("DPoP-Nonce").filter(n -> n.length() <= 128).ifPresent(nonce::set);
+    byte[] bytes = r.body() == null ? new byte[0] : r.body();
+    if (bytes.length > MAX_BODY) {
+      throw new Failure(r.statusCode(), "too-large", "Answer too large", "The Team Service's answer is too large.");
+    }
+    if (r.statusCode() == 401 && key != null && retryNonce
+        && r.headers().firstValue("WWW-Authenticate").orElse("").contains("use_dpop_nonce")
+        && !java.util.Objects.equals(used, nonce.get())) {
+      return send(method, path, body, key, accessToken, false);
+    }
+    if (r.statusCode() / 100 != 2) {
+      throw failure(r.statusCode(), bytes);
+    }
+    if (r.statusCode() == 204 || bytes.length == 0) {
+      return null;
+    }
+    try {
+      return TeamsJson.MAPPER.readTree(bytes);
+    } catch (JacksonException e) {
+      throw new Failure(r.statusCode(), "bad-answer", "Unreadable answer", "The Team Service's answer isn't JSON.");
+    }
+  }
+
+  private static Failure failure(int status, byte[] bytes) {
+    try {
+      JsonNode p = TeamsJson.MAPPER.readTree(bytes);
+      return new Failure(status, p.path("code").asString(""), p.path("title").asString(""),
+          p.path("detail").asString(""));
+    } catch (JacksonException e) {
+      String text = new String(bytes, 0, Math.min(bytes.length, 200), StandardCharsets.UTF_8);
+      return new Failure(status, "", "Team Service error " + status, text.isBlank() ? null : text);
+    }
+  }
+}

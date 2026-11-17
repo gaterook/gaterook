@@ -11,9 +11,9 @@ import java.security.spec.X509EncodedKeySpec;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The long-term signing key of one GateRook home (spec §7.4). Its id is the RFC 7638 thumbprint of the public key.
- * The core keeps the encoded form as an encrypted secret under the master key; it never leaves the core, and backups
- * never carry it.
+ * The long-term signing key of one GateRook home (docs/teams.md §4). Its id is the RFC 7638 thumbprint of the public
+ * key. The core keeps the encoded form as an encrypted secret under the master key; it never leaves the core, and
+ * backups never carry it.
  */
 public final class DeviceKey {
 

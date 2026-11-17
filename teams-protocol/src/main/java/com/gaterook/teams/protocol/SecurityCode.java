@@ -4,8 +4,8 @@ import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 
 /**
- * The security code of two devices (spec §7.4): 83 bits of SHA-256 over both device ids in a fixed order, shown as
- * five groups of five digits. Both devices compute the same code; comparing it over a call proves that nobody stands
+ * The security code of two devices (docs/teams.md §4): 83 bits of SHA-256 over both device ids in a fixed order, shown
+ * as five groups of five digits. Both devices compute the same code; comparing it over a call proves that nobody stands
  * between them.
  */
 public final class SecurityCode {

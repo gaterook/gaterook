@@ -4,8 +4,8 @@ import java.net.IDN;
 import java.util.Locale;
 
 /**
- * Email addresses as invitations compare them (spec §8.3): trimmed, lowercased, the domain in IDNA ASCII. Dots and
- * {@code +} suffixes are kept: no provider's private aliasing rule decides who an invitation is for.
+ * Email addresses as invitations compare them (docs/teams.md §3): trimmed, lowercased, the domain in IDNA ASCII. Dots
+ * and {@code +} suffixes are kept: no provider's private aliasing rule decides who an invitation is for.
  */
 public final class Addresses {
 

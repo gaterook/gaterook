@@ -12,9 +12,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * GSP/1, the GateRook Share Protocol (spec §13): a three-message handshake that authenticates two devices with their
- * device keys, agrees on keys with X-Wing, and binds the DTLS certificates of the data channel underneath, followed by
- * {@link GspSession} frames. Version 1 offers exactly one suite, so nothing can be negotiated down.
+ * GSP/1, the GateRook Share Protocol (docs/teams.md §10): a three-message handshake that authenticates two devices with
+ * their device keys, agrees on keys with X-Wing, and binds the DTLS certificates of the data channel underneath,
+ * followed by {@link GspSession} frames. Version 1 offers exactly one suite, so nothing can be negotiated down.
  */
 public final class Gsp {
 

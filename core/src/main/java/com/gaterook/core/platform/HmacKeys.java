@@ -29,7 +29,13 @@ public interface HmacKeys {
     /** Opaque cursors handed to agents ({@code ExecContext.handles()}). */
     HANDLES("handles/v1"),
     /** MAC of the audit hash-chain head stored in {@code setting} and in every export. */
-    AUDIT_HEAD("audit-head/v1");
+    AUDIT_HEAD("audit-head/v1"),
+    /**
+     * The AES-256-GCM key that seals the team credentials of this home: its device key and its sign-in tokens
+     * (docs/teams.md §4, §5). Derived like the MAC keys, so it survives a rotation of the master key and dies with a
+     * new one.
+     */
+    TEAM_SEAL("team-seal/v1");
 
     private final String info;
 

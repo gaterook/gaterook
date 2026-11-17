@@ -12,9 +12,9 @@ import org.bouncycastle.pqc.crypto.xwing.XWingPrivateKeyParameters;
 import org.bouncycastle.pqc.crypto.xwing.XWingPublicKeyParameters;
 
 /**
- * X-Wing, the hybrid of X25519 and ML-KEM-768 (spec §14.1), through BouncyCastle's lightweight API: no JCE provider
- * is registered. Private keys are 32-byte seeds and are cleared when closed. A ciphertext that was altered decapsulates
- * to an unrelated secret (ML-KEM's implicit rejection), so the AEAD built on it fails instead.
+ * X-Wing, the hybrid of X25519 and ML-KEM-768 (docs/teams.md §10), through BouncyCastle's lightweight API: no JCE
+ * provider is registered. Private keys are 32-byte seeds and are cleared when closed. A ciphertext that was altered
+ * decapsulates to an unrelated secret (ML-KEM's implicit rejection), so the AEAD built on it fails instead.
  */
 public final class XWing {
 
