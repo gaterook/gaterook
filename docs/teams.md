@@ -115,6 +115,12 @@ A provider without a client id is not offered. Team features use the system's pr
 | `GET /api/org-invitations`, `POST /api/org-invitations/{id}/acceptance` / `decline` | The person's invitations |
 | `POST /api/orgs/{org}/teams`, `PATCH` / `DELETE /api/orgs/{org}/teams/{team}`, `PUT` / `DELETE /api/orgs/{org}/teams/{team}/members/{account}` | Teams |
 | `GET` / `PUT /api/orgs/{org}/policy`, `GET` / `PUT /api/orgs/{org}/teams/{team}/policy`, `GET /api/orgs/{org}/audit` | Policy and the audit log |
+| `GET` / `POST /api/teams/shares`, `GET /api/teams/shares/{share}/requests` | Shares offered from this computer; requests as this computer verified them |
+| `POST /internal/teams/shares/{share}/requests/{request}/approval` | Electron main only, after the person verified themself (Touch ID, or main's own confirmation) |
+| `POST /api/teams/requests/{request}/denial`, `POST /api/teams/shares/{share}/pause`, `POST /api/teams/shares/{share}/revocation`, `POST /api/teams/grants/{grant}/revocation` | Deny, pause or resume, revoke |
+| `POST` / `DELETE /api/teams/grants/{grant}/window`, `GET /api/teams/window-requests` | Access windows of "ask me each time" shares |
+
+An organization has up to 5 members unless support raised its limit; inviting past it answers "Member limit reached" with the support address.
 | `GET /api/teams/devices` | The account's devices |
 
-A sign-in's progress also arrives as `team.sign-in` events on `/api/events`.
+A sign-in's progress arrives as `team.sign-in` events on `/api/events`, and a teammate asking the host to open access as `team.window-request`.

@@ -30,8 +30,8 @@ public class Teams {
   public record Account(String provider, String email, String name, String organization, String state,
       Instant signedInAt, Instant revalidateBy) {}
 
-  /** This home's device key, when it has one: its id and the account it serves. */
-  public record ThisDevice(String id, String accountLabel) {}
+  /** This home's device key, when it has one: its id, the account it serves and that account's provider. */
+  public record ThisDevice(String id, String accountLabel, String provider) {}
 
   /** What the Teams page shows first. */
   public record Status(List<String> providers, Account account, ThisDevice device) {}
@@ -63,7 +63,9 @@ public class Teams {
   public Status status() {
     Account account = accounts.current().map(a -> new Account(a.provider(), a.email(), a.name(), a.organization(),
         a.state(), a.signedInAt(), a.revalidateBy())).orElse(null);
-    ThisDevice device = devices.stored().map(s -> new ThisDevice(s.key().id(), s.accountLabel())).orElse(null);
+    ThisDevice device = devices.stored().map(s -> new ThisDevice(s.key().id(), s.accountLabel(),
+        s.accountKey() == null || !s.accountKey().contains(":") ? null
+            : s.accountKey().substring(0, s.accountKey().indexOf(':')))).orElse(null);
     return new Status(config.offered(), account, device);
   }
 
@@ -132,6 +134,10 @@ public class Teams {
 
   static ProblemException problem(TeamServiceClient.Failure f) {
     String title = f.title().isEmpty() ? "Team Service" : f.title();
+    if (f.code().equals("member-limit")) {
+      return ProblemException.conflict("Member limit reached", "An organization has up to "
+          + Organizations.DEFAULT_MEMBER_LIMIT + " members. Contact " + Organizations.SUPPORT + " to add more.");
+    }
     return switch (f.status()) {
       case 0 -> ProblemException.conflict("Team Service unreachable", f.getMessage());
       case 401 -> ProblemException.conflict("Signed out", f.getMessage());

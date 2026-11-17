@@ -45,10 +45,17 @@ public class Organizations {
 
   /**
    * A company or a group. {@code role} is the person's ({@code null}: a company of their domain they may ask to
-   * join); {@code version} is what a change must name.
+   * join); {@code version} is what a change must name. {@code memberLimit}: how many members it may have (5 by
+   * default; support raises it); {@code memberCount} counts members and pending invitations.
    */
   public record Org(String id, String kind, String name, String role, boolean allowExternal, String version,
-      List<Source> sources, List<Member> members, List<Team> teams) {}
+      List<Source> sources, List<Member> members, List<Team> teams, int memberLimit, int memberCount) {}
+
+  /** Members an organization may have unless support raised its limit (docs/teams.md §6). */
+  public static final int DEFAULT_MEMBER_LIMIT = 5;
+
+  /** Where people ask for more members, until organizations can subscribe for them. */
+  public static final String SUPPORT = "support@gaterook.com";
 
   /** An invitation of the signed-in person to an organization. */
   public record Invitation(String id, String org, String orgName, String kind, String role, String invitedBy,
@@ -145,6 +152,13 @@ public class Organizations {
     String r = role == null ? "member" : role;
     if (!r.equals("member") && !r.equals("admin")) {
       throw ProblemException.unprocessable("Unknown role", "Invite people as members or admins.", "/role");
+    }
+    Org o = get(org);
+    if (o.memberCount() + list.size() > o.memberLimit()) {
+      int left = Math.max(0, o.memberLimit() - o.memberCount());
+      throw ProblemException.conflict("Member limit reached", o.name() + " can have up to " + o.memberLimit()
+          + " members" + (left == 0 ? "" : "; " + left + " more can be invited") + ". Contact " + SUPPORT
+          + " to add more.");
     }
     ObjectNode body = TeamsJson.object().put("role", r);
     body.set("addresses", list);
@@ -297,7 +311,9 @@ public class Organizations {
         : role.asString(""), o.path("allowExternal").asBoolean(false), o.path("version").asString(""),
         each(o.get("sources"), Organizations::source), each(o.get("members"), m -> new Member(
             person(m.path("account")), text(m, "role"), m.path("external").asBoolean(false), text(m, "state"))),
-        each(o.get("teams"), Organizations::team));
+        each(o.get("teams"), Organizations::team),
+        o.path("memberLimit").isIntegralNumber() ? o.get("memberLimit").asInt() : DEFAULT_MEMBER_LIMIT,
+        o.path("memberCount").isIntegralNumber() ? o.get("memberCount").asInt() : o.path("members").size());
   }
 
   static Team team(JsonNode t) {

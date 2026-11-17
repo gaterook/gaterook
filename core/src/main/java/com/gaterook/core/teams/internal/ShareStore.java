@@ -1,0 +1,189 @@
+package com.gaterook.core.teams.internal;
+
+import com.gaterook.connector.api.ToolDefinition.Mode;
+import com.gaterook.core.platform.RowMac;
+import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
+import com.gaterook.core.teams.internal.persistence.TeamGrantRepository;
+import com.gaterook.core.teams.internal.persistence.TeamShareEntity;
+import com.gaterook.core.teams.internal.persistence.TeamShareRepository;
+import com.gaterook.teams.protocol.TeamsJson;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * The shares this home offers and the grants it holds (docs/teams.md §6–§9), every row under a row MAC: a row that
+ * doesn't verify counts as absent, so a grant edited outside GateRook lets nobody in and a share edited outside
+ * GateRook offers nothing.
+ */
+@Component
+public class ShareStore {
+
+  private static final Logger log = LoggerFactory.getLogger(ShareStore.class);
+  static final String SHARES = "team_share";
+  static final String GRANTS = "team_grant";
+
+  /** One offered pair: a connection, one of its tools, and the most a teammate's call of it may run in. */
+  public record Pair(String connectionId, String tool, Mode ceiling) {}
+
+  private final TeamShareRepository shares;
+  private final TeamGrantRepository grants;
+  private final RowMac rowMac;
+  private final Clock clock;
+
+  public ShareStore(TeamShareRepository shares, TeamGrantRepository grants, RowMac rowMac, Clock clock) {
+    this.shares = shares;
+    this.grants = grants;
+    this.rowMac = rowMac;
+    this.clock = clock;
+  }
+
+  // ── Shares ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+  public synchronized TeamShareEntity save(TeamShareEntity row) {
+    TeamShareEntity saved = shares.saveAndFlush(row);
+    saved.mac(rowMac.sign(SHARES, saved.id(), saved.version(), fields(saved)));
+    return shares.saveAndFlush(saved);
+  }
+
+  public Optional<TeamShareEntity> share(String id) {
+    return id == null ? Optional.empty() : shares.findById(id).filter(this::verified);
+  }
+
+  public List<TeamShareEntity> shares() {
+    return shares.findAll().stream().filter(this::verified).toList();
+  }
+
+  public List<TeamShareEntity> sharesOfEndpoint(String endpointId) {
+    return shares.findByEndpointId(endpointId).stream().filter(this::verified).toList();
+  }
+
+  // ── Grants ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+  public synchronized TeamGrantEntity save(TeamGrantEntity row) {
+    TeamGrantEntity saved = grants.saveAndFlush(row);
+    saved.mac(rowMac.sign(GRANTS, saved.id(), saved.version(), fields(saved)));
+    return grants.saveAndFlush(saved);
+  }
+
+  public Optional<TeamGrantEntity> grant(String id) {
+    return id == null ? Optional.empty() : grants.findById(id).filter(this::verified);
+  }
+
+  public List<TeamGrantEntity> grantsOf(String shareId) {
+    return grants.findByShareId(shareId).stream().filter(this::verified).toList();
+  }
+
+  public List<TeamGrantEntity> grants(String role) {
+    return grants.findByRole(role).stream().filter(this::verified).toList();
+  }
+
+  /**
+   * Whether a grant lets its counterpart act now: live, not expired, and its share (on the source's side) active
+   * and not expired.
+   */
+  public boolean usable(TeamGrantEntity g) {
+    Instant now = clock.instant();
+    if (!"live".equals(g.state()) || !now.isBefore(g.expiresAt())) {
+      return false;
+    }
+    if ("source".equals(g.role())) {
+      return share(g.shareId()).filter(s -> "active".equals(s.state()) && now.isBefore(s.expiresAt())).isPresent();
+    }
+    return true;
+  }
+
+  // ── Pairs ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  public static String pairs(List<Pair> pairs) {
+    ArrayNode list = TeamsJson.MAPPER.createArrayNode();
+    pairs.forEach(p -> list.addObject().put("connection", p.connectionId()).put("tool", p.tool())
+        .put("ceiling", p.ceiling().name()));
+    return list.toString();
+  }
+
+  public static List<Pair> pairs(String json) {
+    List<Pair> out = new ArrayList<>();
+    JsonNode list = TeamsJson.MAPPER.readTree(json);
+    for (JsonNode p : list) {
+      out.add(new Pair(p.get("connection").asString(), p.get("tool").asString(),
+          Mode.valueOf(p.get("ceiling").asString())));
+    }
+    return out;
+  }
+
+  // ── MACs ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+  private boolean verified(TeamShareEntity s) {
+    boolean ok = rowMac.verify(SHARES, s.id(), s.version(), fields(s), s.mac());
+    if (!ok) {
+      log.warn("Share {} was changed outside GateRook; it offers nothing", s.id());
+    }
+    return ok;
+  }
+
+  private boolean verified(TeamGrantEntity g) {
+    boolean ok = rowMac.verify(GRANTS, g.id(), g.version(), fields(g), g.mac());
+    if (!ok) {
+      log.warn("Grant {} was changed outside GateRook; it lets nobody in", g.id());
+    }
+    return ok;
+  }
+
+  private ObjectNode fields(TeamShareEntity s) {
+    ObjectNode f = rowMac.fields();
+    f.put("orgId", s.orgId());
+    f.put("teamId", s.teamId());
+    f.put("endpointId", s.endpointId());
+    f.put("mode", s.mode());
+    f.put("env", s.env());
+    f.put("title", s.title());
+    f.put("access", s.access());
+    f.put("updates", s.updates());
+    f.put("pairs", s.pairs());
+    f.put("offerJws", s.offerJws());
+    f.put("shareVersion", s.shareVersion());
+    f.put("catalogHash", s.catalogHash());
+    f.put("state", s.state());
+    f.put("expiresAt", s.expiresAt().getEpochSecond());
+    f.put("createdAt", s.createdAt().getEpochSecond());
+    return f;
+  }
+
+  private ObjectNode fields(TeamGrantEntity g) {
+    ObjectNode f = rowMac.fields();
+    f.put("shareId", g.shareId());
+    f.put("role", g.role());
+    f.put("mode", g.mode());
+    f.put("orgId", g.orgId());
+    f.put("env", g.env());
+    f.put("title", g.title());
+    f.put("counterpartAccount", g.counterpartAccount());
+    f.put("counterpartDevice", g.counterpartDevice());
+    f.put("counterpartName", g.counterpartName());
+    f.put("counterpartEmail", g.counterpartEmail());
+    f.put("external", g.external());
+    f.put("requestId", g.requestId());
+    f.put("approvalJws", g.approvalJws());
+    f.put("catalogHash", g.catalogHash());
+    f.put("shareVersion", g.shareVersion());
+    f.put("state", g.state());
+    f.put("windowOpen", g.windowOpen());
+    f.put("windowUntil", g.windowUntil() == null ? null : g.windowUntil().getEpochSecond());
+    f.put("expiresAt", g.expiresAt().getEpochSecond());
+    f.put("leaseUntil", g.leaseUntil() == null ? null : g.leaseUntil().getEpochSecond());
+    f.put("leaseSeq", g.leaseSeq());
+    f.put("connectionId", g.connectionId());
+    f.put("createdAt", g.createdAt().getEpochSecond());
+    f.put("revokedAt", g.revokedAt() == null ? null : g.revokedAt().getEpochSecond());
+    return f;
+  }
+}

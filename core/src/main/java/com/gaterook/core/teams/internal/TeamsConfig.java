@@ -17,6 +17,13 @@ import org.springframework.stereotype.Component;
 @Component
 public class TeamsConfig {
 
+  /**
+   * GateRook's multitenant public client at Microsoft Entra (any work or school tenant, redirect
+   * {@code http://localhost/callback}, scopes openid, profile, email and offline_access, optional ID token claims
+   * {@code acct}, {@code email} and {@code xms_edov}). A client id is no secret.
+   */
+  public static final String ENTRA_CLIENT_ID = "adbb2b68-b37c-4d40-9f9f-6e76ff5e6021";
+
   /** How the browser signs in at one identity provider. */
   public record Endpoints(String provider, URI authorize, URI token, String scopes, String loopbackHost,
       Map<String, String> extra, String clientId, String clientSecret) {}
@@ -35,7 +42,7 @@ public class TeamsConfig {
   public TeamsConfig(@Value("${gateway.teams.url:https://teams.gaterook.com}") String serviceUrl,
       @Value("${gateway.teams.google.client-id:}") String googleClientId,
       @Value("${gateway.teams.google.client-secret:}") String googleClientSecret,
-      @Value("${gateway.teams.entra.client-id:}") String entraClientId,
+      @Value("${gateway.teams.entra.client-id:" + ENTRA_CLIENT_ID + "}") String entraClientId,
       @Value("${gateway.teams.test.enabled:false}") boolean testEnabled,
       @Value("${gateway.teams.test.issuer:}") String testIssuer,
       @Value("${gateway.teams.test.client-id:}") String testClientId,

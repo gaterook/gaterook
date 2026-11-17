@@ -118,6 +118,9 @@ final class ParallelSchemaValidation implements HibernatePropertiesCustomizer, S
         public void sessionFactoryCreated(SessionFactory created) {
           Map<String, Object> settings = new HashMap<>(created.getProperties());
           settings.put(SchemaToolingSettings.HBM2DDL_AUTO, "validate");
+          // Table by table: the grouped check reads every column of the database in one compound SELECT, and
+          // SQLite refuses more than 500 terms there, which the schema passed with its team tables.
+          settings.put(SchemaToolingSettings.HBM2DDL_JDBC_METADATA_EXTRACTOR_STRATEGY, "individually");
           Thread.ofVirtual().name("schema-validation").start(() -> {
             try {
               migrations.join();

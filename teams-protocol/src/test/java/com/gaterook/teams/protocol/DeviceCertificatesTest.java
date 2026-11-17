@@ -187,6 +187,15 @@ class DeviceCertificatesTest {
     assertThat(guest.identity().relationTo("bob@acme.example", TENANT)).as("a guest is never internal")
         .isEqualTo(VerifiedIdentity.Relation.EXTERNAL);
 
+    ObjectNode unverifiedDomain = entraClaims(cic, TENANT);
+    unverifiedDomain.put("xms_edov", false);
+    unverifiedDomain.remove("preferred_username");
+    DeviceCertificates.Verified edov = DeviceCertificates.verify(
+        DeviceCertificates.create(device, entra.token(unverifiedDomain), cic), providers, both(),
+        DeviceCertificates.Expectation.of(Cic.Purpose.ACCEPT), CLOCK);
+    assertThat(edov.identity().emailVerified()).as("an email whose domain owner isn't verified").isFalse();
+    assertThat(edov.identity().relationTo("bob@acme.example", TENANT)).isEqualTo(VerifiedIdentity.Relation.NO_MATCH);
+
     ObjectNode accountStatusGuest = entraClaims(cic, TENANT);
     accountStatusGuest.put("acct", 1);
     assertThat(DeviceCertificates.verify(DeviceCertificates.create(device, entra.token(accountStatusGuest), cic),

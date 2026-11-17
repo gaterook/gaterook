@@ -24,6 +24,7 @@ import com.gaterook.core.endpoints.ToolCatalog;
 import com.gaterook.core.invocation.ConnectorInvoker;
 import com.gaterook.core.invocation.ToolGuard;
 import com.gaterook.core.mcp.McpGateway;
+import com.gaterook.core.platform.Caller;
 import com.gaterook.core.platform.Ids;
 import com.gaterook.core.platform.SchemaValidator;
 import com.gaterook.core.policy.Decision;
@@ -125,6 +126,11 @@ public class ToolCallHandler {
     }
     ToolCatalog.PublishedTool published = r.catalog().tool(name)
         .orElseThrow(() -> McpException.invalidParams("Unknown tool: " + name));
+    if (r.caller().kind() == Caller.Kind.TEAM_PEER && published.core()
+        && !CoreTools.FOR_TEAM_PEERS.contains(name)) {
+      // A teammate gets discovery and the share's tools, never the gateway's import or card tools.
+      throw McpException.invalidParams("Unknown tool: " + name);
+    }
     // First the schema the client got: a connection added since its list passes, and is looked up below.
     List<SchemaValidator.Violation> violations = validator.validateBounded(published.clientInputSchema(), args,
         SchemaValidator.BUDGET);

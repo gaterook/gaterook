@@ -105,7 +105,12 @@ public sealed interface IdentityProvider permits IdentityProvider.Google, Identi
           && acct.longValue() == 1);
       String email = Claims.email(claims, "email");
       String upn = Claims.email(claims, "preferred_username");
-      return new VerifiedIdentity(id(), "entra:" + tid + ":" + oid, tid, email, email != null, upn,
+      // GateRook's registration asks for xms_edov: the email counts as verified only when its domain's owner was
+      // verified. Without the claim (another registration), an email present at all is taken as verified, which
+      // removeUnverifiedEmailClaim guarantees for a multitenant application.
+      JsonNode edov = claims.get("xms_edov");
+      boolean verified = email != null && (edov == null || Claims.isTrue(edov));
+      return new VerifiedIdentity(id(), "entra:" + tid + ":" + oid, tid, email, verified, upn,
           TeamsJson.optionalText(claims, "name", 200, "The ID token"), guest, Claims.issuedAt(claims));
     }
   }

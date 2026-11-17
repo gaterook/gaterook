@@ -35,7 +35,8 @@ class OrganizationsController {
   /** {@code kind}: {@code company} or {@code group}. */
   record NewOrg(String name, String kind) {}
 
-  record OrgChange(String name, Boolean allowExternal) {}
+  /** {@code version}: the version the person saw, here or as {@code If-Match}. */
+  record OrgChange(String name, Boolean allowExternal, String version) {}
 
   record Invite(List<String> addresses, String role) {}
 
@@ -70,8 +71,9 @@ class OrganizationsController {
   @PatchMapping("/api/orgs/{org}")
   Organizations.Org update(@PathVariable String org, @RequestBody OrgChange request,
       @RequestHeader(value = "If-Match", required = false) String version) {
+    String seen = version != null ? unquote(version) : request == null ? null : request.version();
     return orgs.update(org, request == null ? null : request.name(), request == null ? null
-        : request.allowExternal(), unquote(version));
+        : request.allowExternal(), seen);
   }
 
   @DeleteMapping("/api/orgs/{org}")
