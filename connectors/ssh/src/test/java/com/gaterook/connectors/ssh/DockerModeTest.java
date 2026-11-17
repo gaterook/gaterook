@@ -37,9 +37,10 @@ class DockerModeTest {
   }
 
   @Test
-  void aNetworkIsANameOrAnIdDockerAllows() {
-    assertThatThrownBy(() -> SshTunnelSettings.docker(TestConfigs.json("{\"mode\":\"cli\"}")))
-        .isInstanceOf(ConnectorException.class).hasMessageContaining("Docker network");
+  void aNetworkIsANameOrAnIdDockerAllowsOrNotChosenYet() throws Exception {
+    assertThat(SshTunnelSettings.docker(TestConfigs.json("{\"mode\":\"cli\"}")).network()).isNull();
+    assertThat(SshTunnelSettings.docker(TestConfigs.json("{\"mode\":\"cli\",\"network\":\" \"}")).network())
+        .isNull();
     for (String bad : List.of("-shop", "shop db", "shop/db", "shop$db", "x".repeat(256))) {
       assertThatThrownBy(() -> SshTunnelSettings.docker(TestConfigs.json(
           "{\"mode\":\"cli\",\"network\":\"" + bad + "\"}"))).as(bad).hasMessageContaining("network's name");

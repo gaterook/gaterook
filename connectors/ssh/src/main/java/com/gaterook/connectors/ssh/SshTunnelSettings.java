@@ -33,7 +33,7 @@ record SshTunnelSettings(SshSettings.Target target, SshSettings.Credentials cred
    * How GateRook asks the SSH server's Docker where the server's container is (docs/ssh-tunnels.md, "A server in
    * Docker on the SSH server").
    *
-   * @param network the Docker network the server's container is in, by name or ID
+   * @param network the Docker network the server's container is in, by name or ID; {@code null} while not chosen
    * @param access  the channel Docker is asked through
    * @param apiHost the Docker API's loopback host on the SSH server for {@link Access#API}, else {@code null}
    * @param apiPort its port, else 0
@@ -119,12 +119,12 @@ record SshTunnelSettings(SshSettings.Target target, SshSettings.Credentials cred
       throw ConnectorException.badInput("Choose whether the server runs in Docker on the SSH server and how GateRook "
           + "asks Docker: off, cli, sudo or api.");
     }
+    // Not chosen yet: the tunnel still opens (Trust, sign-in), the setup helper offers the networks, and a call says
+    // where the server's name answers.
     String network = d.path("network").asString("").strip();
     if (network.isEmpty()) {
-      throw ConnectorException.badInput("Enter the Docker network of the server's container, as docker network ls "
-          + "names it on the SSH server.");
-    }
-    if (!NETWORK.matcher(network).matches()) {
+      network = null;
+    } else if (!NETWORK.matcher(network).matches()) {
       throw ConnectorException.badInput("The Docker network must be a network's name or ID, such as shop_db.");
     }
     if (access != Docker.Access.API) {

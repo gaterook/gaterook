@@ -158,8 +158,9 @@ public final class SshTunnels implements AutoCloseable {
     }
     try {
       SshTunnelSettings s = SshTunnelSettings.of(cfg);
-      return (s.docker() == null ? "" : " in Docker network " + s.docker().network()) + " via "
-          + s.target().address();
+      String docker = s.docker() == null ? "" : s.docker().network() == null ? " in Docker"
+          : " in Docker network " + s.docker().network();
+      return docker + " via " + s.target().address();
     } catch (ConnectorException e) {
       return " via " + cfg.config().path("sshTunnel").path("host").asString("?").strip();
     }

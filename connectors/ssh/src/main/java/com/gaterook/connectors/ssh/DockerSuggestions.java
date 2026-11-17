@@ -82,8 +82,8 @@ final class DockerSuggestions {
       return Suggestions.builder().note(e.getMessage()).build();
     }
     Suggestions.Builder b = Suggestions.builder();
-    String asked = docker.network().toLowerCase(Locale.ROOT);
-    DockerApi.Network chosen = networks.stream().filter(n -> n.name().equalsIgnoreCase(asked)
+    String asked = docker.network() == null ? "" : docker.network().toLowerCase(Locale.ROOT);
+    DockerApi.Network chosen = asked.isEmpty() ? null : networks.stream().filter(n -> n.name().equalsIgnoreCase(asked)
         || (asked.length() >= 12 && n.id().toLowerCase(Locale.ROOT).startsWith(asked))).findFirst().orElse(null);
 
     List<DockerApi.Network> offered = new ArrayList<>();
@@ -92,20 +92,36 @@ final class DockerSuggestions {
         offered.add(n);
       }
     }
-    offered.sort(Comparator.comparing((DockerApi.Network n) -> !likely(kind, in(running, n)))
-        .thenComparing(n -> DEFAULTS.contains(n.name())).thenComparing(DockerApi.Network::name));
+    // The networks where the server's name, as the form holds it, answers come first; then those with a container
+    // that looks like the server; Docker's own networks last.
+    String host = kind == null ? "" : hostOf(cfg, kind);
+    List<DockerApi.Network> answering = host.isEmpty() ? List.of() : offered.stream()
+        .filter(n -> in(running, n).stream().anyMatch(c -> DockerNames.answers(c, host))).toList();
+    List<DockerApi.Network> resembling = offered.stream().filter(n -> likely(kind, in(running, n))).toList();
+    offered.sort(Comparator.comparing((DockerApi.Network n) -> !answering.contains(n))
+        .thenComparing(n -> !resembling.contains(n)).thenComparing(n -> DEFAULTS.contains(n.name()))
+        .thenComparing(DockerApi.Network::name));
     List<Suggestions.Option> networkOptions = new ArrayList<>();
     for (DockerApi.Network n : offered) {
       List<String> names = in(running, n).stream().map(DockerApi.Container::name).sorted().toList();
       networkOptions.add(new Suggestions.Option(n.name(), n.name(), names.isEmpty() ? "No running containers"
           : String.join(", ", names.subList(0, Math.min(5, names.size()))) + (names.size() > 5 ? ", …" : "")));
     }
-    b.options(SshTunnels.POINTER + "/docker/network", source, cap(networkOptions));
-    if (chosen == null || kind == null) {
+    // While none is chosen, the one network where the name answers (else the one with a container that looks like
+    // the server) is filled in.
+    DockerApi.Network proposed = chosen != null ? null : answering.size() == 1 ? answering.get(0)
+        : answering.isEmpty() && resembling.size() == 1 ? resembling.get(0) : null;
+    if (proposed != null) {
+      b.value(SshTunnels.POINTER + "/docker/network", source, proposed.name(), cap(networkOptions));
+    } else {
+      b.options(SshTunnels.POINTER + "/docker/network", source, cap(networkOptions));
+    }
+    DockerApi.Network target = chosen != null ? chosen : proposed;
+    if (target == null || kind == null) {
       return b.build();
     }
 
-    List<DockerApi.Container> here = new ArrayList<>(in(running, chosen));
+    List<DockerApi.Container> here = new ArrayList<>(in(running, target));
     here.sort(Comparator.comparing((DockerApi.Container c) -> !looksLike(kind, c)).thenComparing(
         DockerApi.Container::name));
     List<DockerApi.Container> likely = here.stream().filter(c -> looksLike(kind, c)).toList();
@@ -146,6 +162,34 @@ final class DockerSuggestions {
       }
     }
     return b.build();
+  }
+
+  /** The server's name as the form holds it, Host or the URL's host, lower case; {@code ""} while there is none. */
+  private static String hostOf(ConnectionConfig cfg, Kind kind) {
+    tools.jackson.databind.JsonNode c = cfg.config();
+    if (c == null) {
+      return "";
+    }
+    if (!kind.url()) {
+      return SshTunnels.normalize(c.path("connection").path("host").asString(""));
+    }
+    // By hand: java.net.URI gives no host for a name with an underscore, which Docker's names may have.
+    String rest = c.path("url").asString("").strip().replaceFirst("^[A-Za-z][A-Za-z0-9+.-]*://", "");
+    int end = rest.length();
+    for (char stop : new char[] {'/', '?', '#'}) {
+      int at = rest.indexOf(stop);
+      if (at >= 0) {
+        end = Math.min(end, at);
+      }
+    }
+    String authority = rest.substring(0, end);
+    authority = authority.substring(authority.lastIndexOf('@') + 1);
+    if (authority.startsWith("[")) {
+      int close = authority.indexOf(']');
+      return close > 0 ? SshTunnels.normalize(authority.substring(1, close)) : "";
+    }
+    int colon = authority.lastIndexOf(':');
+    return SshTunnels.normalize(colon >= 0 ? authority.substring(0, colon) : authority);
   }
 
   /** The names a container answers to in its networks: its Compose service first, then its name. */

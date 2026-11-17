@@ -80,16 +80,20 @@ final class DockerNames {
 
   /**
    * Test connection's part: Docker answers, and the connection's network is a local bridge network there. The detail
-   * of the check, such as {@code Docker 29.5.2 · bridge network shop_db · Docker CLI}.
+   * of the check, such as {@code Docker 29.5.2 · bridge network shop_db · Docker CLI}. A network not chosen yet passes
+   * here: the lookup of the server's name then says where it answers.
    */
   String check(Duration budget) throws TunnelException {
     long deadline = System.nanoTime() + budget.toNanos();
     DockerApi.Engine engine = api.engine(left(deadline));
-    DockerApi.Network n = network(left(deadline));
     String how = docker.access() == SshTunnelSettings.Docker.Access.API
         ? "Docker API at " + docker.apiAddress() : docker.access().title;
-    return "Docker " + (engine.version().isEmpty() ? "" : engine.version() + " ") + "· bridge network " + n.name()
-        + " · " + how;
+    String version = "Docker " + (engine.version().isEmpty() ? "" : engine.version() + " ");
+    if (docker.network() == null) {
+      return version + "· no network chosen yet · " + how;
+    }
+    DockerApi.Network n = network(left(deadline));
+    return version + "· bridge network " + n.name() + " · " + how;
   }
 
   /**
@@ -138,6 +142,9 @@ final class DockerNames {
 
   private Found resolve(String h, Duration budget) throws TunnelException {
     long deadline = System.nanoTime() + budget.toNanos();
+    if (docker.network() == null) {
+      throw unchosen(h, deadline);
+    }
     DockerApi.Network n = network(left(deadline));
     List<DockerApi.Container> running = api.running(n.id().isEmpty() ? n.name() : n.id(), left(deadline));
     List<DockerApi.Container> matches = running.stream().filter(c -> answers(c, h)).toList();
@@ -174,6 +181,27 @@ final class DockerNames {
           + String.join(", ", n.subnets()) + ").", null);
     }
     return new Found(h, c.name(), shortId(c.id()), ip.get().getHostAddress(), c.status(), n.name());
+  }
+
+  /** No network is chosen yet: where {@code h} answers, so that the person can choose. */
+  private TunnelException unchosen(String h, long deadline) throws TunnelException {
+    List<DockerApi.Network> bridges = api.bridgeNetworks(left(deadline));
+    List<DockerApi.Container> running = api.running(left(deadline));
+    List<String> answering = bridges.stream().filter(n -> running.stream().anyMatch(c ->
+        c.networks().containsKey(n.name()) && answers(c, h))).map(DockerApi.Network::name).sorted().toList();
+    if (!answering.isEmpty()) {
+      return new TunnelException("ssh-tunnel.docker-network", "Choose the Docker network of the server's container "
+          + "under SSH tunnel: " + h + " answers in " + listed(answering) + " on " + where + ".", null);
+    }
+    List<String> names = bridges.stream().map(DockerApi.Network::name).sorted().toList();
+    return new TunnelException("ssh-tunnel.docker-network", "Choose the Docker network of the server's container "
+        + "under SSH tunnel. No running container of a bridge network on " + where + " answers to " + h
+        + (names.isEmpty() ? "." : "; the bridge networks there: " + listed(names) + "."), null);
+  }
+
+  /** Up to {@link #LISTED} names, then an ellipsis. */
+  private static String listed(List<String> names) {
+    return String.join(", ", names.subList(0, Math.min(LISTED, names.size()))) + (names.size() > LISTED ? ", …" : "");
   }
 
   /** The connection's network, which must be a local bridge network: the SSH server reaches no other one itself. */
@@ -235,15 +263,13 @@ final class DockerNames {
   private void refuseAddress(String h) throws TunnelException {
     boolean literal = AddressPolicy.canonicalIp(h).isPresent();
     if (literal || h.equals("localhost") || h.endsWith(".localhost")) {
-      throw new TunnelException("ssh-tunnel.docker-name", "With the Docker network " + docker.network() + ", the "
-          + "server's host is a container's name or Compose service in it, such as db, and " + h + " is "
-          + (literal ? "an address" : "the SSH server's own name") + ". To connect to an address, set Server runs "
-          + "in Docker there to No.", null);
+      throw new TunnelException("ssh-tunnel.docker-name", "In Docker mode the server's host is a container's name or "
+          + "Compose service, such as db, and " + h + " is " + (literal ? "an address" : "the SSH server's own name")
+          + ". To connect to an address, set Server runs in Docker there to No.", null);
     }
     if (!NAME.matcher(h).matches()) {
-      throw new TunnelException("ssh-tunnel.docker-name", h + " isn't the name of a container: with the Docker "
-          + "network " + docker.network() + ", the server's host is a container's name or Compose service in it.",
-          null);
+      throw new TunnelException("ssh-tunnel.docker-name", h + " isn't the name of a container: in Docker mode the "
+          + "server's host is a container's name or Compose service.", null);
     }
   }
 

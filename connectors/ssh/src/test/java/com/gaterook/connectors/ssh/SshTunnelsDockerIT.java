@@ -390,6 +390,18 @@ class SshTunnelsDockerIT {
   }
 
   @Test
+  void aUrlsHostWithAnUnderscorePicksItsNetwork() throws Exception {
+    docker.container("metrics_prom", null, null, "prom/prometheus:v3.5.0", "other_net", "172.31.0.9", 9090)
+        .compose("other", "prometheus", "prom/prometheus:v3.5.0", NETWORK, "172.30.0.9", 9090);
+    ObjectNode c = JsonNodeFactory.instance.objectNode().put("url", "http://metrics_prom:9090/prefix");
+    c.set("sshTunnel", docker(null, "cli", null));
+    ConnectionConfig cfg = new ConnectionConfig("c1", "metrics", "prometheus", Env.DEV, 1, c,
+        java.util.Set.of("/sshTunnel/credentials/password"), JsonNodeFactory.instance.objectNode());
+    Suggestions s = tunnels.suggest(cfg, password(), TestCtx.read(), route -> Suggestions.none());
+    assertThat(s.fields().get("/sshTunnel/docker/network").value()).isEqualTo("other_net");
+  }
+
+  @Test
   void withoutDockerModeNothingAsksDocker() throws Exception {
     tunnels.suggest(config("c1", 1, Env.DEV, sshd.section(true)), password(), TestCtx.read(),
         route -> Suggestions.none());
@@ -433,8 +445,87 @@ class SshTunnelsDockerIT {
         .doesNotContain("traefik");
   }
 
+  // ── A network not chosen yet ──────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void withoutANetworkACallSaysWhereTheNameAnswers() throws Exception {
+    SshTunnels.Route route = open(docker(null, "cli", null));
+    assertThatThrownBy(() -> route.connect("db", echo.port(), 5_000))
+        .isInstanceOfSatisfying(SshTunnels.TunnelException.class, e -> {
+          assertThat(e.code()).isEqualTo("ssh-tunnel.docker-network");
+          assertThat(e.getMessage()).contains("Choose the Docker network").contains("db answers in shop_db");
+        });
+    assertThatThrownBy(() -> route.connect("nothing", echo.port(), 5_000))
+        .isInstanceOfSatisfying(SshTunnels.TunnelException.class, e -> assertThat(e.getMessage())
+            .contains("No running container of a bridge network").contains("other_net, shop_db"));
+    assertThat(sshd.requests()).isEmpty();
+  }
+
+  @Test
+  void withoutANetworkTestConnectionStillTrustsAndSignsInThenNamesTheNetwork() throws Exception {
+    ObjectNode unpinned = docker(null, "cli", null);
+    unpinned.remove("hostKeys");
+    TestResult first = tunnels.test(config("c1", 1, Env.DEV, unpinned), password(), TestCtx.read(),
+        route -> TestResult.success(1, null, null, null));
+    assertThat(first.needsConfirmation()).as("the host key is offered for trust first").isNotNull();
+
+    TestResult r = tunnels.test(config("c1", 2, Env.DEV, docker(null, "cli", null)), password(), TestCtx.read(),
+        route -> {
+          try (Socket s = route.connect("db", echo.port(), 5_000)) {
+            return TestResult.success(1, null, null, null);
+          } catch (SshTunnels.TunnelException e) {
+            return TestResult.failure(e.code(), e.getMessage(), null);
+          } catch (IOException e) {
+            throw new IllegalStateException(e);
+          }
+        });
+    assertThat(r.ok()).isFalse();
+    assertThat(r.error().code()).isEqualTo("ssh-tunnel.docker-network");
+    assertThat(r.error().message()).contains("db answers in shop_db");
+    assertThat(r.checks()).extracting(TestResult.Check::name).containsExactly("ssh tunnel host key",
+        "ssh tunnel sign-in", "ssh tunnel docker");
+    assertThat(r.checks().get(2).detail()).isEqualTo("Docker 29.5.2 · no network chosen yet · Docker CLI");
+  }
+
+  @Test
+  void theHelperFillsInTheNetworkWhereTheHostAnswersAndOffersItsNames() throws Exception {
+    docker.compose("crm", "web", "nginx:1.29", "other_net", "172.31.0.5", 80);
+    Suggestions s = tunnels.suggest(config("c1", 1, Env.DEV, docker(null, "cli", null)), password(),
+        TestCtx.read(), route -> Suggestions.none());
+    Suggestions.Field network = s.fields().get("/sshTunnel/docker/network");
+    assertThat(network.value()).isEqualTo("shop_db");
+    assertThat(network.options()).extracting(Suggestions.Option::value).containsExactly("shop_db", "other_net");
+    assertThat(network.options().get(0).detail()).isEqualTo("shop-backend-1, shop-db-1");
+    assertThat(s.fields().get("/connection/host").options()).extracting(Suggestions.Option::value)
+        .startsWith("db", "shop-db-1");
+  }
+
+  @Test
+  void withoutAHostTheHelperFillsInTheNetworkOfTheContainerThatLooksLikeTheServer() throws Exception {
+    ConnectionConfig base = config("c1", 1, Env.DEV, docker(null, "cli", null));
+    ((ObjectNode) base.config().path("connection")).put("host", "");
+    Suggestions s = tunnels.suggest(base, password(), TestCtx.read(), route -> Suggestions.none());
+    assertThat(s.fields().get("/sshTunnel/docker/network").value()).isEqualTo("shop_db");
+    assertThat(s.fields().get("/connection/host").value()).isEqualTo("db");
+    assertThat(s.fields().get("/connection/port").value()).isEqualTo("5432");
+  }
+
+  @Test
+  void aNameThatAnswersInTwoNetworksIsOfferedButNotFilledIn() throws Exception {
+    docker.compose("crm", "db", "postgres:16.13", "other_net", "172.31.0.6", 5432);
+    Suggestions s = tunnels.suggest(config("c1", 1, Env.DEV, docker(null, "cli", null)), password(),
+        TestCtx.read(), route -> Suggestions.none());
+    Suggestions.Field network = s.fields().get("/sshTunnel/docker/network");
+    assertThat(network.value()).isNull();
+    assertThat(network.options()).extracting(Suggestions.Option::value).containsExactlyInAnyOrder("shop_db",
+        "other_net");
+    assertThat(s.fields()).doesNotContainKey("/connection/host");
+  }
+
   @Test
   void viaNamesTheNetworkForApproversAndActivity() {
+    assertThat(SshTunnels.via(config("c1", 1, Env.DEV, docker(null, "cli", null))))
+        .isEqualTo(" in Docker via 127.0.0.1:" + sshd.port());
     assertThat(SshTunnels.via(config("c1", 1, Env.DEV, cli()))).isEqualTo(" in Docker network shop_db via 127.0.0.1:"
         + sshd.port());
     assertThat(SshTunnels.docker(config("c1", 1, Env.DEV, cli()))).isTrue();
@@ -456,7 +547,10 @@ class SshTunnelsDockerIT {
 
   private ObjectNode docker(String network, String access, String apiAddress) {
     ObjectNode t = sshd.section(true);
-    ObjectNode d = t.putObject("docker").put("mode", access).put("network", network);
+    ObjectNode d = t.putObject("docker").put("mode", access);
+    if (network != null) {
+      d.put("network", network);
+    }
     if (apiAddress != null) {
       d.put("apiAddress", apiAddress);
     }

@@ -536,17 +536,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -1101,17 +1097,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -1637,17 +1629,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -2192,17 +2180,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -3057,17 +3041,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -3642,17 +3622,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -5337,17 +5313,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -6926,17 +6898,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -7529,17 +7497,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -8081,17 +8045,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -8640,17 +8600,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -9149,17 +9105,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -9681,17 +9633,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -10247,17 +10195,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -10704,17 +10648,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -13264,17 +13204,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -14132,17 +14068,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -14674,17 +14606,13 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               }
             },
             "then": {
-              "required": [
-                "network"
-              ],
               "properties": {
                 "network": {
                   "type": "string",
                   "title": "Docker network",
-                  "minLength": 1,
                   "maxLength": 255,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
-                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
                 }
               }
             }
@@ -17495,7 +17423,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -18430,7 +18358,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -19323,7 +19251,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -20215,7 +20143,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -21575,7 +21503,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -22517,7 +22445,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -24994,7 +24922,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -27376,7 +27304,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -28217,7 +28145,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -29034,7 +28962,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -29809,7 +29737,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -30526,7 +30454,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -31276,7 +31204,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -32056,7 +31984,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -32724,7 +32652,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -36849,7 +36777,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -38105,7 +38033,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
@@ -38881,7 +38809,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/sshTunnel/docker/network",
         "kind": "text",
         "title": "Docker network",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": true,
         "unit": null,
