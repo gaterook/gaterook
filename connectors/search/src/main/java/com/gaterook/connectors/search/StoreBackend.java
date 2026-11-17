@@ -210,7 +210,8 @@ abstract class StoreBackend implements AutoCloseable {
    * checks it: through the connection's SSH tunnel, if it has one, the host is as the SSH server sees it.
    */
   static java.net.URI url(ConnectionConfig cfg, String example, String... apiPaths) throws ConnectorException {
-    return ServiceHttp.base(cfg.string("/url"), SshTunnels.configured(cfg), example, apiPaths);
+    return ServiceHttp.base(cfg.string("/url"), SshTunnels.configured(cfg), SshTunnels.docker(cfg), example,
+        apiPaths);
   }
 
   /** The connection's private CA ({@code advanced.caCertificate}), or none. */

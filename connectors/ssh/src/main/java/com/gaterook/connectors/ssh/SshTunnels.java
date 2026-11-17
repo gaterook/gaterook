@@ -60,6 +60,10 @@ import tools.jackson.databind.node.ObjectNode;
  * with that call's secrets, and is then shared by the pool's connections; it lives at most ten minutes and never past
  * its certificate's end minus 30 s for new channels, and closes after five idle minutes. A new version of the
  * connection (an edit, a secret, a policy) gets a new route; the old one closes once its channels have ended.
+ *
+ * <p>With Docker mode on ({@code sshTunnel.docker}), the server's host is a container's name or Compose service in a
+ * Docker network on the SSH server: before each channel the session asks that server's Docker which running container
+ * answers to the name there ({@link DockerNames}), and the channel goes to that container's current address.
  */
 public final class SshTunnels implements AutoCloseable {
 
@@ -80,6 +84,7 @@ public final class SshTunnels implements AutoCloseable {
 
   private static final JsonNode FRAGMENT = SchemaResources.of(SshTunnels.class, "ssh").load("tunnel");
 
+  private final String version;
   private final SshClients clients;
   private final SshSessions sessions;
   private final Map<String, Route> routes = new ConcurrentHashMap<>();
@@ -95,6 +100,7 @@ public final class SshTunnels implements AutoCloseable {
   SshTunnels(String version) {
     // Before any MINA class picks its providers (A23: BouncyCastle is not MINA's JCE provider).
     MinaSecurity.install();
+    this.version = version;
     this.clients = new SshClients(version);
     this.sessions = new SshSessions(clients);
   }
@@ -143,17 +149,35 @@ public final class SshTunnels implements AutoCloseable {
 
   /**
    * " via bastion.example.com:22" for a connection with a tunnel, "" without one: the end of the target that
-   * approvers and Activity read ({@code db.internal:5432/app via bastion.example.com:22}). No I/O; a section that
-   * isn't valid still names its host.
+   * approvers and Activity read ({@code db.internal:5432/app via bastion.example.com:22}); in Docker mode
+   * " in Docker network shop_db via bastion.example.com:22". No I/O; a section that isn't valid still names its host.
    */
   public static String via(ConnectionConfig cfg) {
     if (!configured(cfg)) {
       return "";
     }
     try {
-      return " via " + SshTunnelSettings.of(cfg).target().address();
+      SshTunnelSettings s = SshTunnelSettings.of(cfg);
+      return (s.docker() == null ? "" : " in Docker network " + s.docker().network()) + " via "
+          + s.target().address();
     } catch (ConnectorException e) {
       return " via " + cfg.config().path("sshTunnel").path("host").asString("?").strip();
+    }
+  }
+
+  /**
+   * Whether the connection reaches a container in Docker on the SSH server (Docker mode): its host is then a name in
+   * a Docker network there, on the SSH server's own computer, so plain {@code http://} to it crosses no network. No
+   * I/O, no secrets; a section that isn't valid says no.
+   */
+  public static boolean docker(ConnectionConfig cfg) {
+    if (!configured(cfg)) {
+      return false;
+    }
+    try {
+      return SshTunnelSettings.of(cfg).docker() != null;
+    } catch (ConnectorException e) {
+      return false;
     }
   }
 
@@ -196,9 +220,10 @@ public final class SshTunnels implements AutoCloseable {
 
   /**
    * Test connection, or database discovery, of a connection that may go through a tunnel: the tunnel's own checks
-   * first (the SSH server's host key, the sign-in), on a route of the test's own, then {@code through} with that route
-   * ({@code null} without a tunnel), its checks after the tunnel's. A host key nobody trusted yet stops here as a
-   * confirmation. Nothing of the route outlives the test.
+   * first (the SSH server's host key, the sign-in, in Docker mode Docker and its network), on a route of the test's
+   * own, then {@code through} with that route ({@code null} without a tunnel), its checks after the tunnel's. A host
+   * key nobody trusted yet stops here as a confirmation, before anything runs on the SSH server. Nothing of the route
+   * outlives the test.
    */
   public <X extends Exception> TestResult test(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx,
       Through<TestResult, X> through) throws X {
@@ -217,9 +242,14 @@ public final class SshTunnels implements AutoCloseable {
       if (stop != null) {
         return stop;
       }
+      stop = route.testDocker(ctx, checks);
+      if (stop != null) {
+        return stop;
+      }
       TestResult result = through.run(route);
+      checks.addAll(route.lookups());
       checks.addAll(result.checks());
-      return result.withChecks(checks);
+      return route.dockerHints(cfg, result.withChecks(checks));
     }
   }
 
@@ -247,7 +277,9 @@ public final class SshTunnels implements AutoCloseable {
             : stop.error() == null ? "The SSH tunnel to " + route.address() + " didn't open." : stop.error().message();
         return com.gaterook.connector.api.Suggestions.builder().note(note).build();
       }
-      return through.run(route);
+      // Docker is asked only in Docker mode: GateRook runs nothing on a server the person didn't turn it on for.
+      com.gaterook.connector.api.Suggestions docker = route.dockerSuggestions(cfg, ctx);
+      return docker.merge(through.run(route));
     }
   }
 
@@ -338,6 +370,10 @@ public final class SshTunnels implements AutoCloseable {
     private volatile TunnelException lastFailure;
     private volatile long lastFailureNanos;
     private volatile boolean closed;
+    /** Docker mode: the names this route looked up and where they led, for Test connection (at most a few). */
+    private final Map<String, DockerNames.Found> lookups = new java.util.LinkedHashMap<>();
+    /** Docker mode: Test connection's Docker check passed, so the SSH user can ask Docker. */
+    private volatile boolean dockerAnswered;
 
     private Route(String key, String connectionId, String connectionName, SshTunnelSettings settings) {
       this.key = key;
@@ -436,7 +472,7 @@ public final class SshTunnels implements AutoCloseable {
         sessions.authenticate(session, login, left(deadline), t, check);
         checks.add(new TestResult.Check("ssh tunnel sign-in", true, ms(ta), settings.signIn() + " at "
             + address()));
-        Live fresh = new Live(session, login, expiry(login));
+        Live fresh = new Live(session, login, expiry(login), names(session));
         session = null;
         install(fresh);
         fresh.taint(ctx);
@@ -513,23 +549,88 @@ public final class SshTunnels implements AutoCloseable {
      */
     ChannelDirectTcpip openChannel(String host, int port, int timeoutMs) throws IOException {
       refuseBlocked(host, port);
-      Live l;
+      int wait = timeoutMs <= 0 ? CHANNEL_TIMEOUT_MS : timeoutMs;
+      Live l = hold();
+      try {
+        if (l.docker == null) {
+          return channel(l, host, host, port, wait, null);
+        }
+        DockerNames.Found found = lookup(l, host, port, wait);
+        try {
+          return channel(l, host, found.address(), port, wait, found);
+        } catch (TunnelException e) {
+          if (!"ssh-tunnel.target".equals(e.code())) {
+            throw e;
+          }
+          // The container may have been recreated at another address since the lookup: ask once more.
+          l.docker.forget(found);
+          DockerNames.Found again = lookup(l, host, port, wait);
+          if (again.address().equals(found.address())) {
+            throw e;
+          }
+          return channel(l, host, again.address(), port, wait, again);
+        }
+      } finally {
+        release(l);
+      }
+    }
+
+    /**
+     * The route's open session, counted as in use until {@link #release}: an idle sweep, or the close of a replaced
+     * session, never ends a session a lookup or a channel is about to use.
+     */
+    private Live hold() throws TunnelException {
       synchronized (lock) {
         if (closed) {
           throw closedTunnel(null);
         }
-        l = live;
+        Live l = live;
         if (l == null || !l.session.isOpen()) {
           throw failed(new TunnelException("ssh-tunnel.closed", "The SSH tunnel to " + address() + " isn't open. "
               + "Run the call again.", null));
         }
-        // Counted before the channel exists: an idle sweep never closes a session a channel is about to use.
         l.channels.incrementAndGet();
         l.touch();
+        return l;
+      }
+    }
+
+    private void release(Live l) {
+      l.channels.decrementAndGet();
+      l.touch();
+      settle(l);
+    }
+
+    /** Docker mode: where {@code host} leads now, the address checked as every target is. */
+    private DockerNames.Found lookup(Live l, String host, int port, int waitMs) throws TunnelException {
+      DockerNames.Found found;
+      try {
+        found = l.docker.lookup(host, Duration.ofMillis(Math.max(waitMs, DockerApi.REQUEST_TIMEOUT.toMillis())));
+      } catch (TunnelException e) {
+        throw failed(e);
+      }
+      refuseBlocked(found.address(), port);
+      synchronized (lock) {
+        if (lookups.size() < 8 || lookups.containsKey(found.name())) {
+          lookups.put(found.name(), found);
+        }
+      }
+      return found;
+    }
+
+    /**
+     * One channel to {@code to:port} on {@code l} for the target {@code host:port}: {@code to} is {@code host}, or in
+     * Docker mode the address {@code found} gives.
+     */
+    private ChannelDirectTcpip channel(Live l, String host, String to, int port, int wait, DockerNames.Found found)
+        throws IOException {
+      synchronized (lock) {
+        // Counted before the channel exists, and until it closes.
+        l.channels.incrementAndGet();
       }
       ChannelDirectTcpip channel;
       try {
-        channel = l.session.createDirectTcpipChannel(ORIGIN, new SshdSocketAddress(host, port));
+        channel = l.session.createDirectTcpipChannel(ORIGIN, new SshdSocketAddress(to, port));
       } catch (IOException | RuntimeException e) {
         l.channels.decrementAndGet();
         settle(l);
@@ -541,27 +642,113 @@ public final class SshTunnels implements AutoCloseable {
         l.touch();
         settle(l);
       });
-      int wait = timeoutMs <= 0 ? CHANNEL_TIMEOUT_MS : timeoutMs;
       OpenFuture opened;
       try {
         opened = channel.open();
         if (!opened.await(wait, TimeUnit.MILLISECONDS)) {
           channel.close(true);
-          throw new SocketTimeoutException("The SSH server " + address() + " didn't connect to " + target(host, port)
-              + " within " + Math.max(1, wait / 1000) + " s.");
+          throw new SocketTimeoutException("The SSH server " + address() + " didn't connect to " + where(host, port,
+              found) + " within " + Math.max(1, wait / 1000) + " s.");
         }
       } catch (InterruptedIOException e) {
         channel.close(true);
         throw e;
       } catch (IOException e) {
         channel.close(true);
-        throw failed(channelFailure(host, port, e));
+        throw failed(channelFailure(host, port, found, e));
       }
       if (!opened.isOpened()) {
         channel.close(true);
-        throw failed(channelFailure(host, port, opened.getException()));
+        throw failed(channelFailure(host, port, found, opened.getException()));
       }
       return channel;
+    }
+
+    /** Docker mode: the lookups of this session, created with it ({@code null} without Docker mode). */
+    private DockerNames names(ClientSession session) {
+      SshTunnelSettings.Docker docker = settings.docker();
+      return docker == null ? null : new DockerNames(new DockerApi(session, docker, address(),
+          settings.target().username(), version), docker, address());
+    }
+
+    /**
+     * Test connection's Docker part, after the sign-in: Docker answers the SSH user, and the network is a local bridge
+     * network there. {@code null} when it passes or without Docker mode, else the failure.
+     */
+    TestResult testDocker(ExecContext ctx, List<TestResult.Check> checks) {
+      Live l = live;
+      if (settings.docker() == null) {
+        return null;
+      }
+      if (l == null || l.docker == null) {
+        return TestResult.failure("ssh-tunnel.closed", "The SSH tunnel to " + address() + " closed. Test again.",
+            null).withChecks(checks);
+      }
+      long t0 = System.nanoTime();
+      try {
+        String detail = l.docker.check(ctx == null ? SshTunnelSettings.CONNECT_TIMEOUT : ctx.remaining());
+        checks.add(new TestResult.Check("ssh tunnel docker", true, ms(t0), detail));
+        dockerAnswered = true;
+        return null;
+      } catch (TunnelException e) {
+        return TestResult.failure(e.code(), e.getMessage(), null).withChecks(checks);
+      }
+    }
+
+    /** Docker mode: one check per name the test looked up, such as {@code db → shop-db-1 · 172.19.0.2 in shop_db}. */
+    List<TestResult.Check> lookups() {
+      synchronized (lock) {
+        return lookups.values().stream().map(f -> new TestResult.Check("ssh tunnel docker container", true, 0,
+            f.shown())).toList();
+      }
+    }
+
+    /**
+     * Docker mode: what the person should know after Test connection. The Docker CLI and sudo need the SSH user to use
+     * Docker, which is close to root; a container whose healthcheck isn't healthy says so.
+     */
+    TestResult dockerHints(ConnectionConfig cfg, TestResult result) {
+      SshTunnelSettings.Docker docker = settings.docker();
+      if (docker == null || !dockerAnswered) {
+        return result;
+      }
+      TestResult out = result;
+      if (docker.access() != SshTunnelSettings.Docker.Access.API) {
+        boolean prod = cfg.env() == com.gaterook.connector.api.Env.PROD;
+        out = out.withHint(new TestResult.Hint(prod ? TestResult.Severity.WARNING : TestResult.Severity.INFO,
+            "ssh-tunnel.docker-privilege", POINTER + "/docker/mode", settings.target().username() + " can use "
+                + "Docker on " + address() + ": whoever holds this connection's SSH credential controls every "
+                + "container there, which is close to root. With a read-only Docker API proxy (Docker API address) "
+                + "the SSH user needs no Docker access."));
+      }
+      List<DockerNames.Found> found;
+      synchronized (lock) {
+        found = List.copyOf(lookups.values());
+      }
+      for (DockerNames.Found f : found) {
+        String health = f.health();
+        if (health != null) {
+          out = out.withHint(new TestResult.Hint("unhealthy".equals(health) ? TestResult.Severity.WARNING
+              : TestResult.Severity.INFO, "ssh-tunnel.docker-health", null, "unhealthy".equals(health)
+                  ? "Docker's healthcheck says the container " + f.container() + " is unhealthy (" + f.status() + ")."
+                  : "Docker's healthcheck of the container " + f.container() + " is still starting."));
+        }
+      }
+      return out;
+    }
+
+    /**
+     * Docker mode's setup help ({@link DockerSuggestions}): the bridge networks and the names and ports in the chosen
+     * one. None without Docker mode; Docker's refusal becomes a note.
+     */
+    com.gaterook.connector.api.Suggestions dockerSuggestions(ConnectionConfig cfg, ExecContext ctx) {
+      SshTunnelSettings.Docker docker = settings.docker();
+      Live l = live;
+      if (docker == null || l == null || l.docker == null) {
+        return com.gaterook.connector.api.Suggestions.none();
+      }
+      return DockerSuggestions.suggest(cfg, l.docker.api(), docker, address(),
+          ctx == null ? SshTunnelSettings.CONNECT_TIMEOUT : ctx.remaining());
     }
 
     /**
@@ -584,8 +771,14 @@ public final class SshTunnels implements AutoCloseable {
           + "again.", cause);
     }
 
-    private TunnelException channelFailure(String host, int port, Throwable cause) {
-      String where = target(host, port);
+    /** {@code db.internal:5432}, in Docker mode {@code db:5432 (shop-db-1 at 172.19.0.2 in shop_db)}. */
+    private static String where(String host, int port, DockerNames.Found found) {
+      return target(host, port) + (found == null ? "" : " (" + found.container() + " at " + target(found.address(),
+          port) + " in " + found.network() + ")");
+    }
+
+    private TunnelException channelFailure(String host, int port, DockerNames.Found found, Throwable cause) {
+      String where = where(host, port, found);
       Throwable root = cause;
       while (root != null && !(root instanceof SshChannelOpenException) && root.getCause() != null
           && root.getCause() != root) {
@@ -596,11 +789,15 @@ public final class SshTunnels implements AutoCloseable {
         return switch (open.getReasonCode()) {
           case SshConstants.SSH_OPEN_ADMINISTRATIVELY_PROHIBITED -> new TunnelException("ssh-tunnel.forwarding",
               "The SSH server " + address() + " refused to forward to " + where + ". It needs AllowTcpForwarding "
-                  + "for " + settings.target().username() + ", and a PermitOpen that names " + where + " if it has "
-                  + "one.", cause);
+                  + "for " + settings.target().username() + (found == null ? ", and a PermitOpen that names "
+                  + target(host, port) + " if it has one." : ", and a PermitOpen that allows port " + port + " at "
+                  + "the network's addresses if it has one (PermitOpen *:" + port + "): they change when a container "
+                  + "is recreated."), cause);
           case SshConstants.SSH_OPEN_CONNECT_FAILED -> new TunnelException("ssh-tunnel.target", "The SSH server "
-              + address() + " couldn't connect to " + where + (said.isEmpty() ? "" : ": " + said) + ". Host and Port "
-              + "are as the SSH server sees them.", cause);
+              + address() + " couldn't connect to " + where + (said.isEmpty() ? "" : ": " + said) + ". "
+              + (found != null ? "Is the container listening on port " + port + "? With rootless Docker or Podman, "
+                  + "containers' addresses aren't reachable from the SSH server."
+                  : "Host and Port are as the SSH server sees them." + dockerHint(host)), cause);
           case SshConstants.SSH_OPEN_RESOURCE_SHORTAGE -> new TunnelException("ssh-tunnel.busy", "The SSH server "
               + address() + " has no channel left for " + where + ". Try again.", cause);
           default -> new TunnelException("ssh-tunnel.target", "The SSH server " + address() + " didn't open a "
@@ -609,6 +806,19 @@ public final class SshTunnels implements AutoCloseable {
       }
       return new TunnelException("ssh-tunnel.closed", "The SSH tunnel to " + address() + " closed while it "
           + "connected to " + where + ". Run the call again.", cause);
+    }
+
+    /**
+     * Without Docker mode, a single-label name the SSH server couldn't reach may be a container's: Docker's names
+     * resolve only inside its networks.
+     */
+    private String dockerHint(String host) {
+      String h = normalize(host);
+      if (h.isEmpty() || h.contains(".") || h.equals("localhost") || AddressPolicy.canonicalIp(h).isPresent()) {
+        return "";
+      }
+      return " If " + h + " is a container in Docker on " + address() + ", set Server runs in Docker there under SSH "
+          + "tunnel: Docker's names resolve only inside its networks.";
     }
 
     /**
@@ -635,7 +845,7 @@ public final class SshTunnels implements AutoCloseable {
       try {
         SshLogins.Login login = SshLogins.login(settings.credentials(), t, secrets, keyId(ctx), true, ctx);
         sessions.authenticate(session, login, left(deadline), t, check);
-        return new Live(session, login, expiry(login));
+        return new Live(session, login, expiry(login), names(session));
       } catch (ConnectorException | RuntimeException e) {
         session.close(true);
         throw e;
@@ -822,19 +1032,24 @@ public final class SshTunnels implements AutoCloseable {
     }
   }
 
-  /** An SSH session of a route, the login it signed in with and the channels it carries. */
+  /**
+   * An SSH session of a route, the login it signed in with and the channels it carries; in Docker mode also its Docker
+   * lookups, which live and die with it.
+   */
   private static final class Live {
     final ClientSession session;
     final SshLogins.Login login;
     final Instant expires;
+    final DockerNames docker;
     final AtomicInteger channels = new AtomicInteger();
     volatile long lastUsedNanos = System.nanoTime();
     volatile long replacedAtNanos;
 
-    Live(ClientSession session, SshLogins.Login login, Instant expires) {
+    Live(ClientSession session, SshLogins.Login login, Instant expires, DockerNames docker) {
       this.session = session;
       this.login = login;
       this.expires = expires;
+      this.docker = docker;
     }
 
     boolean usable(Instant now) {

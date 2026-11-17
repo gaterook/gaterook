@@ -58,7 +58,7 @@ record InfluxSettings(URI base, Family family, AuthMethod auth, String username,
   private static final Pattern USERNAME = Pattern.compile("[^\\x00-\\x1F\\x7F:]{1,256}");
 
   static InfluxSettings of(ConnectionConfig cfg) throws ConnectorException {
-    URI base = baseUrl(cfg.string("/url"), SshTunnels.configured(cfg));
+    URI base = baseUrl(cfg.string("/url"), SshTunnels.configured(cfg), SshTunnels.docker(cfg));
     String version = cfg.string("/version");
     Family family = switch (version == null ? "3" : version) {
       case "3" -> Family.V3;
@@ -130,11 +130,17 @@ record InfluxSettings(URI base, Family family, AuthMethod auth, String username,
     return baseUrl(url, false);
   }
 
+  static URI baseUrl(String url, boolean tunneled) throws ConnectorException {
+    return baseUrl(url, tunneled, false);
+  }
+
   /**
    * @param tunneled the connection goes through an SSH tunnel: "this computer" is then the SSH server's, whose own
    *                 loopback a token reaches inside the tunnel without crossing a network (docs/ssh-tunnels.md)
+   * @param docker   Docker mode: the host is a container's name in a Docker network on the SSH server's own computer,
+   *                 which plain http reaches without crossing a network either
    */
-  static URI baseUrl(String url, boolean tunneled) throws ConnectorException {
+  static URI baseUrl(String url, boolean tunneled, boolean docker) throws ConnectorException {
     if (url == null || url.isBlank()) {
       throw ConnectorException.badInput("Enter the server's URL, such as https://influxdb.example.com:8181.");
     }
@@ -157,7 +163,7 @@ record InfluxSettings(URI base, Family family, AuthMethod auth, String username,
         throw ConnectorException.badInput(v.text());
       }
     }
-    if ("http".equals(parsed.scheme()) && !loopback(host, literal)) {
+    if ("http".equals(parsed.scheme()) && !docker && !loopback(host, literal)) {
       throw ConnectorException.badInput(tunneled
           ? "Through an SSH tunnel plain http:// goes only to the SSH server's own computer (localhost, 127.0.0.1 or "
               + "::1): use https:// for " + host + "."

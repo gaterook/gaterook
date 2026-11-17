@@ -84,7 +84,7 @@ Built-in connectors give AI structured tools for the services you already operat
 
 **Compatible services** such as Supabase, Neon, Amazon Aurora and RDS, Cloud SQL, PlanetScale, TiDB, Valkey, Amazon ElastiCache, ScyllaDB and Thanos have cards of their own in **Add connection** that open the supported connector with the service's starting settings; plugins that the signed catalog offers can be installed there too. See [compatible services](docs/compatible-services.md).
 
-**Servers behind a bastion:** SQL databases, MongoDB, Redis, Trino, Prometheus, InfluxDB, OpenSearch, Elasticsearch, Loki and the vector databases and search engines you run yourself can be reached [through an SSH tunnel](docs/ssh-tunnels.md). GateRook trusts the SSH server's host key only after you compare its fingerprint, and opens no port on this computer for most drivers.
+**Servers behind a bastion:** SQL databases, MongoDB, Redis, Trino, Prometheus, InfluxDB, OpenSearch, Elasticsearch, Loki and the vector databases and search engines you run yourself can be reached [through an SSH tunnel](docs/ssh-tunnels.md), also when they run in Docker on the SSH server without a published port: GateRook finds the container by its Compose service name. GateRook trusts the SSH server's host key only after you compare its fingerprint, and opens no port on this computer for most drivers.
 
 ![GateRook connector catalog showing built-in database and SSH integrations.](docs/images/gaterook-connectors.png)
 

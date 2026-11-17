@@ -205,7 +205,7 @@ scripts/test-services.sh down
 
 Tests reset their service databases and users. Use only disposable test servers. The wrapper serializes runs that share these services.
 
-[SSH tunnels](ssh-tunnels.md) have integration tests of their own. `SshTunnelsIT` in the SSH connector runs an in-process SSH server that resolves a host name this computer doesn't know; each connector's `*TunnelIT` reaches its server through that SSH server, with the same servers and profiles as the module's other integration tests: the Compose services for OpenSearch and Elasticsearch (`SearchTunnelIT`), `-Pmysql-it` and `-Psqlserver-it` for MySQL and SQL Server, and the Oracle database of `OracleTestSettings` for `OracleTunnelIT`.
+[SSH tunnels](ssh-tunnels.md) have integration tests of their own. `SshTunnelsIT` in the SSH connector runs an in-process SSH server that resolves a host name this computer doesn't know, and `SshTunnelsDockerIT` gives that server a fake Docker (`FakeDocker`) for Docker mode; each connector's `*TunnelIT` reaches its server through that SSH server, with the same servers and profiles as the module's other integration tests: the Compose services for OpenSearch and Elasticsearch (`SearchTunnelIT`), `-Pmysql-it` and `-Psqlserver-it` for MySQL and SQL Server, and the Oracle database of `OracleTestSettings` for `OracleTunnelIT`.
 
 Run a focused Java module with `mvn -B -ntp -pl core -am verify` or `-pl connectors/sql -am verify`. Individual integration tests can be selected with `-Dit.test=NameIT -Dit.failIfNoSpecifiedTests=false`; add `-Dtest=none -Dsurefire.failIfNoSpecifiedTests=false` when skipping unit tests for that focused run.
 

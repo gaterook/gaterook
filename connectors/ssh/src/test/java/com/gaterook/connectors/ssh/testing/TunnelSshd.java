@@ -10,7 +10,10 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.sshd.client.future.DefaultOpenFuture;
 import org.apache.sshd.client.future.OpenFuture;
+import org.apache.sshd.common.SshConstants;
+import org.apache.sshd.common.channel.exception.SshChannelOpenException;
 import org.apache.sshd.common.channel.Channel;
 import org.apache.sshd.common.config.keys.KeyUtils;
 import org.apache.sshd.common.config.keys.PublicKeyEntry;
@@ -21,6 +24,7 @@ import org.apache.sshd.common.util.buffer.Buffer;
 import org.apache.sshd.common.util.buffer.ByteArrayBuffer;
 import org.apache.sshd.common.util.threads.ThreadUtils;
 import org.apache.sshd.server.SshServer;
+import org.apache.sshd.server.channel.ChannelSessionFactory;
 import org.apache.sshd.server.forward.AcceptAllForwardingFilter;
 import org.apache.sshd.server.forward.RejectAllForwardingFilter;
 import org.apache.sshd.server.forward.TcpForwardingFilter;
@@ -30,7 +34,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * An in-process SSH server for the SSH tunnel tests of every database connector (docs/ssh-tunnels.md): password and
- * public key sign-in, {@code direct-tcpip} channels and nothing else (no shell, no exec), an Ed25519 host key.
+ * public key sign-in, {@code direct-tcpip} channels and nothing else (no shell, no exec), an Ed25519 host key. With a
+ * {@link FakeDocker} it also runs Docker mode's two commands on exec channels, and nothing else.
  *
  * <p>It records every target a client asks for, and resolves names of its own ({@link #map}): a connection whose host
  * is {@code db.tunnel.test} only works through the tunnel, because nothing but this server knows the name. That is how
@@ -46,6 +51,7 @@ public final class TunnelSshd implements AutoCloseable {
   private final SshServer server;
   private final KeyPair hostKey;
   private final Map<String, String> names = new ConcurrentHashMap<>();
+  private final Set<String> refused = ConcurrentHashMap.newKeySet();
   private final List<String> requests = new CopyOnWriteArrayList<>();
   private final AtomicInteger sessions = new AtomicInteger();
   private final AtomicInteger passwordSignIns = new AtomicInteger();
@@ -63,6 +69,15 @@ public final class TunnelSshd implements AutoCloseable {
 
   /** @param forwarding {@code false}: every channel is refused as sshd's {@code AllowTcpForwarding no} does */
   public static TunnelSshd start(boolean forwarding) throws Exception {
+    return start(forwarding, null);
+  }
+
+  /** A server that forwards and runs {@code docker}'s commands on exec channels (Docker mode). */
+  public static TunnelSshd start(FakeDocker docker) throws Exception {
+    return start(true, docker);
+  }
+
+  private static TunnelSshd start(boolean forwarding, FakeDocker docker) throws Exception {
     MinaSecurity.install();
     KeyPair hostKey = KeyUtils.generateKeyPair(KeyPairProvider.SSH_ED25519, 256);
     SshServer s = SshServer.setUpDefaultServer();
@@ -80,12 +95,18 @@ public final class TunnelSshd implements AutoCloseable {
     });
     s.setPublickeyAuthenticator((user, key, session) -> USER.equals(user)
         && sshd.authorizedKeys.stream().anyMatch(k -> KeyUtils.compareKeys(k, key)));
-    s.setChannelFactories(List.of(new TcpipServerChannel.TcpipFactory(TcpForwardingFilter.Type.Direct) {
+    TcpipServerChannel.TcpipFactory tcpip = new TcpipServerChannel.TcpipFactory(TcpForwardingFilter.Type.Direct) {
       @Override
       public Channel createChannel(Session session) {
         return sshd.new Mapping(getType());
       }
-    }));
+    };
+    if (docker == null) {
+      s.setChannelFactories(List.of(tcpip));
+    } else {
+      s.setChannelFactories(List.of(tcpip, ChannelSessionFactory.INSTANCE));
+      s.setCommandFactory((channel, command) -> docker.command(command));
+    }
     s.setForwardingFilter(forwarding ? AcceptAllForwardingFilter.INSTANCE : RejectAllForwardingFilter.INSTANCE);
     s.addSessionListener(new SessionListener() {
       @Override
@@ -109,6 +130,12 @@ public final class TunnelSshd implements AutoCloseable {
   /** {@code name} resolves to {@code address} here, and nowhere else. */
   public TunnelSshd map(String name, String address) {
     names.put(name, address);
+    return this;
+  }
+
+  /** A channel to {@code name} fails as one to an address nothing listens on does ("connect failed"). */
+  public TunnelSshd refuse(String name) {
+    refused.add(name);
     return this;
   }
 
@@ -158,6 +185,12 @@ public final class TunnelSshd implements AutoCloseable {
       String originator = buffer.getString();
       int originatorPort = buffer.getInt();
       requests.add((host.indexOf(':') >= 0 ? "[" + host + "]" : host) + ":" + port);
+      if (refused.contains(host)) {
+        DefaultOpenFuture f = new DefaultOpenFuture(host, null);
+        f.setException(new SshChannelOpenException(getChannelId(), SshConstants.SSH_OPEN_CONNECT_FAILED,
+            "Connection refused"));
+        return f;
+      }
       Buffer mapped = new ByteArrayBuffer();
       mapped.putString(names.getOrDefault(host, host));
       mapped.putUInt(port);

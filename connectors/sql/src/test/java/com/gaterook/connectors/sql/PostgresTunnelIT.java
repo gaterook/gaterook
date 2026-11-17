@@ -11,6 +11,7 @@ import com.gaterook.connector.api.HealthResult;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
+import com.gaterook.connectors.ssh.testing.FakeDocker;
 import com.gaterook.connectors.ssh.testing.TunnelSshd;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -173,6 +174,34 @@ class PostgresTunnelIT {
       assertThat(r.ok()).isFalse();
       assertThat(r.error().code()).isEqualTo("ssh-tunnel.forwarding");
       assertThat(r.error().message()).contains("AllowTcpForwarding");
+    }
+  }
+
+  @Test
+  void aPostgresInADockerNetworkIsReachedByItsComposeServiceWithoutAPublishedPort() throws Exception {
+    // As on a Docker host: the SSH server can't resolve the service's name, only reach its container's address.
+    try (FakeDocker docker = new FakeDocker().network("shop_db", "172.30.0.0/16")
+            .compose("shop", "db", "postgres:16.13", "shop_db", "172.30.0.5", 5432);
+        TunnelSshd host = TunnelSshd.start(docker)) {
+      host.map("172.30.0.5", "127.0.0.1");
+      ConnectionConfig base = Fixtures.config("postgres", Env.DEV, "db", PG.port(), "app", "ro", null, null);
+      ObjectNode c = (ObjectNode) base.config().deepCopy();
+      ((ObjectNode) c.path("connection")).put("sslMode", "disable");
+      ObjectNode tunnel = host.section(true);
+      tunnel.putObject("docker").put("mode", "cli").put("network", "shop_db");
+      c.set("sshTunnel", tunnel);
+      ConnectionConfig cfg = new ConnectionConfig(base.id() + "-docker", base.name(), base.type(), base.env(), 50, c,
+          base.secretFields(), base.metadata());
+
+      TestResult r = connector.test(cfg, secrets("ro"), ctx());
+      assertThat(r.ok()).as(String.valueOf(r.error())).isTrue();
+      assertThat(r.checks()).extracting(TestResult.Check::name).startsWith("ssh tunnel host key",
+          "ssh tunnel sign-in", "ssh tunnel docker", "ssh tunnel docker container");
+      ToolResult read = connector.execute(Fixtures.sql("sql_query", "SELECT count(*) AS n FROM orders"), cfg,
+          secrets("ro"), ctx());
+      assertThat(read.isError()).isFalse();
+      assertThat(host.requests()).contains("172.30.0.5:" + PG.port()).doesNotContain("db:" + PG.port());
+      assertThat(docker.commands()).containsOnly(FakeDocker.CLI);
     }
   }
 }
