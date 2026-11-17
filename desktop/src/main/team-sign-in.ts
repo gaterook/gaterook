@@ -1,9 +1,14 @@
-// Team features (docs/teams.md §3, §6): signing in to GateRook Teams in the person's own browser, and approving a
-// teammate's request. The renderer names a sign-in by its id only; main asks its core for that sign-in's page and
-// opens it after checking it goes to Google or Microsoft. A request is approved only from here, after the person
-// verified themself to the operating system (Touch ID where the Mac has it, otherwise a dialog of main's own): the
-// renderer can't approve, since /internal/** needs the launch secret only main holds. Nothing here needs Electron.
-import { callCoreOk } from './core-client.ts';
+// Team features (docs/teams.md §3, §6): signing in to GateRook Teams in the person's own browser, and the team actions
+// a person confirms to the operating system. The renderer names a sign-in by its id only; main asks its core for that
+// sign-in's page and opens it after checking it goes to Google or Microsoft.
+//
+// What gives someone access to this computer, or widens it (approving a teammate's request, accepting a proxy role,
+// loosening a share, sharing more tools), happens only from here: the renderer names the action by ids, main asks the
+// core what it will do, shows the core's words in the system's verification prompt (Touch ID where the Mac has it,
+// otherwise a dialog of main's own), and runs it only after the person verified themself. The core runs it only if what
+// the words stood for still holds. The renderer can't do any of it: /internal/** needs the launch secret only main
+// holds. Nothing here needs Electron.
+import { CoreCallError, callCoreOk } from './core-client.ts';
 import type { CoreEndpoint } from './proxy.ts';
 
 /** A team sign-in id as the core makes them (`Ids.next("tsi_")`), or null. */
@@ -53,42 +58,98 @@ export function requestId(id: unknown): string | null {
   return typeof id === 'string' && /^req_[a-z0-9]{12}$/.test(id) ? id : null;
 }
 
-/** How main asks the person to verify themself; true when they did. */
-export type UserVerification = (reason: string) => Promise<boolean>;
-
-/**
- * Approves request `request` of share `share` after `verify` succeeded. `who` and `title` only word the prompt; the
- * core verifies the request again and decides what it approves.
- */
-export async function approveTeamRequest(core: CoreEndpoint | null, verify: UserVerification, share: unknown,
-    request: unknown, who: unknown, title: unknown): Promise<unknown> {
-  const s = shareId(share);
-  const r = requestId(request);
-  if (!s || !r) throw new Error('Unknown request');
-  if (!core) throw new Error('The core isn’t running. Wait for it to start, then try again.');
-  const person = typeof who === 'string' && who.length <= 320 ? who : 'this person';
-  const name = typeof title === 'string' && title.length <= 80 ? title : 'this share';
-  if (!(await verify(`share “${name}” with ${person}`))) throw new Error('Not approved: verification was cancelled.');
-  return callCoreOk(core, 'POST', `/internal/teams/shares/${s}/requests/${r}/approval`);
-}
-
 /** An organization id as the Team Service makes them (`og_` and its random part), or null. */
 export function orgId(id: unknown): string | null {
   return typeof id === 'string' && /^og_[A-Za-z0-9_-]{8,40}$/.test(id) ? id : null;
 }
 
-/**
- * Accepts the proxy role an admin of organization `org` asked this computer for, after `verify` succeeded: it lets
- * the organization relay sessions through, or serve shares from, this computer and its network.
- */
-export async function acceptProxyRole(core: CoreEndpoint | null, verify: UserVerification, org: unknown,
-    name: unknown): Promise<unknown> {
-  const o = orgId(org);
-  if (!o) throw new Error('Unknown organization');
-  if (!core) throw new Error('The core isn’t running. Wait for it to start, then try again.');
-  const title = typeof name === 'string' && name.length <= 80 ? name : 'your organization';
-  if (!(await verify(`let ${title} use this computer as a proxy`))) {
-    throw new Error('Not accepted: verification was cancelled.');
+/** How main asks the person to verify themself; `reason` completes "GateRook is trying to …". True when they did. */
+export type UserVerification = (reason: string) => Promise<boolean>;
+
+/** A team action as the core takes it (`TeamActions.Action`): ids and settings, never words. */
+export interface TeamAction {
+  readonly kind: 'approve-request' | 'accept-proxy' | 'share-settings' | 'share-new-tools';
+  readonly share?: string;
+  readonly request?: string;
+  readonly org?: string;
+  readonly approvals?: string;
+  readonly access?: string;
+  readonly updates?: string;
+}
+
+const SETTINGS: ReadonlyArray<readonly ['approvals' | 'access' | 'updates', ReadonlySet<string>]> = [
+  ['approvals', new Set(['host', 'recipient'])],
+  ['access', new Set(['anytime', 'ask'])],
+  ['updates', new Set(['auto', 'confirm'])],
+];
+
+/** The action the page asked for, rebuilt with only the members its kind has and the shapes the core gives them. */
+export function teamAction(raw: unknown): TeamAction | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  switch (r['kind']) {
+    case 'approve-request': {
+      const share = shareId(r['share']);
+      const request = requestId(r['request']);
+      return share && request ? { kind: 'approve-request', share, request } : null;
+    }
+    case 'accept-proxy': {
+      const org = orgId(r['org']);
+      return org ? { kind: 'accept-proxy', org } : null;
+    }
+    case 'share-settings': {
+      const share = shareId(r['share']);
+      if (!share) return null;
+      const settings: { approvals?: string; access?: string; updates?: string } = {};
+      for (const [name, allowed] of SETTINGS) {
+        const value = r[name];
+        if (value === undefined || value === null) continue;
+        if (typeof value !== 'string' || !allowed.has(value)) return null;
+        settings[name] = value;
+      }
+      return Object.keys(settings).length > 0 ? { kind: 'share-settings', share, ...settings } : null;
+    }
+    case 'share-new-tools': {
+      const share = shareId(r['share']);
+      return share ? { kind: 'share-new-tools', share } : null;
+    }
+    default:
+      return null;
   }
-  return callCoreOk(core, 'POST', `/internal/teams/orgs/${o}/proxy-acceptance`);
+}
+
+/**
+ * The words of a verification prompt as the core made them, or null: one line of at most 600 characters, without
+ * control or formatting characters (which could reorder or hide the prompt's words).
+ */
+export function promptText(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 4096) return null;
+  const text = raw.replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Cn}\p{Zl}\p{Zp}]+/gu, ' ').replace(/\s{2,}/g, ' ').trim();
+  return text.length > 0 && text.length <= 600 ? text : null;
+}
+
+/**
+ * Runs team action `raw` after `verify` succeeded on the core's own description of it. The description comes with a
+ * digest of what it stands for; the core runs the action only while that still holds, so what the person confirmed is
+ * what happens.
+ */
+export async function runTeamAction(core: CoreEndpoint | null, verify: UserVerification, raw: unknown): Promise<unknown> {
+  const action = teamAction(raw);
+  if (!action) throw new Error('Unknown action');
+  if (!core) throw new Error('The core isn’t running. Wait for it to start, then try again.');
+  try {
+    const described = await callCoreOk<{ text?: unknown; confirmed?: unknown }>(core, 'POST',
+      '/internal/teams/actions/description', action);
+    const text = promptText(described?.text);
+    const confirmed = described?.confirmed;
+    if (!text || typeof confirmed !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(confirmed)) {
+      throw new Error('GateRook couldn’t describe this action.');
+    }
+    if (!(await verify(text))) throw new Error('Not confirmed: verification was cancelled.');
+    return await callCoreOk(core, 'POST', '/internal/teams/actions', { action, confirmed });
+  } catch (e) {
+    // The page shows the core's own words, without the error's class name.
+    if (e instanceof CoreCallError) throw new Error(e.message);
+    throw e;
+  }
 }
