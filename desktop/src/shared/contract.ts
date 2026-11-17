@@ -143,6 +143,7 @@ export const IPC = {
   openMcpSignIn: 'gw:open-mcp-sign-in',
   openTeamSignIn: 'gw:open-team-sign-in',
   approveTeamRequest: 'gw:approve-team-request',
+  acceptProxyRole: 'gw:accept-proxy-role',
   openClientConfig: 'gw:open-client-config',
   reveal: 'gw:reveal',
   applyGeneral: 'gw:apply-general',

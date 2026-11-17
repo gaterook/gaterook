@@ -65,6 +65,8 @@ final class TeamWorld implements AutoCloseable {
   final Map<String, ArrayNode> requests = new ConcurrentHashMap<>();
   final Map<String, String> approvals = new ConcurrentHashMap<>();
   final List<String> revocations = new CopyOnWriteArrayList<>();
+  final Map<String, ObjectNode> proxies = new ConcurrentHashMap<>();
+  final Map<String, ObjectNode> enrollCertificates = new ConcurrentHashMap<>();
   final SecureRandom random = new SecureRandom();
   private final HttpClient browser = HttpClient.newHttpClient();
   private final KeyPair rsa;
@@ -127,6 +129,19 @@ final class TeamWorld implements AutoCloseable {
         .put("nonce", Cic.nonce(cic)).put("iat", now.getEpochSecond()).put("exp", now.plusSeconds(3600)
             .getEpochSecond());
     return DeviceCertificates.create(key, idToken(claims), cic);
+  }
+
+  /** An {@code enroll} certificate of {@code key} for {@code sub}@acme.test, as the Team Service keeps it. */
+  void enroll(DeviceKey key, String sub) {
+    ObjectNode cic = Cic.create(Cic.Purpose.ENROLL, key.publicKey(), "ch_" + sub + "_challenge0001", Instant.now(),
+        random);
+    Instant now = Instant.now();
+    ObjectNode claims = TeamsJson.object().put("iss", ISSUER).put("aud", CLIENT).put("sub", sub)
+        .put("email", sub + "@acme.test").put("email_verified", true).put("hd", "acme.test").put("name", sub)
+        .put("nonce", Cic.nonce(cic)).put("iat", now.getEpochSecond()).put("exp", now.plusSeconds(3600)
+            .getEpochSecond());
+    enrollCertificates.put(key.id(), DeviceCertificates.create(key, idToken(claims), cic).toJson());
+    deviceKeys.put(key.id(), key.publicKey());
   }
 
   /** A teammate's request to {@code share}, as the Team Service lists it to the source. */
@@ -231,6 +246,41 @@ final class TeamWorld implements AutoCloseable {
           Statements.Type.REVOCATION, id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
       revocations.add(revocation.payload().path("grant").asString(revocation.payload().get("share").asString()));
       return new MockResponse.Builder().code(204).build();
+    }
+    if (method.equals("GET") && target.equals("/v1/orgs/" + ORG + "/proxies")) {
+      ArrayNode list = TeamsJson.MAPPER.createArrayNode();
+      proxies.values().forEach(list::add);
+      return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
+          .body(list.toString()).build();
+    }
+    if (method.equals("POST") && target.matches("/v1/orgs/" + ORG + "/proxies/ac_[A-Za-z0-9_]+/acceptance")) {
+      String account = target.split("/")[5];
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      Statements.Statement acceptance = Statements.verify(body.get("acceptance").asString(),
+          Statements.Type.PROXY_ACCEPTANCE, id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
+      ObjectNode p = proxies.get(account);
+      if (p == null || !acceptance.payload().get("account").asString().equals(account)) {
+        throw new IllegalStateException("no designation for " + account);
+      }
+      p.put("state", "active").put("acceptance", acceptance.jws()).put("device", acceptance.signer());
+      return json(200, p);
+    }
+    if (method.equals("DELETE") && target.matches("/v1/orgs/" + ORG + "/proxies/ac_[A-Za-z0-9_]+")) {
+      ObjectNode p = proxies.get(target.split("/")[5]);
+      if (p != null) {
+        p.put("state", "withdrawn");
+      }
+      return new MockResponse.Builder().code(204).build();
+    }
+    if (method.equals("GET") && target.matches("/v1/devices/[A-Za-z0-9_-]{8,64}/certificates")) {
+      ObjectNode cert = enrollCertificates.get(target.split("/")[3]);
+      if (cert == null) {
+        return json(404, TeamsJson.object().put("code", "not-found").put("title", "Not found"));
+      }
+      ObjectNode answer = TeamsJson.object();
+      answer.set("enroll", cert);
+      answer.putNull("reconfirm");
+      return json(200, answer);
     }
     if (method.equals("DELETE") && target.equals("/v1/auth/sessions/current")) {
       return new MockResponse.Builder().code(204).build();

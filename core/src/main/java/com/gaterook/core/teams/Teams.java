@@ -27,7 +27,7 @@ import tools.jackson.databind.JsonNode;
 public class Teams {
 
   /** The signed-in account. {@code state}: {@code signed-in}, {@code session-ended}, {@code revalidation-failed}. */
-  public record Account(String provider, String email, String name, String organization, String state,
+  public record Account(String id, String provider, String email, String name, String organization, String state,
       Instant signedInAt, Instant revalidateBy) {}
 
   /** This home's device key, when it has one: its id, the account it serves and that account's provider. */
@@ -61,8 +61,8 @@ public class Teams {
   }
 
   public Status status() {
-    Account account = accounts.current().map(a -> new Account(a.provider(), a.email(), a.name(), a.organization(),
-        a.state(), a.signedInAt(), a.revalidateBy())).orElse(null);
+    Account account = accounts.current().map(a -> new Account(a.accountId(), a.provider(), a.email(), a.name(),
+        a.organization(), a.state(), a.signedInAt(), a.revalidateBy())).orElse(null);
     ThisDevice device = devices.stored().map(s -> new ThisDevice(s.key().id(), s.accountLabel(),
         s.accountKey() == null || !s.accountKey().contains(":") ? null
             : s.accountKey().substring(0, s.accountKey().indexOf(':')))).orElse(null);

@@ -30,7 +30,9 @@ public final class Statements {
     RECEIPT("receipt"),
     WINDOW("window"),
     DEVICE_REVOCATION("device-revocation"),
-    MEMBER_REMOVAL("member-removal");
+    MEMBER_REMOVAL("member-removal"),
+    PROXY_DESIGNATION("proxy-designation"),
+    PROXY_ACCEPTANCE("proxy-acceptance");
 
     private final String wire;
 

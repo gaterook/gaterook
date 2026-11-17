@@ -71,3 +71,24 @@ export async function approveTeamRequest(core: CoreEndpoint | null, verify: User
   if (!(await verify(`share “${name}” with ${person}`))) throw new Error('Not approved: verification was cancelled.');
   return callCoreOk(core, 'POST', `/internal/teams/shares/${s}/requests/${r}/approval`);
 }
+
+/** An organization id as the Team Service makes them (`og_` and its random part), or null. */
+export function orgId(id: unknown): string | null {
+  return typeof id === 'string' && /^og_[A-Za-z0-9_-]{8,40}$/.test(id) ? id : null;
+}
+
+/**
+ * Accepts the proxy role an admin of organization `org` asked this computer for, after `verify` succeeded: it lets
+ * the organization relay sessions through, or serve shares from, this computer and its network.
+ */
+export async function acceptProxyRole(core: CoreEndpoint | null, verify: UserVerification, org: unknown,
+    name: unknown): Promise<unknown> {
+  const o = orgId(org);
+  if (!o) throw new Error('Unknown organization');
+  if (!core) throw new Error('The core isn’t running. Wait for it to start, then try again.');
+  const title = typeof name === 'string' && name.length <= 80 ? name : 'your organization';
+  if (!(await verify(`let ${title} use this computer as a proxy`))) {
+    throw new Error('Not accepted: verification was cancelled.');
+  }
+  return callCoreOk(core, 'POST', `/internal/teams/orgs/${o}/proxy-acceptance`);
+}

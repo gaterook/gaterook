@@ -27,7 +27,7 @@ import { OsFileKey } from './os-file-key.ts';
 import { chooseDatabaseFile, chooseFile, choosePrivateKeyFile, chooseRepository, chooseVaultTokenFile, openClientConfig, openMcpb, reveal, type FilesOptions } from './files.ts';
 import { databaseKind } from './database-file-picker.ts';
 import { mcpSignInPage, signInEnded } from './mcp-sign-in.ts';
-import { approveTeamRequest, teamSignInUrl } from './team-sign-in.ts';
+import { acceptProxyRole, approveTeamRequest, teamSignInUrl } from './team-sign-in.ts';
 import { isTrustedSender } from './ipc-guard.ts';
 import { GoogleSignIn } from './google-sign-in.ts';
 import { resolveLayout, type Layout } from './layout.ts';
@@ -554,7 +554,7 @@ export class Desktop {
       buttons: ['Approve', 'Cancel'],
       defaultId: 1,
       cancelId: 1,
-      message: 'Approve sharing?',
+      message: 'Confirm in GateRook',
       detail: `GateRook will ${reason}.`,
     };
     const answer = this.window ? await dialog.showMessageBox(this.window.win, options) : await dialog.showMessageBox(options);
@@ -804,6 +804,8 @@ export class Desktop {
     });
     handle(IPC.approveTeamRequest, (share, request, who, title) =>
       approveTeamRequest(this.supervisor.endpoint(), (reason) => this.verifyUser(reason), share, request, who, title));
+    handle(IPC.acceptProxyRole, (org, name) =>
+      acceptProxyRole(this.supervisor.endpoint(), (reason) => this.verifyUser(reason), org, name));
     handle(IPC.openClientConfig, (id) => openClientConfig(files, id));
     handle(IPC.reveal, (kind) => reveal(files, kind));
     handle(IPC.applyGeneral, (raw) => {

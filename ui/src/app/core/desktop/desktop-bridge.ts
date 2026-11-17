@@ -131,6 +131,8 @@ export interface GwDesktop {
    * confirmation): only main can reach the approval route.
    */
   approveTeamRequest?(share: string, request: string, who: string, title: string): Promise<unknown>;
+  /** Accepts the proxy role an organization's admin asked this computer for, after user verification in main. */
+  acceptProxyRole?(org: string, name: string): Promise<unknown>;
   /** Opens an MCP client's config file in the default editor; main resolves the path from the client id itself. */
   openClientConfig(client: string): Promise<void>;
   revealInFolder(kind: 'backups' | 'logs'): Promise<void>;
@@ -283,6 +285,11 @@ export class DesktopBridge {
   async approveTeamRequest(share: string, request: string, who: string, title: string): Promise<void> {
     if (!this.desktop?.approveTeamRequest) throw new Error('Approve requests in the GateRook desktop app.');
     await this.desktop.approveTeamRequest(share, request, who, title);
+  }
+
+  async acceptProxyRole(org: string, name: string): Promise<void> {
+    if (!this.desktop?.acceptProxyRole) throw new Error('Accept the proxy role in the GateRook desktop app.');
+    await this.desktop.acceptProxyRole(org, name);
   }
 
   async revealInFolder(kind: 'backups' | 'logs'): Promise<void> {

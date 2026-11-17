@@ -228,6 +228,49 @@
               }
             }
 
+            <h3 class="gw-form__legend">Proxies</h3>
+            <p class="gw-text-caption gw-fg-muted">Members whose GateRook relays other members' encrypted sessions when they can't reach each other, or serves shared endpoints when their source is offline, so your organization's apps form a distributed network. A relay can't read what it carries.</p>
+            @if (myDesignation(); as d) {
+              <div class="gw-alert gw-alert--info" role="status">
+                <svg lucideIcon="radio-tower" class="gw-icon gw-alert__icon"></svg>
+                <div class="gw-alert__content">
+                  <p class="gw-alert__title">{{ o.name }} asks this computer to act as a {{ roleWords(d.roles) }}</p>
+                  <p class="gw-alert__body">@if (d.roles.includes('relay')) {Other members' encrypted sessions may pass through this computer and its network. }@if (d.roles.includes('serve')) {Shares that opt in are copied here and served to teammates; you never see their credentials. }You can stop at any time.</p>
+                </div>
+                <div class="gw-alert__actions">
+                  <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" (click)="acceptProxy()"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg> Accept</button>
+                  <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" (click)="withdrawProxy(d.account)">Decline</button>
+                </div>
+              </div>
+            }
+            @for (p of proxies(); track p.account) {
+              @if (p.state !== 'withdrawn') {
+                <p>{{ p.name || p.email }} <span class="gw-badge gw-badge--neutral gw-badge--sm">{{ roleWords(p.roles) }}</span> <span class="gw-text-caption gw-fg-muted">{{ p.state === 'designated' ? 'waiting for them to accept' : p.online ? 'online' : 'offline' }}</span>
+                  @if (admin()) {<button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" (click)="withdrawProxy(p.account)">Withdraw<span class="gw-sr-only"> {{ p.email }}</span></button>}
+                </p>
+              }
+            }
+            @if (admin()) {
+              <form class="gw-form__row" (submit)="$event.preventDefault(); designate()">
+                <div class="gw-field">
+                  <label class="gw-field__label" for="tm-proxy-member">Make a member a proxy</label>
+                  <select class="gw-select" id="tm-proxy-member" [value]="proxyMember()" (change)="proxyMember.set($any($event.target).value)">
+                    <option value="">Choose…</option>
+                    @for (m of o.members; track m.person.id) {<option [value]="m.person.id">{{ m.person.name || m.person.email }}</option>}
+                  </select>
+                </div>
+                <div class="gw-field">
+                  <label class="gw-field__label" for="tm-proxy-kind">Role</label>
+                  <select class="gw-select" id="tm-proxy-kind" [value]="proxyKind()" (change)="proxyKind.set($any($event.target).value)">
+                    <option value="relay">Relay encrypted sessions</option>
+                    <option value="serve">Serve shared endpoints</option>
+                    <option value="both">Both</option>
+                  </select>
+                </div>
+                <button class="gw-btn" type="submit" [attr.aria-disabled]="proxyMember() ? null : 'true'"><svg lucideIcon="radio-tower" class="gw-icon"></svg> Designate</button>
+              </form>
+            }
+
             @if (joinRequests().length > 0) {
               <h3 class="gw-form__legend">Asking to join</h3>
               @for (r of joinRequests(); track r.id) {
@@ -442,6 +485,18 @@
                 </tbody>
               </table>
             </div>
+            <h3 class="gw-form__legend">This computer as a proxy</h3>
+            @for (r of proxyRoles(); track r.org) {
+              <p>{{ orgName(r.org) }} <span class="gw-badge gw-badge--neutral gw-badge--sm">{{ roleWords(r.roles) }}</span> <span class="gw-text-caption gw-fg-muted">{{ r.state }}</span>
+                @if (r.state === 'active') {<button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" (click)="stopProxy(r.org)">Stop<span class="gw-sr-only"> for {{ orgName(r.org) }}</span></button>}
+              </p>
+            } @empty {
+              <p class="gw-text-caption gw-fg-muted">This computer relays and serves nothing for others.</p>
+            }
+            @if (relayed().length > 0) {
+              <p class="gw-text-caption">Relaying {{ relayed().length }} {{ relayed().length === 1 ? 'session' : 'sessions' }} now; their content stays encrypted end to end.</p>
+            }
+
             <div class="gw-form__actions">
               <button class="gw-btn" type="button" (click)="signOut(false)">Sign out</button>
               <button class="gw-btn gw-btn--ghost" type="button" (click)="signOut(true)">Sign out and remove this computer</button>

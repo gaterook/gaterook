@@ -41,9 +41,7 @@ public final class GspInitiator {
     hello.put("purpose", p.purpose().wire());
     hello.put("device", p.self().id());
     hello.put("nonce", B64.encode(Gsp.random(p.random(), 32)));
-    ObjectNode dtls = hello.putObject("dtls");
-    dtls.put("local", p.localDtls());
-    dtls.put("remote", p.remoteDtlsSeen());
+    Gsp.putChannel(hello, p);
     hello.put("ek", B64.encode(ephemeral.publicKey()));
     if (p.selfCertificate() != null) {
       hello.set("cert", p.selfCertificate().deepCopy());

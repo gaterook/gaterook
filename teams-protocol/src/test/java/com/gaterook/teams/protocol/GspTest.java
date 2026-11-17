@@ -53,6 +53,35 @@ class GspTest {
   }
 
   @Test
+  void aRelayedSessionBindsTheRelayInsteadOfTheLegsCertificates() {
+    String relay = "relay_device_0001";
+    GspInitiator i = new GspInitiator(new Gsp.Params(bob, null, SESSION, GRANT, Gsp.Purpose.REMOTE, alice.id(), pins,
+        null, null, RANDOM, relay));
+    GspResponder r = new GspResponder(new Gsp.Params(alice, null, SESSION, GRANT, Gsp.Purpose.REMOTE, bob.id(), pins,
+        null, null, RANDOM, relay));
+    r.onFinish(i.onReply(r.onHello(i.hello())));
+    GspSession bobSession = i.session();
+    GspSession aliceSession = r.session();
+    assertThat(aliceSession.open(bobSession.ready()).type()).isEqualTo(GspSession.READY);
+    byte[] frame = bobSession.seal(GspSession.DATA, "through the relay".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    assertThat(new String(frame, java.nio.charset.StandardCharsets.ISO_8859_1)).doesNotContain("through the relay");
+    assertThat(new String(aliceSession.open(frame).payload(), java.nio.charset.StandardCharsets.UTF_8))
+        .isEqualTo("through the relay");
+
+    GspInitiator other = new GspInitiator(new Gsp.Params(bob, null, SESSION, GRANT, Gsp.Purpose.REMOTE, alice.id(),
+        pins, null, null, RANDOM, "relay_device_0002"));
+    assertThatThrownBy(() -> new GspResponder(new Gsp.Params(alice, null, SESSION, GRANT, Gsp.Purpose.REMOTE,
+        bob.id(), pins, null, null, RANDOM, relay)).onHello(other.hello()))
+        .isInstanceOf(ProtocolException.class).extracting("code").isEqualTo("dtls-mismatch");
+    GspInitiator direct = new GspInitiator(bobSide(alice.id()));
+    assertThatThrownBy(() -> new GspResponder(new Gsp.Params(alice, null, SESSION, GRANT, Gsp.Purpose.REMOTE,
+        bob.id(), pins, null, null, RANDOM, relay)).onHello(direct.hello()))
+        .as("a direct hello where a relay was arranged").isInstanceOf(ProtocolException.class);
+    assertThatThrownBy(() -> new Gsp.Params(bob, null, SESSION, GRANT, Gsp.Purpose.REMOTE, alice.id(), pins, null,
+        null, RANDOM, alice.id())).as("the relay is a third device").isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
   void bothSidesAgreeOnKeysAndExchangeFramesInOrder() {
     GspSession[] s = handshake();
     GspSession bobSession = s[0];

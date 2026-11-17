@@ -23,14 +23,39 @@ public class PeerSessions implements DisposableBean {
   private final TeamPins pins;
   private final TeamAccounts accounts;
   private final PeerIngress ingress;
+  private final java.time.Clock clock;
   private final SecureRandom random = new SecureRandom();
   private final Map<String, List<PeerSession>> byGrant = new ConcurrentHashMap<>();
+  private final List<PeerRelay> relays = new CopyOnWriteArrayList<>();
 
-  public PeerSessions(ShareStore store, TeamPins pins, TeamAccounts accounts, PeerIngress ingress) {
+  public PeerSessions(ShareStore store, TeamPins pins, TeamAccounts accounts, PeerIngress ingress,
+      java.time.Clock clock) {
     this.store = store;
     this.pins = pins;
     this.accounts = accounts;
     this.ingress = ingress;
+    this.clock = clock;
+  }
+
+  /**
+   * Relays session {@code session} of organization {@code org} between legs {@code a} and {@code b}. The caller
+   * checked that this home accepted the relay role for that organization.
+   */
+  public PeerRelay startRelay(String session, String org, PeerLink a, PeerLink b) {
+    relays.removeIf(r -> !r.open());
+    PeerRelay r = PeerRelay.start(session, org, a, b, PeerRelay.BUDGET, clock.instant());
+    relays.add(r);
+    return r;
+  }
+
+  /** The sessions this home relays, open or just ended. */
+  public List<PeerRelay> relays() {
+    return List.copyOf(relays);
+  }
+
+  /** Ends every session this home relays for {@code org}. */
+  public void closeRelays(String org, String reason) {
+    relays.stream().filter(r -> r.org().equals(org)).forEach(r -> r.close(reason));
   }
 
   /**
@@ -69,5 +94,6 @@ public class PeerSessions implements DisposableBean {
   public void destroy() {
     byGrant.values().forEach(list -> list.forEach(s -> s.close("GateRook stopped")));
     byGrant.clear();
+    relays.forEach(r -> r.close("GateRook stopped"));
   }
 }

@@ -62,9 +62,7 @@ public final class GspResponder {
       ObjectNode reply = TeamsJson.object();
       reply.put("device", p.self().id());
       reply.put("nonce", B64.encode(Gsp.random(p.random(), 32)));
-      ObjectNode dtls = reply.putObject("dtls");
-      dtls.put("local", p.localDtls());
-      dtls.put("remote", p.remoteDtlsSeen());
+      Gsp.putChannel(reply, p);
       reply.put("ct", B64.encode(enc.ciphertext()));
       if (p.selfCertificate() != null) {
         reply.set("cert", p.selfCertificate().deepCopy());

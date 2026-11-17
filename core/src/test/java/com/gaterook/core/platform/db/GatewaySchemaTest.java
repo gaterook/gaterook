@@ -27,7 +27,7 @@ import org.springframework.test.context.DynamicPropertySource;
 class GatewaySchemaTest {
 
   /**
-   * The application tables, including manual apps introduced in V88 and the team tables of V95 and V97, one enhanced
+   * The application tables, including manual apps introduced in V88 and the team tables of V95, V97 and V98, one enhanced
    * entity each.
    */
   static final Set<String> TABLES = Set.of("setting", "policy", "external_store", "secret", "secret_version",
@@ -36,7 +36,7 @@ class GatewaySchemaTest {
       "api_token", "client_link", "oauth_client", "oauth_grant", "oauth_token", "approval", "approval_event",
       "tool_call", "setup_change", "trace", "audit_export", "notification_channel", "notify_link",
       "notify_delivery", "notify_pairing", "manual_client", "team_device", "team_account", "team_pin", "team_share",
-      "team_grant");
+      "team_grant", "team_proxy");
 
   @DynamicPropertySource
   static void gateway(DynamicPropertyRegistry registry) {

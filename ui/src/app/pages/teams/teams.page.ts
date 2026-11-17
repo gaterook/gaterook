@@ -6,6 +6,9 @@ import {
   JoinRequest,
   Org,
   OrgInvitation,
+  OrgProxy,
+  ProxyRole,
+  RelayedSession,
   Share,
   ShareRequest,
   TeamDevice,
@@ -77,6 +80,11 @@ export class TeamsPage {
   protected readonly requests = signal<Record<string, ShareRequest[]>>({});
   protected readonly windowRequests = signal<WindowRequest[]>([]);
   protected readonly devices = signal<TeamDevice[]>([]);
+  protected readonly proxies = signal<OrgProxy[]>([]);
+  protected readonly proxyRoles = signal<ProxyRole[]>([]);
+  protected readonly relayed = signal<RelayedSession[]>([]);
+  protected readonly proxyMember = signal('');
+  protected readonly proxyKind = signal<'relay' | 'serve' | 'both'>('relay');
   protected readonly endpoints = signal<EndpointSummary[]>([]);
   protected readonly offerable = signal<Offerable[]>([]);
   protected readonly busy = signal(false);
@@ -115,6 +123,11 @@ export class TeamsPage {
     return o ? Math.min(100, Math.round((o.memberCount / Math.max(1, o.memberLimit)) * 100)) : 0;
   });
   protected readonly myOrgs = computed(() => this.orgs().filter((o) => o.role !== null));
+  /** A proxy role an admin asked this person for in the open organization, waiting for them. */
+  protected readonly myDesignation = computed(() => {
+    const me = this.teams.account()?.id;
+    return this.proxies().find((p) => p.account === me && p.state === 'designated') ?? null;
+  });
   protected readonly joinable = computed(() => this.orgs().filter((o) => o.role === null));
   protected readonly shareEnv = computed(() => this.endpoints().find((e) => e.slug === this.shareEndpoint())?.env ?? null);
 
@@ -155,7 +168,13 @@ export class TeamsPage {
   private async load(tab: TeamsTab): Promise<void> {
     if (tab === 'orgs') await this.loadOrgs();
     else if (tab === 'shares') await Promise.all([this.loadShares(), this.loadOrgs(), this.loadEndpoints()]);
-    else await this.run(async () => this.devices.set(await this.api.devices()));
+    else await this.run(async () => {
+      const [devices, roles, relayed] = await Promise.all([this.api.devices(), this.api.proxyRoles(),
+        this.api.relays()]);
+      this.devices.set(devices);
+      this.proxyRoles.set(roles);
+      this.relayed.set(relayed);
+    });
   }
 
   private async loadOrgs(): Promise<void> {
@@ -171,7 +190,63 @@ export class TeamsPage {
       const org = await this.api.org(id);
       this.selected.set(org);
       this.joinRequests.set(org.role === 'owner' || org.role === 'admin' ? await this.api.joinRequests(id) : []);
+      try {
+        this.proxies.set(await this.api.proxies(id));
+      } catch {
+        // A Team Service without proxies yet: the section stays empty.
+        this.proxies.set([]);
+      }
     });
+  }
+
+  // ── Proxies ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  protected async designate(): Promise<void> {
+    const o = this.selected();
+    const account = this.proxyMember();
+    if (!o || !account) return;
+    const kind = this.proxyKind();
+    const roles = kind === 'both' ? ['relay', 'serve'] : [kind];
+    await this.run(async () => {
+      await this.api.designate(o.id, account, roles);
+      this.notice.set('Designated. The member accepts the role on their computer.');
+      await this.open(o.id);
+    });
+  }
+
+  protected async withdrawProxy(account: string): Promise<void> {
+    const o = this.selected();
+    if (!o) return;
+    await this.run(async () => {
+      await this.api.withdrawProxy(o.id, account);
+      await this.open(o.id);
+    });
+  }
+
+  protected async acceptProxy(): Promise<void> {
+    const o = this.selected();
+    if (!o) return;
+    await this.run(async () => {
+      await this.desktop.acceptProxyRole(o.id, o.name);
+      this.notice.set(`This computer is now a proxy of ${o.name}. Stop any time on the Account tab.`);
+      await this.open(o.id);
+    });
+  }
+
+  protected async stopProxy(org: string): Promise<void> {
+    await this.run(async () => {
+      await this.api.stopProxy(org);
+      this.proxyRoles.set(await this.api.proxyRoles());
+      this.relayed.set(await this.api.relays());
+    });
+  }
+
+  protected orgName(id: string): string {
+    return this.orgs().find((o) => o.id === id)?.name ?? id;
+  }
+
+  protected roleWords(roles: readonly string[]): string {
+    return roles.map((r) => r === 'relay' ? 'relay' : 'serving proxy').join(' and ');
   }
 
   private async loadShares(): Promise<void> {

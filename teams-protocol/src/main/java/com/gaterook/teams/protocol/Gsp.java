@@ -63,10 +63,13 @@ public final class Gsp {
 
   /**
    * What one side knows before a handshake: its own key and certificate, the rendezvous it was told about, the device
-   * it must find at the other end, and the DTLS fingerprints of the channel as its own stack saw them.
+   * it must find at the other end, and the DTLS fingerprints of the channel as its own stack saw them. Through a
+   * relay (docs/teams.md §10), each leg has DTLS of its own with the relay: both sides bind the relay's device id
+   * instead, and the fingerprints are {@code null}.
    */
   public record Params(DeviceKey self, ObjectNode selfCertificate, String session, String grant, Purpose purpose,
-      String peerDevice, PeerKeys peerKeys, String localDtls, String remoteDtlsSeen, SecureRandom random) {
+      String peerDevice, PeerKeys peerKeys, String localDtls, String remoteDtlsSeen, SecureRandom random,
+      String relay) {
 
     public Params {
       Objects.requireNonNull(self, "self");
@@ -76,8 +79,34 @@ public final class Gsp {
       if (!TeamsJson.isId(session) || !TeamsJson.isId(grant) || !TeamsJson.isId(peerDevice)) {
         throw new IllegalArgumentException("Session, grant and peer device must be identifiers");
       }
-      localDtls = fingerprint(localDtls);
-      remoteDtlsSeen = fingerprint(remoteDtlsSeen);
+      if (relay != null) {
+        if (!TeamsJson.isId(relay) || relay.equals(peerDevice) || relay.equals(self.id())) {
+          throw new IllegalArgumentException("A relay is a third device");
+        }
+        localDtls = null;
+        remoteDtlsSeen = null;
+      } else {
+        localDtls = fingerprint(localDtls);
+        remoteDtlsSeen = fingerprint(remoteDtlsSeen);
+      }
+    }
+
+    /** A direct session, without a relay. */
+    public Params(DeviceKey self, ObjectNode selfCertificate, String session, String grant, Purpose purpose,
+        String peerDevice, PeerKeys peerKeys, String localDtls, String remoteDtlsSeen, SecureRandom random) {
+      this(self, selfCertificate, session, grant, purpose, peerDevice, peerKeys, localDtls, remoteDtlsSeen, random,
+          null);
+    }
+  }
+
+  /** What a side says about the channel: its DTLS fingerprints, or the relay it goes through. */
+  static void putChannel(ObjectNode message, Params p) {
+    ObjectNode dtls = message.putObject("dtls");
+    if (p.relay() != null) {
+      dtls.put("relay", p.relay());
+    } else {
+      dtls.put("local", p.localDtls());
+      dtls.put("remote", p.remoteDtlsSeen());
     }
   }
 
@@ -102,6 +131,13 @@ public final class Gsp {
   }
 
   static void checkDtls(JsonNode dtls, Params p) {
+    if (p.relay() != null || (dtls != null && dtls.has("relay"))) {
+      TeamsJson.onlyMembers(dtls, java.util.Set.of("relay"), "The channel");
+      if (p.relay() == null || !p.relay().equals(TeamsJson.id(dtls, "relay", "The channel"))) {
+        throw new ProtocolException("dtls-mismatch", "The other side reached this session through another relay");
+      }
+      return;
+    }
     TeamsJson.onlyMembers(dtls, java.util.Set.of("local", "remote"), "The DTLS fingerprints");
     String peerLocal = fingerprint(TeamsJson.text(dtls, "local", 200, "The DTLS fingerprints"));
     String peerSawUs = fingerprint(TeamsJson.text(dtls, "remote", 200, "The DTLS fingerprints"));

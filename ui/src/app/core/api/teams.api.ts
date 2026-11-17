@@ -4,6 +4,8 @@ import { Iso } from './types';
 
 /** The signed-in account (docs/teams.md §3, §5). */
 export interface TeamAccount {
+  /** The account's id at the Team Service (`ac_…`). */
+  readonly id: string;
   readonly provider: string;
   readonly email: string | null;
   readonly name: string | null;
@@ -162,6 +164,37 @@ export interface NewShare {
   readonly access: 'anytime' | 'ask';
   readonly updates: 'auto' | 'confirm';
   readonly expiresAt: Iso | null;
+}
+
+/** A proxy of an organization (docs/teams.md §6): a relay, a serving proxy, or both. */
+export interface OrgProxy {
+  readonly account: string;
+  readonly name: string;
+  readonly email: string;
+  readonly device: string | null;
+  /** `relay`, `serve`. */
+  readonly roles: readonly string[];
+  readonly team: string | null;
+  /** `designated` (waiting for the member), `active` or `withdrawn`. */
+  readonly state: string;
+  readonly online: boolean;
+  readonly until: Iso | null;
+}
+
+/** A proxy role this computer accepted. */
+export interface ProxyRole {
+  readonly org: string;
+  readonly roles: readonly string[];
+  readonly team: string | null;
+  readonly state: string;
+  readonly until: Iso | null;
+}
+
+export interface RelayedSession {
+  readonly session: string;
+  readonly org: string;
+  readonly bytes: number;
+  readonly since: Iso;
 }
 
 export interface WindowRequest {
@@ -323,5 +356,30 @@ export class TeamsApi {
 
   windowRequests(): Promise<WindowRequest[]> {
     return this.api.get<WindowRequest[]>('/api/teams/window-requests');
+  }
+
+  proxies(org: string): Promise<OrgProxy[]> {
+    return this.api.get<OrgProxy[]>(`/api/orgs/${encodeURIComponent(org)}/proxies`);
+  }
+
+  designate(org: string, account: string, roles: readonly string[]): Promise<void> {
+    return this.api.put<void>(`/api/orgs/${encodeURIComponent(org)}/proxies/${encodeURIComponent(account)}`,
+      { roles, team: null, until: null });
+  }
+
+  withdrawProxy(org: string, account: string): Promise<void> {
+    return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/proxies/${encodeURIComponent(account)}`);
+  }
+
+  proxyRoles(): Promise<ProxyRole[]> {
+    return this.api.get<ProxyRole[]>('/api/teams/proxy-roles');
+  }
+
+  stopProxy(org: string): Promise<void> {
+    return this.api.post<void>(`/api/teams/proxy-roles/${encodeURIComponent(org)}/stop`);
+  }
+
+  relays(): Promise<RelayedSession[]> {
+    return this.api.get<RelayedSession[]>('/api/teams/relays');
   }
 }

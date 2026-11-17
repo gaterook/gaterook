@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { approveTeamRequest, requestId, shareId, teamSignInId, teamSignInPage } from '../src/main/team-sign-in.ts';
+import { acceptProxyRole, approveTeamRequest, orgId, requestId, shareId, teamSignInId, teamSignInPage } from '../src/main/team-sign-in.ts';
 
 test('only sign-in ids the core makes are accepted', () => {
   assert.equal(teamSignInId('tsi_abc123def456'), 'tsi_abc123def456');
@@ -41,4 +41,12 @@ test('nothing is approved unless the person verified themself', async () => {
   await assert.rejects(approveTeamRequest(null, async (reason) => { asked = reason; return true; },
     'sh_' + 'A'.repeat(22), 'req_abc123def456', 'b', 't'), /core isn’t running/);
   assert.equal(asked, '', 'no prompt without a core');
+});
+
+test('a proxy role is accepted only after the person verified themself', async () => {
+  assert.equal(orgId('og_acme00000000000000000000'), 'og_acme00000000000000000000');
+  assert.equal(orgId('og_../x'), null);
+  const core = { url: 'http://127.0.0.1:1', secret: 'x' } as never;
+  await assert.rejects(acceptProxyRole(core, async () => false, 'og_acme00000000000000000000', 'Acme'), /cancelled/);
+  await assert.rejects(acceptProxyRole(core, async () => true, 'og_bad/../x', 'Acme'), /Unknown organization/);
 });
