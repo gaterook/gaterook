@@ -211,6 +211,35 @@ describe('setup helpers: fields the service lists', () => {
   });
 });
 
+describe('setup helpers: a server in Docker on the SSH server', () => {
+  const tunneled: JsonObject = {
+    connection: { host: 'db', port: 5432, database: 'app', sslMode: 'disable' },
+    credentials: { user: 'app_ro' },
+    sshTunnel: {
+      host: 'ssh.example.com', port: 22, username: 'deploy',
+      credentials: { method: 'privateKeyFile', privateKeyPath: '/keys/id_ed25519' },
+      hostKeys: { pinned: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample'] },
+      docker: { mode: 'cli' },
+    },
+  };
+
+  it('signs in while the Docker network is empty, and fills in the network the service names', async () => {
+    const v = await render('postgres', tunneled);
+    await v.type('cf-credentials-password', 'app-ro-pw');
+    const service = await v.asked('service');
+    expect(service).not.toBeNull();
+    const docker = (service!.value.config['sshTunnel'] as JsonObject)['docker'] as JsonObject;
+    expect(docker['network'] ?? null).toBeNull();
+    await v.answer(service!, { fields: { '/sshTunnel/docker/network': { value: 'shop_db', source: 'Docker on ssh.example.com:22',
+      complete: true, options: [
+        { value: 'shop_db', label: 'shop_db', detail: 'shop-db-1, shop-web-1' },
+        { value: 'crm_default', label: 'crm_default', detail: 'crm-db-1' },
+      ] } }, notes: [] });
+    const filled = (v.host.form().value().config['sshTunnel'] as JsonObject)['docker'] as JsonObject;
+    expect(filled['network']).toBe('shop_db');
+  });
+});
+
 describe('setup helpers: AWS', () => {
   it('requires the role to assume on prod only, where the connector refuses to run without one', async () => {
     const form = compileSchema(CONNECTOR_FORMS['aws']);

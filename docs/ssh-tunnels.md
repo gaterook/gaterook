@@ -37,7 +37,7 @@ When the server runs in a Docker container on the SSH server's computer and publ
 - **Yes: ask Docker with sudo -n docker system dial-stdio** does the same through one sudoers rule, for a user outside the `docker` group.
 - **Yes: ask a Docker API address on the SSH server** sends the requests to a Docker API on the SSH server's loopback, such as a read-only proxy of the Docker socket at `127.0.0.1:2375`. The SSH user needs no shell and no Docker access.
 
-Then enter the **Docker network**, as `docker network ls` names it: Compose names a project's networks `<project>_<network>`, so the `db` network of the project `shop` is `shop_db`.
+Then choose the **Docker network**, as `docker network ls` names it: Compose names a project's networks `<project>_<network>`, so the `db` network of the project `shop` is `shop_db`. You don't need to know it: once GateRook can sign in to the SSH server (after Test connection's **Trust**), the setup helper fills in the network where Host answers and lists the others with their containers. While it is empty, Test connection and calls say in which network Host answers.
 
 Host and Port now describe the server **as its neighbours in that network see it**: Host is the container's name (`shop-db-1`), its Compose service (`db`) or its 12-character ID, and Port is its port inside the network (`5432`), not a published one. For each new connection GateRook asks Docker which running container in that network answers to the name, and opens the channel to that container's current address there. A container recreated with another address is found again: a lookup is reused for at most 30 seconds, and a channel to an address that no longer answers asks Docker again.
 
@@ -45,7 +45,7 @@ GateRook never guesses. The name must lead to exactly one running container: a n
 
 Docker is asked only these read requests: `GET /version`, `GET /networks/<network>`, `GET /networks?filters={"driver":["bridge"]}` and `GET /containers/json` filtered to running containers. Its answers also carry containers' command lines and labels, which can hold secrets: GateRook keeps only names, Compose labels, states, exposed ports and addresses, and logs, stores and shows none of the rest. Agents see none of it.
 
-Test connection adds two checks after the sign-in: **ssh tunnel docker** (Docker's version, the network and how it was asked) and **ssh tunnel docker container** (the container the name led to and its address). With the Docker CLI, with or without sudo, it also says that the SSH user can use Docker, which is close to root; for a prod connection that is a warning. While Docker mode is on, the setup helper lists the SSH server's bridge networks, and in the chosen one the names and ports of its running containers, those that look like the connector's server first. Docker is never asked while Docker mode is off.
+Test connection adds two checks after the sign-in: **ssh tunnel docker** (Docker's version, the network and how it was asked) and **ssh tunnel docker container** (the container the name led to and its address). With the Docker CLI, with or without sudo, it also says that the SSH user can use Docker, which is close to root; for a prod connection that is a warning. While Docker mode is on, the setup helper lists the SSH server's bridge networks, those where Host answers or with a container that looks like the connector's server first, and in the chosen one the names and ports of its running containers. Docker is never asked while Docker mode is off.
 
 The connectors that speak HTTP may use plain `http://` to a container in Docker mode: a bridge network doesn't leave the SSH server's computer.
 
@@ -102,7 +102,7 @@ Approvals and Activity name the way in: `db.internal:5432/app via bastion.exampl
 | `ssh-tunnel.blocked` | The database's address is one GateRook never connects to. |
 | `ssh-tunnel.busy`, `ssh-tunnel.closed` | The SSH server had no channel left, or the session closed. Run the call again. |
 | `ssh-tunnel.docker-access` | GateRook couldn't ask Docker: there is no `docker` command, the Docker socket refused the user, `sudo` asked for a password or a terminal, or the Docker API address didn't answer as Docker. |
-| `ssh-tunnel.docker-network` | There is no such Docker network on the SSH server, or it isn't a local bridge network. |
+| `ssh-tunnel.docker-network` | No Docker network is chosen yet (the message says where the host answers), there is no such network on the SSH server, or it isn't a local bridge network. |
 | `ssh-tunnel.docker-name` | No running container in the network answers to the host, or the host is an address or `localhost` in Docker mode. |
 | `ssh-tunnel.docker-ambiguous` | Several running containers answer to the host: enter one container's name. |
 | `ssh-tunnel.docker-address` | The container has no address in the network, or its address isn't in the network's subnets. |
