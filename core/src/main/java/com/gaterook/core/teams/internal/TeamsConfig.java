@@ -24,6 +24,14 @@ public class TeamsConfig {
    */
   public static final String ENTRA_CLIENT_ID = "adbb2b68-b37c-4d40-9f9f-6e76ff5e6021";
 
+  /**
+   * GateRook's desktop OAuth client at Google (External, in production; scopes openid, email and profile). Google
+   * requires its client secret at the token endpoint even for desktop apps and calls it not confidential there; a
+   * build gets it as {@code gateway.teams.google.client-secret}, and without it Google is not offered.
+   */
+  public static final String GOOGLE_CLIENT_ID =
+      "1095451952221-q0qf2s56cr2eh2gk297153fg5tbu65is.apps.googleusercontent.com";
+
   /** How the browser signs in at one identity provider. */
   public record Endpoints(String provider, URI authorize, URI token, String scopes, String loopbackHost,
       Map<String, String> extra, String clientId, String clientSecret) {}
@@ -40,7 +48,7 @@ public class TeamsConfig {
   private final String testToken;
 
   public TeamsConfig(@Value("${gateway.teams.url:https://teams.gaterook.com}") String serviceUrl,
-      @Value("${gateway.teams.google.client-id:}") String googleClientId,
+      @Value("${gateway.teams.google.client-id:" + GOOGLE_CLIENT_ID + "}") String googleClientId,
       @Value("${gateway.teams.google.client-secret:}") String googleClientSecret,
       @Value("${gateway.teams.entra.client-id:" + ENTRA_CLIENT_ID + "}") String entraClientId,
       @Value("${gateway.teams.test.enabled:false}") boolean testEnabled,
@@ -98,7 +106,8 @@ public class TeamsConfig {
   /** How to sign in with {@code provider}, when this build offers it. */
   public Optional<Endpoints> endpoints(String provider) {
     return switch (provider) {
-      case "google" -> googleClientId.isEmpty() ? Optional.empty() : Optional.of(new Endpoints("google",
+      case "google" -> googleClientId.isEmpty() || googleClientSecret.isEmpty() ? Optional.empty()
+          : Optional.of(new Endpoints("google",
           URI.create("https://accounts.google.com/o/oauth2/v2/auth"), URI.create("https://oauth2.googleapis.com/token"),
           "openid email profile", "127.0.0.1", Map.of("access_type", "offline"), googleClientId, googleClientSecret));
       case "entra" -> entraClientId.isEmpty() ? Optional.empty() : Optional.of(new Endpoints("entra",
