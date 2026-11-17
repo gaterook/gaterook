@@ -26,6 +26,7 @@ import { GwThemeControl } from './kit/theme';
 import { GwToastRegion } from './kit/toast-region';
 import { ToastService } from './kit/toast.service';
 import { CoreStartingPage } from './pages/core-starting/core-starting.page';
+import { GwAccountMenu } from './shell/account-menu';
 import { deepLinkUrl, uiOpenUrl } from './shell/deep-links';
 import { DesktopNoticeToasts } from './shell/desktop-notice-toasts';
 import { NavigationHistory } from './shell/navigation-history';
@@ -72,6 +73,7 @@ const NAV: readonly NavGroup[] = [
     links: [
       { label: 'Endpoints', route: '/endpoints', icon: 'waypoints' },
       { label: 'AI apps', route: '/clients', icon: 'app-window' },
+      { label: 'GateRook Teams', route: '/teams', icon: 'users' },
       { label: 'Policies', route: '/policies', icon: 'shield' },
       { label: 'Playground', route: '/playground', icon: 'flask-conical' },
     ],
@@ -118,6 +120,7 @@ const WARNING_ICONS: Record<string, string> = {
     RouterOutlet,
     RouterLink,
     RouterLinkActive,
+    GwAccountMenu,
     GwIcon,
     GwMenu,
     GwMenuTrigger,

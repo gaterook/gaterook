@@ -1,0 +1,454 @@
+<header class="gw-page-header">
+  <div class="gw-page-header__row">
+    <div class="gw-page-header__heading">
+      <h1 class="gw-page-header__title">GateRook Teams</h1>
+      <p class="gw-page-header__description">Share endpoints with people in your company or group without handing over credentials: teammates call tools through your GateRook, and you decide who may.</p>
+    </div>
+  </div>
+</header>
+
+@if (problem(); as p) {
+  <div class="gw-alert gw-alert--danger" role="alert">
+    <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+    <div class="gw-alert__content"><p class="gw-alert__body">{{ p }}</p></div>
+  </div>
+}
+@if (notice(); as n) {
+  <div class="gw-alert gw-alert--success" role="status">
+    <svg lucideIcon="check" class="gw-icon gw-alert__icon"></svg>
+    <div class="gw-alert__content"><p class="gw-alert__body">{{ n }}</p></div>
+  </div>
+}
+
+@if (!teams.account()) {
+  <section class="gw-card" aria-labelledby="tm-signin-t">
+    <div class="gw-stack">
+      <h2 class="gw-section__title" id="tm-signin-t">Sign in with your work account</h2>
+      <p>GateRook Teams uses your Google Workspace or Microsoft account. Our servers never receive your credentials, connection settings, tool arguments or results: they only introduce GateRook apps to each other.</p>
+      <div class="gw-stack gw-stack--sm">
+        @if (teams.previous(); as previous) {
+          <button class="gw-btn gw-btn--primary" type="button" (click)="teams.start(teams.status()?.device?.provider ?? teams.providers()[0], 'same')"><svg lucideIcon="log-in" class="gw-icon"></svg> Sign in again as {{ previous }}</button>
+        }
+        @for (p of teams.providers(); track p) {
+          <button class="gw-btn" type="button" (click)="teams.start(p)"><svg lucideIcon="log-in" class="gw-icon"></svg> {{ label(p) }}</button>
+        }
+        @if (teams.signIn(); as s) {
+          <p class="gw-text-caption" role="status">Finish signing in in your browser, then come back here. <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" (click)="teams.cancel()">Cancel</button></p>
+        }
+        @if (teams.error(); as e) {
+          <p class="gw-text-caption gw-fg-danger" role="status">{{ e }}</p>
+        }
+      </div>
+    </div>
+  </section>
+} @else {
+  <div class="gw-tabs">
+    <div class="gw-tabs__list" role="tablist" aria-label="GateRook Teams">
+      <button class="gw-tabs__tab" type="button" role="tab" id="tm-tab-orgs" [attr.aria-selected]="current() === 'orgs'" aria-controls="tm-panel" (click)="go('orgs')"><svg lucideIcon="users" class="gw-icon"></svg> Organizations</button>
+      <button class="gw-tabs__tab" type="button" role="tab" id="tm-tab-shares" [attr.aria-selected]="current() === 'shares'" aria-controls="tm-panel" (click)="go('shares')"><svg lucideIcon="send" class="gw-icon"></svg> Shares</button>
+      <button class="gw-tabs__tab" type="button" role="tab" id="tm-tab-account" [attr.aria-selected]="current() === 'account'" aria-controls="tm-panel" (click)="go('account')"><svg lucideIcon="key-round" class="gw-icon"></svg> Account</button>
+    </div>
+    <div class="gw-tabs__panel" role="tabpanel" id="tm-panel" [attr.aria-labelledby]="'tm-tab-' + current()" [attr.aria-busy]="busy() ? 'true' : null">
+
+      @if (current() === 'orgs') {
+        @for (i of invitations(); track i.id) {
+          <div class="gw-alert gw-alert--info" role="status">
+            <svg lucideIcon="user-plus" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">{{ i.invitedBy || 'Someone' }} invited you to {{ i.orgName }}</p>
+              <p class="gw-alert__body">{{ i.kind === 'company' ? 'Company' : 'Group' }} · as {{ i.role }}</p>
+            </div>
+            <div class="gw-alert__actions">
+              <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" (click)="accept(i)">Join</button>
+              <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" (click)="decline(i)">Decline</button>
+            </div>
+          </div>
+        }
+
+        <section class="gw-section" aria-labelledby="tm-orgs-t">
+          <header class="gw-section__header">
+            <h2 class="gw-section__title" id="tm-orgs-t">Your companies and groups</h2>
+            <p class="gw-section__description">A company is bound to your Google Workspace domain or Microsoft tenant; a group admits the people you invite. Each has up to {{ selected()?.memberLimit ?? 5 }} members; contact <a [href]="'mailto:' + support">{{ support }}</a> for more.</p>
+          </header>
+          <div class="gw-grid gw-grid--auto">
+            @for (o of myOrgs(); track o.id) {
+              <button class="gw-card gw-card--interactive" type="button" [class.gw-card--selected]="selected()?.id === o.id" [attr.aria-pressed]="selected()?.id === o.id" (click)="go('orgs', o.id)">
+                <span class="gw-stack gw-stack--sm">
+                  <strong>{{ o.name }}</strong>
+                  <span><span class="gw-badge gw-badge--sm" [class.gw-badge--brand]="o.kind === 'company'" [class.gw-badge--neutral]="o.kind !== 'company'">{{ o.kind === 'company' ? 'Company' : 'Group' }}</span> <span class="gw-text-caption gw-fg-muted">{{ o.role }} · {{ o.memberCount }} of {{ o.memberLimit }} members · {{ o.teams.length }} {{ o.teams.length === 1 ? 'team' : 'teams' }}</span></span>
+                </span>
+              </button>
+            } @empty {
+              <div class="gw-empty gw-empty--compact">
+                <svg lucideIcon="users" class="gw-icon gw-empty__icon"></svg>
+                <p class="gw-empty__title">No companies or groups yet</p>
+                <p class="gw-empty__text">Create one below, or ask a colleague to invite you.</p>
+              </div>
+            }
+          </div>
+          @for (o of joinable(); track o.id) {
+            <p class="gw-text-caption">{{ o.name }} is a company of your domain. <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" (click)="askToJoin(o)">Ask to join</button></p>
+          }
+          <form class="gw-form__row" (submit)="$event.preventDefault(); createOrg()">
+            <div class="gw-field">
+              <label class="gw-field__label" for="tm-new-org">New company or group</label>
+              <input class="gw-input" id="tm-new-org" maxlength="80" placeholder="Acme platform team" [value]="newOrgName()" (input)="newOrgName.set($any($event.target).value)">
+            </div>
+            <div class="gw-field">
+              <label class="gw-field__label" for="tm-new-org-kind">Kind</label>
+              <select class="gw-select" id="tm-new-org-kind" [value]="newOrgKind()" (change)="newOrgKind.set($any($event.target).value)">
+                <option value="company">Company (your work domain)</option>
+                <option value="group">Group (people you invite)</option>
+              </select>
+            </div>
+            <button class="gw-btn" type="submit" [attr.aria-disabled]="newOrgName().trim().length === 0 ? 'true' : null"><svg lucideIcon="plus" class="gw-icon"></svg> Create</button>
+          </form>
+        </section>
+
+        @if (selected(); as o) {
+          <section class="gw-section" aria-labelledby="tm-org-t">
+            <header class="gw-section__header">
+              <h2 class="gw-section__title" id="tm-org-t">{{ o.name }}</h2>
+              <p class="gw-section__description">{{ o.kind === 'company' ? 'Company' : 'Group' }} · you are {{ o.role }}</p>
+            </header>
+
+            <div class="gw-meter" role="meter" aria-labelledby="tm-meter-l" aria-valuemin="0" [attr.aria-valuemax]="o.memberLimit" [attr.aria-valuenow]="o.memberCount" [attr.aria-valuetext]="o.memberCount + ' of ' + o.memberLimit + ' members'" [attr.data-level]="atLimit() ? 'danger' : null" [style.--gw-meter]="limitPercent() / 100">
+              <span class="gw-meter__label" id="tm-meter-l">Members</span>
+              <span class="gw-meter__value">{{ o.memberCount }} of {{ o.memberLimit }}</span>
+              <span class="gw-meter__track"><span class="gw-meter__fill"></span></span>
+            </div>
+
+            <div class="gw-table-wrap">
+              <table class="gw-table gw-table--dense">
+                <caption class="gw-sr-only">Members of {{ o.name }}</caption>
+                <thead><tr><th scope="col">Person</th><th scope="col">Role</th><th scope="col"><span class="gw-sr-only">Actions</span></th></tr></thead>
+                <tbody>
+                  @for (m of o.members; track m.person.id) {
+                    <tr>
+                      <th scope="row"><span class="gw-avatar gw-avatar--sm" aria-hidden="true">{{ initialsOf(m.person.name, m.person.email) }}</span> {{ m.person.name || m.person.email }} <span class="gw-text-caption gw-fg-muted">{{ m.person.email }}</span> @if (m.external) {<span class="gw-badge gw-badge--warning gw-badge--sm">External</span>}</th>
+                      <td>
+                        @if (admin() && m.role !== 'owner') {
+                          <select class="gw-select gw-select--sm" [attr.aria-label]="'Role of ' + (m.person.email || m.person.name)" [value]="m.role" (change)="setRole(m.person.id, $any($event.target).value)">
+                            <option value="member">Member</option>
+                            <option value="admin">Admin</option>
+                            @if (o.role === 'owner') {<option value="owner">Owner</option>}
+                          </select>
+                        } @else {
+                          {{ m.role }}
+                        }
+                      </td>
+                      <td class="gw-table__cell--actions">
+                        @if (admin() && m.role !== 'owner') {
+                          <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" (click)="removeMember(m.person.id)"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg> Remove<span class="gw-sr-only"> {{ m.person.email }}</span></button>
+                        }
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+
+            @if (admin()) {
+              @if (atLimit()) {
+                <div class="gw-alert gw-alert--warning" role="status">
+                  <svg lucideIcon="users" class="gw-icon gw-alert__icon"></svg>
+                  <div class="gw-alert__content">
+                    <p class="gw-alert__title">{{ o.name }} has {{ o.memberLimit }} members</p>
+                    <p class="gw-alert__body">An organization has up to {{ o.memberLimit }} members for now. To add more, contact <a [href]="'mailto:' + support + '?subject=' + ('More members for ' + o.name)">{{ support }}</a>.</p>
+                  </div>
+                </div>
+              } @else {
+                <form class="gw-form__row" (submit)="$event.preventDefault(); invite()">
+                  <div class="gw-field">
+                    <label class="gw-field__label" for="tm-invite">Invite people</label>
+                    <input class="gw-input" id="tm-invite" type="text" placeholder="name@company.com, …" [value]="inviteAddresses()" (input)="inviteAddresses.set($any($event.target).value)" aria-describedby="tm-invite-hint">
+                    <p class="gw-field__hint" id="tm-invite-hint">{{ o.memberLimit - o.memberCount }} more can join. @if (o.kind === 'company' && !o.allowExternal) {Only addresses of your company's domains.}</p>
+                  </div>
+                  <div class="gw-field">
+                    <label class="gw-field__label" for="tm-invite-role">As</label>
+                    <select class="gw-select" id="tm-invite-role" [value]="inviteRole()" (change)="inviteRole.set($any($event.target).value)">
+                      <option value="member">Member</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                  </div>
+                  <button class="gw-btn" type="submit" [attr.aria-disabled]="inviteAddresses().trim().length === 0 ? 'true' : null"><svg lucideIcon="user-plus" class="gw-icon"></svg> Invite</button>
+                </form>
+              }
+            }
+
+            <h3 class="gw-form__legend">Teams</h3>
+            @for (t of o.teams; track t.id) {
+              <div class="gw-card gw-card--flush">
+                <div class="gw-stack gw-stack--sm">
+                  <strong>{{ t.name }}</strong>
+                  <p class="gw-text-caption">
+                    @for (m of t.members; track m.person.id) {
+                      <span class="gw-badge gw-badge--neutral gw-badge--sm">{{ m.person.name || m.person.email }}@if (admin()) { <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [attr.aria-label]="'Remove ' + (m.person.email || m.person.name) + ' from ' + t.name" (click)="removeFromTeam(t.id, m.person.id)"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>}</span>
+                    } @empty {
+                      No members yet.
+                    }
+                  </p>
+                  @if (admin()) {
+                    <div class="gw-form__row">
+                      <select class="gw-select gw-select--sm" [attr.aria-label]="'Add a member to ' + t.name" (change)="addToTeam(t.id, $any($event.target).value)">
+                        <option value="">Add a member…</option>
+                        @for (m of o.members; track m.person.id) {<option [value]="m.person.id">{{ m.person.name || m.person.email }}</option>}
+                      </select>
+                      <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" (click)="deleteTeam(t.id)">Delete team<span class="gw-sr-only"> {{ t.name }}</span></button>
+                    </div>
+                  }
+                </div>
+              </div>
+            } @empty {
+              <p class="gw-text-caption gw-fg-muted">No teams yet. Teams group members; a share can go to one team.</p>
+            }
+            @if (admin()) {
+              <form class="gw-form__row" (submit)="$event.preventDefault(); createTeam()">
+                <div class="gw-field">
+                  <label class="gw-field__label" for="tm-new-team">New team</label>
+                  <input class="gw-input" id="tm-new-team" maxlength="80" placeholder="Platform" [value]="newTeamName()" (input)="newTeamName.set($any($event.target).value)">
+                </div>
+                <button class="gw-btn" type="submit" [attr.aria-disabled]="newTeamName().trim().length === 0 ? 'true' : null"><svg lucideIcon="plus" class="gw-icon"></svg> Create team</button>
+              </form>
+            }
+
+            @if (o.kind === 'company') {
+              <h3 class="gw-form__legend">Domains and tenants</h3>
+              <p class="gw-text-caption">
+                @for (s of o.sources; track s.id) {<span class="gw-badge gw-badge--outline gw-badge--sm">{{ s.domain ?? s.tenant }}</span> }
+              </p>
+              @if (admin()) {
+                <button class="gw-btn gw-btn--sm" type="button" (click)="bindSource()">Add your account's domain</button>
+                <label class="gw-switch">
+                  <input class="gw-switch__input" type="checkbox" role="switch" [checked]="o.allowExternal" (change)="setExternal($any($event.target).checked)">
+                  <span class="gw-switch__control" aria-hidden="true"></span>
+                  <span class="gw-switch__label">External members</span>
+                  <span class="gw-switch__hint">Admins may invite addresses outside your company's domains. They are marked External everywhere.</span>
+                </label>
+              }
+            }
+
+            @if (joinRequests().length > 0) {
+              <h3 class="gw-form__legend">Asking to join</h3>
+              @for (r of joinRequests(); track r.id) {
+                <p>{{ r.person.name || r.person.email }} <span class="gw-text-caption gw-fg-muted">{{ r.person.email }}</span>
+                  <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="atLimit() ? 'true' : null" (click)="decide(r, true)">Approve</button>
+                  <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" (click)="decide(r, false)">Decline</button>
+                </p>
+              }
+            }
+
+            <div class="gw-form__actions">
+              @if (o.role !== 'owner') {
+                <button class="gw-btn gw-btn--ghost" type="button" (click)="leave()">Leave {{ o.name }}</button>
+              } @else {
+                <button class="gw-btn gw-btn--danger" type="button" (click)="deleteOrg()">Delete {{ o.name }}</button>
+              }
+            </div>
+          </section>
+        }
+      }
+
+      @if (current() === 'shares') {
+        @for (w of windowRequests(); track w.grant) {
+          <div class="gw-alert gw-alert--warning" role="status">
+            <svg lucideIcon="radio-tower" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">{{ w.person || 'A teammate' }} wants to use “{{ w.title }}” through your GateRook</p>
+            </div>
+            <div class="gw-alert__actions">
+              <button class="gw-btn gw-btn--sm" type="button" (click)="allow(w.grant, '1h')">1 hour</button>
+              <button class="gw-btn gw-btn--sm" type="button" (click)="allow(w.grant, '8h')">8 hours</button>
+              <button class="gw-btn gw-btn--sm" type="button" (click)="allow(w.grant, 'forever')">Until I revoke</button>
+              <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" (click)="closeWindow(w.grant)">Deny</button>
+            </div>
+          </div>
+        }
+
+        <section class="gw-section" aria-labelledby="tm-shares-t">
+          <header class="gw-section__header">
+            <h2 class="gw-section__title" id="tm-shares-t">Shared from this computer</h2>
+            <p class="gw-section__description">Remote access runs teammates' calls here, with your policies and approvals; credentials never leave this computer. A copy puts the endpoint on their computer, never for production.</p>
+            <div class="gw-section__actions">
+              <button class="gw-btn gw-btn--primary" type="button" [attr.aria-expanded]="sharing()" (click)="sharing.set(!sharing())"><svg lucideIcon="send" class="gw-icon"></svg> Share an endpoint</button>
+            </div>
+          </header>
+
+          @if (sharing()) {
+            <form class="gw-form" (submit)="$event.preventDefault(); createShare()" aria-labelledby="tm-new-share-t">
+              <h3 class="gw-form__legend" id="tm-new-share-t">Share an endpoint</h3>
+              <div class="gw-form__row">
+                <div class="gw-field">
+                  <label class="gw-field__label" for="tm-share-org">Company or group</label>
+                  <select class="gw-select" id="tm-share-org" [value]="shareOrg()" (change)="shareOrg.set($any($event.target).value); shareTeam.set('')">
+                    <option value="">Choose…</option>
+                    @for (o of myOrgs(); track o.id) {<option [value]="o.id">{{ o.name }}</option>}
+                  </select>
+                </div>
+                <div class="gw-field">
+                  <label class="gw-field__label" for="tm-share-team">Team (optional)</label>
+                  <select class="gw-select" id="tm-share-team" [value]="shareTeam()" (change)="shareTeam.set($any($event.target).value)">
+                    <option value="">The whole organization</option>
+                    @for (t of teamsOf(shareOrg()); track t.id) {<option [value]="t.id">{{ t.name }}</option>}
+                  </select>
+                </div>
+              </div>
+              <div class="gw-form__row">
+                <div class="gw-field">
+                  <label class="gw-field__label" for="tm-share-endpoint">Endpoint</label>
+                  <select class="gw-select" id="tm-share-endpoint" [value]="shareEndpoint()" (change)="pickEndpoint($any($event.target).value)">
+                    <option value="">Choose…</option>
+                    @for (e of endpoints(); track e.slug) {<option [value]="e.slug">{{ e.slug }} · {{ e.env }}</option>}
+                  </select>
+                </div>
+                <div class="gw-field">
+                  <label class="gw-field__label" for="tm-share-title">Title teammates see</label>
+                  <input class="gw-input" id="tm-share-title" maxlength="80" [value]="shareTitle()" (input)="shareTitle.set($any($event.target).value)">
+                </div>
+              </div>
+              @if (offerable().length > 0) {
+                <fieldset class="gw-field">
+                  <legend class="gw-field__label">Tools teammates may call</legend>
+                  @for (r of offerable(); track r.connection + r.tool) {
+                    <div class="gw-form__row">
+                      <label class="gw-checkbox">
+                        <input class="gw-checkbox__input" type="checkbox" [checked]="r.selected" (change)="toggleTool(r, $any($event.target).checked)">
+                        <span class="gw-checkbox__control" aria-hidden="true"></span>
+                        <span class="gw-checkbox__label">{{ r.tool }} <span class="gw-text-caption gw-fg-muted">on {{ r.connection }}</span></span>
+                      </label>
+                      <select class="gw-select gw-select--sm" [attr.aria-label]="'Most ' + r.tool + ' on ' + r.connection + ' may do for teammates'" [value]="r.ceiling" (change)="setCeiling(r, $any($event.target).value)">
+                        <option value="READ_ONLY">Read only</option>
+                        <option value="APPROVAL">Changes wait for your approval</option>
+                        @if (shareEnv() !== 'prod') {<option value="BYPASS">Changes run without approval</option>}
+                      </select>
+                    </div>
+                  }
+                </fieldset>
+              }
+              <div class="gw-form__row">
+                <div class="gw-field">
+                  <label class="gw-field__label" for="tm-share-who">People of your organization</label>
+                  <input class="gw-input" id="tm-share-who" placeholder="name@company.com, …" [value]="shareInvitees()" (input)="shareInvitees.set($any($event.target).value)">
+                </div>
+                <div class="gw-field">
+                  <label class="gw-field__label" for="tm-share-ext">External people (optional)</label>
+                  <input class="gw-input" id="tm-share-ext" placeholder="name@partner.com" [attr.aria-describedby]="'tm-share-ext-hint'" [value]="shareExternal()" (input)="shareExternal.set($any($event.target).value)">
+                  <p class="gw-field__hint" id="tm-share-ext-hint">Outside your organization; never for production. They're marked External when they ask.</p>
+                </div>
+              </div>
+              <div class="gw-form__row">
+                <div class="gw-field">
+                  <label class="gw-field__label" for="tm-share-mode">How</label>
+                  <select class="gw-select" id="tm-share-mode" [value]="shareMode()" (change)="shareMode.set($any($event.target).value)">
+                    <option value="remote">Remote access through this computer</option>
+                    @if (shareEnv() !== 'prod') {<option value="copy">Copy to their computer</option>}
+                  </select>
+                </div>
+                <div class="gw-field">
+                  <label class="gw-field__label" for="tm-share-access">Who connects when</label>
+                  <select class="gw-select" id="tm-share-access" [value]="shareAccess()" (change)="shareAccess.set($any($event.target).value)">
+                    <option value="anytime">Approved people connect any time</option>
+                    <option value="ask">Ask me each time</option>
+                  </select>
+                </div>
+                <div class="gw-field">
+                  <label class="gw-field__label" for="tm-share-updates">New tools of the endpoint</label>
+                  <select class="gw-select" id="tm-share-updates" [value]="shareUpdates()" (change)="shareUpdates.set($any($event.target).value)">
+                    @if (shareEnv() !== 'prod') {<option value="auto">Share them automatically</option>}
+                    <option value="confirm">Ask me first</option>
+                  </select>
+                </div>
+              </div>
+              <div class="gw-form__actions">
+                <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="!shareOrg() || !shareEndpoint() || (shareInvitees().trim() + shareExternal().trim()).length === 0 ? 'true' : null">Share</button>
+                <button class="gw-btn gw-btn--ghost" type="button" (click)="sharing.set(false)">Cancel</button>
+              </div>
+            </form>
+          }
+
+          @for (s of shares(); track s.id) {
+            <div class="gw-card">
+              <div class="gw-stack gw-stack--sm">
+                <p><strong>{{ s.title }}</strong> <span class="gw-badge gw-badge--sm" [class]="'gw-badge--' + s.env">{{ s.env }}</span> <span class="gw-badge gw-badge--neutral gw-badge--sm">{{ s.mode === 'remote' ? 'Remote access' : 'Copy' }}</span> @if (s.state !== 'active') {<span class="gw-badge gw-badge--warning gw-badge--sm">{{ s.state }}</span>}</p>
+                <p class="gw-text-caption gw-fg-muted">{{ s.access === 'ask' ? 'Asks you each time' : 'Approved people connect any time' }} · {{ s.grants.length }} {{ s.grants.length === 1 ? 'person' : 'people' }}</p>
+                @for (g of s.grants; track g.id) {
+                  <p>{{ g.person || g.email }} @if (g.external) {<span class="gw-badge gw-badge--warning gw-badge--sm">External</span>} <span class="gw-text-caption gw-fg-muted">{{ g.state }}@if (g.sessions > 0) { · connected}@if (g.windowOpen) { · access open}</span>
+                    @if (g.state === 'live') {
+                      @if (s.access === 'ask' && g.windowOpen) {<button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" (click)="closeWindow(g.id)">Close access</button>}
+                      <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" (click)="revokeGrant(g.id)">Revoke<span class="gw-sr-only"> {{ g.email }}</span></button>
+                    }
+                  </p>
+                }
+                @if (requests()[s.id]; as list) {
+                  @for (r of list; track r.id) {
+                    <div class="gw-alert" [class.gw-alert--info]="!r.problem" [class.gw-alert--danger]="!!r.problem" role="status">
+                      <div class="gw-alert__content">
+                        <p class="gw-alert__title">{{ r.name || r.email || 'Someone' }} <span class="gw-text-caption">{{ r.email }} · {{ r.organization || 'no organization' }}</span> @if (r.external) {<span class="gw-badge gw-badge--warning gw-badge--sm">External</span>} @if (r.newDevice) {<span class="gw-badge gw-badge--info gw-badge--sm">New device</span>}</p>
+                        @if (r.problem) {<p class="gw-alert__body">{{ r.problem }}</p>} @else {<p class="gw-alert__body">Security code: <code>{{ r.securityCode }}</code>. Compare it with theirs before you approve.</p>}
+                      </div>
+                      @if (!r.problem && r.state === 'pending') {
+                        <div class="gw-alert__actions">
+                          <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="canApprove() ? null : 'true'" [title]="canApprove() ? '' : 'Approve requests in the GateRook desktop app'" (click)="approve(s, r)"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg> Approve</button>
+                          <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" (click)="deny(s, r)">Deny</button>
+                        </div>
+                      }
+                    </div>
+                  } @empty {
+                    <p class="gw-text-caption gw-fg-muted">No requests waiting.</p>
+                  }
+                }
+                <div class="gw-card__actions">
+                  <button class="gw-btn gw-btn--sm" type="button" (click)="loadRequests(s)">Requests</button>
+                  @if (s.state === 'active') {
+                    <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" (click)="pause(s, true)"><svg lucideIcon="pause" class="gw-icon gw-icon--sm"></svg> Pause</button>
+                  } @else if (s.state === 'paused') {
+                    <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" (click)="pause(s, false)"><svg lucideIcon="play" class="gw-icon gw-icon--sm"></svg> Resume</button>
+                  }
+                  @if (s.state !== 'revoked') {
+                    <button class="gw-btn gw-btn--sm gw-btn--danger" type="button" (click)="revoke(s)">Revoke for everyone</button>
+                  }
+                </div>
+              </div>
+            </div>
+          } @empty {
+            @if (!sharing()) {
+              <div class="gw-empty gw-empty--compact">
+                <svg lucideIcon="send" class="gw-icon gw-empty__icon"></svg>
+                <p class="gw-empty__title">Nothing shared yet</p>
+                <p class="gw-empty__text">Share an endpoint with your company or group. Each person asks, and you approve them here.</p>
+              </div>
+            }
+          }
+        </section>
+      }
+
+      @if (current() === 'account') {
+        @if (teams.account(); as a) {
+          <section class="gw-section" aria-labelledby="tm-account-t">
+            <header class="gw-section__header">
+              <h2 class="gw-section__title" id="tm-account-t">Account</h2>
+            </header>
+            <p><span class="gw-avatar" aria-hidden="true">{{ teams.initials() }}</span> {{ a.name }} <span class="gw-fg-muted">{{ a.email }}</span></p>
+            <p class="gw-text-caption">{{ a.provider === 'google' ? 'Google' : a.provider === 'entra' ? 'Microsoft' : a.provider }}@if (a.organization) { · {{ a.organization }}}@if (a.state !== 'signed-in') { · <span class="gw-fg-danger">sign in again</span>}</p>
+            <h3 class="gw-form__legend">Devices</h3>
+            <div class="gw-table-wrap">
+              <table class="gw-table gw-table--dense">
+                <caption class="gw-sr-only">Devices of your account</caption>
+                <thead><tr><th scope="col">Device</th><th scope="col">Platform</th><th scope="col">GateRook</th><th scope="col">State</th></tr></thead>
+                <tbody>
+                  @for (d of devices(); track d.id) {
+                    <tr><th scope="row">{{ d.name }} @if (d.current) {<span class="gw-badge gw-badge--brand gw-badge--sm">This computer</span>}</th><td>{{ d.platform }}</td><td>{{ d.appVersion }}</td><td>{{ d.state }}</td></tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+            <div class="gw-form__actions">
+              <button class="gw-btn" type="button" (click)="signOut(false)">Sign out</button>
+              <button class="gw-btn gw-btn--ghost" type="button" (click)="signOut(true)">Sign out and remove this computer</button>
+            </div>
+          </section>
+        }
+      }
+    </div>
+  </div>
+}

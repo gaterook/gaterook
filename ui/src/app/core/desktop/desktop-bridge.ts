@@ -124,6 +124,13 @@ export interface GwDesktop {
    * id, so no URL crosses IPC.
    */
   openMcpSignIn?(id: string): Promise<void>;
+  /** Opens a GateRook Teams sign-in at Google or Microsoft; main asks the core for the page by the sign-in's id. */
+  openTeamSignIn?(id: string): Promise<void>;
+  /**
+   * Approves a teammate's request after the person verified themself to the operating system (Touch ID, or main's own
+   * confirmation): only main can reach the approval route.
+   */
+  approveTeamRequest?(share: string, request: string, who: string, title: string): Promise<unknown>;
   /** Opens an MCP client's config file in the default editor; main resolves the path from the client id itself. */
   openClientConfig(client: string): Promise<void>;
   revealInFolder(kind: 'backups' | 'logs'): Promise<void>;
@@ -261,6 +268,21 @@ export class DesktopBridge {
   async openMcpSignIn(id: string): Promise<void> {
     if (!this.desktop?.openMcpSignIn) throw new Error('Open the sign-in link in your browser.');
     await this.desktop.openMcpSignIn(id);
+  }
+
+  async openTeamSignIn(id: string): Promise<void> {
+    if (!this.desktop?.openTeamSignIn) throw new Error('Sign in to GateRook Teams in the desktop app.');
+    await this.desktop.openTeamSignIn(id);
+  }
+
+  /** Whether this window can approve teammates' requests (the desktop app; never a browser tab). */
+  get approvesTeamRequests(): boolean {
+    return typeof this.desktop?.approveTeamRequest === 'function';
+  }
+
+  async approveTeamRequest(share: string, request: string, who: string, title: string): Promise<void> {
+    if (!this.desktop?.approveTeamRequest) throw new Error('Approve requests in the GateRook desktop app.');
+    await this.desktop.approveTeamRequest(share, request, who, title);
   }
 
   async revealInFolder(kind: 'backups' | 'logs'): Promise<void> {

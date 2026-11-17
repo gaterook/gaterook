@@ -109,6 +109,7 @@
 
         <!-- Static on purpose: no gw-status--live in the shell (WCAG 2.2.2). -->
         <div class="gw-sidebar__footer">
+          <gw-account-menu />
           @if (core.locked()) {
             <span class="gw-status gw-status--danger"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Core locked</span></span>
           } @else {
