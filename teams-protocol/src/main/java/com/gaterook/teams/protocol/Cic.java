@@ -77,6 +77,9 @@ public final class Cic {
     ECPublicKey device = EcKeys.fromJwk(cic.get("device"));
     String ctx = TeamsJson.text(cic, "ctx", 128, "The client instance claims");
     long iat = TeamsJson.integer(cic, "iat", "The client instance claims");
+    if (iat <= 0) {
+      throw new ProtocolException("malformed", "The client instance claims have no issue time");
+    }
     B64.decodeExact(TeamsJson.text(cic, "rnd", 64, "The client instance claims"), 32, "The cic's random value");
     return new Parsed(purpose, device, ctx, Instant.ofEpochSecond(iat));
   }

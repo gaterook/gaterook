@@ -63,10 +63,23 @@ public final class DeviceCertificates {
   public record Verified(VerifiedIdentity identity, String deviceId, ECPublicKey deviceKey, Cic.Purpose purpose,
       String ctx, Instant cicIssuedAt, String hash) {}
 
-  /** What a verifier requires of a certificate besides its signatures. */
+  /**
+   * What a verifier requires of a certificate besides its signatures. A certificate made to accept a request or to
+   * reconfirm an account is only good for that request and for a while, so both name a context and an age.
+   */
   public record Expectation(Cic.Purpose purpose, String ctx, Duration maxAge) {
 
-    /** Any certificate of {@code purpose}, whatever its context and age. */
+    public Expectation {
+      if (purpose == null) {
+        throw new IllegalArgumentException("An expectation names a purpose");
+      }
+      if (purpose != Cic.Purpose.ENROLL && (ctx == null || ctx.isEmpty() || maxAge == null)) {
+        throw new IllegalArgumentException("An " + purpose.wire() + " certificate is checked against its context "
+            + "and age");
+      }
+    }
+
+    /** An enrollment certificate, whatever its context and age: it proves a binding, not a moment. */
     public static Expectation of(Cic.Purpose purpose) {
       return new Expectation(purpose, null, null);
     }

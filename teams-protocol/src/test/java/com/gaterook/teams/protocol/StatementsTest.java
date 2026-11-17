@@ -128,8 +128,14 @@ class StatementsTest {
   @Test
   void securityCodesAreSymmetricAndDistinct() {
     String code = SecurityCode.of(alice.id(), mallory.id());
-    assertThat(code).matches("\\d{5} \\d{5} \\d{5} \\d{5} \\d{5}");
+    assertThat(code).matches("\\d{5}( \\d{5}){9}");
     assertThat(SecurityCode.of(mallory.id(), alice.id())).isEqualTo(code);
     assertThat(SecurityCode.of(alice.id(), DeviceKey.generate(RANDOM).id())).isNotEqualTo(code);
+    // Each device has its own half, so matching a code means matching one device's fingerprint exactly.
+    String low = alice.id().compareTo(mallory.id()) <= 0 ? alice.id() : mallory.id();
+    String high = low.equals(alice.id()) ? mallory.id() : alice.id();
+    assertThat(code).isEqualTo(SecurityCode.fingerprint(low) + " " + SecurityCode.fingerprint(high));
+    assertThat(SecurityCode.fingerprint(alice.id())).matches("\\d{5}( \\d{5}){4}")
+        .isNotEqualTo(SecurityCode.fingerprint(mallory.id()));
   }
 }

@@ -74,7 +74,8 @@ public final class Dpop {
     if (parts.length != 3) {
       throw new ProtocolException("malformed", "The DPoP proof is not a compact JWS");
     }
-    ObjectNode header = TeamsJson.parseObject(B64.decode(parts[0], 1024, "The DPoP header"), 1024, "The DPoP header");
+    ObjectNode header = TeamsJson.parseCanonical(B64.decode(parts[0], 1024, "The DPoP header"), 1024,
+        "The DPoP header");
     TeamsJson.onlyMembers(header, HEADER, "The DPoP header");
     if (!TYP.equals(TeamsJson.text(header, "typ", 16, "The DPoP header"))
         || !"ES256".equals(TeamsJson.text(header, "alg", 16, "The DPoP header"))) {
@@ -85,7 +86,8 @@ public final class Dpop {
     if (!EcKeys.verify(key, (parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII), signature)) {
       throw new ProtocolException("bad-signature", "The DPoP proof's signature doesn't verify");
     }
-    ObjectNode claims = TeamsJson.parseObject(B64.decode(parts[1], 2048, "The DPoP claims"), 2048, "The DPoP claims");
+    ObjectNode claims = TeamsJson.parseCanonical(B64.decode(parts[1], 2048, "The DPoP claims"), 2048,
+        "The DPoP claims");
     TeamsJson.onlyMembers(claims, CLAIMS, "The DPoP claims");
     String jti = TeamsJson.text(claims, "jti", 64, "The DPoP claims");
     if (!method.toUpperCase(Locale.ROOT).equals(TeamsJson.text(claims, "htm", 16, "The DPoP claims"))) {
@@ -94,7 +96,11 @@ public final class Dpop {
     if (!htu(uri).equals(TeamsJson.text(claims, "htu", 2048, "The DPoP claims"))) {
       throw new ProtocolException("wrong-request", "The DPoP proof is for another URL");
     }
-    Instant iat = Instant.ofEpochSecond(TeamsJson.integer(claims, "iat", "The DPoP claims"));
+    long issued = TeamsJson.integer(claims, "iat", "The DPoP claims");
+    if (issued <= 0) {
+      throw new ProtocolException("malformed", "The DPoP proof has no issue time");
+    }
+    Instant iat = Instant.ofEpochSecond(issued);
     if (iat.isBefore(now.minus(MAX_AGE)) || iat.isAfter(now.plus(MAX_FUTURE))) {
       throw new ProtocolException("stale", "The DPoP proof is too old or from the future");
     }
@@ -114,6 +120,9 @@ public final class Dpop {
 
   /** The {@code htu} of a URI: scheme, host, port and path, without query and fragment ({@code wss} as {@code https}). */
   public static String htu(URI uri) {
+    if (uri == null || uri.getScheme() == null || uri.getHost() == null) {
+      throw new ProtocolException("malformed", "The request URL has no scheme or host");
+    }
     String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
     if ("wss".equals(scheme)) {
       scheme = "https";

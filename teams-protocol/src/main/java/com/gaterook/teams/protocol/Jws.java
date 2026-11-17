@@ -49,7 +49,7 @@ public final class Jws {
     String headerPart = jws.substring(0, first);
     String payloadPart = jws.substring(first + 1, second);
     String signaturePart = jws.substring(second + 1);
-    ObjectNode header = TeamsJson.parseObject(B64.decode(headerPart, 1024, "The statement header"), 1024,
+    ObjectNode header = TeamsJson.parseCanonical(B64.decode(headerPart, 1024, "The statement header"), 1024,
         "The statement header");
     TeamsJson.onlyMembers(header, HEADER, "The statement header");
     if (!"ES256".equals(TeamsJson.text(header, "alg", 16, "The statement header"))) {

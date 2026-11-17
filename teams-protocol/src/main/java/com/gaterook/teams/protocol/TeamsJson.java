@@ -1,5 +1,10 @@
 package com.gaterook.teams.protocol;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Set;
 import java.util.regex.Pattern;
 import tools.jackson.core.JacksonException;
@@ -54,9 +59,21 @@ public final class TeamsJson {
     if (bytes.length > maxBytes) {
       throw new ProtocolException("too-large", what + " is larger than " + maxBytes + " bytes");
     }
+    // One spelling only: strict UTF-8 (no other encoding, no overlong forms, no lone surrogates) without a byte
+    // order mark, so every reader of the same bytes sees the same text.
+    String text;
+    try {
+      text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+          .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
+    } catch (CharacterCodingException e) {
+      throw new ProtocolException("malformed", what + " is not UTF-8");
+    }
+    if (text.isEmpty() || text.charAt(0) == '\uFEFF') {
+      throw new ProtocolException("malformed", what + " is not plain UTF-8 JSON");
+    }
     JsonNode node;
     try {
-      node = MAPPER.readTree(bytes);
+      node = MAPPER.readTree(text);
     } catch (JacksonException e) {
       throw new ProtocolException("malformed", what + " is not valid JSON");
     }
@@ -64,6 +81,18 @@ public final class TeamsJson {
       throw new ProtocolException("malformed", what + " is not a JSON object");
     }
     return (ObjectNode) node;
+  }
+
+  /**
+   * {@link #parseObject} for objects this library writes itself (handshake messages, statement and proof headers):
+   * the bytes must be the object's canonical form, so a signed object has exactly one spelling.
+   */
+  public static ObjectNode parseCanonical(byte[] bytes, int maxBytes, String what) {
+    ObjectNode node = parseObject(bytes, maxBytes, what);
+    if (!Arrays.equals(bytes, Jcs.bytes(node))) {
+      throw new ProtocolException("malformed", what + " is not in canonical form");
+    }
+    return node;
   }
 
   /** Refuses members other than {@code allowed}, so nothing a signer didn't mean can ride along. */
@@ -107,7 +136,7 @@ public final class TeamsJson {
       throw new ProtocolException("malformed", what + " lacks the integer member " + name);
     }
     long v = value.longValue();
-    if (Math.abs(v) > Jcs.MAX_SAFE_INTEGER) {
+    if (v > Jcs.MAX_SAFE_INTEGER || v < -Jcs.MAX_SAFE_INTEGER) {
       throw new ProtocolException("malformed", what + "'s " + name + " is outside the safe integer range");
     }
     return v;

@@ -31,12 +31,24 @@ public record VerifiedIdentity(String provider, String accountKey, String organi
     EXTERNAL
   }
 
-  /** Whether the provider vouches for {@code address} as this person's: a verified email, or Entra's user name. */
+  /**
+   * Whether the provider vouches for {@code address} as this person's: a verified email, or the user name of an Entra
+   * member of the tenant. A guest's user name is whatever the tenant that invited them, or the provider it federates
+   * with, says it is, so for a guest only the verified email counts.
+   */
   public boolean vouchesFor(String address) {
     if (email != null && emailVerified && Addresses.same(email, address)) {
       return true;
     }
-    return "entra".equals(provider) && username != null && Addresses.same(username, address);
+    return "entra".equals(provider) && !guest && username != null && Addresses.same(username, address);
+  }
+
+  /**
+   * The organization this person belongs to themselves: the Workspace domain or the Entra tenant they are a member
+   * of. A guest of a tenant doesn't belong to it, so has none, like a consumer account.
+   */
+  public String ownOrganization() {
+    return guest ? null : organization;
   }
 
   /**
@@ -48,7 +60,8 @@ public record VerifiedIdentity(String provider, String accountKey, String organi
     if (!vouchesFor(address)) {
       return Relation.NO_MATCH;
     }
-    boolean internal = !guest && organization != null && organization.equals(sourceOrganization);
+    String own = ownOrganization();
+    boolean internal = own != null && own.equals(sourceOrganization);
     return internal ? Relation.INTERNAL : Relation.EXTERNAL;
   }
 }

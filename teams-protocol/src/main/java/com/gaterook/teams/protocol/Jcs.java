@@ -43,7 +43,7 @@ public final class Jcs {
     } else if (node.isBoolean()) {
       out.append(node.booleanValue() ? "true" : "false");
     } else if (node.isIntegralNumber()) {
-      if (!node.canConvertToLong() || Math.abs(node.longValue()) > MAX_SAFE_INTEGER) {
+      if (!node.canConvertToLong() || node.longValue() > MAX_SAFE_INTEGER || node.longValue() < -MAX_SAFE_INTEGER) {
         throw new ProtocolException("unsupported", "An integer is outside the safe range of canonical JSON");
       }
       out.append(node.longValue());

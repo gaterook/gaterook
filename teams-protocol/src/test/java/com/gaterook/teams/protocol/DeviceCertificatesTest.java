@@ -29,6 +29,8 @@ class DeviceCertificatesTest {
   private final List<IdentityProvider> providers = List.of(new IdentityProvider.Google(GOOGLE_CLIENT),
       new IdentityProvider.Entra(ENTRA_CLIENT));
   private final DeviceKey device = DeviceKey.generate(RANDOM);
+  private static final DeviceCertificates.Expectation ACCEPT = new DeviceCertificates.Expectation(
+      Cic.Purpose.ACCEPT, "rq_0123456789abcdef", Duration.ofDays(7));
 
   private ObjectNode googleClaims(ObjectNode cic) {
     ObjectNode c = TeamsJson.object();
@@ -99,7 +101,7 @@ class DeviceCertificatesTest {
     String tokenForOther = google.token(googleClaims(otherCic));
     DeviceCertificates.Certificate cert = DeviceCertificates.create(device, tokenForOther, cic);
     assertThatThrownBy(() -> DeviceCertificates.verify(cert, providers, both(),
-        DeviceCertificates.Expectation.of(Cic.Purpose.ACCEPT), CLOCK))
+        ACCEPT, CLOCK))
         .isInstanceOf(ProtocolException.class).extracting("code").isEqualTo("bad-nonce");
   }
 
@@ -158,13 +160,20 @@ class DeviceCertificatesTest {
     old.put("nonce", Cic.nonce(oldCic));
     DeviceCertificates.Certificate oldCert = DeviceCertificates.create(device, google.token(old), oldCic);
     assertThatThrownBy(() -> DeviceCertificates.verify(oldCert, providers, both(),
-        new DeviceCertificates.Expectation(Cic.Purpose.ACCEPT, null, Duration.ofDays(7)), CLOCK))
-        .isInstanceOf(ProtocolException.class).extracting("code").isEqualTo("stale");
+        ACCEPT, CLOCK)).isInstanceOf(ProtocolException.class).extracting("code").isEqualTo("stale");
 
     assertThatThrownBy(() -> DeviceCertificates.verify(
         DeviceCertificates.create(device, google.token(googleClaims(cic)), cic), providers, both(),
-        new DeviceCertificates.Expectation(Cic.Purpose.ACCEPT, "rq_another_request", null), CLOCK))
+        new DeviceCertificates.Expectation(Cic.Purpose.ACCEPT, "rq_another_request", Duration.ofDays(7)), CLOCK))
         .isInstanceOf(ProtocolException.class).extracting("code").isEqualTo("wrong-context");
+
+    // A certificate made to accept a request is only ever checked against that request and an age.
+    assertThatThrownBy(() -> DeviceCertificates.Expectation.of(Cic.Purpose.ACCEPT))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new DeviceCertificates.Expectation(Cic.Purpose.RECONFIRM, "ch_0123456789abcdef", null))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new DeviceCertificates.Expectation(Cic.Purpose.ACCEPT, null, Duration.ofDays(7)))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
@@ -172,7 +181,7 @@ class DeviceCertificatesTest {
     ObjectNode cic = cic(Cic.Purpose.ACCEPT, "rq_0123456789abcdef");
     DeviceCertificates.Verified member = DeviceCertificates.verify(
         DeviceCertificates.create(device, entra.token(entraClaims(cic, TENANT)), cic), providers, both(),
-        DeviceCertificates.Expectation.of(Cic.Purpose.ACCEPT), CLOCK);
+        ACCEPT, CLOCK);
     assertThat(member.identity().accountKey()).isEqualTo("entra:" + TENANT + ":aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
     assertThat(member.identity().guest()).isFalse();
     assertThat(member.identity().relationTo("bob@acme.example", TENANT)).isEqualTo(VerifiedIdentity.Relation.INTERNAL);
@@ -182,7 +191,7 @@ class DeviceCertificatesTest {
     guestClaims.put("idp", "https://sts.windows.net/" + OTHER_TENANT + "/");
     DeviceCertificates.Verified guest = DeviceCertificates.verify(
         DeviceCertificates.create(device, entra.token(guestClaims), cic), providers, both(),
-        DeviceCertificates.Expectation.of(Cic.Purpose.ACCEPT), CLOCK);
+        ACCEPT, CLOCK);
     assertThat(guest.identity().guest()).isTrue();
     assertThat(guest.identity().relationTo("bob@acme.example", TENANT)).as("a guest is never internal")
         .isEqualTo(VerifiedIdentity.Relation.EXTERNAL);
@@ -192,14 +201,41 @@ class DeviceCertificatesTest {
     unverifiedDomain.remove("preferred_username");
     DeviceCertificates.Verified edov = DeviceCertificates.verify(
         DeviceCertificates.create(device, entra.token(unverifiedDomain), cic), providers, both(),
-        DeviceCertificates.Expectation.of(Cic.Purpose.ACCEPT), CLOCK);
+        ACCEPT, CLOCK);
     assertThat(edov.identity().emailVerified()).as("an email whose domain owner isn't verified").isFalse();
     assertThat(edov.identity().relationTo("bob@acme.example", TENANT)).isEqualTo(VerifiedIdentity.Relation.NO_MATCH);
 
     ObjectNode accountStatusGuest = entraClaims(cic, TENANT);
     accountStatusGuest.put("acct", 1);
     assertThat(DeviceCertificates.verify(DeviceCertificates.create(device, entra.token(accountStatusGuest), cic),
-        providers, both(), DeviceCertificates.Expectation.of(Cic.Purpose.ACCEPT), CLOCK).identity().guest()).isTrue();
+        providers, both(), ACCEPT, CLOCK).identity().guest()).isTrue();
+    ObjectNode accountStatusText = entraClaims(cic, TENANT);
+    accountStatusText.put("acct", "1");
+    assertThat(DeviceCertificates.verify(DeviceCertificates.create(device, entra.token(accountStatusText), cic),
+        providers, both(), ACCEPT, CLOCK).identity().guest()).as("an account status spelled as text").isTrue();
+    ObjectNode accountStatusMember = entraClaims(cic, TENANT);
+    accountStatusMember.put("acct", 0);
+    assertThat(DeviceCertificates.verify(DeviceCertificates.create(device, entra.token(accountStatusMember), cic),
+        providers, both(), ACCEPT, CLOCK).identity().guest()).isFalse();
+
+    // A member's user name is theirs in the tenant. A guest's user name is whatever the inviting tenant, or the
+    // provider it federates with, calls them: it vouches for no address.
+    ObjectNode memberByName = entraClaims(cic, TENANT);
+    memberByName.remove("email");
+    VerifiedIdentity named = DeviceCertificates.verify(DeviceCertificates.create(device, entra.token(memberByName),
+        cic), providers, both(), ACCEPT, CLOCK).identity();
+    assertThat(named.relationTo("bob@acme.example", TENANT)).isEqualTo(VerifiedIdentity.Relation.INTERNAL);
+    ObjectNode guestByName = entraClaims(cic, TENANT);
+    guestByName.remove("email");
+    guestByName.put("idp", "https://federation.example/saml");
+    guestByName.put("preferred_username", "victim@victimcorp.example");
+    VerifiedIdentity guestNamed = DeviceCertificates.verify(DeviceCertificates.create(device,
+        entra.token(guestByName), cic), providers, both(), ACCEPT, CLOCK).identity();
+    assertThat(guestNamed.guest()).isTrue();
+    assertThat(guestNamed.relationTo("victim@victimcorp.example", OTHER_TENANT))
+        .as("a guest's user name vouches for nothing").isEqualTo(VerifiedIdentity.Relation.NO_MATCH);
+    assertThat(guestNamed.ownOrganization()).as("a guest doesn't belong to the tenant").isNull();
+    assertThat(named.ownOrganization()).isEqualTo(TENANT);
   }
 
   @Test
@@ -214,7 +250,7 @@ class DeviceCertificatesTest {
     DeviceCertificates.Certificate consumer = DeviceCertificates.create(device,
         consumerKeys.token(entraClaims(cic, IdentityProvider.Entra.CONSUMER_TENANT)), cic);
     assertThatThrownBy(() -> DeviceCertificates.verify(consumer, providers, consumerKeys.source(),
-        DeviceCertificates.Expectation.of(Cic.Purpose.ACCEPT), CLOCK))
+        ACCEPT, CLOCK))
         .isInstanceOf(ProtocolException.class).extracting("code").isEqualTo("not-allowed");
   }
 
@@ -223,13 +259,40 @@ class DeviceCertificatesTest {
     ObjectNode cic = cic(Cic.Purpose.ENROLL, "ch_0123456789abcdef");
     ObjectNode consumer = googleClaims(cic);
     consumer.remove("hd");
-    consumer.put("email", "bob@gmail.example");
+    consumer.put("email", "bob@gmail.com");
     DeviceCertificates.Verified v = DeviceCertificates.verify(
         DeviceCertificates.create(device, google.token(consumer), cic), providers, both(),
         DeviceCertificates.Expectation.of(Cic.Purpose.ENROLL), CLOCK);
     assertThat(v.identity().organization()).isNull();
-    assertThat(v.identity().relationTo("bob@gmail.example", null)).isEqualTo(VerifiedIdentity.Relation.EXTERNAL);
-    assertThat(v.identity().relationTo("bob@gmail.example", "acme.example")).isEqualTo(VerifiedIdentity.Relation.EXTERNAL);
+    assertThat(v.identity().relationTo("bob@gmail.com", null)).isEqualTo(VerifiedIdentity.Relation.EXTERNAL);
+    assertThat(v.identity().relationTo("bob@gmail.com", "acme.example")).isEqualTo(VerifiedIdentity.Relation.EXTERNAL);
+
+    // Outside Workspace and gmail.com, Google only says the mailbox answered once, when the account was made.
+    ObjectNode elsewhere = googleClaims(cic);
+    elsewhere.remove("hd");
+    elsewhere.put("email", "bob@corp.example");
+    VerifiedIdentity once = DeviceCertificates.verify(DeviceCertificates.create(device, google.token(elsewhere), cic),
+        providers, both(), DeviceCertificates.Expectation.of(Cic.Purpose.ENROLL), CLOCK).identity();
+    assertThat(once.emailVerified()).isFalse();
+    assertThat(once.relationTo("bob@corp.example", null)).isEqualTo(VerifiedIdentity.Relation.NO_MATCH);
+
+    // What only labels a person never refuses their token: an empty or very long name, an empty domain.
+    ObjectNode odd = googleClaims(cic);
+    odd.put("name", "");
+    odd.put("hd", "");
+    VerifiedIdentity unnamed = DeviceCertificates.verify(DeviceCertificates.create(device, google.token(odd), cic),
+        providers, both(), DeviceCertificates.Expectation.of(Cic.Purpose.ENROLL), CLOCK).identity();
+    assertThat(unnamed.name()).isNull();
+    assertThat(unnamed.organization()).isNull();
+    ObjectNode longName = googleClaims(cic);
+    longName.put("name", "B".repeat(500));
+    assertThat(DeviceCertificates.verify(DeviceCertificates.create(device, google.token(longName), cic), providers,
+        both(), DeviceCertificates.Expectation.of(Cic.Purpose.ENROLL), CLOCK).identity().name()).hasSize(200);
+    ObjectNode notADomain = googleClaims(cic);
+    notADomain.put("hd", "acme example");
+    DeviceCertificates.Certificate bad = DeviceCertificates.create(device, google.token(notADomain), cic);
+    assertThatThrownBy(() -> DeviceCertificates.verify(bad, providers, both(),
+        DeviceCertificates.Expectation.of(Cic.Purpose.ENROLL), CLOCK)).isInstanceOf(ProtocolException.class);
 
     ObjectNode unverified = googleClaims(cic);
     unverified.put("email_verified", false);
@@ -240,8 +303,10 @@ class DeviceCertificatesTest {
   }
 
   private void expect(DeviceCertificates.Certificate cert, Cic.Purpose purpose, String code) {
-    assertThatThrownBy(() -> DeviceCertificates.verify(cert, providers, both(),
-        DeviceCertificates.Expectation.of(purpose), CLOCK))
+    DeviceCertificates.Expectation expected = purpose == Cic.Purpose.ENROLL
+        ? DeviceCertificates.Expectation.of(purpose)
+        : new DeviceCertificates.Expectation(purpose, "rq_0123456789abcdef", Duration.ofDays(7));
+    assertThatThrownBy(() -> DeviceCertificates.verify(cert, providers, both(), expected, CLOCK))
         .isInstanceOf(ProtocolException.class).extracting("code").isEqualTo(code);
   }
 }
