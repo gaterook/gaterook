@@ -74,7 +74,7 @@ public class TeamServiceClient {
 
   /** {@code POST /v1/auth/challenges}: a single-use challenge for an enrollment certificate. */
   public JsonNode challenge() {
-    return send("POST", "/v1/auth/challenges", TeamsJson.object(), null, null, false);
+    return send("POST", "/v1/auth/challenges", TeamsJson.object(), null, null, null, false);
   }
 
   /**
@@ -85,13 +85,21 @@ public class TeamServiceClient {
    * @throws Failure for any other answer
    */
   public JsonNode call(String method, String path, JsonNode body, DeviceKey key, String accessToken) {
-    return send(method, path, body, key, accessToken, true);
+    return send(method, path, body, key, accessToken, null, true);
+  }
+
+  /** {@link #call} with an {@code If-Match} precondition (the version of the object being changed). */
+  public JsonNode call(String method, String path, JsonNode body, DeviceKey key, String accessToken, String ifMatch) {
+    return send(method, path, body, key, accessToken, ifMatch, true);
   }
 
   private JsonNode send(String method, String path, JsonNode body, DeviceKey key, String accessToken,
-      boolean retryNonce) {
+      String ifMatch, boolean retryNonce) {
     URI uri = URI.create(config.serviceUrl() + path);
     HttpRequest.Builder b = HttpRequest.newBuilder(uri).timeout(TIMEOUT).header("Accept", "application/json");
+    if (ifMatch != null) {
+      b.header("If-Match", "\"" + ifMatch.replaceAll("[^A-Za-z0-9._-]", "") + "\"");
+    }
     String used = nonce.get();
     if (key != null) {
       b.header("DPoP", Dpop.create(key, method, uri, accessToken, used, clock.instant(), random));
@@ -123,7 +131,7 @@ public class TeamServiceClient {
     if (r.statusCode() == 401 && key != null && retryNonce
         && r.headers().firstValue("WWW-Authenticate").orElse("").contains("use_dpop_nonce")
         && !java.util.Objects.equals(used, nonce.get())) {
-      return send(method, path, body, key, accessToken, false);
+      return send(method, path, body, key, accessToken, ifMatch, false);
     }
     if (r.statusCode() / 100 != 2) {
       throw failure(r.statusCode(), bytes);

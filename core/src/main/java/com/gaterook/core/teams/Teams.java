@@ -19,9 +19,9 @@ import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 
 /**
- * Team features as the admin API uses them: who is signed in, signing in and out, the person's teams and devices.
- * Sharing (Mode R and Mode C) builds on this. Every answer of the Team Service is data: names and addresses are shown,
- * never trusted for a decision about keys or access.
+ * Team features as the admin API uses them: who is signed in, signing in and out, and the account's devices.
+ * Organizations live in {@link Organizations}; sharing (remote access and copies) builds on both. Every answer of the
+ * Team Service is data: names and addresses are shown, never trusted for a decision about keys or access.
  */
 @Service
 public class Teams {
@@ -38,13 +38,6 @@ public class Teams {
 
   /** One sign-in: {@code waiting}, {@code signed-in}, {@code failed}, {@code cancelled} or {@code expired}. */
   public record SignIn(String id, String state, String provider, String message, String email) {}
-
-  /** A member of a team. */
-  public record Member(String accountId, String name, String email, String role, String state) {}
-
-  /** A team the person belongs to, or one of their organization they may ask to join ({@code role} null). */
-  public record Team(String id, String name, String provider, String organization, String role,
-      List<Member> members) {}
 
   /** A device of the signed-in account. */
   public record Device(String id, String name, String platform, String appVersion, String state, Instant createdAt,
@@ -96,32 +89,6 @@ public class Teams {
     accounts.signOut(removeDevice);
   }
 
-  /** The person's teams and those of their organization they may ask to join. */
-  public List<Team> teams() {
-    JsonNode list = service(() -> accounts.call("GET", "/v1/teams", null));
-    List<Team> out = new ArrayList<>();
-    if (list != null && list.isArray()) {
-      list.forEach(t -> out.add(team(t)));
-    }
-    return out;
-  }
-
-  /** Creates a team of the person's organization; they become its owner. */
-  public Team createTeam(String name) {
-    String n = name == null ? "" : name.strip();
-    if (n.isEmpty() || n.length() > 80) {
-      throw ProblemException.unprocessable("Name needed", "Give the team a name of at most 80 characters.", "/name");
-    }
-    return team(service(() -> accounts.call("POST", "/v1/teams", TeamsJson.object().put("name", n))));
-  }
-
-  /** Asks to join a team of the person's organization; {@code true} when it joined at once. */
-  public boolean join(String teamId) {
-    JsonNode answer = service(() -> accounts.call("POST", "/v1/teams/" + segment(teamId) + "/join-requests",
-        TeamsJson.object()));
-    return answer != null && answer.has("id");
-  }
-
   /** The devices of the signed-in account. */
   public List<Device> devices() {
     JsonNode me = service(() -> accounts.call("GET", "/v1/me", null));
@@ -133,18 +100,6 @@ public class Teams {
           time(d, "createdAt"), time(d, "lastSeenAt"), current.equals(d.path("id").asString("")))));
     }
     return out;
-  }
-
-  private static Team team(JsonNode t) {
-    List<Member> members = new ArrayList<>();
-    if (t.path("members").isArray()) {
-      t.get("members").forEach(m -> members.add(new Member(m.path("account").path("id").asString(""),
-          m.path("account").path("name").asString(""), m.path("account").path("email").asString(""),
-          m.path("role").asString(""), m.path("state").asString(""))));
-    }
-    JsonNode role = t.get("role");
-    return new Team(t.path("id").asString(""), t.path("name").asString(""), t.path("provider").asString(""),
-        t.path("organization").asString(""), role == null || role.isNull() ? null : role.asString(""), members);
   }
 
   private static Instant time(JsonNode n, String name) {
@@ -159,7 +114,7 @@ public class Teams {
   /** A path segment of an id the service made: letters, digits, {@code _} and {@code -} only. */
   static String segment(String id) {
     if (id == null || !id.matches("[A-Za-z0-9_-]{1,64}")) {
-      throw ProblemException.notFound("Not found", "There is no such team.");
+      throw ProblemException.notFound("Not found", "There is no such organization, team or member.");
     }
     return id;
   }

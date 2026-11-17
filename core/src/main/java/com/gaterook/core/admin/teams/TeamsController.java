@@ -14,14 +14,14 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Team features (docs/teams.md §3, §13): the signed-in account, signing in with Google or Microsoft in the
- * person's browser, signing out, and the person's teams and devices. The renderer starts a sign-in and names it by its
+ * person's browser, signing out, and the account's devices. Companies, groups and their teams are in
+ * {@link OrganizationsController}. The renderer starts a sign-in and names it by its
  * id; Electron main asks {@code /internal/team-sign-ins/{id}/authorization} for the page and opens it.
  */
 @RestController
 @RegisterReflectionForBinding({Teams.Status.class, Teams.Account.class, Teams.ThisDevice.class, Teams.SignIn.class,
-    Teams.Team.class, Teams.Member.class, Teams.Device.class, TeamsController.StartSignIn.class,
-    TeamsController.SignOut.class, TeamsController.NewTeam.class, TeamsController.AuthorizationPage.class,
-    TeamsController.Joined.class})
+    Teams.Device.class, TeamsController.StartSignIn.class, TeamsController.SignOut.class,
+    TeamsController.AuthorizationPage.class})
 class TeamsController {
 
   /** {@code account}: {@code same} keeps this computer's key for the account it serves, {@code new} makes one. */
@@ -29,11 +29,7 @@ class TeamsController {
 
   record SignOut(Boolean removeDevice) {}
 
-  record NewTeam(String name) {}
-
   record AuthorizationPage(String url) {}
-
-  record Joined(boolean joined) {}
 
   private final Teams teams;
 
@@ -74,21 +70,6 @@ class TeamsController {
   ResponseEntity<Void> signOut(@RequestBody(required = false) SignOut request) {
     teams.signOut(request != null && Boolean.TRUE.equals(request.removeDevice()));
     return ResponseEntity.noContent().build();
-  }
-
-  @GetMapping("/api/teams")
-  List<Teams.Team> teams() {
-    return teams.teams();
-  }
-
-  @PostMapping("/api/teams")
-  ResponseEntity<Teams.Team> createTeam(@RequestBody NewTeam request) {
-    return ResponseEntity.status(HttpStatus.CREATED).body(teams.createTeam(request == null ? null : request.name()));
-  }
-
-  @PostMapping("/api/teams/{id}/join-requests")
-  Joined join(@PathVariable String id) {
-    return new Joined(teams.join(id));
   }
 
   @GetMapping("/api/teams/devices")

@@ -14,6 +14,7 @@ import tools.jackson.databind.node.ObjectNode;
 class StatementsTest {
 
   private static final SecureRandom RANDOM = new SecureRandom();
+  private static final String ORG = "og_acme_0001";
   private static final String TEAM = "tm_acme_0001";
 
   private final DeviceKey alice = DeviceKey.generate(RANDOM);
@@ -48,12 +49,13 @@ class StatementsTest {
     ObjectNode body = TeamsJson.object();
     body.put("grant", "gr_0123456789ab");
     body.put("until", 1795700000L);
-    Statements.Statement s = Statements.sign(alice, Statements.Type.LEASE, TEAM, body, Instant.ofEpochSecond(1795000000L),
-        RANDOM);
+    Statements.Statement s = Statements.sign(alice, Statements.Type.LEASE, ORG, TEAM, body,
+        Instant.ofEpochSecond(1795000000L), RANDOM);
 
     Statements.Statement v = Statements.verify(s.jws(), Statements.Type.LEASE, pins);
     assertThat(v.signer()).isEqualTo(alice.id());
     assertThat(v.payload().get("grant").stringValue()).isEqualTo("gr_0123456789ab");
+    assertThat(v.org()).isEqualTo(ORG);
     assertThat(v.team()).isEqualTo(TEAM);
     assertThat(v.issuedAt()).isEqualTo(Instant.ofEpochSecond(1795000000L));
 
@@ -67,12 +69,13 @@ class StatementsTest {
 
   @Test
   void aChangedPayloadHeaderOrSignatureIsRefused() {
-    Statements.Statement s = Statements.sign(alice, Statements.Type.REVOCATION, TEAM, TeamsJson.object(),
+    Statements.Statement s = Statements.sign(alice, Statements.Type.REVOCATION, ORG, null, TeamsJson.object(),
         Instant.now(), RANDOM);
+    assertThat(s.team()).as("a statement about the whole organization").isNull();
     String[] parts = s.jws().split("\\.");
 
     ObjectNode payload = TeamsJson.parseObject(B64.decode(parts[1], 4096, "p"), 4096, "p");
-    payload.put("team", "tm_other_0001");
+    payload.put("org", "og_other_0001");
     String changedPayload = parts[0] + "." + B64.encode(Jcs.bytes(payload)) + "." + parts[2];
     assertThatThrownBy(() -> Statements.verify(changedPayload, Statements.Type.REVOCATION, pins))
         .isInstanceOf(ProtocolException.class);
@@ -104,7 +107,7 @@ class StatementsTest {
   @Test
   void aPayloadOutsideCanonicalFormIsRefusedEvenWhenSigned() {
     String payload = "{\"type\":\"receipt\",\"v\":1,\"id\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"iat\":1795000000,"
-        + "\"team\":\"tm_acme_0001\"}";
+        + "\"org\":\"og_acme_0001\"}";
     String jws = Jws.sign(alice, Statements.Type.RECEIPT.typ(), payload.getBytes(StandardCharsets.UTF_8));
     assertThatThrownBy(() -> Statements.verify(jws, Statements.Type.RECEIPT, pins))
         .isInstanceOf(ProtocolException.class).hasMessageContaining("canonical");
@@ -114,7 +117,11 @@ class StatementsTest {
   void theBodyCantSetTheReservedMembers() {
     ObjectNode body = TeamsJson.object();
     body.put("team", "tm_other_0001");
-    assertThatThrownBy(() -> Statements.sign(alice, Statements.Type.OFFER, TEAM, body, Instant.now(), RANDOM))
+    assertThatThrownBy(() -> Statements.sign(alice, Statements.Type.OFFER, ORG, null, body, Instant.now(), RANDOM))
+        .isInstanceOf(IllegalArgumentException.class);
+    ObjectNode org = TeamsJson.object();
+    org.put("org", "og_other_0001");
+    assertThatThrownBy(() -> Statements.sign(alice, Statements.Type.OFFER, ORG, TEAM, org, Instant.now(), RANDOM))
         .isInstanceOf(IllegalArgumentException.class);
   }
 

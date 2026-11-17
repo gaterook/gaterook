@@ -26,7 +26,7 @@ A credential that a program uses on a computer can be extracted by the person wh
 GateRook is a native public client of Google and Microsoft (RFC 8252): the system browser, a loopback redirect to a one-time listener on `127.0.0.1` (Google) or `localhost` with path `/callback` (Entra), PKCE with `S256`, a random `state` and the ID token's `nonce`. The renderer names a sign-in by its id only; Electron main asks the core for its page (`GET /internal/team-sign-ins/{id}/authorization`) and opens it. The listener answers one request on its path and Host only, with a page that sets no referrer and allows no script.
 
 - Accounts are found by the identity provider's key (Google `sub`; Entra `tid` and `oid`), never by email.
-- Google accounts must carry `hd` to create or join teams; an Entra account must be a member of its tenant (guests are refused for teams), and the consumer tenant is refused.
+- A company needs a work account: Google Workspace (`hd`) or an Entra tenant member. Personal Google accounts can create and join groups. Microsoft consumer accounts are refused.
 - Entra's registration sets `removeUnverifiedEmailClaim`; addresses are compared after normalization (trimmed, lowercased, IDNA ASCII domain).
 - A sign-in of another account on the same home gets a new device key; one key never serves two accounts. Signing in again as the account the key serves keeps it. Signing out ends the session, deletes the identity provider's refresh token (revoked at Google) and keeps the device key unless the person removes this device.
 
@@ -46,11 +46,23 @@ A verified (account, device) pair is **pinned** with the time it was first verif
 
 Enrollment sends the `enroll` certificate whose context is a single-use challenge, with a DPoP proof (RFC 9449) of the same key and a few facts about the device (a short name, the platform, the GateRook version, the key class, whether the master key is protected by the OS). Every later request carries the access token and a DPoP proof with `ath`; a `use_dpop_nonce` answer is retried once with the server's nonce. The access token lives in memory only; the refresh token is sealed like the device key and rotates on every use, single-flight, since a refresh token used twice ends the session. Before the service's revalidation deadline the core asks the identity provider for a fresh ID token and sends it; when the provider refuses, the person signs in again.
 
-## 6. Sharing: offers, invitations, requests and approvals
+## 6. Organizations, teams and sharing
 
-1. The source creates an **offer** (signed by the source's device): the share id, mode, environment, title, invitees and expiry. The Team Service emails each invitee, with one text for people who already use team features and another for new people. Emails carry no secret and no connection detail, and accept nothing by themselves.
-2. The invitee accepts in GateRook and confirms their identity: an **access request** signed by their device, with an `accept` certificate whose context is the request's id. Only an identity of the source's organization, not a guest, whose verified email (or Entra user name) matches the invited address can accept.
-3. The source's GateRook verifies the certificate and the request itself, pins the device, and shows the person, organization, device and security code. The source approves with user verification: an **approval** signed by the source's origin device, naming the recipient device and, for remote access, the catalog's hash.
+**Organizations** are administered in the app (Team › Organization):
+
+- A **company** is bound to one or more Google Workspace domains or Entra tenants, its **sources**. Its creator's domain or tenant is the first; an admin binds another while signed in with an account of it. Accounts of a source may ask to join or be invited; other addresses only when the admins turn on **external members**.
+- A **group** is created by anyone signed in and admits invited addresses only.
+- An organization has many **teams**, whose members are organization members. A person may belong to any number of organizations and teams.
+- Roles: an organization's owners (delete it, manage owners), admins (members, roles, invitations, join requests, teams, sources, external members, policy, share metadata, the audit log, members' devices) and members; team admins manage their team's membership.
+- **Policy** belongs to the organization; a team may override it with stricter values only. Removing a member takes a member-removal statement signed by the admin's device, and ends their grants in the organization.
+
+**Sharing:**
+
+1. The source creates an **offer** (signed by the source's device) in an organization and optionally one team: the share id, mode, environment, title, invitees (each marked internal or external), the update rule and the expiry. The Team Service emails each invitee, with one text for people who already use team features and another for new people. Emails carry no secret and no connection detail, and accept nothing by themselves.
+2. The invitee accepts in GateRook and confirms their identity: an **access request** signed by their device, with an `accept` certificate whose context is the request's id. The identity provider must vouch for the invited address (a verified email, or Entra's user name).
+3. The source's GateRook verifies the certificate and the request itself, pins the device, and sorts the recipient: **internal** only when their verified Workspace domain or Entra tenant equals the source's **own** and they are no guest; everyone else is **external**, approved only when the signed offer named that address as external and the policy allows external recipients in the share's environment. A binding the Team Service reports never widens who is internal. The source sees the person, organization, device, security code and the External mark, and approves with user verification: an **approval** signed by the source's origin device, naming the recipient device and, for remote access, the catalog's hash.
+
+**Shares follow the endpoint.** The host's core watches the shared endpoint, its connections and their secrets; a change becomes a new share version a few seconds later, signed by the host's device, sent over live peer sessions and announced through the Team Service to recipients that are offline. In remote access, removals, stricter modes, changed descriptions and changed settings or secrets apply at once (nothing about credentials travels). In a copy, rotated secrets, removals, stricter modes and changed addresses that stay in the same reach category (public internet, private network, this computer, SSH tunnel) apply at once; a change of reach category, new recipient-bound items and relaxed transport security wait for the recipient's review. New tools and connections, and looser modes, follow the share's update rule: automatically outside production by default, otherwise after the host confirms with user verification. A loosened mode never passes the share's ceiling for teammates.
 
 ## 7. Remote access
 
@@ -74,7 +86,7 @@ GSP/1 is a three-message handshake (`hello`, `reply`, `finish`) that authenticat
 
 ## 11. Signed statements and cryptography
 
-Statements are compact JWS with ES256 only, a protected header of exactly `alg`, `kid` (the device id) and `typ` (`gaterook-<type>+jws`), and a payload in JCS (RFC 8785) form with integers only, checked to be canonical. Types: offer, access request, approval, catalog, package, lease, revocation, receipt, window, device revocation, member removal. Every payload carries `v`, `id`, `type`, `iat` and the team. JSON is parsed strictly: duplicate members, unknown members, depth over 32 and oversized documents are refused.
+Statements are compact JWS with ES256 only, a protected header of exactly `alg`, `kid` (the device id) and `typ` (`gaterook-<type>+jws`), and a payload in JCS (RFC 8785) form with integers only, checked to be canonical. Types: offer, access request, approval, catalog, package, lease, revocation, receipt, window, device revocation, member removal. Every payload carries `v`, `id`, `type`, `iat`, the organization (`org`) and, when it concerns one team, `team`. JSON is parsed strictly: duplicate members, unknown members, depth over 32 and oversized documents are refused.
 
 ## 12. Configuration
 
@@ -96,7 +108,13 @@ A provider without a client id is not offered. Team features use the system's pr
 | `GET` / `DELETE /api/teams/sign-ins/{id}` | Its state; cancel |
 | `GET /internal/team-sign-ins/{id}/authorization` | Electron main: the page to open |
 | `POST /api/teams/sign-out` `{removeDevice}` | Signs out |
-| `GET /api/teams`, `POST /api/teams`, `POST /api/teams/{id}/join-requests` | Teams |
+| `GET` / `POST /api/orgs`, `GET` / `PATCH` / `DELETE /api/orgs/{org}` | Companies and groups (`PATCH` with `If-Match`) |
+| `POST /api/orgs/{org}/sources`, `DELETE /api/orgs/{org}/sources/{source}` | A company's domains and tenants |
+| `POST /api/orgs/{org}/invitations`, `PATCH` / `DELETE /api/orgs/{org}/members/{account}`, `POST /api/orgs/{org}/leave` | Members and roles |
+| `POST` / `GET /api/orgs/{org}/join-requests`, `POST /api/org-join-requests/{id}/decision` | Requests to join a company |
+| `GET /api/org-invitations`, `POST /api/org-invitations/{id}/acceptance` / `decline` | The person's invitations |
+| `POST /api/orgs/{org}/teams`, `PATCH` / `DELETE /api/orgs/{org}/teams/{team}`, `PUT` / `DELETE /api/orgs/{org}/teams/{team}/members/{account}` | Teams |
+| `GET` / `PUT /api/orgs/{org}/policy`, `GET` / `PUT /api/orgs/{org}/teams/{team}/policy`, `GET /api/orgs/{org}/audit` | Policy and the audit log |
 | `GET /api/teams/devices` | The account's devices |
 
 A sign-in's progress also arrives as `team.sign-in` events on `/api/events`.

@@ -141,16 +141,21 @@ public class TeamAccounts implements DisposableBean {
    * @throws TeamServiceClient.Failure for the service's answers; {@code 401} when nobody is signed in
    */
   public JsonNode call(String method, String path, JsonNode body) {
+    return call(method, path, body, null);
+  }
+
+  /** {@link #call} with an {@code If-Match} precondition, or none when {@code ifMatch} is {@code null}. */
+  public JsonNode call(String method, String path, JsonNode body, String ifMatch) {
     String token = accessToken(false);
     DeviceKey key = key();
     try {
-      return client.call(method, path, body, key, token);
+      return client.call(method, path, body, key, token, ifMatch);
     } catch (TeamServiceClient.Failure f) {
       // An access token the service no longer takes (expired early, keys rotated): one refresh, one retry.
       if (!f.sessionEnded() || f.code().equals("session-revoked")) {
         throw f;
       }
-      return client.call(method, path, body, key, accessToken(true));
+      return client.call(method, path, body, key, accessToken(true), ifMatch);
     }
   }
 

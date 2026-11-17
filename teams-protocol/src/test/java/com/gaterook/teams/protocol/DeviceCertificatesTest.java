@@ -85,8 +85,9 @@ class DeviceCertificatesTest {
     assertThat(v.identity().accountKey()).isEqualTo("google:110169484474386276334");
     assertThat(v.identity().organization()).isEqualTo("acme.example");
     assertThat(v.identity().email()).isEqualTo("bob@acme.example");
-    assertThat(v.identity().matchesInvitation("BOB@acme.example", "acme.example")).isTrue();
-    assertThat(v.identity().matchesInvitation("bob@acme.example", "other.example")).isFalse();
+    assertThat(v.identity().relationTo("BOB@acme.example", "acme.example")).isEqualTo(VerifiedIdentity.Relation.INTERNAL);
+    assertThat(v.identity().relationTo("bob@acme.example", "other.example")).isEqualTo(VerifiedIdentity.Relation.EXTERNAL);
+    assertThat(v.identity().relationTo("robert@acme.example", "acme.example")).isEqualTo(VerifiedIdentity.Relation.NO_MATCH);
     assertThat(v.hash()).isEqualTo(cert.hash());
   }
 
@@ -174,8 +175,8 @@ class DeviceCertificatesTest {
         DeviceCertificates.Expectation.of(Cic.Purpose.ACCEPT), CLOCK);
     assertThat(member.identity().accountKey()).isEqualTo("entra:" + TENANT + ":aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
     assertThat(member.identity().guest()).isFalse();
-    assertThat(member.identity().matchesInvitation("bob@acme.example", TENANT)).isTrue();
-    assertThat(member.identity().matchesInvitation("bob@acme.example", OTHER_TENANT)).isFalse();
+    assertThat(member.identity().relationTo("bob@acme.example", TENANT)).isEqualTo(VerifiedIdentity.Relation.INTERNAL);
+    assertThat(member.identity().relationTo("bob@acme.example", OTHER_TENANT)).isEqualTo(VerifiedIdentity.Relation.EXTERNAL);
 
     ObjectNode guestClaims = entraClaims(cic, TENANT);
     guestClaims.put("idp", "https://sts.windows.net/" + OTHER_TENANT + "/");
@@ -183,7 +184,8 @@ class DeviceCertificatesTest {
         DeviceCertificates.create(device, entra.token(guestClaims), cic), providers, both(),
         DeviceCertificates.Expectation.of(Cic.Purpose.ACCEPT), CLOCK);
     assertThat(guest.identity().guest()).isTrue();
-    assertThat(guest.identity().matchesInvitation("bob@acme.example", TENANT)).isFalse();
+    assertThat(guest.identity().relationTo("bob@acme.example", TENANT)).as("a guest is never internal")
+        .isEqualTo(VerifiedIdentity.Relation.EXTERNAL);
 
     ObjectNode accountStatusGuest = entraClaims(cic, TENANT);
     accountStatusGuest.put("acct", 1);
@@ -217,14 +219,15 @@ class DeviceCertificatesTest {
         DeviceCertificates.create(device, google.token(consumer), cic), providers, both(),
         DeviceCertificates.Expectation.of(Cic.Purpose.ENROLL), CLOCK);
     assertThat(v.identity().organization()).isNull();
-    assertThat(v.identity().matchesInvitation("bob@gmail.example", null)).isFalse();
+    assertThat(v.identity().relationTo("bob@gmail.example", null)).isEqualTo(VerifiedIdentity.Relation.EXTERNAL);
+    assertThat(v.identity().relationTo("bob@gmail.example", "acme.example")).isEqualTo(VerifiedIdentity.Relation.EXTERNAL);
 
     ObjectNode unverified = googleClaims(cic);
     unverified.put("email_verified", false);
     DeviceCertificates.Verified u = DeviceCertificates.verify(
         DeviceCertificates.create(device, google.token(unverified), cic), providers, both(),
         DeviceCertificates.Expectation.of(Cic.Purpose.ENROLL), CLOCK);
-    assertThat(u.identity().matchesInvitation("bob@acme.example", "acme.example")).isFalse();
+    assertThat(u.identity().relationTo("bob@acme.example", "acme.example")).isEqualTo(VerifiedIdentity.Relation.NO_MATCH);
   }
 
   private void expect(DeviceCertificates.Certificate cert, Cic.Purpose purpose, String code) {

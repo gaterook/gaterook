@@ -8,14 +8,14 @@ import java.util.function.Function;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Signed statements (docs/teams.md §11): a JCS payload with {@code v}, {@code id}, {@code type}, {@code iat} and
- * {@code team}, signed by a device as a compact JWS whose {@code typ} names the type. A verifier states the type it
- * expects and resolves the signer's key from its own pins; a statement of another type, or one whose header and
- * payload disagree, is refused.
+ * Signed statements (docs/teams.md §11): a JCS payload with {@code v}, {@code id}, {@code type}, {@code iat}, the
+ * organization it belongs to ({@code org}) and, when it concerns one team, {@code team}, signed by a device as a
+ * compact JWS whose {@code typ} names the type. A verifier states the type it expects and resolves the signer's key
+ * from its own pins; a statement of another type, or one whose header and payload disagree, is refused.
  */
 public final class Statements {
 
-  /** Largest statement, as a compact JWS (spec N7). */
+  /** Largest statement, as a compact JWS (docs/teams.md §11). */
   public static final int MAX_CHARS = 16 * 1024;
 
   /** The statement types of docs/teams.md §11. */
@@ -63,25 +63,34 @@ public final class Statements {
       return Instant.ofEpochSecond(payload.get("iat").longValue());
     }
 
+    public String org() {
+      return payload.get("org").stringValue();
+    }
+
+    /** The team the statement concerns, or {@code null} for the whole organization. */
     public String team() {
-      return payload.get("team").stringValue();
+      return payload.has("team") ? payload.get("team").stringValue() : null;
     }
   }
 
   private Statements() {}
 
   /**
-   * Signs {@code body} as a statement of {@code type}. The body must not set {@code v}, {@code id}, {@code type},
-   * {@code iat} or {@code team}; they are added here.
+   * Signs {@code body} as a statement of {@code type} in organization {@code org}, about team {@code team} or, when it
+   * is {@code null}, the whole organization. The body must not set {@code v}, {@code id}, {@code type}, {@code iat},
+   * {@code org} or {@code team}; they are added here.
    */
-  public static Statement sign(DeviceKey key, Type type, String team, ObjectNode body, Instant now,
+  public static Statement sign(DeviceKey key, Type type, String org, String team, ObjectNode body, Instant now,
       SecureRandom random) {
-    for (String reserved : new String[] {"v", "id", "type", "iat", "team"}) {
+    for (String reserved : new String[] {"v", "id", "type", "iat", "org", "team"}) {
       if (body.has(reserved)) {
         throw new IllegalArgumentException("The statement body sets the reserved member " + reserved);
       }
     }
-    if (!TeamsJson.isId(team)) {
+    if (!TeamsJson.isId(org)) {
+      throw new IllegalArgumentException("Not an organization id: " + org);
+    }
+    if (team != null && !TeamsJson.isId(team)) {
       throw new IllegalArgumentException("Not a team id: " + team);
     }
     ObjectNode payload = body.deepCopy();
@@ -91,7 +100,10 @@ public final class Statements {
     payload.put("id", B64.encode(id));
     payload.put("type", type.wire());
     payload.put("iat", now.getEpochSecond());
-    payload.put("team", team);
+    payload.put("org", org);
+    if (team != null) {
+      payload.put("team", team);
+    }
     String jws = Jws.sign(key, type.typ(), Jcs.bytes(payload));
     if (jws.length() > MAX_CHARS) {
       throw new IllegalArgumentException("The statement is larger than " + MAX_CHARS + " characters");
@@ -124,7 +136,10 @@ public final class Statements {
     if (TeamsJson.integer(payload, "iat", "The statement") <= 0) {
       throw new ProtocolException("malformed", "The statement has no issue time");
     }
-    TeamsJson.id(payload, "team", "The statement");
+    TeamsJson.id(payload, "org", "The statement");
+    if (payload.has("team")) {
+      TeamsJson.id(payload, "team", "The statement");
+    }
     if (!Arrays.equals(parsed.payload(), Jcs.bytes(payload))) {
       throw new ProtocolException("malformed", "The statement payload is not in canonical form");
     }

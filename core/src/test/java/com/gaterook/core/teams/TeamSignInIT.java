@@ -16,6 +16,7 @@ import com.gaterook.teams.protocol.IdTokens;
 import com.gaterook.teams.protocol.IdentityProvider;
 import com.gaterook.teams.protocol.Jcs;
 import com.gaterook.teams.protocol.ProtocolException;
+import com.gaterook.teams.protocol.Statements;
 import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.TestCore;
 import java.math.BigInteger;
@@ -72,6 +73,10 @@ class TeamSignInIT {
   private final List<String> problems = new CopyOnWriteArrayList<>();
   private final AtomicInteger sessions = new AtomicInteger();
   private final AtomicInteger signOuts = new AtomicInteger();
+  private final Map<String, ObjectNode> orgs = new java.util.concurrent.ConcurrentHashMap<>();
+  private final Map<String, java.security.interfaces.ECPublicKey> deviceKeys =
+      new java.util.concurrent.ConcurrentHashMap<>();
+  private final List<String> removals = new CopyOnWriteArrayList<>();
 
   @BeforeEach
   void start() throws Exception {
@@ -130,7 +135,7 @@ class TeamSignInIT {
       assertThat(new String(idpRefresh, StandardCharsets.ISO_8859_1)).doesNotContain("idp-refresh");
 
       // A call carries the access token and a DPoP proof of the device key (checked by the fake service).
-      assertThat(teams.teams()).extracting(Teams.Team::name).containsExactly("Platform");
+      assertThat(core.bean(Organizations.class).list()).extracting(Organizations.Org::name).containsExactly("Acme");
       assertThat(problems).isEmpty();
 
       teams.signOut(false);
@@ -138,7 +143,8 @@ class TeamSignInIT {
       assertThat(teams.status().account()).isNull();
       assertThat(teams.status().device().accountLabel()).as("the key stays for this account")
           .isEqualTo("alice@acme.test");
-      assertThatThrownBy(teams::teams).isInstanceOf(ProblemException.class).hasMessageContaining("Sign in");
+      assertThatThrownBy(() -> core.bean(Organizations.class).list()).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("Sign in");
 
       // The same account again keeps the device; another account gets a new key.
       signIn(teams, true);
@@ -173,6 +179,45 @@ class TeamSignInIT {
       assertThat(other.message()).contains("mallory@acme.test").contains("another account");
       assertThat(sessions.get()).as("never enrolled with the other account's key").isEqualTo(1);
       assertThat(teams.status().account()).isNull();
+    }
+  }
+
+  @Test
+  void administersACompanyFromTheApp() throws Exception {
+    try (TestCore core = start("team-orgs")) {
+      Teams teams = core.bean(Teams.class);
+      Organizations orgs = core.bean(Organizations.class);
+      signIn(teams, false);
+      Organizations.Org acme = orgs.create("Acme", "company");
+      assertThat(acme.kind()).isEqualTo("company");
+      assertThat(acme.role()).isEqualTo("owner");
+      assertThat(acme.sources()).extracting(Organizations.Source::domain).containsExactly("acme.test");
+      assertThatThrownBy(() -> orgs.create("Acme", "club")).isInstanceOf(ProblemException.class);
+
+      Organizations.Team platform = orgs.createTeam(acme.id(), "Platform");
+      orgs.createTeam(acme.id(), "Data");
+      assertThat(orgs.get(acme.id()).teams()).extracting(Organizations.Team::name)
+          .containsExactly("Platform", "Data");
+      assertThat(platform.org()).isEqualTo(acme.id());
+
+      orgs.invite(acme.id(), List.of(" Bob@Acme.test ", "carol@partner.test"), "member");
+      Organizations.Org invited = orgs.get(acme.id());
+      assertThat(invited.members()).extracting(m -> m.person().email())
+          .contains("bob@acme.test", "carol@partner.test");
+      assertThat(invited.members()).filteredOn(Organizations.Member::external).extracting(m -> m.person().email())
+          .containsExactly("carol@partner.test");
+      assertThatThrownBy(() -> orgs.invite(acme.id(), List.of("not an address"), "member"))
+          .isInstanceOf(ProblemException.class);
+
+      assertThat(orgs.update(acme.id(), null, true, acme.version()).allowExternal()).isTrue();
+      assertThatThrownBy(() -> orgs.update(acme.id(), null, false, acme.version()))
+          .as("a stale version").isInstanceOf(ProblemException.class);
+
+      orgs.removeMember(acme.id(), "ac_bobacmetest");
+      assertThat(removals).containsExactly("ac_bobacmetest");
+      assertThat(orgs.get(acme.id()).members()).extracting(m -> m.person().email())
+          .doesNotContain("bob@acme.test");
+      assertThat(problems).isEmpty();
     }
   }
 
@@ -287,6 +332,7 @@ class TeamSignInIT {
         throw new IllegalStateException("no platform");
       }
       enrolled.add(v.deviceId());
+      deviceKeys.put(v.deviceId(), v.deviceKey());
       sessions.incrementAndGet();
       ObjectNode answer = TeamsJson.object();
       answer.set("session", tokens(1));
@@ -304,12 +350,79 @@ class TeamSignInIT {
       return json(401, TeamsJson.object().put("code", "unauthorized").put("title", "Unauthorized"));
     }
     Dpop.verify(r.getHeaders().get("DPoP"), method, url, token.substring(5), null, Instant.now());
-    if (method.equals("GET") && target.equals("/v1/teams")) {
+    if (method.equals("GET") && target.equals("/v1/orgs")) {
       ArrayNode list = TeamsJson.MAPPER.createArrayNode();
-      list.addObject().put("id", "tm_platform").put("name", "Platform").put("provider", "test")
-          .put("organization", "acme.test").put("role", "owner");
+      orgs.values().forEach(list::add);
+      if (list.isEmpty()) {
+        list.addObject().put("id", "og_acme").put("kind", "company").put("name", "Acme").put("role", "owner");
+      }
       return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
           .body(list.toString()).build();
+    }
+    if (method.equals("POST") && target.equals("/v1/orgs")) {
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      ObjectNode org = TeamsJson.object().put("id", String.format("og_%022d", orgs.size() + 1))
+          .put("kind", body.get("kind").asString()).put("name", body.get("name").asString()).put("role", "owner").put("allowExternal", false)
+          .put("version", "1");
+      org.putArray("sources").addObject().put("id", "src_1").put("provider", "test").put("domain", "acme.test");
+      org.putArray("members").addObject().put("role", "owner").put("external", false).put("state", "active")
+          .set("account", TeamsJson.object().put("id", "ac_test_alice").put("name", "alice")
+              .put("email", "alice@acme.test"));
+      org.putArray("teams");
+      orgs.put(org.get("id").asString(), org);
+      return json(201, org);
+    }
+    if (target.matches("/v1/orgs/og_\\d{22}")) {
+      ObjectNode org = orgs.get(target.substring("/v1/orgs/".length()));
+      if (method.equals("PATCH")) {
+        if (!("\"" + org.get("version").asString() + "\"").equals(r.getHeaders().get("If-Match"))) {
+          return json(412, TeamsJson.object().put("code", "conflict").put("title", "Changed meanwhile"));
+        }
+        JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+        if (body.has("allowExternal")) {
+          org.put("allowExternal", body.get("allowExternal").asBoolean());
+        }
+        org.put("version", String.valueOf(Long.parseLong(org.get("version").asString()) + 1));
+      }
+      return json(200, org);
+    }
+    if (method.equals("POST") && target.matches("/v1/orgs/og_\\d{22}/teams")) {
+      ObjectNode org = orgs.get(target.split("/")[3]);
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      ObjectNode team = TeamsJson.object().put("id", String.format("tm_%022d", org.get("teams").size()))
+          .put("org", org.get("id")
+          .asString()).put("name", body.get("name").asString()).put("role", "admin");
+      team.putArray("members");
+      ((ArrayNode) org.get("teams")).add(team);
+      return json(201, team);
+    }
+    if (method.equals("POST") && target.matches("/v1/orgs/og_\\d{22}/invitations")) {
+      ObjectNode org = orgs.get(target.split("/")[3]);
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      for (JsonNode a : body.get("addresses")) {
+        ((ArrayNode) org.get("members")).addObject().put("role", body.get("role").asString()).put("external",
+            !a.asString().endsWith("@acme.test")).put("state", "active").set("account", TeamsJson.object()
+                .put("id", "ac_" + a.asString().replaceAll("[^a-z]", "")).put("email", a.asString()));
+      }
+      return new MockResponse.Builder().code(201).build();
+    }
+    if (method.equals("DELETE") && target.matches("/v1/orgs/og_\\d{22}/members/ac_\\w+")) {
+      String[] parts = target.split("/");
+      ObjectNode org = orgs.get(parts[3]);
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      Statements.Statement removal = Statements.verify(body.get("statement").asString(),
+          Statements.Type.MEMBER_REMOVAL, id -> deviceKeys.get(id));
+      if (!removal.org().equals(parts[3]) || !removal.payload().get("member").asString().equals(parts[5])) {
+        throw new IllegalStateException("the removal statement names another member");
+      }
+      removals.add(removal.payload().get("member").asString());
+      ArrayNode members = (ArrayNode) org.get("members");
+      for (int i = members.size() - 1; i >= 0; i--) {
+        if (members.get(i).path("account").path("id").asString("").equals(parts[5])) {
+          members.remove(i);
+        }
+      }
+      return new MockResponse.Builder().code(204).build();
     }
     if (method.equals("DELETE") && target.equals("/v1/auth/sessions/current")) {
       signOuts.incrementAndGet();
