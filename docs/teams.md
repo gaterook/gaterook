@@ -95,8 +95,8 @@ Statements are compact JWS with ES256 only, a protected header of exactly `alg`,
 | Property | Meaning |
 | --- | --- |
 | `gateway.teams.url` | The Team Service (default `https://teams.gaterook.com`) |
-| `gateway.teams.google.client-id`, `gateway.teams.google.client-secret` | GateRook's Google desktop client; Google's desktop client secret is not confidential by design |
-| `gateway.teams.entra.client-id` | GateRook's multi-tenant Entra application |
+| `gateway.teams.google.client-id`, `gateway.teams.google.client-secret` | GateRook's Google desktop client. The client id is built in; Google requires the secret at its token endpoint even for desktop apps and calls it not confidential there, but a build supplies it rather than the source. Without it, Google sign-in isn't offered, while Google certificates of teammates still verify |
+| `gateway.teams.entra.client-id` | GateRook's multitenant Entra application (built in) |
 | `gateway.teams.test.*` | A fixed identity provider for development and tests (`enabled`, `issuer`, `client-id`, `key-set`, `authorize`, `token`); never set in releases |
 
 A provider without a client id is not offered. Team features use the system's proxy settings for the Team Service and the identity providers, follow no redirects, and send nothing about the computer beyond the facts listed in section 5.
