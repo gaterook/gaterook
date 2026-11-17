@@ -134,7 +134,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -215,6 +215,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -486,6 +510,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -617,7 +710,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -698,6 +791,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -958,6 +1075,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -1075,7 +1261,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -1156,6 +1342,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -1401,6 +1611,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -1531,7 +1810,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -1612,6 +1891,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -1863,6 +2166,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -2314,7 +2686,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -2395,6 +2767,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -2635,6 +3031,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -2779,7 +3244,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -2860,6 +3325,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -3127,6 +3616,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -4418,7 +4976,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -4499,6 +5057,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -4729,6 +5311,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -5915,7 +6566,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -5996,6 +6647,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -6225,6 +6900,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -6418,7 +7162,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -6499,6 +7243,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -6735,6 +7503,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -6905,7 +7742,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -6986,6 +7823,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -7194,6 +8055,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -7371,7 +8301,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -7452,6 +8382,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -7660,6 +8614,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -7787,7 +8810,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -7868,6 +8891,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -8076,6 +9123,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -8226,7 +9342,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -8307,6 +9423,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -8515,6 +9655,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -8699,7 +9908,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -8780,6 +9989,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -8988,6 +10221,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -9063,7 +10365,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -9144,6 +10446,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -9352,6 +10678,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -11544,7 +12939,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -11625,6 +13020,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -11819,6 +13238,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -12208,7 +13696,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -12289,6 +13777,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -12594,6 +14106,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -12767,7 +14348,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(port|username|credentials|hostKeys|legacyAlgorithms)$": {}
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
         },
         "allOf": [
           {
@@ -12848,6 +14429,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                       "x-widget": "textarea",
                       "maxLength": 64000,
                       "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
                     }
                   }
                 },
@@ -13043,6 +14648,75 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         ],
         "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network"
+              ],
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
       }
     }
   },
@@ -15177,6 +16851,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -15226,6 +16903,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ],
       "/advanced": [
@@ -15763,6 +17451,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/sshTunnel/legacyAlgorithms",
         "kind": "checkbox",
         "title": "Allow legacy SSH algorithms",
@@ -16022,6 +17789,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -16071,6 +17841,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ],
       "/advanced": [
@@ -16605,6 +18386,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/sshTunnel/legacyAlgorithms",
         "kind": "checkbox",
         "title": "Allow legacy SSH algorithms",
@@ -16841,6 +18701,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -16890,6 +18753,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ],
       "/advanced": [
@@ -17405,6 +19279,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/sshTunnel/legacyAlgorithms",
         "kind": "checkbox",
         "title": "Allow legacy SSH algorithms",
@@ -17624,6 +19577,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -17673,6 +19629,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ],
       "/advanced": [
@@ -18196,6 +20163,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "options": [],
         "when": [
           "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
         ],
         "multiline": false,
         "envDefault": {},
@@ -18840,6 +20886,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -18889,6 +20938,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ],
       "/advanced": [
@@ -19471,6 +21531,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/sshTunnel/legacyAlgorithms",
         "kind": "checkbox",
         "title": "Allow legacy SSH algorithms",
@@ -19740,6 +21879,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -19789,6 +21931,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ],
       "/advanced": [
@@ -20312,6 +22465,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "options": [],
         "when": [
           "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
         ],
         "multiline": false,
         "envDefault": {},
@@ -22081,6 +24313,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -22130,6 +24365,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ],
       "/advanced": [
@@ -22696,6 +24942,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "options": [],
         "when": [
           "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
         ],
         "multiline": false,
         "envDefault": {},
@@ -24417,6 +26742,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -24466,6 +26794,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ],
       "/advanced": [
@@ -24993,6 +27332,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/sshTunnel/legacyAlgorithms",
         "kind": "checkbox",
         "title": "Allow legacy SSH algorithms",
@@ -25140,6 +27558,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -25189,6 +27610,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ],
       "/advanced": [
@@ -25741,6 +28173,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/sshTunnel/legacyAlgorithms",
         "kind": "checkbox",
         "title": "Allow legacy SSH algorithms",
@@ -25942,6 +28453,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -25991,6 +28505,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ],
       "/advanced": [
@@ -26465,6 +28990,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/sshTunnel/legacyAlgorithms",
         "kind": "checkbox",
         "title": "Allow legacy SSH algorithms",
@@ -26571,6 +29175,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -26620,6 +29227,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ],
       "/advanced": [
@@ -27147,6 +29765,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/sshTunnel/legacyAlgorithms",
         "kind": "checkbox",
         "title": "Allow legacy SSH algorithms",
@@ -27248,6 +29945,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -27297,6 +29997,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ],
       "/advanced": [
@@ -27771,6 +30482,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/sshTunnel/legacyAlgorithms",
         "kind": "checkbox",
         "title": "Allow legacy SSH algorithms",
@@ -27872,6 +30662,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -27921,6 +30714,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ],
       "/advanced": [
@@ -28428,6 +31232,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/sshTunnel/legacyAlgorithms",
         "kind": "checkbox",
         "title": "Allow legacy SSH algorithms",
@@ -28592,6 +31475,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -28641,6 +31527,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ],
       "/advanced": [
@@ -29115,6 +32012,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/sshTunnel/legacyAlgorithms",
         "kind": "checkbox",
         "title": "Allow legacy SSH algorithms",
@@ -29206,6 +32182,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -29255,6 +32234,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ],
       "/advanced": [
@@ -29682,6 +32672,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "options": [],
         "when": [
           "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
         ],
         "multiline": false,
         "envDefault": {},
@@ -33137,6 +36206,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -33186,6 +36258,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ]
     },
@@ -33722,6 +36805,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/sshTunnel/legacyAlgorithms",
         "kind": "checkbox",
         "title": "Allow legacy SSH algorithms",
@@ -34091,6 +37253,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -34140,6 +37305,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ]
     },
@@ -34885,6 +38061,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/sshTunnel/legacyAlgorithms",
         "kind": "checkbox",
         "title": "Allow legacy SSH algorithms",
@@ -34964,6 +38219,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/sshTunnel/hostKeys"
         ],
         [
+          "/sshTunnel/docker"
+        ],
+        [
           "/sshTunnel/legacyAlgorithms"
         ]
       ],
@@ -35013,6 +38271,17 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
         ]
       ]
     },
@@ -35560,6 +38829,85 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "options": [],
         "when": [
           "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
         ],
         "multiline": false,
         "envDefault": {},

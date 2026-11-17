@@ -153,6 +153,15 @@ final class ServiceHttp {
    * server sees it, and plain http reaches only the SSH server's own computer (its localhost).
    */
   static URI base(String url, boolean tunneled, String example, String... apiPaths) throws ConnectorException {
+    return base(url, tunneled, false, example, apiPaths);
+  }
+
+  /**
+   * The same in Docker mode too ({@code docker}): the host is then a container's name in a Docker network on the SSH
+   * server's own computer, which plain http reaches without crossing a network either.
+   */
+  static URI base(String url, boolean tunneled, boolean docker, String example, String... apiPaths)
+      throws ConnectorException {
     if (url == null || url.isBlank()) {
       throw ConnectorException.badInput("Enter the server's URL, such as " + example + ".");
     }
@@ -174,7 +183,7 @@ final class ServiceHttp {
         throw ConnectorException.badInput(sentence(v.text()));
       }
     }
-    if (parsed.scheme().equals("http") && !loopbackHost(host)) {
+    if (parsed.scheme().equals("http") && !docker && !loopbackHost(host)) {
       throw ConnectorException.badInput(tunneled
           ? "Through an SSH tunnel plain http:// goes only to the SSH server's own computer (localhost, 127.0.0.1 or "
               + "::1): use https:// for " + host + "."

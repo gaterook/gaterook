@@ -41,7 +41,7 @@ record PrometheusSettings(URI base, String tenant, Auth auth, String username, S
 
   static PrometheusSettings of(ConnectionConfig cfg) throws ConnectorException {
     JsonNode c = cfg.config();
-    URI base = base(text(c, "url"), SshTunnels.configured(cfg));
+    URI base = base(text(c, "url"), SshTunnels.configured(cfg), SshTunnels.docker(cfg));
     String tenant = text(c, "tenant");
     if (tenant != null && !TENANT.matcher(tenant).matches()) {
       throw ConnectorException.badInput("A tenant has letters, digits and !._*'()- only; several are joined by |.");
@@ -85,11 +85,17 @@ record PrometheusSettings(URI base, String tenant, Auth auth, String username, S
     return base(url, false);
   }
 
+  static URI base(String url, boolean tunneled) throws ConnectorException {
+    return base(url, tunneled, false);
+  }
+
   /**
    * @param tunneled the connection goes through an SSH tunnel: "this computer" is then the SSH server's, whose own
    *                 loopback a credential reaches inside the tunnel without crossing a network (docs/ssh-tunnels.md)
+   * @param docker   Docker mode: the host is a container's name in a Docker network on the SSH server's own computer,
+   *                 which plain http reaches without crossing a network either
    */
-  static URI base(String url, boolean tunneled) throws ConnectorException {
+  static URI base(String url, boolean tunneled, boolean docker) throws ConnectorException {
     if (url == null) {
       throw ConnectorException.badInput("Enter the server's URL, such as https://prometheus.example.com.");
     }
@@ -111,7 +117,7 @@ record PrometheusSettings(URI base, String tenant, Auth auth, String username, S
         throw ConnectorException.badInput(v.text());
       }
     }
-    if (parsed.scheme().equals("http") && !loopbackHost(host)) {
+    if (parsed.scheme().equals("http") && !docker && !loopbackHost(host)) {
       throw ConnectorException.badInput(tunneled
           ? "Through an SSH tunnel plain http:// reaches only the SSH server's own computer (localhost, 127.0.0.1). "
               + "Use https:// for " + host + "."

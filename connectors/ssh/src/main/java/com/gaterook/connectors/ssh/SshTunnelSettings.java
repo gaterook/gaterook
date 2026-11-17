@@ -15,15 +15,51 @@ import tools.jackson.databind.JsonNode;
  * @param credentials     how it signs in, the SSH connector's methods
  * @param hostKeys        the SSH server's trusted keys, pinned by Test connection's Trust ({@code /sshTunnel/hostKeys})
  * @param legacyAlgorithms ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server
+ * @param docker          the server is a container in Docker on the SSH server, or {@code null}
  */
 record SshTunnelSettings(SshSettings.Target target, SshSettings.Credentials credentials,
-    SshSettings.HostKeyConfig hostKeys, boolean legacyAlgorithms) {
+    SshSettings.HostKeyConfig hostKeys, boolean legacyAlgorithms, Docker docker) {
 
   static final String POINTER = "/sshTunnel";
   /** TCP and key exchange with the SSH server, as the SSH connector's default. */
   static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
 
   private static final String USER = "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$";
+  /** A Docker network's name as Docker allows it, or its ID (12 to 64 hexadecimal digits match too). */
+  private static final java.util.regex.Pattern NETWORK = java.util.regex.Pattern.compile(
+      "[A-Za-z0-9][A-Za-z0-9_.-]{0,254}");
+
+  /**
+   * How GateRook asks the SSH server's Docker where the server's container is (docs/ssh-tunnels.md, "A server in
+   * Docker on the SSH server").
+   *
+   * @param network the Docker network the server's container is in, by name or ID
+   * @param access  the channel Docker is asked through
+   * @param apiHost the Docker API's loopback host on the SSH server for {@link Access#API}, else {@code null}
+   * @param apiPort its port, else 0
+   */
+  record Docker(String network, Access access, String apiHost, int apiPort) {
+
+    /** The channels to Docker: an exec of the Docker CLI, the same with {@code sudo -n}, or a Docker API address. */
+    enum Access {
+      CLI("cli", "Docker CLI"),
+      SUDO("sudo", "Docker CLI with sudo"),
+      API("api", "Docker API address");
+
+      final String wire;
+      final String title;
+
+      Access(String wire, String title) {
+        this.wire = wire;
+        this.title = title;
+      }
+    }
+
+    /** {@code 127.0.0.1:2375}, {@code [::1]:2375}. */
+    String apiAddress() {
+      return apiHost == null ? null : SshTunnels.target(apiHost, apiPort);
+    }
+  }
 
   /** Whether the connection goes through an SSH server: its section names one. */
   static boolean configured(ConnectionConfig cfg) {
@@ -57,7 +93,62 @@ record SshTunnelSettings(SshSettings.Target target, SshSettings.Credentials cred
     }
     SshSettings.Credentials c = SshSettings.credentials(credentials, POINTER + "/credentials");
     return new SshTunnelSettings(new SshSettings.Target(host.toLowerCase(Locale.ROOT), port, user), c,
-        SshSettings.hostKeys(t.path("hostKeys"), POINTER + "/hostKeys"), t.path("legacyAlgorithms").asBoolean(false));
+        SshSettings.hostKeys(t.path("hostKeys"), POINTER + "/hostKeys"), t.path("legacyAlgorithms").asBoolean(false),
+        docker(t.path("docker")));
+  }
+
+  /**
+   * The {@code docker} part of the section: {@code null} while its {@code mode} is {@code off} (the default), else how
+   * GateRook asks Docker ({@code cli}, {@code sudo}, {@code api}) and the network.
+   */
+  static Docker docker(JsonNode d) throws ConnectorException {
+    if (!d.isObject()) {
+      return null;
+    }
+    String wire = d.path("mode").asString("off").strip().toLowerCase(Locale.ROOT);
+    if (wire.isEmpty() || wire.equals("off")) {
+      return null;
+    }
+    Docker.Access access = null;
+    for (Docker.Access a : Docker.Access.values()) {
+      if (a.wire.equals(wire)) {
+        access = a;
+      }
+    }
+    if (access == null) {
+      throw ConnectorException.badInput("Choose whether the server runs in Docker on the SSH server and how GateRook "
+          + "asks Docker: off, cli, sudo or api.");
+    }
+    String network = d.path("network").asString("").strip();
+    if (network.isEmpty()) {
+      throw ConnectorException.badInput("Enter the Docker network of the server's container, as docker network ls "
+          + "names it on the SSH server.");
+    }
+    if (!NETWORK.matcher(network).matches()) {
+      throw ConnectorException.badInput("The Docker network must be a network's name or ID, such as shop_db.");
+    }
+    if (access != Docker.Access.API) {
+      return new Docker(network, access, null, 0);
+    }
+    String address = d.path("apiAddress").asString("").strip();
+    int colon = address.lastIndexOf(':');
+    String apiHost = colon > 0 ? address.substring(0, colon) : "";
+    if (apiHost.startsWith("[") && apiHost.endsWith("]")) {
+      apiHost = apiHost.substring(1, apiHost.length() - 1);
+    }
+    int apiPort;
+    try {
+      apiPort = colon > 0 ? Integer.parseInt(address.substring(colon + 1)) : -1;
+    } catch (NumberFormatException e) {
+      apiPort = -1;
+    }
+    apiHost = apiHost.toLowerCase(Locale.ROOT);
+    if (!(apiHost.equals("localhost") || apiHost.equals("127.0.0.1") || apiHost.equals("::1")) || apiPort < 1
+        || apiPort > 65535) {
+      throw ConnectorException.badInput("The Docker API address must be on the SSH server's own loopback with a port, "
+          + "such as 127.0.0.1:2375: GateRook asks it over plain HTTP.");
+    }
+    return new Docker(network, access, apiHost, apiPort);
   }
 
   /** {@code deploy@bastion.example.com:22}. */

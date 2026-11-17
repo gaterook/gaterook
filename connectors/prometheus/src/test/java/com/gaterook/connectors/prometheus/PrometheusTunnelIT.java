@@ -10,6 +10,7 @@ import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.HealthResult;
 import com.gaterook.connector.api.TestResult;
+import com.gaterook.connectors.ssh.testing.FakeDocker;
 import com.gaterook.connectors.ssh.testing.TunnelSshd;
 import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
@@ -79,5 +80,26 @@ class PrometheusTunnelIT {
     TestResult r = connector.test(cfg(TunnelSshd.NAME, true), secrets(), TestCtx.of());
     assertThat(r.ok()).isFalse();
     assertThat(r.error().message()).contains("SSH server's own computer");
+  }
+
+  @Test
+  void plainHttpGoesToAPrometheusContainerInADockerNetworkByItsName() throws Exception {
+    // A Docker network doesn't leave the SSH server's computer: plain http to a container there crosses no network.
+    try (FakeDocker docker = new FakeDocker().network("metrics_net", "172.30.1.0/24")
+            .compose("metrics", "prometheus", "prom/prometheus:v3.5.0", "metrics_net", "172.30.1.5", 9090);
+        TunnelSshd host = TunnelSshd.start(docker)) {
+      host.map("172.30.1.5", "127.0.0.1");
+      ObjectNode c = JsonNodeFactory.instance.objectNode().put("url", "http://prometheus:" + prom.port());
+      ObjectNode tunnel = host.section(true);
+      tunnel.putObject("docker").put("mode", "cli").put("network", "metrics_net");
+      c.set("sshTunnel", tunnel);
+      ConnectionConfig cfg = new ConnectionConfig("conn-prom-docker", "dev-prom", "prometheus", Env.DEV, 1, c,
+          Set.of("/sshTunnel/credentials/password"), null);
+      TestResult r = connector.test(cfg, secrets(), TestCtx.of());
+      assertThat(r.ok()).as(String.valueOf(r.error())).isTrue();
+      assertThat(r.checks()).extracting(TestResult.Check::name).startsWith("ssh tunnel host key",
+          "ssh tunnel sign-in", "ssh tunnel docker", "ssh tunnel docker container");
+      assertThat(host.requests()).contains("172.30.1.5:" + prom.port());
+    }
   }
 }

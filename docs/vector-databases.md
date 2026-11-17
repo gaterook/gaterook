@@ -14,7 +14,7 @@ Each store is a built-in connector over its REST API; GateRook uses no vendor SD
 | **Weaviate** and Weaviate Cloud | `weaviate` | The REST address (port 8080 for a server of your own) | An API key (`Authorization: Bearer`), or none | A read-only user or role |
 | **Chroma** and Chroma Cloud | `chroma` | The address (`https://api.trychroma.com` for Chroma Cloud, port 8000 for a server of your own); one tenant and database | An API key in `X-Chroma-Token` (Chroma Cloud), a bearer token, or none | Chroma doesn't scope keys |
 
-The **Server URL** is the address with `https://` and its port, optionally with a path prefix. Plain `http://` goes only to this computer, or, through an SSH tunnel, only to the SSH server's own computer. A Qdrant, Milvus, Weaviate or Chroma server that only a bastion host can reach is connected [through an SSH tunnel](ssh-tunnels.md). Pinecone takes no URL: GateRook asks its control plane where an index lives, and sends the key only to a host of the form `<index>-<project>.svc.<region>.pinecone.io`.
+The **Server URL** is the address with `https://` and its port, optionally with a path prefix. Plain `http://` goes only to this computer, or, through an SSH tunnel, only to the SSH server's own computer, a container in its Docker included ([Docker mode](ssh-tunnels.md#a-server-in-docker-on-the-ssh-server)). A Qdrant, Milvus, Weaviate or Chroma server that only a bastion host can reach is connected [through an SSH tunnel](ssh-tunnels.md). Pinecone takes no URL: GateRook asks its control plane where an index lives, and sends the key only to a host of the form `<index>-<project>.svc.<region>.pinecone.io`.
 
 Requests go through GateRook's egress guard:
 

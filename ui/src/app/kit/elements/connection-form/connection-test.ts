@@ -52,6 +52,13 @@ const ERROR_TITLES: Record<string, (address: string | null) => string> = {
   'ssh-tunnel.blocked': (a) => (a ? `GateRook doesn't connect to ${a}` : "GateRook doesn't connect there"),
   'ssh-tunnel.busy': () => 'The SSH server has no channel left',
   'ssh-tunnel.closed': () => 'The SSH tunnel closed',
+  // Docker mode of the tunnel: the SSH server's Docker didn't say where the server's container is.
+  'ssh-tunnel.docker-access': () => "GateRook couldn't ask Docker on the SSH server",
+  'ssh-tunnel.docker-network': () => 'Check the Docker network',
+  'ssh-tunnel.docker-name': () => 'No running container answers to that name',
+  'ssh-tunnel.docker-ambiguous': () => 'Several containers answer to that name',
+  'ssh-tunnel.docker-address': () => 'The container has no address in that network',
+  'ssh-tunnel.docker-api': () => "Docker's answer couldn't be read",
 };
 
 /** What a confirmation the test stopped for asks the person to check (needsConfirmation.kind). */

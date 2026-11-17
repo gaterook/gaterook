@@ -189,6 +189,9 @@ final class SocksFront implements AutoCloseable {
         reply(out, switch (e.code()) {
           case "ssh-tunnel.blocked", "ssh-tunnel.forwarding" -> NOT_ALLOWED;
           case "ssh-tunnel.target" -> REFUSED;
+          // Docker mode: no container answers to the name, or several do. The route keeps why (lastFailure).
+          case "ssh-tunnel.docker-name", "ssh-tunnel.docker-ambiguous", "ssh-tunnel.docker-address" ->
+              HOST_UNREACHABLE;
           default -> GENERAL_FAILURE;
         });
         return;
