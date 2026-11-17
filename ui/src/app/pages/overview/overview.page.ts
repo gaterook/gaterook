@@ -222,24 +222,11 @@ export class OverviewPage {
     const apps = this.apps();
     return apps !== null && !apps.some((a) => a.connected) ? 'apps' : null;
   });
-  /** The AI apps band's line: whose access it shows, or that the selected endpoint isn't connected to an AI app yet. */
-  protected readonly appsLine = computed(() => {
-    const ep = this.endpoint();
-    if (!ep) return { scope: 'Connect an app after adding a service', more: 'Disconnected apps have no access.' };
-    const apps = this.apps();
-    if (this.endpointOn() && apps !== null && !apps.some((a) => a.connected))
-      return {
-        scope: `${ep.slug} isn’t connected to an AI app yet`,
-        more: this.assigned().length ? 'Connect one to use its services.' : 'Add a service, then connect an app to use it.',
-      };
-    return { scope: `Access through ${ep.slug}`, more: 'Disconnected apps have no access.' };
-  });
   /**
-   * The card in the AI apps while no AI app is connected to the selected endpoint (it is on, and its services and apps
-   * are known): until one connects, nothing reaches the endpoint's services. It leads the apps while none is set up for
-   * the endpoint and follows them while an app's setup is only prepared, so the dashed line to that app never crosses
-   * it; that app is named, with what is left to do. Its action is the band's next step only once the endpoint shares
-   * services: before that, Add service comes first.
+   * The note in the AI apps while no AI app is connected to the selected endpoint (it is on, and its services and apps
+   * are known): until one connects, nothing reaches the endpoint's services, and each app's Connect is primary. A
+   * compact line that leads the apps while none is set up for the endpoint and follows them while an app's setup is
+   * only prepared, so the dashed line to that app never runs under it; that app is named, with what is left to do.
    */
   protected readonly connectApp = computed(() => {
     const ep = this.endpoint();
@@ -247,17 +234,12 @@ export class OverviewPage {
     if (!ep || !this.endpointOn() || apps === null || this.connections() === null || apps.some((a) => a.connected)) return null;
     const services = this.assigned().length;
     const waiting = apps.filter((a) => a.assigned).map((a) => a.name);
-    const names = `${waiting.join(' and ')} ${waiting.length === 1 ? 'isn’t' : 'aren’t'}`;
-    const finish = `Finish ${waiting.length === 1 ? 'its' : 'their'} setup in AI apps, or connect another app.`;
-    const shared = `${services} ${services === 1 ? 'service is' : 'services are'} shared through ${ep.slug}`;
-    const text = services
-      ? waiting.length
-        ? `${shared}, but ${names} connected yet. ${finish}`
-        : `${shared}, but no AI app is connected to it yet. Choose an app and review the access it gets.`
-      : waiting.length
-        ? `${names} connected to ${ep.slug} yet. ${finish}`
-        : `No AI app is connected to ${ep.slug} yet. Add a service to it, then connect an app to use it.`;
-    return { slug: ep.slug, text, primary: services > 0, lead: !waiting.length };
+    const text = waiting.length
+      ? `${waiting.join(' and ')} ${waiting.length === 1 ? 'isn’t' : 'aren’t'} connected yet: finish ${waiting.length === 1 ? 'its' : 'their'} setup in AI apps, or connect another app.`
+      : services
+        ? `${services} ${services === 1 ? 'service waits' : 'services wait'} for an app: connect one below and review the access it gets.`
+        : 'Connect an app below, and add a service so it has something to use.';
+    return { slug: ep.slug, text, lead: !waiting.length };
   });
   /**
    * Saved services the selected endpoint doesn't use yet, which join it from Connections. An installed MCP server that

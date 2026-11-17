@@ -510,7 +510,10 @@
               }
             </div>
             <p class="gw-text-small gw-fg-secondary">
-              <span id="ov-apps-scope">{{ appsLine().scope }}</span>. {{ appsLine().more }}
+              <span id="ov-apps-scope">{{
+                endpoint() ? 'Access through ' + endpoint()!.slug : 'Connect an app after adding a service'
+              }}</span
+              >. Disconnected apps have no access.
             </p>
           </div>
           <div class="gw-setup-map__network-step-actions">
@@ -520,11 +523,11 @@
           </div>
         </header>
         <ul class="gw-setup-map__network-grid" [attr.aria-label]="endpoint() ? 'AI app access through ' + endpoint()!.slug : 'AI apps you can connect'">
-          <!-- No AI app connected to the selected endpoint: the card leads the apps while none is set up for it, and
-               follows them while an app's setup is only prepared, so the dashed line to that app never crosses it. -->
+          <!-- No AI app connected to the selected endpoint: the note leads the apps while none is set up for it, and
+               follows them while an app's setup is only prepared, so the dashed line to that app never runs under it. -->
           @if (connectApp(); as c) {
             @if (c.lead) {
-              <ng-container [ngTemplateOutlet]="connectAppCard" [ngTemplateOutletContext]="{ $implicit: c }" />
+              <ng-container [ngTemplateOutlet]="connectAppNote" [ngTemplateOutletContext]="{ $implicit: c }" />
             }
           }
           @for (app of apps() ?? []; track app.client) {
@@ -578,6 +581,7 @@
                 @if (app.action === 'connect') {
                   <a
                     class="gw-btn gw-btn--sm"
+                    [class.gw-btn--primary]="!!connectApp()"
                     routerLink="/clients"
                     [queryParams]="{ endpoint: endpoint()?.slug, connect: app.client }"
                     [fragment]="app.fragment"
@@ -614,7 +618,7 @@
           }
           @if (connectApp(); as c) {
             @if (!c.lead) {
-              <ng-container [ngTemplateOutlet]="connectAppCard" [ngTemplateOutletContext]="{ $implicit: c }" />
+              <ng-container [ngTemplateOutlet]="connectAppNote" [ngTemplateOutletContext]="{ $implicit: c }" />
             }
           }
         </ul>
@@ -825,18 +829,14 @@
   </div>
 </ng-template>
 
-<!-- Until an AI app is connected to the endpoint, nothing reaches its services through it: what waits and the way on. -->
-<ng-template #connectAppCard let-c>
-  <li class="gw-card gw-card--dashed gw-setup-map__network-empty" id="ov-connect-app">
-    <div class="gw-empty gw-empty--compact">
-      <span class="gw-empty__icon gw-icon-tile--brand"><svg lucideIcon="app-window" class="gw-icon"></svg></span>
-      <p class="gw-empty__title">Connect an AI app to use {{ c.slug }}</p>
-      <p class="gw-empty__text">{{ c.text }}</p>
-      <div class="gw-empty__actions">
-        <a class="gw-btn gw-btn--sm" [class.gw-btn--primary]="c.primary" routerLink="/clients" [queryParams]="{ endpoint: c.slug }"
-          ><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Connect an AI app</a
-        >
-      </div>
+<!-- Until an AI app is connected to the endpoint, nothing reaches its services through it. One compact line: the apps'
+     Connect buttons below are the way on. -->
+<ng-template #connectAppNote let-c>
+  <li class="gw-alert gw-alert--brand gw-alert--compact gw-setup-map__network-empty" id="ov-connect-app">
+    <svg lucideIcon="lightbulb" class="gw-icon gw-alert__icon"></svg>
+    <div class="gw-alert__content">
+      <p class="gw-alert__title">Connect an AI app to use {{ c.slug }}</p>
+      <p class="gw-alert__body">{{ c.text }}</p>
     </div>
   </li>
 </ng-template>
