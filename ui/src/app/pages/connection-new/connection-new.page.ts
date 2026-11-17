@@ -20,7 +20,7 @@ import { GwCodeBlock } from '../../code/code-block';
 import { ApiError, isApiError } from '../../core/api/api-error';
 import { ApprovalItem, ApprovalsApi } from '../../core/api/approvals.api';
 import { ConnectionDetail, ConnectionHealth, ConnectionsApi, StoredSecret, Suggested, TestOutcome } from '../../core/api/connections.api';
-import { ConnectionFormSpec, ConnectorCatalog, ConnectorTool, ConnectorTypeDetail, ConnectorTypesApi } from '../../core/api/connector-types.api';
+import { ConnectionFormSpec, ConnectorCatalog, ConnectorGroup, ConnectorTool, ConnectorTypeDetail, ConnectorTypesApi } from '../../core/api/connector-types.api';
 import { EndpointSummary, EndpointsApi, ToolGroup, ToolRow } from '../../core/api/endpoints.api';
 import { Policies, PoliciesApi } from '../../core/api/policies.api';
 import { MasterKeyApi, SecretRow, SecretsApi, rotationUnconfirmed } from '../../core/api/secrets.api';
@@ -42,7 +42,8 @@ import { databaseSelection, removeConfigPath } from '../../kit/elements/connecti
 import { GwConnectionTest, TestState, testConfirmTitle, testFacts, usesGoogleAdc } from '../../kit/elements/connection-form/connection-test';
 import { GwConnectorPicker } from '../../kit/elements/connector-card/connector-card';
 import { withCompatibleServices } from '../../kit/elements/shared/compatible-services';
-import { connectorCategories, filterConnectorGroups } from '../../kit/elements/shared/connector-categories';
+import { connectorCategories, connectorMark, filterConnectorGroups } from '../../kit/elements/shared/connector-categories';
+import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { clientName } from '../../kit/elements/shared/client-mark';
 import { connectorIcon } from '../../kit/elements/shared/connector-icons';
 import { MODES, healthLook } from '../../kit/elements/shared/dictionaries';
@@ -148,6 +149,26 @@ function draftKey(type: string | null, v: ConnectionFormValue): string {
   return JSON.stringify([type, v.env, v.config, v.secrets]);
 }
 
+/**
+ * The icon of a category in step 1's Jump to menu, as the kit's reference names them; another category takes the icon
+ * of its first card.
+ */
+const CATEGORY_ICONS: Readonly<Record<string, string>> = {
+  'SQL databases': 'database',
+  'NoSQL databases': 'layers',
+  'Data warehouses': 'warehouse',
+  'Search engines': 'search',
+  'Remote access': 'terminal',
+  'Logs': 'scroll-text',
+  'Kubernetes': 'ship-wheel',
+  'Cloud': 'cloud',
+  'HTTP and APIs': 'globe',
+  'PostgreSQL-compatible': 'database',
+  'Any MCP server': 'plug',
+  'Verified MCP servers': 'badge-check',
+  'Popular MCP servers': 'star',
+};
+
 /** The wording of an error alert: the core's own sentence, else what to do. */
 export function errorText(e: ApiError | null): string {
   if (!e) return "The core didn't answer. Check that GateRook is running, then try again.";
@@ -194,6 +215,8 @@ interface ReferenceChange {
     GwDialogClose,
     GwCodeBlock,
     GwConnectorPicker,
+    GwMenu,
+    GwMenuTrigger,
     GwSearchClear,
     GwSearchClearButton,
     GwPluginReviewDialog,
@@ -333,6 +356,19 @@ export class ConnectionNewPage {
       ...(show !== 'connectors' ? filterConnectorGroups(this.mcpSection(), query) : []),
       ...(show !== 'connectors' && this.registryGroup() ? [this.registryGroup()!] : []),
     ];
+  });
+  /**
+   * Jump to: every category of the list, the connector categories, then the MCP section, whatever the search or Show
+   * hides; the registry's results follow a search and aren't one. Each keeps the icon of its kind.
+   */
+  protected readonly jumpTargets = computed(() => {
+    const target = (g: ConnectorGroup) => ({ name: g.name, icon: CATEGORY_ICONS[g.name] ?? g.cards[0]?.icon ?? 'database' });
+    return { connectors: this.categories().map(target), mcp: this.mcpSection().map(target) };
+  });
+  /** The chosen card's own mark (or its icon) and name beside Continue, in sight however long the list is. */
+  protected readonly chosenMark = computed(() => {
+    const c = this.card();
+    return c ? (c.markSrc ?? connectorMark(c.type, c.variant)) : null;
   });
   /** The registry is asked about this query (three characters or more, not a paste, MCP servers shown). */
   protected readonly registryAsked = computed(() =>
@@ -982,6 +1018,25 @@ export class ConnectionNewPage {
     // A choice the switch hides isn't the one Continue should take.
     const key = this.selected();
     if (key && !this.pickerGroups().some((g) => g.cards.some((c) => cardKey(c) === key))) this.selected.set(null);
+  }
+
+  /**
+   * Jump to: scrolls the list to a category, its heading just below the pinned search. A category that the search or
+   * the Show switch hides shows again first: both are cleared.
+   */
+  protected jumpTo(name: string): void {
+    if (!this.pickerGroups().some((g) => g.name === name)) {
+      this.typeQuery.set('');
+      this.setShow('all');
+    }
+    afterNextRender(() => {
+      const title = Array.from(this.doc.querySelectorAll<HTMLElement>('#type-picker [data-group]'))
+        .find((el) => el.dataset['group'] === name);
+      if (!title) return;
+      const still = this.doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+      title.scrollIntoView?.({ block: 'start', behavior: still ? 'auto' : 'smooth' });
+      this.announcer.announce(`Showing ${name}`);
+    }, { injector: this.injector });
   }
 
   /** "Enter it by hand" in the empty search: External MCP server's Configure. */

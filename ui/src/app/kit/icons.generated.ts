@@ -1,5 +1,5 @@
 // Generated Lucide icon data from @lucide/angular 1.49.0; do not edit by hand.
-// 177 kit icon names → 177 icons (aliases keep the kit's spelling).
+// 179 kit icon names → 179 icons (aliases keep the kit's spelling).
 import type { LucideIconData } from '@lucide/angular';
 
 /** Every icon the kit uses (the `icon` data of the @lucide/angular class named in each comment). */
@@ -314,6 +314,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"square-plus","size":24,"node":[["rect",{"width":"18","height":"18","x":"3","y":"3","rx":"2","key":"afitv7"}],["path",{"d":"M8 12h8","key":"1wcyev"}],["path",{"d":"M12 8v8","key":"napkw2"}]],"aliases":["plus-square"]},
   // LucideSquareTerminal
   {"name":"square-terminal","size":24,"node":[["path",{"d":"m7 11 2-2-2-2","key":"1lz0vl"}],["path",{"d":"M11 13h4","key":"1p7l4v"}],["rect",{"width":"18","height":"18","x":"3","y":"3","rx":"2","ry":"2","key":"1m3agn"}]],"aliases":["terminal-square"]},
+  // LucideStar
+  {"name":"star","size":24,"node":[["path",{"d":"M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z","key":"r04s7s"}]]},
   // LucideSun
   {"name":"sun","size":24,"node":[["circle",{"cx":"12","cy":"12","r":"4","key":"4exip2"}],["path",{"d":"M12 2v2","key":"tus03m"}],["path",{"d":"M12 20v2","key":"1lh1kg"}],["path",{"d":"m4.93 4.93 1.41 1.41","key":"149t6j"}],["path",{"d":"m17.66 17.66 1.41 1.41","key":"ptbguv"}],["path",{"d":"M2 12h2","key":"1t8f8n"}],["path",{"d":"M20 12h2","key":"1q8mjw"}],["path",{"d":"m6.34 17.66-1.41 1.41","key":"1m8zz5"}],["path",{"d":"m19.07 4.93-1.41 1.41","key":"1shlcs"}]]},
   // LucideSunMoon
@@ -352,6 +354,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"users","size":24,"node":[["path",{"d":"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2","key":"1yyitq"}],["path",{"d":"M16 3.128a4 4 0 0 1 0 7.744","key":"16gr8j"}],["path",{"d":"M22 21v-2a4 4 0 0 0-3-3.87","key":"kshegd"}],["circle",{"cx":"9","cy":"7","r":"4","key":"nufk8"}]]},
   // LucideVault
   {"name":"vault","size":24,"node":[["rect",{"width":"18","height":"18","x":"3","y":"3","rx":"2","key":"afitv7"}],["circle",{"cx":"7.5","cy":"7.5","r":".5","fill":"currentColor","key":"kqv944"}],["path",{"d":"m7.9 7.9 2.7 2.7","key":"hpeyl3"}],["circle",{"cx":"16.5","cy":"7.5","r":".5","fill":"currentColor","key":"w0ekpg"}],["path",{"d":"m13.4 10.6 2.7-2.7","key":"264c1n"}],["circle",{"cx":"7.5","cy":"16.5","r":".5","fill":"currentColor","key":"nkw3mc"}],["path",{"d":"m7.9 16.1 2.7-2.7","key":"p81g5e"}],["circle",{"cx":"16.5","cy":"16.5","r":".5","fill":"currentColor","key":"fubopw"}],["path",{"d":"m13.4 13.4 2.7 2.7","key":"abhel3"}],["circle",{"cx":"12","cy":"12","r":"2","key":"1c9p78"}]]},
+  // LucideWarehouse
+  {"name":"warehouse","size":24,"node":[["path",{"d":"M18 21V10a1 1 0 0 0-1-1H7a1 1 0 0 0-1 1v11","key":"pb2vm6"}],["path",{"d":"M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 1.132-1.803l7.95-3.974a2 2 0 0 1 1.837 0l7.948 3.974A2 2 0 0 1 22 8z","key":"doq5xv"}],["path",{"d":"M6 13h12","key":"yf64js"}],["path",{"d":"M6 17h12","key":"1jwigz"}]]},
   // LucideWaypoints
   {"name":"waypoints","size":24,"node":[["path",{"d":"m10.586 5.414-5.172 5.172","key":"4mc350"}],["path",{"d":"m18.586 13.414-5.172 5.172","key":"8c96vv"}],["path",{"d":"M6 12h12","key":"8npq4p"}],["circle",{"cx":"12","cy":"20","r":"2","key":"144qzu"}],["circle",{"cx":"12","cy":"4","r":"2","key":"muu5ef"}],["circle",{"cx":"20","cy":"12","r":"2","key":"1xzzfp"}],["circle",{"cx":"4","cy":"12","r":"2","key":"1hvhnz"}]]},
   // LucideWrench
@@ -517,6 +521,7 @@ export const KIT_ICON_NAMES: readonly string[] = [
   'square-dashed',
   'square-plus',
   'square-terminal',
+  'star',
   'sun',
   'sun-moon',
   'table',
@@ -536,6 +541,7 @@ export const KIT_ICON_NAMES: readonly string[] = [
   'user-x',
   'users',
   'vault',
+  'warehouse',
   'waypoints',
   'wrench',
   'x',

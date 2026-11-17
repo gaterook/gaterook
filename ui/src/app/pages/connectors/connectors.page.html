@@ -17,12 +17,55 @@
   </div>
 </header>
 
-<!-- how-it-works: the three levels of connectors. Decision 2 (ARCHITECTURE §8.6.8): a plugin runs in its own plugin
-     process, not inside the core. -->
-<section gwHowItWorks [level]="2" summary="Three levels of connectors. Whatever the level, every tool goes through tokens, modes, approvals and audit." stepsLabel="Levels of connectors" persist="connectors-how-it-works">
-  <li gwHowItWorksStep icon="package" heading="Built-in">SQL, MongoDB, Redis, SSH, logs, Kubernetes, clouds and HTTP ship with the core. Add a connection and go.</li>
-  <li gwHowItWorksStep icon="file-code" heading="Templates without code">A named SQL query, an SSH runbook or an OpenAPI file becomes a tool with typed parameters. No restart.</li>
-  <li gwHowItWorksStep icon="puzzle" heading="Plugins, modules and MCP servers">A Java plugin or a connector module of your own adds resource types in its own process; an MCP server runs as its own process. Check the signature first.</li>
+<!-- how-it-works cards on a gw-stage: the three ways to get a connector. Each card says what there is and holds the
+     thing to do there, so the explanation is also the shortest way to act. Decision 2 (ARCHITECTURE §8.6.8): a plugin
+     runs in its own plugin process, not inside the core. -->
+@let w = ways();
+<section gwHowItWorks cards [level]="2" heading="Three ways to add a connector" summary="Whatever the way, every tool goes through tokens, modes, approvals and audit." stepsLabel="Ways to add a connector" persist="connectors-how-it-works">
+  <li gwHowItWorksStep icon="package" heading="Built-in" [count]="w.builtIn?.count ?? null">SQL, MongoDB, Redis, OpenSearch, Elasticsearch, SSH, log services, Kubernetes, clouds and HTTP ship with the core. Add a connection and go.
+    <!-- One node at the root of each @if, so it reaches the step's marks slot (whitespace is preserved here). -->
+    @if (w.builtIn?.marks; as b) {<ul class="gw-how-it-works__marks" aria-label="Add a connection of a built-in type">
+      @for (m of b.marks; track m.type) {
+        <li><a class="gw-icon-tile gw-icon-tile--mark" routerLink="/connections/new" [queryParams]="{ type: m.type }" [title]="m.name" [attr.aria-label]="'Add ' + article(m.name) + ' ' + m.name + ' connection'"><img [src]="m.src" alt=""></a></li>
+      }
+      @if (b.more > 0) {
+        <li><span class="gw-badge gw-badge--outline">+{{ b.more }}<span class="gw-sr-only"> more built-in {{ b.more === 1 ? 'type' : 'types' }}</span></span></li>
+      }
+    </ul>}
+    <div class="gw-how-it-works__actions">
+      <a class="gw-btn gw-btn--sm" routerLink="/connections/new"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add connection</a>
+    </div>
+  </li>
+  <li gwHowItWorksStep icon="file-code" heading="Templates without code" [count]="w.templates?.count ?? null">A named SQL query, an SSH runbook or an OpenAPI file becomes a tool with typed parameters. No restart.
+    @if (w.templates?.marks; as tp) {<ul class="gw-how-it-works__marks gw-tag-list" aria-label="Some of your templates">
+      @for (name of tp.names; track $index) {
+        <li class="gw-tag gw-tag--mono">{{ name }}</li>
+      }
+      @if (tp.more > 0) {
+        <li><span class="gw-badge gw-badge--outline">+{{ tp.more }}<span class="gw-sr-only"> more {{ tp.more === 1 ? 'template' : 'templates' }}</span></span></li>
+      }
+    </ul>}
+    <div class="gw-how-it-works__actions">
+      <a class="gw-btn gw-btn--sm" routerLink="/connectors" fragment="templates"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>New template</a>
+    </div>
+  </li>
+  <li gwHowItWorksStep icon="puzzle" heading="Plugins, modules and MCP servers" [count]="w.extensions?.count ?? null">A Java plugin or a connector module of your own adds resource types in its own process; an MCP server runs as its own process. Check the signature first.
+    @if (w.extensions?.marks; as x) {<ul class="gw-how-it-works__marks" aria-label="What is installed">
+      @if (x.plugins) {
+        <li><span class="gw-badge gw-badge--outline"><svg lucideIcon="puzzle" class="gw-icon gw-badge__icon"></svg>{{ plural(x.plugins, 'plugin') }}</span></li>
+      }
+      @if (x.modules) {
+        <li><span class="gw-badge gw-badge--outline"><svg lucideIcon="package" class="gw-icon gw-badge__icon"></svg>{{ plural(x.modules, 'module') }}</span></li>
+      }
+      @if (x.servers) {
+        <li><span class="gw-badge gw-badge--outline"><svg lucideIcon="plug" class="gw-icon gw-badge__icon"></svg>{{ plural(x.servers, 'MCP server') }}</span></li>
+      }
+    </ul>}
+    <div class="gw-how-it-works__actions">
+      <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="openInstall($event)"><svg lucideIcon="upload" class="gw-icon gw-icon--sm"></svg>Install plugin or module</button>
+      <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/connections/new" [queryParams]="{ show: 'mcp' }"><svg lucideIcon="plug" class="gw-icon gw-icon--sm"></svg>Add MCP server</a>
+    </div>
+  </li>
 </section>
 
 @let n = counts();

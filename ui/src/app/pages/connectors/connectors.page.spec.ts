@@ -614,6 +614,63 @@ describe('Connectors page: Installed', () => {
   });
 });
 
+describe('Connectors page: three ways to add a connector', () => {
+  it('stands the three ways on a stage as cards, each with what there is and the thing to do there', async () => {
+    setup();
+    const { fixture, el } = await render();
+    const strip = el.querySelector<HTMLElement>('section[gwHowItWorks]')!;
+    expect([...strip.classList]).toEqual(expect.arrayContaining(['gw-stage', 'gw-how-it-works', 'gw-how-it-works--cards']));
+    expect(strip.classList).not.toContain('gw-card');
+    expect(text(strip.querySelector('h2'))).toBe('Three ways to add a connector');
+    expect(text(strip.querySelector('.gw-card__description'))).toBe('Whatever the way, every tool goes through tokens, modes, approvals and audit.');
+    expect(strip.querySelector('ol')?.getAttribute('aria-label')).toBe('Ways to add a connector');
+    const ways = [...strip.querySelectorAll<HTMLElement>('li.gw-how-it-works__step')];
+    expect(ways.map((way) => way.classList.contains('gw-card'))).toEqual([true, true, true]);
+    // Ways, not a sequence: no chevron between the cards.
+    expect(strip.querySelector('.gw-how-it-works__arrow')).toBeNull();
+    expect(ways.map((way) => text(way.querySelector('.gw-how-it-works__count')))).toEqual(['10 types', '4 templates', '2 installed']);
+    // Each card's marks and actions stand in their own places on the card, after its text, never inside it.
+    for (const way of ways) {
+      expect(way.querySelector(':scope > .gw-how-it-works__marks')).not.toBeNull();
+      expect(way.querySelector(':scope > .gw-how-it-works__actions')).not.toBeNull();
+      expect(way.querySelector('.gw-how-it-works__text :is(.gw-how-it-works__marks, .gw-how-it-works__actions)')).toBeNull();
+    }
+
+    // Built-in: the marks of installed types open Add connection at their type; a badge counts the others.
+    const marks = [...ways[0].querySelectorAll<HTMLAnchorElement>('.gw-how-it-works__marks a.gw-icon-tile--mark')];
+    expect(marks.map((mark) => mark.getAttribute('href'))).toEqual(
+      ['postgres', 'mysql', 'mongodb', 'redis', 'kubernetes', 'aws', 'gcp'].map((type) => `/connections/new?type=${type}`));
+    expect(marks.map((mark) => mark.getAttribute('aria-label')).slice(0, 2)).toEqual(['Add a PostgreSQL connection', 'Add a MySQL connection']);
+    expect(marks[5].getAttribute('aria-label')).toBe('Add an AWS connection');
+    expect(marks[0].getAttribute('title')).toBe('PostgreSQL');
+    expect(marks[0].querySelector('img')?.getAttribute('alt')).toBe('');
+    expect(text(ways[0].querySelector('.gw-how-it-works__marks .gw-badge'))).toBe('+3 more built-in types');
+    // Templates: two of their names, then how many more.
+    expect([...ways[1].querySelectorAll('.gw-how-it-works__marks .gw-tag')].map(text)).toEqual(['orders_by_status', 'compose-ps']);
+    expect(text(ways[1].querySelector('.gw-how-it-works__marks .gw-badge'))).toBe('+2 more templates');
+    // Plugins, modules and MCP servers: what is installed, each kind once.
+    expect([...ways[2].querySelectorAll('.gw-how-it-works__marks .gw-badge')].map(text)).toEqual(['1 plugin', '1 MCP server']);
+
+    const actions = ways.map((way) => [...way.querySelectorAll<HTMLElement>('.gw-how-it-works__actions .gw-btn')]);
+    expect(actions.map((buttons) => buttons.map(text))).toEqual([['Add connection'], ['New template'], ['Install plugin or module', 'Add MCP server']]);
+    expect(actions.flat().map((action) => action.getAttribute('href'))).toEqual(['/connections/new', '/connectors#templates', null, '/connections/new?show=mcp']);
+    actions[2][0].click();
+    await settle(fixture);
+    expect(el.querySelector<HTMLDialogElement>('dialog[gwPluginInstallDialog]')!.open).toBe(true);
+  });
+
+  it('says nothing it doesn’t know yet: no counts or marks before their lists answer', async () => {
+    const answer = deferred<ConnectorCatalog>();
+    setup({ types: () => answer.promise });
+    const { el } = await render();
+    const ways = [...el.querySelectorAll<HTMLElement>('section[gwHowItWorks] li.gw-how-it-works__step')];
+    expect(text(ways[0].querySelector('.gw-how-it-works__count'))).toBe('');
+    expect(ways[0].querySelector('.gw-how-it-works__marks')).toBeNull();
+    expect(ways[2].querySelector('.gw-how-it-works__marks')).toBeNull();
+    expect(ways.map((way) => way.querySelectorAll('.gw-how-it-works__actions .gw-btn').length)).toEqual([1, 1, 2]);
+  });
+});
+
 describe('Connectors page: a connector module from a file', () => {
   /** Opens Install plugin or module from the page's menu, chooses `name` and has the core check it. */
   async function checkFile(fixture: ComponentFixture<ConnectorsPage>, el: HTMLElement, name: string): Promise<HTMLDialogElement> {

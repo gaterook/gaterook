@@ -32,7 +32,8 @@ import { safeStorage } from '../../kit/storage';
 import { ToastService } from '../../kit/toast.service';
 import { OverviewData } from './overview.data';
 import { OverviewConnectionTools } from './overview-connection-tools';
-import { activityLine, overviewState, retestToast, RetestResult } from './overview-view';
+import { activityQuery } from '../../kit/elements/client-card/client-view';
+import { activityLine, retestToast, RetestResult } from './overview-view';
 import { MapConnection, endpointUnreachable, mapApps, mapConnections } from './overview-map-view';
 import { GwOverviewSetup } from './overview-setup';
 import { GwOverviewSummary } from './overview-summary';
@@ -41,6 +42,13 @@ import { OverviewRequestPath } from './overview-request-path';
 import { GwEndpointCreate } from '../endpoints/endpoint-create';
 
 export const SKELETON_DELAY_MS = 300;
+/** The notice above the map: unavailable data, or a paused or blocked endpoint. */
+interface MapNotice {
+  readonly title: string;
+  readonly body: string;
+  readonly retry: boolean;
+}
+
 /** The endpoint last chosen on Overview, which the page opens on the next visit. */
 export const ENDPOINT_STORAGE_KEY = 'gw-overview-endpoint';
 /** Services the map lists before Show all: two full rows of the widest, three-column grid. */
@@ -93,9 +101,6 @@ export class OverviewPage {
   protected readonly slow = signal(false);
   protected readonly overview = this.data.overview;
   protected readonly loading = computed(() => !this.overview() && !this.data.error());
-  protected readonly state = computed(() =>
-    this.overview() ? overviewState(this.overview()!) : null,
-  );
   protected readonly pending = computed(() =>
     Math.max(this.overview()?.stats.pending ?? 0, this.overview()?.waiting.length ?? 0),
   );
@@ -120,6 +125,8 @@ export class OverviewPage {
   protected readonly hoverNode = signal<string | null>(null);
   protected readonly activeNode = computed(() => this.hoverNode() ?? this.selectedNode());
   protected readonly trace = signal<OverviewWireTrace | null>(null);
+  /** The map's scope: it enters again when the person selects another endpoint and when its data comes back. */
+  protected readonly scope = signal(0);
   protected readonly testing = signal<readonly string[]>([]);
   private traceSequence = 0;
 
@@ -202,6 +209,96 @@ export class OverviewPage {
       .filter((a) => a.assigned)
       .map((a) => ({ id: a.client, enabled: this.endpointOn(), pending: !a.connected })),
   );
+  /**
+   * The band that holds the next thing to do while setup is incomplete (Start here on the endpoints or the services,
+   * Next step on the AI apps until one is connected to the endpoint: a setup that is only prepared connects nothing).
+   * A map in use marks none; neither does unknown data or a paused endpoint, which the notice above the map explains.
+   */
+  protected readonly next = computed<'endpoints' | 'services' | 'apps' | null>(() => {
+    if (this.connections() === null || this.data.endpoints() === null) return null;
+    if (!this.endpoint()) return 'endpoints';
+    if (!this.endpointOn()) return null;
+    if (!this.assigned().length) return 'services';
+    const apps = this.apps();
+    return apps !== null && !apps.some((a) => a.connected) ? 'apps' : null;
+  });
+  /** The AI apps band's line: whose access it shows, or that the selected endpoint isn't connected to an AI app yet. */
+  protected readonly appsLine = computed(() => {
+    const ep = this.endpoint();
+    if (!ep) return { scope: 'Connect an app after adding a service', more: 'Disconnected apps have no access.' };
+    const apps = this.apps();
+    if (this.endpointOn() && apps !== null && !apps.some((a) => a.connected))
+      return {
+        scope: `${ep.slug} isn’t connected to an AI app yet`,
+        more: this.assigned().length ? 'Connect one to use its services.' : 'Add a service, then connect an app to use it.',
+      };
+    return { scope: `Access through ${ep.slug}`, more: 'Disconnected apps have no access.' };
+  });
+  /**
+   * Leads the AI apps while the selected endpoint shares services that no AI app can use yet: nothing reaches them
+   * through it until an app is connected. An app whose setup is only prepared is named, with what is left to do.
+   */
+  protected readonly connectApp = computed(() => {
+    const ep = this.endpoint();
+    if (this.next() !== 'apps' || !ep) return null;
+    const services = this.assigned().length;
+    const waiting = (this.apps() ?? []).filter((a) => a.assigned).map((a) => a.name);
+    const shared = `${services} ${services === 1 ? 'service is' : 'services are'} shared through ${ep.slug}`;
+    return {
+      slug: ep.slug,
+      text: waiting.length
+        ? `${shared}, but ${waiting.join(' and ')} ${waiting.length === 1 ? 'isn’t' : 'aren’t'} connected yet. Finish ${waiting.length === 1 ? 'its' : 'their'} setup in AI apps, or connect another app.`
+        : `${shared}, but no AI app is connected to it yet. Choose an app and review the access it gets.`,
+    };
+  });
+  /**
+   * Saved services the selected endpoint doesn't use yet, which join it from Connections. An installed MCP server that
+   * no endpoint uses is left out: the list offers it with its own Connect.
+   */
+  protected readonly existingCount = computed(() => {
+    const slug = this.endpoint()?.slug;
+    const rows = this.data.connections();
+    if (!slug || !rows) return 0;
+    return rows.filter(
+      (row) => !row.usedBy.includes(slug) && !(row.type === 'mcp-server' && row.usedBy.length === 0),
+    ).length;
+  });
+  /**
+   * What the bands can't say: part of the map didn't load, or the selected endpoint is paused or blocked. An overview
+   * that may be out of date has its own alert above the map.
+   */
+  protected readonly notice = computed<MapNotice | null>(() => {
+    if (this.data.stale()) return null;
+    const missing = [
+      this.data.connections() === null ? 'Connections' : null,
+      this.data.endpoints() === null ? 'Endpoints' : null,
+    ].filter((part): part is string => part !== null);
+    if (missing.length)
+      return {
+        title: 'Part of the map didn’t load',
+        body: `${missing.join(' and ')} couldn’t be loaded. Your saved settings are unchanged; try again before changing access.`,
+        retry: true,
+      };
+    const ep = this.endpoint();
+    if (ep?.blockedReason)
+      return { title: 'Access through this endpoint is blocked', body: ep.blockedReason, retry: false };
+    if (ep?.status === 'disabled')
+      return {
+        title: 'This endpoint is paused',
+        body: 'Its configured lines are dashed. Turn on its Access switch to use these services.',
+        retry: false,
+      };
+    return null;
+  });
+  /** The inspected object's own calls in Activity: the service's, the app's, or the selected endpoint's. */
+  protected readonly detailActivity = computed<{ readonly q: string } | null>(() => {
+    const connection = this.detailConnection();
+    if (connection) return { q: `connection:${connection.name}` };
+    const app = this.detailApp();
+    if (app) return activityQuery(app.client);
+    const ep = this.endpoint();
+    return ep ? { q: `endpoint:${ep.slug}` } : null;
+  });
   protected readonly detailTitle = computed(
     () =>
       this.detailConnection()?.name ??
@@ -290,6 +387,13 @@ export class OverviewPage {
       }
       if (!this.endpointOn()) this.problemsOnly.set(false);
     });
+    // Services and endpoints that come back after they couldn't be loaded are a new scope for the map's entrance.
+    let available = true;
+    effect(() => {
+      const now = this.connections() !== null && this.data.endpoints() !== null;
+      if (now && !available) untracked(() => this.scope.update((n) => n + 1));
+      available = now;
+    });
     // Removed endpoints and connections cannot leave a stale detail or example route selected.
     effect(() => {
       const selected = this.selectedNode();
@@ -344,10 +448,20 @@ export class OverviewPage {
       )[c.row.type] ?? null
     );
   }
+  /** A service's type, then its tool count on the selected endpoint when that is known. */
+  protected typeLine(c: MapConnection): string {
+    const tools = this.data.connectionToolCount(this.endpoint()?.slug ?? null, c.name);
+    return tools === null ? c.typeLabel : `${c.typeLabel} · ${tools} ${tools === 1 ? 'tool' : 'tools'}`;
+  }
   protected resetSelection(): void {
     this.selectedNode.set(null);
     this.hoverNode.set(null);
     this.trace.set(null);
+  }
+  /** The person selected another endpoint: a new scope, which the map enters again. */
+  protected pickEndpoint(slug: string): void {
+    this.scope.update((n) => n + 1);
+    this.chooseEndpoint(slug);
   }
   protected chooseEndpoint(slug: string): void {
     this.select(slug);
