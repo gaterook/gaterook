@@ -1,0 +1,133 @@
+package com.gaterook.teams.protocol;
+
+import java.security.SecureRandom;
+import java.security.interfaces.ECPublicKey;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.function.Function;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * Signed statements (spec §14.2, §14.3): a JCS payload with {@code v}, {@code id}, {@code type}, {@code iat} and
+ * {@code team}, signed by a device as a compact JWS whose {@code typ} names the type. A verifier states the type it
+ * expects and resolves the signer's key from its own pins; a statement of another type, or one whose header and
+ * payload disagree, is refused.
+ */
+public final class Statements {
+
+  /** Largest statement, as a compact JWS (spec N7). */
+  public static final int MAX_CHARS = 16 * 1024;
+
+  /** The statement types of spec §14.3. */
+  public enum Type {
+    OFFER("offer"),
+    ACCESS_REQUEST("access-request"),
+    APPROVAL("approval"),
+    CATALOG("catalog"),
+    PACKAGE("package"),
+    LEASE("lease"),
+    REVOCATION("revocation"),
+    RECEIPT("receipt"),
+    WINDOW("window"),
+    DEVICE_REVOCATION("device-revocation"),
+    MEMBER_REMOVAL("member-removal");
+
+    private final String wire;
+
+    Type(String wire) {
+      this.wire = wire;
+    }
+
+    public String wire() {
+      return wire;
+    }
+
+    public String typ() {
+      return "gaterook-" + wire + "+jws";
+    }
+
+    public static Type fromWire(String wire) {
+      return Arrays.stream(values()).filter(t -> t.wire.equals(wire)).findFirst()
+          .orElseThrow(() -> new ProtocolException("unsupported", "Unknown statement type"));
+    }
+  }
+
+  /** A verified statement. */
+  public record Statement(Type type, String signer, ObjectNode payload, String jws) {
+
+    public String id() {
+      return payload.get("id").stringValue();
+    }
+
+    public Instant issuedAt() {
+      return Instant.ofEpochSecond(payload.get("iat").longValue());
+    }
+
+    public String team() {
+      return payload.get("team").stringValue();
+    }
+  }
+
+  private Statements() {}
+
+  /**
+   * Signs {@code body} as a statement of {@code type}. The body must not set {@code v}, {@code id}, {@code type},
+   * {@code iat} or {@code team}; they are added here.
+   */
+  public static Statement sign(DeviceKey key, Type type, String team, ObjectNode body, Instant now,
+      SecureRandom random) {
+    for (String reserved : new String[] {"v", "id", "type", "iat", "team"}) {
+      if (body.has(reserved)) {
+        throw new IllegalArgumentException("The statement body sets the reserved member " + reserved);
+      }
+    }
+    if (!TeamsJson.isId(team)) {
+      throw new IllegalArgumentException("Not a team id: " + team);
+    }
+    ObjectNode payload = body.deepCopy();
+    byte[] id = new byte[16];
+    random.nextBytes(id);
+    payload.put("v", 1);
+    payload.put("id", B64.encode(id));
+    payload.put("type", type.wire());
+    payload.put("iat", now.getEpochSecond());
+    payload.put("team", team);
+    String jws = Jws.sign(key, type.typ(), Jcs.bytes(payload));
+    if (jws.length() > MAX_CHARS) {
+      throw new IllegalArgumentException("The statement is larger than " + MAX_CHARS + " characters");
+    }
+    return new Statement(type, key.id(), payload, jws);
+  }
+
+  /**
+   * Verifies a statement of the {@code expected} type. {@code keyOfDevice} gives the pinned key of a device id, or
+   * throws {@link ProtocolException} for a device this side doesn't trust for that statement.
+   */
+  public static Statement verify(String jws, Type expected, Function<String, ECPublicKey> keyOfDevice) {
+    Jws.Parsed parsed = Jws.parse(jws, MAX_CHARS);
+    if (!expected.typ().equals(parsed.typ())) {
+      throw new ProtocolException("wrong-type", "The statement is not of the expected type");
+    }
+    ECPublicKey key = keyOfDevice.apply(parsed.kid());
+    if (key == null) {
+      throw new ProtocolException("unknown-device", "The statement's signer is not a known device");
+    }
+    Jws.verify(parsed, key);
+    ObjectNode payload = TeamsJson.parseObject(parsed.payload(), MAX_CHARS, "The statement payload");
+    if (TeamsJson.integer(payload, "v", "The statement") != 1) {
+      throw new ProtocolException("unsupported", "The statement has an unsupported version");
+    }
+    TeamsJson.id(payload, "id", "The statement");
+    if (Type.fromWire(TeamsJson.text(payload, "type", 40, "The statement")) != expected) {
+      throw new ProtocolException("wrong-type", "The statement's header and payload disagree about its type");
+    }
+    if (TeamsJson.integer(payload, "iat", "The statement") <= 0) {
+      throw new ProtocolException("malformed", "The statement has no issue time");
+    }
+    TeamsJson.id(payload, "team", "The statement");
+    if (!Arrays.equals(parsed.payload(), Jcs.bytes(payload))) {
+      throw new ProtocolException("malformed", "The statement payload is not in canonical form");
+    }
+    return new Statement(expected, parsed.kid(), payload, jws);
+  }
+}

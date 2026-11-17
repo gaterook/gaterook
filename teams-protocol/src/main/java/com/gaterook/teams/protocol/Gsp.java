@@ -1,0 +1,149 @@
+package com.gaterook.teams.protocol;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.security.interfaces.ECPublicKey;
+import java.util.Arrays;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.regex.Pattern;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * GSP/1, the GateRook Share Protocol (spec §13): a three-message handshake that authenticates two devices with their
+ * device keys, agrees on keys with X-Wing, and binds the DTLS certificates of the data channel underneath, followed by
+ * {@link GspSession} frames. Version 1 offers exactly one suite, so nothing can be negotiated down.
+ */
+public final class Gsp {
+
+  public static final String PROTO = "gsp/1";
+  public static final String SUITE = "xwing-hkdf-sha256-aes256gcm";
+
+  /** Largest {@code hello} or {@code reply}: an X-Wing key or ciphertext and a device certificate fit easily. */
+  public static final int MAX_HANDSHAKE_BYTES = 24 * 1024;
+
+  static final byte[] LABEL_TRANSCRIPT = ascii("gaterook.gsp.v1");
+  static final byte[] LABEL_REPLY = ascii("gaterook.gsp.v1.reply");
+  static final byte[] LABEL_FINISH = ascii("gaterook.gsp.v1.finish");
+  static final byte[] INFO_I2R = ascii("gsp/1 i->r");
+  static final byte[] INFO_R2I = ascii("gsp/1 r->i");
+  static final byte[] LABEL_REKEY = ascii("gsp/1 rekey");
+
+  private static final Pattern FINGERPRINT = Pattern.compile("sha-256 [0-9A-F]{2}(:[0-9A-F]{2}){31}");
+
+  /** What a session is for; both sides must agree. */
+  public enum Purpose {
+    /** A Mode C transfer or update, started by the source. */
+    TRANSFER("transfer"),
+    /** Mode R calls, started by the recipient. */
+    REMOTE("remote");
+
+    private final String wire;
+
+    Purpose(String wire) {
+      this.wire = wire;
+    }
+
+    public String wire() {
+      return wire;
+    }
+  }
+
+  /** Resolves a peer device's key: from a pin, or from the certificate it sent, verified and pinned by the caller. */
+  @FunctionalInterface
+  public interface PeerKeys {
+    /**
+     * The verified key of {@code deviceId}, or a {@link ProtocolException} when neither a pin nor {@code certificate}
+     * (which may be {@code null}) establishes that device.
+     */
+    ECPublicKey resolve(String deviceId, JsonNode certificate);
+  }
+
+  /**
+   * What one side knows before a handshake: its own key and certificate, the rendezvous it was told about, the device
+   * it must find at the other end, and the DTLS fingerprints of the channel as its own stack saw them.
+   */
+  public record Params(DeviceKey self, ObjectNode selfCertificate, String session, String grant, Purpose purpose,
+      String peerDevice, PeerKeys peerKeys, String localDtls, String remoteDtlsSeen, SecureRandom random) {
+
+    public Params {
+      Objects.requireNonNull(self, "self");
+      Objects.requireNonNull(purpose, "purpose");
+      Objects.requireNonNull(peerKeys, "peerKeys");
+      Objects.requireNonNull(random, "random");
+      if (!TeamsJson.isId(session) || !TeamsJson.isId(grant) || !TeamsJson.isId(peerDevice)) {
+        throw new IllegalArgumentException("Session, grant and peer device must be identifiers");
+      }
+      localDtls = fingerprint(localDtls);
+      remoteDtlsSeen = fingerprint(remoteDtlsSeen);
+    }
+  }
+
+  private Gsp() {}
+
+  /** A DTLS fingerprint as SDP writes it ({@code sha-256 AB:CD:…}), normalized; only SHA-256 is accepted. */
+  public static String fingerprint(String sdpFingerprint) {
+    if (sdpFingerprint == null || sdpFingerprint.length() > 200) {
+      throw new ProtocolException("malformed", "The DTLS fingerprint is missing or too long");
+    }
+    String s = sdpFingerprint.strip();
+    int space = s.indexOf(' ');
+    if (space <= 0) {
+      throw new ProtocolException("malformed", "The DTLS fingerprint has no algorithm");
+    }
+    String normalized = s.substring(0, space).toLowerCase(Locale.ROOT) + " "
+        + s.substring(space + 1).strip().toUpperCase(Locale.ROOT);
+    if (!FINGERPRINT.matcher(normalized).matches()) {
+      throw new ProtocolException("unsupported", "The DTLS fingerprint is not a SHA-256 fingerprint");
+    }
+    return normalized;
+  }
+
+  static void checkDtls(JsonNode dtls, Params p) {
+    TeamsJson.onlyMembers(dtls, java.util.Set.of("local", "remote"), "The DTLS fingerprints");
+    String peerLocal = fingerprint(TeamsJson.text(dtls, "local", 200, "The DTLS fingerprints"));
+    String peerSawUs = fingerprint(TeamsJson.text(dtls, "remote", 200, "The DTLS fingerprints"));
+    if (!peerLocal.equals(p.remoteDtlsSeen()) || !peerSawUs.equals(p.localDtls())) {
+      throw new ProtocolException("dtls-mismatch", "The data channel's certificates are not the ones the peer used");
+    }
+  }
+
+  static ECPublicKey peerKey(Params p, String device, JsonNode certificate) {
+    if (!device.equals(p.peerDevice())) {
+      throw new ProtocolException("wrong-peer", "The other side is not the device this session is for");
+    }
+    ECPublicKey key = p.peerKeys().resolve(device, certificate == null || certificate.isNull() ? null : certificate);
+    if (key == null || !EcKeys.thumbprint(key).equals(device)) {
+      throw new ProtocolException("unknown-device", "The other device's key can't be established");
+    }
+    return key;
+  }
+
+  static byte[] concat(byte[]... parts) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (byte[] part : parts) {
+      out.writeBytes(part);
+    }
+    return out.toByteArray();
+  }
+
+  static byte[] random(SecureRandom random, int n) {
+    byte[] b = new byte[n];
+    random.nextBytes(b);
+    return b;
+  }
+
+  static void wipe(byte[]... arrays) {
+    for (byte[] a : arrays) {
+      if (a != null) {
+        Arrays.fill(a, (byte) 0);
+      }
+    }
+  }
+
+  private static byte[] ascii(String s) {
+    return s.getBytes(StandardCharsets.US_ASCII);
+  }
+}
