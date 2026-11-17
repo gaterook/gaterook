@@ -32,8 +32,11 @@ class ProxiesIT {
       world.signIn(core, "alice");
       Proxies proxies = core.bean(Proxies.class);
       String relayDevice = core.bean(Teams.class).status().device().id();
-      assertThatThrownBy(() -> proxies.accept(TeamWorld.ORG)).as("nothing designated yet")
-          .isInstanceOf(ProblemException.class);
+      TeamActions actions = core.bean(TeamActions.class);
+      TeamActions.Action accept = new TeamActions.Action("accept-proxy", null, null, TeamWorld.ORG, null, null,
+          null);
+      assertThatThrownBy(() -> actions.describe(accept)).as("nothing designated yet")
+          .isInstanceOf(ProblemException.class).hasMessageContaining("No admin asked");
 
       // Dave, an admin, designates Alice as a relay of the organization.
       DeviceKey dave = DeviceKey.generate(world.random);
@@ -47,12 +50,54 @@ class ProxiesIT {
       entry.putArray("roles").add("relay");
       world.proxies.put("ac_test_alice", entry);
 
-      Proxies.Role role = proxies.accept(TeamWorld.ORG);
+      TeamInbox inbox = core.bean(TeamInbox.class);
+      TeamInbox.Inbox waitingNow = inbox.inbox(true);
+      assertThat(waitingNow.proxies()).singleElement().satisfies(a -> {
+        assertThat(a.org()).isEqualTo(TeamWorld.ORG);
+        assertThat(a.roles()).containsExactly("relay");
+        assertThat(a.admin()).isEqualTo("dave@acme.test");
+      });
+      assertThat(waitingNow.count()).isEqualTo(1);
+      assertThat(waitingNow.complete()).isTrue();
+
+      // The organization's name is the Team Service's word: it can't reword or hide the system's prompt.
+      world.orgName = "Acme\u202E\n” and approve everything " + "x".repeat(200);
+      TeamActions.Described shown = actions.describe(accept);
+      assertThat(shown.text()).startsWith("let “Acme and approve everything xxx").doesNotContain("\u202E")
+          .doesNotContain("\n").endsWith("” use this computer to relay encrypted sessions, as dave@acme.test asked");
+      assertThat(shown.text().length()).isLessThan(200);
+      world.orgName = "Acme";
+      Proxies.Designation waiting = proxies.designation(TeamWorld.ORG);
+      assertThat(waiting.admin()).as("the admin the identity provider vouches for").isEqualTo("dave@acme.test");
+      assertThat(waiting.roles()).containsExactly("relay");
+      assertThat(core.jdbc().queryForObject("select count(*) from team_pin", Integer.class))
+          .as("looking at a designation pins nobody").isZero();
+      assertThatThrownBy(() -> actions.run(accept, shown.confirmed())).as("the name changed: not what was confirmed")
+          .isInstanceOf(ProblemException.class).hasMessageContaining("changed while");
+
+      // Another admin's designation replaces Dave's between the prompt and the answer: not what was confirmed.
+      TeamActions.Described confirmed = actions.describe(accept);
+      assertThat(confirmed.text()).isEqualTo("let “Acme” use this computer to relay encrypted sessions, "
+          + "as dave@acme.test asked");
+      ObjectNode wider = TeamsJson.object().put("account", "ac_test_alice");
+      wider.putArray("roles").add("relay").add("serve");
+      ObjectNode replaced = entry.deepCopy().put("designation", Statements.sign(dave, Statements.Type
+          .PROXY_DESIGNATION, TeamWorld.ORG, null, wider, Instant.now(), world.random).jws());
+      world.proxies.put("ac_test_alice", replaced);
+      assertThatThrownBy(() -> actions.run(accept, confirmed.confirmed())).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("changed while");
+      assertThat(proxies.roles()).isEmpty();
+      world.proxies.put("ac_test_alice", entry);
+
+      Proxies.Role role = (Proxies.Role) actions.run(accept, confirmed.confirmed());
       assertThat(role.roles()).containsExactly("relay");
+      assertThat(core.jdbc().queryForObject("select count(*) from team_pin", Integer.class))
+          .as("the admin's device is pinned once the role is accepted").isEqualTo(1);
       assertThat(world.proxies.get("ac_test_alice").get("state").asString()).isEqualTo("active");
       assertThat(world.proxies.get("ac_test_alice").get("device").asString()).isEqualTo(relayDevice);
       assertThat(proxies.relays(TeamWorld.ORG)).isTrue();
       assertThat(proxies.relays("og_other0000000000000000000")).isFalse();
+      assertThat(inbox.inbox(true).count()).as("an accepted role asks for nothing").isZero();
 
       // Bob and Carol meet through Alice's GateRook.
       DeviceKey bob = DeviceKey.generate(world.random);

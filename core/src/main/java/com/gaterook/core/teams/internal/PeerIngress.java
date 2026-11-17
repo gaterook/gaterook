@@ -39,6 +39,8 @@ public class PeerIngress {
   /** Calls a minute and calls at once per grant (docs/teams.md §7; team policy may lower them later). */
   static final int CALLS_PER_MINUTE = 60;
   static final int CONCURRENT_CALLS = 4;
+  /** Messages of any kind a minute per grant: listing tools and fetching the catalog cost the host work too. */
+  static final int MESSAGES_PER_MINUTE = 240;
 
   private final ShareStore store;
   private final RestrictedEndpoints endpoints;
@@ -49,6 +51,7 @@ public class PeerIngress {
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private final Map<String, Deque<Instant>> recent = new ConcurrentHashMap<>();
+  private final Map<String, Deque<Instant>> messages = new ConcurrentHashMap<>();
   private final Map<String, AtomicInteger> running = new ConcurrentHashMap<>();
   private final Map<String, Instant> windowRequests = new ConcurrentHashMap<>();
 
@@ -96,12 +99,18 @@ public class PeerIngress {
     if (type.equals("rpc") && !message.path("request").isObject()) {
       return error(id, "bad-message", "GateRook doesn't understand this message.");
     }
+    if (!accounts.active()) {
+      return error(id, "host-signed-out", "The host isn't signed in to GateRook Teams right now.");
+    }
     Optional<TeamGrantEntity> grant = store.grant(grantId).filter(g -> "source".equals(g.role())
         && "remote".equals(g.mode()));
     if (grant.isEmpty() || !store.usable(grant.get())) {
       return error(id, "grant-ended", "This share has ended. Ask the person who shared it.");
     }
     TeamGrantEntity g = grant.get();
+    if (!within(messages, g.id(), MESSAGES_PER_MINUTE)) {
+      return error(id, "over-limit", "Too many requests. Try again in a minute.");
+    }
     TeamShareEntity share = store.share(g.shareId()).orElse(null);
     if (share == null) {
       return error(id, "grant-ended", "This share has ended. Ask the person who shared it.");
@@ -137,7 +146,10 @@ public class PeerIngress {
       return out;
     } finally {
       if (call) {
-        running.get(g.id()).decrementAndGet();
+        AtomicInteger busy = running.get(g.id());
+        if (busy != null) {
+          busy.decrementAndGet();
+        }
       }
     }
   }
@@ -175,20 +187,39 @@ public class PeerIngress {
 
   /** At most {@link #CALLS_PER_MINUTE} calls in any minute and {@link #CONCURRENT_CALLS} at once, per grant. */
   private boolean admit(String grantId) {
-    Instant now = clock.instant();
-    Deque<Instant> window = recent.computeIfAbsent(grantId, k -> new ArrayDeque<>());
     AtomicInteger busy = running.computeIfAbsent(grantId, k -> new AtomicInteger());
+    Deque<Instant> window = recent.computeIfAbsent(grantId, k -> new ArrayDeque<>());
+    synchronized (window) {
+      if (busy.get() >= CONCURRENT_CALLS || !within(recent, grantId, CALLS_PER_MINUTE)) {
+        return false;
+      }
+      busy.incrementAndGet();
+      return true;
+    }
+  }
+
+  /** Counts one more event of {@code key} when fewer than {@code limit} happened in the last minute. */
+  private boolean within(Map<String, Deque<Instant>> windows, String key, int limit) {
+    Instant now = clock.instant();
+    Deque<Instant> window = windows.computeIfAbsent(key, k -> new ArrayDeque<>());
     synchronized (window) {
       while (!window.isEmpty() && window.peekFirst().isBefore(now.minus(Duration.ofMinutes(1)))) {
         window.pollFirst();
       }
-      if (window.size() >= CALLS_PER_MINUTE || busy.get() >= CONCURRENT_CALLS) {
+      if (window.size() >= limit) {
         return false;
       }
       window.addLast(now);
-      busy.incrementAndGet();
       return true;
     }
+  }
+
+  /** Forgets the counters of a grant that ended. */
+  public void forget(String grantId) {
+    recent.remove(grantId);
+    messages.remove(grantId);
+    running.remove(grantId);
+    windowRequests.remove(grantId);
   }
 
   /** The headers a modern-era client sends with a request, from the request itself. */

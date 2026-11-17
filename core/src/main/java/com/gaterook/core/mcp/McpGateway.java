@@ -5,6 +5,7 @@ import com.gaterook.core.endpoints.EndpointSnapshotService;
 import com.gaterook.core.endpoints.ToolCatalog;
 import com.gaterook.core.mcp.internal.BridgeClient;
 import com.gaterook.core.mcp.internal.Envelope;
+import com.gaterook.core.mcp.internal.Era;
 import com.gaterook.core.mcp.internal.EraResolver;
 import com.gaterook.core.mcp.internal.Instructions;
 import com.gaterook.core.mcp.internal.JsonRpc;
@@ -15,6 +16,7 @@ import java.util.Optional;
 import java.util.function.Function;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -97,8 +99,12 @@ public class McpGateway {
 
   /**
    * A teammate's request through remote access (docs/teams.md §7). The teams module checked the grant, the session
-   * and the budgets, and passes the shared endpoint already restricted to the share's tools and mode ceilings; the
-   * request runs through the same dispatcher as every other call. Never reached over HTTP.
+   * and the budgets, and passes the shared endpoint already restricted to the share's tools and modes; the request
+   * runs through the same dispatcher as every other call. Never reached over HTTP.
+   *
+   * <p>A teammate's GateRook speaks the current revision only and is taken to have no client capabilities, whatever
+   * it declares: an approval always comes back as a handle to poll (no URL elicitation into the host's app, no
+   * approval card, no task), and nothing the host remembers about a client is keyed by a teammate.
    *
    * @throws IllegalArgumentException for a caller that isn't a teammate's
    */
@@ -113,6 +119,12 @@ public class McpGateway {
     } catch (EraResolver.Rejected e) {
       return new Response(400, JsonRpc.error(e.id(), e.code(), e.getMessage(), e.data()));
     }
+    if (env.era() != Era.MODERN) {
+      return new Response(400, JsonRpc.error(env.id(), JsonRpc.INVALID_REQUEST, "Remote access speaks MCP "
+          + Era.MODERN_VERSION + " only", null));
+    }
+    env = new Envelope(env.era(), env.version(), env.id(), env.method(), env.params(),
+        JsonNodeFactory.instance.objectNode(), env.clientInfo(), env.traceparent());
     McpDispatcher.Reply reply = dispatcher.dispatch(env, caller, restricted, null, stream);
     return new Response(reply.status(), reply.body());
   }

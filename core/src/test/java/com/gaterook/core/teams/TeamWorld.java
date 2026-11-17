@@ -67,6 +67,8 @@ final class TeamWorld implements AutoCloseable {
   final List<String> revocations = new CopyOnWriteArrayList<>();
   final Map<String, ObjectNode> proxies = new ConcurrentHashMap<>();
   final Map<String, ObjectNode> enrollCertificates = new ConcurrentHashMap<>();
+  /** The organization's name as the Team Service reports it: nothing vouches for it. */
+  volatile String orgName = "Acme";
   final SecureRandom random = new SecureRandom();
   private final HttpClient browser = HttpClient.newHttpClient();
   private final KeyPair rsa;
@@ -236,7 +238,11 @@ final class TeamWorld implements AutoCloseable {
       JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
       Statements.Statement approval = Statements.verify(body.get("approval").asString(), Statements.Type.APPROVAL,
           id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
-      String grant = "gr_" + B64.encode(Hashes.sha256(approval.id())).substring(0, 22);
+      String grant = approval.payload().get("grant").asString();
+      if (!grant.matches("gr_[A-Za-z0-9_-]{22}") || approvals.containsKey(grant)
+          || !target.contains(approval.payload().get("request").asString())) {
+        throw new IllegalStateException("bad approval");
+      }
       approvals.put(grant, approval.jws());
       return json(201, TeamsJson.object().put("id", grant));
     }
@@ -244,8 +250,24 @@ final class TeamWorld implements AutoCloseable {
       JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
       Statements.Statement revocation = Statements.verify(body.get("revocation").asString(),
           Statements.Type.REVOCATION, id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
-      revocations.add(revocation.payload().path("grant").asString(revocation.payload().get("share").asString()));
+      JsonNode grants = revocation.payload().path("grants");
+      revocations.add(grants.isArray() && !grants.isEmpty() ? grants.get(0).asString()
+          : revocation.payload().get("share").asString());
       return new MockResponse.Builder().code(204).build();
+    }
+    if (method.equals("GET") && target.equals("/v1/orgs")) {
+      ArrayNode list = TeamsJson.MAPPER.createArrayNode();
+      list.addObject().put("id", ORG).put("kind", "company").put("name", orgName).put("role", "member")
+          .put("version", "1");
+      return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
+          .body(list.toString()).build();
+    }
+    if (method.equals("GET") && target.equals("/v1/org-invitations")) {
+      return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body("[]").build();
+    }
+    if (method.equals("GET") && target.equals("/v1/orgs/" + ORG)) {
+      return json(200, TeamsJson.object().put("id", ORG).put("kind", "company").put("name", orgName)
+          .put("role", "member").put("version", "1"));
     }
     if (method.equals("GET") && target.equals("/v1/orgs/" + ORG + "/proxies")) {
       ArrayNode list = TeamsJson.MAPPER.createArrayNode();

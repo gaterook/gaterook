@@ -248,7 +248,14 @@ public class ToolCatalog {
 
   private final PolicyEngine engine;
   private final java.util.function.Supplier<ToolPopularity> popularity;
-  private final Map<String, Memo> memo = new ConcurrentHashMap<>();
+  /**
+   * The catalogs of an endpoint's snapshots: the endpoint's own, and the restricted ones teammates' calls see
+   * (one per share of it). A handful, newest first.
+   */
+  private final Map<String, List<Memo>> memo = new ConcurrentHashMap<>();
+
+  /** How many snapshots of one endpoint keep their catalog. */
+  private static final int VARIANTS = 4;
 
   public ToolCatalog(PolicyEngine engine) {
     this(engine, ToolPopularity.NONE);
@@ -272,13 +279,28 @@ public class ToolCatalog {
   public Catalog forEndpoint(EndpointSnapshot snapshot) {
     String id = snapshot.id();
     long usage = popularity.get().version();
-    Memo m = id == null ? null : memo.get(id);
-    if (m != null && m.snapshot() == snapshot && m.usage() == usage) {
-      return m.catalog();
+    List<Memo> known = id == null ? null : memo.get(id);
+    if (known != null) {
+      for (Memo m : known) {
+        if (m.snapshot() == snapshot && m.usage() == usage) {
+          return m.catalog();
+        }
+      }
     }
     Catalog built = build(snapshot);
     if (id != null) {
-      memo.put(id, new Memo(snapshot, usage, built));
+      memo.compute(id, (k, old) -> {
+        List<Memo> next = new ArrayList<>();
+        next.add(new Memo(snapshot, usage, built));
+        if (old != null) {
+          for (Memo m : old) {
+            if (m.snapshot() != snapshot && next.size() < VARIANTS) {
+              next.add(m);
+            }
+          }
+        }
+        return List.copyOf(next);
+      });
     }
     return built;
   }

@@ -86,6 +86,12 @@
       (docs/connector-delivery.md). A package that pins a time of its own keeps it.
     -->
     <project.build.outputTimestamp>2026-11-12T00:00:00Z</project.build.outputTimestamp>
+    <!--
+      The client secret of GateRook's Google desktop OAuth client for team sign-in, from the builder's environment.
+      Google requires it at its token endpoint even for desktop apps and calls it not confidential there, but it is
+      a build input, never a source value. A build without it offers no Google sign-in (docs/teams.md §12).
+    -->
+    <gaterook.teams.google.clientSecret>${env.GATEROOK_TEAMS_GOOGLE_CLIENT_SECRET}</gaterook.teams.google.clientSecret>
 
     <!--
       The SPI is versioned on its own, and its artifact has the SPI's version (ApiVersion.CURRENT): plugins and

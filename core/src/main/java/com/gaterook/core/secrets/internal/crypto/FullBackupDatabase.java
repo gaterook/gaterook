@@ -261,6 +261,7 @@ public final class FullBackupDatabase {
         revokeSignIns(c, mac, now);
         update(c, "DELETE FROM oauth_token");
         update(c, "DELETE FROM notify_pairing");
+        removeTeamDevice(c);
         update(c, "UPDATE approval SET status='cancelled', error='Cancelled by full backup restore', "
             + "prepared_state=NULL, result_masked=NULL, version=version+1 WHERE status IN ('pending','running')");
         update(c, "UPDATE notify_delivery SET state='resolved', resolved_at=?, version=version+1 "
@@ -427,6 +428,46 @@ public final class FullBackupDatabase {
     if (!mac.verify(table, r.getString("id"), r.getLong("version"), fields, r.getBytes("mac"))) {
       throw new IOException("The backup contains authorization settings changed outside GateRook. "
           + "Review them in the original installation before backing it up again.");
+    }
+  }
+
+  /**
+   * The tables that hold this home as a team device (docs/teams.md §4): its device key, its sign-in, what it shares
+   * and was granted, and its proxy roles. A restored home is a new device, so none of them comes back; the pins of
+   * other people's devices stay, since a device that was revoked must stay revoked.
+   */
+  private static final List<String> TEAM_DEVICE_TABLES = List.of("team_grant", "team_share", "team_proxy",
+      "team_account", "team_device");
+
+  private static void removeTeamDevice(Connection c) throws SQLException {
+    for (String table : TEAM_DEVICE_TABLES) {
+      update(c, "DELETE FROM " + table);
+    }
+  }
+
+  /**
+   * Takes this home's team device out of a snapshot that is about to become a backup: the backup never holds the
+   * device key or the team sign-in, even sealed. The file is rewritten so that no deleted row stays in a free page.
+   */
+  public static void stripTeamDevice(Path snapshot) throws IOException {
+    try (Connection c = open(snapshot, false)) {
+      try (Statement s = c.createStatement()) {
+        s.execute("PRAGMA secure_delete=ON");
+      }
+      c.setAutoCommit(false);
+      try {
+        removeTeamDevice(c);
+        c.commit();
+      } catch (SQLException e) {
+        c.rollback();
+        throw e;
+      }
+      c.setAutoCommit(true);
+      try (Statement s = c.createStatement()) {
+        s.execute("VACUUM");
+      }
+    } catch (SQLException e) {
+      throw new IOException("The backup snapshot couldn't be prepared.", e);
     }
   }
 

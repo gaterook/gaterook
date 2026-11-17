@@ -1,5 +1,7 @@
 package com.gaterook.core.teams.internal;
 
+import com.gaterook.core.platform.MasterKeyChanged;
+import com.gaterook.core.platform.MasterKeyLock;
 import com.gaterook.core.platform.RowMac;
 import com.gaterook.core.teams.internal.persistence.TeamAccountEntity;
 import com.gaterook.core.teams.internal.persistence.TeamAccountRepository;
@@ -19,6 +21,8 @@ import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -87,6 +91,8 @@ public class TeamAccounts implements DisposableBean {
   private final TeamServiceClient client;
   private final IdpTokens idp;
   private final TeamsConfig config;
+  private final MasterKeyLock lock;
+  private final ApplicationEventPublisher publisher;
   private final Clock clock;
   private String accessToken;
   private Instant accessExpires = Instant.EPOCH;
@@ -94,7 +100,8 @@ public class TeamAccounts implements DisposableBean {
   private ScheduledExecutorService timer;
 
   public TeamAccounts(TeamAccountRepository repository, TeamSeal seal, RowMac rowMac, TeamDevices devices,
-      TeamServiceClient client, IdpTokens idp, TeamsConfig config, Clock clock) {
+      TeamServiceClient client, IdpTokens idp, TeamsConfig config, MasterKeyLock lock,
+      ApplicationEventPublisher publisher, Clock clock) {
     this.repository = repository;
     this.seal = seal;
     this.rowMac = rowMac;
@@ -102,11 +109,19 @@ public class TeamAccounts implements DisposableBean {
     this.client = client;
     this.idp = idp;
     this.config = config;
+    this.lock = lock;
+    this.publisher = publisher;
     this.clock = clock;
   }
 
   /** Records a finished sign-in: the account, its session and the identity provider's refresh token. */
-  public synchronized void signedIn(VerifiedIdentity identity, String accountId, String deviceId, String idpRefresh,
+  public void signedIn(VerifiedIdentity identity, String accountId, String deviceId, String idpRefresh,
+      Tokens tokens) {
+    store(identity, accountId, deviceId, idpRefresh, tokens);
+    publisher.publishEvent(new TeamSessionChanged(TeamSessionChanged.Kind.SIGNED_IN));
+  }
+
+  private synchronized void store(VerifiedIdentity identity, String accountId, String deviceId, String idpRefresh,
       Tokens tokens) {
     TeamAccountEntity row = repository.findById(TeamAccountEntity.ID).orElse(null);
     if (row != null) {
@@ -115,7 +130,7 @@ public class TeamAccounts implements DisposableBean {
     }
     row = new TeamAccountEntity(identity.provider(), identity.accountKey(), accountId, deviceId,
         seconds(clock.instant()));
-    row.profile(identity.organization(), identity.email() != null ? identity.email() : identity.username(),
+    row.profile(identity.ownOrganization(), identity.email() != null ? identity.email() : identity.username(),
         identity.name());
     row = repository.saveAndFlush(row);
     row.idpRefresh(idpRefresh == null ? null : seal.seal(place("idp_refresh"), utf8(idpRefresh)));
@@ -128,8 +143,16 @@ public class TeamAccounts implements DisposableBean {
     startTimer();
   }
 
+  /** Whether this home may act for its account now: signed in, and the Team Service hasn't ended the session. */
+  public synchronized boolean active() {
+    return !lock.locked() && row().isPresent() && !state.equals("session-ended");
+  }
+
   /** The signed-in account, if any; a row changed outside GateRook counts as none. */
   public synchronized Optional<Account> current() {
+    if (lock.locked()) {
+      return Optional.empty();
+    }
     return row().map(r -> new Account(r.provider(), r.accountKey(), r.accountId(), r.organization(), r.email(),
         r.name(), r.deviceId(), r.signedInAt(), r.revalidateBy(), state));
   }
@@ -159,22 +182,23 @@ public class TeamAccounts implements DisposableBean {
     }
   }
 
-  /** Signs out: the session ends at the service, Google's refresh token is revoked, the row is deleted. */
+  /**
+   * Signs out: the session ends at the service, Google's refresh token is revoked, the row is deleted. The requests
+   * go out after this home forgot the session, never while it holds its lock.
+   */
   public void signOut(boolean removeDevice) {
-    Optional<TeamAccountEntity> row;
     String idpRefresh = null;
+    String token = null;
+    DeviceKey key = null;
     TeamsConfig.Endpoints endpoints = null;
     synchronized (this) {
-      row = row();
+      Optional<TeamAccountEntity> row = row();
       if (row.isPresent()) {
         endpoints = config.endpoints(row.get().provider()).orElse(null);
         idpRefresh = open("idp_refresh", row.get().idpRefresh());
-        if (state.equals("signed-in")) {
-          try {
-            client.call("DELETE", "/v1/auth/sessions/current", null, key(), accessToken(false));
-          } catch (TeamServiceClient.Failure | IllegalStateException e) {
-            log.info("The Team Service session wasn't ended there: {}", e.getMessage());
-          }
+        if (!state.equals("session-ended") && accessToken != null && clock.instant().isBefore(accessExpires)) {
+          token = accessToken;
+          key = devices.stored().map(TeamDevices.Stored::key).orElse(null);
         }
       }
       repository.deleteById(TeamAccountEntity.ID);
@@ -184,6 +208,14 @@ public class TeamAccounts implements DisposableBean {
       state = "signed-in";
       if (removeDevice) {
         devices.forget();
+      }
+    }
+    publisher.publishEvent(new TeamSessionChanged(TeamSessionChanged.Kind.SIGNED_OUT));
+    if (token != null && key != null) {
+      try {
+        client.call("DELETE", "/v1/auth/sessions/current", null, key, token);
+      } catch (TeamServiceClient.Failure e) {
+        log.info("The Team Service session wasn't ended there: {}", e.getMessage());
       }
     }
     if (endpoints != null && idpRefresh != null) {
@@ -198,7 +230,18 @@ public class TeamAccounts implements DisposableBean {
     return s.key();
   }
 
-  private synchronized String accessToken(boolean force) {
+  private String accessToken(boolean force) {
+    boolean[] ended = new boolean[1];
+    try {
+      return accessToken(force, ended);
+    } finally {
+      if (ended[0]) {
+        publisher.publishEvent(new TeamSessionChanged(TeamSessionChanged.Kind.ENDED));
+      }
+    }
+  }
+
+  private synchronized String accessToken(boolean force, boolean[] ended) {
     TeamAccountEntity row = row().orElseThrow(() -> new TeamServiceClient.Failure(401, "signed-out", "Signed out",
         "Sign in to team features first."));
     if (!state.equals("signed-in") && !state.equals("revalidation-failed")) {
@@ -212,6 +255,7 @@ public class TeamAccounts implements DisposableBean {
     String refresh = open("session_refresh", row.sessionRefresh());
     if (refresh == null) {
       state = "session-ended";
+      ended[0] = true;
       throw new TeamServiceClient.Failure(401, "session-ended", "Signed out", "Your team session can't be read on "
           + "this computer any more. Sign in again.");
     }
@@ -223,6 +267,7 @@ public class TeamAccounts implements DisposableBean {
       if (f.status() == 401 || f.status() == 403) {
         state = "session-ended";
         accessToken = null;
+        ended[0] = true;
       }
       throw f;
     }
@@ -238,6 +283,9 @@ public class TeamAccounts implements DisposableBean {
   void revalidateIfDue() {
     TeamsConfig.Endpoints endpoints;
     String refresh;
+    if (lock.locked()) {
+      return;
+    }
     synchronized (this) {
       Optional<TeamAccountEntity> row = row();
       if (row.isEmpty() || !state.equals("signed-in") || row.get().revalidateBy() == null
@@ -288,15 +336,27 @@ public class TeamAccounts implements DisposableBean {
     }
   }
 
-  /** Starts the revalidation timer when an account is signed in at start-up. */
+  /** Starts the revalidation timer; a tick does nothing while the core is locked or nobody is signed in. */
   public void started() {
-    try {
-      if (current().isPresent()) {
-        startTimer();
-      }
-    } catch (IllegalStateException locked) {
-      // Locked core: the timer starts with the next sign-in.
+    startTimer();
+  }
+
+  /**
+   * New derived keys: what was sealed and signed under the old ones no longer opens or verifies, so the session held
+   * in memory is dropped with it, and the home is a new device at its next sign-in.
+   */
+  @EventListener
+  public void onMasterKeyChanged(MasterKeyChanged e) {
+    if (e.kind() != MasterKeyChanged.Kind.CREATED && e.kind() != MasterKeyChanged.Kind.REPLACED_LOST) {
+      return;
     }
+    synchronized (this) {
+      accessToken = null;
+      accessExpires = Instant.EPOCH;
+      state = "signed-in";
+    }
+    devices.reset();
+    publisher.publishEvent(new TeamSessionChanged(TeamSessionChanged.Kind.ENDED));
   }
 
   @Override

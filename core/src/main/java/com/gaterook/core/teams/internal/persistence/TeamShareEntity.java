@@ -41,6 +41,9 @@ public class TeamShareEntity {
   @Column(name = "updates", length = 8, nullable = false)
   private String updates;
 
+  @Column(name = "approvals", length = 10, nullable = false)
+  private String approvals = "host";
+
   @Column(name = "pairs", length = 65536, nullable = false)
   private String pairs;
 
@@ -101,6 +104,10 @@ public class TeamShareEntity {
   public String title() { return title; }
   public String access() { return access; }
   public String updates() { return updates; }
+  /** {@code host}: the host's modes hold calls for its approval; {@code recipient}: only the recipient approves. */
+  public String approvals() { return approvals; }
+  public void approvals(String approvals) { this.approvals = approvals; }
+  public void updates(String updates) { this.updates = updates; }
   public String pairs() { return pairs; }
   public String offerJws() { return offerJws; }
   public long shareVersion() { return shareVersion; }

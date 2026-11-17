@@ -50,9 +50,8 @@ public class McpDispatcher {
   /** RFC 5424 severities as MCP names them, least severe first. */
   static final List<String> LOG_LEVELS = List.of("debug", "info", "notice", "warning", "error", "critical",
       "alert", "emergency");
-  /** What a teammate's GateRook may ask through remote access. */
-  private static final Set<String> PEER_METHODS = Set.of("initialize", "ping", "server/discover", "tools/list",
-      "tools/call");
+  /** What a teammate's GateRook may ask through remote access (the current revision only: McpGateway.handlePeer). */
+  private static final Set<String> PEER_METHODS = Set.of("server/discover", "tools/list", "tools/call");
 
   private static final Set<String> MODERN_METHODS = Set.of("server/discover", "tools/list", "tools/call",
       "resources/list", "resources/templates/list", "resources/read", "prompts/list", "prompts/get",

@@ -31,7 +31,10 @@ public class ShareStore {
   static final String SHARES = "team_share";
   static final String GRANTS = "team_grant";
 
-  /** One offered pair: a connection, one of its tools, and the most a teammate's call of it may run in. */
+  /**
+   * One pair the host decided about: a connection, one of its tools, and the most a teammate's call of it may run
+   * in. {@code OFF}: the host left it out; a pair that isn't listed at all appeared on the endpoint later.
+   */
   public record Pair(String connectionId, String tool, Mode ceiling) {}
 
   private final TeamShareRepository shares;
@@ -101,6 +104,29 @@ public class ShareStore {
     return true;
   }
 
+  /**
+   * The shares this home offered with another device key than {@code deviceId} (another account signed in, or the
+   * key was removed): nobody can be served under them any more. Returns them for their grants to be ended.
+   */
+  public List<TeamShareEntity> foreignShares(String deviceId) {
+    List<TeamShareEntity> out = new ArrayList<>();
+    for (TeamShareEntity s : shares()) {
+      if ("revoked".equals(s.state())) {
+        continue;
+      }
+      String signer;
+      try {
+        signer = com.gaterook.teams.protocol.Jws.parse(s.offerJws(), 16 * 1024).kid();
+      } catch (RuntimeException e) {
+        signer = null;
+      }
+      if (!deviceId.equals(signer)) {
+        out.add(s);
+      }
+    }
+    return out;
+  }
+
   // ── Pairs ──────────────────────────────────────────────────────────────────────────────────────────────────
 
   public static String pairs(List<Pair> pairs) {
@@ -148,6 +174,11 @@ public class ShareStore {
     f.put("title", s.title());
     f.put("access", s.access());
     f.put("updates", s.updates());
+    // Signed only when it isn't the default, so shares signed before the column existed still verify; a row edited
+    // to 'recipient' doesn't.
+    if (!"host".equals(s.approvals())) {
+      f.put("approvals", s.approvals());
+    }
     f.put("pairs", s.pairs());
     f.put("offerJws", s.offerJws());
     f.put("shareVersion", s.shareVersion());

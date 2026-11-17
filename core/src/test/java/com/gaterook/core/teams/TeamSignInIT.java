@@ -115,7 +115,7 @@ class TeamSignInIT {
   void signsInWithABoundDeviceKeyAndSignsOut() throws Exception {
     try (TestCore core = start("team-sign-in")) {
       Teams teams = core.bean(Teams.class);
-      assertThat(teams.status().providers()).containsExactly("entra", "test");
+      assertThat(teams.status().providers()).as("Google needs the build's client secret").containsExactly("entra", "test");
       assertThat(teams.status().account()).isNull();
 
       Teams.SignIn s = signIn(teams, false);

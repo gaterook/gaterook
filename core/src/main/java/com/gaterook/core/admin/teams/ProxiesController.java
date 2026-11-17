@@ -16,9 +16,9 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Proxies of an organization (docs/teams.md §6): admins make members relays or serving proxies; a member accepts the
- * role for this computer only through Electron main ({@code /internal/**}), after verifying themself to the operating
- * system, since it lets the organization use their computer and network.
+ * Proxies of an organization (docs/teams.md §6): admins make members relays or serving proxies. A member accepts the
+ * role for this computer only through Electron main ({@code /internal/teams/actions}, kind {@code accept-proxy}),
+ * after verifying themself to the operating system, since it lets the organization use their computer and network.
  */
 @RestController
 @RegisterReflectionForBinding({Proxies.Proxy.class, Proxies.Role.class, Proxies.Relayed.class,
@@ -58,12 +58,6 @@ class ProxiesController {
   ResponseEntity<Void> withdraw(@PathVariable String org, @PathVariable String account) {
     proxies.withdraw(org, account);
     return ResponseEntity.noContent().build();
-  }
-
-  /** Electron main, after Touch ID or its own confirmation. */
-  @PostMapping("/internal/teams/orgs/{org}/proxy-acceptance")
-  Proxies.Role accept(@PathVariable String org) {
-    return proxies.accept(org);
   }
 
   @GetMapping("/api/teams/proxy-roles")

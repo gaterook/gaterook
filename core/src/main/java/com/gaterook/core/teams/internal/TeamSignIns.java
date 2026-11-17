@@ -91,6 +91,8 @@ public class TeamSignIns implements DisposableBean {
    */
   public View start(String provider, boolean sameAccount) {
     sweep();
+    // One sign-in at a time: an earlier one that still waits gives up its listener.
+    flows.values().forEach(f -> f.end("cancelled", "Another sign-in was started."));
     TeamsConfig.Endpoints endpoints = config.endpoints(provider).orElseThrow(() -> ProblemException.unprocessable(
         "Not offered", "This GateRook build doesn't sign in with " + provider + ".", "/provider"));
     Optional<TeamDevices.Stored> stored = devices.stored();
@@ -129,6 +131,15 @@ public class TeamSignIns implements DisposableBean {
     q.putAll(endpoints.extra());
     flow.authorizationUrl = URI.create(endpoints.authorize() + "?" + IdpTokens.encode(q));
     flows.put(flow.id, flow);
+    // The listener closes when the sign-in's time is up, whether or not anyone asks about it again.
+    Thread.ofVirtual().name("team-sign-in-" + flow.id).start(() -> {
+      try {
+        Thread.sleep(LIFETIME);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      flow.end("expired", "The sign-in took too long. Start a new one.");
+    });
     return flow.view();
   }
 

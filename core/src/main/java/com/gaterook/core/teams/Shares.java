@@ -3,10 +3,9 @@ package com.gaterook.core.teams;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
-import com.gaterook.core.platform.Caller;
-import com.gaterook.core.platform.PrincipalRevoked;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.Catalogs;
+import com.gaterook.core.teams.internal.GrantEnds;
 import com.gaterook.core.teams.internal.PeerIngress;
 import com.gaterook.core.teams.internal.PeerSessions;
 import com.gaterook.core.teams.internal.ShareStore;
@@ -29,11 +28,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -52,16 +52,27 @@ public class Shares {
   /** An address to invite, and whether the source means an external person (another organization). */
   public record Invitee(String address, boolean external) {}
 
-  /** A tool of a connection of the endpoint, and the most a teammate's call of it may run in. */
+  /**
+   * A tool of a connection of the endpoint, and the most a teammate's call of it may run in: {@code READ_ONLY}
+   * (reads run, changes wait for approval), {@code APPROVAL} (every call waits) or {@code BYPASS} (nothing waits;
+   * never in production).
+   */
   public record Offered(String connection, String tool, String ceiling) {}
 
   /** A grant as the source sees it. */
   public record Grant(String id, String share, String person, String email, boolean external, String state,
       Instant expiresAt, boolean windowOpen, Instant windowUntil, int sessions) {}
 
-  /** A share this home offers. */
-  public record Share(String id, String org, String team, String endpointId, String mode, String env, String title,
-      String access, String updates, String state, Instant expiresAt, long version, List<Grant> grants) {}
+  /**
+   * A share this home offers.
+   *
+   * @param approvals {@code host}: this home's modes hold teammates' calls for its approval; {@code recipient}:
+   *                  this home runs what arrives and only the recipient's GateRook asks its person
+   * @param newTools  tools on the endpoint that the share doesn't offer yet, as {@code tool on connection}
+   */
+  public record Share(String id, String org, String team, String endpointId, String endpoint, String mode, String env,
+      String title, String access, String updates, String approvals, String state, Instant expiresAt, long version,
+      List<Grant> grants, List<String> newTools) {}
 
   /**
    * A request to a share, as this home verified it.
@@ -70,18 +81,23 @@ public class Shares {
    * @param newDevice    the first time this home sees that device
    * @param securityCode to compare with the requester out of band
    */
-  public record Request(String id, String share, String name, String email, String organization, String provider,
-      boolean external, boolean newDevice, String device, String securityCode, String state, String problem) {}
+  public record Request(String id, String share, String title, String name, String email, String organization,
+      String provider, boolean external, boolean newDevice, String device, String securityCode, String state,
+      String problem) {}
 
   /** A teammate waiting for the host to open access through this computer. */
   public record WindowRequest(String grant, String share, String title, String person, Instant at) {}
 
-  private static final Set<String> MODES = Set.of("remote", "copy");
   private static final Set<String> ACCESS = Set.of("anytime", "ask");
   private static final Set<String> UPDATES = Set.of("auto", "confirm");
+  private static final Set<String> APPROVALS = Set.of("host", "recipient");
   private static final Duration ACCEPT_MAX_AGE = Duration.ofDays(7);
   private static final Duration MAX_SHARE = Duration.ofDays(365);
   private static final Duration MAX_PROD_SHARE = Duration.ofDays(90);
+  private static final int MAX_INVITEES = 50;
+  /** What an access request says (docs/teams.md §11); a request with anything else is refused. */
+  private static final Set<String> REQUEST_MEMBERS = Set.of("share", "request", "address", "invitation", "account",
+      "device", "certificate");
 
   private final ShareStore store;
   private final TeamAccounts accounts;
@@ -89,84 +105,87 @@ public class Shares {
   private final Catalogs catalogs;
   private final PeerSessions sessions;
   private final PeerIngress ingress;
+  private final GrantEnds ends;
   private final EndpointSnapshotService snapshots;
-  private final ApplicationEventPublisher publisher;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
 
   public Shares(ShareStore store, TeamAccounts accounts, TeamPins pins, Catalogs catalogs, PeerSessions sessions,
-      PeerIngress ingress, EndpointSnapshotService snapshots, ApplicationEventPublisher publisher, Clock clock) {
+      PeerIngress ingress, GrantEnds ends, EndpointSnapshotService snapshots, Clock clock) {
     this.store = store;
     this.accounts = accounts;
     this.pins = pins;
     this.catalogs = catalogs;
     this.sessions = sessions;
     this.ingress = ingress;
+    this.ends = ends;
     this.snapshots = snapshots;
-    this.publisher = publisher;
     this.clock = clock;
   }
 
   /**
-   * Offers endpoint {@code endpointSlug} to {@code invitees} of organization {@code org} (and {@code team}).
+   * Offers endpoint {@code endpointSlug} to {@code invitees} of organization {@code org} (and {@code team}) by
+   * remote access.
    *
-   * @param offered the (connection, tool) pairs teammates may call, each with its ceiling
+   * @param offered   the (connection, tool) pairs teammates may call, each with its ceiling
+   * @param approvals {@code host} (the default) or {@code recipient}
    */
   public Share create(String endpointSlug, String org, String team, String title, String mode,
-      List<Invitee> invitees, List<Offered> offered, String access, String updates, Instant expiresAt) {
+      List<Invitee> invitees, List<Offered> offered, String access, String updates, String approvals,
+      Instant expiresAt) {
     EndpointSnapshot endpoint = snapshots.bySlug(endpointSlug == null ? "" : endpointSlug).orElseThrow(() ->
         ProblemException.unprocessable("No such endpoint", "Choose an endpoint to share.", "/endpoint"));
+    if (endpoint.blocked()) {
+      throw ProblemException.conflict("Endpoint changed outside GateRook", "Review " + endpoint.slug()
+          + " before sharing it.");
+    }
     String env = endpoint.env().name().toLowerCase(Locale.ROOT);
+    boolean prod = env.equals("prod");
     String t = title == null ? "" : title.strip();
     if (t.isEmpty() || t.length() > 80) {
       throw ProblemException.unprocessable("Title needed", "Give the share a title of at most 80 characters.",
           "/title");
     }
-    if (mode == null || !MODES.contains(mode)) {
-      throw ProblemException.unprocessable("Remote access or copy", "Choose how to share.", "/mode");
+    if ("copy".equals(mode)) {
+      throw ProblemException.unprocessable("Not available yet", "Copies to a teammate's computer aren't available "
+          + "in this version. Share by remote access: teammates call the tools through this computer.", "/mode");
     }
-    String a = access == null ? (env.equals("prod") ? "ask" : "anytime") : access;
-    String u = updates == null ? (env.equals("prod") ? "confirm" : "auto") : updates;
-    if (!ACCESS.contains(a) || !UPDATES.contains(u)) {
-      throw ProblemException.unprocessable("Unknown setting", "Choose who may connect and how updates apply.",
-          "/access");
+    if (mode != null && !"remote".equals(mode)) {
+      throw ProblemException.unprocessable("Unknown way to share", "Share by remote access.", "/mode");
     }
-    if (env.equals("prod") && mode.equals("copy")) {
-      throw ProblemException.unprocessable("Remote access only", "A production endpoint is shared by remote "
-          + "access: its credentials never leave this computer.", "/mode");
+    String a = access == null ? (prod ? "ask" : "anytime") : access;
+    String u = updates == null ? (prod ? "confirm" : "auto") : updates;
+    String who = approvals == null ? "host" : approvals;
+    if (!ACCESS.contains(a)) {
+      throw ProblemException.unprocessable("Unknown setting", "Choose when approved people may connect.", "/access");
+    }
+    if (!UPDATES.contains(u) || (prod && u.equals("auto"))) {
+      throw ProblemException.unprocessable("Ask first in production", "In production, new tools of the endpoint are "
+          + "shared only after you confirm them.", "/updates");
+    }
+    if (!APPROVALS.contains(who)) {
+      throw ProblemException.unprocessable("Unknown setting", "Choose who approves teammates' calls.", "/approvals");
     }
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
-    Duration longest = env.equals("prod") ? MAX_PROD_SHARE : MAX_SHARE;
+    Duration longest = prod ? MAX_PROD_SHARE : MAX_SHARE;
     Instant until = expiresAt == null ? now.plus(longest) : expiresAt.truncatedTo(ChronoUnit.SECONDS);
     if (!until.isAfter(now) || until.isAfter(now.plus(longest))) {
       throw ProblemException.unprocessable("Expiry", "A share ends within " + longest.toDays() + " days.",
           "/expiresAt");
     }
-    List<ShareStore.Pair> pairs = pairs(endpoint, offered, env);
-    if (invitees == null || invitees.isEmpty() || invitees.size() > 50) {
-      throw ProblemException.unprocessable("Who to share with", "Enter between 1 and 50 addresses.", "/invitees");
-    }
-    ArrayNode list = TeamsJson.MAPPER.createArrayNode();
-    for (Invitee i : invitees) {
-      String address;
-      try {
-        address = Addresses.normalize(i.address());
-      } catch (RuntimeException e) {
-        throw ProblemException.unprocessable("Not an address", "“" + i.address() + "” isn't an email address.",
-            "/invitees");
-      }
-      list.addObject().put("address", address).put("external", i.external());
-    }
+    List<ShareStore.Pair> pairs = pairs(endpoint, offered, prod);
+    ArrayNode list = invitees(invitees, prod);
     String id = "sh_" + B64.encode(randomBytes(16));
-    ObjectNode body = TeamsJson.object().put("share", id).put("mode", mode).put("env", env).put("title", t)
-        .put("access", a).put("updates", u).put("expiresAt", until.getEpochSecond());
+    ObjectNode body = TeamsJson.object().put("share", id).put("mode", "remote").put("env", env).put("title", t)
+        .put("access", a).put("updates", u).put("approvals", who).put("expiresAt", until.getEpochSecond());
     body.set("invitees", list);
     Statements.Statement offer = Statements.sign(accounts.key(), Statements.Type.OFFER, Teams.segment(org),
-        team == null ? null : Teams.segment(team), body, now, random);
+        team == null || team.isBlank() ? null : Teams.segment(team), body, now, random);
     Teams.service(() -> accounts.call("POST", "/v1/shares", TeamsJson.object().put("offer", offer.jws())));
-    TeamShareEntity row = store.save(new TeamShareEntity(id, org, team, endpoint.id(), mode, env, t, a, u,
-        ShareStore.pairs(pairs), offer.jws(), until, now));
-    return view(row);
+    TeamShareEntity row = new TeamShareEntity(id, org, team == null || team.isBlank() ? null : team, endpoint.id(),
+        "remote", env, t, a, u, ShareStore.pairs(pairs), offer.jws(), until, now);
+    row.approvals(who);
+    return view(store.save(row));
   }
 
   /** The shares this home offers. */
@@ -174,69 +193,91 @@ public class Shares {
     return store.shares().stream().map(this::view).toList();
   }
 
-  /** The requests to {@code share}, each verified by this home. */
+  /** The requests to {@code share}, each verified by this home; nothing is stored about a requester here. */
   public List<Request> requests(String share) {
     TeamShareEntity s = share(share);
-    JsonNode list = Teams.service(() -> accounts.call("GET", "/v1/shares/" + Teams.segment(share) + "/requests",
-        null));
     List<Request> out = new ArrayList<>();
-    if (list != null && list.isArray()) {
-      for (JsonNode r : list) {
-        out.add(request(s, r));
-      }
+    for (JsonNode r : fetchRequests(s)) {
+      out.add(request(s, r));
     }
     return out;
   }
 
-  /**
-   * Approves request {@code requestId} of {@code share}: verified once more, then an approval signed by this device
-   * names the recipient device and, for remote access, the catalog's hash. The desktop asks for the person's user
-   * verification before it calls this.
-   */
-  public Grant approve(String share, String requestId) {
+  /** One request, for the question the desktop asks before an approval. */
+  public Request request(String share, String requestId) {
     TeamShareEntity s = share(share);
-    JsonNode raw = Teams.service(() -> accounts.call("GET", "/v1/shares/" + Teams.segment(share) + "/requests",
-        null));
-    JsonNode r = null;
-    if (raw != null && raw.isArray()) {
-      for (JsonNode x : raw) {
-        if (requestId.equals(x.path("id").asString(""))) {
-          r = x;
-        }
-      }
+    return request(s, find(s, requestId));
+  }
+
+  /**
+   * Approves request {@code requestId} of {@code share}: verified once more, the requester's device is pinned, and an
+   * approval signed by this device names the grant, the recipient and, for remote access, the catalog's hash. The
+   * desktop asks for the person's user verification before it calls this.
+   *
+   * @param device  the requester's device the person was shown ({@link Request#device})
+   * @param address the address the person was shown ({@link Request#email})
+   * @throws ProblemException 409 when the request now comes from another device or names another address
+   */
+  public Grant approve(String share, String requestId, String device, String address) {
+    TeamShareEntity s = share(share);
+    if (!"active".equals(s.state()) || !clock.instant().isBefore(s.expiresAt())) {
+      throw ProblemException.conflict("Share ended", "“" + s.title() + "” is paused, revoked or expired.");
     }
-    if (r == null) {
-      throw ProblemException.notFound("No such request", "This request isn't waiting any more.");
+    JsonNode r = find(s, requestId);
+    if (store.grantsOf(s.id()).stream().anyMatch(g -> g.requestId().equals(requestId))) {
+      throw ProblemException.conflict("Already decided", "This request was approved before. A new request is needed "
+          + "to share again.");
     }
-    Verified v = verify(s, r);
-    if (v.problem() != null) {
-      throw ProblemException.conflict("Can't approve", v.problem());
+    // Checked before anything is pinned: the request must still be the one the person confirmed.
+    Verified shown;
+    try {
+      shown = verify(s, r, false);
+    } catch (ProtocolException | IllegalArgumentException e) {
+      throw ProblemException.conflict("Can't approve", "This request doesn't verify: " + e.getMessage());
+    }
+    if (shown.problem() != null) {
+      throw ProblemException.conflict("Can't approve", shown.problem());
+    }
+    if (device == null || address == null || !device.equals(shown.device()) || !address.equals(shown.address())) {
+      throw ProblemException.conflict("Changed meanwhile", "This request changed while you were confirming it. "
+          + "Look at it again, then approve.");
+    }
+    Verified v;
+    try {
+      v = verify(s, r, true);
+    } catch (ProtocolException | IllegalArgumentException e) {
+      throw ProblemException.conflict("Can't approve", "This request doesn't verify: " + e.getMessage());
+    }
+    if (v.problem() != null || !device.equals(v.device()) || !address.equals(v.address())) {
+      throw ProblemException.conflict("Can't approve", v.problem() != null ? v.problem()
+          : "This request changed while you were confirming it.");
     }
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
-    String catalogHash = null;
-    if (s.mode().equals("remote")) {
-      catalogHash = catalogs.current(s, s.shareVersion()).map(Catalogs.Catalog::hash).orElseThrow(() ->
-          ProblemException.conflict("Endpoint unavailable", "“" + s.title() + "” can't be shared right now: its "
-              + "endpoint is gone or moved to another environment."));
-    }
-    ObjectNode body = TeamsJson.object().put("share", s.id()).put("request", requestId)
-        .put("recipientDevice", v.device()).put("recipientAccount", v.identity().accountKey())
-        .put("mode", s.mode()).put("version", s.shareVersion()).put("expiresAt", s.expiresAt().getEpochSecond());
-    if (catalogHash != null) {
-      body.put("catalogHash", catalogHash);
-    }
+    String catalogHash = catalogs.current(s, s.shareVersion()).map(Catalogs.Catalog::hash).orElseThrow(() ->
+        ProblemException.conflict("Endpoint unavailable", "“" + s.title() + "” can't be shared right now: its "
+            + "endpoint is gone or moved to another environment."));
+    String grantId = "gr_" + B64.encode(randomBytes(16));
+    VerifiedIdentity who = v.identity();
+    ObjectNode body = TeamsJson.object().put("share", s.id()).put("request", requestId).put("grant", grantId)
+        .put("mode", s.mode()).put("version", s.shareVersion()).put("expiresAt", s.expiresAt().getEpochSecond())
+        .put("catalogHash", catalogHash);
+    body.set("recipient", TeamsJson.object().put("account", who.accountKey()).put("address", v.address())
+        .put("device", v.device()).put("certificate", v.certificateHash()));
+    body.set("terms", TeamsJson.object().put("access", s.access()).put("approvals", s.approvals())
+        .put("updates", s.updates()));
     Statements.Statement approval = Statements.sign(accounts.key(), Statements.Type.APPROVAL, s.orgId(), s.teamId(),
         body, now, random);
-    JsonNode grant = Teams.service(() -> accounts.call("POST", "/v1/requests/" + Teams.segment(requestId)
-        + "/approval", TeamsJson.object().put("approval", approval.jws())));
-    String grantId = grant == null ? "" : grant.path("id").asString("");
-    if (!TeamsJson.isId(grantId)) {
-      throw ProblemException.conflict("Team Service", "The Team Service sent no grant id.");
-    }
-    VerifiedIdentity who = v.identity();
+    // The grant exists here first, so the id the service is told can't be one this home doesn't know.
     TeamGrantEntity row = store.save(new TeamGrantEntity(grantId, s.id(), "source", s.mode(), s.orgId(), s.env(),
-        s.title(), who.accountKey(), v.device(), who.name(), who.email() != null ? who.email() : who.username(),
-        v.external(), requestId, approval.jws(), catalogHash, s.shareVersion(), s.expiresAt(), now));
+        s.title(), who.accountKey(), v.device(), who.name(), v.address(), v.external(), requestId, approval.jws(),
+        catalogHash, s.shareVersion(), s.expiresAt(), now));
+    try {
+      Teams.service(() -> accounts.call("POST", "/v1/requests/" + Teams.segment(requestId) + "/approval",
+          TeamsJson.object().put("approval", approval.jws())));
+    } catch (RuntimeException e) {
+      ends.end(s, row, "The approval didn't reach the Team Service");
+      throw e;
+    }
     return grant(row);
   }
 
@@ -246,22 +287,20 @@ public class Shares {
         TeamsJson.object()));
   }
 
-  /** Revokes a whole share: every grant ends at once, live sessions close, pending approvals are rejected. */
+  /** Revokes a whole share: every grant ends here at once, then the Team Service is told. */
   public void revoke(String share) {
     TeamShareEntity s = share(share);
-    sign(s, null, "revoked by the source");
-    s.state("revoked");
-    store.save(s);
-    store.grantsOf(s.id()).forEach(g -> end(s, g));
+    ends.end(s, "“" + s.title() + "” was revoked");
+    tell(s, null, "source-revoked");
   }
 
-  /** Revokes one grant of a share. */
+  /** Revokes one grant of a share: it ends here at once, then the Team Service is told. */
   public void revokeGrant(String grantId) {
     TeamGrantEntity g = store.grant(grantId).filter(x -> "source".equals(x.role())).orElseThrow(() ->
         ProblemException.notFound("No such grant", "This grant isn't known here."));
     TeamShareEntity s = share(g.shareId());
-    sign(s, g.id(), "revoked by the source");
-    end(s, g);
+    ends.end(s, g, "Access to “" + s.title() + "” was revoked");
+    tell(s, g.id(), "source-revoked");
   }
 
   /** Pauses a share (calls are refused until it resumes) or resumes it. */
@@ -276,6 +315,76 @@ public class Shares {
       store.grantsOf(s.id()).forEach(g -> sessions.closeAll(g.id(), "Paused by the person who shared it"));
     }
     return view(saved);
+  }
+
+  /**
+   * Changes how a share runs: who approves teammates' calls, when approved people connect, and whether tools added
+   * to the endpoint join by themselves. Arguments that are {@code null} stay as they are. The desktop asks for the
+   * person's user verification before it lets the host stop approving.
+   */
+  public Share update(String share, String approvals, String access, String updates) {
+    TeamShareEntity s = share(share);
+    if ("revoked".equals(s.state())) {
+      throw ProblemException.conflict("Revoked", "This share was revoked.");
+    }
+    boolean prod = "prod".equals(s.env());
+    if (approvals != null) {
+      if (!APPROVALS.contains(approvals)) {
+        throw ProblemException.unprocessable("Unknown setting", "Choose who approves teammates' calls.",
+            "/approvals");
+      }
+      s.approvals(approvals);
+    }
+    if (access != null) {
+      if (!ACCESS.contains(access)) {
+        throw ProblemException.unprocessable("Unknown setting", "Choose when approved people may connect.",
+            "/access");
+      }
+      s.access(access);
+    }
+    if (updates != null) {
+      if (!UPDATES.contains(updates) || (prod && updates.equals("auto"))) {
+        throw ProblemException.unprocessable("Ask first in production", "In production, new tools of the endpoint "
+            + "are shared only after you confirm them.", "/updates");
+      }
+      s.updates(updates);
+    }
+    return view(store.save(s));
+  }
+
+  /**
+   * Shares the tools that were added to the endpoint since the host chose, each with the ceiling Read only (reads
+   * run, changes wait for approval), or Approval for tools that can't be Read only. The desktop asks for the person's
+   * user verification first: it widens what approved teammates can call.
+   *
+   * @param expected the tools the person was shown ({@link Share#newTools})
+   * @throws ProblemException 409 when the endpoint's new tools are no longer exactly those
+   */
+  public Share shareNewTools(String share, List<String> expected) {
+    TeamShareEntity s = share(share);
+    if ("revoked".equals(s.state())) {
+      throw ProblemException.conflict("Revoked", "This share was revoked.");
+    }
+    EndpointSnapshot endpoint = s.endpointId() == null ? null : snapshots.get(s.endpointId()).orElse(null);
+    if (endpoint == null) {
+      throw ProblemException.conflict("Endpoint unavailable", "“" + s.title() + "” has no endpoint any more.");
+    }
+    List<ShareStore.Pair> pairs = new ArrayList<>(ShareStore.pairs(s.pairs()));
+    List<String> added = new ArrayList<>();
+    for (EndpointSnapshot.Pair p : endpoint.pairs()) {
+      if (p.on() && pairs.stream().noneMatch(x -> x.connectionId().equals(p.config().id())
+          && x.tool().equals(p.tool().name()))) {
+        pairs.add(new ShareStore.Pair(p.config().id(), p.tool().name(), Mode.READ_ONLY));
+        added.add(p.tool().name() + " on " + p.connectionName());
+      }
+    }
+    if (added.isEmpty() || !added.equals(expected)) {
+      throw ProblemException.conflict("Changed meanwhile", "The tools of “" + s.title() + "” changed while you were "
+          + "confirming. Look at them again, then share.");
+    }
+    s.pairs(ShareStore.pairs(pairs));
+    s.catalog(s.catalogHash(), s.shareVersion() + 1);
+    return view(store.save(s));
   }
 
   /**
@@ -308,43 +417,73 @@ public class Shares {
     ingress.windowRequests().forEach((grantId, at) -> store.grant(grantId).ifPresent(g -> out.add(new WindowRequest(
         g.id(), g.shareId(), g.title(), g.counterpartName() != null ? g.counterpartName() : g.counterpartEmail(),
         at))));
-    out.sort(java.util.Comparator.comparing(WindowRequest::at));
+    out.sort(Comparator.comparing(WindowRequest::at));
     return out;
   }
 
   // ── Internals ──────────────────────────────────────────────────────────────────────────────────────────────
 
-  private record Verified(VerifiedIdentity identity, String device, boolean external, boolean newDevice,
-      String problem) {}
+  private record Verified(VerifiedIdentity identity, String device, String address, String certificateHash,
+      boolean external, boolean newDevice, String problem) {}
+
+  private List<JsonNode> fetchRequests(TeamShareEntity s) {
+    JsonNode list = Teams.service(() -> accounts.call("GET", "/v1/shares/" + Teams.segment(s.id()) + "/requests",
+        null));
+    List<JsonNode> out = new ArrayList<>();
+    if (list != null && list.isArray()) {
+      list.forEach(out::add);
+    }
+    return out;
+  }
+
+  private JsonNode find(TeamShareEntity s, String requestId) {
+    return fetchRequests(s).stream().filter(x -> requestId != null && requestId.equals(x.path("id").asString("")))
+        .findFirst().orElseThrow(() -> ProblemException.notFound("No such request",
+            "This request isn't waiting any more."));
+  }
 
   private Request request(TeamShareEntity s, JsonNode r) {
     String id = r.path("id").asString("");
     try {
-      Verified v = verify(s, r);
+      Verified v = verify(s, r, false);
       VerifiedIdentity who = v.identity();
-      return new Request(id, s.id(), who.name(), who.email() != null ? who.email() : who.username(),
-          who.organization(), who.provider(), v.external(), v.newDevice(), v.device(),
-          SecurityCode.of(accounts.key().id(), v.device()), r.path("state").asString(""), v.problem());
+      return new Request(id, s.id(), s.title(), who.name(), v.address(), who.organization(), who.provider(),
+          v.external(), v.newDevice(), v.device(), SecurityCode.of(accounts.key().id(), v.device()),
+          r.path("state").asString(""), v.problem());
     } catch (ProtocolException | IllegalArgumentException e) {
-      return new Request(id, s.id(), null, null, null, null, true, false, null, null, r.path("state").asString(""),
-          "This request doesn't verify: " + e.getMessage());
+      return new Request(id, s.id(), s.title(), null, null, null, null, true, false, null, null,
+          r.path("state").asString(""), "This request doesn't verify: " + e.getMessage());
+    } catch (ProblemException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      // Whatever a malformed request trips over, it is that one request that fails, not the list.
+      return new Request(id, s.id(), s.title(), null, null, null, null, true, false, null, null,
+          r.path("state").asString(""), "This request doesn't verify.");
     }
   }
 
-  /** The request's certificate and statement, checked here; {@code problem} says why it can't be approved. */
-  private Verified verify(TeamShareEntity s, JsonNode r) {
+  /**
+   * The request's certificate and statement, checked here; {@code problem} says why it can't be approved. With
+   * {@code pin}, the requester's device is pinned (an approval is about to name it).
+   */
+  private Verified verify(TeamShareEntity s, JsonNode r, boolean pin) {
     String requestId = r.path("id").asString("");
+    if (!r.path("certificate").isObject()) {
+      throw new ProtocolException("malformed", "The request has no device certificate");
+    }
     DeviceCertificates.Certificate certificate = DeviceCertificates.Certificate.fromJson(r.get("certificate"));
-    TeamPins.Pinned pinned = pins.verify(certificate, new DeviceCertificates.Expectation(Cic.Purpose.ACCEPT,
-        requestId, ACCEPT_MAX_AGE));
+    DeviceCertificates.Expectation expected = new DeviceCertificates.Expectation(Cic.Purpose.ACCEPT, requestId,
+        ACCEPT_MAX_AGE);
+    TeamPins.Pinned pinned = pin ? pins.verify(certificate, expected) : pins.check(certificate, expected);
     Statements.Statement request = Statements.verify(r.path("request").asString(""),
-        Statements.Type.ACCESS_REQUEST, device -> device.equals(pinned.deviceId()) ? pinned.key() : null);
+        Statements.Type.ACCESS_REQUEST, device -> device.equals(pinned.deviceId()) ? pinned.key() : null,
+        REQUEST_MEMBERS, clock.instant());
     ObjectNode p = request.payload();
     if (!s.id().equals(p.path("share").asString("")) || !requestId.equals(p.path("request").asString(""))
         || !s.orgId().equals(request.org())) {
       throw new ProtocolException("wrong-context", "The request names another share");
     }
-    String address = p.path("address").asString("");
+    String address = Addresses.normalize(p.path("address").asString(""));
     String own = accounts.current().map(TeamAccounts.Account::organization).orElse(null);
     VerifiedIdentity who = pinned.identity();
     VerifiedIdentity.Relation relation = who.relationTo(address, own);
@@ -358,8 +497,8 @@ public class Shares {
     } else if (relation == VerifiedIdentity.Relation.EXTERNAL && s.env().equals("prod")) {
       problem = "Production endpoints aren't shared with people outside your organization.";
     }
-    return new Verified(who, pinned.deviceId(), relation != VerifiedIdentity.Relation.INTERNAL, pinned.newDevice(),
-        problem);
+    return new Verified(who, pinned.deviceId(), address, pinned.certificateHash(),
+        relation != VerifiedIdentity.Relation.INTERNAL, pinned.newDevice(), problem);
   }
 
   /** Whether this home's own signed offer invites {@code address}, as external when {@code external}. */
@@ -374,7 +513,37 @@ public class Shares {
     return false;
   }
 
-  private List<ShareStore.Pair> pairs(EndpointSnapshot endpoint, List<Offered> offered, String env) {
+  private ArrayNode invitees(List<Invitee> invitees, boolean prod) {
+    if (invitees == null || invitees.isEmpty() || invitees.size() > MAX_INVITEES) {
+      throw ProblemException.unprocessable("Who to share with", "Enter between 1 and " + MAX_INVITEES
+          + " addresses.", "/invitees");
+    }
+    ArrayNode list = TeamsJson.MAPPER.createArrayNode();
+    Set<String> seen = new LinkedHashSet<>();
+    for (Invitee i : invitees) {
+      String address;
+      try {
+        address = Addresses.normalize(i.address());
+      } catch (RuntimeException e) {
+        throw ProblemException.unprocessable("Not an address", "“" + clip(i.address()) + "” isn't an email "
+            + "address.", "/invitees");
+      }
+      if (i.external() && prod) {
+        throw ProblemException.unprocessable("Not in production", "Production endpoints aren't shared with people "
+            + "outside your organization.", "/invitees");
+      }
+      if (seen.add(address)) {
+        list.addObject().put("address", address).put("external", i.external());
+      }
+    }
+    return list;
+  }
+
+  /**
+   * The host's decision about every pair that is on in the endpoint now: the chosen ones with their ceiling, the
+   * others left out. A pair that isn't listed appeared later.
+   */
+  private List<ShareStore.Pair> pairs(EndpointSnapshot endpoint, List<Offered> offered, boolean prod) {
     if (offered == null || offered.isEmpty()) {
       throw ProblemException.unprocessable("Tools needed", "Choose the tools teammates may call.", "/tools");
     }
@@ -390,41 +559,40 @@ public class Shares {
       try {
         ceiling = Mode.valueOf(o.ceiling() == null ? "APPROVAL" : o.ceiling());
       } catch (IllegalArgumentException e) {
-        throw ProblemException.unprocessable("Unknown mode", "A shared tool runs Read only, with Approval, or with "
-            + "Bypass outside production.", "/tools");
+        throw ProblemException.unprocessable("Unknown mode", "A shared tool runs in Read only, Approval or, outside "
+            + "production, Bypass.", "/tools");
       }
-      if (ceiling == Mode.OFF || (ceiling == Mode.BYPASS && env.equals("prod"))) {
-        throw ProblemException.unprocessable("Not for teammates", "In production, teammates' changes always wait "
-            + "for your approval.", "/tools");
+      if (ceiling == Mode.OFF || (ceiling == Mode.BYPASS && prod)) {
+        throw ProblemException.unprocessable("Not for teammates", "In production a shared tool runs in Read only or "
+            + "Approval.", "/tools");
+      }
+      if (out.stream().anyMatch(x -> x.connectionId().equals(p.get().config().id()) && x.tool().equals(o.tool()))) {
+        continue;
       }
       out.add(new ShareStore.Pair(p.get().config().id(), o.tool(), ceiling));
+    }
+    for (EndpointSnapshot.Pair p : endpoint.pairs()) {
+      if (out.stream().noneMatch(x -> x.connectionId().equals(p.config().id())
+          && x.tool().equals(p.tool().name()))) {
+        out.add(new ShareStore.Pair(p.config().id(), p.tool().name(), Mode.OFF));
+      }
     }
     return out;
   }
 
-  private void sign(TeamShareEntity s, String grantId, String reason) {
+  /** Tells the Team Service about a revocation this home already enforces; it hears again on a later try. */
+  private void tell(TeamShareEntity s, String grantId, String reason) {
     ObjectNode body = TeamsJson.object().put("share", s.id()).put("reason", reason);
     if (grantId != null) {
-      body.put("grant", grantId);
+      body.putArray("grants").add(grantId);
     }
-    Statements.Statement revocation = Statements.sign(accounts.key(), Statements.Type.REVOCATION, s.orgId(),
-        s.teamId(), body, clock.instant(), random);
     try {
+      Statements.Statement revocation = Statements.sign(accounts.key(), Statements.Type.REVOCATION, s.orgId(),
+          s.teamId(), body, clock.instant(), random);
       accounts.call("POST", "/v1/revocations", TeamsJson.object().put("revocation", revocation.jws()));
     } catch (RuntimeException e) {
-      // The host enforces its own revocation at once; the Team Service hears of it on the next try.
+      // This home refuses the grant already; a recipient that is offline learns it at its next connection attempt.
     }
-  }
-
-  private void end(TeamShareEntity s, TeamGrantEntity g) {
-    if (!"revoked".equals(g.state())) {
-      g.revoked(clock.instant().truncatedTo(ChronoUnit.SECONDS));
-      store.save(g);
-    }
-    sessions.closeAll(g.id(), "“" + s.title() + "” is no longer shared with you");
-    String slug = s.endpointId() == null ? null : snapshots.get(s.endpointId()).map(EndpointSnapshot::slug)
-        .orElse(null);
-    publisher.publishEvent(new PrincipalRevoked(Caller.Kind.TEAM_PEER, g.id(), s.endpointId(), slug));
   }
 
   private TeamShareEntity share(String id) {
@@ -433,9 +601,20 @@ public class Shares {
   }
 
   private Share view(TeamShareEntity s) {
-    return new Share(s.id(), s.orgId(), s.teamId(), s.endpointId(), s.mode(), s.env(), s.title(), s.access(),
-        s.updates(), s.state(), s.expiresAt(), s.shareVersion(), store.grantsOf(s.id()).stream()
-            .map(this::grant).toList());
+    EndpointSnapshot endpoint = s.endpointId() == null ? null : snapshots.get(s.endpointId()).orElse(null);
+    List<String> added = new ArrayList<>();
+    if (endpoint != null && !"revoked".equals(s.state())) {
+      List<ShareStore.Pair> decided = ShareStore.pairs(s.pairs());
+      for (EndpointSnapshot.Pair p : endpoint.pairs()) {
+        if (p.on() && decided.stream().noneMatch(x -> x.connectionId().equals(p.config().id())
+            && x.tool().equals(p.tool().name()))) {
+          added.add(p.tool().name() + " on " + p.connectionName());
+        }
+      }
+    }
+    return new Share(s.id(), s.orgId(), s.teamId(), s.endpointId(), endpoint == null ? null : endpoint.slug(),
+        s.mode(), s.env(), s.title(), s.access(), s.updates(), s.approvals(), s.state(), s.expiresAt(),
+        s.shareVersion(), store.grantsOf(s.id()).stream().map(this::grant).toList(), List.copyOf(added));
   }
 
   private Grant grant(TeamGrantEntity g) {
@@ -447,5 +626,10 @@ public class Shares {
     byte[] b = new byte[n];
     random.nextBytes(b);
     return b;
+  }
+
+  private static String clip(String s) {
+    String t = s == null ? "" : s.strip();
+    return t.length() > 60 ? t.substring(0, 60) + "…" : t;
   }
 }

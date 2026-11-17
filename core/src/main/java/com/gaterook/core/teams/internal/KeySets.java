@@ -3,9 +3,7 @@ package com.gaterook.core.teams.internal;
 import com.gaterook.teams.protocol.IdTokens;
 import com.gaterook.teams.protocol.ProtocolException;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Clock;
 import java.time.Duration;
@@ -31,6 +29,7 @@ public class KeySets implements IdTokens.KeySource {
   private static final Duration MAX_AGE = Duration.ofDays(1);
   private static final Duration MISS_INTERVAL = Duration.ofMinutes(5);
   private static final Pattern MAX_AGE_HEADER = Pattern.compile("max-age=(\\d{1,9})");
+  private static final int MAX_BYTES = 64 * 1024;
 
   private record Entry(Map<String, RSAPublicKey> keys, Instant fetchedAt, Duration age) {}
 
@@ -67,10 +66,10 @@ public class KeySets implements IdTokens.KeySource {
 
   private Entry fetch(URI keySet, Instant now) {
     try {
-      HttpResponse<byte[]> r = http.client().send(HttpRequest.newBuilder(keySet).timeout(Duration.ofSeconds(10))
-          .header("Accept", "application/json").GET().build(), HttpResponse.BodyHandlers.ofByteArray());
-      if (r.statusCode() != 200 || r.body().length > 64 * 1024) {
-        log.warn("The identity provider's key set at {} answered {}", keySet.getHost(), r.statusCode());
+      TeamHttp.Answer r = http.send(HttpRequest.newBuilder(keySet).timeout(Duration.ofSeconds(10))
+          .header("Accept", "application/json").GET().build(), MAX_BYTES);
+      if (r.status() != 200 || r.tooLarge()) {
+        log.warn("The identity provider's key set at {} answered {}", keySet.getHost(), r.status());
         return cache.get(keySet);
       }
       Duration age = DEFAULT_AGE;
