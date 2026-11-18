@@ -139,6 +139,21 @@ public class TeamPins {
     log.info("Team device {} is revoked on this home", deviceId);
   }
 
+  /**
+   * Turns a device this home pinned into a tombstone; a device it never pinned needs none, since nothing here trusts
+   * it. Returns whether there was a pin.
+   */
+  public synchronized boolean revokePinned(String deviceId) {
+    Optional<TeamPinEntity> pin = repository.findById(deviceId).filter(this::verified);
+    if (pin.isEmpty() || TeamPinEntity.REVOKED.equals(pin.get().state())) {
+      return false;
+    }
+    pin.get().revoke();
+    save(pin.get());
+    log.info("Team device {} is revoked on this home", deviceId);
+    return true;
+  }
+
   private boolean verified(TeamPinEntity p) {
     boolean ok = rowMac.verify(TABLE, p.deviceId(), p.version(), fields(p), p.mac());
     if (!ok) {

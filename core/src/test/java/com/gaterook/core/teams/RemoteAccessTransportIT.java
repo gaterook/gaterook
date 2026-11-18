@@ -1,0 +1,121 @@
+package com.gaterook.core.teams;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.gaterook.core.endpoints.EndpointTools;
+import com.gaterook.core.playground.PlaygroundService;
+import com.gaterook.core.teams.internal.TeamEvents;
+import com.gaterook.teams.protocol.TeamsJson;
+import com.gaterook.testfixtures.FakeConnectors;
+import com.gaterook.testfixtures.TestCore;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * Remote access between two computers (docs/teams.md §6, §7, §9, §10): two cores, a host and a recipient, each with
+ * its own Team Service session and realtime channel, a fake Team Service that only relays, and a fake desktop
+ * transport on each side that carries what the cores hand it. Offer, request, approval, a tool call through a real
+ * GSP/1 session set up by a rendezvous, and a revocation.
+ */
+class RemoteAccessTransportIT {
+
+  @Test
+  void aShareApprovedOnOneComputerIsUsedFromAnother() throws Exception {
+    FakeDesktop.Air air = new FakeDesktop.Air();
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("e2e-host");
+        TestCore bob = world.start("e2e-bob"); FakeDesktop hostDesktop = new FakeDesktop(host, air, 'A');
+        FakeDesktop bobDesktop = new FakeDesktop(bob, air, 'B')) {
+      hostDesktop.attached(host);
+      bobDesktop.attached(bob);
+
+      // Offer.
+      world.signIn(host, "alice");
+      TeamFixtures.endpoint(host, "stage-share", "stage-db");
+      Shares.Share share = TeamFixtures.share(host, "stage-share", "stage-db", "Stage analytics", "bob@acme.test",
+          "host");
+      world.signIn(bob, "bob");
+      String hostDevice = host.bean(Teams.class).status().device().id();
+      String bobDevice = bob.bean(Teams.class).status().device().id();
+      TestCore.await(() -> host.bean(TeamEvents.class).connected() && bob.bean(TeamEvents.class).connected(),
+          "both realtime channels");
+      assertThat(world.sockets).containsKeys(hostDevice, bobDevice);
+
+      // Request and approval.
+      String request = TeamFixtures.accept(world, bob, "bob");
+      Shares.Grant grant = TeamFixtures.approve(host, share.id(), request);
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+      TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id())),
+          "the approval to be taken");
+
+      // The share's tools join one of the recipient's endpoints: what it lists comes over a session that a
+      // rendezvous at the Team Service set up and the two transports carried.
+      TeamFixtures.emptyEndpoint(bob, "my-dev");
+      ReceivedShares.Added added = received.use(grant.id(), "my-dev", null);
+      assertThat(world.peerSessions).as("a rendezvous was made").isNotEmpty();
+      String rendezvous = world.peerSessions.keySet().iterator().next();
+      assertThat(world.peerSessions.get(rendezvous)).containsExactly(bobDevice, hostDevice);
+      assertThat(bobDesktop.iceServers.get(rendezvous).toString()).as("only the Team Service's own servers")
+          .contains("stun:").contains("turn:").contains("turn-credential").doesNotContain("elsewhere.example");
+      assertThat(hostDesktop.iceServers).containsKey(rendezvous);
+      List<EndpointTools.ToolRow> tools = bob.bean(EndpointTools.class).list("my-dev").stream()
+          .filter(g -> added.connection().equals(g.connection())).findFirst().orElseThrow().tools();
+      assertThat(tools).extracting(EndpointTools.ToolRow::name).contains("stage_sql_query", "stage_sql_execute");
+
+      // A tool call through the session: it runs on the host, and nothing the transports or the Team Service
+      // carried says what was asked or answered.
+      int before = FakeConnectors.EXECUTIONS.size();
+      PlaygroundService.CallResult read = bob.bean(PlaygroundService.class).call("my-dev", "stage_sql_query",
+          TeamsJson.object().put("host_connection", "stage-db").put("sql", "select 'needle-in-the-call'"),
+          PlaygroundService.LEGACY);
+      assertThat(read.isError()).as(read.text()).isFalse();
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 1);
+      assertThat(FakeConnectors.EXECUTIONS.get(before).sql()).isEqualTo("select 'needle-in-the-call'");
+      assertThat(host.jdbc().queryForObject("select count(*) from tool_call where principal_kind = 'TEAM_PEER' and "
+          + "tool_name = 'sql_query' and token_label = 'bob'", Integer.class)).as("attributed to the teammate")
+          .isPositive();
+      assertThat(air.frames).as("the session ran over the transports").hasSizeGreaterThan(4);
+      for (byte[] frame : air.frames) {
+        String seen = new String(frame, StandardCharsets.ISO_8859_1);
+        assertThat(seen).as("a transport carries ciphertext").doesNotContain("needle-in-the-call")
+            .doesNotContain("sql_query").doesNotContain("stage-db");
+      }
+      assertThat(String.join("\n", world.relayedSignals)).as("the Team Service relays signaling only")
+          .doesNotContain("needle-in-the-call").doesNotContain("sql_query");
+      for (JsonNode event : world.pushed.getOrDefault(bobDevice, List.of())) {
+        assertThat(event.toString()).doesNotContain("needle-in-the-call");
+      }
+      assertThat(received.list().get(0).connected()).isTrue();
+      assertThat(host.bean(Shares.class).list().get(0).grants().get(0).sessions()).isEqualTo(1);
+      // Each side knows the channel it holds: whose grant, which side it is, and which path it took.
+      assertThat(bob.bean(PeerTransport.class).channels()).singleElement().satisfies(c -> {
+        assertThat(c.grant()).isEqualTo(grant.id());
+        assertThat(c.role()).isEqualTo("recipient");
+        assertThat(c.relayed()).isFalse();
+      });
+      assertThat(host.bean(PeerTransport.class).channels()).singleElement().satisfies(c -> {
+        assertThat(c.grant()).isEqualTo(grant.id());
+        assertThat(c.role()).isEqualTo("host");
+      });
+
+      // Revocation: the host's own table decides at once and its session closes. The signed statement reaches the
+      // recipient through the Team Service, which verifies it against the device it pinned: the share ends there
+      // too, and its connection goes from the endpoint.
+      host.bean(Shares.class).revokeGrant(grant.id());
+      TestCore.await(() -> "revoked".equals(received.list().get(0).state()), "the revocation to arrive");
+      assertThat(received.list().get(0).reason()).isEqualTo("source-revoked");
+      // The grant ends first; its connection and its catalog follow in the same step.
+      TestCore.await(() -> bob.jdbc().queryForObject("select count(*) from connection where type = 'peer-endpoint'",
+          Integer.class) == 0, "the share's connection to go");
+      assertThat(bob.jdbc().queryForObject("select count(*) from team_catalog", Integer.class)).isZero();
+      TestCore.await(() -> bob.bean(PeerTransport.class).channels().isEmpty()
+          && host.bean(PeerTransport.class).channels().isEmpty(), "both channels to close");
+      PlaygroundService.CallResult after = bob.bean(PlaygroundService.class).call("my-dev", "stage_sql_query",
+          TeamsJson.object().put("host_connection", "stage-db").put("sql", "select 2"), PlaygroundService.LEGACY);
+      assertThat(after.isError()).as("nothing runs after the revocation").isTrue();
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 1);
+      assertThat(world.problems).isEmpty();
+    }
+  }
+}

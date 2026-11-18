@@ -7,6 +7,7 @@ import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.connections.ConnectionConfigs;
 import com.gaterook.core.connectors.ConnectorRegistry;
 import com.gaterook.core.connectors.ConnectorType;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.endpoints.internal.EndpointRows;
 import com.gaterook.core.endpoints.internal.ToolPairs;
 import com.gaterook.core.endpoints.internal.Wiring;
@@ -125,10 +126,18 @@ public class EndpointService {
     }
   }
 
-  /** Tools of an endpoint by mode, as its list row counts them (core tools included). */
-  public record ToolCounts(int read, int approval, int off, int bypass) {
+  /**
+   * Tools of an endpoint by mode, as its list row counts them (core tools included). {@code forward}: a teammate's
+   * tools whose calls are forwarded to their computer (docs/teams.md §7); they count nowhere else, whichever mode
+   * stores Forward.
+   */
+  public record ToolCounts(int read, int approval, int off, int bypass, int forward) {
     public ToolCounts(int read, int approval, int off) {
-      this(read, approval, off, 0);
+      this(read, approval, off, 0, 0);
+    }
+
+    public ToolCounts(int read, int approval, int off, int bypass) {
+      this(read, approval, off, bypass, 0);
     }
   }
 
@@ -519,6 +528,10 @@ public class EndpointService {
         if (e.getEnv() == Env.PROD) {
           throw ProblemException.unprocessable("Prod endpoint", slug + " has prod connections, and a prod endpoint "
               + "is never published through the tunnel.", "/endpoint");
+        }
+        if (snapshots.uncached(e.getId()).filter(EndpointSnapshot::holdsPeerTools).isPresent()) {
+          throw ProblemException.unprocessable("Shared tools", slug + " holds tools a teammate shared with you, and "
+              + "such an endpoint is never published through the tunnel.", "/endpoint");
         }
       }
       e.setPublished(published);
@@ -1123,7 +1136,12 @@ public class EndpointService {
     int approval = 0;
     int off = 0;
     int bypass = 0;
+    int forward = 0;
     for (EndpointSnapshot.Pair p : s.pairs()) {
+      if (PeerEndpoints.forwarded(p.tool(), p.mode())) {
+        forward++;
+        continue;
+      }
       switch (p.mode()) {
         case READ_ONLY -> read++;
         case APPROVAL -> approval++;
@@ -1166,7 +1184,8 @@ public class EndpointService {
     }
     return new Summary(s.id(), s.slug(), s.description(), url(s.slug()), s.env(),
         s.readOnly() ? "read-only" : "standard", s.enabled() ? "running" : "disabled",
-        new ToolCounts(read, approval, off, bypass), s.connections().size(), Map.copyOf(byEnv), Map.copyOf(health), active,
+        new ToolCounts(read, approval, off, bypass, forward), s.connections().size(), Map.copyOf(byEnv),
+        Map.copyOf(health), active,
         expiring, s.published(), risks.analyze(s), s.blockedReason(), s.version());
   }
 

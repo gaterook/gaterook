@@ -1,5 +1,5 @@
 import { ConnectionRow } from '../../core/api/connections.api';
-import { EndpointDeleted, EndpointStart, EndpointSummary, StartFrom, TokenRow } from '../../core/api/endpoints.api';
+import { EndpointDeleted, EndpointStart, EndpointSummary, StartFrom, TokenRow, toolTotal } from '../../core/api/endpoints.api';
 import { OAuthGrant, TunnelState } from '../../core/api/tunnel.api';
 import { Env } from '../../core/api/types';
 import { duration } from '../../core/time/time-format';
@@ -159,8 +159,9 @@ export function toolParts(e: EndpointSummary): { readonly total: number; readonl
   add(t.read, 'READ_ONLY', 'read only');
   add(t.approval, 'APPROVAL', 'approval');
   add(t.bypass ?? 0, 'BYPASS', 'bypass');
+  add(t.forward ?? 0, 'FORWARD', 'forwarded');
   add(t.off, 'OFF', 'off');
-  return { total: t.read + t.approval + t.off + (t.bypass ?? 0), modes };
+  return { total: toolTotal(t), modes };
 }
 
 /** One client of an endpoint: its kit mark and name. */

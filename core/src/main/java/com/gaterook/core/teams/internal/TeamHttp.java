@@ -67,6 +67,19 @@ public class TeamHttp implements DisposableBean {
     }
   }
 
+  /**
+   * Opens a WebSocket to {@code uri} with {@code headers}, within ten seconds. The same client as every other team
+   * request: the system's proxy settings and trust, no redirects.
+   *
+   * @throws java.net.http.WebSocketHandshakeException (as the cause) when the server refuses the upgrade
+   */
+  public java.util.concurrent.CompletableFuture<java.net.http.WebSocket> webSocket(java.net.URI uri,
+      java.util.Map<String, String> headers, java.net.http.WebSocket.Listener listener) {
+    java.net.http.WebSocket.Builder b = client.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(10));
+    headers.forEach(b::header);
+    return b.buildAsync(uri, listener);
+  }
+
   /** The limiting handler fails the body with an IOException once the capacity is passed. */
   private static boolean tooLarge(Throwable cause) {
     for (Throwable t = cause; t != null; t = t.getCause()) {

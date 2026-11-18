@@ -17,8 +17,8 @@ import org.springframework.stereotype.Service;
 
 /**
  * What waits for the signed-in person's decision (docs/teams.md §6): teammates asking for a share, teammates asking
- * to use an "ask me each time" share now, invitations to organizations, people asking to join an organization the
- * person administers, and admins asking this computer to be a proxy. One answer for the Teams page and for the
+ * to use an "ask me each time" share now, shares offered to the person, invitations to organizations, people asking
+ * to join an organization the person administers, and admins asking this computer to be a proxy. One answer for the Teams page and for the
  * sidebar's counter, kept for a few seconds so that a page and a counter asking together read the Team Service once.
  */
 @Service
@@ -34,16 +34,19 @@ public class TeamInbox {
    * Everything that waits.
    *
    * @param requests requests to shares; one with a {@code problem} can only be declined
+   * @param offers   shares offered to the person that this computer hasn't asked for; one with a {@code problem}
+   *                 can only be declined
    * @param count    how many of them the person can decide on
    * @param complete {@code false} when a part couldn't be read (the Team Service didn't answer): more may wait
    */
   public record Inbox(List<Shares.Request> requests, List<Shares.WindowRequest> windows,
-      List<Organizations.Invitation> invitations, List<Join> joins, List<ProxyAsk> proxies, int count,
-      boolean complete) {}
+      List<ReceivedShares.Offer> offers, List<Organizations.Invitation> invitations, List<Join> joins,
+      List<ProxyAsk> proxies, int count, boolean complete) {}
 
   private static final Logger log = LoggerFactory.getLogger(TeamInbox.class);
   private static final Duration KEPT = Duration.ofSeconds(15);
-  private static final Inbox EMPTY = new Inbox(List.of(), List.of(), List.of(), List.of(), List.of(), 0, true);
+  private static final Inbox EMPTY = new Inbox(List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), 0,
+      true);
 
   private record Kept(String device, Instant at, Inbox inbox) {}
 
@@ -57,16 +60,24 @@ public class TeamInbox {
   private final Shares shares;
   private final Organizations orgs;
   private final Proxies proxies;
+  private final ReceivedShares received;
   private final Clock clock;
   private volatile Kept kept;
   private final AtomicReference<Reading> reading = new AtomicReference<>();
 
-  public TeamInbox(Teams teams, Shares shares, Organizations orgs, Proxies proxies, Clock clock) {
+  public TeamInbox(Teams teams, Shares shares, Organizations orgs, Proxies proxies, ReceivedShares received,
+      Clock clock) {
     this.teams = teams;
     this.shares = shares;
     this.orgs = orgs;
     this.proxies = proxies;
+    this.received = received;
     this.clock = clock;
+  }
+
+  /** Something changed that the kept answer doesn't know of: the next reading asks the Team Service again. */
+  public void invalidate() {
+    kept = null;
   }
 
   /** Organizations whose join requests and designations one reading looks at: more than anyone administers. */
@@ -122,8 +133,8 @@ public class TeamInbox {
     // The reading this request waited for took too long or failed: what was read last, marked as possibly incomplete.
     Kept k = kept;
     Inbox last = k != null && k.device().equals(device) ? k.inbox() : EMPTY;
-    return new Inbox(last.requests(), last.windows(), last.invitations(), last.joins(), last.proxies(), last.count(),
-        false);
+    return new Inbox(last.requests(), last.windows(), last.offers(), last.invitations(), last.joins(),
+        last.proxies(), last.count(), false);
   }
 
   private Inbox read() {
@@ -131,6 +142,7 @@ public class TeamInbox {
     List<Shares.Request> requests = new ArrayList<>();
     List<Shares.WindowRequest> windows = List.of();
     List<Organizations.Invitation> invitations = List.of();
+    List<ReceivedShares.Offer> offers = List.of();
     List<Join> joins = new ArrayList<>();
     List<ProxyAsk> asks = new ArrayList<>();
     Instant now = clock.instant();
@@ -149,6 +161,11 @@ public class TeamInbox {
     } catch (RuntimeException e) {
       complete = false;
       log.debug("Requests to shares couldn't be read: {}", e.toString());
+    }
+    try {
+      offers = received.offers();
+    } catch (RuntimeException e) {
+      complete = false;
     }
     try {
       invitations = orgs.invitations();
@@ -187,8 +204,9 @@ public class TeamInbox {
       complete = false;
     }
     int count = (int) requests.stream().filter(r -> r.problem() == null).count() + windows.size()
-        + invitations.size() + joins.size() + asks.size();
-    return new Inbox(List.copyOf(requests), List.copyOf(windows), List.copyOf(invitations), List.copyOf(joins),
-        List.copyOf(asks), count, complete);
+        + (int) offers.stream().filter(o -> o.problem() == null).count() + invitations.size() + joins.size()
+        + asks.size();
+    return new Inbox(List.copyOf(requests), List.copyOf(windows), List.copyOf(offers), List.copyOf(invitations),
+        List.copyOf(joins), List.copyOf(asks), count, complete);
   }
 }

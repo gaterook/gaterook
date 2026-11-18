@@ -30,12 +30,23 @@ public class TeamServiceClient {
     private final int status;
     private final String code;
     private final String title;
+    private final Duration retryAfter;
 
     Failure(int status, String code, String title, String detail) {
+      this(status, code, title, detail, Duration.ZERO);
+    }
+
+    Failure(int status, String code, String title, String detail, Duration retryAfter) {
       super(detail == null || detail.isBlank() ? title : detail);
       this.status = status;
       this.code = code == null ? "" : code;
       this.title = title == null ? "" : title;
+      this.retryAfter = retryAfter == null ? Duration.ZERO : retryAfter;
+    }
+
+    /** How long the service asked to be left alone ({@code Retry-After}), or zero. */
+    public Duration retryAfter() {
+      return retryAfter;
     }
 
     public int status() {
@@ -90,6 +101,77 @@ public class TeamServiceClient {
   /** {@link #call} with an {@code If-Match} precondition (the version of the object being changed). */
   public JsonNode call(String method, String path, JsonNode body, DeviceKey key, String accessToken, String ifMatch) {
     return send(method, path, body, key, accessToken, ifMatch, true);
+  }
+
+  /**
+   * Opens the realtime channel {@code path} ({@code /v1/events}) as the device of {@code key}: a WebSocket upgrade
+   * with the access token and a DPoP proof for the {@code GET}, like any other request. A {@code use_dpop_nonce}
+   * refusal is retried once with the server's nonce.
+   *
+   * @throws Failure when the service refuses the upgrade or can't be reached
+   */
+  public java.net.http.WebSocket socket(String path, DeviceKey key, String accessToken,
+      java.net.http.WebSocket.Listener listener) {
+    return socket(path, key, accessToken, listener, true);
+  }
+
+  private java.net.http.WebSocket socket(String path, DeviceKey key, String accessToken,
+      java.net.http.WebSocket.Listener listener, boolean retryNonce) {
+    URI http = URI.create(config.serviceUrl() + path);
+    URI ws = URI.create(("https".equals(http.getScheme()) ? "wss" : "ws") + http.toString()
+        .substring(http.getScheme().length()));
+    String used = nonce.get();
+    java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+    headers.put("Authorization", "DPoP " + accessToken);
+    headers.put("DPoP", Dpop.create(key, "GET", http, accessToken, used, clock.instant(), random));
+    java.util.concurrent.CompletableFuture<java.net.http.WebSocket> opening = http().webSocket(ws, headers, listener);
+    try {
+      return opening.get(TIMEOUT.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+    } catch (java.util.concurrent.ExecutionException e) {
+      if (e.getCause() instanceof java.net.http.WebSocketHandshakeException refused) {
+        java.net.http.HttpResponse<?> r = refused.getResponse();
+        r.headers().firstValue("DPoP-Nonce").filter(TeamServiceClient::usableNonce).ifPresent(nonce::set);
+        if (r.statusCode() == 401 && retryNonce
+            && r.headers().firstValue("WWW-Authenticate").orElse("").contains("use_dpop_nonce")
+            && !java.util.Objects.equals(used, nonce.get())) {
+          return socket(path, key, accessToken, listener, false);
+        }
+        throw new Failure(r.statusCode(), r.statusCode() == 401 ? "unauthorized" : "refused",
+            "Team Service refused the connection", "The Team Service refused the realtime connection ("
+                + r.statusCode() + ").", retryAfter(r.headers().firstValue("Retry-After").orElse("")));
+      }
+      throw new Failure(0, "unreachable", "Team Service unreachable", "GateRook couldn't reach " + http.getHost()
+          + ": " + (e.getCause() == null ? e.getMessage() : e.getCause().getMessage()));
+    } catch (java.util.concurrent.TimeoutException e) {
+      abandon(opening);
+      throw new Failure(0, "unreachable", "Team Service unreachable", "GateRook couldn't reach " + http.getHost()
+          + " in time.");
+    } catch (InterruptedException e) {
+      abandon(opening);
+      Thread.currentThread().interrupt();
+      throw new Failure(0, "interrupted", "Interrupted", "The connection to the Team Service was interrupted.");
+    }
+  }
+
+  /**
+   * A connection nobody waits for any more: should it still come up, it is closed at once. The service keeps one
+   * realtime channel per device, so a late one would push the current one out.
+   */
+  private static void abandon(java.util.concurrent.CompletableFuture<java.net.http.WebSocket> opening) {
+    opening.thenAccept(java.net.http.WebSocket::abort);
+    opening.cancel(true);
+  }
+
+  /** {@code Retry-After} in seconds, at most an hour; a date or anything else is no wait. */
+  static Duration retryAfter(String value) {
+    if (!value.strip().matches("[0-9]{1,6}")) {
+      return Duration.ZERO;
+    }
+    return Duration.ofSeconds(Math.min(Long.parseLong(value.strip()), 3600));
+  }
+
+  private TeamHttp http() {
+    return http;
   }
 
   private JsonNode send(String method, String path, JsonNode body, DeviceKey key, String accessToken,

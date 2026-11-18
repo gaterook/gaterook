@@ -25,7 +25,7 @@ export interface EndpointSummary {
   readonly env: Env;
   readonly access: 'standard' | 'read-only';
   readonly status: 'running' | 'disabled';
-  readonly tools: { readonly read: number; readonly approval: number; readonly off: number; readonly bypass?: number };
+  readonly tools: ToolCounts;
   readonly connections: { readonly total: number; readonly byEnv: { readonly [env: string]: number } };
   readonly health: { readonly [state: string]: number };
   readonly approvalsWaiting: number;
@@ -56,7 +56,7 @@ export interface WiredConnection {
   readonly env: Env;
   readonly health: string;
   readonly problem: string | null;
-  readonly tools: { readonly read: number; readonly approval: number; readonly off: number; readonly bypass?: number };
+  readonly tools: ToolCounts;
 }
 
 export interface EndpointSettings {
@@ -121,7 +121,7 @@ export interface EndpointStart {
   /** Eligible connections; none join until explicitly selected. External MCP servers are added separately. */
   readonly connections: string[];
   /** Its pairs by mode, the core's own tools included (read + approval + bypass are on). */
-  readonly tools: { readonly read: number; readonly approval: number; readonly off: number; readonly bypass?: number };
+  readonly tools: ToolCounts;
 }
 
 /** `GET /api/endpoints/{slug}`: header, wiring, risk, settings. */
@@ -138,6 +138,23 @@ export interface BulkTool {
 }
 
 /** One tool × connection pair of the tool-policy-list. */
+/**
+ * Tools by mode. `forward`: a teammate's tools whose calls are forwarded to their computer (docs/teams.md §7); they
+ * count in no other number. Absent on older cores, like `bypass`.
+ */
+export interface ToolCounts {
+  readonly read: number;
+  readonly approval: number;
+  readonly off: number;
+  readonly bypass?: number;
+  readonly forward?: number;
+}
+
+/** How many tools the counts cover, in every mode. */
+export function toolTotal(t: ToolCounts): number {
+  return t.read + t.approval + t.off + (t.bypass ?? 0) + (t.forward ?? 0);
+}
+
 export interface ToolRow {
   readonly toolKey: string;
   readonly name: string;
@@ -157,6 +174,13 @@ export interface ToolRow {
   readonly bypassUntil?: Iso | null;
   readonly temporaryBypassAllowed?: boolean;
   readonly temporaryBypassReason?: string | null;
+  /**
+   * A teammate's tool (docs/teams.md §7): it runs on their computer, and its modes here are Off, Forward and
+   * Approval. `forward` is the stored mode that means Forward for it (`READ_ONLY` or `BYPASS`), or null when the
+   * teammate left approving its calls to this computer's person: Approval or Off then.
+   */
+  readonly shared?: boolean;
+  readonly forward?: ToolMode | null;
 }
 
 export interface ToolGroup {

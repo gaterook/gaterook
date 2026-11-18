@@ -5,6 +5,7 @@ import com.gaterook.connector.api.ResourceDescriptor;
 import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.connectors.ConnectorRegistry;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.connectors.ManifestCodec;
 import com.gaterook.core.platform.CanonicalJson;
 import com.gaterook.core.policy.PolicyEngine;
@@ -499,6 +500,20 @@ public class ToolCatalog {
    */
   private Optional<PublishedTool> publish(EndpointSnapshot snapshot, String name, List<EndpointSnapshot.Pair> pairs,
       boolean listed, Set<String> apps, List<String> problems) {
+    if (pairs.size() > 1 && pairs.stream().anyMatch(p -> p.template() != null)
+        && pairs.stream().anyMatch(p -> PeerEndpoints.tool(p.tool()))) {
+      // A teammate's tool never takes the name of the person's own template: the template keeps it.
+      List<EndpointSnapshot.Pair> own = new ArrayList<>();
+      for (EndpointSnapshot.Pair p : pairs) {
+        if (PeerEndpoints.tool(p.tool())) {
+          problems.add(name + " shared by a teammate on " + p.connectionName() + " has the name of a template of "
+              + "yours: it is not published");
+        } else {
+          own.add(p);
+        }
+      }
+      pairs = own;
+    }
     List<EndpointSnapshot.Pair> candidates = new ArrayList<>();
     for (EndpointSnapshot.Pair p : pairs) {
       if (p.template() != null && pairs.size() > 1) {
@@ -617,11 +632,18 @@ public class ToolCatalog {
       out.append(" Every call waits until a person approves it in GateRook; you get a handle to poll with "
           + "approval_status.");
     }
-    List<String> bypass = pairs.stream().filter(p -> p.mode() == Mode.BYPASS)
+    List<String> bypass = pairs.stream().filter(p -> p.mode() == Mode.BYPASS && !PeerEndpoints.tool(p.tool()))
         .map(EndpointSnapshot.Pair::connectionName).sorted().toList();
     if (!bypass.isEmpty()) {
       out.append(" Bypass on ").append(String.join(", ", bypass))
           .append(": calls run without approval, including changes; policy limits still apply.");
+    }
+    // A teammate's tool in Forward: what runs and what waits is decided on their computer, not here.
+    List<String> forwarded = pairs.stream().filter(p -> PeerEndpoints.forwarded(p.tool(), p.mode()))
+        .map(EndpointSnapshot.Pair::connectionName).sorted().toList();
+    if (!forwarded.isEmpty()) {
+      out.append(" Forwarded on ").append(String.join(", ", forwarded))
+          .append(": runs on a teammate's computer, whose rules decide what waits for approval.");
     }
     return out.toString();
   }

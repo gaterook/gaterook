@@ -89,6 +89,9 @@ public class TeamGrantEntity {
   @Column(name = "revoked_at")
   private Instant revokedAt;
 
+  @Column(name = "end_reason", length = 40)
+  private String endReason;
+
   @OptimisticLock(excluded = true)
   @Column(name = "mac")
   private byte[] mac;
@@ -149,6 +152,7 @@ public class TeamGrantEntity {
   public String connectionId() { return connectionId; }
   public Instant createdAt() { return createdAt; }
   public Instant revokedAt() { return revokedAt; }
+  public String endReason() { return endReason; }
   public byte[] mac() { return mac; }
   public long version() { return version; }
 
@@ -159,6 +163,11 @@ public class TeamGrantEntity {
     this.revokedAt = at;
     this.windowOpen = false;
     this.windowUntil = null;
+  }
+  /** Ends the grant for a reason the person can read ({@code source-revoked}, {@code removed-here}, …). */
+  public void revoked(Instant at, String reason) {
+    revoked(at);
+    this.endReason = reason;
   }
   public void window(boolean open, Instant until) {
     this.windowOpen = open;

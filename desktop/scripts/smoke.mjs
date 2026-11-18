@@ -11,9 +11,13 @@
 //             stream through app://, the 700 ms guard on a real approval, quit stops the core
 //   unlock    OS protection enabled: explanation and button precede key-store access; reload and quit while waiting
 //   reset     confirm Reset GateRook in Settings, erase disposable app data, and verify clean browser storage on relaunch
+//   transport on request: two hidden transport pages of team sessions connect to each other with Chromium's own
+//             WebRTC (the fake core beside them): the page's confinement, the channel's DTLS fingerprints, frames,
+//             close. Needs a network interface: the two pages find each other over it
 //
 //   npm run smoke -w desktop                     all scenarios
-//   npm run smoke -w desktop -- --only fake      one of them (switches, fake, real, unlock, reset; protect only on request)
+//   npm run smoke -w desktop -- --only fake      one of them (switches, fake, real, unlock, reset; protect and transport
+//                                                only on request)
 //   npm run smoke -w desktop -- --keep           keep the temporary homes (their logs) for a look
 //   npm run smoke -w desktop -- --only real --core-binary <gaterook-core>
 //                                                `real` against a native core (its libsqlitejdbc next to it or in
@@ -270,6 +274,21 @@ async function protect() {
   }
 }
 
+// The transport of team sessions with real WebRTC: opt-in (`--only transport`), it needs a network interface.
+async function transport() {
+  log('scenario transport (two transport pages connect over this computer\'s network interface)');
+  const port = await freePort();
+  let publicPort = await freePort();
+  while (publicPort === port) publicPort = await freePort();
+  const h = home('transport', { port, publicPort });
+  writeFileSync(join(h, 'fake-core.json'), '{}');
+  const result = await runApp({ GW_HOME: h, GW_CORE_COMMAND: JSON.stringify([process.execPath, fakeCore]), GW_UI_DIST: ui,
+    GW_SMOKE: 'transport', GW_SMOKE_HIDDEN: '1', GW_DESKTOP_PROTECTION: 'off' }, [], 180_000);
+  const summary = resultOf(result.stdout);
+  check('transport: every check in the app passed', result.code === 0 && summary?.ok === true,
+    { code: result.code, summary, stderr: result.code === 0 ? undefined : result.stderr.slice(-2000) });
+}
+
 async function unlock() {
   log('scenario unlock (does not access the OS key store)');
   const h = home('unlock');
@@ -345,6 +364,7 @@ for (const [name, fn] of Object.entries(scenarios)) {
   await fn();
 }
 if (only === 'protect') await protect();
+if (only === 'transport') await transport();
 if (!keep) rmSync(work, { recursive: true, force: true });
 else log(`kept ${work}`);
 if (failures.length > 0) {

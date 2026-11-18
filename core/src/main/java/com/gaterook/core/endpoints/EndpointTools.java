@@ -3,6 +3,7 @@ package com.gaterook.core.endpoints;
 import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolDefinition.Mode;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.endpoints.internal.EndpointRows;
 import com.gaterook.core.endpoints.internal.TemporaryBypass;
 import com.gaterook.core.endpoints.internal.ToolPairs;
@@ -47,11 +48,15 @@ public class EndpointTools {
    *
    * @param reason why Read only isn't available, or else why the stored Read only or Bypass of an external MCP server's
    *               tool is held ({@link EndpointSnapshot.Pair#held}), or {@code null}
+   * @param shared whether the tool comes from a teammate's share (docs/teams.md §7): its modes are Off, Forward and
+   *               Approval
+   * @param forward for a shared tool, the mode to store for Forward ({@code READ_ONLY} or {@code BYPASS}), or
+   *               {@code null} when it has none: the person who shared it left its approval to this computer's person
    */
   public record ToolRow(String toolKey, String name, ToolDefinition.Annotations annotations, String declaredBy,
       String mode, String storedMode, boolean readOnlyAllowed, String reason, boolean readOnlyConfirmed,
       String definitionHash, JsonNode overrides, String rowId, long version, Instant bypassUntil,
-      boolean temporaryBypassAllowed, String temporaryBypassReason) {}
+      boolean temporaryBypassAllowed, String temporaryBypassReason, boolean shared, String forward) {}
 
   /**
    * One group: a connection's tools, or the endpoint-wide core tools ({@code connection == null}); a read-only
@@ -105,7 +110,9 @@ public class EndpointTools {
       byConnection.computeIfAbsent(p.connectionName(), k -> new ArrayList<>()).add(new ToolRow(p.toolKey(),
           p.tool().name(), p.tool().annotations(), p.declaredBy(), label(p.mode()), label(p.storedMode()),
           why.isEmpty(), why.orElse(p.held()), p.readOnlyConfirmed(), ToolPairs.definitionHash(p.tool()), p.overrides(),
-          p.rowId(), p.rowVersion(), p.bypassUntil(), bypassRefusal == null, bypassRefusal));
+          p.rowId(), p.rowVersion(), p.bypassUntil(), bypassRefusal == null, bypassRefusal,
+          PeerEndpoints.tool(p.tool()), PeerEndpoints.tool(p.tool()) && PeerEndpoints.forward(p.tool()) != null
+              ? PeerEndpoints.forward(p.tool()).name() : null));
     }
     List<Group> out = new ArrayList<>();
     for (EndpointSnapshot.Wired w : s.connections()) {
@@ -117,7 +124,7 @@ public class EndpointTools {
       ToolDefinition d = CoreTools.withMode(c.tool());
       core.add(new ToolRow(c.tool(), c.tool(), d.annotations(), null, label(c.mode()), label(c.storedMode()), true,
           null, true, ToolPairs.definitionHash(d), null, c.rowId(), c.rowVersion(), null, false,
-          "Temporary bypass is available only for a connection's tools."));
+          "Temporary bypass is available only for a connection's tools.", false, null));
     }
     out.add(new Group("Core", null, null, core));
     return out;
@@ -188,6 +195,9 @@ public class EndpointTools {
   }
 
   private static String temporaryBypassRefusal(EndpointSnapshot s, EndpointSnapshot.Pair p) {
+    if (PeerEndpoints.tool(p.tool())) {
+      return "A tool of a teammate's share has no temporary bypass: it is Off, Forward or Approval.";
+    }
     if (s.env() == Env.PROD || p.config().env() == Env.PROD) {
       return "Temporary bypass is available only for DEV and STAGE endpoints and connections.";
     }

@@ -217,9 +217,13 @@ The desktop smoke suite starts real Electron instances in disposable homes, incl
 npm run smoke -w desktop
 # Or only the real core scenario:
 npm run smoke -w desktop -- --only real
+# On request: two hidden transport pages of team sessions connect to each other with Chromium's own WebRTC
+npm run smoke -w desktop -- --only transport
 ```
 
-Linux without a display needs `xvfb-run -a`. Native image and OS-specific sandbox checks have additional requirements.
+Linux without a display needs `xvfb-run -a`. Native image and OS-specific sandbox checks have additional requirements. The `transport` scenario needs a network interface, since the two pages find each other over it, and an operating system firewall may ask once whether the development Electron may accept incoming connections.
+
+Team features are exercised without the Team Service: `TeamWorld` in the core's tests is a stand-in that speaks its client contract, realtime channel included, and `FakeDesktop` stands in for the desktop's transport between two cores. `RemoteAccessTransportIT` takes a share from offer to a tool call and a revocation between two cores that way.
 
 ## Optional components and offline use
 

@@ -242,6 +242,15 @@ async function handle(req, res) {
     }
     return json(res, 200, { id: p.split('/')[3], status: 'rejected' });
   }
+  // The transport of team sessions: main reads its commands from a stream. The fake has none to give.
+  if (p === '/internal/peer/transport' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+    res.write(': stream open\n\n');
+    const beat = setInterval(() => res.write(': hb\n\n'), 15_000);
+    res.on('close', () => clearInterval(beat));
+    return undefined;
+  }
+  if (p === '/internal/peer/transport' && req.method === 'POST') return json(res, 204);
   if (p === '/internal/full-backup/validate' && req.method === 'POST' && control.fullBackupValidate === 'hang') return undefined;
   if (p === '/internal/notifications/desktop' && req.method === 'POST') return json(res, 204);
   if (p === '/internal/keyset/protect' && req.method === 'POST') return json(res, 204);

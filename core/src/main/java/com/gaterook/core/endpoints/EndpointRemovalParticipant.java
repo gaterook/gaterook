@@ -57,4 +57,13 @@ public interface EndpointRemovalParticipant {
   default List<String> liveAccess(String endpointId) {
     return List.of();
   }
+
+  /**
+   * Why a connection of type {@code connectionType} can't join the endpoint, from what this module keeps of the
+   * endpoint, or empty when it has no objection: an endpoint shared with teammates takes no tools that a teammate
+   * shared, since a share is never passed on (docs/teams.md §7).
+   */
+  default java.util.Optional<String> joinRefusal(String endpointId, String slug, String connectionType) {
+    return java.util.Optional.empty();
+  }
 }

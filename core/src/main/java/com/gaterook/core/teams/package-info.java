@@ -7,7 +7,8 @@
  * <p>Allowed dependencies are those of the architecture's module table; the public API is this package, every
  * subpackage is internal.
  */
-@ApplicationModule(displayName = "Teams", allowedDependencies = {"platform", "secrets", "policy", "endpoints", "mcp"})
+@ApplicationModule(displayName = "Teams", allowedDependencies = {"platform", "secrets", "policy", "endpoints", "mcp",
+    "connectors", "connections"})
 package com.gaterook.core.teams;
 
 import org.springframework.modulith.ApplicationModule;

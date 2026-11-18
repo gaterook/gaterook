@@ -162,6 +162,11 @@ public class Shares {
       throw ProblemException.conflict("Endpoint changed outside GateRook", "Review " + endpoint.slug()
           + " before sharing it.");
     }
+    if (endpoint.holdsPeerTools()) {
+      throw ProblemException.unprocessable("Shared with you", endpoint.slug() + " holds tools a teammate shared "
+          + "with you. They are yours to use, not to pass on: remove that connection from " + endpoint.slug()
+          + " before sharing it.", "/endpoint");
+    }
     String env = endpoint.env().name().toLowerCase(Locale.ROOT);
     boolean prod = env.equals("prod");
     if (prod && accounts.current().map(TeamAccounts.Account::organization).orElse(null) == null) {
@@ -390,6 +395,7 @@ public class Shares {
       throw ProblemException.conflict("Revoked", "This share was revoked.");
     }
     boolean prod = "prod".equals(s.env());
+    String before = s.approvals();
     if (approvals != null) {
       if (!APPROVALS.contains(approvals)) {
         throw ProblemException.unprocessable("Unknown setting", "Choose who approves teammates' calls.",
@@ -415,7 +421,14 @@ public class Shares {
       s.updates(updates);
     }
     // A stricter setting takes access away at once (people ask before each use again), so the gate sees it whole.
-    return view(changes.narrowing(() -> store.save(s)));
+    TeamShareEntity saved = changes.narrowing(() -> store.save(s));
+    if (approvals != null && !approvals.equals(before)) {
+      // Who approves changed: a teammate's GateRook learns it from the catalog a new session starts with, so the
+      // open ones end; a call under the old terms that still arrives is refused or held for this home's person.
+      store.grantsOf(saved.id()).stream().filter(g -> "source".equals(g.role())).forEach(g ->
+          sessions.closeAll(g.id(), "The settings of “" + saved.title() + "” changed"));
+    }
+    return view(saved);
   }
 
   /**
@@ -436,9 +449,12 @@ public class Shares {
       throw ProblemException.conflict("Endpoint unavailable", "“" + s.title() + "” has no endpoint any more.");
     }
     List<ShareStore.Pair> pairs = new ArrayList<>(ShareStore.pairs(s.pairs()));
+    // What a teammate shared with this home is never passed on (RestrictedEndpoints leaves it out as well).
+    java.util.function.Predicate<EndpointSnapshot.Pair> own = p -> !com.gaterook.core.connectors.PeerEndpoints
+        .is(p.config().type());
     List<String> added = new ArrayList<>();
     for (EndpointSnapshot.Pair p : endpoint.pairs()) {
-      if (p.on() && pairs.stream().noneMatch(x -> x.connectionId().equals(p.config().id())
+      if (p.on() && own.test(p) && pairs.stream().noneMatch(x -> x.connectionId().equals(p.config().id())
           && x.tool().equals(p.tool().name()))) {
         pairs.add(new ShareStore.Pair(p.config().id(), p.tool().name(), Mode.READ_ONLY));
         added.add(p.tool().name() + " on " + p.connectionName());
@@ -661,8 +677,9 @@ public class Shares {
     if (endpoint != null && !"revoked".equals(s.state())) {
       List<ShareStore.Pair> decided = ShareStore.pairs(s.pairs());
       for (EndpointSnapshot.Pair p : endpoint.pairs()) {
-        if (p.on() && decided.stream().noneMatch(x -> x.connectionId().equals(p.config().id())
-            && x.tool().equals(p.tool().name()))) {
+        if (p.on() && !com.gaterook.core.connectors.PeerEndpoints.is(p.config().type())
+            && decided.stream().noneMatch(x -> x.connectionId().equals(p.config().id())
+                && x.tool().equals(p.tool().name()))) {
           added.add(p.tool().name() + " on " + p.connectionName());
         }
       }

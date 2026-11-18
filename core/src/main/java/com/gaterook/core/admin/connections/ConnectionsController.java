@@ -9,6 +9,7 @@ import com.gaterook.core.admin.ApiRequestException;
 import com.gaterook.core.admin.Modes;
 import com.gaterook.core.admin.Reasons;
 import com.gaterook.core.connections.ConnectionConfigs;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.connections.ConnectionForms;
 import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.connections.ConnectionTester;
@@ -321,6 +322,11 @@ class ConnectionsController {
 
   @PostMapping("/api/connections")
   ResponseEntity<Row> create(@RequestBody Create request) {
+    if (PeerEndpoints.is(request.type())) {
+      // A share's connection is made from its grant, never from settings somebody typed (docs/teams.md §7).
+      throw ApiRequestException.unprocessable("Shared by a teammate", "A teammate's share is added under Teams, "
+          + "once they approved your request.", "/type");
+    }
     Map<String, SecretInput> secrets = secrets(request.secrets());
     try {
       ConnectionService.Summary s = connections.create(request.name(), request.type(), env(request.env()),
@@ -333,6 +339,7 @@ class ConnectionsController {
 
   @GetMapping("/api/connections/{name}/duplicate")
   Draft duplicate(@PathVariable String name) {
+    requireOwn(name, "can't be duplicated: it is one teammate's share with this computer.");
     ConnectionService.Draft d = connections.duplicate(name);
     ConnectionService.Detail detail = connections.get(name);
     return new Draft(d.type(), d.env().id(), d.config(), detail.secrets().stream()
@@ -393,6 +400,7 @@ class ConnectionsController {
     if (request.version() == null) {
       throw ApiRequestException.unprocessable("Version missing", "Send the version you edited.", "/version");
     }
+    requireOwn(name, "has no settings to edit: it follows the share. Remove it under Teams to stop using it.");
     Env env = env(request.env());
     String reason = Reasons.check(request.reason());
     // An external MCP server is checked as adding one checks it: its sign-in, prefix and catalog entry.
@@ -544,8 +552,17 @@ class ConnectionsController {
     return List.copyOf(out);
   }
 
+  /** An external MCP server; a teammate's share is of the same kind of type, and is listed with the connections. */
   private boolean mcpServer(String type) {
-    return registry.manifest(type).map(m -> m.kind() == ConnectorManifest.Kind.MCP_SERVER).orElse(false);
+    return registry.manifest(type).map(m -> m.kind() == ConnectorManifest.Kind.MCP_SERVER && !PeerEndpoints.is(m))
+        .orElse(false);
+  }
+
+  /** Refuses what only this computer's own connections take: a teammate's share is made and kept by its grant. */
+  private void requireOwn(String name, String why) {
+    if (configs.byName(name).map(c -> PeerEndpoints.is(c.config().type())).orElse(false)) {
+      throw ApiRequestException.unprocessable("Shared by a teammate", name + " " + why, "/name");
+    }
   }
 
   private static Health health(ConnectionConfigs.Health h) {
