@@ -292,7 +292,7 @@ Selecting Vault in the connection form automatically loads autocomplete suggesti
 | `/api/policies`, `/api/templates` | Environment policies, locks, runbooks, and template lifecycle |
 | `/api/catalog`, `/api/plugins` | Verified catalog and staged installation/update review |
 | `/api/playground` | Calls and wire inspection through the same policy and approval path |
-| `/api/activity`, `/api/insights` | Masked history, traces, export, aggregates, and findings |
+| `/api/activity`, `/api/insights`, `/api/request-map` | Masked history, traces, export, aggregates, findings, and calls by route |
 | `/api/settings`, `/api/tunnel`, `/api/notifications` | Local settings and supervised integrations |
 | `/api/events` | Administrative SSE events for the desktop UI |
 

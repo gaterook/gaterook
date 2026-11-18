@@ -581,6 +581,71 @@ public class AuditQueries {
         .map(t -> new Busiest(t.get(0, String.class), t.get(1, Long.class)));
   }
 
+  /**
+   * The calls of one route in a period (Request map): who asked, through which endpoint, and what they reached.
+   *
+   * @param caller     {@code teammate} for calls through remote access, {@code app} for every other caller
+   * @param client     the client family the calls carry ({@code claude-desktop}, {@code codex}, {@code teammate}…);
+   *                   {@code other} also for calls that carry none, as Insights counts them by client
+   * @param person     a teammate's name or address, the trusted label of their calls; {@code null} for every other
+   *                   caller: the names of this computer's tokens and grants stay out of the map
+   * @param connection {@code null} for the gateway's own tools, which reach no connection
+   * @param calls      calls received in the period
+   * @param held       of those, the calls that had to wait for a person's approval, whatever the person decided
+   * @param refused    calls turned away: denied by a rule, rejected, expired while waiting, or approved and then
+   *                   refused by the gateway because they could no longer run as approved
+   * @param failed     calls that ended in an error
+   * @param lastAt     the newest row of the route in the period
+   */
+  public record Route(String caller, String client, String person, String endpoint, String connection, long calls,
+      long held, long refused, long failed, Instant lastAt) {}
+
+  /**
+   * The calls of {@code [from, to)} by route: one grouped read over the time index, like {@link #traffic}. Busiest
+   * first, then by client, endpoint, connection and person, so the same calls always come in the same order.
+   *
+   * <p>Each number counts the rows that say it and lie in the period, so a call counts once: it is received with its
+   * one {@code received} row, and it is refused or fails with the one row that ends it (a denial or an early error is
+   * the {@code received} row itself). A call that crosses the start of the period therefore adds its outcome to this
+   * period and its call to the one before. Teammates are told apart by their label; every other caller of a client on
+   * an endpoint and a connection is one route, whichever token or grant it used.
+   */
+  @Transactional(readOnly = true)
+  public List<Route> routes(Instant from, Instant to) {
+    List<Tuple> rows = em.createQuery("select "
+        + "case when c.principalKind = :peer then 'teammate' else 'app' end as caller, "
+        + "coalesce(c.client, 'other') as client, "
+        + "case when c.principalKind = :peer then c.tokenLabel end as person, "
+        + "c.endpointSlug as endpoint, c.connectionName as connection, "
+        + "sum(case when c.phase = :received then 1 else 0 end) as calls, "
+        + "sum(case when c.phase = :received and c.decision = :pending then 1 else 0 end) as held, "
+        + "sum(case when (c.phase = :received and c.decision = :denied) "
+        + "or (c.phase = :resolved and c.decision in (:rejected, :expired)) "
+        + "or (c.phase = :completed and c.decision = :rejected) then 1 else 0 end) as refused, "
+        + "sum(case when c.phase in (:received, :completed) and c.decision = :error then 1 else 0 end) as failed, "
+        + "max(c.createdAt) as lastAt "
+        + "from ToolCallEntity c where c.createdAt >= :from and c.createdAt < :to "
+        + "group by caller, client, person, endpoint, connection "
+        + "order by calls desc, client, endpoint, connection, person, caller", Tuple.class)
+        .setParameter("peer", com.gaterook.core.platform.Caller.Kind.TEAM_PEER)
+        .setParameter("received", CallPhase.RECEIVED).setParameter("resolved", CallPhase.RESOLVED)
+        .setParameter("completed", CallPhase.COMPLETED).setParameter("pending", CallDecision.PENDING)
+        .setParameter("denied", CallDecision.DENIED).setParameter("rejected", CallDecision.REJECTED)
+        .setParameter("expired", CallDecision.EXPIRED).setParameter("error", CallDecision.ERROR)
+        .setParameter("from", from).setParameter("to", to).getResultList();
+    List<Route> out = new ArrayList<>(rows.size());
+    for (Tuple t : rows) {
+      out.add(new Route(t.get("caller", String.class), t.get("client", String.class), t.get("person", String.class),
+          t.get("endpoint", String.class), t.get("connection", String.class), count(t, "calls"), count(t, "held"),
+          count(t, "refused"), count(t, "failed"), t.get("lastAt", Instant.class)));
+    }
+    return List.copyOf(out);
+  }
+
+  private static long count(Tuple row, String alias) {
+    return ((Number) row.get(alias)).longValue();
+  }
+
   /** Whether any call matches {@code q}: getting started ("Try a tool in Playground", "Connect a client"). */
   @Transactional(readOnly = true)
   public boolean any(String q) {
