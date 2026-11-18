@@ -1111,6 +1111,17 @@ export class TeamsPage {
     return initials(name || email || '');
   }
 
+  /**
+   * The organization a share of this computer is in: by the list the page has, else by the name the history this
+   * computer verified has for it (the Team Service lists no deleted organization), saying so when it was deleted.
+   */
+  protected orgOfShare(s: Share): string {
+    const listed = this.orgs().find((o) => o.id === s.org);
+    if (listed) return listed.name;
+    if (s.orgName) return s.orgDeleted ? `${s.orgName}, deleted` : s.orgName;
+    return 'an organization';
+  }
+
   protected orgName(id: string): string {
     return this.orgs().find((o) => o.id === id)?.name ?? 'an organization';
   }

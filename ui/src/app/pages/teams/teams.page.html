@@ -451,7 +451,7 @@
                   <header class="gw-card__header">
                     <div class="gw-card__heading">
                       <h2 class="gw-card__title" [id]="'tm-share-' + n + '-title'">{{ s.title }} <span class="gw-sr-only">environment</span> <span [class]="'gw-env gw-env--sm gw-env--' + s.env">{{ s.env }}</span>@if (s.mode === 'copy') {&ngsp;<span class="gw-badge gw-badge--neutral gw-badge--sm"><svg lucideIcon="copy" class="gw-icon gw-badge__icon"></svg>Copy</span>}</h2>
-                      <p class="gw-card__description">@if (s.endpoint) {Endpoint <a class="gw-link gw-mono" [routerLink]="['/endpoints', s.endpoint]">{{ s.endpoint }}</a>} @else {Its endpoint was deleted} · shared in {{ orgName(s.org) }}@if (teamName(s.org, s.team); as team) {, team {{ team }}} · ends <time [attr.datetime]="time.iso(s.expiresAt)" [attr.title]="time.absolute(s.expiresAt, false)">{{ time.date(s.expiresAt, true) }}</time></p>
+                      <p class="gw-card__description">@if (s.endpoint) {Endpoint <a class="gw-link gw-mono" [routerLink]="['/endpoints', s.endpoint]">{{ s.endpoint }}</a>} @else {Its endpoint was deleted} · shared in {{ orgOfShare(s) }}@if (teamName(s.org, s.team); as team) {, team {{ team }}} · ends <time [attr.datetime]="time.iso(s.expiresAt)" [attr.title]="time.absolute(s.expiresAt, false)">{{ time.date(s.expiresAt, true) }}</time></p>
                     </div>
                     <div class="gw-card__actions">
                       <span [class]="'gw-status gw-status--' + status.tone"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ status.text }}</span></span>
@@ -570,7 +570,7 @@
                   <thead><tr><th scope="col">Share</th><th scope="col">Shared in</th><th scope="col">People</th></tr></thead>
                   <tbody>
                     @for (s of endedShares(); track s.id) {
-                      <tr><th scope="row">{{ s.title }} <span [class]="'gw-env gw-env--sm gw-env--' + s.env">{{ s.env }}</span></th><td>{{ orgName(s.org) }}</td><td>{{ people(s.grants.length) }}</td></tr>
+                      <tr><th scope="row">{{ s.title }} <span [class]="'gw-env gw-env--sm gw-env--' + s.env">{{ s.env }}</span></th><td>{{ orgOfShare(s) }}</td><td>{{ people(s.grants.length) }}</td></tr>
                     }
                   </tbody>
                 </table>

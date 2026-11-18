@@ -88,10 +88,13 @@ public class Shares {
    * @param newTools  tools on the endpoint that the share doesn't offer yet, as {@code tool on connection}
    * @param tools     how many tools the share offers
    * @param bypass    how many of them have the ceiling Bypass (their calls run without anyone's approval)
+   * @param orgName   the organization's name as the history this home verified has it, which names an organization
+   *                  the Team Service no longer lists; {@code null} when this home holds none
+   * @param orgDeleted whether that history says the organization was deleted
    */
   public record Share(String id, String org, String team, String endpointId, String endpoint, String mode, String env,
       String title, String access, String updates, String approvals, String state, Instant expiresAt, long version,
-      List<Grant> grants, List<String> newTools, int tools, int bypass) {}
+      List<Grant> grants, List<String> newTools, int tools, int bypass, String orgName, boolean orgDeleted) {}
 
   /**
    * A request to a share, as this home verified it.
@@ -1110,10 +1113,13 @@ public class Shares {
       tools = restricted.get().pairs().size();
       bypass = (int) restricted.get().pairs().stream().filter(p -> p.mode() == Mode.BYPASS).count();
     }
+    Optional<com.gaterook.teams.protocol.OrgState> history = logs.followed(s.orgId())
+        .map(com.gaterook.core.teams.internal.OrgLogs.Followed::state);
     return new Share(s.id(), s.orgId(), s.teamId(), s.endpointId(), endpoint == null ? null : endpoint.slug(),
         s.mode(), s.env(), s.title(), s.access(), s.updates(), s.approvals(), s.state(), s.expiresAt(),
         s.shareVersion(), store.grantsOf(s.id()).stream().map(this::grant).toList(), List.copyOf(added),
-        tools, bypass);
+        tools, bypass, history.map(com.gaterook.teams.protocol.OrgState::name).orElse(null),
+        history.map(com.gaterook.teams.protocol.OrgState::deleted).orElse(false));
   }
 
   private Grant grant(TeamGrantEntity g) {

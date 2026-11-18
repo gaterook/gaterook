@@ -179,6 +179,10 @@ class TeamReactions {
     }
     JsonNode named = s.payload().path("grants");
     boolean all = named.isString() && "all".equals(named.stringValue());
+    if (all) {
+      // The share's host stopped it: whatever this home asked for of it waits for nobody now.
+      received.stopped(s.payload().path("share").asString(""), s.signer());
+    }
     for (TeamGrantEntity g : store.grantsOf(s.payload().path("share").asString(""))) {
       boolean concerned = all;
       for (JsonNode n : named) {

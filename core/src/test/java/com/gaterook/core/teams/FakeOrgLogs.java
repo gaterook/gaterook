@@ -46,6 +46,8 @@ final class FakeOrgLogs {
     final Map<String, String[]> joinRequests = new ConcurrentHashMap<>();
     /** Proposals by id: the JWS collected so far. */
     final Map<String, List<String>> proposals = new ConcurrentHashMap<>();
+    /** Who was a member when the organization was deleted: as the service, they read its log while it is kept. */
+    final java.util.Set<String> atDeletion = ConcurrentHashMap.newKeySet();
 
     Org(String id) {
       this.id = id;
@@ -187,7 +189,9 @@ final class FakeOrgLogs {
     Org o = org(orgId);
     synchronized (o) {
       OrgEntry entry = next(o, jws);
+      OrgState before = o.state;
       o.state = OrgLog.apply(o.state, entry).state();
+      deleted(o, before);
       o.entries.add(entry);
       tell(o);
       return entry;
@@ -314,7 +318,8 @@ final class FakeOrgLogs {
         return TeamWorld.json(200, view(o, account));
       }
       // As the service: a former member reads the log through the entry that removed them, and nothing after it.
-      Long removed = hiddenFrom.contains(account) ? null : removalOf(o, account);
+      Long removed = hiddenFrom.contains(account) ? null
+          : o.state.deleted() && o.atDeletion.contains(account) ? Long.valueOf(Long.MAX_VALUE) : removalOf(o, account);
       if (method.equals("GET") && rest.startsWith("/log") && !rest.startsWith("/log/root") && removed != null) {
         long after = rest.contains("after=") ? Long.parseLong(rest.substring(rest.indexOf("after=") + 6)) : -1;
         return TeamWorld.json(200, logPage(o, after, removed));
@@ -406,7 +411,9 @@ final class FakeOrgLogs {
       if (own != null) {
         return own;
       }
+      OrgState before = o.state;
       o.state = step.state();
+      deleted(o, before);
       o.entries.add(entry);
       if (op.op() == OrgOperation.Op.MEMBER_ADD && op.payload().has("request")) {
         o.joinRequests.remove(op.text("request"));
@@ -483,6 +490,12 @@ final class FakeOrgLogs {
     List<OrgEntry> list = forked.getOrDefault(o.id, o.entries);
     Long upTo = withheld.get(o.id);
     return upTo == null ? list : list.subList(0, (int) Math.min(list.size(), upTo + 1));
+  }
+
+  private static void deleted(Org o, OrgState before) {
+    if (o.state.deleted() && !before.deleted()) {
+      o.atDeletion.addAll(before.members().keySet());
+    }
   }
 
   /** The entry that removed the account last, when it isn't a member now. */

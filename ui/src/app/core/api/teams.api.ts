@@ -300,6 +300,12 @@ export interface Share {
   /** How many tools the share offers, and how many of them run without anyone's approval (ceiling Bypass). */
   readonly tools: number;
   readonly bypass: number;
+  /**
+   * The organization's name as the history this computer verified has it, which names an organization the Team
+   * Service no longer lists, and whether that history says it was deleted. Absent on older cores.
+   */
+  readonly orgName?: string | null;
+  readonly orgDeleted?: boolean;
 }
 
 /** A request to a share, as this computer verified it. */

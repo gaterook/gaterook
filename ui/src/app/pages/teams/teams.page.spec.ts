@@ -1731,6 +1731,16 @@ describe('organizations as signed histories', () => {
     expect(again.querySelector('#tm-people-unconfirmed')).toBeNull();
   });
 
+  it('a share that ended in an organization that was deleted names it by the name its history had', async () => {
+    world.orgs = [];
+    world.shares = [share({ state: 'revoked', org: 'og' + 'gone'.padEnd(23, 'a'), orgName: 'Acme', orgDeleted: true })];
+    const el = await render();
+    const ended = el.querySelector('[aria-labelledby="tm-ended-title"]') as HTMLElement;
+    expect(ended).not.toBeNull();
+    expect(ended.textContent).toContain('Acme, deleted');
+    expect(ended.textContent).not.toContain('an organization');
+  });
+
   it('a group has a group key and a group code', async () => {
     world.orgs = [org({ kind: 'group', sources: [] })];
     const el = await render();
