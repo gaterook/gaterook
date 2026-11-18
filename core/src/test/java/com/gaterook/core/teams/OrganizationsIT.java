@@ -165,9 +165,20 @@ class OrganizationsIT {
       Organizations.Proposal waiting = bobs.proposals(org).getFirst();
       assertThat(waiting.signedHere()).isFalse();
       assertThat(waiting.op()).isEqualTo("root.change");
+      // It waits for Bob among what waits for him, in words; for Alice, who signed it, nothing waits.
+      TeamInbox.Inbox bobsInbox = second.bean(TeamInbox.class).inbox(true);
+      assertThat(bobsInbox.proposals()).singleElement().satisfies(p -> {
+        assertThat(p.id()).isEqualTo(waiting.id());
+        assertThat(p.orgName()).isEqualTo("Acme");
+        assertThat(p.by()).isEqualTo("alice@acme.test");
+        assertThat(p.words()).isEqualTo("make changes to the admins need 1");
+      });
+      assertThat(bobsInbox.count()).isEqualTo(1);
+      assertThat(first.bean(TeamInbox.class).inbox(true).proposals()).isEmpty();
       Organizations.Proposal signed = bobs.signProposal(org, waiting.id());
       assertThat(signed.state()).isEqualTo("appended");
       assertThat(world.logs.state(org).k()).isEqualTo(1);
+      assertThat(second.bean(TeamInbox.class).inbox(true).proposals()).isEmpty();
 
       // Bob stops being an admin: his computer leaves the root set and he is a client again.
       alices.setRole(org, bob, "member");

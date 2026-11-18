@@ -368,7 +368,7 @@ public class TeamActions {
                     + "longer open."));
             // The digest covers the very operation this computer will sign: its canonical form.
             String operation = B64.encode(Hashes.sha256(com.gaterook.teams.protocol.Jcs.bytes(p.payload())));
-            yield new Prepared("sign a change of " + name + " that another admin proposed: " + words(org, p),
+            yield new Prepared("sign a change of " + name + " that another admin proposed: " + Organizations.words(org, p),
                 null, null, operation, null, List.of());
           }
           default -> throw ProblemException.unprocessable("Unknown change", "GateRook doesn't know this change.",
@@ -390,29 +390,6 @@ public class TeamActions {
     } catch (RuntimeException e) {
       throw ProblemException.unprocessable("Not an address", "One of these isn't an email address.", "/addresses");
     }
-  }
-
-  private static String words(Organizations.Org org, Organizations.Proposal p) {
-    if ("org.delete".equals(p.op())) {
-      return "delete the organization";
-    }
-    List<String> parts = new ArrayList<>();
-    for (tools.jackson.databind.JsonNode added : p.payload().path("add")) {
-      parts.add(added.has("address") ? "make " + label(added.path("address").asString("")) + " an admin"
-          : "add a recovery code");
-    }
-    for (tools.jackson.databind.JsonNode removed : p.payload().path("remove")) {
-      String id = removed.asString("");
-      String address = org.key().admins().stream().filter(s -> s.device().equals(id))
-          .map(Organizations.Signer::address).findFirst().orElse(null);
-      parts.add(address != null ? "take a computer of " + label(address) + " out of the admins"
-          : "remove the recovery code");
-    }
-    int k = p.payload().path("k").asInt(org.key().threshold());
-    if (k != org.key().threshold()) {
-      parts.add("make changes to the admins need " + k);
-    }
-    return parts.isEmpty() ? "change nothing" : String.join("; ", parts);
   }
 
   /**

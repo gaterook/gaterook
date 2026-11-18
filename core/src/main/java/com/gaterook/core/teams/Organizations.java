@@ -1084,6 +1084,46 @@ public class Organizations {
   }
 
   /**
+   * What a proposal does, in words, by the history this home verified: the people it names are named by the
+   * addresses the history holds for them.
+   */
+  public static String words(Org org, Proposal p) {
+    if ("org.delete".equals(p.op())) {
+      return "delete the organization";
+    }
+    if (p.payload() == null) {
+      return "change the admins";
+    }
+    List<String> parts = new ArrayList<>();
+    for (JsonNode added : p.payload().path("add")) {
+      parts.add(added.has("address") ? "make " + TeamActions.label(added.path("address").asString("")) + " an admin"
+          : "add a recovery code");
+    }
+    for (JsonNode removed : p.payload().path("remove")) {
+      String id = removed.asString("");
+      String address = org.key().admins().stream().filter(x -> x.device().equals(id)).map(Signer::address)
+          .findFirst().orElse(null);
+      parts.add(address != null ? "take a computer of " + TeamActions.label(address) + " out of the admins"
+          : "remove the recovery code");
+    }
+    int k = p.payload().path("k").asInt(org.key().threshold());
+    if (k != org.key().threshold()) {
+      parts.add("make changes to the admins need " + k);
+    }
+    return parts.isEmpty() ? "change nothing" : String.join("; ", parts);
+  }
+
+  /** Who proposed {@code p}: the address the history holds for the first computer that signed it, or {@code null}. */
+  public static String proposer(Org org, Proposal p) {
+    if (p.signers().isEmpty()) {
+      return null;
+    }
+    String first = p.signers().getFirst();
+    return org.key().admins().stream().filter(x -> x.device().equals(first)).map(Signer::address).findFirst()
+        .orElse(null);
+  }
+
+  /**
    * Adds this device's signature to a proposal, as a confirmed action. The operation is the one the proposal
    * carries: this device signs the very same payload, after it replayed it here.
    */
