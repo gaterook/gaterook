@@ -3,6 +3,7 @@ package com.gaterook.teams.protocol;
 import java.security.interfaces.ECPublicKey;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -105,7 +106,8 @@ public final class OrgLog {
    * @param account      the account key its certificates name, or {@code null} when unknown
    * @param certificates the hashes of the certificates this verifier holds for the device
    * @param verified     whether the binding to {@code account} verified now
-   * @param revokedAt    when the device's own revocation took effect, or {@code null}
+   * @param revokedAt    when the device's own revocation took effect, or {@code null}; the device signs nothing
+   *                     in an entry appended after the second of that moment
    */
   public record Device(String id, ECPublicKey key, String account, Set<String> certificates, boolean verified,
       Instant revokedAt) {
@@ -334,7 +336,10 @@ public final class OrgLog {
         if (!s.verifies(signer.key())) {
           throw refuse(Rule.SIGNATURE, "A signature of the entry doesn't verify");
         }
-        if (device != null && device.revokedAt() != null && !at.isBefore(device.revokedAt())) {
+        // Entries carry whole seconds, so an entry of the very second of a revocation still counts: whoever appends
+        // knows which came first, and refuses a device that is revoked at that moment.
+        if (device != null && device.revokedAt() != null
+            && at.isAfter(device.revokedAt().truncatedTo(ChronoUnit.SECONDS))) {
           throw refuse(Rule.SIGNER, "The device that signed was revoked");
         }
         out.add(signer);
