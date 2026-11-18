@@ -86,6 +86,14 @@ export function isMcpServer(row: Pick<ConnectionRow, 'type'>): boolean {
   return row.type === 'mcp-server';
 }
 
+/**
+ * A teammate's shared endpoint (docs/teams.md §7): listed with the connections, since its tools join endpoints like
+ * any other's, but made and removed in Teams. It has no settings and no credentials here, so no Edit or Duplicate.
+ */
+export function isShared(row: Pick<ConnectionRow, 'type'>): boolean {
+  return row.type === 'peer-endpoint';
+}
+
 export function filtered(rows: readonly ConnectionRow[], f: Filters): ConnectionRow[] {
   return rows.filter((r) => matches(r, f));
 }

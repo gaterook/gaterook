@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
 import { EndpointSummary, EndpointsApi, ToolGroup } from '../../core/api/endpoints.api';
@@ -11,15 +11,17 @@ import {
   OrgProxy,
   OrgTeam,
   ProxyRole,
+  ReceivedShare,
   RelayedSession,
   Share,
   ShareGrant,
+  ShareOffer,
   ShareRequest,
   TeamDevice,
   TeamsApi,
   WindowRequest,
 } from '../../core/api/teams.api';
-import { DesktopBridge, TeamAction } from '../../core/desktop/desktop-bridge';
+import { DesktopBridge, IncomingConnections, TeamAction } from '../../core/desktop/desktop-bridge';
 import { TeamsStore, initials, providerName } from '../../core/stores/teams.store';
 import { TimeService } from '../../core/time/time.service';
 import { GwCopy } from '../../kit/copy';
@@ -82,6 +84,26 @@ const ACCESS_ENDS: readonly { readonly value: string; readonly label: string; re
   { value: '90', label: 'In 3 months', days: 90 },
   { value: '365', label: 'In 1 year', days: 365 },
 ];
+
+/** How long the page keeps looking for the person's answer to their system's question about incoming connections. */
+export const INCOMING_WATCH = { everyMs: 3000, times: 40 };
+
+/** A tool prefix as the core takes it: a lower-case letter, up to 14 more letters or digits, an underscore. */
+export function validPrefix(prefix: string): boolean {
+  return /^[a-z][a-z0-9]{0,14}_$/.test(prefix);
+}
+
+/** Why a share that was received has ended, in the person's words. */
+export function endedBecause(r: Pick<ReceivedShare, 'state' | 'reason' | 'host'>): string {
+  const who = r.host ?? 'The person who shared it';
+  if (r.state === 'expired' || r.reason === 'expired') return 'Its time ran out';
+  switch (r.reason) {
+    case 'source-revoked': return `${who} stopped sharing it`;
+    case 'removed-here': return 'You removed it';
+    case 'device-removed': return `${who} removed the computer it was shared from`;
+    default: return 'It ended';
+  }
+}
 
 /** Whether `address` looks like an email address: one `@`, something on both sides, a dot in the domain. */
 export function looksLikeAddress(address: string): boolean {
@@ -163,12 +185,15 @@ export class TeamsPage {
   private readonly teamDialog = viewChild<GwDialog>('teamDialog');
   private readonly proxyDialog = viewChild<GwDialog>('proxyDialog');
   private readonly confirmDialog = viewChild<GwDialog>('confirmDialog');
+  private readonly useDialog = viewChild<GwDialog>('useDialog');
 
   // What the page shows.
   protected readonly orgs = signal<Org[]>([]);
   protected readonly open = signal<Org | null>(null);
   protected readonly proxies = signal<OrgProxy[]>([]);
   protected readonly shares = signal<Share[]>([]);
+  /** What this computer asked for and received from teammates. */
+  protected readonly received = signal<ReceivedShare[]>([]);
   protected readonly endpoints = signal<EndpointSummary[]>([]);
   protected readonly devices = signal<TeamDevice[]>([]);
   protected readonly proxyRoles = signal<ProxyRole[]>([]);
@@ -178,6 +203,13 @@ export class TeamsPage {
   /** A confirmation is open in the desktop's prompt: nothing else that gives access starts meanwhile. */
   protected readonly prompting = signal(false);
   protected readonly problem = signal<string | null>(null);
+  /** The offer being accepted: its confirmation is open in the browser. */
+  protected readonly accepting = signal<{ readonly id: string; readonly offer: ShareOffer } | null>(null);
+  /** What the system says about incoming connections; null in a browser tab or when it doesn't say. */
+  protected readonly incoming = signal<IncomingConnections | null>(null);
+  /** What choosing "Allow incoming connections" led to, in a line under the notice. */
+  protected readonly incomingNote = signal<string | null>(null);
+  private incomingWatch: ReturnType<typeof setInterval> | null = null;
   /** Counts the accounts this page has shown: what a request of an earlier one answers is dropped. */
   private generation = 0;
   private orgRequest = 0;
@@ -194,6 +226,12 @@ export class TeamsPage {
   protected readonly proxyKind = signal<'relay' | 'serve' | 'both'>('relay');
   protected readonly dialogError = signal<string | null>(null);
   protected readonly confirming = signal<Confirmation | null>(null);
+
+  // Add a received share to an endpoint.
+  protected readonly using = signal<ReceivedShare | null>(null);
+  protected readonly useEndpoint = signal('');
+  protected readonly usePrefix = signal('');
+  protected readonly useTried = signal(false);
 
   // Share an endpoint.
   protected readonly shareEndpoint = signal('');
@@ -236,6 +274,29 @@ export class TeamsPage {
   protected readonly waitingCount = computed(() => this.teams.waiting());
   protected readonly liveShares = computed(() => this.shares().filter((s) => s.state !== 'revoked'));
   protected readonly endedShares = computed(() => this.shares().filter((s) => s.state === 'revoked'));
+  /** Shares offered to the person that they can accept. */
+  protected readonly offers = computed(() => (this.inbox()?.offers ?? []).filter((o) => !o.problem));
+  /** Offers that don't verify, or that this computer can't take: they can only be declined, and come last. */
+  protected readonly brokenOffers = computed(() => (this.inbox()?.offers ?? []).filter((o) => !!o.problem));
+  protected readonly liveReceived = computed(() => this.received().filter((r) => r.state !== 'revoked' && r.state !== 'expired'));
+  protected readonly endedReceived = computed(() => this.received().filter((r) => r.state === 'revoked' || r.state === 'expired'));
+  /** The endpoints a received share's tools aren't in yet. */
+  protected readonly useEndpoints = computed(() => {
+    const u = this.using();
+    return this.endpoints().filter((e) => !u?.endpoints.includes(e.slug));
+  });
+  protected readonly useErrors = computed(() => {
+    const errors: { endpoint?: string; prefix?: string } = {};
+    if (!this.useEndpoint()) errors.endpoint = this.useEndpoints().length === 0 ? 'Its tools are in every endpoint of this computer already.' : 'Choose the endpoint to add its tools to.';
+    const prefix = this.usePrefix().trim();
+    if (prefix && !this.using()?.connection && !validPrefix(prefix)) errors.prefix = 'A lower-case letter, up to 14 more letters or digits, then an underscore: stage_';
+    return errors;
+  });
+  /** The system's question about incoming connections is open or answered with no: the page says how to change it. */
+  protected readonly incomingNeeded = computed(() => {
+    const state = this.incoming()?.state;
+    return state === 'not-asked' || state === 'blocked';
+  });
 
   protected readonly shareEnv = computed(() => this.endpoints().find((e) => e.slug === this.shareEndpoint())?.env ?? null);
   protected readonly shareProd = computed(() => this.shareEnv() === 'prod');
@@ -308,6 +369,8 @@ export class TeamsPage {
         this.open.set(null);
         this.proxies.set([]);
         this.shares.set([]);
+        this.received.set([]);
+        this.accepting.set(null);
         this.devices.set([]);
         this.proxyRoles.set([]);
         this.relayed.set([]);
@@ -324,6 +387,20 @@ export class TeamsPage {
         if (inbox && this.loaded()) void this.reloadShares().catch(() => undefined);
       });
     });
+    effect(() => {
+      // What this computer received changed (an approval was taken, a share ended, a session opened or closed).
+      const changes = this.teams.receivedChanges();
+      untracked(() => {
+        if (changes > 0 && this.loaded()) void this.reloadReceived().catch(() => undefined);
+      });
+    });
+    effect(() => {
+      const ended = this.teams.confirmationEnded();
+      untracked(() => {
+        if (ended) void this.afterConfirmation(ended);
+      });
+    });
+    inject(DestroyRef).onDestroy(() => this.stopIncomingWatch());
     effect(() => {
       const id = this.org();
       const list = this.myOrgs();
@@ -367,11 +444,13 @@ export class TeamsPage {
     await Promise.all([
       part(() => this.api.orgs(), (v) => this.orgs.set(v)),
       part(() => this.api.shares(), (v) => this.shares.set(v)),
+      part(() => this.api.received(), (v) => this.received.set(v)),
       part(() => this.endpointsApi.list(), (v) => this.endpoints.set(v)),
       part(() => this.api.devices(), (v) => this.devices.set(v)),
       part(() => this.api.proxyRoles(), (v) => this.proxyRoles.set(v)),
       part(() => this.api.relays(), (v) => this.relayed.set(v)),
       this.teams.refreshInbox(true),
+      this.readIncoming(),
     ]);
     if (generation !== this.generation) return;
     if (failed.length > 0) this.problem.set(failed[0]);
@@ -411,7 +490,33 @@ export class TeamsPage {
     if (generation === this.generation) this.shares.set(shares);
   }
 
+  private async reloadReceived(): Promise<void> {
+    const generation = this.generation;
+    const received = await this.api.received();
+    if (generation === this.generation) this.received.set(received);
+  }
+
   // ── Words ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Who shares: the name they chose with the address their identity provider vouches for, or the address alone. */
+  protected hostOf(x: { readonly host: string | null; readonly hostName: string | null }): string {
+    return x.host ?? x.hostName ?? 'a teammate';
+  }
+
+  protected receivedStatus(r: ReceivedShare): { tone: string; text: string } {
+    switch (r.state) {
+      case 'waiting': return { tone: 'warning', text: `Waiting for ${this.hostOf(r)}` };
+      case 'denied': return { tone: 'neutral', text: 'Declined' };
+      case 'unanswered': return { tone: 'neutral', text: 'No answer' };
+      case 'failed': return { tone: 'danger', text: 'Not sent' };
+      case 'ready': return { tone: 'info', text: 'Approved' };
+      case 'added': return r.connected ? { tone: 'success', text: 'Connected now' } : { tone: 'neutral', text: 'Not connected' };
+      case 'expired': return { tone: 'neutral', text: 'Ended' };
+      default: return { tone: 'neutral', text: 'Ended' };
+    }
+  }
+
+  protected readonly endedBecause = endedBecause;
 
   protected initialsOf(name: string | null, email: string | null): string {
     return initials(name || email || '');
@@ -569,6 +674,172 @@ export class TeamsPage {
       await this.api.withdrawProxy(p.org, me);
       await this.teams.refreshInbox(true);
     });
+  }
+
+  // ── Shared with me ───────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Accepts an offer: the person confirms who they are in the browser, then this computer asks the host. Nothing is
+   * given by it: the host still approves.
+   */
+  protected async accept(o: ShareOffer): Promise<void> {
+    if (this.busy() || this.teams.confirmation()) return;
+    this.busy.set('offer');
+    this.problem.set(null);
+    try {
+      const flow = await this.api.acceptOffer(o);
+      this.accepting.set({ id: flow.id, offer: o });
+      await this.teams.confirmInBrowser(flow);
+    } catch (e) {
+      this.accepting.set(null);
+      this.problem.set(text(e));
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
+  protected async cancelAccept(): Promise<void> {
+    this.accepting.set(null);
+    await this.teams.cancelConfirmation();
+  }
+
+  protected async reopenAccept(): Promise<void> {
+    try {
+      await this.teams.reopenConfirmation();
+    } catch (e) {
+      this.problem.set(text(e));
+    }
+  }
+
+  private async afterConfirmation(ended: { readonly id: string; readonly state: string; readonly message: string | null }): Promise<void> {
+    const mine = this.accepting();
+    if (!mine || mine.id !== ended.id) return;
+    this.accepting.set(null);
+    if (ended.state === 'confirmed') {
+      this.toasts.show({ tone: 'success', title: `You asked to use “${mine.offer.title}”`, body: `${this.hostOf(mine.offer)} approves it on their computer. Until then it waits under Shared with me.` });
+    } else if (ended.state === 'failed') {
+      this.problem.set(ended.message ?? 'The request wasn’t sent. Accept the share again.');
+    } else if (ended.state === 'expired') {
+      this.problem.set('Confirming took too long. Accept the share again.');
+    }
+    try {
+      await Promise.all([this.reloadReceived(), this.teams.refreshInbox(true)]);
+    } catch {
+      // Reload reads everything again.
+    }
+  }
+
+  protected declineOffer(o: ShareOffer): Promise<void> {
+    return this.act('offer', async () => {
+      await this.api.declineOffer(o.invitation);
+      await this.teams.refreshInbox(true);
+    });
+  }
+
+  /** Opens "Add to an endpoint" for a share that was approved. */
+  protected startUse(r: ReceivedShare, opener?: HTMLElement | null): void {
+    this.dialogError.set(null);
+    this.useTried.set(false);
+    this.using.set(r);
+    const free = this.endpoints().filter((e) => !r.endpoints.includes(e.slug));
+    this.useEndpoint.set(free.length === 1 ? free[0].slug : '');
+    this.usePrefix.set('');
+    this.useDialog()?.open(opener);
+  }
+
+  protected async addToEndpoint(event: Event): Promise<void> {
+    event.preventDefault();
+    this.useTried.set(true);
+    const r = this.using();
+    if (!r || this.busy() || Object.keys(this.useErrors()).length > 0) return;
+    const endpoint = this.useEndpoint();
+    const prefix = r.connection ? null : this.usePrefix().trim() || null;
+    await this.inDialog(this.useDialog(), 'use', async () => {
+      const added = await this.api.useReceived(r.id, endpoint, prefix);
+      const count = added.tools === 1 ? '1 tool' : `${added.tools} tools`;
+      this.toasts.show({
+        tone: 'success', title: `${count} of “${r.title}” ${added.tools === 1 ? 'is' : 'are'} in ${added.endpoint}`,
+        body: added.skipped.length > 0 ? `${added.skipped.length === 1 ? '1 tool' : added.skipped.length + ' tools'} couldn’t be offered here: ${added.skipped[0]}` : `Calls run on ${this.hostOf(r)}’s computer, under their rules.`,
+      });
+      await this.reloadReceived();
+    });
+  }
+
+  /** Takes back a request that waits, or clears one that ended without a share. */
+  protected dismissReceived(r: ReceivedShare): Promise<void> {
+    return this.act('received', async () => {
+      await this.api.removeReceived(r.id);
+      await Promise.all([this.reloadReceived(), this.teams.refreshInbox(true)]);
+    });
+  }
+
+  protected askRemoveReceived(r: ReceivedShare, opener: Event): void {
+    const who = this.hostOf(r);
+    const where = r.endpoints.length === 0 ? '' : ` Its tools leave ${r.endpoints.length === 1 ? 'endpoint ' + r.endpoints[0] : 'your endpoints ' + r.endpoints.join(', ')}.`;
+    this.ask(opener, {
+      tone: 'danger', icon: 'trash-2', title: `Remove “${r.title}”?`,
+      description: `You give up what ${who} shared with you, and ${who} is told.${where} To use it again, ${who} has to share it with you again.`,
+      action: `Remove “${r.title}”`,
+      run: async () => {
+        await this.api.removeReceived(r.id);
+        await this.reloadReceived();
+        this.toasts.show({ tone: 'success', title: `“${r.title}” is removed` });
+      },
+    });
+  }
+
+  // ── Incoming connections ─────────────────────────────────────────────────────────────────────────────────────
+
+  private async readIncoming(): Promise<void> {
+    try {
+      this.incoming.set(await this.desktop.incomingConnections());
+    } catch {
+      // A desktop that doesn't say: the page shows nothing about it.
+      this.incoming.set(null);
+    }
+  }
+
+  /**
+   * The system asks whether GateRook may accept incoming connections when it still can; when it recorded a refusal,
+   * its firewall settings open. The person answers there in their own time, so the page keeps looking for a while.
+   */
+  protected async allowIncoming(): Promise<void> {
+    if (this.busy()) return;
+    this.busy.set('incoming');
+    this.incomingNote.set(null);
+    try {
+      const answer = await this.desktop.allowIncomingConnections();
+      this.incoming.set(answer);
+      if (answer.state !== 'allowed') {
+        this.incomingNote.set(answer.settings
+          ? 'Your firewall settings are open. Allow incoming connections for GateRook Helper there.'
+          : answer.asked
+            ? 'If your system has a question about GateRook, it is asking now. Choose Allow in its window.'
+            : 'GateRook couldn’t open a connection to ask with. Try again.');
+        this.watchIncoming();
+      }
+    } catch (e) {
+      this.incomingNote.set(text(e));
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
+  private watchIncoming(): void {
+    this.stopIncomingWatch();
+    let left = INCOMING_WATCH.times;
+    this.incomingWatch = setInterval(() => {
+      void this.desktop.incomingConnections().then((now) => {
+        if (now) this.incoming.set(now);
+        if (now?.state === 'allowed') this.incomingNote.set(null);
+        if (--left <= 0 || now?.state === 'allowed') this.stopIncomingWatch();
+      }, () => this.stopIncomingWatch());
+    }, INCOMING_WATCH.everyMs);
+  }
+
+  private stopIncomingWatch(): void {
+    if (this.incomingWatch !== null) clearInterval(this.incomingWatch);
+    this.incomingWatch = null;
   }
 
   // ── Shares ───────────────────────────────────────────────────────────────────────────────────────────────────

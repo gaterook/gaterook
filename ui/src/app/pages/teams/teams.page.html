@@ -123,8 +123,47 @@
     </div>
   }
 
+  @if (incomingNeeded()) {
+    <!-- The system asks once whether GateRook may accept incoming connections. Whoever didn't allow it then gets
+         back to that question here; without it sessions still work, through the relay. -->
+    @let net = incoming();
+    <div class="gw-alert gw-alert--info" id="tm-incoming">
+      <svg lucideIcon="ethernet-port" class="gw-icon gw-alert__icon"></svg>
+      <div class="gw-alert__content">
+        @if (net?.state === 'blocked') {
+          <p class="gw-alert__title">Your Mac blocks incoming connections to GateRook</p>
+          <p class="gw-alert__body">Sessions with teammates still work through GateRook's relay, encrypted end to end. To let a teammate on your network connect to this computer directly, allow incoming connections for GateRook Helper under System Settings › Network › Firewall › Options. macOS asks only once, so the answer changes there.</p>
+        } @else {
+          <p class="gw-alert__title">Allow incoming connections for direct sessions</p>
+          <p class="gw-alert__body">Your Mac asks once whether GateRook may accept incoming network connections. With them a teammate on your network connects to this computer directly; without them sessions go through GateRook's relay. They are encrypted end to end either way.</p>
+        }
+        @if (incomingNote(); as note) {
+          <p class="gw-alert__body gw-text-caption" role="status">{{ note }}</p>
+        }
+      </div>
+      <div class="gw-alert__actions">
+        <button class="gw-btn gw-btn--sm" type="button" id="tm-incoming-allow" [attr.aria-busy]="busy() === 'incoming' ? 'true' : null" [attr.aria-disabled]="busy() ? 'true' : null" (click)="allowIncoming()">@if (busy() === 'incoming') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}{{ net?.state === 'blocked' ? 'Open Firewall settings' : 'Allow incoming connections' }}</button>
+      </div>
+    </div>
+  }
+
+  @if (accepting(); as a) {
+    <!-- Accepting a share: the person confirms who they are in the browser, then this computer asks the host. -->
+    <div class="gw-alert gw-alert--info" role="status">
+      <span class="gw-spinner gw-alert__icon" aria-hidden="true"></span>
+      <div class="gw-alert__content">
+        <p class="gw-alert__title">Confirm in your browser that it's you</p>
+        <p class="gw-alert__body">Then this computer asks {{ hostOf(a.offer) }} for “{{ a.offer.title }}”. This page continues as soon as the browser comes back.</p>
+      </div>
+      <div class="gw-alert__actions">
+        <button class="gw-btn gw-btn--sm" type="button" (click)="reopenAccept()">Open the page again</button>
+        <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" (click)="cancelAccept()">Cancel</button>
+      </div>
+    </div>
+  }
+
   <!-- Everything that waits for the person's decision, from every share and organization, in one place. -->
-  @if (box && (waitingCount() > 0 || unapprovable().length > 0 || !box.complete)) {
+  @if (box && (waitingCount() > 0 || unapprovable().length > 0 || brokenOffers().length > 0 || !box.complete)) {
     <section class="gw-section" aria-labelledby="tm-waiting-title">
       <header class="gw-section__header">
         <h2 class="gw-section__title" id="tm-waiting-title">Waiting for you @if (waitingCount() > 0) {<span class="gw-counter gw-counter--attention">{{ waitingCount() }}</span>}</h2>
@@ -161,6 +200,22 @@
               <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="canConfirm() && !prompting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="allow(w, '8h')">8 hours<span class="gw-sr-only"> for {{ who }} on {{ w.title }}</span></button>
               <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="canConfirm() && !prompting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="allow(w, 'forever')">Until I close it<span class="gw-sr-only">: allow {{ who }} on {{ w.title }}</span></button>
               <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="refuse(w)">Not now<span class="gw-sr-only">: decline {{ who }} for {{ w.title }}</span></button>
+            </div>
+          </li>
+        }
+        @for (o of offers(); track o.invitation) {
+          <!-- A teammate shares an endpoint with the person. Accepting gives nothing away: it asks the host, who
+               approves on their computer. -->
+          <li class="gw-alert gw-alert--warning">
+            <svg lucideIcon="inbox" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">{{ o.hostName || o.host || 'A teammate' }} shares “{{ o.title }}” with you <span class="gw-sr-only">environment</span> <span [class]="'gw-env gw-env--sm gw-env--' + o.env">{{ o.env }}</span></p>
+              <p class="gw-alert__body">{{ o.host }}@if (o.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>} · Its tools run on their computer; this computer gets no credentials. @if (o.approvals === 'recipient') {Calls that change data wait for your own approval here.} @else {Calls that need approval wait for theirs.}@if (o.access === 'ask') { They are asked before each use.}</p>
+              <p class="gw-alert__body gw-text-caption">Security code <code class="gw-code">{{ o.securityCode }}</code>. Their GateRook shows the same digits when you ask: compare them if you didn't expect this share.</p>
+            </div>
+            <div class="gw-alert__actions">
+              <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="canConfirm() && !busy() && !accepting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="accept(o)">Accept<span class="gw-sr-only"> {{ o.title }} from {{ o.host }}</span></button>
+              <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="declineOffer(o)">Decline<span class="gw-sr-only"> {{ o.title }} from {{ o.host }}</span></button>
             </div>
           </li>
         }
@@ -213,6 +268,16 @@
             <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="deny(r)">Decline<span class="gw-sr-only"> the request for {{ r.title }}</span></button></div>
           </li>
         }
+        @for (o of brokenOffers(); track o.invitation) {
+          <li class="gw-alert gw-alert--danger">
+            <svg lucideIcon="shield-x" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">A share offered to you can't be accepted</p>
+              <p class="gw-alert__body">@if (o.title) {“{{ o.title }}”@if (o.host) { from {{ o.host }}}. }{{ o.problem }}</p>
+            </div>
+            <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="declineOffer(o)">Decline<span class="gw-sr-only"> the share{{ o.title ? ' ' + o.title : '' }}</span></button></div>
+          </li>
+        }
         @if (!box.complete) {
           <li class="gw-alert gw-alert--neutral gw-alert--compact">
             <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
@@ -230,6 +295,7 @@
   <div class="gw-tabs">
     <div class="gw-tabs__list" role="tablist" aria-label="Teams" gwTabs (selectedChange)="onTab($event)">
       <button class="gw-tabs__tab" type="button" role="tab" id="teams-tab-shared" aria-selected="true" aria-controls="shared">Shared <span class="gw-tabs__count">{{ liveShares().length }}<span class="gw-sr-only"> shared endpoints</span></span></button>
+      <button class="gw-tabs__tab" type="button" role="tab" id="teams-tab-received" aria-selected="false" aria-controls="received" tabindex="-1">Shared with me <span class="gw-tabs__count">{{ liveReceived().length }}<span class="gw-sr-only"> shares from teammates</span></span></button>
       <button class="gw-tabs__tab" type="button" role="tab" id="teams-tab-people" aria-selected="false" aria-controls="people" tabindex="-1">People <span class="gw-tabs__count">{{ myOrgs().length }}<span class="gw-sr-only"> companies and groups</span></span></button>
       <button class="gw-tabs__tab" type="button" role="tab" id="teams-tab-account" aria-selected="false" aria-controls="account" tabindex="-1">Account</button>
     </div>
@@ -364,6 +430,109 @@
                   <tbody>
                     @for (s of endedShares(); track s.id) {
                       <tr><th scope="row">{{ s.title }} <span [class]="'gw-env gw-env--sm gw-env--' + s.env">{{ s.env }}</span></th><td>{{ orgName(s.org) }}</td><td>{{ people(s.grants.length) }}</td></tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        }
+      </div>
+    </div>
+
+    <!-- ───────────────────────────── Shared with me ───────────────────────────── -->
+    <div class="gw-tabs__panel" role="tabpanel" id="received" aria-labelledby="teams-tab-received" tabindex="0" hidden>
+      <div class="gw-stack">
+        @if (received().length === 0) {
+          <section class="gw-card" aria-labelledby="tm-received-none-title">
+            <div class="gw-empty">
+              <span class="gw-empty__icon"><svg lucideIcon="inbox" class="gw-icon gw-icon--lg"></svg></span>
+              <h2 class="gw-empty__title" id="tm-received-none-title">Nothing shared with you yet</h2>
+              <p class="gw-empty__text">When a teammate shares an endpoint with {{ teams.account()?.email || 'your address' }}, it waits for you at the top of this page. You accept, they approve, and its tools join one of your endpoints. They run on your teammate's computer: this one never gets their credentials.</p>
+            </div>
+          </section>
+        }
+
+        @if (liveReceived().length > 0) {
+          <ul class="gw-stack" aria-label="Shared with you">
+            @for (r of liveReceived(); track r.id; let n = $index) {
+              @let st = receivedStatus(r);
+              <li>
+                <article class="gw-card" [attr.aria-labelledby]="'tm-recv-' + n + '-title'">
+                  <header class="gw-card__header">
+                    <div class="gw-card__heading">
+                      <h2 class="gw-card__title" [id]="'tm-recv-' + n + '-title'">{{ r.title }} <span class="gw-sr-only">environment</span> <span [class]="'gw-env gw-env--sm gw-env--' + r.env">{{ r.env }}</span></h2>
+                      <p class="gw-card__description">Shared by {{ r.hostName || r.host }}@if (r.hostName && r.host) {&ngsp;<span class="gw-fg-muted">{{ r.host }}</span>}@if (r.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>}@if (r.expiresAt) { · ends <time [attr.datetime]="time.iso(r.expiresAt)" [attr.title]="time.absolute(r.expiresAt, false)">{{ time.date(r.expiresAt, true) }}</time>}</p>
+                    </div>
+                    <div class="gw-card__actions">
+                      <span [class]="'gw-status gw-status--' + st.tone"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ st.text }}</span></span>
+                      @if (r.state === 'ready' || r.state === 'added') {
+                        <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="startUse(r, target($event))"><svg lucideIcon="list-plus" class="gw-icon gw-icon--sm"></svg>{{ r.state === 'added' ? 'Add to another endpoint' : 'Add to an endpoint' }}<span class="gw-sr-only">: {{ r.title }}</span></button>
+                        <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" aria-haspopup="dialog" (click)="askRemoveReceived(r, $event)">Remove<span class="gw-sr-only"> {{ r.title }}</span></button>
+                      } @else if (r.state === 'waiting') {
+                        <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="dismissReceived(r)">Take the request back<span class="gw-sr-only"> for {{ r.title }}</span></button>
+                      } @else {
+                        <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="dismissReceived(r)">Dismiss<span class="gw-sr-only"> {{ r.title }}</span></button>
+                      }
+                    </div>
+                  </header>
+                  <div class="gw-card__body gw-stack gw-stack--sm">
+                    @switch (r.state) {
+                      @case ('waiting') {
+                        <p class="gw-text-small">You asked <time [attr.datetime]="time.iso(r.at)" [attr.title]="time.absolute(r.at, false)">{{ time.relative(r.at) }}</time>. {{ hostOf(r) }} approves it in their GateRook.</p>
+                        <p class="gw-text-caption gw-fg-muted">Security code <code class="gw-code">{{ r.securityCode }}</code>. Their GateRook shows the same digits beside your request: compare them when they ask whether it is you.</p>
+                      }
+                      @case ('denied') {
+                        <p class="gw-text-small">{{ hostOf(r) }} declined your request. Nothing was shared.</p>
+                      }
+                      @case ('unanswered') {
+                        <p class="gw-text-small">{{ hostOf(r) }} didn't answer within a week. Dismiss it, then accept the share again from the top of this page if it is still offered.</p>
+                      }
+                      @case ('failed') {
+                        <p class="gw-text-small">The request never left this computer. Dismiss it, then accept the share again.</p>
+                      }
+                      @case ('ready') {
+                        <p class="gw-text-small">{{ hostOf(r) }} approved you. Add its tools to one of your endpoints to use them from your AI apps.</p>
+                      }
+                      @case ('added') {
+                        <dl class="gw-kv gw-kv--grid">
+                          <div class="gw-kv__row"><dt class="gw-kv__key">In</dt><dd class="gw-kv__value">@for (e of r.endpoints; track e; let last = $last) {<a class="gw-link gw-mono" [routerLink]="['/endpoints', e]"><span class="gw-sr-only">Endpoint </span>{{ e }}</a>@if (!last) {, }}</dd></div>
+                          <div class="gw-kv__row"><dt class="gw-kv__key">Runs on</dt><dd class="gw-kv__value">{{ hostOf(r) }}'s computer, under their modes and policies. @if (r.connected) {Connected now.} @else {It connects at the next call, when their GateRook is online.}</dd></div>
+                          <div class="gw-kv__row"><dt class="gw-kv__key">Approvals</dt><dd class="gw-kv__value">@if (r.approvals === 'recipient') {Calls that change data wait for your approval here, then run on their computer.} @else {Calls that need approval wait for {{ hostOf(r) }}.}@if (r.access === 'ask') { They are asked before each use.}</dd></div>
+                        </dl>
+                      }
+                    }
+                    @if (r.state === 'ready' || r.state === 'added') {
+                      <p class="gw-text-caption gw-fg-muted">Security code <code class="gw-code">{{ r.securityCode }}</code>, the same on both computers. This computer holds no credentials for these tools, and an endpoint with them can't be shared onwards, exported or published through the tunnel.</p>
+                    }
+                  </div>
+                </article>
+              </li>
+            }
+          </ul>
+        }
+
+        @if (endedReceived().length > 0) {
+          <section class="gw-card gw-card--flush gw-card--muted" aria-labelledby="tm-recv-ended-title">
+            <header class="gw-card__header">
+              <div class="gw-card__heading">
+                <h2 class="gw-card__title" id="tm-recv-ended-title">No longer shared with you</h2>
+                <p class="gw-card__description">Their tools left your endpoints. Kept for your records until you clear them.</p>
+              </div>
+            </header>
+            <div class="gw-card__body">
+              <div class="gw-table-wrap" role="region" aria-labelledby="tm-recv-ended-cap" tabindex="0">
+                <table class="gw-table gw-table--dense">
+                  <caption class="gw-sr-only" id="tm-recv-ended-cap">Shares from teammates that ended</caption>
+                  <thead><tr><th scope="col">Share</th><th scope="col">Shared by</th><th scope="col">Ended</th><th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th></tr></thead>
+                  <tbody>
+                    @for (r of endedReceived(); track r.id) {
+                      <tr>
+                        <th scope="row">{{ r.title }} <span [class]="'gw-env gw-env--sm gw-env--' + r.env">{{ r.env }}</span></th>
+                        <td>{{ r.host || r.hostName }}</td>
+                        <td>{{ endedBecause(r) }}@if (r.endedAt) {, <time [attr.datetime]="time.iso(r.endedAt)" [attr.title]="time.absolute(r.endedAt, false)">{{ time.date(r.endedAt, true) }}</time>}</td>
+                        <td class="gw-table__cell--actions"><button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="dismissReceived(r)">Clear<span class="gw-sr-only"> {{ r.title }} from the list</span></button></td>
+                      </tr>
                     }
                   </tbody>
                 </table>
@@ -677,6 +846,36 @@
               </div>
             </div>
           </section>
+
+          @if (incoming(); as net) {
+            @if (net.system !== 'other') {
+              <!-- How this computer is reached: directly when the system lets connections in, through the relay
+                   otherwise. The way back to the system's question for whoever didn't allow it at first. -->
+              <section class="gw-card" aria-labelledby="tm-direct-title">
+                <header class="gw-card__header">
+                  <div class="gw-card__heading">
+                    <h2 class="gw-card__title" id="tm-direct-title">Direct connections</h2>
+                    <p class="gw-card__description" id="tm-direct-desc">@switch (net.state) {
+                      @case ('allowed') {This computer accepts incoming connections: a teammate on your network connects to it directly.}
+                      @case ('blocked') {Your Mac blocks incoming connections to GateRook. Sessions go through GateRook's relay, encrypted end to end. Allow GateRook Helper under System Settings › Network › Firewall › Options to connect directly.}
+                      @case ('not-asked') {Your Mac hasn't asked yet whether GateRook may accept incoming connections. Until you allow them, sessions go through GateRook's relay, encrypted end to end.}
+                      @default {Windows asks the first time GateRook accepts a connection. If you didn't allow it then, sessions go through GateRook's relay, encrypted end to end. Ask again here; if Windows stays silent, allow GateRook under Windows Security › Firewall & network protection › Allow an app through firewall.}
+                    }</p>
+                  </div>
+                  <div class="gw-card__actions">
+                    @if (net.state === 'allowed') {
+                      <span class="gw-status gw-status--success"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Allowed</span></span>
+                    } @else {
+                      <button class="gw-btn gw-btn--sm" type="button" aria-describedby="tm-direct-desc" [attr.aria-busy]="busy() === 'incoming' ? 'true' : null" [attr.aria-disabled]="busy() ? 'true' : null" (click)="allowIncoming()">@if (busy() === 'incoming') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}{{ net.state === 'blocked' ? 'Open Firewall settings' : 'Allow incoming connections' }}</button>
+                    }
+                  </div>
+                </header>
+                @if (incomingNote(); as note) {
+                  <div class="gw-card__body"><p class="gw-text-small" role="status">{{ note }}</p></div>
+                }
+              </section>
+            }
+          }
 
           @if (proxyRoles().length > 0) {
             <section class="gw-card gw-card--flush" aria-labelledby="tm-roles-title">
@@ -1061,6 +1260,60 @@
       <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'proxy' ? 'true' : null" [attr.aria-disabled]="!proxyMember() || busy() ? 'true' : null">@if (busy() === 'proxy') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Ask them</button>
     </footer>
   </form>
+</dialog>
+
+<!-- ═════════════════════════════ Add a received share to an endpoint ═════════════════════════════ -->
+<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #useDialog="gwDialog" id="tm-use" [attr.aria-labelledby]="using() ? 'tm-use-title' : null" [attr.aria-describedby]="using() ? 'tm-use-desc' : null" (closed)="using.set(null)">
+  @if (using(); as u) {
+    <form method="dialog" novalidate (submit)="addToEndpoint($event)">
+      @let errors = useErrors();
+      @let tried = useTried();
+      <header class="gw-dialog__header">
+        <span class="gw-icon-tile"><svg lucideIcon="list-plus" class="gw-icon"></svg></span>
+        <h2 class="gw-dialog__title" id="tm-use-title">Add “{{ u.title }}” to an endpoint</h2>
+        <p class="gw-dialog__description" id="tm-use-desc">AI apps connected to the endpoint get its tools. Each call runs on {{ hostOf(u) }}'s computer, under their rules; this computer never gets their credentials.</p>
+        <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+      </header>
+      <div class="gw-dialog__body">
+        <div class="gw-stack">
+          <div class="gw-field">
+            <label class="gw-field__label" for="tm-use-endpoint">Endpoint</label>
+            <select class="gw-select" id="tm-use-endpoint" autofocus [attr.aria-invalid]="tried && errors.endpoint ? 'true' : null" [attr.aria-describedby]="(tried && errors.endpoint ? 'tm-use-endpoint-err ' : '') + 'tm-use-endpoint-hint'" (change)="useEndpoint.set(value($event))">
+              <option value="" [selected]="!useEndpoint()">Choose an endpoint</option>
+              @for (e of useEndpoints(); track e.slug) {<option [value]="e.slug" [selected]="e.slug === useEndpoint()">{{ e.slug }} ({{ e.env }})</option>}
+            </select>
+            @if (tried && errors.endpoint) {<p class="gw-field__error" id="tm-use-endpoint-err"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ errors.endpoint }}</p>}
+            <p class="gw-field__hint" id="tm-use-endpoint-hint">An endpoint with a teammate's tools can't be shared onwards, exported or published through the tunnel.</p>
+          </div>
+          @if (!u.connection) {
+            <div class="gw-field">
+              <label class="gw-field__label" for="tm-use-prefix">Tool prefix <span class="gw-field__optional">Optional</span></label>
+              <input class="gw-input gw-input--mono" id="tm-use-prefix" type="text" maxlength="16" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="stage_" [value]="usePrefix()" [attr.aria-invalid]="tried && errors.prefix ? 'true' : null" [attr.aria-describedby]="(tried && errors.prefix ? 'tm-use-prefix-err ' : '') + 'tm-use-prefix-hint'" (input)="usePrefix.set(value($event))">
+              @if (tried && errors.prefix) {<p class="gw-field__error" id="tm-use-prefix-err"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ errors.prefix }}</p>}
+              <p class="gw-field__hint" id="tm-use-prefix-hint">Put before each of its tools' names, so they can't be mistaken for your own. Empty: made from the share's title.</p>
+            </div>
+          }
+          <div class="gw-alert gw-alert--neutral gw-alert--compact">
+            <svg lucideIcon="route" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">Each tool starts in Forward or Approval.</p>
+              <p class="gw-alert__body">@if (u.approvals === 'recipient') {{{ hostOf(u) }} left approving to you: tools that change data start in Approval and wait for you here before they are sent. Tools that only read are forwarded.} @else {Forwarded calls go to {{ hostOf(u) }}'s GateRook, which runs reads and holds what needs approval for them.} You can set any tool to Off or to your own Approval on the endpoint.</p>
+            </div>
+          </div>
+          @if (dialogError(); as err) {
+            <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+              <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content"><p class="gw-alert__title">Its tools weren't added.</p><p class="gw-alert__body">{{ err }}</p></div>
+            </div>
+          }
+        </div>
+      </div>
+      <footer class="gw-dialog__footer">
+        <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
+        <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'use' ? 'true' : null" [attr.aria-disabled]="busy() ? 'true' : null">@if (busy() === 'use') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Add its tools</button>
+      </footer>
+    </form>
+  }
 </dialog>
 
 <!-- ═════════════════════════════ Confirmations: one dialog, filled for what opened it ═════════════════════════════ -->

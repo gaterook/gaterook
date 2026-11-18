@@ -74,4 +74,12 @@ public final class PeerEndpoints {
       case READ_ONLY, BYPASS -> "Forward";
     };
   }
+
+  /**
+   * Whether {@code tool} is a teammate's tool that {@code mode} forwards: its calls go to the other computer, whose
+   * rules decide, whichever of the two modes stores Forward.
+   */
+  public static boolean forwarded(ToolDefinition tool, Mode mode) {
+    return tool(tool) && (mode == Mode.READ_ONLY || mode == Mode.BYPASS);
+  }
 }

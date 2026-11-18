@@ -52,6 +52,7 @@ export const CONNECTOR_ICONS: Record<string, string> = {
   s3: 'archive',
   http: 'globe',
   'mcp-server': 'plug',
+  'peer-endpoint': 'users',
 };
 
 export const CONNECTOR_NAMES: Record<string, string> = {
@@ -103,6 +104,7 @@ export const CONNECTOR_NAMES: Record<string, string> = {
   s3: 'S3 object storage',
   http: 'HTTP API',
   'mcp-server': 'External MCP server',
+  'peer-endpoint': 'Shared by a teammate',
 };
 
 export function connectorIcon(type: string): string {

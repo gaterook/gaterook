@@ -91,6 +91,32 @@ export interface FullBackupResult {
   readonly fileName?: string;
 }
 
+/**
+ * What the operating system says about incoming connections to GateRook. `allowed`: nothing stops them; `not-asked`:
+ * the system will ask the first time; `blocked`: it recorded a refusal (or blocks everything); `unknown`: it
+ * doesn't say (Windows asks in a window of its own and tells no program afterwards).
+ */
+export interface IncomingConnections {
+  readonly state: 'allowed' | 'not-asked' | 'blocked' | 'unknown';
+  readonly system: 'macos' | 'windows' | 'other';
+}
+
+export interface IncomingAnswer extends IncomingConnections {
+  /** The transport opened a session's sockets for a moment: the system asked if it had a question left. */
+  readonly asked: boolean;
+  /** The system's firewall settings were opened. */
+  readonly settings: boolean;
+}
+
+function incoming(value: unknown): IncomingConnections | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const v = value as Record<string, unknown>;
+  const state = v['state'];
+  const system = v['system'];
+  if (state !== 'allowed' && state !== 'not-asked' && state !== 'blocked' && state !== 'unknown') return null;
+  return { state, system: system === 'macos' || system === 'windows' ? system : 'other' };
+}
+
 /** What Electron's preload exposes as `window.gwDesktop` (§7.1): no secrets; paths only from explicit selection. */
 export interface GwDesktop {
   readonly platform: 'darwin' | 'win32' | 'linux';
@@ -134,6 +160,13 @@ export interface GwDesktop {
    * `'done'`, or `'cancelled'` when the person said no in the prompt.
    */
   teamAction?(action: TeamAction): Promise<unknown>;
+  /** What the operating system's firewall says about connections to GateRook ({@link IncomingConnections}). */
+  incomingConnections?(): Promise<unknown>;
+  /**
+   * Gives the operating system its occasion to ask whether GateRook may accept incoming connections, or opens its
+   * firewall settings when it recorded a refusal and so won't ask again ({@link IncomingAnswer}).
+   */
+  allowIncomingConnections?(): Promise<unknown>;
   /** Opens an MCP client's config file in the default editor; main resolves the path from the client id itself. */
   openClientConfig(client: string): Promise<void>;
   revealInFolder(kind: 'backups' | 'logs'): Promise<void>;
@@ -294,6 +327,35 @@ export class DesktopBridge {
     } catch (e) {
       throw new Error(desktopErrorText(e, 'GateRook could not open the sign-in page. Try again.'));
     }
+  }
+
+  /**
+   * Whether this computer lets GateRook accept incoming connections: team sessions connect two computers directly
+   * when it does, and through the relay otherwise. Null in a browser tab, on a desktop app that doesn't say, or when
+   * main couldn't tell.
+   */
+  async incomingConnections(): Promise<IncomingConnections | null> {
+    if (!this.desktop?.incomingConnections) return null;
+    try {
+      return incoming(await this.desktop.incomingConnections());
+    } catch {
+      return null;
+    }
+  }
+
+  /** The person chose "Allow incoming connections": the system asks if it still can, or its settings open. */
+  async allowIncomingConnections(): Promise<IncomingAnswer> {
+    if (!this.desktop?.allowIncomingConnections) throw new Error('Allow incoming connections in the GateRook desktop app.');
+    let answer: unknown;
+    try {
+      answer = await this.desktop.allowIncomingConnections();
+    } catch (e) {
+      throw new Error(desktopErrorText(e, 'GateRook could not ask your system. Try again.'));
+    }
+    const status = incoming(answer);
+    const a = (typeof answer === 'object' && answer !== null ? answer : {}) as Record<string, unknown>;
+    if (!status) throw new Error('GateRook could not ask your system. Try again.');
+    return { ...status, asked: a['asked'] === true, settings: a['settings'] === true };
   }
 
   /** Whether this window can confirm team actions (the desktop app; never a browser tab). */

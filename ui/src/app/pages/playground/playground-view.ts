@@ -1,6 +1,6 @@
 import { ActivityEvent } from '../../core/api/activity.api';
 import { ConnectionRow } from '../../core/api/connections.api';
-import { EndpointSummary, ToolGroup } from '../../core/api/endpoints.api';
+import { EndpointSummary, ToolGroup, toolTotal } from '../../core/api/endpoints.api';
 import { Era, PlaygroundCallView, PlaygroundTool } from '../../core/api/playground.api';
 import { Decision, Env, JsonObject, JsonValue, ToolMode } from '../../core/api/types';
 import { duration, formatBytes, formatCount } from '../../core/time/time-format';
@@ -30,7 +30,7 @@ export function endpointOption(e: EndpointSummary): string {
   if (e.access === 'read-only') text = `${e.slug} · ${n} ${word}, read only`;
   else if (e.env === 'prod') text = `${e.slug} · ${n} prod ${word}`;
   else {
-    const tools = e.tools.read + e.tools.approval + e.tools.off + (e.tools.bypass ?? 0);
+    const tools = toolTotal(e.tools);
     text = `${e.slug} · ${n} ${word}, ${formatCount(tools)} ${tools === 1 ? 'tool' : 'tools'}`;
   }
   return e.status === 'disabled' ? `${text}, disabled` : text;

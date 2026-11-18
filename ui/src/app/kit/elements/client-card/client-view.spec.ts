@@ -91,6 +91,7 @@ describe('client-card view', () => {
   it('counts bypass tools and does not describe their OAuth grant as read access', () => {
     const tools = { read: 2, approval: 0, bypass: 1, off: 0 };
     expect(toolsCell({ ...dev, tools })).toEqual({ total: '3', modes: '2 read only, 1 bypass' });
+    expect(toolsCell({ ...dev, tools: { read: 2, approval: 0, off: 1, forward: 4 } })).toEqual({ total: '7', modes: '2 read only, 4 forwarded, 1 off' });
     const consent = { ...DEMO_CONSENT, tools };
     expect(consentWants(consent)).toBe('Access to');
     expect(consentTools(consent)).toBe('2 read only, 1 bypass approval');

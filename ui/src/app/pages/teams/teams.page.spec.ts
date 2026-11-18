@@ -1,16 +1,17 @@
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { vi } from 'vitest';
 import { EndpointsApi } from '../../core/api/endpoints.api';
-import { NewShare, Org, Share, TeamInbox, TeamsApi, TeamsStatus } from '../../core/api/teams.api';
-import { DesktopBridge, TeamAction } from '../../core/desktop/desktop-bridge';
+import { NewShare, Org, ReceivedShare, Share, ShareOffer, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus } from '../../core/api/teams.api';
+import { DesktopBridge, IncomingAnswer, IncomingConnections, TeamAction } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { CoreStore } from '../../core/stores/core.store';
 import { absoluteTime, isoLocal, relativeTime, shortDate } from '../../core/time/time-format';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
-import { Offerable, TeamsPage, addresses, ceilingAllowed, domainOf, offer } from './teams.page';
+import { INCOMING_WATCH, Offerable, TeamsPage, addresses, ceilingAllowed, domainOf, endedBecause, offer, validPrefix } from './teams.page';
 
 /**
  * The Teams page against a fake core and desktop: what it shows signed out and signed in, that giving access is
@@ -55,17 +56,42 @@ const request = {
   external: false, newDevice: true, device: 'dev_sam', securityCode: '48213 90577 12064 33918 70452 61130 08845 97261 35508 12974', state: 'pending', problem: null,
 };
 
+/** The core's events as the page's stores hear them; a test emits what the core would. */
 class FakeEvents {
-  on(): () => void {
+  private readonly handlers = new Map<string, ((data: unknown) => void)[]>();
+
+  on(type: string, handler: (data: unknown) => void): () => void {
+    this.handlers.set(type, [...(this.handlers.get(type) ?? []), handler]);
     return () => undefined;
   }
+
+  emit(type: string, data: unknown = {}): void {
+    for (const h of this.handlers.get(type) ?? []) h(data);
+  }
+}
+
+const OFFER: ShareOffer = {
+  invitation: 'inv_stage00000000000000001', share: 'sh_BBBBBBBBBBBBBBBBBBBBBB', title: 'Stage analytics', env: 'stage', host: 'priya@acme.example',
+  hostName: 'Priya Nair', external: false, device: 'dev_priya', offer: 'offer-hash', securityCode: '11111 22222 33333', access: 'anytime',
+  approvals: 'host', expiresAt: '2027-01-10T00:00:00Z', problem: null,
+};
+
+function receivedShare(over: Partial<ReceivedShare> = {}): ReceivedShare {
+  return {
+    id: 'gr_stage00000000000000001', grant: 'gr_stage00000000000000001', title: 'Stage analytics', env: 'stage', host: 'priya@acme.example',
+    hostName: 'Priya Nair', external: false, state: 'ready', reason: null, securityCode: '11111 22222 33333', approvals: 'host', access: 'anytime',
+    expiresAt: '2027-01-10T00:00:00Z', at: '2026-10-22T12:00:00Z', endedAt: null, connection: null, endpoints: [], connected: false, ...over,
+  };
 }
 
 let calls: string[];
 let actions: TeamAction[];
 let created: NewShare[];
-let world: { status: TeamsStatus; shares: Share[]; inbox: TeamInbox; orgs: Org[] };
-let desktop: { teamAction?: (a: TeamAction) => Promise<boolean>; confirmsTeamActions: boolean; openTeamSignIn: (id: string) => Promise<void> };
+let events: FakeEvents;
+let world: { status: TeamsStatus; shares: Share[]; inbox: TeamInbox; orgs: Org[]; received: ReceivedShare[]; flows: Record<string, TeamSignIn>;
+  incoming: IncomingConnections | null; allow: () => Promise<IncomingAnswer> };
+let desktop: { teamAction?: (a: TeamAction) => Promise<boolean>; confirmsTeamActions: boolean; openTeamSignIn: (id: string) => Promise<void>;
+  incomingConnections: () => Promise<IncomingConnections | null>; allowIncomingConnections: () => Promise<IncomingAnswer> };
 /** What the desktop's prompt answers: true when the action ran, false when the person said no there. */
 let confirm: (a: TeamAction) => Promise<boolean>;
 let tools: unknown[];
@@ -85,7 +111,11 @@ function configure(): void {
   calls = [];
   actions = [];
   created = [];
-  world = { status: status(), shares: [share()], inbox: inbox(), orgs: [org()] };
+  world = {
+    status: status(), shares: [share()], inbox: inbox(), orgs: [org()], received: [], flows: {}, incoming: null,
+    allow: () => Promise.resolve({ state: 'not-asked', system: 'macos', asked: true, settings: false }),
+  };
+  events = new FakeEvents();
   confirm = () => Promise.resolve(true);
   tools = [
     { group: 'dev-db', connection: 'dev-db', env: 'dev', tools: [
@@ -99,6 +129,8 @@ function configure(): void {
     confirmsTeamActions: true,
     teamAction: (a) => (actions.push(a), confirm(a)),
     openTeamSignIn: (id) => (calls.push(`open ${id}`), Promise.resolve()),
+    incomingConnections: () => Promise.resolve(world.incoming),
+    allowIncomingConnections: () => (calls.push('allow incoming'), world.allow()),
   };
   const api: Partial<TeamsApi> = {
     status: () => Promise.resolve(world.status),
@@ -107,6 +139,26 @@ function configure(): void {
     org: (id) => Promise.resolve(world.orgs.find((o) => o.id === id)!),
     proxies: () => Promise.resolve([]),
     shares: () => Promise.resolve(world.shares),
+    received: () => Promise.resolve(world.received),
+    acceptOffer: (o) => {
+      calls.push(`accept ${o.invitation} ${o.device} ${o.offer}`);
+      const flow: TeamSignIn = { id: 'tsi_confirm00001', state: 'waiting', provider: 'google', message: null, email: null, kind: 'confirm' };
+      world.flows[flow.id] = flow;
+      return Promise.resolve(flow);
+    },
+    declineOffer: (id) => (calls.push(`decline-offer ${id}`), Promise.resolve()),
+    useReceived: (grant, endpoint, prefix) => {
+      calls.push(`use ${grant} ${endpoint} ${prefix}`);
+      world.received = world.received.map((r) => (r.id === grant ? { ...r, state: 'added', connection: 'priya-stage-analytics', endpoints: [...r.endpoints, endpoint] } : r));
+      return Promise.resolve({ connection: 'priya-stage-analytics', endpoint, tools: 4, skipped: [] });
+    },
+    removeReceived: (id) => {
+      calls.push(`remove-received ${id}`);
+      world.received = world.received.filter((r) => r.id !== id);
+      return Promise.resolve();
+    },
+    signIn: (id) => Promise.resolve(world.flows[id]),
+    cancelSignIn: (id) => (calls.push(`cancel ${id}`), Promise.resolve()),
     devices: () => Promise.resolve([]),
     proxyRoles: () => Promise.resolve([]),
     relays: () => Promise.resolve([]),
@@ -136,7 +188,7 @@ function configure(): void {
       provideKitIcons(),
       { provide: TeamsApi, useValue: api },
       { provide: EndpointsApi, useValue: endpoints },
-      { provide: EventStream, useValue: new FakeEvents() },
+      { provide: EventStream, useValue: events },
       { provide: DesktopBridge, useFactory: () => desktop },
       { provide: CoreStore, useValue: { running: signal(true) } },
       { provide: TimeService, useValue: fakeTime },
@@ -236,7 +288,7 @@ describe('TeamsPage', () => {
     expect(el.querySelector('#tm-waiting-title')).toBeNull();
     expect(el.querySelector('#tm-share-0-title')?.textContent).toContain('Dev databases');
     expect(el.textContent).toContain('Nobody has access yet');
-    expect(Array.from(el.querySelectorAll('[role="tab"]')).map((t) => t.textContent?.trim().split(/\s+/)[0])).toEqual(['Shared', 'People', 'Account']);
+    expect(Array.from(el.querySelectorAll('[role="tab"]')).map((t) => t.id)).toEqual(['teams-tab-shared', 'teams-tab-received', 'teams-tab-people', 'teams-tab-account']);
   });
 
   it('approving a request is the desktop’s confirmed action, named by ids only', async () => {
@@ -290,7 +342,7 @@ describe('TeamsPage', () => {
 
   it('in a browser, where nothing can be confirmed, Approve is unavailable with its reason', async () => {
     world.inbox = inbox({ requests: [request], count: 1 });
-    desktop = { confirmsTeamActions: false, openTeamSignIn: () => Promise.resolve() };
+    desktop = { ...desktop, teamAction: undefined, confirmsTeamActions: false, openTeamSignIn: () => Promise.resolve() };
     const el = await render();
     const approve = button(el, 'Approve');
     expect(approve.getAttribute('aria-disabled')).toBe('true');
@@ -600,3 +652,283 @@ describe('TeamsPage', () => {
 });
 
 
+
+describe('what a teammate shares with the person', () => {
+  it('a tool prefix is a short lower-case word and an underscore', () => {
+    expect(['stage_', 's_', 'a1b2_'].every(validPrefix)).toBe(true);
+    expect(['stage', 'Stage_', '1st_', '_', 'stage__', 'averyveryverylongprefix_', 'a b_'].some(validPrefix)).toBe(false);
+  });
+
+  it('says in the person’s words why a share ended', () => {
+    const host = 'priya@acme.example';
+    expect(endedBecause({ state: 'revoked', reason: 'source-revoked', host })).toBe('priya@acme.example stopped sharing it');
+    expect(endedBecause({ state: 'revoked', reason: 'removed-here', host })).toBe('You removed it');
+    expect(endedBecause({ state: 'revoked', reason: 'device-removed', host })).toBe('priya@acme.example removed the computer it was shared from');
+    expect(endedBecause({ state: 'expired', reason: null, host })).toBe('Its time ran out');
+    expect(endedBecause({ state: 'revoked', reason: 'something-new', host: null })).toBe('It ended');
+  });
+
+  it('an offer waits for the person with who shares, the security code and what it means', async () => {
+    world.inbox = inbox({ offers: [{ ...OFFER, external: true, approvals: 'recipient', access: 'ask' }], count: 1 });
+    const el = await render();
+    const waiting = el.querySelector('[aria-label="Waiting for you"]')!;
+    expect(waiting.textContent).toContain('Priya Nair shares “Stage analytics” with you');
+    expect(waiting.textContent).toContain('priya@acme.example');
+    expect(waiting.textContent).toContain('External');
+    expect(waiting.textContent).toContain('11111 22222 33333');
+    expect(waiting.textContent).toContain('this computer gets no credentials');
+    expect(waiting.textContent).toContain('Calls that change data wait for your own approval here.');
+    expect(waiting.textContent).toContain('They are asked before each use.');
+    expect(Array.from(waiting.querySelectorAll('.gw-btn--primary')).map((b) => b.textContent?.trim().split(/\s+/)[0])).toEqual(['Accept']);
+  });
+
+  it('accepting names what was shown, confirms in the browser, then waits for the host under Shared with me', async () => {
+    world.inbox = inbox({ offers: [OFFER], count: 1 });
+    const el = await render();
+    button(el, 'Accept').click();
+    await settle();
+    expect(calls).toEqual(['accept inv_stage00000000000000001 dev_priya offer-hash', 'open tsi_confirm00001']);
+    expect(el.textContent).toContain('Confirm in your browser that it\'s you');
+    expect(button(el, 'Accept').getAttribute('aria-disabled')).toBe('true');
+
+    // The browser came back: the core sent the request, and the page shows it waiting.
+    world.flows['tsi_confirm00001'] = { ...world.flows['tsi_confirm00001'], state: 'confirmed' };
+    world.inbox = inbox();
+    world.received = [receivedShare({ id: 'req_abc123def456', grant: null, state: 'waiting', expiresAt: null })];
+    events.emit('team.sign-in', { id: 'tsi_confirm00001', state: 'confirmed' });
+    await settle();
+    expect(el.textContent).not.toContain('Confirm in your browser');
+    expect(el.querySelector('#tm-waiting-title')).toBeNull();
+    const card = el.querySelector('#received article')!;
+    expect(card.textContent).toContain('Stage analytics');
+    expect(card.textContent).toContain('Waiting for priya@acme.example');
+    expect(card.textContent).toContain('11111 22222 33333');
+    expect(el.querySelector('#teams-tab-received')?.textContent).toContain('1');
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('a confirmation that fails is said, and one the person cancels is taken back', async () => {
+    world.inbox = inbox({ offers: [OFFER], count: 1 });
+    const el = await render();
+    button(el, 'Accept').click();
+    await settle();
+    world.flows['tsi_confirm00001'] = { ...world.flows['tsi_confirm00001'], state: 'failed', message: 'This invitation is for sam@acme.example.' };
+    events.emit('team.sign-in', { id: 'tsi_confirm00001', state: 'failed' });
+    await settle();
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('This invitation is for sam@acme.example.');
+    expect(el.textContent).not.toContain('Confirm in your browser');
+
+    calls.length = 0;
+    button(el, 'Accept').click();
+    await settle();
+    button(el, 'Cancel').click();
+    await settle();
+    expect(calls).toContain('cancel tsi_confirm00001');
+    expect(el.textContent).not.toContain('Confirm in your browser');
+  });
+
+  it('in a browser, accepting is unavailable with its reason; declining works', async () => {
+    world.inbox = inbox({ offers: [OFFER], count: 1 });
+    desktop.confirmsTeamActions = false;
+    const el = await render();
+    const accept = button(el, 'Accept');
+    expect(accept.getAttribute('aria-disabled')).toBe('true');
+    expect(accept.getAttribute('aria-describedby')).toBe('tm-desktop-only');
+    accept.click();
+    await settle();
+    expect(calls).toEqual([]);
+    button(el.querySelector('[aria-label="Waiting for you"]') as HTMLElement, 'Decline').click();
+    await settle();
+    expect(calls).toEqual(['decline-offer inv_stage00000000000000001']);
+  });
+
+  it('an offer that doesn’t verify can only be declined', async () => {
+    world.inbox = inbox({ offers: [{ ...OFFER, securityCode: null, device: null, offer: null, problem: 'This share doesn’t verify: the signature is not the host’s.' }], count: 0 });
+    const el = await render();
+    const waiting = el.querySelector('[aria-label="Waiting for you"]') as HTMLElement;
+    expect(waiting.textContent).toContain('A share offered to you can\'t be accepted');
+    expect(waiting.textContent).toContain('the signature is not the host’s');
+    expect(Array.from(waiting.querySelectorAll('button')).map((b) => b.textContent?.trim().split(/\s+/)[0])).toEqual(['Decline']);
+  });
+
+  it('an approved share is added to an endpoint in a dialog, with a prefix the first time', async () => {
+    world.received = [receivedShare()];
+    const el = await render();
+    const card = el.querySelector('#received article') as HTMLElement;
+    expect(card.textContent).toContain('Approved');
+    expect(card.textContent).toContain('priya@acme.example approved you');
+    button(card, 'Add to an endpoint').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-use')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.textContent).toContain('Add “Stage analytics” to an endpoint');
+    expect(dialog.textContent).toContain('can\'t be shared onwards, exported or published through the tunnel');
+    expect(dialog.textContent).toContain('Forwarded calls go to priya@acme.example');
+
+    // Nothing chosen: the dialog says what is missing and sends nothing.
+    button(dialog, 'Add its tools').click();
+    await settle();
+    expect(dialog.textContent).toContain('Choose the endpoint to add its tools to.');
+    expect(calls).toEqual([]);
+
+    const endpoint = dialog.querySelector<HTMLSelectElement>('#tm-use-endpoint')!;
+    endpoint.value = 'dev';
+    endpoint.dispatchEvent(new Event('change'));
+    const prefix = dialog.querySelector<HTMLInputElement>('#tm-use-prefix')!;
+    prefix.value = 'Stage';
+    prefix.dispatchEvent(new Event('input'));
+    await settle();
+    button(dialog, 'Add its tools').click();
+    await settle();
+    expect(dialog.textContent).toContain('then an underscore');
+    expect(calls).toEqual([]);
+    prefix.value = 'stage_';
+    prefix.dispatchEvent(new Event('input'));
+    await settle();
+    button(dialog, 'Add its tools').click();
+    await settle();
+    expect(calls).toEqual(['use gr_stage00000000000000001 dev stage_']);
+    expect(dialog.open).toBe(false);
+
+    // Added: where its tools are, who decides, and how to give it up.
+    const added = el.querySelector('#received article') as HTMLElement;
+    expect(added.textContent).toContain('Not connected');
+    expect(added.querySelector('a[href="/endpoints/dev"]')).not.toBeNull();
+    expect(added.textContent).toContain('Calls that need approval wait for priya@acme.example.');
+    expect(button(added, 'Add to another endpoint')).toBeTruthy();
+  });
+
+  it('a share already in an endpoint keeps its prefix, and says when the person approves', async () => {
+    world.received = [receivedShare({ state: 'added', connection: 'priya-stage-analytics', endpoints: ['dev'], connected: true, approvals: 'recipient' })];
+    const el = await render();
+    const card = el.querySelector('#received article') as HTMLElement;
+    expect(card.textContent).toContain('Connected now');
+    expect(card.textContent).toContain('Calls that change data wait for your approval here');
+    button(card, 'Add to another endpoint').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-use')!;
+    expect(dialog.querySelector('#tm-use-prefix')).toBeNull();
+    expect(Array.from(dialog.querySelectorAll('#tm-use-endpoint option')).map((o) => (o as HTMLOptionElement).value)).toEqual(['', 'incident-prod']);
+    expect(dialog.textContent).toContain('left approving to you');
+  });
+
+  it('removing a share asks first; a request is taken back and an ended one cleared directly', async () => {
+    world.received = [
+      receivedShare({ state: 'added', connection: 'priya-stage-analytics', endpoints: ['dev'] }),
+      receivedShare({ id: 'req_abc123def456', grant: null, title: 'Dev logs', state: 'waiting', expiresAt: null }),
+      receivedShare({ id: 'gr_old0000000000000000001', title: 'Old share', state: 'revoked', reason: 'source-revoked', endedAt: '2026-10-20T09:00:00Z' }),
+    ];
+    const el = await render();
+    expect(el.querySelector('#teams-tab-received')?.textContent).toContain('2');
+    const [added, waiting] = Array.from(el.querySelectorAll<HTMLElement>('#received article'));
+    button(added, 'Remove').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-confirm')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.textContent).toContain('Remove “Stage analytics”?');
+    expect(dialog.textContent).toContain('Its tools leave endpoint dev.');
+    expect(calls).toEqual([]);
+    button(dialog, 'Remove “Stage analytics”').click();
+    await settle();
+    expect(calls).toEqual(['remove-received gr_stage00000000000000001']);
+
+    calls.length = 0;
+    button(waiting.isConnected ? waiting : (el.querySelector('#received article') as HTMLElement), 'Take the request back').click();
+    await settle();
+    expect(calls).toEqual(['remove-received req_abc123def456']);
+
+    calls.length = 0;
+    const ended = el.querySelector('[aria-labelledby="tm-recv-ended-title"]') as HTMLElement;
+    expect(ended.textContent).toContain('priya@acme.example stopped sharing it');
+    button(ended, 'Clear').click();
+    await settle();
+    expect(calls).toEqual(['remove-received gr_old0000000000000000001']);
+    expect(el.querySelector('#tm-received-none-title')).not.toBeNull();
+  });
+
+  it('reads what was received again when the core says it changed', async () => {
+    const el = await render();
+    expect(el.querySelector('#tm-received-none-title')).not.toBeNull();
+    world.received = [receivedShare()];
+    events.emit('team.received');
+    await settle();
+    expect(el.querySelector('#received article')?.textContent).toContain('Stage analytics');
+  });
+});
+
+describe('incoming connections', () => {
+  it('says nothing in a browser, on a system that asks nobody, or once they are allowed', async () => {
+    let el = await render();
+    expect(el.querySelector('#tm-incoming')).toBeNull();
+    expect(el.querySelector('#tm-direct-title')).toBeNull();
+    document.body.innerHTML = '';
+    world.incoming = { state: 'allowed', system: 'macos' };
+    el = await render();
+    expect(el.querySelector('#tm-incoming')).toBeNull();
+    expect(el.querySelector('[aria-labelledby="tm-direct-title"]')?.textContent).toContain('accepts incoming connections');
+    expect(el.querySelector('[aria-labelledby="tm-direct-title"] button')).toBeNull();
+    document.body.innerHTML = '';
+    world.incoming = { state: 'allowed', system: 'other' };
+    el = await render();
+    expect(el.querySelector('#tm-direct-title')).toBeNull();
+  });
+
+  it('offers to let the system ask again, says what happened, and goes once the person allowed it', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      world.incoming = { state: 'not-asked', system: 'macos' };
+      const el = await render();
+      const notice = el.querySelector('#tm-incoming') as HTMLElement;
+      expect(notice.textContent).toContain('Allow incoming connections for direct sessions');
+      expect(notice.textContent).toContain('through GateRook\'s relay');
+      button(notice, 'Allow incoming connections').click();
+      await settle();
+      expect(calls).toEqual(['allow incoming']);
+      expect(notice.querySelector('[role="status"]')?.textContent).toContain('it is asking now');
+
+      // The person chose Allow in the system's window: the page notices by looking again.
+      world.incoming = { state: 'allowed', system: 'macos' };
+      vi.advanceTimersByTime(INCOMING_WATCH.everyMs);
+      await settle();
+      expect(el.querySelector('#tm-incoming')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a refusal the system recorded leads to its settings, since it won’t ask again', async () => {
+    world.incoming = { state: 'blocked', system: 'macos' };
+    world.allow = () => Promise.resolve({ state: 'blocked', system: 'macos', asked: false, settings: true });
+    const el = await render();
+    const notice = el.querySelector('#tm-incoming') as HTMLElement;
+    expect(notice.textContent).toContain('Your Mac blocks incoming connections to GateRook');
+    expect(notice.textContent).toContain('System Settings › Network › Firewall › Options');
+    button(notice, 'Open Firewall settings').click();
+    await settle();
+    expect(calls).toEqual(['allow incoming']);
+    expect(notice.querySelector('[role="status"]')?.textContent).toContain('Your firewall settings are open');
+  });
+
+  it('on Windows, which tells no program what it decided, the way back is under Account', async () => {
+    world.incoming = { state: 'unknown', system: 'windows' };
+    world.allow = () => Promise.resolve({ state: 'unknown', system: 'windows', asked: true, settings: false });
+    const el = await render();
+    expect(el.querySelector('#tm-incoming')).toBeNull();
+    const card = el.querySelector('[aria-labelledby="tm-direct-title"]') as HTMLElement;
+    expect(card.textContent).toContain('Windows asks the first time GateRook accepts a connection');
+    expect(card.textContent).toContain('Allow an app through firewall');
+    button(card, 'Allow incoming connections').click();
+    await settle();
+    expect(calls).toEqual(['allow incoming']);
+    expect(card.querySelector('[role="status"]')?.textContent).toContain('it is asking now');
+  });
+
+  it('says so when the system couldn’t be asked', async () => {
+    world.incoming = { state: 'not-asked', system: 'macos' };
+    world.allow = () => Promise.reject(new Error('GateRook could not ask your system. Try again.'));
+    const el = await render();
+    button(el.querySelector('#tm-incoming') as HTMLElement, 'Allow incoming connections').click();
+    await settle();
+    expect(el.querySelector('#tm-incoming [role="status"]')?.textContent).toContain('could not ask your system');
+  });
+});

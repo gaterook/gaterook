@@ -18,6 +18,7 @@ import { Title } from '@angular/platform-browser';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { GwCodeBlock } from '../../code/code-block';
 import { ApiError, isApiError } from '../../core/api/api-error';
+import { isShared } from '../connections/connections-view';
 import { ApprovalItem, ApprovalsApi } from '../../core/api/approvals.api';
 import { ConnectionDetail, ConnectionHealth, ConnectionsApi, StoredSecret, Suggested, TestOutcome } from '../../core/api/connections.api';
 import { ConnectionFormSpec, ConnectorCatalog, ConnectorGroup, ConnectorTool, ConnectorTypeDetail, ConnectorTypesApi } from '../../core/api/connector-types.api';
@@ -1125,6 +1126,11 @@ export class ConnectionNewPage {
     const healthRevision = this.healthRevision;
     try {
       const detail = await this.connections.get(name);
+      if (isShared(detail)) {
+        // A teammate's tools: nothing about them is set on this computer. Teams shows them, and removes them.
+        void this.router.navigate(['/teams'], { fragment: 'received', replaceUrl: true });
+        return;
+      }
       const [spec, typeDetail, secrets, rows, endpoints] = await Promise.all([
         this.typesApi.form(detail.type, detail.env),
         this.typesApi.get(detail.type).catch(() => null),

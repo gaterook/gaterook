@@ -105,6 +105,10 @@ export interface GatewayEvents {
   'team.sign-in': { readonly id: string; readonly state: string };
   /** A teammate asked the host to open access through this computer (an "ask me each time" share). */
   'team.window-request': { readonly grant: string; readonly share: string; readonly title: string; readonly person: string };
+  /** What waits for the person changed at the Team Service (a request arrived, an invitation, a proxy role). */
+  'team.inbox': Record<string, never>;
+  /** What this computer received from teammates changed: an approval was taken, a share ended, a session opened. */
+  'team.received': Record<string, never>;
   'clients.drift': { readonly client: string; readonly [key: string]: unknown };
 }
 

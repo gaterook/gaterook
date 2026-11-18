@@ -47,14 +47,28 @@ export const MODE_FILTERS = [
   { value: 'BYPASS', label: 'Bypass', icon: 'shield-off' },
 ] as const;
 
-export type ModeFilter = (typeof MODE_FILTERS)[number]['value'];
+/** The filter for a teammate's forwarded tools: offered only on an endpoint that has a teammate's tools. */
+export const FORWARD_FILTER = { value: 'FORWARD', label: 'Forward', icon: 'route' } as const;
+
+export type ModeFilter = (typeof MODE_FILTERS)[number]['value'] | 'FORWARD';
+
+/** A mode as the list shows it: a tool's own, or Forward for a teammate's tool whose calls go to their computer. */
+export type ShownMode = ToolMode | 'FORWARD';
+
+/**
+ * How a tool's mode shows. A teammate's tool (docs/teams.md §7) has Off, Forward and Approval: whichever mode stores
+ * Forward for it, it shows as Forward.
+ */
+export function shownMode(t: { readonly mode: ToolMode; readonly shared?: boolean }): ShownMode {
+  return t.shared && (t.mode === 'READ_ONLY' || t.mode === 'BYPASS') ? 'FORWARD' : t.mode;
+}
 
 /** "6 read only", "3 approval", "5 off": the summary chips and group descriptions, in this order. */
-export function modeCounts(tools: readonly { readonly mode: ToolMode }[]): { readonly mode: ToolMode; readonly count: number; readonly text: string }[] {
-  const order: ToolMode[] = ['READ_ONLY', 'APPROVAL', 'BYPASS', 'OFF'];
-  const words: Record<ToolMode, string> = { READ_ONLY: 'read only', APPROVAL: 'approval', BYPASS: 'bypass', OFF: 'off' };
+export function modeCounts(tools: readonly { readonly mode: ToolMode; readonly shared?: boolean }[]): { readonly mode: ShownMode; readonly count: number; readonly text: string }[] {
+  const order: ShownMode[] = ['READ_ONLY', 'APPROVAL', 'BYPASS', 'FORWARD', 'OFF'];
+  const words: Record<ShownMode, string> = { READ_ONLY: 'read only', APPROVAL: 'approval', BYPASS: 'bypass', FORWARD: 'forwarded', OFF: 'off' };
   return order
-    .map((mode) => ({ mode, count: tools.filter((t) => t.mode === mode).length }))
+    .map((mode) => ({ mode, count: tools.filter((t) => shownMode(t) === mode).length }))
     .filter((c) => c.count > 0)
     .map((c) => ({ ...c, text: `${c.count} ${words[c.mode]}` }));
 }
@@ -65,7 +79,7 @@ export function toolCount(n: number): string {
 
 /** Search over the tool's name and description; the mode filter over its current mode. */
 export function matches(tool: ToolRow, description: string | null, query: string, mode: ModeFilter): boolean {
-  if (mode !== 'ALL' && tool.mode !== mode) return false;
+  if (mode !== 'ALL' && shownMode(tool) !== mode) return false;
   const q = query.trim().toLowerCase();
   if (!q) return true;
   return `${tool.name} ${description ?? ''}`.toLowerCase().includes(q);
@@ -92,7 +106,18 @@ export function mutates(t: ToolRow): boolean {
   return !!t.annotations.destructiveHint || (!t.readOnlyAllowed && !t.declaredBy);
 }
 
+/** What a teammate's tool says under its picker: who decides, and why Forward may be missing. */
+export function sharedNote(t: ToolRow): ModeNote {
+  const text = t.forward == null
+    ? 'Your teammate left approving this tool to you: its calls wait for you here, then run on their computer'
+    : shownMode(t) === 'FORWARD'
+      ? 'Forwarded: it runs on your teammate\'s computer, where their rules decide what waits for approval'
+      : 'A teammate\'s tool: it runs on their computer, never here';
+  return { icon: t.forward == null ? 'lock' : 'info', text, locked: false, readOnlyDisabled: false, needsConfirmation: false };
+}
+
 export function modeNote(t: ToolRow, endpoint: { readonly slug: string; readonly readOnly: boolean }): ModeNote | null {
+  if (t.shared) return sharedNote(t);
   if (endpoint.readOnly && mutates(t)) {
     return {
       icon: 'lock',

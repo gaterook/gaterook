@@ -299,20 +299,26 @@ class EndpointsController {
       int approval = 0;
       int off = 0;
       int bypass = 0;
+      int forward = 0;
       for (EndpointSnapshot.Pair p : s.pairs()) {
-        if (p.config().id().equals(w.config().id())) {
-          switch (p.mode()) {
-            case READ_ONLY -> read++;
-            case APPROVAL -> approval++;
-            case OFF -> off++;
-            case BYPASS -> bypass++;
-          }
+        if (!p.config().id().equals(w.config().id())) {
+          continue;
+        }
+        if (com.gaterook.core.connectors.PeerEndpoints.forwarded(p.tool(), p.mode())) {
+          forward++;
+          continue;
+        }
+        switch (p.mode()) {
+          case READ_ONLY -> read++;
+          case APPROVAL -> approval++;
+          case OFF -> off++;
+          case BYPASS -> bypass++;
         }
       }
       String health = connections.byId(w.config().id()).map(c -> c.health().state() == null ? "unknown"
           : c.health().state().name().toLowerCase(Locale.ROOT)).orElse("unknown");
       wired.add(new Wired(w.config().name(), w.config().type(), w.manifest().name(), w.config().env().id(), health,
-          w.problem(), new EndpointDtos.ToolCounts(read, approval, off, bypass), w.enabled()));
+          w.problem(), new EndpointDtos.ToolCounts(read, approval, off, bypass, forward), w.enabled()));
     }
     return new Detail(summary(endpoints.get(slug)), List.copyOf(wired), settings(s));
   }

@@ -17,7 +17,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { FormField, form, maxLength, validate } from '@angular/forms/signals';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
-import { ConnectionPreview, IssuedToken, SplitPreview, TokenRow, ToolGroup, WiredConnection } from '../../core/api/endpoints.api';
+import { ConnectionPreview, IssuedToken, SplitPreview, TokenRow, ToolGroup, WiredConnection, toolTotal } from '../../core/api/endpoints.api';
 import { CoreStore } from '../../core/stores/core.store';
 import { EndpointsStore } from '../../core/stores/endpoints.store';
 import { TimeService } from '../../core/time/time.service';
@@ -220,7 +220,7 @@ export class EndpointDetailPage {
       slug: e.slug,
       url: e.url,
       tools: e.status === 'disabled'
-        ? { read: 0, approval: 0, off: e.tools.read + e.tools.approval + e.tools.off + (e.tools.bypass ?? 0) }
+        ? { read: 0, approval: 0, off: toolTotal(e.tools) }
         : e.tools,
       tokens: this.counts()?.tokens ?? e.tokens.active,
       oauth: d.settings.oauthEnabled,

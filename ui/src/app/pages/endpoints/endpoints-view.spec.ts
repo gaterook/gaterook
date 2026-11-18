@@ -39,6 +39,13 @@ describe('Endpoints view', () => {
     expect(view.modes[1].cls).toBe('gw-mode--bypass');
   });
 
+  it('counts a teammate\'s forwarded tools on their own: in the total, not as read only or bypass', () => {
+    const view = toolParts(endpoint('dev', { tools: { read: 1, approval: 1, off: 2, bypass: 0, forward: 3 } }));
+    expect(view.total).toBe(7);
+    expect(view.modes.map((part) => part.text)).toEqual(['1 read only', '1 approval', '3 forwarded', '2 off']);
+    expect(view.modes[2]).toEqual({ cls: 'gw-mode--read', icon: 'route', text: '3 forwarded' });
+  });
+
   it('checks slugs as the kit’s field does', () => {
     expect(slugError('payments-dev')).toBeNull();
     expect(slugError('dev2')).toBeNull();

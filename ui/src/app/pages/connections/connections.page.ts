@@ -48,6 +48,7 @@ import {
   healthOptions,
   idOf,
   isMcpServer,
+  isShared,
   lastChecked,
   optionLabel,
   parseEnv,
@@ -170,6 +171,8 @@ export class ConnectionsPage {
         testBlocked: !row.verified ? 'Review the change first' : checking.has(row.name) ? 'Testing now' : null,
         /** An external MCP server: no Duplicate, a copy would skip its review. */
         mcpServer: isMcpServer(row),
+        /** A teammate's shared endpoint: it opens in Teams, where it is added and removed. */
+        shared: isShared(row),
       };
     });
   });

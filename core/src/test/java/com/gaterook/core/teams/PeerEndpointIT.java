@@ -53,6 +53,7 @@ class PeerEndpointIT {
       TeamFixtures.emptyEndpoint(bob, "my-dev");
       ReceivedShares received = bob.bean(ReceivedShares.class);
 
+      EndpointService.ToolCounts empty = bob.bean(EndpointService.class).get("my-dev").tools();
       ReceivedShares.Added added = received.use(grant, "my-dev", null);
       assertThat(added.connection()).isEqualTo("alice-stage-analytics");
       assertThat(added.skipped()).isEmpty();
@@ -78,6 +79,12 @@ class PeerEndpointIT {
       assertThat(execute.temporaryBypassReason()).contains("no temporary bypass");
       assertThat(received.list().get(0).state()).isEqualTo("added");
       assertThat(received.list().get(0).endpoints()).containsExactly("my-dev");
+      // The endpoint counts them as forwarded: neither Read only nor Bypass of this computer's own.
+      EndpointService.ToolCounts counted = bob.bean(EndpointService.class).get("my-dev").tools();
+      long forwarded = tools.stream().filter(t -> t.mode().equals("Read only") || t.mode().equals("Bypass")).count();
+      assertThat(counted.forward()).isEqualTo((int) forwarded).isPositive();
+      assertThat(counted.bypass()).as("Forward is no Bypass").isEqualTo(empty.bypass());
+      assertThat(counted.read()).isEqualTo(empty.read());
 
       // A read runs on the host at once, attributed to the teammate there.
       int before = FakeConnectors.EXECUTIONS.size();
