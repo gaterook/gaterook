@@ -208,6 +208,12 @@ class OrgLogTest {
 
   @Test
   void aRevokedDeviceStopsCountingAsASigner() {
+    // Revoked within this very second: whoever appended knew the order, so a replay still counts the entry.
+    w.directory.put(alex.device().id(), new OrgLog.Device(alex.device().id(), alex.device().publicKey(),
+        alex.key(), Set.of(), true, w.now.plusMillis(400)));
+    assertThat(OrgLog.apply(w.state, w.next(w.op(TEAM_CREATE, w.team("tm_platform_00", "Early"), alex.signer())),
+        w.ctx()).state().teams()).containsKey("tm_platform_00");
+    // Revoked a second ago: it signs nothing any more.
     w.directory.put(alex.device().id(), new OrgLog.Device(alex.device().id(), alex.device().publicKey(),
         alex.key(), Set.of(), true, w.now.minusSeconds(1)));
     rule(Rule.SIGNER, w.op(TEAM_CREATE, w.team("tm_platform_01", "Platform"), alex.signer()));
