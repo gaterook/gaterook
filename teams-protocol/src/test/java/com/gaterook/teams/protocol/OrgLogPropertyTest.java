@@ -20,8 +20,8 @@ import tools.jackson.databind.node.ObjectNode;
  * Property tests of the replay (docs/teams.md §6): random histories of valid and invalid operations, some signed
  * together at one head and appended in a random order as a service may, and after every entry the state is one the
  * rules allow; a refused entry leaves the state as it was; a replay from the genesis, and from any prefix on, gives
- * the state the appends gave; and an entry whose bytes were changed never applies. Seeds are fixed, so a failure
- * repeats.
+ * the state the appends gave, with nothing but the entries; every signer of an entry that applied was a key the log
+ * named before it; and an entry whose bytes were changed never applies. Seeds are fixed, so a failure repeats.
  */
 class OrgLogPropertyTest {
 
@@ -57,7 +57,6 @@ class OrgLogPropertyTest {
     }
     Map<String, OrgSigner> signers = new LinkedHashMap<>();
     for (OrgWorld.Person p : people) {
-      w.know(p, true);
       for (DeviceKey d : p.devices()) {
         signers.put(d.id(), OrgSigner.of(d));
       }
@@ -83,33 +82,48 @@ class OrgLogPropertyTest {
         OrgState before = w.state;
         int[] counts = outcomes.computeIfAbsent(OrgOperation.parse(jws.getFirst()).op().op(), k -> new int[2]);
         try {
-          w.append(jws);
+          OrgLog.Step appended = w.append(jws);
           counts[0]++;
           applied++;
           states.add(w.state);
-          checkInvariants(w, people);
+          checkSignersWereNamed(before, appended.applied());
+          checkInvariants(w);
           checkTamperedNeverApplies(r, w, before);
         } catch (OrgLog.Refused refused) {
           counts[1]++;
           assertThat(w.state).isSameAs(before);
-          assertThat(refused.rule()).isNotEqualTo(OrgLog.Rule.UNVERIFIABLE);
         }
       }
     }
 
-    OrgLog.Result replay = OrgLog.replay(w.entries, w.ctx());
+    OrgLog.Result replay = OrgLog.replay(w.entries);
     assertThat(replay.valid()).as("seed %d", seed).isTrue();
     assertThat(replay.state()).as("seed %d", seed).isEqualTo(w.state);
     int cut = r.nextInt(w.entries.size());
-    OrgLog.Result prefix = OrgLog.replay(w.entries.subList(0, cut + 1), w.ctx());
+    OrgLog.Result prefix = OrgLog.replay(w.entries.subList(0, cut + 1));
     assertThat(prefix.state()).isEqualTo(states.get(cut));
-    assertThat(OrgLog.extend(prefix.state(), w.entries.subList(cut + 1, w.entries.size()), w.ctx()).state())
+    assertThat(OrgLog.extend(prefix.state(), w.entries.subList(cut + 1, w.entries.size())).state())
         .isEqualTo(w.state);
     return applied;
   }
 
+  /** Every signer of an entry that applied was a root signer or a device the log named, for the account it gives. */
+  private static void checkSignersWereNamed(OrgState before, OrgLog.Applied applied) {
+    for (OrgLog.SignedBy by : applied.by()) {
+      OrgState.Signer root = before.roots().get(by.id());
+      if (root != null && root.recovery()) {
+        assertThat(by.account()).isNull();
+        assertThat(applied.op().op().root()).as("a recovery key signs root operations only").isTrue();
+        continue;
+      }
+      assertThat(before.attested(by.id())).as("a signer is a key the log named").isPresent();
+      assertThat(before.attested(by.id()).orElseThrow().account()).isEqualTo(by.account());
+      assertThat(before.devices(by.account())).containsKey(by.id());
+    }
+  }
+
   /** What every state that a log reaches satisfies, whatever operations reached it. */
-  private static void checkInvariants(OrgWorld w, List<OrgWorld.Person> people) {
+  private static void checkInvariants(OrgWorld w) {
     OrgState s = w.state;
     assertThat(s.seq()).isEqualTo(w.entries.size() - 1);
     assertThat(s.head()).isEqualTo(w.entries.getLast().hash());
@@ -136,6 +150,18 @@ class OrgLogPropertyTest {
         assertThat(m.getValue()).isIn("member", "admin");
       }
     }
+    // A device id is named for one account, whichever way the log names it.
+    Map<String, String> named = new HashMap<>();
+    for (OrgState.Signer root : s.roots().values()) {
+      if (!root.recovery()) {
+        named.put(root.id(), root.account().key());
+      }
+    }
+    for (OrgState.Member m : s.members().values()) {
+      assertThat(m.device()).isEqualTo(EcKeys.thumbprint(m.key()));
+      assertThat(named.merge(m.device(), m.account().key(), (a, b) -> a.equals(b) ? a : "two accounts"))
+          .as("the computer a member was admitted from is theirs alone").isEqualTo(m.account().key());
+    }
     Set<String> holders = new HashSet<>();
     for (OrgState.HostRole role : s.hosts().values()) {
       assertThat(s.members()).as("a host is a member").containsKey(role.account());
@@ -143,13 +169,22 @@ class OrgLogPropertyTest {
         assertThat(s.teams()).as("a team's host role has its team").containsKey(role.team());
         assertThat(s.teamRole(role.team(), role.account())).as("a team's host is in the team").isNotNull();
       }
+      assertThat(role.device()).isEqualTo(EcKeys.thumbprint(role.key()));
+      assertThat(named.merge(role.device(), role.account(), (a, b) -> a.equals(b) ? a : "two accounts"))
+          .as("a designated computer is its account's alone").isEqualTo(role.account());
       if (role.accepted()) {
-        OrgWorld.Person p = people.stream().filter(x -> x.key().equals(role.account())).findFirst().orElseThrow();
-        assertThat(p.devices()).as("the holder is the host's own device")
-            .anyMatch(d -> d.id().equals(role.holder()));
-        assertThat(role.device() == null || role.device().equals(role.holder())).isTrue();
+        assertThat(role.holder()).as("the computer the designation names holds the role").isEqualTo(role.device());
         assertThat(holders.add(role.holder())).isTrue();
+      } else {
+        assertThat(role.holder()).isNull();
       }
+    }
+    named.forEach((device, account) -> {
+      assertThat(s.attested(device)).map(OrgState.Attested::account).contains(account);
+      assertThat(s.devices(account)).containsKey(device);
+    });
+    for (String account : s.members().keySet()) {
+      assertThat(named.keySet()).containsAll(s.devices(account).keySet());
     }
     for (OrgState.Invitation inv : s.invitations().values()) {
       assertThat(inv.until()).as("an open invitation hasn't ended").isAfter(s.headAt());
@@ -172,12 +207,13 @@ class OrgLogPropertyTest {
     op.set(which, new String(chars));
     OrgEntry tampered = new OrgEntry(last.seq(), last.prev(), last.at(), op);
     try {
-      OrgLog.apply(before, tampered, w.ctx());
+      OrgLog.apply(before, tampered);
       throw new AssertionError("A changed entry applied");
     } catch (OrgLog.Refused expected) {
-      // A changed organization id that still has an id's form is refused before the signatures are checked.
-      assertThat(expected.rule()).isIn(OrgLog.Rule.MALFORMED, OrgLog.Rule.SIGNATURE, OrgLog.Rule.UNVERIFIABLE,
-          OrgLog.Rule.SIGNER, OrgLog.Rule.ORG);
+      // A changed organization id that still has an id's form is refused before the signatures are checked, and a
+      // changed signer id names a key the log doesn't know.
+      assertThat(expected.rule()).isIn(OrgLog.Rule.MALFORMED, OrgLog.Rule.SIGNATURE, OrgLog.Rule.SIGNER,
+          OrgLog.Rule.ORG);
     }
   }
 
@@ -258,11 +294,15 @@ class OrgLogPropertyTest {
               : new ArrayList<>(s.invitations().values()).get(r.nextInt(s.invitations().size()));
           OrgWorld.Person invited = open == null ? target : people.stream()
               .filter(p -> p.address().equals(open.address())).findFirst().orElse(target);
-          f = w.add(invited, "invite", open == null ? "AAAAAAAAAAAAAAAAAAAAAA" : open.id(),
+          f = w.add(invited, r.nextInt(2), "invite", open == null ? "AAAAAAAAAAAAAAAAAAAAAA" : open.id(),
               open != null && sensible ? open.external() : external);
         } else {
-          f = w.add(target, way == 1 ? "request" : "offer", way == 1 ? "jr_0123456789ab" : "sh_0123456789abcdefgh",
-              external);
+          f = w.add(target, r.nextInt(2), way == 1 ? "request" : "offer",
+              way == 1 ? "jr_0123456789ab" : "sh_0123456789abcdefgh", external);
+        }
+        // Sometimes from a computer that may be somebody else's by the log.
+        if (r.nextInt(8) == 0) {
+          f.set("device", people.get(r.nextInt(people.size())).deviceEntry(r.nextInt(2)));
         }
       }
       case MEMBER_REMOVE -> f = w.remove(target, r.nextBoolean() ? "left" : "removed");
@@ -272,9 +312,11 @@ class OrgLogPropertyTest {
       case TEAM_REMOVE -> f = w.teamMember(team, target, null);
       case HOST_DESIGNATE -> {
         String[][] roles = {{"serve"}, {"relay"}, {"relay", "serve"}};
-        f = w.designate(target, r.nextBoolean() ? team : null,
-            r.nextInt(3) == 0 ? target.devices().get(r.nextInt(2)).id() : null,
+        f = w.designate(target, r.nextBoolean() ? team : null, r.nextInt(2),
             Duration.ofHours(1 + r.nextInt(24 * 20)), roles[r.nextInt(roles.length)]);
+        if (r.nextInt(8) == 0) {
+          f.set("device", people.get(r.nextInt(people.size())).deviceEntry(r.nextInt(2)));
+        }
       }
       case HOST_ACCEPT -> {
         List<OrgState.HostRole> roles = new ArrayList<>(s.hosts().values());
@@ -284,8 +326,9 @@ class OrgLogPropertyTest {
             .findFirst().orElse(null);
         OrgWorld.Person host = role == null || r.nextInt(5) == 0 ? target
             : people.stream().filter(p -> p.key().equals(role.account())).findFirst().orElseThrow();
-        f = w.accept(designation, host.devices().get(r.nextInt(2)).id());
-        // Usually the device it names signs, as a GateRook does.
+        // Usually the computer the designation names, as a GateRook does.
+        f = w.accept(designation, role != null && r.nextInt(4) != 0 ? role.device()
+            : host.devices().get(r.nextInt(2)).id());
         if (r.nextInt(5) != 0) {
           return sign(w, op, f, List.of(signers.get(f.get("device").stringValue())));
         }
@@ -344,7 +387,6 @@ class OrgLogPropertyTest {
       OrgWorld w = OrgWorld.seeded(seed);
       OrgWorld.Person admin = w.person("admin", "acme.com");
       OrgWorld.Person member = w.person("member", "acme.com");
-      w.know(admin, true).know(member, true);
       w.append(w.genesis(admin, "company", null));
       w.admit(admin, member);
       w.append(w.op(Op.TEAM_CREATE, w.team(TEAMS[0], "Platform"), admin.signer()));
@@ -352,7 +394,7 @@ class OrgLogPropertyTest {
       // Racing operations, all signed against this head: a removal, a designation, an acceptance of nothing yet,
       // the member leaving the team, and making the member an admin.
       List<List<String>> racing = new ArrayList<>();
-      List<String> designation = w.op(Op.HOST_DESIGNATE, w.designate(member, TEAMS[0], null, Duration.ofDays(30),
+      List<String> designation = w.op(Op.HOST_DESIGNATE, w.designate(member, TEAMS[0], 0, Duration.ofDays(30),
           "serve"), admin.signer());
       racing.add(designation);
       racing.add(w.op(Op.HOST_ACCEPT, w.accept(OrgWorld.opId(designation), member.device().id()), member.signer()));
@@ -368,7 +410,7 @@ class OrgLogPropertyTest {
         } catch (OrgLog.Refused refused) {
           outcome.put(OrgWorld.opId(jws), false);
         }
-        checkInvariants(w, List.of(admin, member));
+        checkInvariants(w);
       }
       // Whatever the order: an admin was never removed, a removed member holds no role, and a host is in its team.
       OrgState s = w.state;

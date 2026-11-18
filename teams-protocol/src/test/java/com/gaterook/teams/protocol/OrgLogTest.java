@@ -24,7 +24,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
@@ -74,6 +73,11 @@ class OrgLogTest {
     assertThat(s.companyCode()).isEqualTo(OrgIds.companyCode(w.entries.getFirst().hash())).matches("(\\d{5} ){4}\\d{5}");
     assertThat(s.access(alex.key(), w.now)).contains(OrgState.Access.ADMIN);
     assertThat(s.access(priya.key(), w.now)).isEmpty();
+    // The creator was admitted from the device that signed, so the log names it as theirs.
+    assertThat(s.members().get(alex.key()).device()).isEqualTo(alex.device().id());
+    assertThat(s.devices(alex.key())).containsOnlyKeys(alex.device().id());
+    assertThat(s.attested(alex.device().id())).map(OrgState.Attested::account).contains(alex.key());
+    assertThat(s.attested(alex.devices().get(1).id())).isEmpty();
   }
 
   @Test
@@ -142,14 +146,13 @@ class OrgLogTest {
     makeAdmin(priya, 0, 2, alex.signer());
     assertThat(w.state.k()).isEqualTo(2);
 
-    // One signer is not enough at k = 2, nor the same signer twice, nor a non-root signer as the second.
+    // One signer is not enough at k = 2, nor the same signer twice, nor a member's device as the second.
     List<ObjectNode> add = List.of(sam.rootEntry(0));
     rule(Rule.SIGNER, w.op(ROOT_CHANGE, w.rootChange(add, List.of(), 2), alex.signer()));
     List<String> once = w.op(ROOT_CHANGE, w.rootChange(add, List.of(), 2), alex.signer());
     rule(Rule.SIGNATURE, List.of(once.getFirst(), once.getFirst()));
-    w.know(sam, true).know(alex, true);
     rule(Rule.SIGNER, w.op(ROOT_CHANGE, w.rootChange(add, List.of(), 2), alex.signer(), sam.signer()));
-    // A device of an admin that isn't in the root set signs nothing as a root signer.
+    // A computer of an admin that the log doesn't name signs nothing.
     rule(Rule.SIGNER, w.op(ROOT_CHANGE, w.rootChange(add, List.of(), 2), alex.signer(), alex.signer(1)));
 
     w.append(w.op(ROOT_CHANGE, w.rootChange(add, List.of(), 2), alex.signer(), priya.signer()));
@@ -176,7 +179,6 @@ class OrgLogTest {
     w.admit(alex, priya);
     makeAdmin(priya, 0, 1, alex.signer());
     w.append(w.op(ROOT_CHANGE, w.rootChange(List.of(), List.of(priya.device().id()), 1), alex.signer()));
-    w.know(priya, true);
     assertThat(w.state.admin(priya.key())).isFalse();
     assertThat(w.state.access(priya.key(), w.now)).contains(OrgState.Access.CLIENT);
     // Removed from the root set, the device signs nothing an admin signs.
@@ -207,21 +209,21 @@ class OrgLogTest {
   }
 
   @Test
-  void aRevokedDeviceStopsCountingAsASigner() {
-    // Revoked within this very second: whoever appended knew the order, so a replay still counts the entry.
-    w.directory.put(alex.device().id(), new OrgLog.Device(alex.device().id(), alex.device().publicKey(),
-        alex.key(), Set.of(), true, w.now.plusMillis(400)));
-    assertThat(OrgLog.apply(w.state, w.next(w.op(TEAM_CREATE, w.team("tm_platform_00", "Early"), alex.signer())),
-        w.ctx()).state().teams()).containsKey("tm_platform_00");
-    // Revoked a second ago: it signs nothing any more.
-    w.directory.put(alex.device().id(), new OrgLog.Device(alex.device().id(), alex.device().publicKey(),
-        alex.key(), Set.of(), true, w.now.minusSeconds(1)));
-    rule(Rule.SIGNER, w.op(TEAM_CREATE, w.team("tm_platform_01", "Platform"), alex.signer()));
-    // The recovery key still removes it.
-    DeviceKey replacement = DeviceKey.generate(w.random);
-    ObjectNode entry = OrgOperation.deviceSigner(replacement.publicKey(), alex.account(), alex.address(),
-        alex.organization(), alex.certificate());
-    w.append(w.op(ROOT_CHANGE, w.rootChange(List.of(entry), List.of(alex.device().id()), 1), recovery));
+  void aRootDeviceThatLeftTheRootSetSignsOnlyWhatTheLogStillNamesItFor() {
+    w.admit(alex, priya);
+    // Priya was admitted from her first computer and administers from her second.
+    makeAdmin(priya, 1, 1, alex.signer());
+    assertThat(w.state.devices(priya.key())).containsOnlyKeys(priya.device().id(), priya.devices().get(1).id());
+    w.append(w.op(TEAM_CREATE, w.team("tm_platform_01", "Platform"), priya.signer(1)));
+    // The computer she was admitted from is hers, but not an admin's.
+    rule(Rule.SIGNER, w.op(TEAM_CREATE, w.team("tm_platform_02", "Data"), priya.signer(0)));
+
+    w.append(w.op(ROOT_CHANGE, w.rootChange(List.of(), List.of(priya.devices().get(1).id()), 1), alex.signer()));
+    assertThat(w.state.devices(priya.key())).containsOnlyKeys(priya.device().id());
+    assertThat(w.state.attested(priya.devices().get(1).id())).isEmpty();
+    w.append(w.op(TEAM_ADD, w.teamMember("tm_platform_01", priya, "member"), alex.signer()));
+    rule(Rule.SIGNER, w.op(TEAM_REMOVE, w.teamMember("tm_platform_01", priya, null), priya.signer(1)));
+    w.append(w.op(TEAM_REMOVE, w.teamMember("tm_platform_01", priya, null), priya.signer(0)));
   }
 
   // --- The organization ----------------------------------------------------------------------------------------
@@ -238,7 +240,6 @@ class OrgLogTest {
     assertThat(w.state.admissionHosts()).isEqualTo("none");
 
     w.admit(alex, priya);
-    w.know(priya, true);
     ObjectNode rename = w.fields();
     rename.put("name", "Priya's");
     rule(Rule.SIGNER, w.op(ORG_UPDATE, rename, priya.signer()));
@@ -368,34 +369,34 @@ class OrgLogTest {
   @Test
   void aHostAdmitsInternalPeopleThroughItsShareWhenTheOrganizationLetsIt() {
     w.admit(alex, priya);
-    w.know(priya, true);
-    List<String> d = w.op(HOST_DESIGNATE, w.designate(priya, null, null, Duration.ofDays(30), "serve"),
+    // Priya hosts from her second computer; she was admitted from her first.
+    List<String> d = w.op(HOST_DESIGNATE, w.designate(priya, null, 1, Duration.ofDays(30), "serve"),
         alex.signer());
     w.append(d);
     // A designated member who hasn't accepted is no host yet.
-    rule(Rule.SIGNER, w.op(MEMBER_ADD, w.add(sam, "offer", "sh_0123456789abcdefghijkl", false), priya.signer()));
-    w.append(w.op(HOST_ACCEPT, w.accept(OrgWorld.opId(d), priya.device().id()), priya.signer()));
+    rule(Rule.SIGNER, w.op(MEMBER_ADD, w.add(sam, "offer", "sh_0123456789abcdefghijkl", false), priya.signer(1)));
+    w.append(w.op(HOST_ACCEPT, w.accept(OrgWorld.opId(d), priya.devices().get(1).id()), priya.signer(1)));
     assertThat(w.state.access(priya.key(), w.now)).contains(new OrgState.Access(OrgState.Access.Kind.HOST, null));
 
-    // Only through a share, only an internal person, and only from the device that holds the role.
-    rule(Rule.SIGNER, w.op(MEMBER_ADD, w.add(sam, "request", "jr_0123456789ab", false), priya.signer()));
-    rule(Rule.SIGNER, w.op(MEMBER_ADD, w.add(sam, "offer", "sh_0123456789abcdefghijkl", true), priya.signer()));
-    rule(Rule.SIGNER, w.op(MEMBER_ADD, w.add(sam, "offer", "sh_0123456789abcdefghijkl", false), priya.signer(1)));
-    w.append(w.op(MEMBER_ADD, w.add(sam, "offer", "sh_0123456789abcdefghijkl", false), priya.signer()));
+    // Only through a share, only an internal person, and only from the computer that holds the role.
+    rule(Rule.SIGNER, w.op(MEMBER_ADD, w.add(sam, "request", "jr_0123456789ab", false), priya.signer(1)));
+    rule(Rule.SIGNER, w.op(MEMBER_ADD, w.add(sam, "offer", "sh_0123456789abcdefghijkl", true), priya.signer(1)));
+    rule(Rule.SIGNER, w.op(MEMBER_ADD, w.add(sam, "offer", "sh_0123456789abcdefghijkl", false), priya.signer(0)));
+    w.append(w.op(MEMBER_ADD, w.add(sam, "offer", "sh_0123456789abcdefghijkl", false), priya.signer(1)));
     assertThat(w.state.members().get(sam.key()).how()).isEqualTo("offer");
+    assertThat(w.state.members().get(sam.key()).device()).isEqualTo(sam.device().id());
 
     ObjectNode none = w.fields();
     none.putObject("admission").put("hosts", "none");
     w.append(w.op(ORG_UPDATE, none, alex.signer()));
     OrgWorld.Person kim = w.person("kim", "acme.com");
-    rule(Rule.SIGNER, w.op(MEMBER_ADD, w.add(kim, "offer", "sh_0123456789abcdefghijkl", false), priya.signer()));
+    rule(Rule.SIGNER, w.op(MEMBER_ADD, w.add(kim, "offer", "sh_0123456789abcdefghijkl", false), priya.signer(1)));
   }
 
   @Test
   void aRemovalNeedsAnAdminOrIsTheMembersOwnAndNeverRemovesAnAdmin() {
     w.admit(alex, priya);
     w.admit(alex, sam);
-    w.know(priya, true).know(sam, true);
     rule(Rule.SIGNER, w.op(MEMBER_REMOVE, w.remove(sam, "removed"), priya.signer()));
     rule(Rule.SIGNER, w.op(MEMBER_REMOVE, w.remove(sam, "left"), priya.signer()));
     rule(Rule.PRECONDITION, w.op(MEMBER_REMOVE, w.remove(alex, "removed"), alex.signer()));
@@ -416,11 +417,15 @@ class OrgLogTest {
     w.append(inv);
     List<String> add = w.op(MEMBER_ADD, w.add(priya, "invite", OrgWorld.opId(inv), false), alex.signer());
     w.append(add);
-    w.append(w.op(HOST_DESIGNATE, w.designate(priya, "tm_platform_01", null, Duration.ofDays(30), "serve"),
+    w.append(w.op(HOST_DESIGNATE, w.designate(priya, "tm_platform_01", 1, Duration.ofDays(30), "serve"),
         alex.signer()));
     w.append(w.op(MEMBER_REMOVE, w.remove(priya, "removed"), alex.signer()));
     assertThat(w.state.teams().get("tm_platform_01").members()).isEmpty();
     assertThat(w.state.hosts()).isEmpty();
+    // Nothing of theirs is named any more: neither the computer they were admitted from nor the designated one.
+    assertThat(w.state.devices(priya.key())).isEmpty();
+    assertThat(w.state.attested(priya.device().id())).isEmpty();
+    assertThat(w.state.attested(priya.devices().get(1).id())).isEmpty();
     // The member.add the service kept can't be appended again, whatever its base.
     rule(Rule.REPLAYED, add);
   }
@@ -436,7 +441,6 @@ class OrgLogTest {
   void teamsAreManagedByAdminsAndTheirMembersByTeamAdminsToo() {
     w.admit(alex, priya);
     w.admit(alex, sam);
-    w.know(priya, true).know(sam, true);
     w.append(w.op(TEAM_CREATE, w.team("tm_platform_01", "Platform"), alex.signer()));
     rule(Rule.PRECONDITION, w.op(TEAM_CREATE, w.team("tm_platform_01", "Again"), alex.signer()));
     rule(Rule.SIGNER, w.op(TEAM_CREATE, w.team("tm_platform_02", "Data"), priya.signer()));
@@ -473,51 +477,76 @@ class OrgLogTest {
   // --- Hosts ---------------------------------------------------------------------------------------------------
 
   @Test
-  void aHostRoleWaitsForTheDesignatedDeviceAndHoldsUntilItEnds() {
+  void aHostRoleWaitsForTheDesignatedComputerAndHoldsUntilItEnds() {
     w.admit(alex, priya);
-    w.know(priya, true);
-    List<String> d = w.op(HOST_DESIGNATE,
-        w.designate(priya, null, priya.devices().get(1).id(), Duration.ofDays(30), "relay", "serve"), alex.signer());
+    DeviceKey hostComputer = priya.devices().get(1);
+    List<String> d = w.op(HOST_DESIGNATE, w.designate(priya, null, 1, Duration.ofDays(30), "relay", "serve"),
+        alex.signer());
     w.append(d);
     String designation = OrgWorld.opId(d);
     assertThat(w.state.access(priya.key(), w.now)).contains(OrgState.Access.CLIENT);
+    OrgState.HostRole waiting = w.state.hosts().get(priya.key());
+    assertThat(waiting.device()).isEqualTo(hostComputer.id());
+    assertThat(waiting.certificate()).isEqualTo(priya.certificate());
+    assertThat(waiting.holder()).isNull();
+    // The designation names the computer, so the log names it as hers from now on.
+    assertThat(w.state.attested(hostComputer.id())).map(OrgState.Attested::account).contains(priya.key());
 
-    // The accepting device signs, and it is the one the designation names.
-    rule(Rule.SIGNER, w.op(HOST_ACCEPT, w.accept(designation, priya.devices().get(1).id()), priya.signer(0)));
-    rule(Rule.PRECONDITION, w.op(HOST_ACCEPT, w.accept(designation, priya.device().id()), priya.signer(0)));
-    // Nobody else's device accepts for them.
+    // Only the computer the designation names accepts it: not another of hers, though the log names that one too.
+    rule(Rule.SIGNER, w.op(HOST_ACCEPT, w.accept(designation, hostComputer.id()), priya.signer(0)));
+    rule(Rule.SIGNER, w.op(HOST_ACCEPT, w.accept(designation, priya.device().id()), priya.signer(0)));
+    // The acceptance names the computer that signs it.
+    rule(Rule.PRECONDITION, w.op(HOST_ACCEPT, w.accept(designation, priya.device().id()), priya.signer(1)));
+    // Nobody else's computer accepts for her.
     w.admit(alex, sam);
-    w.know(sam, true);
     rule(Rule.SIGNER, w.op(HOST_ACCEPT, w.accept(designation, sam.device().id()), sam.signer()));
+    rule(Rule.SIGNER, w.op(HOST_ACCEPT, w.accept(designation, hostComputer.id()), alex.signer()));
 
-    w.append(w.op(HOST_ACCEPT, w.accept(designation, priya.devices().get(1).id()), priya.signer(1)));
+    w.append(w.op(HOST_ACCEPT, w.accept(designation, hostComputer.id()), priya.signer(1)));
     OrgState.HostRole role = w.state.hosts().get(priya.key());
-    assertThat(role.holder()).isEqualTo(priya.devices().get(1).id());
+    assertThat(role.holder()).isEqualTo(hostComputer.id());
     assertThat(role.serves(w.now)).isTrue();
     assertThat(role.relays(w.now)).isTrue();
-    assertThat(w.state.heldBy(priya.devices().get(1).id(), w.now)).contains(role);
-    rule(Rule.PRECONDITION, w.op(HOST_ACCEPT, w.accept(designation, priya.devices().get(1).id()),
-        priya.signer(1)));
+    assertThat(w.state.heldBy(hostComputer.id(), w.now)).contains(role);
+    assertThat(w.state.heldBy(priya.device().id(), w.now)).isEmpty();
+    rule(Rule.PRECONDITION, w.op(HOST_ACCEPT, w.accept(designation, hostComputer.id()), priya.signer(1)));
     assertThat(w.state.hostsFor(priya.key(), "tm_any_team_01", w.now)).isTrue();
     assertThat(w.state.access(priya.key(), w.now.plus(Duration.ofDays(31))))
         .as("a role that ended is a client's").contains(OrgState.Access.CLIENT);
 
-    // The host stops by themselves, or an admin ends it; nobody else.
+    // The host stops by themselves, from a computer the log names as theirs, or an admin ends it; nobody else.
     rule(Rule.SIGNER, w.op(HOST_END, w.account(priya), sam.signer()));
-    w.append(w.op(HOST_END, w.account(priya), priya.signer()));
+    w.append(w.op(HOST_END, w.account(priya), priya.signer(1)));
     assertThat(w.state.hosts()).isEmpty();
+    assertThat(w.state.attested(hostComputer.id())).as("the designation no longer stands").isEmpty();
     rule(Rule.PRECONDITION, w.op(HOST_END, w.account(priya), alex.signer()));
+  }
+
+  @Test
+  void aKeyTheLogDoesntNameAcceptsNoDesignation() {
+    w.admit(alex, priya);
+    List<String> d = w.op(HOST_DESIGNATE, w.designate(priya, null, 0, Duration.ofDays(30), "serve"), alex.signer());
+    w.append(d);
+    // Whoever holds the log, the Team Service included, can't accept with a key of its own: not under its own id,
+    // and not under the id of the computer the designation names.
+    DeviceKey service = DeviceKey.generate(w.random);
+    ObjectNode payload = OrgOperation.payload(HOST_ACCEPT, w.state.id(), w.state.seq(), w.now,
+        w.accept(OrgWorld.opId(d), priya.device().id()), w.random);
+    rule(Rule.SIGNER, List.of(OrgOperation.sign(OrgSigner.of(service), payload)));
+    rule(Rule.SIGNATURE, List.of(Jws.sign(priya.device().id(), service::sign, OrgOperation.TYP, Jcs.bytes(payload))));
+    assertThat(w.state.hosts().get(priya.key()).accepted()).isFalse();
+    w.append(List.of(OrgOperation.sign(priya.signer(), payload)));
+    assertThat(w.state.hosts().get(priya.key()).accepted()).isTrue();
   }
 
   @Test
   void aTeamsHostRoleEndsWithTheTeamOrTheMembersPlaceInIt() {
     w.admit(alex, priya);
-    w.know(priya, true);
     w.append(w.op(TEAM_CREATE, w.team("tm_platform_01", "Platform"), alex.signer()));
-    rule(Rule.PRECONDITION, w.op(HOST_DESIGNATE, w.designate(priya, "tm_platform_01", null, Duration.ofDays(30),
+    rule(Rule.PRECONDITION, w.op(HOST_DESIGNATE, w.designate(priya, "tm_platform_01", 0, Duration.ofDays(30),
         "serve"), alex.signer()));
     w.append(w.op(TEAM_ADD, w.teamMember("tm_platform_01", priya, "member"), alex.signer()));
-    List<String> d = w.op(HOST_DESIGNATE, w.designate(priya, "tm_platform_01", null, Duration.ofDays(30),
+    List<String> d = w.op(HOST_DESIGNATE, w.designate(priya, "tm_platform_01", 0, Duration.ofDays(30),
         "serve"), alex.signer());
     w.append(d);
     w.append(w.op(HOST_ACCEPT, w.accept(OrgWorld.opId(d), priya.device().id()), priya.signer()));
@@ -529,7 +558,7 @@ class OrgLogTest {
     assertThat(w.state.hosts()).isEmpty();
 
     w.append(w.op(TEAM_ADD, w.teamMember("tm_platform_01", priya, "member"), alex.signer()));
-    List<String> again = w.op(HOST_DESIGNATE, w.designate(priya, "tm_platform_01", null, Duration.ofDays(30),
+    List<String> again = w.op(HOST_DESIGNATE, w.designate(priya, "tm_platform_01", 0, Duration.ofDays(30),
         "serve"), alex.signer());
     w.append(again);
     w.append(w.op(TEAM_DELETE, w.team("tm_platform_01", null), alex.signer()));
@@ -539,24 +568,113 @@ class OrgLogTest {
   @Test
   void aNewDesignationReplacesTheEarlierOneAndAnAcceptanceOfTheOldOneFails() {
     w.admit(alex, priya);
-    w.know(priya, true);
-    List<String> first = w.op(HOST_DESIGNATE, w.designate(priya, null, null, Duration.ofDays(30), "serve"),
+    List<String> first = w.op(HOST_DESIGNATE, w.designate(priya, null, 1, Duration.ofDays(30), "serve"),
         alex.signer());
     w.append(first);
-    w.append(w.op(HOST_DESIGNATE, w.designate(priya, null, null, Duration.ofDays(60), "relay"), alex.signer()));
+    w.append(w.op(HOST_DESIGNATE, w.designate(priya, null, 0, Duration.ofDays(60), "relay"), alex.signer()));
+    // The computer of the earlier designation is no longer named, and the earlier designation is gone.
+    rule(Rule.SIGNER, w.op(HOST_ACCEPT, w.accept(OrgWorld.opId(first), priya.devices().get(1).id()),
+        priya.signer(1)));
     rule(Rule.PRECONDITION, w.op(HOST_ACCEPT, w.accept(OrgWorld.opId(first), priya.device().id()),
-        priya.signer()));
+        priya.signer(0)));
   }
 
   @Test
   void aDesignationThatEndedIsntAccepted() {
     w.admit(alex, priya);
-    w.know(priya, true);
-    List<String> d = w.op(HOST_DESIGNATE, w.designate(priya, null, null, Duration.ofHours(1), "serve"),
+    List<String> d = w.op(HOST_DESIGNATE, w.designate(priya, null, 0, Duration.ofHours(1), "serve"),
         alex.signer());
     w.append(d);
     w.later(Duration.ofHours(2));
     rule(Rule.PRECONDITION, w.op(HOST_ACCEPT, w.accept(OrgWorld.opId(d), priya.device().id()), priya.signer()));
+  }
+
+  // --- Attested devices ------------------------------------------------------------------------------------------
+
+  @Test
+  void aMembersOwnOperationNeedsAComputerTheLogNamesAsTheirs() {
+    w.admit(alex, priya);
+    w.admit(alex, sam);
+    w.append(w.op(TEAM_CREATE, w.team("tm_platform_01", "Platform"), alex.signer()));
+    w.append(w.op(TEAM_ADD, w.teamMember("tm_platform_01", priya, "member"), alex.signer()));
+    assertThat(w.state.devices(priya.key())).containsOnlyKeys(priya.device().id());
+
+    // Her other computer signs nothing for her: leaving a team, ending a role, leaving the organization.
+    rule(Rule.SIGNER, w.op(TEAM_REMOVE, w.teamMember("tm_platform_01", priya, null), priya.signer(1)));
+    rule(Rule.SIGNER, w.op(HOST_END, w.account(priya), priya.signer(1)));
+    rule(Rule.SIGNER, w.op(MEMBER_REMOVE, w.remove(priya, "left"), priya.signer(1)));
+    // Nor does a computer the log names as somebody else's.
+    rule(Rule.SIGNER, w.op(MEMBER_REMOVE, w.remove(priya, "left"), sam.signer()));
+
+    // A designation names her second computer: while it stands, that computer signs for her too.
+    w.append(w.op(HOST_DESIGNATE, w.designate(priya, null, 1, Duration.ofDays(30), "serve"), alex.signer()));
+    assertThat(w.state.devices(priya.key())).containsOnlyKeys(priya.device().id(), priya.devices().get(1).id());
+    w.append(w.op(TEAM_REMOVE, w.teamMember("tm_platform_01", priya, null), priya.signer(1)));
+    w.append(w.op(HOST_END, w.account(priya), priya.signer(0)));
+    rule(Rule.SIGNER, w.op(MEMBER_REMOVE, w.remove(priya, "left"), priya.signer(1)));
+    w.append(w.op(MEMBER_REMOVE, w.remove(priya, "left"), priya.signer(0)));
+    assertThat(w.state.member(priya.key())).isFalse();
+  }
+
+  @Test
+  void aTeamAdminSignsFromAComputerTheLogNamesAsTheirs() {
+    w.admit(alex, priya);
+    w.admit(alex, sam);
+    w.append(w.op(TEAM_CREATE, w.team("tm_platform_01", "Platform"), alex.signer()));
+    w.append(w.op(TEAM_ADD, w.teamMember("tm_platform_01", priya, "admin"), alex.signer()));
+    rule(Rule.SIGNER, w.op(TEAM_ADD, w.teamMember("tm_platform_01", sam, "member"), priya.signer(1)));
+    w.append(w.op(TEAM_ADD, w.teamMember("tm_platform_01", sam, "member"), priya.signer(0)));
+    rule(Rule.SIGNER, w.op(TEAM_REMOVE, w.teamMember("tm_platform_01", sam, null), priya.signer(1)));
+    w.append(w.op(TEAM_REMOVE, w.teamMember("tm_platform_01", sam, null), priya.signer(0)));
+  }
+
+  @Test
+  void aComputerIsNamedForOneAccountAtATime() {
+    w.admit(alex, priya);
+    w.append(w.op(HOST_DESIGNATE, w.designate(priya, null, 1, Duration.ofDays(30), "serve"), alex.signer()));
+    List<String> inv = w.op(MEMBER_INVITE, w.invite(sam.address(), false, null, Duration.ofDays(7)), alex.signer());
+    w.append(inv);
+
+    // Sam can't be admitted from a computer the log names as Priya's, whichever way it names it.
+    for (int device = 0; device < 2; device++) {
+      ObjectNode add = w.add(sam, "invite", OrgWorld.opId(inv), false);
+      add.set("device", priya.deviceEntry(device));
+      rule(Rule.PRECONDITION, w.op(MEMBER_ADD, add, alex.signer()));
+    }
+    ObjectNode fromAnAdmins = w.add(sam, "invite", OrgWorld.opId(inv), false);
+    fromAnAdmins.set("device", alex.deviceEntry(0));
+    rule(Rule.PRECONDITION, w.op(MEMBER_ADD, fromAnAdmins, alex.signer()));
+    w.append(w.op(MEMBER_ADD, w.add(sam, "invite", OrgWorld.opId(inv), false), alex.signer()));
+
+    // Nor designated as a host on one, nor made an admin with one.
+    ObjectNode designate = w.designate(sam, null, 0, Duration.ofDays(30), "serve");
+    designate.set("device", priya.deviceEntry(0));
+    rule(Rule.PRECONDITION, w.op(HOST_DESIGNATE, designate, alex.signer()));
+    ObjectNode root = OrgOperation.deviceSigner(priya.devices().get(1).publicKey(), sam.account(), sam.address(),
+        sam.organization(), sam.certificate());
+    rule(Rule.PRECONDITION, w.op(ROOT_CHANGE, w.rootChange(List.of(root), List.of(), 1), alex.signer()));
+
+    // Once the log stops naming it for Priya, the computer can be named for Sam.
+    w.append(w.op(HOST_END, w.account(priya), alex.signer()));
+    w.append(w.op(ROOT_CHANGE, w.rootChange(List.of(root), List.of(), 1), alex.signer()));
+    assertThat(w.state.attested(priya.devices().get(1).id())).map(OrgState.Attested::account).contains(sam.key());
+  }
+
+  @Test
+  void aDeviceNamesItsKeyByItsThumbprint() {
+    w.admit(alex, priya);
+    ObjectNode mismatched = w.designate(priya, null, 1, Duration.ofDays(30), "serve");
+    ((ObjectNode) mismatched.get("device")).put("id", priya.device().id());
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> w.op(HOST_DESIGNATE, mismatched, alex.signer()))
+        .isInstanceOf(ProtocolException.class);
+    ObjectNode none = w.designate(priya, null, 1, Duration.ofDays(30), "serve");
+    none.remove("device");
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> w.op(HOST_DESIGNATE, none, alex.signer()))
+        .isInstanceOf(ProtocolException.class);
+    ObjectNode bare = w.add(sam, "request", "jr_0123456789ab", false);
+    bare.put("device", sam.device().id());
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> w.op(MEMBER_ADD, bare, alex.signer()))
+        .isInstanceOf(ProtocolException.class);
   }
 
   // --- Entries and signatures --------------------------------------------------------------------------------
@@ -588,7 +706,7 @@ class OrgLogTest {
   }
 
   @Test
-  void anOperationIsAppendedWhileValidAndNeverSeenLongAfter() {
+  void anOperationIsAppendedWhileValidAndAnEntrySeenLongAfterRaisesAnAlarm() {
     List<String> op = w.op(TEAM_CREATE, w.team("tm_platform_01", "Platform"), alex.signer());
     Instant signed = w.now;
     w.later(Duration.ofDays(1).plusSeconds(1));
@@ -600,20 +718,17 @@ class OrgLogTest {
     w.now = signed.plus(Duration.ofMinutes(30));
     rule(Rule.EXPIRED, future);
     w.now = signed.plus(Duration.ofMinutes(56));
-    assertThat(OrgLog.apply(w.state, w.next(future), w.ctx()).state().teams()).containsKey("tm_platform_02");
+    assertThat(OrgLog.apply(w.state, w.next(future)).state().teams()).containsKey("tm_platform_02");
 
+    // An entry whose time is within its operation's validity applies whenever it is replayed. A synced GateRook
+    // that first sees it more than ten minutes after the operation expired raises an alarm, and nothing else.
     w.now = signed;
-    OrgEntry entry = w.next(op);
-    OrgLog.Context late = new OrgLog.Context(w.directory::get, -1, signed.plus(Duration.ofDays(1)).plus(
-        Duration.ofMinutes(11)));
-    try {
-      OrgLog.apply(w.state, entry, late);
-      throw new AssertionError("applied");
-    } catch (OrgLog.Refused r) {
-      assertThat(r.rule()).isEqualTo(Rule.EXPIRED);
-    }
-    OrgLog.Context inTime = new OrgLog.Context(w.directory::get, -1, signed.plus(Duration.ofHours(1)));
-    assertThat(OrgLog.apply(w.state, entry, inTime).state().teams()).containsKey("tm_platform_01");
+    OrgLog.Step step = OrgLog.apply(w.state, w.next(op));
+    assertThat(step.state().teams()).containsKey("tm_platform_01");
+    Instant expired = signed.plus(Duration.ofDays(1));
+    assertThat(OrgLog.late(step.applied(), signed.plus(Duration.ofHours(1)))).isFalse();
+    assertThat(OrgLog.late(step.applied(), expired.plus(Duration.ofMinutes(10)))).isFalse();
+    assertThat(OrgLog.late(step.applied(), expired.plus(Duration.ofMinutes(11)))).isTrue();
   }
 
   @Test
@@ -628,66 +743,21 @@ class OrgLogTest {
     rule(Rule.STALE, List.of(OrgOperation.sign(alex.signer(), ahead)));
   }
 
-  @Test
-  void aMembersOwnOperationFromADeviceThisVerifierCantBindIsAcceptedOnlyUnderACheckpoint() {
-    w.admit(alex, priya);
-    // Priya's second device: its certificate can no longer be verified, and no entry attests it.
-    DeviceKey second = priya.devices().get(1);
-    w.directory.put(second.id(), new OrgLog.Device(second.id(), second.publicKey(), priya.key(),
-        Set.of("other-certificate-hash-0000000000000000000"), false, null));
-    List<String> leave = w.op(MEMBER_REMOVE, w.remove(priya, "left"), OrgSigner.of(second));
-    rule(Rule.UNVERIFIABLE, leave);
-    w.covered = w.entries.size();
-    w.append(leave);
-    assertThat(w.state.member(priya.key())).isFalse();
-  }
-
-  @Test
-  void aDeviceTheLogAttestsIsBoundWithoutAFreshCertificate() {
-    w.admit(alex, priya);
-    // The certificate member.add attested is this device's, though its provider's keys are gone.
-    w.directory.put(priya.device().id(), new OrgLog.Device(priya.device().id(), priya.device().publicKey(),
-        priya.key(), Set.of(priya.certificate()), false, null));
-    w.append(w.op(MEMBER_REMOVE, w.remove(priya, "left"), priya.signer()));
-  }
-
-  @Test
-  void anOperationThatIsntAMembersOwnNeedsABindingThatVerifies() {
-    w.admit(alex, priya);
-    w.admit(alex, sam);
-    w.append(w.op(TEAM_CREATE, w.team("tm_platform_01", "Platform"), alex.signer()));
-    w.append(w.op(TEAM_ADD, w.teamMember("tm_platform_01", priya, "admin"), alex.signer()));
-    DeviceKey second = priya.devices().get(1);
-    w.directory.put(second.id(), new OrgLog.Device(second.id(), second.publicKey(), priya.key(),
-        Set.of("other-certificate-hash-0000000000000000000"), false, null));
-    w.covered = Long.MAX_VALUE;
-    rule(Rule.UNVERIFIABLE, w.op(TEAM_ADD, w.teamMember("tm_platform_01", sam, "member"), OrgSigner.of(second)));
-    // A device that belongs to someone else is refused outright.
-    w.directory.put(second.id(), new OrgLog.Device(second.id(), second.publicKey(), sam.key(), Set.of(), true,
-        null));
-    rule(Rule.SIGNER, w.op(TEAM_ADD, w.teamMember("tm_platform_01", sam, "member"), OrgSigner.of(second)));
-  }
-
-  @Test
-  void aDeviceThisVerifierDoesntKnowCantBeVerified() {
-    w.admit(alex, priya);
-    rule(Rule.UNVERIFIABLE, w.op(MEMBER_REMOVE, w.remove(priya, "left"), priya.signer()));
-  }
-
   // --- Replays -------------------------------------------------------------------------------------------------
 
   @Test
   void aReplayGivesTheStateEveryAppendGaveAndStopsAtTheFirstBrokenEntry() {
     w.admit(alex, priya);
     w.append(w.op(TEAM_CREATE, w.team("tm_platform_01", "Platform"), alex.signer()));
-    OrgLog.Result full = OrgLog.replay(w.entries, w.ctx());
+    OrgLog.Result full = OrgLog.replay(w.entries);
     assertThat(full.valid()).isTrue();
     assertThat(full.state()).isEqualTo(w.state);
     assertThat(full.applied()).hasSize(w.entries.size());
     assertThat(full.applied().getFirst().signers()).containsExactly(alex.device().id());
+    assertThat(full.applied().getFirst().by()).containsExactly(new OrgLog.SignedBy(alex.device().id(), alex.key()));
 
-    OrgLog.Result head = OrgLog.replay(w.entries.subList(0, 2), w.ctx());
-    OrgLog.Result rest = OrgLog.extend(head.state(), w.entries.subList(2, w.entries.size()), w.ctx());
+    OrgLog.Result head = OrgLog.replay(w.entries.subList(0, 2));
+    OrgLog.Result rest = OrgLog.extend(head.state(), w.entries.subList(2, w.entries.size()));
     assertThat(rest.state()).isEqualTo(w.state);
 
     // Another entry at position 2 applies on its own, but the next one no longer follows it.
@@ -697,13 +767,13 @@ class OrgLogTest {
         "Other"), w.random);
     broken.set(2, new OrgEntry(third.seq(), third.prev(), third.at(),
         List.of(OrgOperation.sign(alex.signer(), other))));
-    OrgLog.Result stopped = OrgLog.replay(broken, w.ctx());
+    OrgLog.Result stopped = OrgLog.replay(broken);
     assertThat(stopped.valid()).isFalse();
     assertThat(stopped.refusal().seq()).isEqualTo(3);
     assertThat(stopped.refusal().rule()).isEqualTo(Rule.CHAIN);
     assertThat(stopped.state().seq()).isEqualTo(2);
     assertThat(stopped.state().teams()).containsOnlyKeys("tm_platform_09");
-    OrgLog.Result chain = OrgLog.replay(List.of(w.entries.get(0), w.entries.get(2)), w.ctx());
+    OrgLog.Result chain = OrgLog.replay(List.of(w.entries.get(0), w.entries.get(2)));
     assertThat(chain.valid()).isFalse();
     assertThat(chain.refusal().rule()).isEqualTo(Rule.CHAIN);
     assertThat(chain.state().seq()).isEqualTo(0);
@@ -716,8 +786,8 @@ class OrgLogTest {
     List<String> b = w.op(MEMBER_INVITE, w.invite(kim.address(), false, null, Duration.ofDays(7)), alex.signer());
     OrgEntry ea = w.next(a);
     OrgEntry eb = w.next(b);
-    assertThat(OrgLog.apply(w.state, ea, w.ctx()).state().seq()).isEqualTo(1);
-    assertThat(OrgLog.apply(w.state, eb, w.ctx()).state().seq()).isEqualTo(1);
+    assertThat(OrgLog.apply(w.state, ea).state().seq()).isEqualTo(1);
+    assertThat(OrgLog.apply(w.state, eb).state().seq()).isEqualTo(1);
     DeviceKey service = DeviceKey.generate(w.random);
     var pins = OrgCheckpoint.parseKeySet(OrgCheckpoint.keySet(List.of(service.publicKey())));
     var ca = OrgCheckpoint.verify(OrgCheckpoint.sign(OrgSigner.of(service), w.state.id(), 1, ea.hash(), w.now), pins);

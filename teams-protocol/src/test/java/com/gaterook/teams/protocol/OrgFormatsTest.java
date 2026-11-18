@@ -139,9 +139,26 @@ class OrgFormatsTest {
     twoWays.put("request", "jr_0123456789ab");
     assertThatThrownBy(() -> w.op(OrgOperation.Op.MEMBER_ADD, twoWays, alex.signer()))
         .hasMessageContaining("one invitation, request or offer");
-    ObjectNode unordered = w.designate(alex, null, null, Duration.ofDays(30), "serve", "relay");
+    ObjectNode unordered = w.designate(alex, null, 0, Duration.ofDays(30), "serve", "relay");
     assertThatThrownBy(() -> w.op(OrgOperation.Op.HOST_DESIGNATE, unordered, alex.signer()))
         .hasMessageContaining("roles");
+    // A device an operation attests is its id and its key, the id being the key's thumbprint; nothing less.
+    ObjectNode idOnly = w.designate(alex, null, 0, Duration.ofDays(30), "serve");
+    idOnly.put("device", alex.device().id());
+    assertThatThrownBy(() -> w.op(OrgOperation.Op.HOST_DESIGNATE, idOnly, alex.signer()))
+        .hasMessageContaining("device");
+    ObjectNode otherKey = w.designate(alex, null, 0, Duration.ofDays(30), "serve");
+    ((ObjectNode) otherKey.get("device")).set("jwk", EcKeys.jwk(alex.devices().get(1).publicKey()));
+    assertThatThrownBy(() -> w.op(OrgOperation.Op.HOST_DESIGNATE, otherKey, alex.signer()))
+        .hasMessageContaining("thumbprint");
+    ObjectNode noCertificate = w.designate(alex, null, 0, Duration.ofDays(30), "serve");
+    noCertificate.remove("certificate");
+    assertThatThrownBy(() -> w.op(OrgOperation.Op.HOST_DESIGNATE, noCertificate, alex.signer()))
+        .isInstanceOf(ProtocolException.class);
+    ObjectNode noDevice = w.add(alex, "request", "jr_0123456789ab", false);
+    noDevice.remove("device");
+    assertThatThrownBy(() -> w.op(OrgOperation.Op.MEMBER_ADD, noDevice, alex.signer()))
+        .hasMessageContaining("device");
     ObjectNode badAccount = w.fields();
     badAccount.set("account", OrgOperation.account("google", "entra:tenant:object"));
     assertThatThrownBy(() -> w.op(OrgOperation.Op.HOST_END, badAccount, alex.signer()))

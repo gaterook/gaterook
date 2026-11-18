@@ -4,16 +4,14 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
  * An organization's log for tests: people with devices, signing operations as GateRook does, and an append that
- * plays the Team Service, replaying each entry against the head before it keeps it.
+ * plays the Team Service, replaying each entry against the head before it keeps it. A person is admitted from their
+ * first device unless a test says otherwise, so the second one is a computer the log doesn't name.
  */
 final class OrgWorld {
 
@@ -41,6 +39,11 @@ final class OrgWorld {
       return OrgOperation.deviceSigner(devices.get(i).publicKey(), account, address, organization, certificate);
     }
 
+    /** The device as an operation names one it attests. */
+    ObjectNode deviceEntry(int i) {
+      return OrgOperation.device(devices.get(i).publicKey());
+    }
+
     ObjectNode accountJson() {
       return account.toJson();
     }
@@ -48,10 +51,8 @@ final class OrgWorld {
 
   final SecureRandom random;
   final List<OrgEntry> entries = new ArrayList<>();
-  final Map<String, OrgLog.Device> directory = new HashMap<>();
   OrgState state;
   Instant now = Instant.parse("2026-11-18T12:00:00Z");
-  long covered = -1;
 
   OrgWorld() {
     this(new SecureRandom());
@@ -79,19 +80,6 @@ final class OrgWorld {
     random.nextBytes(cert);
     return new Person(name, new OrgOperation.Account("google", "google:" + name + "-" + random.nextInt(1 << 30)),
         name + "@" + domain, domain, devices, B64.encode(cert));
-  }
-
-  /** Lets this verifier know the person's devices outside the root set, bound to their account. */
-  OrgWorld know(Person p, boolean verified) {
-    for (DeviceKey d : p.devices()) {
-      directory.put(d.id(), new OrgLog.Device(d.id(), d.publicKey(), p.key(), Set.of(p.certificate()), verified,
-          null));
-    }
-    return this;
-  }
-
-  OrgLog.Context ctx() {
-    return new OrgLog.Context(directory::get, covered, null);
   }
 
   // --- Operations ------------------------------------------------------------------------------------------------
@@ -138,7 +126,7 @@ final class OrgWorld {
   /** Appends as the service does: only when the entry applies. */
   OrgLog.Step append(List<String> jws) {
     OrgEntry e = next(jws);
-    OrgLog.Step step = OrgLog.apply(state, e, ctx());
+    OrgLog.Step step = OrgLog.apply(state, e);
     entries.add(e);
     state = step.state();
     return step;
@@ -152,7 +140,7 @@ final class OrgWorld {
   OrgLog.Refusal refused(OrgEntry e) {
     OrgState before = state;
     try {
-      OrgLog.apply(state, e, ctx());
+      OrgLog.apply(state, e);
     } catch (OrgLog.Refused r) {
       if (state != before) {
         throw new AssertionError("A refusal changed the state");
@@ -179,11 +167,17 @@ final class OrgWorld {
     return f;
   }
 
+  /** A member.add that admits {@code p} from their first device. */
   ObjectNode add(Person p, String way, String id, boolean external) {
+    return add(p, 0, way, id, external);
+  }
+
+  ObjectNode add(Person p, int device, String way, String id, boolean external) {
     ObjectNode f = fields();
     f.set("account", p.accountJson());
     f.put("address", p.address());
     f.put("external", external);
+    f.set("device", p.deviceEntry(device));
     f.put("certificate", p.certificate());
     f.put(way, id);
     return f;
@@ -219,14 +213,14 @@ final class OrgWorld {
     return f;
   }
 
-  ObjectNode designate(Person p, String team, String device, Duration lasts, String... roles) {
+  /** A designation of the person's computer number {@code device}. */
+  ObjectNode designate(Person p, String team, int device, Duration lasts, String... roles) {
     ObjectNode f = account(p);
     if (team != null) {
       f.put("team", team);
     }
-    if (device != null) {
-      f.put("device", device);
-    }
+    f.set("device", p.deviceEntry(device));
+    f.put("certificate", p.certificate());
     ArrayNode r = f.putArray("roles");
     for (String role : roles) {
       r.add(role);
