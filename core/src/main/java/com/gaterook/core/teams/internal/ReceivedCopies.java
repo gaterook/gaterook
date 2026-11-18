@@ -83,6 +83,7 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
   private final EndpointSnapshotService snapshots;
   private final ObjectProvider<EndpointTools> tools;
   private final ObjectProvider<com.gaterook.core.endpoints.DepartedTools> departed;
+  private final ObjectProvider<com.gaterook.core.teams.Proxies> proxies;
   private final TransactionTemplate tx;
   private final Clock clock;
   private final java.security.SecureRandom random = new java.security.SecureRandom();
@@ -99,8 +100,10 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
       ObjectProvider<EndpointService> endpoints, ObjectProvider<ConnectionService> connections,
       ObjectProvider<ConnectionConfigs> configs, ObjectProvider<SecretService> secrets,
       EndpointSnapshotService snapshots, ObjectProvider<EndpointTools> tools, PlatformTransactionManager transactions,
-      TeamEvents events, ObjectProvider<com.gaterook.core.endpoints.DepartedTools> departed, Clock clock) {
+      TeamEvents events, ObjectProvider<com.gaterook.core.endpoints.DepartedTools> departed,
+      ObjectProvider<com.gaterook.core.teams.Proxies> proxies, Clock clock) {
     this.tools = tools;
+    this.proxies = proxies;
     this.departed = departed;
     this.store = store;
     this.accounts = accounts;
@@ -158,8 +161,10 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     TeamCopyEntity c = row.get();
     String endpoint = c.endpointId() == null ? null : snapshots.get(c.endpointId()).map(EndpointSnapshot::slug)
         .orElse(null);
+    // Held as a host of what it was given for: this computer serves it to those clients (the host's rule, §6).
+    boolean hosted = proxies.getObject().hosts(g.orgId(), CopyLeases.team(g));
     return Optional.of(new TeamCopy.State(c.shareVersion(), c.hash(), c.appliedVersion(), endpoint, c.suspended(),
-        g.leaseUntil(), c.appliedVersion() != null && c.appliedVersion() < c.shareVersion()));
+        g.leaseUntil(), c.appliedVersion() != null && c.appliedVersion() < c.shareVersion(), hosted));
   }
 
   /**

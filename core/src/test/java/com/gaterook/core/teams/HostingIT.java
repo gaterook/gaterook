@@ -65,6 +65,8 @@ class HostingIT {
           && "ready".equals(r.state())), "the package to reach the host");
       ObjectNode shown = received.copyPreview(grant.id());
       received.addCopy(grant.id(), "alice-dev", shown.path("version").asLong(), shown.path("hash").asString());
+      assertThat(received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst().orElseThrow().copy()
+          .hosted()).as("held as a host: it serves the clients by remote access").isTrue();
 
       // The host serves it on by remote access only, to the organization it hosts.
       Shares hostShares = bob.bean(Shares.class);
