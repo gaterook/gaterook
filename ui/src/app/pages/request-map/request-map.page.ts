@@ -5,8 +5,8 @@ import { TeamsStore } from '../../core/stores/teams.store';
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { CallEvent, RequestMapData } from './request-map.data';
-import { MapNode, PERIODS, PeriodKey, chosenKeys, eventRoute, figures, routeRows, scoped, summary, weights } from './request-map-view';
-import { ScenePlace, SceneTile, layout } from './scene';
+import { MapNode, PERIODS, PeriodKey, chosenKeys, eventRoute, figures, hiddenNote, pictured, routeRows, scoped, summary, weights } from './request-map-view';
+import { ROW, ScenePlace, SceneTile, layout } from './scene';
 
 const SVG = 'http://www.w3.org/2000/svg';
 /** How long a request's light takes along one fibre, and how long a tile stays marked where one arrived. */
@@ -56,10 +56,12 @@ export class RequestMapPage {
   protected readonly flashed = signal<ReadonlySet<string>>(new Set());
 
   protected readonly model = computed(() => scoped(this.data.model(), this.endpoint()));
+  /** The callers that stand in the picture: all of them, or the busiest it has places for. */
+  private readonly standing = computed(() => pictured(this.model(), ROW.most));
   protected readonly scene = computed(() => {
     const model = this.model();
     return layout({
-      callers: model.callers.map((node) => ({ key: node.key, group: node.kind })),
+      callers: this.standing().map((node) => ({ key: node.key, group: node.kind })),
       services: model.services,
       remotes: model.remotes,
     });
@@ -85,13 +87,18 @@ export class RequestMapPage {
     return this.scene().remotes.map((place, index) => ({ place, node: model.remotes[index] }));
   });
   protected readonly callers = computed(() => {
-    const model = this.model();
-    return this.scene().callers.map((place, index) => ({ place, node: model.callers[index] }));
+    const standing = this.standing();
+    return this.scene().callers.map((place, index) => ({ place, node: standing[index] }));
+  });
+  /** What the picture has no place for, said under it; the table has everything. */
+  protected readonly hidden = computed(() => {
+    const scene = this.scene();
+    return hiddenNote({ callers: this.model().callers.length - scene.callers.length, services: scene.hidden.services, remotes: scene.hidden.remotes });
   });
   /** The overline under each group of callers: AI apps first, teammates second, or the one group there is. */
   protected readonly captions = computed(() => {
     const captions = this.scene().captions;
-    const first = this.model().callers[0]?.kind;
+    const first = this.standing()[0]?.kind;
     return {
       apps: first === 'app' ? captions.first : null,
       peers: first === 'peer' ? captions.first : captions.second,

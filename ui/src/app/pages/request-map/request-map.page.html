@@ -198,6 +198,9 @@
           }
         </div>
       </div>
+      @if (hidden(); as note) {
+        <p class="gw-text-caption gw-fg-muted" id="rm-hidden">{{ note }}</p>
+      }
     </section>
 
     <section class="gw-card" aria-labelledby="rm-detail-title" id="rm-detail">

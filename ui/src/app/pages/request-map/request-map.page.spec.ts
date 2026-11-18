@@ -224,6 +224,26 @@ describe('RequestMapPage', () => {
     expect(pulses(page).length).toBe(1);
   });
 
+  it('keeps the busiest callers in the picture and says how many it left to the table', async () => {
+    // Six more apps known by their requests: ten callers for seven places.
+    for (let i = 1; i <= 6; i++) world.routes.push(route({ client: `agent-${i}`, calls: i === 6 ? 30 : 1 }));
+    const page = await render();
+    const chips = [...page.querySelectorAll('.gw-scene__chip-name')].map(text);
+    expect(chips.length).toBe(7);
+    // The teammate who sent 14 requests stands, though seven AI apps come before teammates; one who sent nothing doesn't.
+    expect(chips).toContain('Priya Nair');
+    expect(chips).not.toContain('Jonas Weber');
+    expect(text(page.querySelector('#rm-hidden'))).toBe('Not in the picture: 3 callers with fewer requests. The table lists every route.');
+    // The sentence and the table still count everybody.
+    expect(text(page.querySelector('#rm-summary'))).toBe('In the last hour, 8 AI apps and 1 teammate sent 107 requests through this computer to 3 services. 1 request waits for you.');
+    expect(page.querySelectorAll('#rm-table-rows tr').length).toBe(11);
+  });
+
+  it('says nothing about the picture when everything is in it', async () => {
+    const page = await render();
+    expect(page.querySelector('#rm-hidden')).toBeNull();
+  });
+
   it('shows the routes as a table where the picture has no room', async () => {
     media((query) => query === NARROW);
     const page = await render();
