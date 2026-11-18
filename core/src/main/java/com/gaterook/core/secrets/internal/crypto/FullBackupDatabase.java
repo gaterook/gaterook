@@ -432,12 +432,13 @@ public final class FullBackupDatabase {
   }
 
   /**
-   * The tables that hold this home as a team device (docs/teams.md §4): its device key, its sign-in, what it shares
-   * and was granted, and its proxy roles. A restored home is a new device, so none of them comes back; the pins of
-   * other people's devices stay, since a device that was revoked must stay revoked.
+   * The tables that hold this home as a team device (docs/teams.md §4): its device key, its sign-in, what it shares,
+   * what it asked for and was granted with the catalogs of those grants, and its proxy roles. A restored home is a new
+   * device, so none of them comes back; the pins of other people's devices stay, since a device that was revoked must
+   * stay revoked.
    */
-  private static final List<String> TEAM_DEVICE_TABLES = List.of("team_grant", "team_share", "team_proxy",
-      "team_account", "team_device");
+  private static final List<String> TEAM_DEVICE_TABLES = List.of("team_catalog", "team_request", "team_grant",
+      "team_share", "team_proxy", "team_account", "team_device");
 
   private static void removeTeamDevice(Connection c) throws SQLException {
     for (String table : TEAM_DEVICE_TABLES) {

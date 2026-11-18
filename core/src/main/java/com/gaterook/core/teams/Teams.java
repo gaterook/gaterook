@@ -37,8 +37,11 @@ public class Teams {
   /** What the Teams page shows first. */
   public record Status(List<String> providers, Account account, ThisDevice device) {}
 
-  /** One sign-in: {@code waiting}, {@code signed-in}, {@code failed}, {@code cancelled} or {@code expired}. */
-  public record SignIn(String id, String state, String provider, String message, String email) {}
+  /**
+   * One sign-in, or one confirmation of the signed-in person ({@code kind} {@code confirm}): {@code waiting},
+   * {@code signed-in} ({@code confirmed} for a confirmation), {@code failed}, {@code cancelled} or {@code expired}.
+   */
+  public record SignIn(String id, String state, String provider, String message, String email, String kind) {}
 
   /** A device of the signed-in account. */
   public record Device(String id, String name, String platform, String appVersion, String state, Instant createdAt,
@@ -166,8 +169,8 @@ public class Teams {
     };
   }
 
-  private static SignIn signIn(TeamSignIns.View v) {
-    return new SignIn(v.id(), v.state(), v.provider(), v.message(), v.email());
+  static SignIn signIn(TeamSignIns.View v) {
+    return new SignIn(v.id(), v.state(), v.provider(), v.message(), v.email(), v.kind());
   }
 
   /** For tests and diagnostics: whether an account is signed in. */

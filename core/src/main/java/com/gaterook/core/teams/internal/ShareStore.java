@@ -90,6 +90,15 @@ public class ShareStore {
     });
   }
 
+  /** Deletes a grant row: a received share that ended and that its person dismissed. */
+  public void delete(TeamGrantEntity row) {
+    writes.run(() -> {
+      if (grants.existsById(row.id())) {
+        grants.deleteById(row.id());
+      }
+    });
+  }
+
   public Optional<TeamGrantEntity> grant(String id) {
     return id == null ? Optional.empty() : grants.findById(id).filter(this::verified);
   }
@@ -240,6 +249,10 @@ public class ShareStore {
     f.put("connectionId", g.connectionId());
     f.put("createdAt", g.createdAt().getEpochSecond());
     f.put("revokedAt", g.revokedAt() == null ? null : g.revokedAt().getEpochSecond());
+    // Signed only when set, so grants signed before the column existed still verify.
+    if (g.endReason() != null) {
+      f.put("endReason", g.endReason());
+    }
     return f;
   }
 }

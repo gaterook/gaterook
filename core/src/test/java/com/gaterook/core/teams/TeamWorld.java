@@ -69,6 +69,8 @@ final class TeamWorld implements AutoCloseable {
   final Map<String, ArrayNode> requests = new ConcurrentHashMap<>();
   final Map<String, String> approvals = new ConcurrentHashMap<>();
   final List<String> revocations = new CopyOnWriteArrayList<>();
+  /** The signed revocations as they were posted. */
+  final List<String> revocationStatements = new CopyOnWriteArrayList<>();
   final Map<String, ObjectNode> proxies = new ConcurrentHashMap<>();
   final Map<String, ObjectNode> enrollCertificates = new ConcurrentHashMap<>();
   /** The organization's members: the service's account id of each, and the identity provider's key behind it. */
@@ -85,6 +87,18 @@ final class TeamWorld implements AutoCloseable {
   final java.util.concurrent.atomic.AtomicInteger revalidations = new java.util.concurrent.atomic.AtomicInteger();
   /** The organization's name as the Team Service reports it: nothing vouches for it. */
   volatile String orgName = "Acme";
+  /** Each enrolled device's account (the identity provider's key) and the address its provider vouched for. */
+  final Map<String, String> accountOfDevice = new ConcurrentHashMap<>();
+  final Map<String, String> addressOfAccount = new ConcurrentHashMap<>();
+  /** Invitations by id: {@code {id, share, address, state}}; made when a share is offered. */
+  final Map<String, ObjectNode> invitations = new ConcurrentHashMap<>();
+  /** The device that offered each share. */
+  final Map<String, String> originOfShare = new ConcurrentHashMap<>();
+  /** Grants the service no longer serves, with the state it reports for them ({@code revoked}, {@code ended}). */
+  final Map<String, String> endedGrants = new ConcurrentHashMap<>();
+  /** What the service answers instead of taking an acceptance, when set: a problem code. */
+  volatile String refuseAcceptance;
+  private final java.util.concurrent.atomic.AtomicInteger invitationIds = new java.util.concurrent.atomic.AtomicInteger();
   final SecureRandom random = new SecureRandom();
   private final HttpClient browser = HttpClient.newHttpClient();
   private final KeyPair rsa;
@@ -137,6 +151,28 @@ final class TeamWorld implements AutoCloseable {
         + URLEncoder.encode(q.get("state"), StandardCharsets.UTF_8))).build(), HttpResponse.BodyHandlers.ofString());
     members.put("ac_test_" + sub, "test:" + sub);
     return teams.signIn(s.id());
+  }
+
+  /**
+   * The browser's part of a confirmation the signed-in person started (accepting a share): {@code sub} confirms at
+   * the identity provider, which commits to the device key through the nonce.
+   */
+  Teams.SignIn confirm(TestCore core, String sub, Teams.SignIn flow) throws Exception {
+    subject = sub;
+    Teams teams = core.bean(Teams.class);
+    Map<String, String> q = LoopbackCallback.query(URI.create(teams.signInPage(flow.id())).getRawQuery());
+    nonce = q.get("nonce");
+    codeChallenge = q.get("code_challenge");
+    browser.send(HttpRequest.newBuilder(URI.create(q.get("redirect_uri") + "?code=code-" + sub + "&state="
+        + URLEncoder.encode(q.get("state"), StandardCharsets.UTF_8))).build(), HttpResponse.BodyHandlers.ofString());
+    return teams.signIn(flow.id());
+  }
+
+  /** The id of the invitation of {@code address} to {@code share}. */
+  String invitation(String share, String address) {
+    return invitations.values().stream().filter(i -> share.equals(i.path("share").asString())
+        && address.equals(i.path("address").asString())).map(i -> i.path("id").asString()).findFirst()
+        .orElseThrow(() -> new AssertionError("No invitation of " + address + " to " + share));
   }
 
   /** An {@code accept} certificate of {@code key} for {@code sub}@acme.test, made for request {@code ctx}. */
@@ -240,6 +276,12 @@ final class TeamWorld implements AutoCloseable {
         throw new IllegalStateException("DPoP key isn't the certificate's device key");
       }
       deviceKeys.put(v.deviceId(), v.deviceKey());
+      accountOfDevice.put(v.deviceId(), v.identity().accountKey());
+      if (v.identity().email() != null) {
+        addressOfAccount.put(v.identity().accountKey(), v.identity().email());
+      }
+      // The certificate a counterpart of a share, a request or a grant may read.
+      enrollCertificates.put(v.deviceId(), (ObjectNode) body.get("certificate").deepCopy());
       ObjectNode answer = TeamsJson.object();
       answer.set("session", tokens());
       answer.set("account", TeamsJson.object().put("id", "ac_" + v.identity().accountKey().replace(":", "_"))
@@ -270,13 +312,106 @@ final class TeamWorld implements AutoCloseable {
       return json(401, TeamsJson.object().put("code", "revalidation-required").put("title", "Revalidation required")
           .put("detail", "The identity provider has to vouch for this account again."));
     }
-    String caller = "test:" + subject;
+    // Who calls is the account of the device whose key signed the proof, as at the Team Service.
+    String caller = accountOfDevice.getOrDefault(proof.jkt(), "test:" + subject);
     if (method.equals("POST") && target.equals("/v1/shares")) {
       JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
       Statements.Statement offer = Statements.verify(body.get("offer").asString(), Statements.Type.OFFER,
           id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
-      offers.put(offer.payload().get("share").asString(), offer.jws());
-      return json(201, TeamsJson.object().put("id", offer.payload().get("share").asString()));
+      String share = offer.payload().get("share").asString();
+      offers.put(share, offer.jws());
+      originOfShare.put(share, proof.jkt());
+      for (JsonNode invitee : offer.payload().path("invitees")) {
+        String id = String.format("inv_%012d", invitationIds.incrementAndGet());
+        invitations.put(id, TeamsJson.object().put("id", id).put("share", share)
+            .put("address", invitee.path("address").asString()).put("external", invitee.path("external").asBoolean())
+            .put("state", "sent").put("emailState", "sent")
+            .put("expiresAt", Instant.now().plus(Duration.ofDays(14)).toString()));
+      }
+      return json(201, TeamsJson.object().put("id", share));
+    }
+    if (method.equals("GET") && target.equals("/v1/shares?role=recipient")) {
+      String address = addressOfAccount.get(caller);
+      ArrayNode list = TeamsJson.MAPPER.createArrayNode();
+      for (Map.Entry<String, String> offer : offers.entrySet()) {
+        ArrayNode own = TeamsJson.MAPPER.createArrayNode();
+        invitations.values().stream().filter(i -> offer.getKey().equals(i.path("share").asString())
+            && i.path("address").asString().equals(address)).forEach(own::add);
+        if (own.isEmpty()) {
+          continue;
+        }
+        ObjectNode payload = TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(offer.getValue(), 16384)
+            .payload(), 16384, "offer");
+        ObjectNode view = TeamsJson.object().put("id", offer.getKey()).put("org", payload.get("org").asString())
+            .put("mode", payload.get("mode").asString()).put("env", payload.get("env").asString())
+            .put("title", payload.get("title").asString()).put("originDevice", originOfShare.get(offer.getKey()))
+            .put("state", "active").put("offer", offer.getValue());
+        view.set("invitations", own);
+        list.add(view);
+      }
+      return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
+          .body(list.toString()).build();
+    }
+    if (method.equals("POST") && target.matches("/v1/invitations/inv_[a-z0-9]{12}/acceptance")) {
+      String problem = refuseAcceptance;
+      if (problem != null) {
+        return json(409, TeamsJson.object().put("code", problem).put("title", "Refused").put("detail",
+            "The Team Service refused the acceptance (" + problem + ")."));
+      }
+      ObjectNode invitation = invitations.get(target.split("/")[3]);
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      // As the service checks an acceptance: the calling device signed the request, and the certificate was made
+      // for that request by the same device for the calling account.
+      Statements.Statement request = Statements.verify(body.get("request").asString(),
+          Statements.Type.ACCESS_REQUEST, id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
+      ObjectNode p = request.payload();
+      String requestId = p.path("request").asString("");
+      DeviceCertificates.Verified v = DeviceCertificates.verify(DeviceCertificates.Certificate.fromJson(
+          body.get("certificate")), List.of(new IdentityProvider.Fixed("test", ISSUER, CLIENT,
+              URI.create(idp.url("/jwks").toString()))), keySource(),
+          new DeviceCertificates.Expectation(Cic.Purpose.ACCEPT, requestId, Duration.ofMinutes(15)),
+          Clock.systemUTC());
+      if (invitation == null || !requestId.matches("req_[a-z0-9]{12}") || !v.deviceId().equals(proof.jkt())
+          || !v.identity().accountKey().equals(caller)
+          || !invitation.path("share").asString().equals(p.path("share").asString(""))
+          || !invitation.path("id").asString().equals(p.path("invitation").asString(""))
+          || !invitation.path("address").asString().equals(p.path("address").asString(""))
+          || !caller.equals(p.path("account").asString("")) || !proof.jkt().equals(p.path("device").asString(""))
+          || !v.hash().equals(p.path("certificate").asString(""))
+          || !v.identity().vouchesFor(invitation.path("address").asString())) {
+        throw new IllegalStateException("The access request doesn't name this invitation, address, account, "
+            + "device and certificate");
+      }
+      invitation.put("state", "accepted");
+      ObjectNode entry = TeamsJson.object().put("id", requestId).put("invitation", invitation.path("id").asString())
+          .put("share", invitation.path("share").asString()).put("request", request.jws()).put("state", "pending");
+      entry.set("certificate", body.get("certificate").deepCopy());
+      requests.computeIfAbsent(invitation.path("share").asString(), k -> TeamsJson.MAPPER.createArrayNode())
+          .add(entry);
+      return json(201, entry);
+    }
+    if (method.equals("POST") && target.matches("/v1/invitations/inv_[a-z0-9]{12}/decline")) {
+      ObjectNode invitation = invitations.get(target.split("/")[3]);
+      if (invitation == null) {
+        return json(404, TeamsJson.object().put("code", "not-found").put("title", "Not found"));
+      }
+      invitation.put("state", "declined");
+      return new MockResponse.Builder().code(204).build();
+    }
+    if (method.equals("GET") && target.equals("/v1/grants?role=recipient")) {
+      ArrayNode list = TeamsJson.MAPPER.createArrayNode();
+      approvals.forEach((grant, jws) -> {
+        ObjectNode p = TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(jws, 16384).payload(), 16384,
+            "approval");
+        if (caller.equals(p.path("recipient").path("account").asString(""))) {
+          list.add(TeamsJson.object().put("id", grant).put("share", p.path("share").asString())
+              .put("request", p.path("request").asString()).put("recipientAccount", caller)
+              .put("recipientDevice", p.path("recipient").path("device").asString()).put("approval", jws)
+              .put("version", p.path("version").asLong()).put("state", endedGrants.getOrDefault(grant, "live")));
+        }
+      });
+      return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
+          .body(list.toString()).build();
     }
     if (method.equals("GET") && target.matches("/v1/shares/sh_[A-Za-z0-9_-]{22}/requests(\\?state=pending)?")) {
       ArrayNode all = requests.getOrDefault(target.split("[/?]")[3], TeamsJson.MAPPER.createArrayNode());
@@ -299,6 +434,11 @@ final class TeamWorld implements AutoCloseable {
         throw new IllegalStateException("bad approval");
       }
       approvals.put(grant, approval.jws());
+      requests.values().forEach(list -> list.forEach(x -> {
+        if (approval.payload().get("request").asString().equals(x.path("id").asString())) {
+          ((ObjectNode) x).put("state", "approved");
+        }
+      }));
       return json(201, TeamsJson.object().put("id", grant));
     }
     if (method.equals("POST") && target.equals("/v1/revocations")) {
@@ -314,6 +454,17 @@ final class TeamWorld implements AutoCloseable {
         throw new IllegalStateException("A revocation gives its reason as a code");
       }
       revocations.add(all ? revocation.payload().get("share").asString() : grants.get(0).asString());
+      String revoked = revocation.payload().get("share").asString();
+      approvals.forEach((grant, jws) -> {
+        boolean named = all ? jws.equals(approvals.get(grant)) && revoked.equals(TeamsJson.parseObject(
+            com.gaterook.teams.protocol.Jws.parse(jws, 16384).payload(), 16384, "approval").path("share").asString())
+            : java.util.stream.StreamSupport.stream(grants.spliterator(), false).anyMatch(g -> grant.equals(
+                g.asString()));
+        if (named) {
+          endedGrants.put(grant, "revoked");
+        }
+      });
+      revocationStatements.add(revocation.jws());
       return new MockResponse.Builder().code(204).build();
     }
     if (method.equals("DELETE") && target.matches("/v1/orgs/" + ORG + "/members/ac_[A-Za-z0-9_]+")) {

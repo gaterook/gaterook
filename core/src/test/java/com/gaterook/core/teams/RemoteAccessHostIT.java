@@ -92,6 +92,11 @@ class RemoteAccessHostIT {
       Shares.Grant grant = approve(core, share.id(), "req_bob000000001");
       assertThat(grant.id()).matches("gr_[A-Za-z0-9_-]{22}");
       assertThatThrownBy(() -> shares.approve(share.id(), "req_bob000000001", fromBob.device(), fromBob.email()))
+          .as("an approved request waits no more").isInstanceOf(ProblemException.class)
+          .hasMessageContaining("isn't waiting any more");
+      // Even a service that still lists it as waiting gets no second approval.
+      world.requests.get(share.id()).forEach(x -> ((ObjectNode) x).put("state", "pending"));
+      assertThatThrownBy(() -> shares.approve(share.id(), "req_bob000000001", fromBob.device(), fromBob.email()))
           .as("a request is approved once").isInstanceOf(ProblemException.class)
           .hasMessageContaining("approved before");
       String hostDevice = core.bean(Teams.class).status().device().id();
