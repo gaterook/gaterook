@@ -76,6 +76,7 @@ public class RemoteSessions implements DisposableBean {
 
   private final ReceivedGrants grants;
   private final PeerCatalogs catalogs;
+  private final OrgLogs logs;
   private final TeamPins pins;
   private final TeamAccounts accounts;
   private final Clock clock;
@@ -90,7 +91,8 @@ public class RemoteSessions implements DisposableBean {
   private ScheduledExecutorService sweeper;
 
   public RemoteSessions(ReceivedGrants grants, PeerCatalogs catalogs, TeamPins pins, TeamAccounts accounts,
-      Clock clock) {
+      OrgLogs logs, Clock clock) {
+    this.logs = logs;
     this.grants = grants;
     this.catalogs = catalogs;
     this.pins = pins;
@@ -227,9 +229,17 @@ public class RemoteSessions implements DisposableBean {
   // ── Internals ──────────────────────────────────────────────────────────────────────────────────────────────
 
   private TeamGrantEntity usable(String grantId) {
-    return grants.usable(grantId).orElseThrow(() -> new PeerUnavailable(accounts.active() ? "grant-ended"
-        : "signed-out", accounts.active() ? "This share is no longer shared with you."
-        : "Sign in to GateRook Teams to use what teammates share with you."));
+    return grants.usable(grantId).orElseThrow(() -> {
+      if (!accounts.active()) {
+        return new PeerUnavailable("signed-out", "Sign in to GateRook Teams to use what teammates share with you.");
+      }
+      if (grants.unverified(grantId)) {
+        // The share stands; what this home can't do is vouch for who is in its organization.
+        return new PeerUnavailable("org-unverified", "This computer can't verify the history of this share's "
+            + "organization right now, so nothing of it is used. Open Teams to see what is wrong.");
+      }
+      return new PeerUnavailable("grant-ended", "This share is no longer shared with you.");
+    });
   }
 
   /** The open session of {@code grant}, opened now when there is none; one caller opens, the others wait for it. */
@@ -339,10 +349,10 @@ public class RemoteSessions implements DisposableBean {
     PeerCarrier.Channel channel = c.open(grant, timeout);
     PeerSession s;
     try {
-      s = PeerSession.initiate(new Gsp.Params(accounts.key(), null, channel.session(), grant.id(),
+      s = PeerSession.initiate(logs.showing(new Gsp.Params(accounts.key(), null, channel.session(), grant.id(),
           Gsp.Purpose.REMOTE, grant.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
               new ProtocolException("unknown-device", "The host's device isn't pinned here")), channel.localDtls(),
-          channel.remoteDtls(), random), channel.link());
+          channel.remoteDtls(), random), grant.orgId()), channel.link());
       s.onNotice(notice -> noticed(grant, notice));
     } catch (RuntimeException e) {
       channel.link().close("The peer session couldn't start");
@@ -355,6 +365,13 @@ public class RemoteSessions implements DisposableBean {
       // The other end didn't prove the pinned device's key, or refused the session (the grant isn't live there).
       throw new PeerUnavailable("host-offline", who(grant) + "'s GateRook didn't accept the connection: "
           + e.getMessage());
+    }
+    // The host showed how far it verified the organization's history (docs/teams.md §10). When it is ahead, this
+    // home reads the log before it calls; a host that holds another history is asked for nothing.
+    if (logs.meet(grant.orgId(), s.peerHead()).apart()) {
+      s.close("The two computers hold different histories of the organization");
+      throw new PeerUnavailable("org-unverified", "This computer and " + who(grant) + "'s hold different histories "
+          + "of the organization, so nothing of it is used. Open Teams to see what is wrong.");
     }
     return new Carried(s, channel.renewBy());
   }

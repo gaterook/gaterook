@@ -59,6 +59,8 @@ final class FakeOrgLogs {
   volatile int page = 500;
   /** The time the service puts on entries and checkpoints; {@code null}: now. */
   volatile Instant time;
+  /** The time the service puts on the checkpoints it signs; {@code null}: the time of its entries. */
+  volatile Instant checkpointTime;
   /** While set, the service shows this head of the organization and nothing after it: it withholds. */
   final Map<String, Long> withheld = new ConcurrentHashMap<>();
   /** While set, the service shows this other history of the organization from a position on. */
@@ -220,7 +222,8 @@ final class FakeOrgLogs {
   }
 
   String checkpoint(String orgId, long seq, String hash) {
-    return OrgCheckpoint.sign(OrgSigner.of(checkpointKey), orgId, seq, hash, now());
+    Instant at = checkpointTime;
+    return OrgCheckpoint.sign(OrgSigner.of(checkpointKey), orgId, seq, hash, at == null ? now() : at);
   }
 
   // ── Routes ───────────────────────────────────────────────────────────────────────────────────────────────────

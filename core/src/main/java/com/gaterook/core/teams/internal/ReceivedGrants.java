@@ -125,6 +125,15 @@ public class ReceivedGrants {
   }
 
   /**
+   * Whether {@code grantId} is a live grant of this home that it can't use only because it holds no history of the
+   * share's organization that it trusts: the history forked, broke a rule, or was never read here.
+   */
+  public boolean unverified(String grantId) {
+    return store.grant(grantId).filter(g -> "recipient".equals(g.role()) && "live".equals(g.state())
+        && clock.instant().isBefore(g.expiresAt()) && logs.trusted(g.orgId()).isEmpty()).isPresent();
+  }
+
+  /**
    * Whether the computer this grant comes from may serve it, by the organization's history as this home verified
    * it (docs/teams.md §6, §11): an admin's computer, or the very computer the history attests as a host of the
    * share's team or organization. A history this home doesn't hold, or no longer trusts, vouches for nobody.

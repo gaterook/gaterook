@@ -389,7 +389,7 @@ class PeerEndpointIT {
   // ── Helpers ────────────────────────────────────────────────────────────────────────────────────────────────
 
   /** Alice shares stage-share with bob, bob accepts, alice approves, bob takes the grant; returns its id. */
-  private static String shared(TeamWorld world, TestCore host, TestCore bob, String approvals) throws Exception {
+  static String shared(TeamWorld world, TestCore host, TestCore bob, String approvals) throws Exception {
     world.signIn(host, "alice");
     TeamFixtures.endpoint(host, "stage-share", "stage-db");
     Shares.Share share = TeamFixtures.share(host, "stage-share", "stage-db", "Stage analytics", "bob@acme.test",
@@ -450,7 +450,7 @@ class PeerEndpointIT {
     }
   }
 
-  private static PlaygroundService.CallResult call(TestCore core, String slug, String tool, String hostConnection,
+  static PlaygroundService.CallResult call(TestCore core, String slug, String tool, String hostConnection,
       String sql) {
     ObjectNode args = TeamsJson.object().put("host_connection", hostConnection).put("sql", sql);
     return core.bean(PlaygroundService.class).call(slug, tool, args, PlaygroundService.LEGACY);

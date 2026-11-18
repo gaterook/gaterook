@@ -45,6 +45,7 @@ public class PeerSessions implements DisposableBean {
   private final TeamAccounts accounts;
   private final PeerIngress ingress;
   private final Reconfirmations reconfirmations;
+  private final OrgLogs logs;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private final Map<String, List<PeerSession>> byGrant = new ConcurrentHashMap<>();
@@ -53,8 +54,9 @@ public class PeerSessions implements DisposableBean {
   private ScheduledExecutorService sweeper;
 
   public PeerSessions(ShareStore store, TeamPins pins, TeamAccounts accounts, PeerIngress ingress,
-      Reconfirmations reconfirmations, Clock clock) {
+      Reconfirmations reconfirmations, OrgLogs logs, Clock clock) {
     this.reconfirmations = reconfirmations;
+    this.logs = logs;
     this.store = store;
     this.pins = pins;
     this.accounts = accounts;
@@ -77,11 +79,18 @@ public class PeerSessions implements DisposableBean {
     // A recipient who confirmed who they are since their pin was made is known so before the first call: the gate
     // reads the pin, which this updates from the Team Service when it is too old.
     reconfirmations.atSessionStart(g);
-    Gsp.Params params = new Gsp.Params(accounts.key(), null, session, g.id(), Gsp.Purpose.REMOTE,
+    // Both sides show how far they verified the organization's history (docs/teams.md §10). A teammate who is
+    // ahead makes this home read the log before it serves; one who holds another history is served nothing.
+    Gsp.Params params = logs.showing(new Gsp.Params(accounts.key(), null, session, g.id(), Gsp.Purpose.REMOTE,
         g.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
             new ProtocolException("unknown-device", "The other device isn't pinned here")), localDtls, remoteDtls,
-        random);
-    PeerSession s = PeerSession.respond(params, link, ingress::handle);
+        random), g.orgId());
+    java.util.concurrent.atomic.AtomicReference<OrgLogs.Met> met = new java.util.concurrent.atomic.AtomicReference<>(
+        OrgLogs.Met.NOTHING);
+    PeerSession s = PeerSession.respond(params, link, (grant, message) -> met.get().apart()
+        ? PeerIngress.error(message.path("id").asLong(0), "org-unverified", "This computer and yours hold different "
+            + "histories of the organization.") : ingress.handle(grant, message),
+        opened -> met.set(logs.meet(g.orgId(), opened.peerHead())));
     // Registered under the map's own lock for the grant, so an ending that takes the grant's sessions away at the
     // same moment either sees this one or finds the grant ended below.
     boolean[] full = new boolean[1];

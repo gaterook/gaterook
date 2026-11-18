@@ -92,7 +92,8 @@ class OrgLogsIT {
       assertThat(state.companyCode()).isEqualTo(OrgIds.companyCode(world.logs.org(org).entries.getFirst().hash()));
       assertThat(logs.fresh(org, Duration.ofMinutes(5))).isTrue();
       assertThat(logs.entries(org)).hasSize(1);
-      assertThat(logs.head(org)).contains(new OrgLogs.Head(org, 0, state.head()));
+      assertThat(logs.shown(org)).as("what a peer is shown: the head, with the service's checkpoint of it")
+          .contains(new com.gaterook.teams.protocol.Gsp.Head(org, 0, state.head(), logs.checkpoint(org).orElseThrow()));
       // The checkpoint it keeps is one a pinned key signed, of the head it verified.
       OrgCheckpoint.Checkpoint kept = OrgCheckpoint.verify(logs.checkpoint(org).orElseThrow(),
           Map.of(world.logs.pin(), world.logs.checkpointKey.publicKey()));

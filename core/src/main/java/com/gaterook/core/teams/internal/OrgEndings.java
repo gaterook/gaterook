@@ -71,10 +71,20 @@ public class OrgEndings {
   /**
    * Whether this home may serve under a share of {@code org} now: it trusts the organization's history, and
    * verified it up to a checkpoint the Team Service signed within the last 24 hours for a production share and
-   * seven days otherwise, or a peer showed the same head a moment ago.
+   * seven days otherwise. The checkpoint may have come from the service, or from a teammate's computer that showed
+   * the same head in a handshake ({@link OrgLogs#meet}): either way the service signed it. Before an old log
+   * refuses anybody it is read once more.
    */
   public boolean verified(String org, String env) {
-    return logs.fresh(org, "prod".equals(env) ? FRESH_PRODUCTION : FRESH);
+    Duration within = "prod".equals(env) ? FRESH_PRODUCTION : FRESH;
+    if (logs.fresh(org, within)) {
+      return true;
+    }
+    if (logs.trusted(org).isEmpty()) {
+      return false;
+    }
+    logs.refresh(org, REREAD);
+    return logs.fresh(org, within);
   }
 
   /**

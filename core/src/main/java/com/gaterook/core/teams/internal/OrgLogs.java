@@ -6,6 +6,7 @@ import com.gaterook.core.teams.internal.persistence.TeamOrgEntity;
 import com.gaterook.core.teams.internal.persistence.TeamOrgEntryEntity;
 import com.gaterook.core.teams.internal.persistence.TeamOrgEntryRepository;
 import com.gaterook.core.teams.internal.persistence.TeamOrgRepository;
+import com.gaterook.teams.protocol.Gsp;
 import com.gaterook.teams.protocol.Jcs;
 import com.gaterook.teams.protocol.OrgCheckpoint;
 import com.gaterook.teams.protocol.OrgEntry;
@@ -77,8 +78,30 @@ public class OrgLogs {
     }
   }
 
-  /** The head of an organization as this home verified it: what two peers compare. */
-  public record Head(String org, long seq, String hash) {}
+  /** How this home's history of an organization stands beside the one a peer showed in a handshake. */
+  public enum Met {
+    /** Nothing to compare: the peer showed no head, or this home holds no history of the organization it trusts. */
+    NOTHING(false),
+    /** One history, as far as the older of the two reaches. */
+    SAME(false),
+    /** The peer is ahead, and the Team Service gives this home nothing newer. */
+    BEHIND(false),
+    /** Another entry at one position, which the peer didn't prove with a checkpoint of the Team Service. */
+    DIFFERENT(true),
+    /** Another entry at one position under the Team Service's own signature: the log forked. */
+    FORK(true);
+
+    private final boolean apart;
+
+    Met(boolean apart) {
+      this.apart = apart;
+    }
+
+    /** Whether the two sides hold different histories: nothing of the organization passes between them. */
+    public boolean apart() {
+      return apart;
+    }
+  }
 
   static final String TABLE = "team_org";
   static final String ENTRY_TABLE = "team_org_entry";
@@ -150,9 +173,18 @@ public class OrgLogs {
     return orgs.findById(org).filter(this::verified).isPresent();
   }
 
-  /** The head this home verified, for a peer to compare. */
-  public Optional<Head> head(String org) {
-    return followed(org).map(f -> new Head(org, f.state().seq(), f.state().head()));
+  /**
+   * What this home shows a peer in a handshake (docs/teams.md §10): the head it verified, with the Team Service's
+   * checkpoint of it. Empty while it holds no history of the organization that it trusts.
+   */
+  public Optional<Gsp.Head> shown(String org) {
+    return orgs.findById(org).filter(this::verified).filter(r -> r.problem() == null && r.seq() >= 0)
+        .map(r -> new Gsp.Head(org, r.seq(), r.head(), r.checkpoint()));
+  }
+
+  /** {@code params} of a session of a share of {@code org}, with the head this home shows. */
+  public Gsp.Params showing(Gsp.Params params, String org) {
+    return shown(org).map(params::withHead).orElse(params);
   }
 
   /** The hash of the entry at {@code seq} as this home verified it, or empty. */
@@ -431,53 +463,108 @@ public class OrgLogs {
   }
 
   /**
-   * A peer showed its head of an organization this home follows (docs/teams.md §10). An older head here is read
-   * again; two hashes at one position are a fork, kept with both sides' checkpoints.
-   *
-   * @param theirCheckpoint the peer's checkpoint of its head, or {@code null}
-   * @return whether the two sides hold one history as far as the older one reaches
+   * A peer showed its head of an organization in a handshake (docs/teams.md §10, §11). When the peer is ahead, this
+   * home reads the log again before anything else. Where both hold an entry at the peer's position, the two hashes
+   * must be one: another hash that the peer proves with a checkpoint of the Team Service is a fork, kept with both
+   * checkpoints, and stops the organization here; one it doesn't prove only keeps the two sides apart, so that no
+   * member's computer can stop an organization by what it says. A checkpoint of this home's own head that is newer
+   * than the one it holds is kept: the service stated that head at that time, whoever carried the statement.
    */
-  public boolean compare(Head theirs, String theirCheckpoint) {
-    Followed mine = followed(theirs.org()).orElse(null);
-    if (mine == null) {
-      return false;
+  public Met meet(String org, Gsp.Head theirs) {
+    if (theirs == null || !theirs.org().equals(org)) {
+      return Met.NOTHING;
     }
+    Followed mine = followed(org).orElse(null);
+    if (mine == null || !mine.trusted()) {
+      return Met.NOTHING;
+    }
+    OrgCheckpoint.Checkpoint stated = stated(theirs);
     if (mine.state().seq() < theirs.seq()) {
       try {
-        mine = sync(theirs.org());
+        mine = sync(org);
       } catch (RuntimeException e) {
-        log.debug("The log of {} wasn't read after a peer showed a newer head: {}", theirs.org(), e.toString());
+        log.debug("The log of {} wasn't read after a peer showed a newer head: {}", org, e.toString());
+      }
+      if (!mine.trusted()) {
+        return Met.NOTHING;
       }
     }
     if (mine.state().seq() < theirs.seq()) {
-      // The peer is ahead and the service gives this home nothing newer: nothing to compare yet.
-      return mine.trusted();
+      if (stated != null) {
+        log.info("A peer holds entry {} of {} under the Team Service's checkpoint; the service shows this "
+            + "computer nothing after entry {}", theirs.seq(), org, mine.state().seq());
+      }
+      return Met.BEHIND;
     }
-    String here = mine.state().seq() == theirs.seq() ? mine.state().head()
-        : hashAt(theirs.org(), theirs.seq()).orElse(null);
-    if (here != null && here.equals(theirs.hash())) {
-      return mine.trusted();
+    boolean level = mine.state().seq() == theirs.seq();
+    String here = level ? mine.state().head() : hashAt(org, theirs.seq()).orElse(null);
+    if (here == null) {
+      // An entry this home kept no longer verifies: its own copy says nothing about the peer's.
+      return Met.NOTHING;
     }
-    ReentrantLock lock = lock(theirs.org());
+    if (here.equals(theirs.hash())) {
+      if (level && stated != null) {
+        keep(org, stated);
+      }
+      return Met.SAME;
+    }
+    if (stated == null) {
+      log.warn("A peer showed another entry {} of {} than this computer verified, without a checkpoint that "
+          + "proves it", theirs.seq(), org);
+      return Met.DIFFERENT;
+    }
+    ReentrantLock lock = lock(org);
     lock.lock();
     try {
-      TeamOrgEntity row = orgs.findById(theirs.org()).filter(this::verified).orElse(null);
-      if (row != null && row.problem() == null) {
+      TeamOrgEntity row = orgs.findById(org).filter(this::verified).orElse(null);
+      OrgState state = row == null ? null : load(row).orElse(null);
+      if (state != null && row.problem() == null) {
         ObjectNode proof = TeamsJson.object();
         proof.put("ours", row.checkpoint());
         proof.put("oursSeq", row.seq());
         proof.put("oursHash", row.head());
-        proof.put("peerSeq", theirs.seq());
-        proof.put("peerHash", theirs.hash());
-        proof.put("theirs", theirCheckpoint);
-        OrgState state = load(row).orElse(null);
+        proof.put("theirs", stated.jws());
+        proof.put("seq", theirs.seq());
+        proof.put("here", here);
+        proof.put("there", theirs.hash());
         store(row, state, List.of(), null, "fork", proof, clock.instant());
-        publisher.publishEvent(new Changed(theirs.org(), state, state, List.of(), "fork"));
+        publisher.publishEvent(new Changed(org, state, state, List.of(), "fork"));
       }
     } finally {
       lock.unlock();
     }
-    return false;
+    return Met.FORK;
+  }
+
+  /** The Team Service's checkpoint of the head a peer showed, when it sent one that verifies and states that head. */
+  private OrgCheckpoint.Checkpoint stated(Gsp.Head theirs) {
+    if (theirs.checkpoint() == null) {
+      return null;
+    }
+    try {
+      String kid = com.gaterook.teams.protocol.Jws.parse(theirs.checkpoint(), OrgCheckpoint.MAX_CHARS).kid();
+      OrgCheckpoint.Checkpoint c = OrgCheckpoint.verify(theirs.checkpoint(), pins.keysFor(kid));
+      return c.org().equals(theirs.org()) && c.seq() == theirs.seq() && c.hash().equals(theirs.hash()) ? c : null;
+    } catch (RuntimeException e) {
+      return null;
+    }
+  }
+
+  /** Keeps a verified checkpoint of this home's own head when it is newer than the one held. */
+  private void keep(String org, OrgCheckpoint.Checkpoint c) {
+    ReentrantLock lock = lock(org);
+    lock.lock();
+    try {
+      TeamOrgEntity row = orgs.findById(org).filter(this::verified).orElse(null);
+      OrgState state = row == null ? null : load(row).orElse(null);
+      if (state == null || row.problem() != null || !c.covers(state)
+          || row.checkpointAt() != null && !c.at().isAfter(row.checkpointAt())) {
+        return;
+      }
+      store(row, state, List.of(), c, null, null, clock.instant());
+    } finally {
+      lock.unlock();
+    }
   }
 
   // ── Signing and appending ────────────────────────────────────────────────────────────────────────────────────
@@ -662,8 +749,11 @@ public class OrgLogs {
         saved.mac(rowMac.sign(ENTRY_TABLE, saved.id(), saved.version(), fields(saved)));
         entries.saveAndFlush(saved);
       }
+      boolean moved = row.seq() != state.seq() || !state.head().equals(row.head());
       row.head(state.seq(), state.head(), Jcs.text(state.toJson()));
-      if (checkpoint != null) {
+      // The newest statement of a head is the one kept: an earlier one of the same head changes nothing.
+      if (checkpoint != null && (moved || row.checkpointAt() == null
+          || checkpoint.at().isAfter(row.checkpointAt()))) {
         row.checkpoint(checkpoint.jws(), checkpoint.at());
       }
       if (problem != null) {

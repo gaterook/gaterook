@@ -94,13 +94,21 @@ public final class PeerSession implements AutoCloseable {
   private volatile Runnable onClosed;
   /** Who hears the notices the responder sends unasked; on the initiator's side only. */
   private volatile java.util.function.Consumer<JsonNode> notices = m -> { };
+  /** What the responder does once the handshake completed, before it answers a request; {@code null} for nothing. */
+  private final java.util.function.Consumer<PeerSession> admission;
+  /** Done when {@link #admission} ran: the responder's requests wait for it. */
+  private final CompletableFuture<Void> admitted = new CompletableFuture<>();
+  /** The head of the share's organization the other side showed in the handshake; {@code null} when it showed none. */
+  private volatile Gsp.Head peerHead;
   private GspSession session;
 
-  private PeerSession(Gsp.Params params, PeerLink link, boolean initiator, Handler handler) {
+  private PeerSession(Gsp.Params params, PeerLink link, boolean initiator, Handler handler,
+      java.util.function.Consumer<PeerSession> admission) {
     this.link = link;
     this.grant = params.grant();
     this.initiator = initiator;
     this.handler = handler;
+    this.admission = admission;
     this.random = params.random();
     this.gspInitiator = initiator ? new GspInitiator(params) : null;
     this.gspResponder = initiator ? null : new GspResponder(params);
@@ -111,7 +119,7 @@ public final class PeerSession implements AutoCloseable {
 
   /** The side that asked for the session (the recipient of remote access): it sends {@code hello} at once. */
   public static PeerSession initiate(Gsp.Params params, PeerLink link) {
-    PeerSession s = new PeerSession(params, link, true, null);
+    PeerSession s = new PeerSession(params, link, true, null, null);
     link.onReceive(s::receive);
     link.onClose(s::linkClosed);
     link.send(s.gspInitiator.hello());
@@ -120,7 +128,18 @@ public final class PeerSession implements AutoCloseable {
 
   /** The side that was asked (the host): it waits for {@code hello} and answers requests with {@code handler}. */
   public static PeerSession respond(Gsp.Params params, PeerLink link, Handler handler) {
-    PeerSession s = new PeerSession(params, link, false, handler);
+    return respond(params, link, handler, null);
+  }
+
+  /**
+   * As {@link #respond(Gsp.Params, PeerLink, Handler)}; {@code admission} runs once when the handshake completed, on
+   * a thread of its own, and no request is answered before it returned: there the responder compares what the other
+   * side showed of the organization's history with its own (docs/teams.md §10), which may take a reading of the
+   * log.
+   */
+  public static PeerSession respond(Gsp.Params params, PeerLink link, Handler handler,
+      java.util.function.Consumer<PeerSession> admission) {
+    PeerSession s = new PeerSession(params, link, false, handler, admission);
     link.onReceive(s::receive);
     link.onClose(s::linkClosed);
     return s;
@@ -140,6 +159,14 @@ public final class PeerSession implements AutoCloseable {
 
   public String closedReason() {
     return closedReason;
+  }
+
+  /**
+   * The head of the share's organization the other side showed under the handshake's signatures, once the session
+   * is open; {@code null} when it showed none.
+   */
+  public Gsp.Head peerHead() {
+    return peerHead;
   }
 
   /** How long ago this session was made, and how long ago a message last crossed it. */
@@ -277,6 +304,7 @@ public final class PeerSession implements AutoCloseable {
 
   private void receive(byte[] bytes) {
     String failure = null;
+    boolean answered = false;
     List<JsonNode> messages = new ArrayList<>(1);
     synchronized (this) {
       try {
@@ -284,6 +312,7 @@ public final class PeerSession implements AutoCloseable {
           case HELLO_SENT -> {
             link.send(gspInitiator.onReply(bytes));
             session = gspInitiator.session();
+            peerHead = gspInitiator.peerHead();
             link.send(session.ready());
             state = State.OPEN;
             opened.complete(null);
@@ -295,9 +324,11 @@ public final class PeerSession implements AutoCloseable {
           case AWAIT_FINISH -> {
             gspResponder.onFinish(bytes);
             session = gspResponder.session();
+            peerHead = gspResponder.peerHead();
             link.send(session.ready());
             state = State.OPEN;
             opened.complete(null);
+            answered = true;
           }
           case OPEN -> failure = frame(session.open(bytes), messages);
           case CLOSED -> { }
@@ -316,7 +347,28 @@ public final class PeerSession implements AutoCloseable {
       close(failure);
       return;
     }
+    if (answered) {
+      admit();
+    }
     messages.forEach(this::message);
+  }
+
+  /** The responder's check after the handshake, off the thread that reads the link; requests wait for its end. */
+  private void admit() {
+    if (admission == null) {
+      admitted.complete(null);
+      return;
+    }
+    Thread.ofVirtual().name("peer-admit-" + grant).start(() -> {
+      try {
+        admission.accept(this);
+      } catch (RuntimeException e) {
+        // What the check couldn't do is not the other side's to hear; every call still passes the gate.
+        log.warn("The session of grant {} wasn't checked after its handshake: {}", grant, e.toString());
+      } finally {
+        admitted.complete(null);
+      }
+    });
   }
 
   /** Handles one opened frame under the lock; returns why the session must end, or {@code null}. */
@@ -384,6 +436,7 @@ public final class PeerSession implements AutoCloseable {
       try {
         ObjectNode answer;
         try {
+          admitted.join();
           answer = handler.apply(grant, message);
         } catch (RuntimeException e) {
           log.warn("A teammate's request on grant {} failed: {}", grant, e.toString());
