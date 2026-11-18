@@ -75,12 +75,24 @@ public class EndpointShareService {
   }
 
   public ObjectNode export(String slug, List<String> selected, boolean includeSecrets) {
+    return export(slug, selected, includeSecrets, includeSecrets);
+  }
+
+  /**
+   * The same, with templates' credential-like text decided apart from the connections' secrets: a teammate's copy
+   * (docs/teams.md §8) carries the secrets sealed, while a template's definition is text its recipient reads.
+   */
+  public ObjectNode export(String slug, List<String> selected, boolean includeSecrets, boolean templateSecrets) {
     return tx.execute(status -> {
       EndpointSnapshot snapshot = endpoints.uncachedSnapshot(slug);
       if (snapshot.blocked()) throw invalid("Review the endpoint's integrity before sharing it.");
       if (snapshot.holdsPeerTools()) {
         throw invalid(snapshot.slug() + " holds tools a teammate shared with you. They are yours to use, not to pass "
             + "on: remove that connection from " + snapshot.slug() + " before sharing it.");
+      }
+      if (snapshot.holdsCopies()) {
+        throw invalid(snapshot.slug() + " holds a copy a teammate shared with you. Its settings and credentials are "
+            + "the source's: they are never exported.");
       }
       Set<String> names = selection(selected);
       if (names.stream().anyMatch(n -> snapshot.connection(n).isEmpty())) throw invalid("Only this endpoint's connections can be shared.");
@@ -91,7 +103,7 @@ public class EndpointShareService {
       ArrayNode entries = out.putArray("connections");
       for (var wired : snapshot.connections()) if (names.contains(wired.config().name())) {
         ObjectNode entry = connections.export(wired.config().id(), includeSecrets);
-        var sharedTemplates = connections.supported(wired.config().type()) ? templates.exportFor(wired.config().id(), includeSecrets)
+        var sharedTemplates = connections.supported(wired.config().type()) ? templates.exportFor(wired.config().id(), templateSecrets)
             : new TemplateShares.Exported(JsonNodeFactory.instance.arrayNode(), List.of());
         entry.set("templates", sharedTemplates.templates());
         ArrayNode warnings = (ArrayNode) entry.path("warnings");
@@ -169,13 +181,28 @@ public class EndpointShareService {
 
   public ObjectNode importBundle(JsonNode bundle, List<String> selected, boolean includeEndpoint,
       boolean includeSecrets, String requestedSlug, String reason, String confirm) {
+    return importBundle(bundle, selected, includeEndpoint, includeSecrets, requestedSlug, reason, confirm, null);
+  }
+
+  /**
+   * Imports the bundle's connections {@code selected}, with their secrets, into existing endpoint {@code endpointSlug}
+   * and wires them there in the bundle's modes, as a new endpoint gets them: a reviewed update of a teammate's copy
+   * (docs/teams.md §8), whose endpoint, with the clients connected to it, stays.
+   */
+  public ObjectNode importInto(JsonNode bundle, List<String> selected, String endpointSlug, String reason) {
+    return importBundle(bundle, selected, false, true, null, reason, null, endpointSlug);
+  }
+
+  private ObjectNode importBundle(JsonNode bundle, List<String> selected, boolean includeEndpoint,
+      boolean includeSecrets, String requestedSlug, String reason, String confirm, String into) {
     validate(bundle);
     Set<String> ids = selection(selected);
     Map<String, JsonNode> entries = new LinkedHashMap<>();
     bundle.path("connections").forEach(c -> entries.put(c.path("id").asString(), c));
     if (!entries.keySet().containsAll(ids) || !includeEndpoint && ids.isEmpty()) throw invalid("Choose an endpoint or at least one available connection.");
     for (String id : ids) if (!connections.supported(entries.get(id).path("type").asString())) throw invalid("Skip unavailable connectors before importing.");
-    String slug = requestedSlug == null || requestedSlug.isBlank() ? uniqueSlug(bundle.path("endpoint").path("slug").asString()) : requestedSlug;
+    String slug = into != null ? into : requestedSlug == null || requestedSlug.isBlank()
+        ? uniqueSlug(bundle.path("endpoint").path("slug").asString()) : requestedSlug;
     if (includeEndpoint && !EndpointService.SLUG.matcher(slug).matches()) throw invalid("Use a lowercase endpoint name of up to 63 characters.");
     if (includeEndpoint && repository.existsBySlug(slug)) throw ProblemException.conflict("Name in use", "Choose another endpoint name.");
     Map<String, ConnectionShares.Prepared> prepared = new LinkedHashMap<>();
@@ -198,7 +225,7 @@ public class EndpointShareService {
           warnings.getFirst().field(), ConnectionService.CONFIRM_DANGER, warnings);
       return tx.execute(status -> {
         if (includeEndpoint && repository.existsBySlug(slug)) throw ProblemException.conflict("Name in use", "Choose another endpoint name.");
-        ObjectNode result = object().put("endpointSlug", includeEndpoint ? slug : null);
+        ObjectNode result = object().put("endpointSlug", includeEndpoint || into != null ? slug : null);
         ArrayNode imported = result.putArray("connections");
         ArrayNode notes = result.putArray("warnings").add(REVIEW).add(ACCESS);
         EndpointEntity endpoint = null;
@@ -212,6 +239,13 @@ public class EndpointShareService {
           endpoint = rows.save(endpoint);
           for (JsonNode tool : bundle.path("coreTools")) rows.save(new EndpointToolEntity(endpoint, null,
               tool.path("toolKey").asString(), safeCoreMode(tool, endpoint), clock.instant()));
+        } else if (into != null) {
+          endpoint = repository.findBySlug(into).filter(rows::verify).orElseThrow(() -> ProblemException.conflict(
+              "Endpoint unavailable", into + " is gone, or was changed outside GateRook."));
+          if (endpoint.isPublished()) {
+            throw ProblemException.conflict("Published", into + " is published through the tunnel: nothing is "
+                + "imported into it.");
+          }
         }
         for (String id : ids) {
           JsonNode entry = entries.get(id);
@@ -219,7 +253,11 @@ public class EndpointShareService {
           var added = connections.importPrepared(ready, reason);
           var sharedTemplates = templates.importFor(entry.path("templates"), added.name(), includeSecrets, reason);
           sharedTemplates.warnings().forEach(notes::add);
-          imported.addObject().put("id", added.id()).put("name", added.name()).put("needsSetup", ready.needsSetup());
+          ObjectNode importedEntry = imported.addObject().put("id", added.id()).put("name", added.name())
+              .put("source", id).put("needsSetup", ready.needsSetup());
+          // The bundle's template ids and the ones made here, so a later version's tools can be found again.
+          ObjectNode templateIds = importedEntry.putObject("templates");
+          sharedTemplates.ids().forEach(templateIds::put);
           if (endpoint != null) {
             var stored = configs.byId(added.id()).orElseThrow();
             Wiring.mixing(endpoint.getEnv(), !wiring.wired(endpoint.getId()).isEmpty(), stored.config().env(), slug, added.name())
@@ -255,6 +293,10 @@ public class EndpointShareService {
               if (sourceTool.path("overrides").isObject()) target.setOverrides(rows.map(sourceTool.path("overrides")), clock.instant());
               rows.save(target);
             }
+            // The mode each tool of the connection has now, by its key here: what a teammate's copy keeps as the most
+            // its tools may run in (docs/teams.md §8).
+            ObjectNode modes = importedEntry.putObject("modes");
+            written.forEach((key, row) -> modes.put(key, row.getMode().name()));
             endpoint.setEnv(wiring.deriveEnv(endpoint.getId(), endpoint.getEnv()));
             endpoint = rows.save(endpoint);
           }

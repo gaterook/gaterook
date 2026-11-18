@@ -209,8 +209,12 @@
           <li class="gw-alert gw-alert--warning">
             <svg lucideIcon="inbox" class="gw-icon gw-alert__icon"></svg>
             <div class="gw-alert__content">
-              <p class="gw-alert__title">{{ o.hostName || o.host || 'A teammate' }} shares “{{ o.title }}” with you <span class="gw-sr-only">environment</span> <span [class]="'gw-env gw-env--sm gw-env--' + o.env">{{ o.env }}</span></p>
-              <p class="gw-alert__body">{{ o.host }}@if (o.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>} · Its tools run on their computer; this computer gets no credentials. @if (o.approvals === 'recipient') {Calls that change data wait for your own approval here.} @else {Calls that need approval wait for theirs.}@if (o.access === 'ask') { They are asked before each use.}</p>
+              <p class="gw-alert__title">{{ o.hostName || o.host || 'A teammate' }} shares @if (o.mode === 'copy') {a copy of }“{{ o.title }}” with you <span class="gw-sr-only">environment</span> <span [class]="'gw-env gw-env--sm gw-env--' + o.env">{{ o.env }}</span></p>
+              @if (o.mode === 'copy') {
+                <p class="gw-alert__body">{{ o.host }}@if (o.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>} · A copy of the endpoint runs on this computer, with their connections' credentials sealed here: you can't see them, and calls that need approval wait for you. It runs while their GateRook renews its lease.</p>
+              } @else {
+                <p class="gw-alert__body">{{ o.host }}@if (o.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>} · Its tools run on their computer; this computer gets no credentials. @if (o.approvals === 'recipient') {Calls that change data wait for your own approval here.} @else {Calls that need approval wait for theirs.}@if (o.access === 'ask') { They are asked before each use.}</p>
+              }
               <p class="gw-alert__body gw-text-caption">Security code <code class="gw-code">{{ o.securityCode }}</code>. Their GateRook shows the same digits when you ask: compare them if you didn't expect this share.</p>
             </div>
             <div class="gw-alert__actions">
@@ -332,7 +336,7 @@
                 <article class="gw-card" [attr.aria-labelledby]="'tm-share-' + n + '-title'">
                   <header class="gw-card__header">
                     <div class="gw-card__heading">
-                      <h2 class="gw-card__title" [id]="'tm-share-' + n + '-title'">{{ s.title }} <span class="gw-sr-only">environment</span> <span [class]="'gw-env gw-env--sm gw-env--' + s.env">{{ s.env }}</span></h2>
+                      <h2 class="gw-card__title" [id]="'tm-share-' + n + '-title'">{{ s.title }} <span class="gw-sr-only">environment</span> <span [class]="'gw-env gw-env--sm gw-env--' + s.env">{{ s.env }}</span>@if (s.mode === 'copy') {&ngsp;<span class="gw-badge gw-badge--neutral gw-badge--sm"><svg lucideIcon="copy" class="gw-icon gw-badge__icon"></svg>Copy</span>}</h2>
                       <p class="gw-card__description">@if (s.endpoint) {Endpoint <a class="gw-link gw-mono" [routerLink]="['/endpoints', s.endpoint]">{{ s.endpoint }}</a>} @else {Its endpoint was deleted} · shared in {{ orgName(s.org) }}@if (teamName(s.org, s.team); as team) {, team {{ team }}} · ends <time [attr.datetime]="time.iso(s.expiresAt)" [attr.title]="time.absolute(s.expiresAt, false)">{{ time.date(s.expiresAt, true) }}</time></p>
                     </div>
                     <div class="gw-card__actions">
@@ -386,7 +390,10 @@
                     <!-- How the share runs: immediate settings, so switches. Turning one towards looser asks for a confirmation. -->
                     <fieldset class="gw-field">
                       <legend class="gw-field__label">How it runs</legend>
-                      <div class="gw-grid gw-grid--3">
+                      <div [class]="s.mode === 'copy' ? 'gw-grid gw-grid--2' : 'gw-grid gw-grid--3'">
+                        @if (s.mode === 'copy') {
+                        <p class="gw-text-small">A copy runs on their computer: their GateRook asks them before a call that needs approval, and the copy runs while this computer renews its lease.</p>
+                        } @else {
                         <div class="gw-switch">
                           <input class="gw-switch__input" type="checkbox" role="switch" [id]="'tm-share-' + n + '-approve'" [checked]="s.approvals === 'host'" [disabled]="s.env === 'prod'" [attr.aria-describedby]="'tm-share-' + n + '-approve-h'" (change)="setShare(s, 'approvals', checked($event), $any($event.target))">
                           <span class="gw-switch__control" aria-hidden="true"></span>
@@ -399,11 +406,12 @@
                           <label class="gw-switch__label" [for]="'tm-share-' + n + '-ask'">Ask me before each use</label>
                           <p class="gw-switch__hint" [id]="'tm-share-' + n + '-ask-h'">@if (s.access === 'ask') {They ask to connect; you open access for a while.} @else {Off: approved people connect at any time.}</p>
                         </div>
+                        }
                         <div class="gw-switch">
                           <input class="gw-switch__input" type="checkbox" role="switch" [id]="'tm-share-' + n + '-auto'" [checked]="s.updates === 'auto'" [disabled]="s.env === 'prod'" [attr.aria-describedby]="'tm-share-' + n + '-auto-h'" (change)="setShare(s, 'updates', checked($event), $any($event.target))">
                           <span class="gw-switch__control" aria-hidden="true"></span>
                           <label class="gw-switch__label" [for]="'tm-share-' + n + '-auto'">Share new tools automatically</label>
-                          <p class="gw-switch__hint" [id]="'tm-share-' + n + '-auto-h'">@if (s.env === 'prod') {In production, new tools always wait for you.} @else if (s.updates === 'auto') {@if (s.approvals === 'recipient') {Tools added to the endpoint join and run as they are called, like the rest.} @else {Tools added to the endpoint join: reads run, changes wait.}} @else {Off: tools added to the endpoint wait for you.}</p>
+                          <p class="gw-switch__hint" [id]="'tm-share-' + n + '-auto-h'">@if (s.env === 'prod') {In production, new tools always wait for you.} @else if (s.updates === 'auto') {@if (s.mode === 'copy') {Tools added to the endpoint go out with the next version of the copy: reads run, changes wait for their approval.} @else if (s.approvals === 'recipient') {Tools added to the endpoint join and run as they are called, like the rest.} @else {Tools added to the endpoint join: reads run, changes wait.}} @else {Off: tools added to the endpoint wait for you.}</p>
                         </div>
                       </div>
                     </fieldset>
@@ -466,7 +474,14 @@
                     </div>
                     <div class="gw-card__actions">
                       <span [class]="'gw-status gw-status--' + st.tone"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ st.text }}</span></span>
-                      @if (r.state === 'ready' || r.state === 'added') {
+                      @if (r.mode === 'copy' && (r.state === 'delivering' || r.state === 'ready' || r.state === 'added')) {
+                        @if (r.state === 'ready') {
+                          <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" aria-haspopup="dialog" (click)="startCopy(r, target($event))"><svg lucideIcon="list-plus" class="gw-icon gw-icon--sm"></svg>Add to GateRook<span class="gw-sr-only">: {{ r.title }}</span></button>
+                        } @else if (r.state === 'added' && r.copy?.update) {
+                          <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="applyCopyUpdate(r, $event)"><svg lucideIcon="refresh-cw" class="gw-icon gw-icon--sm"></svg>Update<span class="gw-sr-only"> {{ r.title }}</span></button>
+                        }
+                        <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" aria-haspopup="dialog" (click)="askRemoveReceived(r, $event)">Remove<span class="gw-sr-only"> {{ r.title }}</span></button>
+                      } @else if (r.state === 'ready' || r.state === 'added') {
                         <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="startUse(r, target($event))"><svg lucideIcon="list-plus" class="gw-icon gw-icon--sm"></svg>{{ r.state === 'added' ? 'Add to another endpoint' : 'Add to an endpoint' }}<span class="gw-sr-only">: {{ r.title }}</span></button>
                         <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" aria-haspopup="dialog" (click)="askRemoveReceived(r, $event)">Remove<span class="gw-sr-only"> {{ r.title }}</span></button>
                       } @else if (r.state === 'waiting') {
@@ -477,6 +492,25 @@
                     </div>
                   </header>
                   <div class="gw-card__body gw-stack gw-stack--sm">
+                    @if (r.mode === 'copy' && (r.state === 'delivering' || r.state === 'ready' || r.state === 'added')) {
+                      @switch (r.state) {
+                        @case ('delivering') {
+                          <p class="gw-text-small">{{ hostOf(r) }} approved you. The copy comes straight from their GateRook, never through GateRook's service, while both computers are online.</p>
+                        }
+                        @case ('ready') {
+                          <p class="gw-text-small">The copy arrived, sealed. Add it to look at what it brings and make it an endpoint of this computer.</p>
+                        }
+                        @case ('added') {
+                          <dl class="gw-kv gw-kv--grid">
+                            <div class="gw-kv__row"><dt class="gw-kv__key">Endpoint</dt><dd class="gw-kv__value">@if (r.copy?.endpoint; as e) {<a class="gw-link gw-mono" [routerLink]="['/endpoints', e]"><span class="gw-sr-only">Endpoint </span>{{ e }}</a>} @else {Gone}</dd></div>
+                            <div class="gw-kv__row"><dt class="gw-kv__key">Runs on</dt><dd class="gw-kv__value">This computer, with {{ hostOf(r) }}'s credentials sealed here. You can't see, change or pass them on; calls that need approval wait for you.</dd></div>
+                            <div class="gw-kv__row"><dt class="gw-kv__key">Lease</dt><dd class="gw-kv__value">@if (r.copy?.suspended) {Ran out: the copy serves nothing until {{ hostOf(r) }}'s GateRook renews it.} @else if (r.copy?.leaseUntil; as until) {Until <time [attr.datetime]="time.iso(until)" [attr.title]="time.absolute(until, false)">{{ time.date(until, true) }}</time>, renewed by {{ hostOf(r) }}'s GateRook while it is online.} @else {Waiting for {{ hostOf(r) }}'s GateRook.}</dd></div>
+                            @if (r.copy?.update) {<div class="gw-kv__row"><dt class="gw-kv__key">Update</dt><dd class="gw-kv__value">{{ hostOf(r) }} changed its connections, settings or tools. Update to take the new version; until then the copy runs as it is.</dd></div>}
+                          </dl>
+                        }
+                      }
+                      <p class="gw-text-caption gw-fg-muted">Security code <code class="gw-code">{{ r.securityCode }}</code>, the same on both computers. A copy's endpoint can't be shared onwards, exported, backed up or published through the tunnel.</p>
+                    } @else {
                     @switch (r.state) {
                       @case ('waiting') {
                         <p class="gw-text-small">You asked <time [attr.datetime]="time.iso(r.at)" [attr.title]="time.absolute(r.at, false)">{{ time.relative(r.at) }}</time>. {{ hostOf(r) }} approves it in their GateRook.</p>
@@ -504,6 +538,7 @@
                     }
                     @if (r.state === 'ready' || r.state === 'added') {
                       <p class="gw-text-caption gw-fg-muted">Security code <code class="gw-code">{{ r.securityCode }}</code>, the same on both computers. This computer holds no credentials for these tools, and an endpoint with them can't be shared onwards, exported or published through the tunnel.</p>
+                    }
                     }
                   </div>
                 </article>
@@ -916,7 +951,7 @@
     <header class="gw-dialog__header">
       <span class="gw-icon-tile"><svg lucideIcon="send" class="gw-icon"></svg></span>
       <h2 class="gw-dialog__title" id="tm-share-title">Share an endpoint</h2>
-      <p class="gw-dialog__description" id="tm-share-desc">Teammates call its tools through this computer. They never see its credentials or connection settings.</p>
+      <p class="gw-dialog__description" id="tm-share-desc">@if (shareCopy()) {A sealed copy runs on each teammate's computer. They never see its credentials or connection settings.} @else {Teammates call its tools through this computer. They never see its credentials or connection settings.}</p>
       <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
     </header>
     <div class="gw-dialog__body">
@@ -940,6 +975,33 @@
             @if (tried && errors.org) {<p class="gw-field__error" id="tm-share-org-err"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ errors.org }}</p>}
           </div>
         </div>
+
+        <fieldset class="gw-field">
+          <legend class="gw-field__label">How they use it</legend>
+          <div class="gw-grid gw-grid--2">
+            <label class="gw-choice-card gw-choice-card--compact">
+              <input class="gw-choice-card__input" type="radio" name="tm-share-mode" value="remote" [checked]="!shareCopy()" aria-labelledby="tm-mode-remote-t" aria-describedby="tm-mode-remote-d" (change)="shareMode.set('remote')">
+              <span class="gw-choice-card__icon"><svg lucideIcon="send" class="gw-icon"></svg></span>
+              <span class="gw-choice-card__title" id="tm-mode-remote-t">Through this computer</span>
+              <span class="gw-choice-card__description" id="tm-mode-remote-d">Their calls run here, from your network, while this computer is on. Their computers never get the credentials.</span>
+            </label>
+            <label class="gw-choice-card gw-choice-card--compact">
+              <input class="gw-choice-card__input" type="radio" name="tm-share-mode" value="copy" [checked]="shareCopy()" [disabled]="shareProd()" aria-labelledby="tm-mode-copy-t" aria-describedby="tm-mode-copy-d" (change)="shareMode.set('copy')">
+              <span class="gw-choice-card__icon"><svg lucideIcon="copy" class="gw-icon"></svg></span>
+              <span class="gw-choice-card__title" id="tm-mode-copy-t">A copy on their computer</span>
+              <span class="gw-choice-card__description" id="tm-mode-copy-d">@if (shareProd()) {Not in production: a production endpoint is shared through this computer only.} @else {Runs on their computer, from their network, also while yours is off, as long as this computer renews its lease.}</span>
+            </label>
+          </div>
+        </fieldset>
+        @if (shareCopy()) {
+          <div class="gw-alert gw-alert--warning gw-alert--compact" role="status">
+            <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">The credentials go with the copy.</p>
+              <p class="gw-alert__body">Their GateRook keeps them sealed and never shows or passes them on, but someone who fully controls their computer could extract them. Revoking deletes the copy; change the credentials afterwards if they matter.</p>
+            </div>
+          </div>
+        }
 
         <div class="gw-field">
           <label class="gw-field__label" for="tm-share-people">People</label>
@@ -978,13 +1040,13 @@
                 <input class="gw-choice-card__input" type="radio" name="tm-share-preset" value="read" [checked]="sharePreset() === 'read'" aria-labelledby="tm-preset-read-t" aria-describedby="tm-preset-read-d" (change)="setPreset('read')">
                 <span class="gw-choice-card__icon"><svg lucideIcon="eye" class="gw-icon"></svg></span>
                 <span class="gw-choice-card__title" id="tm-preset-read-t">Read</span>
-                <span class="gw-choice-card__description" id="tm-preset-read-d">@if (shareApprovals() === 'recipient') {Its Read only tools. Every call runs.} @else {Its Read only tools. Changes wait for you.}</span>
+                <span class="gw-choice-card__description" id="tm-preset-read-d">@if (shareCopy()) {Its Read only tools. Changes wait for their approval.} @else if (shareApprovals() === 'recipient') {Its Read only tools. Every call runs.} @else {Its Read only tools. Changes wait for you.}</span>
               </label>
               <label class="gw-choice-card gw-choice-card--compact">
                 <input class="gw-choice-card__input" type="radio" name="tm-share-preset" value="all" [checked]="sharePreset() === 'all'" aria-labelledby="tm-preset-all-t" aria-describedby="tm-preset-all-d" (change)="setPreset('all')">
                 <span class="gw-choice-card__icon"><svg lucideIcon="pencil" class="gw-icon"></svg></span>
                 <span class="gw-choice-card__title" id="tm-preset-all-t">Read and change</span>
-                <span class="gw-choice-card__description" id="tm-preset-all-d">@if (shareApprovals() === 'recipient') {Every tool that is on. Nothing waits.} @else {Every tool that is on. Changes wait for approval.}</span>
+                <span class="gw-choice-card__description" id="tm-preset-all-d">@if (shareCopy()) {Every tool that is on. Changes wait for their approval.} @else if (shareApprovals() === 'recipient') {Every tool that is on. Nothing waits.} @else {Every tool that is on. Changes wait for approval.}</span>
               </label>
               <label class="gw-choice-card gw-choice-card--compact">
                 <input class="gw-choice-card__input" type="radio" name="tm-share-preset" value="custom" [checked]="sharePreset() === 'custom'" aria-labelledby="tm-preset-custom-t" aria-describedby="tm-preset-custom-d" (change)="setPreset('custom')">
@@ -1031,6 +1093,7 @@
             <p class="gw-text-caption gw-fg-muted">@if (shareApprovals() === 'recipient') {With “They do” below, every tool that isn't Off runs here as it is called, whichever of the three it is set to.} @else {Read only: reads run, changes wait for approval. Approval: every call waits. Bypass: nothing waits. A share can only be stricter than the tool is on this computer@if (shareProd()) {, and production never shares Bypass}.}</p>
           }
 
+          @if (!shareCopy()) {
           <fieldset class="gw-field">
             <legend class="gw-field__label">Who approves their calls</legend>
             <div class="gw-grid gw-grid--2">
@@ -1057,6 +1120,7 @@
               </div>
             </div>
           }
+          }
 
           <div class="gw-grid gw-grid--2">
             <div class="gw-field">
@@ -1079,12 +1143,14 @@
           </div>
 
           <div class="gw-grid gw-grid--2">
+            @if (!shareCopy()) {
             <div class="gw-switch">
               <input class="gw-switch__input" type="checkbox" role="switch" id="tm-share-ask" [checked]="shareAsk()" aria-describedby="tm-share-ask-hint" (change)="shareAsk.set(checked($event))">
               <span class="gw-switch__control" aria-hidden="true"></span>
               <label class="gw-switch__label" for="tm-share-ask">Ask me before each use</label>
               <p class="gw-switch__hint" id="tm-share-ask-hint">They ask to connect, and you open access for an hour, a day's work, or until you close it.</p>
             </div>
+            }
             <div class="gw-switch">
               <input class="gw-switch__input" type="checkbox" role="switch" id="tm-share-auto" [checked]="shareAuto() && !shareProd()" [disabled]="shareProd()" aria-describedby="tm-share-auto-hint" (change)="shareAuto.set(checked($event))">
               <span class="gw-switch__control" aria-hidden="true"></span>
@@ -1311,6 +1377,76 @@
       <footer class="gw-dialog__footer">
         <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
         <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'use' ? 'true' : null" [attr.aria-disabled]="busy() ? 'true' : null">@if (busy() === 'use') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Add its tools</button>
+      </footer>
+    </form>
+  }
+</dialog>
+
+<!-- ═════════════════════════════ Add a received copy to this computer ═════════════════════════════ -->
+<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #copyDialog="gwDialog" id="tm-copy" [attr.aria-labelledby]="copying() ? 'tm-copy-title' : null" [attr.aria-describedby]="copying() ? 'tm-copy-desc' : null" (closed)="copying.set(null)">
+  @if (copying(); as c) {
+    <form method="dialog" novalidate (submit)="addCopy($event)">
+      @let errors = copyErrors();
+      @let tried = copyTried();
+      <header class="gw-dialog__header">
+        <span class="gw-icon-tile"><svg lucideIcon="copy" class="gw-icon"></svg></span>
+        <h2 class="gw-dialog__title" id="tm-copy-title">Add “{{ c.title }}” to GateRook</h2>
+        <p class="gw-dialog__description" id="tm-copy-desc">It becomes an endpoint of this computer. Its calls run here, from your network, with {{ hostOf(c) }}'s credentials sealed on this computer: you can't see, change or pass them on.</p>
+        <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+      </header>
+      <div class="gw-dialog__body">
+        <div class="gw-stack">
+          @if (copyPreview(); as p) {
+            <div class="gw-field">
+              <label class="gw-field__label" for="tm-copy-slug">Endpoint name</label>
+              <input class="gw-input gw-input--mono" id="tm-copy-slug" type="text" maxlength="63" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus [value]="copySlug()" [attr.aria-invalid]="tried && errors.slug ? 'true' : null" [attr.aria-describedby]="(tried && errors.slug ? 'tm-copy-slug-err ' : '') + 'tm-copy-slug-hint'" (input)="copySlug.set(value($event))">
+              @if (tried && errors.slug) {<p class="gw-field__error" id="tm-copy-slug-err"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ errors.slug }}</p>}
+              <p class="gw-field__hint" id="tm-copy-slug-hint">AI apps connect to it like to your own endpoints. It can't be shared onwards, exported, backed up or published through the tunnel.</p>
+            </div>
+            <div class="gw-table-wrap" role="region" aria-labelledby="tm-copy-cap" tabindex="0">
+              <table class="gw-table gw-table--dense">
+                <caption class="gw-sr-only" id="tm-copy-cap">Connections of the copy</caption>
+                <thead><tr><th scope="col">Connection</th><th scope="col">Reaches</th><th scope="col">Tools</th></tr></thead>
+                <tbody>
+                  @for (k of p.connections; track k.id) {
+                    <tr>
+                      <th scope="row"><span class="gw-mono">{{ k.name }}</span> <span class="gw-fg-muted">{{ k.type }}</span>@if (k.needsSetup) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm">Stays off: needs setup</span>}</th>
+                      <td>@if (k.reach === 'internet') {{{ reachWords(k.reach) }}} @else {<span class="gw-badge gw-badge--warning gw-badge--sm">{{ reachWords(k.reach) }}</span>}</td>
+                      <td>{{ countOn(k.tools) }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+            @if (copyReachesHere(p)) {
+              <div class="gw-alert gw-alert--warning gw-alert--compact" role="status">
+                <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+                <div class="gw-alert__content">
+                  <p class="gw-alert__title">It reaches more than the internet from here.</p>
+                  <p class="gw-alert__body">A connection of the copy names this computer or a private network: its calls would go there from your computer. Add it only if that is what {{ hostOf(c) }} meant to share.</p>
+                </div>
+              </div>
+            }
+            @for (w of copyNotes(p); track w) {<p class="gw-text-caption gw-fg-muted">{{ w }}</p>}
+          } @else if (copyLoadError(); as failed) {
+            <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+              <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content"><p class="gw-alert__title">The copy can't be read.</p><p class="gw-alert__body">{{ failed }}</p></div>
+            </div>
+          } @else {
+            <p class="gw-field__hint" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> Reading the copy</p>
+          }
+          @if (dialogError(); as err) {
+            <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+              <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content"><p class="gw-alert__title">It wasn't added.</p><p class="gw-alert__body">{{ err }}</p></div>
+            </div>
+          }
+        </div>
+      </div>
+      <footer class="gw-dialog__footer">
+        <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
+        <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'copy' ? 'true' : null" [attr.aria-disabled]="busy() || !copyPreview() ? 'true' : null">@if (busy() === 'copy') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Add to GateRook</button>
       </footer>
     </form>
   }

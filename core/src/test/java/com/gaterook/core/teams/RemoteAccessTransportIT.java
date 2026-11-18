@@ -99,6 +99,16 @@ class RemoteAccessTransportIT {
         assertThat(c.role()).isEqualTo("host");
       });
 
+      // The host turns a shared tool off: a new version a few seconds later, which the Team Service announces, and
+      // the recipient's open session brings the new catalog at once.
+      TeamFixtures.mode(host, "stage-share", "stage-db", "sql_execute", com.gaterook.connector.api.ToolDefinition
+          .Mode.OFF);
+      TestCore.await(() -> world.versions.stream().anyMatch(v -> v.startsWith(share.id() + ":2:")),
+          "the host to announce version 2");
+      TestCore.await(() -> bob.bean(EndpointTools.class).list("my-dev").stream()
+          .filter(g -> added.connection().equals(g.connection())).flatMap(g -> g.tools().stream())
+          .noneMatch(t -> t.name().equals("stage_sql_execute")), "the tool to leave the recipient's endpoint");
+
       // Revocation: the host's own table decides at once and its session closes. The signed statement reaches the
       // recipient through the Team Service, which verifies it against the device it pinned: the share ends there
       // too, and its connection goes from the endpoint.

@@ -2,6 +2,7 @@ package com.gaterook.core.admin.teams;
 
 import com.gaterook.core.teams.ReceivedShares;
 import com.gaterook.core.teams.Teams;
+import com.gaterook.core.teams.TeamCopy;
 import java.util.List;
 import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
 import org.springframework.http.HttpStatus;
@@ -20,7 +21,8 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RegisterReflectionForBinding({ReceivedShares.Offer.class, ReceivedShares.Received.class, Teams.SignIn.class,
-    ReceivedShares.Added.class, ReceivedSharesController.Accept.class, ReceivedSharesController.Use.class})
+    ReceivedShares.Added.class, ReceivedSharesController.Accept.class, ReceivedSharesController.Use.class,
+    ReceivedSharesController.AddCopy.class, TeamCopy.State.class, TeamCopy.Added.class})
 class ReceivedSharesController {
 
   /** What the person was shown of the offer: the host's device, the offer's hash and the host's certificate. */
@@ -28,6 +30,12 @@ class ReceivedSharesController {
 
   /** The endpoint to add a received share's tools to, and the prefix its tools get ({@code null}: from its title). */
   record Use(String endpoint, String prefix) {}
+
+  /**
+   * The name of the endpoint a copy makes ({@code null}: the one its package suggests), and the version and hash of
+   * the package the person was shown.
+   */
+  record AddCopy(String endpoint, Long version, String hash) {}
 
   private final ReceivedShares received;
 
@@ -63,6 +71,26 @@ class ReceivedSharesController {
     return received.use(grant, body == null ? null : body.endpoint(), body == null ? null : body.prefix());
   }
 
+  /** What adding a received copy brings (docs/teams.md §8): endpoint, connections, reach, tools; no settings. */
+  @GetMapping("/api/teams/received/{grant}/copy")
+  tools.jackson.databind.node.ObjectNode copy(@PathVariable String grant) {
+    return received.copyPreview(grant);
+  }
+
+  /** Adds a received copy: its endpoint and connections, with their secrets, which only the copy changes. */
+  @PostMapping("/api/teams/received/{grant}/copy")
+  TeamCopy.Added addCopy(@PathVariable String grant, @RequestBody(required = false) AddCopy body) {
+    return received.addCopy(grant, body == null ? null : body.endpoint(),
+        body == null || body.version() == null ? -1 : body.version(), body == null ? null : body.hash());
+  }
+
+  /** Applies the later version of a received copy that waits for the person's review, as the person was shown it. */
+  @PostMapping("/api/teams/received/{grant}/copy/update")
+  TeamCopy.Added updateCopy(@PathVariable String grant, @RequestBody(required = false) AddCopy body) {
+    return received.updateCopy(grant, body == null || body.version() == null ? -1 : body.version(),
+        body == null ? null : body.hash());
+  }
+
   /**
    * Takes back a request that waits, forgets one that ended, removes a share that is live (the host is told), or
    * forgets one that has ended.
@@ -72,7 +100,7 @@ class ReceivedSharesController {
     if (id != null && id.startsWith("req_")) {
       received.dismiss(id);
     } else if (received.list().stream().anyMatch(r -> r.id().equals(id) && (r.state().equals("ready")
-        || r.state().equals("added")))) {
+        || r.state().equals("added") || r.state().equals("delivering")))) {
       received.remove(id);
     } else {
       received.forget(id);

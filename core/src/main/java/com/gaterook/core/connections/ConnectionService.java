@@ -14,6 +14,7 @@ import com.gaterook.core.connections.internal.SecretFields;
 import com.gaterook.core.connections.internal.persistence.ConnectionEntity;
 import com.gaterook.core.connections.internal.persistence.ConnectionRepository;
 import com.gaterook.core.connectors.ConnectorRegistry;
+import com.gaterook.core.connectors.TeamCopies;
 import com.gaterook.core.connectors.ConnectorType;
 import com.gaterook.core.connectors.EnvironmentPolicies;
 import com.gaterook.core.platform.IntegrityAlerts;
@@ -87,6 +88,12 @@ public class ConnectionService {
   public static final String CONFIRM_DANGER = "danger";
 
   private static final List<String> SETUP_METADATA = List.of("setupRequired", "setupMissingFields", "setupSources");
+  /**
+   * What only the core writes into a connection's metadata, and a connector's facts never touch: the setup state, and
+   * the marker of a connection a teammate's copy brought ({@link TeamCopies}).
+   */
+  private static final List<String> GUARDED_METADATA = List.of("setupRequired", "setupMissingFields", "setupSources",
+      TeamCopies.KEY);
 
   public static boolean needsSetup(ConnectionConfig config) {
     return config.metadata() != null && config.metadata().path("setupRequired").asBoolean(false);
@@ -147,6 +154,21 @@ public class ConnectionService {
   private final ApplicationEventPublisher publisher;
   private final Clock clock;
   private final TransactionTemplate writeTx;
+  /** What holds connections as its own (a teammate's copy); none in a core without team features. */
+  private ObjectProvider<ConnectionHolders> holders;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  void holders(ObjectProvider<ConnectionHolders> holders) {
+    this.holders = holders;
+  }
+
+  /** Why something else holds connection {@code id}, or empty. */
+  private Optional<String> heldBy(String id) {
+    if (holders == null) {
+      return Optional.empty();
+    }
+    return holders.orderedStream().map(h -> h.holder(id)).flatMap(Optional::stream).findFirst();
+  }
 
   public ConnectionService(ConnectionRepository repository, ConnectionRows rows, ConnectionConfigs configs,
       ConnectorRegistry registry, SecretService secrets, SchemaValidator validator, Masker masker,
@@ -207,7 +229,59 @@ public class ConnectionService {
   /** {@code GET /api/connections/{name}/duplicate}: type, env and config without any credential. */
   public Draft duplicate(String name) {
     ConnectionConfigs.Stored s = stored(name);
+    requireOwn(s, "can't be duplicated: its settings are the source's.");
     return new Draft(s.config().type(), s.config().env(), s.config().config().deepCopy());
+  }
+
+  /**
+   * Refuses what only this computer's own connections take: a connection a teammate's copy brought is a shared object
+   * of its grant (docs/teams.md §8), made, changed and removed by the copy alone.
+   */
+  private void requireOwn(ConnectionConfigs.Stored s, String why) {
+    if (TeamCopies.is(s.config()) || heldBy(s.id()).isPresent()) {
+      throw ProblemException.unprocessable("A teammate's copy", s.name() + " came with a copy a teammate shared with "
+          + "you, and " + why + " Remove the copy under Teams › Shared with me to stop using it.", "/name");
+    }
+  }
+
+  /**
+   * Marks connection {@code connectionId} as one a teammate's copy brought ({@link TeamCopies}), with
+   * {@code marker} as its {@value TeamCopies#KEY}: from here on only the copy changes or removes it.
+   */
+  public void markTeamCopy(String connectionId, JsonNode marker) {
+    if (marker == null || !marker.isObject()) {
+      throw new IllegalArgumentException("A copy's marker is an object");
+    }
+    writeTx.executeWithoutResult(s -> {
+      ConnectionEntity row = repository.findById(connectionId).orElseThrow(() -> ProblemException.notFound(
+          "Connection not found", "The connection was deleted."));
+      if (!rows.verify(row)) {
+        throw ProblemException.conflict("Changed outside GateRook", row.getName() + " was changed outside "
+            + "GateRook.");
+      }
+      JsonNode current = configs.stored(row).config().metadata();
+      ObjectNode next = current instanceof ObjectNode object ? object.deepCopy()
+          : JsonNodeFactory.instance.objectNode();
+      next.set(TeamCopies.KEY, marker.deepCopy());
+      row.setMetadata(rows.map(next));
+      row.touch(clock.instant());
+      row = repository.saveAndFlush(row);
+      rows.sign(row);
+      publisher.publishEvent(new ConnectionChanged(row.getId(), row.getName(), row.getEnv(), row.getVersion()));
+    });
+  }
+
+  /**
+   * Removes a connection a teammate's copy brought, as {@link #delete} does: its tools leave every endpoint and its
+   * secrets are destroyed. Only for the copy itself (its grant ended, the person removed it, or an update dropped the
+   * connection).
+   */
+  public DeleteSummary removeTeamCopy(String name, String reason) {
+    ConnectionConfigs.Stored s = stored(name);
+    if (!TeamCopies.is(s.config())) {
+      throw new IllegalStateException(name + " didn't come with a copy");
+    }
+    return remove(name, reason);
   }
 
   // ── Create ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -394,6 +468,7 @@ public class ConnectionService {
       Objects.requireNonNull(env, "env");
       ConnectionConfigs.Stored current = stored(name);
       requireVerified(current);
+      requireOwn(current, "has no settings to edit here: they are the source's.");
       String target = newName == null || newName.equals(name) ? name : newName;
       boolean renaming = !target.equals(name);
       if (renaming) {
@@ -587,9 +662,9 @@ public class ConnectionService {
         return;
       }
       ObjectNode guarded = facts instanceof ObjectNode object ? object.deepCopy() : JsonNodeFactory.instance.objectNode();
-      SETUP_METADATA.forEach(guarded::remove);
+      GUARDED_METADATA.forEach(guarded::remove);
       JsonNode current = configs.stored(row).config().metadata();
-      if (current != null) for (String key : SETUP_METADATA) if (current.has(key)) guarded.set(key, current.get(key).deepCopy());
+      if (current != null) for (String key : GUARDED_METADATA) if (current.has(key)) guarded.set(key, current.get(key).deepCopy());
       Map<String, Object> next = rows.map(guarded);
       if (Objects.equals(next, row.getMetadata())) {
         return;
@@ -696,6 +771,13 @@ public class ConnectionService {
       if (rows.verify(row)) {
         return;
       }
+      // A teammate's copy changed outside GateRook is never vouched for as it is: its settings and marker are the
+      // copy's to write. It goes with the copy.
+      Optional<String> held = heldBy(row.getId());
+      if (held.isPresent() || TeamCopies.is(configs.stored(row).config().metadata())) {
+        throw ProblemException.conflict("A teammate's copy", name + " came with a copy a teammate shared with you "
+            + "and was changed outside GateRook. Remove the copy under Teams › Shared with me.");
+      }
       ConnectorManifest manifest = usableType(row.getType());
       ObjectNode stored = rows.storedConfig(row);
       boolean partial = row.getMetadata() != null && Boolean.TRUE.equals(row.getMetadata().get("setupRequired"));
@@ -728,6 +810,11 @@ public class ConnectionService {
       throw ProblemException.unprocessable("Type the name to delete", "Type " + name + " to confirm.",
           "/confirmName");
     }
+    requireOwn(stored(name), "goes with the copy.");
+    return remove(name, reason);
+  }
+
+  private DeleteSummary remove(String name, String reason) {
     return writeTx.execute(s -> {
       ConnectionEntity row = repository.findByName(name).orElseThrow(() -> notFound(name));
       List<String> stopped = new ArrayList<>();

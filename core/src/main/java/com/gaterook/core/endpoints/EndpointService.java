@@ -323,8 +323,10 @@ public class EndpointService {
     List<ConnectionConfigs.Stored> out = new ArrayList<>();
     for (ConnectionConfigs.Stored c : connections.all()) {
       Optional<ConnectorType> type = registry.type(c.config().type());
+      // A teammate's copy stays on the endpoint the copy made (docs/teams.md §8).
       if (c.config().env() == wanted && c.verified() && type.isPresent() && type.get().usable()
-          && type.get().manifest().kind() != ConnectorManifest.Kind.MCP_SERVER) {
+          && type.get().manifest().kind() != ConnectorManifest.Kind.MCP_SERVER
+          && !com.gaterook.core.connectors.TeamCopies.is(c.config())) {
         out.add(c);
       }
     }
@@ -397,6 +399,10 @@ public class EndpointService {
       // The copy is signed afresh: every row it copies must verify now, or an edit made outside the core would come
       // out of the copy as the gateway's own.
       requireUnblocked(source);
+      if (snapshots.uncached(source.getId()).filter(EndpointSnapshot::holdsCopies).isPresent()) {
+        throw ProblemException.unprocessable("A teammate's copy", slug + " holds a copy a teammate shared with you, "
+            + "which stays on its own endpoint: it isn't duplicated.", "/endpoint");
+      }
       if (endpoints.existsBySlug(newSlug)) {
         throw ProblemException.conflict("Slug in use", "An endpoint /mcp/" + newSlug + " already exists.");
       }
@@ -529,7 +535,7 @@ public class EndpointService {
           throw ProblemException.unprocessable("Prod endpoint", slug + " has prod connections, and a prod endpoint "
               + "is never published through the tunnel.", "/endpoint");
         }
-        if (snapshots.uncached(e.getId()).filter(EndpointSnapshot::holdsPeerTools).isPresent()) {
+        if (snapshots.uncached(e.getId()).filter(EndpointSnapshot::holdsShared).isPresent()) {
           throw ProblemException.unprocessable("Shared tools", slug + " holds tools a teammate shared with you, and "
               + "such an endpoint is never published through the tunnel.", "/endpoint");
         }
@@ -552,6 +558,23 @@ public class EndpointService {
     if (!slug.equals(confirmSlug)) {
       throw ProblemException.unprocessable("Type the slug to delete", "Type " + slug + " to confirm.", "/confirmSlug");
     }
+    EndpointEntity found = require(slug);
+    if (snapshots.uncached(found.getId()).filter(EndpointSnapshot::holdsCopies).isPresent()) {
+      throw ProblemException.unprocessable("A teammate's copy", slug + " holds a copy a teammate shared with you. "
+          + "Remove the copy under Teams › Shared with me: its endpoint goes with it.", "/endpoint");
+    }
+    return remove(slug, reason);
+  }
+
+  /**
+   * Deletes endpoint {@code slug} that a teammate's copy made (docs/teams.md §8), as {@link #delete} does. Only for the
+   * copy itself: its grant ended, or the person removed it.
+   */
+  public DeleteSummary removeTeamCopy(String slug, String reason) {
+    return remove(slug, reason);
+  }
+
+  private DeleteSummary remove(String slug, String reason) {
     return writeTx.execute(s -> {
       EndpointEntity e = require(slug);
       String id = e.getId();
@@ -813,6 +836,11 @@ public class EndpointService {
       // What moves is copied into rows signed afresh: it comes from the rows as they are now, each one verified.
       EndpointSnapshot snapshot = requireUnblocked(source);
       Set<String> moving = checkMove(snapshot, move);
+      if (snapshot.connections().stream().anyMatch(w -> moving.contains(w.config().name())
+          && com.gaterook.core.connectors.TeamCopies.is(w.config()))) {
+        throw ProblemException.unprocessable("A teammate's copy", "A connection of a teammate's copy stays on the "
+            + "endpoint the copy made.", "/connections");
+      }
       if (endpoints.existsBySlug(newSlug)) {
         throw ProblemException.conflict("Slug in use", "An endpoint /mcp/" + newSlug + " already exists.");
       }

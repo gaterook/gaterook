@@ -116,6 +116,16 @@ final class TeamWorld implements AutoCloseable {
   final List<String> relayedSignals = new CopyOnWriteArrayList<>();
   /** While set, the service pushes nothing: a device that is offline, or a service that withholds. */
   volatile boolean silent;
+  /** The latest lease of each copy grant, and its sequence, as the source's device posted it. */
+  final Map<String, String> leases = new ConcurrentHashMap<>();
+  final Map<String, Long> leaseSequences = new ConcurrentHashMap<>();
+  /** While set, the service takes no lease: a source that can't renew, or a service that withholds them. */
+  volatile boolean refuseLeases;
+  /** Receipts as they were posted, and who posted each (the device of the proof). */
+  final List<String> receipts = new CopyOnWriteArrayList<>();
+  final List<String> receiptPosters = new CopyOnWriteArrayList<>();
+  /** Version announcements: {@code share:version:widens}. */
+  final List<String> versions = new CopyOnWriteArrayList<>();
   private final java.util.concurrent.atomic.AtomicLong eventIds = new java.util.concurrent.atomic.AtomicLong();
   private final java.util.concurrent.atomic.AtomicInteger rendezvousIds = new java.util.concurrent.atomic.AtomicInteger();
   private final java.util.concurrent.atomic.AtomicInteger invitationIds = new java.util.concurrent.atomic.AtomicInteger();
@@ -395,13 +405,22 @@ final class TeamWorld implements AutoCloseable {
       JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
       String grant = body.path("grant").asString("");
       String approval = approvals.get(grant);
-      if (approval == null || !"remote".equals(body.path("purpose").asString(""))) {
+      String purpose = body.path("purpose").asString("");
+      if (approval == null || !("remote".equals(purpose) || "transfer".equals(purpose))) {
         return json(404, TeamsJson.object().put("code", "not-found").put("title", "Not found"));
       }
       ObjectNode p = TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(approval, 16384).payload(), 16384,
           "approval");
-      // Only the grant's recipient device asks for a remote session, and only while the service serves the grant.
-      if (!proof.jkt().equals(p.path("recipient").path("device").asString(""))) {
+      boolean transfer = "transfer".equals(purpose);
+      // A remote session for a remote share, a transfer for a copy.
+      if (!(transfer ? "copy" : "remote").equals(p.path("mode").asString(""))) {
+        return json(409, TeamsJson.object().put("code", "wrong-mode").put("title", "Wrong mode"));
+      }
+      // Only the grant's recipient device asks for a remote session, only the share's origin device for a transfer,
+      // and only while the service serves the grant.
+      String asks = transfer ? originOfShare.get(p.path("share").asString()) : p.path("recipient").path("device")
+          .asString("");
+      if (!proof.jkt().equals(asks)) {
         return json(403, TeamsJson.object().put("code", "forbidden").put("title", "Forbidden"));
       }
       if (endedGrants.containsKey(grant)) {
@@ -412,7 +431,8 @@ final class TeamWorld implements AutoCloseable {
         refusedPeerSessions.incrementAndGet();
         return json(429, TeamsJson.object().put("code", "rate-limited").put("title", "Too many requests"));
       }
-      String responder = originOfShare.get(p.path("share").asString());
+      String responder = transfer ? p.path("recipient").path("device").asString()
+          : originOfShare.get(p.path("share").asString());
       String id = String.format("ps_%022d", rendezvousIds.incrementAndGet());
       peerSessions.put(id, new String[] {proof.jkt(), responder});
       String expires = Instant.now().plus(peerSessionLife).toString();
@@ -424,7 +444,7 @@ final class TeamWorld implements AutoCloseable {
       // A server the Team Service has no business naming: the core must not hand it to the transport.
       ice.addObject().putArray("urls").add("stun:elsewhere.example:3478");
       ObjectNode mine = TeamsJson.object().put("id", id).put("grant", grant).put("share", p.path("share").asString())
-          .put("purpose", "remote").put("peerDevice", responder).put("role", "initiator").putNull("via")
+          .put("purpose", purpose).put("peerDevice", responder).put("role", "initiator").putNull("via")
           .put("expiresAt", expires).put("transport", "auto");
       mine.set("iceServers", ice);
       ObjectNode theirs = mine.deepCopy().put("peerDevice", proof.jkt()).put("role", "responder");
@@ -589,6 +609,95 @@ final class TeamWorld implements AutoCloseable {
           .asString()).put("share", approval.payload().get("share").asString()).put("state", "approved")
           .put("grant", grant));
       return json(201, TeamsJson.object().put("id", grant));
+    }
+    if (method.equals("POST") && target.matches("/v1/grants/gr_[A-Za-z0-9_-]{22}/leases")) {
+      String grant = target.split("/")[3];
+      String approval = approvals.get(grant);
+      if (approval == null) {
+        return json(404, TeamsJson.object().put("code", "not-found").put("title", "Not found"));
+      }
+      ObjectNode p = TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(approval, 16384).payload(), 16384,
+          "approval");
+      if (!"copy".equals(p.path("mode").asString(""))) {
+        return json(409, TeamsJson.object().put("code", "wrong-mode").put("title", "Wrong mode"));
+      }
+      if (!proof.jkt().equals(originOfShare.get(p.path("share").asString()))) {
+        return json(403, TeamsJson.object().put("code", "not-origin-device").put("title", "Forbidden"));
+      }
+      if (refuseLeases || endedGrants.containsKey(grant)) {
+        return json(409, TeamsJson.object().put("code", "conflict").put("title", "Refused"));
+      }
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      String jws = body.path("lease").asString("");
+      if (jws.length() > 4096) {
+        return json(400, TeamsJson.object().put("code", "invalid-request").put("title", "Too large"));
+      }
+      Statements.Statement lease = Statements.verify(jws, Statements.Type.LEASE,
+          id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
+      long seq = lease.payload().path("seq").asLong();
+      long until = lease.payload().path("until").asLong();
+      if (!grant.equals(lease.payload().path("grant").asString("")) || until <= Instant.now().getEpochSecond()
+          || until > p.path("expiresAt").asLong()) {
+        throw new IllegalStateException("The lease names another grant, or ends outside the grant");
+      }
+      if (seq <= leaseSequences.getOrDefault(grant, 0L)) {
+        return json(409, TeamsJson.object().put("code", "stale-sequence").put("title", "Stale"));
+      }
+      leases.put(grant, jws);
+      leaseSequences.put(grant, seq);
+      push(p.path("recipient").path("device").asString(), "lease.updated", TeamsJson.object().put("grant", grant)
+          .put("lease", jws));
+      return new MockResponse.Builder().code(204).build();
+    }
+    if (method.equals("GET") && target.matches("/v1/grants/gr_[A-Za-z0-9_-]{22}/lease")) {
+      String grant = target.split("/")[3];
+      if (endedGrants.containsKey(grant)) {
+        return json(410, TeamsJson.object().put("code", "gone").put("title", "Gone"));
+      }
+      ObjectNode answer = TeamsJson.object();
+      String jws = leases.get(grant);
+      if (jws == null) {
+        answer.putNull("lease");
+      } else {
+        answer.put("lease", jws);
+      }
+      return json(200, answer);
+    }
+    if (method.equals("POST") && target.equals("/v1/receipts")) {
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      String jws = body.path("receipt").asString("");
+      Statements.Statement receipt = Statements.verify(jws, Statements.Type.RECEIPT, deviceKeys::get);
+      String grant = receipt.payload().path("grant").asString("");
+      String approval = approvals.get(grant);
+      ObjectNode p = approval == null ? null : TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(approval,
+          16384).payload(), 16384, "approval");
+      // Signed by the grant's recipient device, posted by it or by the source's device that received it.
+      if (p == null || !receipt.signer().equals(p.path("recipient").path("device").asString(""))
+          || !(proof.jkt().equals(receipt.signer()) || proof.jkt().equals(originOfShare.get(p.path("share")
+              .asString())))) {
+        throw new IllegalStateException("A receipt is signed by the grant's recipient device");
+      }
+      receipts.add(jws);
+      receiptPosters.add(proof.jkt());
+      return new MockResponse.Builder().code(204).build();
+    }
+    if (method.equals("POST") && target.matches("/v1/shares/sh_[A-Za-z0-9_-]{22}/versions")) {
+      String share = target.split("/")[3];
+      if (!proof.jkt().equals(originOfShare.get(share))) {
+        return json(403, TeamsJson.object().put("code", "not-origin-device").put("title", "Forbidden"));
+      }
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      versions.add(share + ":" + body.path("version").asLong() + ":" + body.path("widens").asBoolean());
+      approvals.forEach((grant, jws) -> {
+        ObjectNode p = TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(jws, 16384).payload(), 16384,
+            "approval");
+        if (share.equals(p.path("share").asString()) && !endedGrants.containsKey(grant)) {
+          push(p.path("recipient").path("device").asString(), "share.version", TeamsJson.object().put("share", share)
+              .put("version", body.path("version").asLong()).put("mode", p.path("mode").asString())
+              .put("widens", body.path("widens").asBoolean()));
+        }
+      });
+      return new MockResponse.Builder().code(204).build();
     }
     if (method.equals("GET") && target.startsWith("/v1/revocations")) {
       long after = target.contains("after=") ? Long.parseLong(target.substring(target.indexOf("after=") + 6)) : 0;

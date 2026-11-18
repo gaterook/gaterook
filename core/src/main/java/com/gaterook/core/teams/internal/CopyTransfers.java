@@ -1,0 +1,547 @@
+package com.gaterook.core.teams.internal;
+
+import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
+import com.gaterook.core.teams.internal.persistence.TeamShareEntity;
+import com.gaterook.teams.protocol.B64;
+import com.gaterook.teams.protocol.Gsp;
+import com.gaterook.teams.protocol.ProtocolException;
+import com.gaterook.teams.protocol.Statements;
+import com.gaterook.teams.protocol.TeamsJson;
+import java.io.ByteArrayOutputStream;
+import java.security.SecureRandom;
+import java.security.interfaces.ECPublicKey;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
+import org.springframework.context.event.EventListener;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * Carries the packages of copies (docs/teams.md §8, §10). The source's origin device starts a {@code transfer} peer
+ * session for a copy grant whose recipient doesn't hold the share's current version yet, and sends the package in
+ * parts after the statement that names it; the recipient's core checks every part against that statement, stores the
+ * package sealed, and answers with a receipt its device signs, which the source passes on to the Team Service. A
+ * package never travels through the Team Service, and a session carries one package and ends.
+ */
+@Component
+public class CopyTransfers implements DisposableBean {
+
+  private static final Logger log = LoggerFactory.getLogger(CopyTransfers.class);
+  /** The raw bytes of one part: a request of a session carries about 1 MiB, base64 makes them a third larger. */
+  static final int PART = 512 * 1024;
+  private static final Duration OPENING = Duration.ofSeconds(45);
+  private static final Duration ANSWER = Duration.ofSeconds(60);
+  /** How long a recipient's session may take to bring its package, from its first message. */
+  private static final Duration RECEIVING = Duration.ofMinutes(5);
+  private static final Duration FIRST_RETRY = Duration.ofMinutes(1);
+  private static final Duration LONGEST_RETRY = Duration.ofMinutes(30);
+  private static final Duration SWEEP = Duration.ofMinutes(1);
+  /** What a receipt says; one with anything else is refused. */
+  static final Set<String> RECEIPT_MEMBERS = Set.of("grant", "refers", "result", "device", "version", "hash");
+
+  /** Opens the channel of a transfer to the recipient of a copy grant (the rendezvous). */
+  public interface Carrier {
+    PeerCarrier.Channel openTransfer(TeamGrantEntity grant, Duration timeout);
+  }
+
+  private final TeamAccounts accounts;
+  private final ShareStore store;
+  private final TeamPins pins;
+  private final CopyPackages packages;
+  private final CopyStore copies;
+  private final ReceivedGrants grants;
+  private final TrustedTime time;
+  private final Clock clock;
+  private final SecureRandom random = new SecureRandom();
+  private volatile Carrier carrier;
+  /** One delivery at a time, in the order they were asked for; a grant waits once. */
+  private final ExecutorService delivering = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+      new LinkedBlockingQueue<>(256), Thread.ofVirtual().name("copy-deliveries").factory(),
+      new ThreadPoolExecutor.AbortPolicy());
+  private final Set<String> queued = ConcurrentHashMap.newKeySet();
+  /** The source's transfer sessions that send a package now, by grant: an ending of the grant closes them. */
+  private final Map<String, PeerSession> sending = new ConcurrentHashMap<>();
+  /** How long a source spends on one package before it gives up: the recipient's own limit. */
+  private static final Duration SENDING = Duration.ofMinutes(5);
+  /** When each undelivered grant is tried next, and how long it waited the last time. */
+  private final Map<String, Instant> nextTry = new ConcurrentHashMap<>();
+  private final Map<String, Duration> waited = new ConcurrentHashMap<>();
+  /** The recipient's sessions that bring a package now, by grant. */
+  private final Map<String, PeerSession> receiving = new ConcurrentHashMap<>();
+  private final List<Consumer<String>> onReceived = new CopyOnWriteArrayList<>();
+  private final ScheduledExecutorService sweeper = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual()
+      .name("copy-transfers").factory());
+  /** How often deliveries and transfer sessions are looked after. */
+  private static final Duration SWEEP_EVERY = Duration.ofSeconds(15);
+
+  public CopyTransfers(TeamAccounts accounts, ShareStore store, TeamPins pins, CopyPackages packages,
+      CopyStore copies, ReceivedGrants grants, TrustedTime time, Clock clock) {
+    this.accounts = accounts;
+    this.store = store;
+    this.pins = pins;
+    this.packages = packages;
+    this.copies = copies;
+    this.grants = grants;
+    this.time = time;
+    this.clock = clock;
+    sweeper.scheduleWithFixedDelay(this::sweep, 15, SWEEP_EVERY.toSeconds(), TimeUnit.SECONDS);
+    grants.onEnded(g -> {
+      PeerSession s = receiving.remove(g.id());
+      if (s != null) {
+        s.close("This share has ended");
+      }
+    });
+  }
+
+  public void carrier(Carrier carrier) {
+    this.carrier = carrier;
+  }
+
+  /** Who hears that a package of a received copy was stored (it may be added, or applied as an update). */
+  public void onReceived(Consumer<String> listener) {
+    onReceived.add(listener);
+  }
+
+  // ── The source ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Stops sending the package of {@code grantId}: its grant ended, or can't be served now. */
+  public void stopSending(String grantId) {
+    PeerSession s = sending.remove(grantId);
+    if (s != null) {
+      s.close("This share has ended");
+    }
+  }
+
+  /** Delivers the current package of copy grant {@code grantId} soon, if its recipient doesn't hold it yet. */
+  public void deliverSoon(String grantId) {
+    nextTry.remove(grantId);
+    waited.remove(grantId);
+    queue(grantId);
+  }
+
+  /** Queues one delivery of {@code grantId}; a grant waits once, and a full queue leaves it to the next sweep. */
+  private void queue(String grantId) {
+    if (queued.add(grantId)) {
+      try {
+        delivering.execute(() -> {
+          queued.remove(grantId);
+          store.grant(grantId).ifPresent(this::deliver);
+        });
+      } catch (java.util.concurrent.RejectedExecutionException e) {
+        queued.remove(grantId);
+      }
+    }
+  }
+
+  /** Whether the recipient of {@code g} still waits for the share's current package. */
+  public boolean undelivered(TeamGrantEntity g) {
+    return "copy".equals(g.mode()) && "source".equals(g.role()) && store.share(g.shareId())
+        .filter(s -> g.deliveredVersion() == null || g.deliveredVersion() < s.shareVersion()).isPresent();
+  }
+
+  /** When the next delivery of {@code grantId} is tried, while it waits for one. */
+  public Optional<Instant> nextTry(String grantId) {
+    return Optional.ofNullable(nextTry.get(grantId));
+  }
+
+  private void deliver(TeamGrantEntity grant) {
+    TeamGrantEntity g = store.grant(grant.id()).filter(x -> "source".equals(x.role()) && "copy".equals(x.mode())
+        && store.usable(x)).orElse(null);
+    TeamShareEntity share = g == null ? null : store.share(g.shareId()).orElse(null);
+    Carrier c = carrier;
+    if (g == null || share == null || c == null || !accounts.active() || !undelivered(g)) {
+      return;
+    }
+    PeerSession session = null;
+    CopyPackages.Built built = null;
+    try {
+      built = packages.build(share, g);
+      PeerCarrier.Channel channel = c.openTransfer(g, OPENING);
+      session = PeerSession.initiate(new Gsp.Params(accounts.key(), null, channel.session(), g.id(),
+          Gsp.Purpose.TRANSFER, g.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
+              new ProtocolException("unknown-device", "The recipient's device isn't pinned here")),
+          channel.localDtls(), channel.remoteDtls(), random), channel.link());
+      PeerSession mine = session;
+      sending.put(g.id(), mine);
+      mine.onClosed(() -> sending.remove(g.id(), mine));
+      session.awaitOpen(OPENING);
+      stillServed(g);
+      int parts = (built.bytes().length + PART - 1) / PART;
+      JsonNode answer = session.request(TeamsJson.object().put("type", "package.begin")
+          .put("statement", built.statement().jws()).put("parts", parts), ANSWER);
+      if (!answer.has("receipt")) {
+        refusedOrFailed(answer);
+        for (int i = 0; i < parts; i++) {
+          // A grant that ends while its package travels gets nothing more of it.
+          stillServed(g);
+          byte[] part = Arrays.copyOfRange(built.bytes(), i * PART, Math.min(built.bytes().length, (i + 1) * PART));
+          refusedOrFailed(session.request(TeamsJson.object().put("type", "package.part").put("index", i)
+              .put("data", B64.encode(part)), ANSWER));
+        }
+        stillServed(g);
+        answer = session.request(TeamsJson.object().put("type", "package.end"), ANSWER);
+      }
+      Statements.Statement receipt = receipt(g, answer.path("receipt").asString(""), built);
+      String result = receipt.payload().path("result").asString("");
+      if ("received".equals(result)) {
+        TeamGrantEntity fresh = store.grant(g.id()).orElse(g);
+        fresh.delivered(built.version());
+        store.save(fresh);
+        nextTry.remove(g.id());
+        waited.remove(g.id());
+      } else {
+        // The recipient's GateRook refused this package: it isn't sent again until the share's version rises.
+        log.warn("The recipient of grant {} refused version {} of its package: {}", g.id(), built.version(), result);
+        retryLater(g.id(), LONGEST_RETRY);
+      }
+      try {
+        accounts.call("POST", "/v1/receipts", TeamsJson.object().put("receipt", receipt.jws()));
+      } catch (RuntimeException e) {
+        log.debug("The receipt of grant {} wasn't passed on: {}", g.id(), e.toString());
+      }
+    } catch (PeerUnavailable e) {
+      retryLater(g.id(), null);
+      log.debug("The package of grant {} wasn't delivered: {}", g.id(), e.getMessage());
+    } catch (RuntimeException e) {
+      retryLater(g.id(), null);
+      log.info("The package of grant {} wasn't delivered: {}", g.id(), e.getMessage());
+    } finally {
+      if (session != null) {
+        session.close("The package was sent");
+      }
+      if (built != null) {
+        // The package holds the connections' secrets: not kept in memory past its delivery.
+        Arrays.fill(built.bytes(), (byte) 0);
+      }
+    }
+  }
+
+  private void stillServed(TeamGrantEntity g) {
+    if (store.grant(g.id()).filter(store::usable).isEmpty() || !accounts.active()) {
+      throw new IllegalStateException("The grant ended while its package was sent");
+    }
+  }
+
+  /** An answer that is neither a go-ahead nor a receipt ends the delivery. */
+  private static void refusedOrFailed(JsonNode answer) {
+    if (answer == null || answer.has("error") || !answer.path("ok").asBoolean(false) && !answer.has("receipt")) {
+      throw new IllegalStateException("The recipient's GateRook refused the package ("
+          + (answer == null ? "no answer" : answer.path("error").asString("unexpected answer")) + ")");
+    }
+  }
+
+  /** The recipient device's receipt of the package {@code built}, verified against the device this home pinned. */
+  private Statements.Statement receipt(TeamGrantEntity g, String jws, CopyPackages.Built built) {
+    ECPublicKey recipient = pins.key(g.counterpartDevice()).orElseThrow(() -> new ProtocolException(
+        "unknown-device", "The recipient's device isn't pinned here"));
+    Statements.Statement r = Statements.verify(jws, Statements.Type.RECEIPT,
+        d -> d.equals(g.counterpartDevice()) ? recipient : null, RECEIPT_MEMBERS, clock.instant());
+    ObjectNode p = r.payload();
+    if (!g.id().equals(p.path("grant").asString("")) || !g.counterpartDevice().equals(p.path("device").asString(""))
+        || p.path("version").asLong(-1) != built.version() || !built.hash().equals(p.path("hash").asString(""))) {
+      throw new ProtocolException("wrong-context", "The receipt is for another package");
+    }
+    return r;
+  }
+
+  private void retryLater(String grantId, Duration fixed) {
+    Duration last = waited.get(grantId);
+    Duration next = fixed != null ? fixed : last == null ? FIRST_RETRY : last.multipliedBy(2);
+    if (next.compareTo(LONGEST_RETRY) > 0) {
+      next = LONGEST_RETRY;
+    }
+    waited.put(grantId, next);
+    nextTry.put(grantId, clock.instant().plus(next));
+  }
+
+  /**
+   * The source's copy grants whose recipients wait for a package, tried again as their pauses run out; and the
+   * recipient's transfer sessions that didn't finish their handshake in half a minute, or their package in five.
+   */
+  private void sweep() {
+    for (PeerSession s : List.copyOf(receiving.values())) {
+      if (!s.open() && s.age().compareTo(Duration.ofSeconds(30)) > 0) {
+        s.close("The transfer wasn't set up in time");
+      } else if (s.age().compareTo(RECEIVING) > 0) {
+        s.close("The transfer took too long");
+      }
+    }
+    // A package stops travelling when its grant ends, is paused or the source signs out, and after five minutes.
+    sending.forEach((grantId, s) -> {
+      boolean served = accounts.active() && store.grant(grantId).filter(store::usable).isPresent();
+      if (!served) {
+        s.close("This share has ended");
+      } else if (s.age().compareTo(SENDING) > 0) {
+        s.close("The transfer took too long");
+      }
+    });
+    try {
+      if (!accounts.active()) {
+        return;
+      }
+      Instant now = clock.instant();
+      for (TeamGrantEntity g : store.grants("source")) {
+        if (!"copy".equals(g.mode()) || !store.usable(g) || !undelivered(g)) {
+          continue;
+        }
+        Instant at = nextTry.get(g.id());
+        if (at == null || !now.isBefore(at)) {
+          if (at == null) {
+            // First seen here (a start, a sign-in): tried now, and paused like any other after a failure.
+            nextTry.put(g.id(), now);
+          }
+          queue(g.id());
+        }
+      }
+    } catch (RuntimeException e) {
+      log.debug("Deliveries weren't looked after: {}", e.toString());
+    }
+  }
+
+  // ── The recipient ──────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Answers the source's transfer session for {@code grantId} at rendezvous {@code session}: a copy grant this home
+   * received, live, for the device key this home has now; the other end must prove the source's pinned key.
+   *
+   * @throws IllegalStateException when this home holds no such grant
+   */
+  public PeerSession respond(String session, String grantId, String localDtls, String remoteDtls, PeerLink link) {
+    TeamGrantEntity g = receivable(grantId).orElseThrow(() -> new IllegalStateException("No copy grant "
+        + grantId + " is held here"));
+    Receiver receiver = new Receiver(g.id());
+    PeerSession s = PeerSession.respond(new Gsp.Params(accounts.key(), null, session, g.id(), Gsp.Purpose.TRANSFER,
+        g.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
+            new ProtocolException("unknown-device", "The source's device isn't pinned here")), localDtls, remoteDtls,
+        random), link, receiver::answer);
+    PeerSession earlier = receiving.get(g.id());
+    if (earlier != null && earlier.open() && !earlier.closed()) {
+      // A transfer that is under way isn't given up for one that hasn't even shown who it is.
+      s.close("A transfer of this share is under way");
+      throw new IllegalStateException("A transfer of grant " + g.id() + " is under way");
+    }
+    receiving.put(g.id(), s);
+    if (earlier != null) {
+      earlier.close("A new transfer of this share started");
+    }
+    s.onClosed(() -> receiving.remove(g.id(), s));
+    return s;
+  }
+
+  /** A copy grant this home received and may take a package for now. */
+  public Optional<TeamGrantEntity> receivable(String grantId) {
+    if (!accounts.active()) {
+      return Optional.empty();
+    }
+    String device;
+    try {
+      device = accounts.key().id();
+    } catch (RuntimeException e) {
+      return Optional.empty();
+    }
+    return store.grant(grantId).filter(g -> "recipient".equals(g.role()) && "copy".equals(g.mode())
+        && "live".equals(g.state()) && clock.instant().isBefore(g.expiresAt())
+        && device.equals(grants.recipientDevice(g)));
+  }
+
+  /** What one transfer session brings: the statement first, then every part in order, then the end. */
+  private final class Receiver {
+    private final String grantId;
+    private final long startedNanos = System.nanoTime();
+    private Statements.Statement statement;
+    private ByteArrayOutputStream bytes;
+    private int parts;
+    private int next;
+    private boolean done;
+
+    Receiver(String grantId) {
+      this.grantId = grantId;
+    }
+
+    /** The answer to {@code message}, under its id: the source matches answers to its requests by it. */
+    synchronized ObjectNode answer(String grant, JsonNode message) {
+      return reply(grant, message).put("id", message.path("id").asLong(0));
+    }
+
+    private ObjectNode reply(String grant, JsonNode message) {
+      try {
+        if (!grantId.equals(grant) || done || System.nanoTime() - startedNanos > RECEIVING.toNanos()) {
+          return error("closed");
+        }
+        TeamGrantEntity g = receivable(grantId).orElse(null);
+        if (g == null) {
+          done = true;
+          return error("grant-ended");
+        }
+        return switch (message.path("type").asString("")) {
+          case "package.begin" -> begin(g, message);
+          case "package.part" -> part(message);
+          case "package.end" -> end(g);
+          default -> error("unknown");
+        };
+      } catch (ProtocolException e) {
+        log.warn("A package of grant {} was refused: {}", grantId, e.getMessage());
+        done = true;
+        return error(e.code());
+      } catch (RuntimeException e) {
+        log.warn("A package of grant {} wasn't taken: {}", grantId, e.toString());
+        done = true;
+        return error("failed");
+      }
+    }
+
+    private ObjectNode begin(TeamGrantEntity g, JsonNode message) {
+      if (statement != null) {
+        throw new ProtocolException("malformed", "The package began twice");
+      }
+      ECPublicKey host = pins.key(g.counterpartDevice()).orElseThrow(() -> new ProtocolException("unknown-device",
+          "The source's device isn't pinned here"));
+      Statements.Statement s = CopyPackages.statement(g, host, message.path("statement").asString(""),
+          time.reference());
+      if (!java.util.Objects.equals(s.team(), grants.team(g))) {
+        throw new ProtocolException("wrong-context", "The package is for another team");
+      }
+      long version = s.payload().path("version").asLong();
+      long size = s.payload().path("size").asLong();
+      int expected = (int) ((size + PART - 1) / PART);
+      if (message.path("parts").asInt(-1) != expected) {
+        throw new ProtocolException("malformed", "The package's parts don't add up to its size");
+      }
+      var held = copies.copy(g.id());
+      if (held.isPresent() && held.get().shareVersion() > version) {
+        throw new ProtocolException("stale", "This computer holds a later version of the package");
+      }
+      if (held.isPresent() && held.get().shareVersion() == version) {
+        if (!held.get().hash().equals(s.payload().path("hash").asString(""))) {
+          // One version, one package: what the person may be reviewing doesn't change under them.
+          throw new ProtocolException("stale", "This computer holds other bytes of this version");
+        }
+        // Already here: the receipt again, nothing sent.
+        done = true;
+        return TeamsJson.object().put("receipt", receipt(g, "received", version, held.get().hash()));
+      }
+      statement = s;
+      parts = expected;
+      // Grows as the parts arrive: an announced size reserves nothing.
+      bytes = new ByteArrayOutputStream((int) Math.min(size, PART));
+      return TeamsJson.object().put("ok", true);
+    }
+
+    private ObjectNode part(JsonNode message) {
+      if (statement == null || message.path("index").asInt(-1) != next || next >= parts) {
+        throw new ProtocolException("malformed", "A part of the package is out of order");
+      }
+      long size = statement.payload().path("size").asLong();
+      long left = size - bytes.size();
+      byte[] data = B64.decode(message.path("data").asString(""), PART, "A part of the package");
+      if (data.length == 0 || data.length > left || next < parts - 1 && data.length != PART) {
+        throw new ProtocolException("malformed", "A part of the package has the wrong size");
+      }
+      bytes.write(data, 0, data.length);
+      next++;
+      return TeamsJson.object().put("ok", true);
+    }
+
+    private ObjectNode end(TeamGrantEntity g) {
+      if (statement == null || next != parts) {
+        throw new ProtocolException("malformed", "The package ended early");
+      }
+      done = true;
+      byte[] all = bytes.toByteArray();
+      bytes = null;
+      CopyPackages.Verified v = packages.verify(g, statement, all);
+      Instant at = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+      copies.store(g.id(), v.version(), all, statement.jws(), at);
+      Arrays.fill(all, (byte) 0);
+      time.observe(statement.issuedAt());
+      String receipt = receipt(g, "received", v.version(), v.hash());
+      onReceived.forEach(l -> {
+        try {
+          l.accept(g.id());
+        } catch (RuntimeException e) {
+          log.warn("A package of grant {} was stored, but not looked at: {}", g.id(), e.toString());
+        }
+      });
+      return TeamsJson.object().put("receipt", receipt);
+    }
+
+    private String receipt(TeamGrantEntity g, String result, long version, String hash) {
+      ObjectNode body = TeamsJson.object().put("grant", g.id()).put("result", result)
+          .put("device", accounts.key().id()).put("version", version).put("hash", hash);
+      return Statements.sign(accounts.key(), Statements.Type.RECEIPT, g.orgId(), grants.team(g), body,
+          clock.instant().truncatedTo(ChronoUnit.SECONDS), random).jws();
+    }
+
+    private ObjectNode error(String code) {
+      return TeamsJson.object().put("error", code == null ? "failed" : code);
+    }
+  }
+
+  /**
+   * A receipt this device signs about {@code grant}: {@code result} with the revocation it {@code refers} to, or the
+   * grant alone. The Team Service keeps it; nothing waits for it.
+   */
+  public void tell(TeamGrantEntity grant, String result, String refers) {
+    if (!accounts.active()) {
+      return;
+    }
+    try {
+      ObjectNode body = TeamsJson.object().put("grant", grant.id()).put("result", result)
+          .put("device", accounts.key().id());
+      if (refers != null && TeamsJson.isId(refers)) {
+        body.put("refers", refers);
+      }
+      String jws = Statements.sign(accounts.key(), Statements.Type.RECEIPT, grant.orgId(), grants.team(grant), body,
+          clock.instant().truncatedTo(ChronoUnit.SECONDS), random).jws();
+      accounts.call("POST", "/v1/receipts", TeamsJson.object().put("receipt", jws));
+    } catch (RuntimeException e) {
+      log.debug("The receipt of grant {} wasn't sent: {}", grant.id(), e.toString());
+    }
+  }
+
+  /** A grant this home served ended: its package stops travelling once the ending is committed. */
+  @org.springframework.transaction.event.TransactionalEventListener(fallbackExecution = true)
+  public void onPrincipalRevoked(com.gaterook.core.platform.PrincipalRevoked e) {
+    if (e.kind() == com.gaterook.core.platform.Caller.Kind.TEAM_PEER) {
+      stopSending(e.principalId());
+    }
+  }
+
+  /** Signing out, or a new sign-in, ends every transfer: what the new sign-in may receive starts anew. */
+  @EventListener
+  public void onTeamSessionChanged(TeamSessionChanged e) {
+    List.copyOf(receiving.values()).forEach(s -> s.close("The team sign-in of this computer changed"));
+    receiving.clear();
+    List.copyOf(sending.values()).forEach(s -> s.close("The team sign-in of this computer changed"));
+    sending.clear();
+    nextTry.clear();
+    waited.clear();
+  }
+
+  @Override
+  public void destroy() {
+    sweeper.shutdownNow();
+    delivering.shutdownNow();
+    receiving.values().forEach(s -> s.close("GateRook stopped"));
+  }
+}

@@ -198,6 +198,9 @@ public class EndpointTools {
     if (PeerEndpoints.tool(p.tool())) {
       return "A tool of a teammate's share has no temporary bypass: it is Off, Forward or Approval.";
     }
+    if (com.gaterook.core.connectors.TeamCopies.is(p.config())) {
+      return "A tool of a teammate's copy has no temporary bypass: it runs as the copy allows, or stricter.";
+    }
     if (s.env() == Env.PROD || p.config().env() == Env.PROD) {
       return "Temporary bypass is available only for DEV and STAGE endpoints and connections.";
     }
@@ -486,6 +489,12 @@ public class EndpointTools {
   }
 
   private static Optional<String> refusal(EndpointSnapshot s, EndpointSnapshot.Pair p, Mode mode) {
+    Mode ceiling = com.gaterook.core.connectors.TeamCopies.ceiling(p.config(), p.toolKey());
+    if (ceiling != null && !com.gaterook.core.connectors.TeamCopies.within(mode, ceiling)) {
+      // A teammate's copy (docs/teams.md §8): its tools run as its package says, or stricter.
+      return Optional.of(p.tool().name() + " came with a teammate's copy, which lets it run in "
+          + ToolPairs.label(ceiling) + " at most");
+    }
     return ToolPairs.refusal(offered(p), mode, s.readOnly(), p.readOnlyConfirmed(), s.slug());
   }
 

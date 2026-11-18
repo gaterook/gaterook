@@ -62,10 +62,12 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   /**
    * A channel that is open now.
    *
-   * @param initiator whether this home asked for it (it uses a teammate's share) or answered (it serves one)
+   * @param initiator whether this home asked for it or answered
+   * @param host      whether this home is the source of the grant (it serves a share, or sends a copy's package) or
+   *                  its recipient
    * @param relayed   whether its path ran through the TURN relay when it opened (or the transport didn't say)
    */
-  public record Open(String session, String grant, boolean initiator, boolean relayed, Instant since) {}
+  public record Open(String session, String grant, boolean initiator, boolean host, boolean relayed, Instant since) {}
 
   /** The channels between this computer and teammates' that are open now. */
   public List<Open> channels() {
@@ -78,6 +80,8 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     final String grant;
     final String peerDevice;
     final boolean initiator;
+    /** Whether this home is the grant's source: it answers remote access, or starts a transfer. */
+    final boolean host;
     /** When the rendezvous, and with it its TURN credentials, runs out. */
     final Instant expiresAt;
     final long startedNanos = System.nanoTime();
@@ -85,11 +89,12 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     /** Signals of the other device taken for this rendezvous. */
     final java.util.concurrent.atomic.AtomicInteger signals = new java.util.concurrent.atomic.AtomicInteger();
 
-    Pending(String session, String grant, String peerDevice, boolean initiator, Instant expiresAt) {
+    Pending(String session, String grant, String peerDevice, boolean initiator, boolean host, Instant expiresAt) {
       this.session = session;
       this.grant = grant;
       this.peerDevice = peerDevice;
       this.initiator = initiator;
+      this.host = host;
       this.expiresAt = expiresAt;
     }
   }
@@ -118,9 +123,11 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(1024),
       Thread.ofVirtual().name("peer-signals").factory(), new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
 
+  private final CopyTransfers transfers;
+
   public PeerRendezvous(TeamAccounts accounts, TeamEvents events, DesktopTransport transport,
       PeerSessions hostSessions, GrantGate gate, ShareStore store, TeamsConfig config, RemoteSessions remote,
-      Clock clock) {
+      CopyTransfers transfers, Clock clock) {
     this.clock = clock;
     this.accounts = accounts;
     this.events = events;
@@ -129,7 +136,9 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     this.gate = gate;
     this.store = store;
     this.config = config;
+    this.transfers = transfers;
     remote.carrier(this);
+    transfers.carrier(this::openTransfer);
     events.on("signal", this::signal);
     events.on("peer-session.requested", this::requested);
     events.on("peer-session.declined", this::declined);
@@ -139,6 +148,21 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   /** The recipient's side: asks the Team Service for a rendezvous with the host and opens its channel. */
   @Override
   public Channel open(TeamGrantEntity grant, Duration timeout) {
+    return initiate(grant, "remote", timeout);
+  }
+
+  /**
+   * The source's side of a copy (docs/teams.md §8): asks the Team Service for a rendezvous with the recipient's device
+   * of a copy grant, to carry its package.
+   */
+  public Channel openTransfer(TeamGrantEntity grant, Duration timeout) {
+    if (!"source".equals(grant.role()) || !"copy".equals(grant.mode())) {
+      throw new PeerUnavailable("failed", "Only the source of a copy sends its package.");
+    }
+    return initiate(grant, "transfer", timeout);
+  }
+
+  private Channel initiate(TeamGrantEntity grant, String purpose, Duration timeout) {
     String who = RemoteSessions.who(grant);
     if (!transport.attached()) {
       throw new PeerUnavailable("no-transport", "Reaching " + who + "'s GateRook takes the GateRook desktop app on "
@@ -152,7 +176,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     JsonNode view;
     try {
       view = accounts.call("POST", "/v1/peer-sessions", TeamsJson.object().put("grant", grant.id())
-          .put("purpose", "remote"));
+          .put("purpose", purpose));
     } catch (TeamServiceClient.Failure f) {
       if (f.status() == 429) {
         refusedUntil = clock.instant().plus(REFUSED_PAUSE);
@@ -164,11 +188,12 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     String session = view == null ? "" : view.path("id").asString("");
     if (!RENDEZVOUS.matcher(session).matches() || !grant.counterpartDevice().equals(view.path("peerDevice")
         .asString("")) || !"initiator".equals(view.path("role").asString("")) || !view.path("via").isNull()
-        && !view.path("via").isMissingNode()) {
+        && !view.path("via").isMissingNode() || !purpose.equals(view.path("purpose").asString(purpose))) {
       throw new PeerUnavailable("team-service", "GateRook's team service answered with a rendezvous this computer "
           + "can't use.");
     }
-    Pending p = new Pending(session, grant.id(), grant.counterpartDevice(), true, expiry(view));
+    Pending p = new Pending(session, grant.id(), grant.counterpartDevice(), true, "transfer".equals(purpose),
+        expiry(view));
     if (pending.putIfAbsent(session, p) != null) {
       // A rendezvous id this home already uses: the service repeats itself, and no second channel takes the id.
       throw new PeerUnavailable("team-service", "GateRook's team service answered with a rendezvous this computer "
@@ -207,14 +232,19 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     String session = data.path("id").asString("");
     String grantId = data.path("grant").asString("");
     String peer = data.path("peerDevice").asString("");
-    if (!RENDEZVOUS.matcher(session).matches() || !"remote".equals(data.path("purpose").asString(""))
+    String purpose = data.path("purpose").asString("");
+    if (!RENDEZVOUS.matcher(session).matches() || !("remote".equals(purpose) || "transfer".equals(purpose))
         || !"responder".equals(data.path("role").asString("")) || !data.path("via").isNull()
         && !data.path("via").isMissingNode() || pending.containsKey(session)) {
       return;
     }
-    Optional<TeamGrantEntity> grant = store.grant(grantId).filter(g -> "source".equals(g.role())
-        && g.counterpartDevice().equals(peer));
-    if (grant.isEmpty() || gate.refusal(grantId, false).isPresent()) {
+    boolean transfer = "transfer".equals(purpose);
+    // Remote access: a grant this home serves as the source. A transfer: a copy grant this home received, whose
+    // source's device brings its package.
+    Optional<TeamGrantEntity> grant = transfer
+        ? transfers.receivable(grantId).filter(g -> g.counterpartDevice().equals(peer))
+        : store.grant(grantId).filter(g -> "source".equals(g.role()) && g.counterpartDevice().equals(peer));
+    if (grant.isEmpty() || !transfer && gate.refusal(grantId, false).isPresent()) {
       decline(session, "not-served");
       return;
     }
@@ -225,7 +255,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       decline(session, "busy");
       return;
     }
-    Pending p = new Pending(session, grantId, peer, false, expiry(data));
+    Pending p = new Pending(session, grantId, peer, false, !transfer, expiry(data));
     if (pending.putIfAbsent(session, p) != null) {
       return;
     }
@@ -234,7 +264,11 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
         return;
       }
       try {
-        hostSessions.respond(session, grantId, channel.localDtls(), channel.remoteDtls(), channel.link());
+        if (transfer) {
+          transfers.respond(session, grantId, channel.localDtls(), channel.remoteDtls(), channel.link());
+        } else {
+          hostSessions.respond(session, grantId, channel.localDtls(), channel.remoteDtls(), channel.link());
+        }
       } catch (RuntimeException e) {
         // The grant ended meanwhile, or the fingerprints can't be used: the channel goes, nothing is served.
         log.debug("A session for grant {} wasn't answered: {}", grantId, e.getMessage());
@@ -293,7 +327,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       public void open(String localDtls, String remoteDtls, boolean relayed, PeerLink link) {
         // The session that runs over the link takes its closing from here on. A path through the relay lasts as
         // long as the rendezvous' credentials: whoever uses the channel replaces it before then.
-        open.put(p.session, new Open(p.session, p.grant, p.initiator, relayed, clock.instant()));
+        open.put(p.session, new Open(p.session, p.grant, p.initiator, p.host, relayed, clock.instant()));
         if (!p.opened.complete(new Channel(p.session, new Watched(link, p.session), localDtls, remoteDtls,
             relayed ? p.expiresAt : null))) {
           open.remove(p.session);

@@ -94,6 +94,15 @@ export function isShared(row: Pick<ConnectionRow, 'type'>): boolean {
   return row.type === 'peer-endpoint';
 }
 
+/**
+ * A connection that came with a teammate's copy (docs/teams.md §8): it runs here with the source's settings and
+ * credentials, which nobody edits, duplicates or deletes on this computer; Test connection and Trust work as for any
+ * connection, and it goes when the copy is removed in Teams.
+ */
+export function isCopy(row: Pick<ConnectionRow, 'badges'>): boolean {
+  return (row.badges ?? []).includes('Teammate\'s copy');
+}
+
 export function filtered(rows: readonly ConnectionRow[], f: Filters): ConnectionRow[] {
   return rows.filter((r) => matches(r, f));
 }

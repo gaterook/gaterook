@@ -29,20 +29,33 @@ public class DeviceRemoval {
   private final GrantEnds ends;
   private final Revocations revocations;
   private final TeamAccounts accounts;
+  private final ReceivedGrants received;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
 
   public DeviceRemoval(ShareStore store, GrantEnds ends, Revocations revocations, TeamAccounts accounts,
-      Clock clock) {
+      ReceivedGrants received, Clock clock) {
     this.store = store;
     this.ends = ends;
     this.revocations = revocations;
     this.accounts = accounts;
+    this.received = received;
     this.clock = clock;
   }
 
   public void beforeTheKeyGoes() {
     boolean signedIn = accounts.active();
+    // What this computer received was for the device that goes: a copy is wiped with its credentials (the source's
+    // device hears of it by a receipt), a teammate's share leaves the endpoints.
+    try {
+      for (var g : store.grants("recipient")) {
+        if ("live".equals(g.state())) {
+          received.end(g, "this-device-removed");
+        }
+      }
+    } catch (RuntimeException e) {
+      log.warn("What this computer received wasn't ended before it was removed: {}", e.toString());
+    }
     try {
       for (TeamShareEntity share : store.shares()) {
         if ("revoked".equals(share.state())) {

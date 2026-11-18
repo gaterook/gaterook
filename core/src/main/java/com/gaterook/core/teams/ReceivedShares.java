@@ -2,7 +2,9 @@ package com.gaterook.core.teams;
 
 import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.teams.internal.CopyLeases;
 import com.gaterook.core.teams.internal.PeerConnections;
+import com.gaterook.core.teams.internal.ReceivedCopies;
 import com.gaterook.core.teams.internal.ReceivedGrants;
 import com.gaterook.core.teams.internal.ReceivedStore;
 import com.gaterook.core.teams.internal.RemoteSessions;
@@ -10,7 +12,9 @@ import com.gaterook.core.teams.internal.ShareStore;
 import com.gaterook.core.teams.internal.TeamAccounts;
 import com.gaterook.core.teams.internal.TeamPins;
 import com.gaterook.core.teams.internal.TeamServiceClient;
+import com.gaterook.core.teams.internal.TeamDeviceFacts;
 import com.gaterook.core.teams.internal.TeamSignIns;
+import com.gaterook.core.teams.internal.TeamsConfig;
 import com.gaterook.core.teams.internal.TeamWrites;
 import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
 import com.gaterook.core.teams.internal.persistence.TeamRequestEntity;
@@ -87,11 +91,15 @@ public class ReceivedShares {
    * @param connection the connection that brings its tools, when there is one
    * @param endpoints  the endpoints of this computer its tools are in
    * @param connected  whether a session to the host is open right now
+   * @param mode       {@code remote} or {@code copy}
+   * @param copy       for a copy whose package arrived: what became of it; {@code null} otherwise. A copy's
+   *                   {@code state} is {@code delivering} until its package arrives, then {@code ready}, then
+   *                   {@code added}
    */
   public record Received(String id, String request, String grant, String share, String title, String env,
       String host, String hostName, boolean external, String state, String reason, String securityCode,
       String approvals, String access, Instant expiresAt, Instant at, Instant endedAt, String connection,
-      List<String> endpoints, boolean connected) {}
+      List<String> endpoints, boolean connected, String mode, TeamCopy.State copy) {}
 
   /** What adding a received share to an endpoint did: its connection, how many tools it brought, what it left out. */
   public record Added(String connection, String endpoint, int tools, List<String> skipped, List<String> warnings) {}
@@ -130,6 +138,10 @@ public class ReceivedShares {
   private final PeerConnections peers;
   private final RemoteSessions sessions;
   private final ObjectProvider<ConnectionService> connections;
+  private final ReceivedCopies copies;
+  private final CopyLeases leases;
+  private final TeamsConfig config;
+  private final TeamDeviceFacts facts;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   /** Why an approval the Team Service delivered wasn't taken, by request: shown instead of waiting forever. */
@@ -148,7 +160,12 @@ public class ReceivedShares {
 
   public ReceivedShares(TeamAccounts accounts, TeamPins pins, TeamSignIns signIns, ReceivedStore requests,
       ShareStore store, ReceivedGrants grants, TeamWrites writes, PeerConnections peers, RemoteSessions sessions,
-      ObjectProvider<ConnectionService> connections, Clock clock) {
+      ObjectProvider<ConnectionService> connections, ReceivedCopies copies, CopyLeases leases, TeamsConfig config,
+      TeamDeviceFacts facts, Clock clock) {
+    this.copies = copies;
+    this.leases = leases;
+    this.config = config;
+    this.facts = facts;
     this.accounts = accounts;
     this.pins = pins;
     this.signIns = signIns;
@@ -277,7 +294,7 @@ public class ReceivedShares {
       };
       out.add(new Received(r.id(), r.id(), null, r.shareId(), r.title(), r.env(), r.hostEmail(), r.hostName(),
           r.external(), state, refused.get(r.id()), code(device, r.hostDevice()), null, null, null, r.createdAt(),
-          r.decidedAt(), null, List.of(), false));
+          r.decidedAt(), null, List.of(), false, r.mode(), null));
     }
     for (TeamGrantEntity g : store.grants("recipient")) {
       if (!device.equals(grants.recipientDevice(g))) {
@@ -289,6 +306,18 @@ public class ReceivedShares {
         grants.end(g, "expired");
         g = store.grant(g.id()).orElse(g);
       }
+      if ("copy".equals(g.mode())) {
+        TeamCopy.State copy = "live".equals(g.state()) ? copies.state(g).orElse(null) : null;
+        String state = "revoked".equals(g.state()) ? ("expired".equals(g.endReason()) ? "expired" : "revoked")
+            : copy == null ? "delivering" : copy.applied() == null ? "ready" : "added";
+        out.add(new Received(g.id(), g.requestId(), g.id(), g.shareId(), g.title(), g.env(), g.counterpartEmail(),
+            g.counterpartName(), g.external(), state, g.endReason(), code(device, g.counterpartDevice()),
+            terms.approvals(), terms.access(), g.expiresAt(), g.createdAt(), g.revokedAt(), null,
+            copy == null || copy.endpoint() == null ? List.of() : List.of(copy.endpoint()), false, "copy",
+            copy == null && "live".equals(g.state()) ? new TeamCopy.State(0, null, null, null, false,
+                g.leaseUntil(), false) : copy));
+        continue;
+      }
       String connection = "live".equals(g.state()) ? grants.connectionName(g).orElse(null) : null;
       List<String> endpoints = connection == null ? List.of() : usedBy(connection);
       String state = "revoked".equals(g.state()) ? ("expired".equals(g.endReason()) ? "expired" : "revoked")
@@ -298,7 +327,7 @@ public class ReceivedShares {
       out.add(new Received(g.id(), g.requestId(), g.id(), g.shareId(), g.title(), g.env(), g.counterpartEmail(),
           g.counterpartName(), g.external(), state, g.endReason(), code(device, g.counterpartDevice()),
           approvals, terms.access(), g.expiresAt(), g.createdAt(), g.revokedAt(), connection, endpoints,
-          sessions.connected(g.id())));
+          sessions.connected(g.id()), "remote", null));
     }
     out.sort(Comparator.comparing(Received::at).reversed());
     return out;
@@ -396,12 +425,36 @@ public class ReceivedShares {
    * teammates takes none.
    */
   public Added use(String grantId, String endpoint, String prefix) {
+    if (store.grant(grantId).filter(g -> "copy".equals(g.mode())).isPresent()) {
+      throw ProblemException.conflict("A copy", "A copy brings an endpoint of its own: add it as a copy.");
+    }
     if (endpoint == null || endpoint.isBlank()) {
       throw ProblemException.unprocessable("Endpoint needed", "Choose the endpoint to add the tools to.",
           "/endpoint");
     }
     PeerConnections.Added added = peers.use(grantId, endpoint, prefix);
     return new Added(added.connection(), added.endpoint(), added.tools(), added.skipped(), added.warnings());
+  }
+
+  /** What adding copy {@code grantId} brings, for the person's review (docs/teams.md §8): nothing of its settings. */
+  public ObjectNode copyPreview(String grantId) {
+    return copies.preview(grantId);
+  }
+
+  /**
+   * Adds copy {@code grantId} to this computer: its endpoint, named {@code slug} (or as the package suggests), and its
+   * connections with their secrets, which only the copy changes and removes.
+   */
+  public TeamCopy.Added addCopy(String grantId, String slug, long version, String hash) {
+    return copies.add(grantId, slug, version, hash);
+  }
+
+  /**
+   * Applies the later version of copy {@code grantId} that waits for the person's review: {@code version} and
+   * {@code hash}, the one the person was shown.
+   */
+  public TeamCopy.Added updateCopy(String grantId, long version, String hash) {
+    return copies.update(grantId, version, hash);
   }
 
   /**
@@ -535,17 +588,28 @@ public class ReceivedShares {
         || !Addresses.same(who.path("address").asString(""), row.address())) {
       throw new ProtocolException("wrong-context", "The approval is for another person or device");
     }
+    boolean copy = "copy".equals(row.mode());
     JsonNode terms = p.path("terms");
-    TeamsJson.onlyMembers(terms, Set.of("access", "approvals", "updates"), "The approval's terms");
+    TeamsJson.onlyMembers(terms, copy ? Set.of("access", "approvals", "updates", "lease")
+        : Set.of("access", "approvals", "updates"), "The approval's terms");
     if (!ACCESS.contains(terms.path("access").asString("")) || !APPROVALS.contains(terms.path("approvals")
         .asString("")) || !UPDATES.contains(terms.path("updates").asString(""))) {
       throw new ProtocolException("malformed", "The approval's terms are unknown");
     }
+    if (copy) {
+      // A copy: its lease's length, and nothing of production (this version takes no production copy).
+      long days = TeamsJson.integer(terms, "lease", "The approval's terms");
+      if (days < 1 || days > CopyLeases.MAX_DAYS || "prod".equals(row.env()) || p.has("catalogHash")
+          || !"anytime".equals(terms.path("access").asString("")) || !"recipient".equals(terms.path("approvals")
+              .asString(""))) {
+        throw new ProtocolException("malformed", "The approval's terms of a copy are unknown");
+      }
+    }
     String grantId = TeamsJson.id(p, "grant", "The approval");
-    String catalogHash = TeamsJson.text(p, "catalogHash", 43, "The approval");
+    String catalogHash = copy ? null : TeamsJson.text(p, "catalogHash", 43, "The approval");
     long version = TeamsJson.integer(p, "version", "The approval");
     Instant expiresAt = Instant.ofEpochSecond(TeamsJson.integer(p, "expiresAt", "The approval"));
-    if (!grantId.startsWith("gr_") || catalogHash.length() != 43 || version < 1) {
+    if (!grantId.startsWith("gr_") || !copy && catalogHash.length() != 43 || version < 1) {
       throw new ProtocolException("malformed", "The approval is malformed");
     }
     if (!expiresAt.isAfter(now) || expiresAt.isAfter(now.plus(LONGEST_GRANT))) {
@@ -658,9 +722,18 @@ public class ReceivedShares {
     if (!clock.instant().isBefore(Instant.ofEpochSecond(o.get("expiresAt").asLong()))) {
       return "This share has expired.";
     }
-    if (!"remote".equals(o.get("mode").asString())) {
-      return "This share sends a copy, which this version of GateRook can't receive. Ask " + c.hostAddress()
-          + " to share by remote access.";
+    if ("copy".equals(o.get("mode").asString())) {
+      if ("prod".equals(o.get("env").asString())) {
+        return "This share sends a copy of a production endpoint, which GateRook doesn't take. Ask "
+            + c.hostAddress() + " to share it by remote access.";
+      }
+      if (!config.testProvider() && !"os".equals(facts.current().protection())) {
+        // The organization's policy wants copies only where the operating system protects GateRook's master key.
+        return "A copy keeps " + c.hostAddress() + "'s credentials on this computer, sealed with GateRook's "
+            + "master key: let the operating system protect that key (Settings › Security), then accept.";
+      }
+    } else if (!"remote".equals(o.get("mode").asString())) {
+      return "This share is of a kind this version of GateRook can't receive.";
     }
     if (c.hostDevice().equals(deviceId())) {
       return "This computer shares it itself.";

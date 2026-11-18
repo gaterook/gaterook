@@ -273,7 +273,9 @@ public class EndpointSnapshotService {
           : ConnectionService.needsSetup(stored.get().config()) ? "Needs setup: complete " + stored.get().name()
               + " in GateRook before enabling access"
           : !type.usable() ? manifest.name() + " is switched off" : null;
-      wired.add(new EndpointSnapshot.Wired(stored.get().config(), manifest, problem, stored.get().enabled()));
+      // A teammate's copy whose lease ran out serves nothing until a new lease comes (docs/teams.md §9).
+      wired.add(new EndpointSnapshot.Wired(stored.get().config(), manifest, problem, stored.get().enabled()
+          && !com.gaterook.core.connectors.TeamCopies.suspended(stored.get().config())));
       members.add(new ToolPairs.Member(stored.get().config(), manifest, problem == null));
     }
     // One EndpointView per connector type: same-named pairs of one type carry one definition (report 06 §3.1).
@@ -314,6 +316,13 @@ public class EndpointSnapshotService {
           held = offered.definition().name() + " now waits for your approval: the person who shared it left its "
               + "approval to you.";
           mode = Mode.APPROVAL;
+        }
+        Mode ceiling = com.gaterook.core.connectors.TeamCopies.ceiling(w.config(), offered.toolKey());
+        if (ceiling != null && !com.gaterook.core.connectors.TeamCopies.within(mode, ceiling)) {
+          // A tool of a teammate's copy runs as its package says or stricter, whatever mode was stored for it
+          // (docs/teams.md §8).
+          mode = ceiling;
+          bypassUntil = null;
         }
         if (mode == Mode.READ_ONLY && offered.needsReadOnlyConfirmation() && !confirmed) {
           mode = Mode.APPROVAL;

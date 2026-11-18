@@ -208,6 +208,12 @@ public class EndpointConnections implements SmartInitializingSingleton {
   /** {@code DELETE /api/endpoints/{slug}/connections/{name}}: its tools stop; its pending requests there end. */
   public List<String> remove(String slug, String connectionName, String reason) {
     ConnectionConfigs.Stored c = connection(connectionName);
+    if (com.gaterook.core.connectors.TeamCopies.is(c.config())) {
+      // Off its endpoint, the endpoint would no longer be a copy's, and could be passed on (docs/teams.md §8).
+      throw ProblemException.unprocessable("A teammate's copy", connectionName + " came with a copy a teammate "
+          + "shared with you, and stays on the endpoint the copy made. Remove the copy under Teams › Shared with "
+          + "me.", "/connection");
+    }
     return writeTx.execute(s -> {
       EndpointEntity e = endpoints.findBySlug(slug).orElseThrow(() -> EndpointService.notFound(slug));
       // The endpoint row is signed again below: an edit made outside the core must not ride along.
@@ -344,6 +350,11 @@ public class EndpointConnections implements SmartInitializingSingleton {
           // A teammate's tool that appears after their share joined this endpoint waits for the person here first,
           // as a changed one does: a new name is no way past a review.
           mode = Mode.APPROVAL;
+        }
+        Mode ceiling = com.gaterook.core.connectors.TeamCopies.ceiling(c, offered.toolKey());
+        if (ceiling != null && !com.gaterook.core.connectors.TeamCopies.within(mode, ceiling)) {
+          // A tool of a teammate's copy runs as its package says or stricter: one the package doesn't name stays Off.
+          mode = ceiling;
         }
         EndpointToolEntity created = new EndpointToolEntity(e, c.id(), offered.toolKey(), mode, clock.instant());
         created.setReviewedDefinition(ToolPairs.reviewedDefinition(offered), clock.instant());
@@ -601,6 +612,11 @@ public class EndpointConnections implements SmartInitializingSingleton {
     }
     if (snapshot.connection(c.name()).isPresent()) {
       return Optional.of(c.name() + " is already on " + snapshot.slug());
+    }
+    if (com.gaterook.core.connectors.TeamCopies.is(c.config())) {
+      // A copy's connections are wired by the copy itself, into the endpoint it made (docs/teams.md §8).
+      return Optional.of(c.name() + " came with a copy a teammate shared with you, and stays on the endpoint the "
+          + "copy made.");
     }
     if (PeerEndpoints.is(c.config().type()) && snapshot.published()) {
       return Optional.of(snapshot.slug() + " is published through the tunnel, and tools a teammate shared never "

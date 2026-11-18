@@ -59,10 +59,6 @@ class RemoteAccessHostIT {
       assertThatThrownBy(() -> shares.create("stage-share", TeamWorld.ORG, null, "x", "remote",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("stage-db", "sql_drop",
               "READ_ONLY")), null, null, null, null)).isInstanceOf(ProblemException.class);
-      assertThatThrownBy(() -> shares.create("stage-share", TeamWorld.ORG, null, "x", "copy",
-          List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("stage-db", "sql_query",
-              "READ_ONLY")), null, null, null, null)).as("copies aren't built yet")
-          .isInstanceOf(ProblemException.class).hasMessageContaining("aren't available");
 
       DeviceKey bob = DeviceKey.generate(world.random);
       world.request(share.id(), bob, "bob", "req_bob000000001");

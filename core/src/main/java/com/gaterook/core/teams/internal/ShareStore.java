@@ -253,6 +253,12 @@ public class ShareStore {
     if (g.endReason() != null) {
       f.put("endReason", g.endReason());
     }
+    if (g.leaseIat() != null) {
+      f.put("leaseIat", g.leaseIat().getEpochSecond());
+    }
+    if (g.deliveredVersion() != null) {
+      f.put("deliveredVersion", g.deliveredVersion());
+    }
     return f;
   }
 }

@@ -368,11 +368,15 @@ class ConnectionsController {
     ConnectorManifest manifest = registry.manifest(d.type()).orElse(null);
     String typeName = manifest == null ? d.type() : manifest.name();
     JsonNode setup = configs.byName(name).map(c -> c.config().metadata()).orElse(null);
-    return new Detail(d.name(), d.type(), typeName, d.env().id(), d.config(), d.version(),
+    // A teammate's copy keeps the source's settings to itself (docs/teams.md §8): its form shows none of them.
+    boolean copy = com.gaterook.core.connectors.TeamCopies.is(setup);
+    return new Detail(d.name(), d.type(), typeName, d.env().id(), copy ? JsonNodeFactory.instance.objectNode()
+        : d.config(), d.version(),
         d.secrets().stream().map(f -> new StoredSecret(f.field(), f.secretId(), f.name(), f.state(), f.version(),
             f.source())).toList(), health(d.health()), List.of(),
         d.usedBy().stream().map(u -> new UsedBy(u.tool(), u.endpoint(), Modes.id(u.mode()))).toList(), d.verified(),
-        formMetadata(manifest, configs.byName(name).map(c -> c.config().metadata()).orElse(null)), s.target(),
+        formMetadata(manifest, configs.byName(name).map(c -> c.config().metadata()).orElse(null)),
+        copy ? null : s.target(),
         s.typeLabel(), s.variant(), s.serverVersion(), health.interval().toSeconds(), s.enabled(),
         setup != null && setup.path("setupRequired").asBoolean(false), setupMissing(setup), setupSources(setup));
   }
@@ -501,7 +505,8 @@ class ConnectionsController {
     out.put("env", cfg.env().id());
     out.put("description", manifest.description());
     ObjectNode visible = out.putObject("settings");
-    if (manifest.configSchema() != null) {
+    // A teammate's copy keeps the source's settings to itself (docs/teams.md §8).
+    if (manifest.configSchema() != null && !com.gaterook.core.connectors.TeamCopies.is(cfg)) {
       collectVisible(manifest.configSchema(), "", cfg, visible);
     }
     Limits l = policies.limits(cfg.env(), cfg.type());
@@ -535,7 +540,15 @@ class ConnectionsController {
         && stored.config().metadata().path("replica").asBoolean(false) && !badges.contains("Read replica")) {
       badges.add("Read replica");
     }
-    return new Row(s.name(), s.type(), s.typeName(), s.env().id(), s.target(), List.copyOf(badges), s.secretSource(),
+    // A teammate's copy keeps the source's settings to itself (docs/teams.md §8): no address shows here.
+    boolean copy = stored != null && com.gaterook.core.connectors.TeamCopies.is(stored.config());
+    if (copy) {
+      badges.add("Teammate's copy");
+      if (com.gaterook.core.connectors.TeamCopies.suspended(stored.config())) {
+        badges.add("Lease ran out");
+      }
+    }
+    return new Row(s.name(), s.type(), s.typeName(), s.env().id(), copy ? null : s.target(), List.copyOf(badges), s.secretSource(),
         health(s.health()), s.usedBy(), s.verified(), s.version(), s.typeLabel(), s.variant(), s.serverVersion(), s.enabled(),
         setupRequired, setupMissing(setup), setupSources(setup));
   }
