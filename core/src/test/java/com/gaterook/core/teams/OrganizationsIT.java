@@ -83,6 +83,11 @@ class OrganizationsIT {
       });
       assertThat(bobs.get(org.id()).followed()).isFalse();
 
+      // Accepting names the first entry he was shown: another one is refused and pins nothing.
+      assertThatThrownBy(() -> bobs.accept(invitation.id(), org.id(), "A".repeat(43)))
+          .isInstanceOf(ProblemException.class).hasMessageContaining("another company code");
+      assertThat(joiner.bean(com.gaterook.core.teams.internal.OrgLogs.class).pinned(org.id())).isFalse();
+
       // He accepts on this computer. Nobody is a member by the service's word: an admin's computer verifies his
       // certificate for the invited address and signs the member.add that names the computer he asked from.
       bobs.accept(invitation.id(), org.id(), seen.genesis());
@@ -219,6 +224,14 @@ class OrganizationsIT {
       assertThat(seen.threshold()).isEqualTo(1);
       assertThat(seen.recovery()).isTrue();
       assertThat(seen.companyCode()).isEqualTo(alices.get(org).key().companyCode());
+
+      // Alice removes Bob. His computer can't read the history any more, so it never sees the entry that removed
+      // him; that the Team Service doesn't serve him as a member is enough for it to say he no longer is one.
+      alices.setRole(org, bob, "member");
+      alices.removeMember(org, bob);
+      assertThat(world.logs.state(org).member("test:bob")).isFalse();
+      assertThat(bobs.get(org).role()).isNull();
+      assertThat(bobs.get(org).access()).isNull();
 
       // Deleting the organization is a root operation too.
       assertThat(alices.delete(org)).isNull();

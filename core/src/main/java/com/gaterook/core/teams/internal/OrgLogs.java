@@ -276,6 +276,19 @@ public class OrgLogs {
    * refused.
    */
   public void pin(String org, String genesis) {
+    // What is pinned is the first entry the Team Service shows now, which the person was shown: another one would
+    // stay pinned and refuse the organization's real history later.
+    String shown;
+    try {
+      shown = firstContact(org).root().getFirst().hash();
+    } catch (ProtocolException e) {
+      throw ProblemException.conflict("Can't verify", "What the Team Service shows of this organization doesn't "
+          + "verify: " + e.getMessage());
+    }
+    if (!shown.equals(genesis)) {
+      throw ProblemException.conflict("Company code changed", "The Team Service now shows this organization with "
+          + "another company code than the one you checked. Look at it again. Nothing was changed.");
+    }
     ReentrantLock lock = lock(org);
     lock.lock();
     try {

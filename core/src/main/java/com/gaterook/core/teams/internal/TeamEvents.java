@@ -198,7 +198,8 @@ public class TeamEvents implements DisposableBean {
           return;
         }
         long after = lastEventId;
-        WebSocket ws = accounts.socket("/v1/events" + (after > 0 ? "?after=" + after : ""), new Listener(closed));
+        // log=1: this application reads organizations from their signed logs; the service tells any other to update.
+        WebSocket ws = accounts.socket("/v1/events?log=1" + (after > 0 ? "&after=" + after : ""), new Listener(closed));
         own = ws;
         if (!current(mine)) {
           // Stopped while connecting: the service keeps one channel per device, and this one isn't it any more.
