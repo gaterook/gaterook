@@ -1,0 +1,281 @@
+<header class="gw-page-header">
+  <div class="gw-page-header__row">
+    <div class="gw-page-header__heading">
+      <h1 class="gw-page-header__title">Request map</h1>
+      <p class="gw-page-header__description">Every request passes the gateway on this computer. See who asks, your AI apps and your teammates, and what they reach.</p>
+    </div>
+    <div class="gw-page-header__actions">
+      <a class="gw-btn" routerLink="/activity"><svg lucideIcon="history" class="gw-icon"></svg> Open Activity</a>
+    </div>
+  </div>
+</header>
+
+@if (data.error()) {
+  <div class="gw-alert gw-alert--danger" role="alert" id="rm-error">
+    <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+    <div class="gw-alert__content"><p class="gw-alert__title">The map could not be loaded</p><p class="gw-alert__body">The core did not answer with its endpoints.</p></div>
+    <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="data.load()">Try again</button></div>
+  </div>
+} @else if (!data.loaded()) {
+  <p class="gw-text-small gw-fg-muted" role="status" id="rm-loading">Loading the map…</p>
+} @else {
+  @if (!teams.signedIn()) {
+    <div class="gw-alert gw-alert--info gw-alert--compact" id="rm-solo">
+      <svg lucideIcon="users" class="gw-icon gw-alert__icon"></svg>
+      <div class="gw-alert__content"><p class="gw-alert__title">Teammates appear here once you share</p><p class="gw-alert__body">Sign in to Teams to let people use an endpoint through this computer.</p></div>
+      <div class="gw-alert__actions"><a class="gw-btn gw-btn--sm" routerLink="/teams">Open Teams</a></div>
+    </div>
+  }
+
+  <div class="gw-toolbar">
+    <div class="gw-toolbar__start">
+      <fieldset class="gw-segmented gw-segmented--sm">
+        <legend class="gw-sr-only">Period</legend>
+        @for (period of periods; track period.key) {
+          <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="rm-period" [value]="period.key" [checked]="data.period() === period.key" (change)="setPeriod(period.key)"><span class="gw-segmented__label">{{ period.label }}</span></label>
+        }
+      </fieldset>
+      <label class="gw-sr-only" for="rm-endpoint">Endpoint</label>
+      <select class="gw-select gw-select--sm" id="rm-endpoint" #scope (change)="setEndpoint(scope.value)">
+        <option value="all" [selected]="endpoint() === null">All endpoints</option>
+        @for (slug of data.model().endpoints; track slug) {
+          <option [value]="slug" [selected]="endpoint() === slug">{{ slug }}</option>
+        }
+      </select>
+    </div>
+    <div class="gw-toolbar__end">
+      <fieldset class="gw-segmented gw-segmented--sm">
+        <legend class="gw-sr-only">View</legend>
+        <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="rm-view" value="map" [checked]="view() === 'map'" (change)="view.set('map')"><span class="gw-segmented__label"><svg lucideIcon="network" class="gw-icon gw-icon--sm"></svg> Map</span></label>
+        <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="rm-view" value="table" [checked]="view() === 'table'" (change)="view.set('table')"><span class="gw-segmented__label"><svg lucideIcon="table" class="gw-icon gw-icon--sm"></svg> Table</span></label>
+      </fieldset>
+    </div>
+  </div>
+
+  @if (empty()) {
+    <div class="gw-card" id="rm-empty">
+      <div class="gw-empty">
+        <span class="gw-empty__icon"><svg lucideIcon="network" class="gw-icon"></svg></span>
+        <p class="gw-empty__title">Nothing to draw yet</p>
+        <p class="gw-empty__text">The map shows requests on their way to your services. Add a connection, and it appears here with every AI app that uses it.</p>
+        <div class="gw-empty__actions"><a class="gw-btn gw-btn--primary" routerLink="/connections/new"><svg lucideIcon="plus" class="gw-icon"></svg> Add a connection</a></div>
+      </div>
+    </div>
+  } @else {
+    <section class="gw-stack" id="rm-map-section" aria-labelledby="rm-map-title" [hidden]="view() === 'table'">
+      <h2 class="gw-sr-only" id="rm-map-title">Map</h2>
+      <p class="gw-sr-only" id="rm-summary">{{ summary() }}</p>
+
+      <div class="gw-stage gw-stage--flush">
+        <div class="gw-scene" id="rm-scene" aria-describedby="rm-summary">
+          <svg #picture class="gw-scene__picture" [attr.viewBox]="'0 0 ' + scene().view.width + ' ' + scene().view.height" aria-hidden="true" focusable="false">
+            <defs>
+              <linearGradient id="rm-front" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="gw-scene__stop gw-scene__stop--front-top" /><stop offset="1" class="gw-scene__stop gw-scene__stop--front-foot" /></linearGradient>
+              <radialGradient id="rm-light"><stop offset="0" class="gw-scene__stop gw-scene__stop--light" /><stop offset="0.45" class="gw-scene__stop gw-scene__stop--light-mid" /><stop offset="1" class="gw-scene__stop gw-scene__stop--light-edge" /></radialGradient>
+              <radialGradient id="rm-ground"><stop offset="0" class="gw-scene__stop gw-scene__stop--ground" /><stop offset="1" class="gw-scene__stop gw-scene__stop--ground-edge" /></radialGradient>
+              <linearGradient id="rm-fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="gw-scene__stop gw-scene__stop--fade-far" /><stop offset="0.4" class="gw-scene__stop gw-scene__stop--fade-near" /><stop offset="1" class="gw-scene__stop gw-scene__stop--fade-front" /></linearGradient>
+              <mask id="rm-floor"><rect [attr.width]="scene().view.width" [attr.height]="scene().view.height" fill="url(#rm-fade)" /></mask>
+            </defs>
+            <path class="gw-scene__floor" [attr.d]="scene().floor" mask="url(#rm-floor)" />
+            <ellipse class="gw-scene__ground" [attr.cx]="scene().gate.ground[0]" [attr.cy]="scene().gate.ground[1]" rx="330" ry="72" fill="url(#rm-ground)" />
+            <g class="gw-scene__fibres">
+              @for (tile of tiles(); track tile.node.key) {
+                <path class="gw-scene__fibre" [attr.d]="tile.place.fibre" [attr.data-node]="tile.node.key" [attr.data-weight]="weight(tile.node.key)" [attr.data-state]="tile.node.off ? 'off' : null" [attr.data-active]="active(tile.node.key)" [attr.data-muted]="muted(tile.node.key)" />
+              }
+            </g>
+            <g class="gw-scene__tiles">
+              @for (tile of tiles(); track tile.node.key) {
+                <g class="gw-scene__tile" [attr.transform]="tile.place.matrix" [attr.data-node]="tile.node.key" [attr.data-active]="active(tile.node.key)" [attr.data-muted]="muted(tile.node.key)" [attr.data-flash]="flashed().has(tile.node.key) ? 'true' : null">
+                  <rect class="gw-scene__plate" width="100" height="100" rx="20" />
+                  @if (tile.node.mark; as mark) {
+                    <image [attr.href]="mark" x="22" y="22" width="56" height="56" preserveAspectRatio="xMidYMid meet" />
+                  }
+                </g>
+              }
+            </g>
+            <polygon class="gw-scene__deck-side" [attr.points]="scene().deck.side" />
+            <polygon class="gw-scene__deck" [attr.points]="scene().deck.top" />
+            @for (key of scene().deck.keys; track $index) {
+              <polygon class="gw-scene__key" [attr.points]="key" />
+            }
+            <polygon class="gw-scene__key" [attr.points]="scene().deck.pad" />
+            @for (face of scene().rook.faces; track $index) {
+              <polygon [attr.class]="'gw-scene__face gw-scene__face--' + face.tone" [attr.points]="face.points" />
+            }
+            <ellipse class="gw-scene__light" [attr.cx]="scene().gate.light[0]" [attr.cy]="scene().gate.light[1] - 8" rx="46" ry="52" fill="url(#rm-light)" />
+            <polygon class="gw-scene__face gw-scene__face--front" [attr.points]="scene().rook.front" fill="url(#rm-front)" />
+            <g class="gw-scene__fibres">
+              @for (caller of callers(); track caller.node.key) {
+                <path class="gw-scene__fibre" [attr.d]="caller.place.fibre" [attr.data-node]="caller.node.key" [attr.data-weight]="weight(caller.node.key)" [attr.data-state]="caller.node.off && !calls(caller.node.key) ? 'off' : null" [attr.data-active]="active(caller.node.key)" [attr.data-muted]="muted(caller.node.key)" />
+              }
+            </g>
+            <g class="gw-scene__pulses"></g>
+          </svg>
+
+          @if (tiles().length) {
+            <p class="gw-scene__caption" [style.--gw-scene-x]="scene().captions.services.x" [style.--gw-scene-y]="scene().captions.services.y">Services on this computer</p>
+          }
+          @if (captions().apps; as at) {
+            <p class="gw-scene__caption gw-scene__caption--under" [style.--gw-scene-x]="at.x" [style.--gw-scene-y]="at.y">Your AI apps</p>
+          }
+          @if (captions().peers; as at) {
+            <p class="gw-scene__caption gw-scene__caption--under" [style.--gw-scene-x]="at.x" [style.--gw-scene-y]="at.y">Teammates using this computer</p>
+          }
+
+          <div class="gw-scene__gate" [style.--gw-scene-x]="scene().gate.x" [style.--gw-scene-y]="scene().gate.y" [style.--gw-scene-w]="scene().gate.width" [style.--gw-scene-h]="scene().gate.height">
+            <button class="gw-scene__gate-hit" id="rm-gate-hit" type="button" [attr.aria-pressed]="chosen() === 'gate'" aria-label="This computer. GateRook runs here." (click)="choose('gate')"></button>
+            <p class="gw-scene__gate-label" aria-hidden="true"><span class="gw-scene__gate-title">This computer</span><span class="gw-scene__gate-name">GateRook</span></p>
+            @if (waiting(); as count) {
+              <p class="gw-scene__gate-note"><a class="gw-badge gw-badge--warning" routerLink="/approvals" id="rm-gate-waiting"><svg lucideIcon="user-check" class="gw-icon gw-badge__icon"></svg>{{ count }} waiting for you</a></p>
+            }
+          </div>
+
+          <ul class="gw-scene__nodes" id="rm-nodes" aria-label="AI apps, teammates and services on the map">
+            @for (tile of tiles(); track tile.node.key) {
+              <li class="gw-scene__node gw-scene__node--tile" [attr.data-named]="scene().named.services" [style.--gw-scene-x]="tile.place.x" [style.--gw-scene-y]="tile.place.y" [style.--gw-scene-w]="tile.place.width" [style.--gw-scene-h]="tile.place.height">
+                <button class="gw-scene__hit" type="button" [attr.data-rm-node]="tile.node.key" [attr.aria-pressed]="chosen() === tile.node.key" [attr.aria-label]="tile.node.name + ', ' + tile.node.title + '. ' + figure(tile.node.key) + '.'" (click)="choose(tile.node.key)">
+                  @if (!tile.node.mark) {
+                    <svg [lucideIcon]="tile.node.icon ?? 'plug'" class="gw-icon"></svg>
+                  }
+                </button>
+                <span class="gw-scene__name" aria-hidden="true">{{ tile.node.name }}</span>
+              </li>
+            }
+            @for (caller of callers(); track caller.node.key) {
+              <li class="gw-scene__node gw-scene__node--chip" [style.--gw-scene-x]="caller.place.x" [style.--gw-scene-y]="caller.place.y">
+                <button class="gw-scene__chip" type="button" [attr.data-rm-node]="caller.node.key" [attr.aria-pressed]="chosen() === caller.node.key" [attr.data-muted]="muted(caller.node.key)"
+                  [attr.aria-label]="caller.node.name + (caller.node.kind === 'peer' ? ', teammate, ' + (caller.node.live ? 'connected now' : 'not connected') : ', AI app') + '. ' + figure(caller.node.key) + '.'" (click)="choose(caller.node.key)">
+                  @if (caller.node.kind === 'peer') {
+                    <span class="gw-avatar gw-avatar--sm" aria-hidden="true">{{ caller.node.initials }}</span>
+                  } @else {
+                    <span [gwClientMark]="caller.node.client ?? ''" size="sm"></span>
+                  }
+                  <span class="gw-scene__chip-name">{{ caller.node.name }}</span>
+                  @if (caller.node.live) {
+                    <span class="gw-status gw-status--live" aria-hidden="true"><span class="gw-status__dot"></span></span>
+                  }
+                </button>
+              </li>
+            }
+          </ul>
+        </div>
+      </div>
+
+      <div class="gw-toolbar" id="rm-legend">
+        <div class="gw-toolbar__start">
+          <ul class="gw-legend" aria-label="How to read the map">
+            <li class="gw-legend__item"><svg class="gw-scene__sample" viewBox="0 0 32 12" aria-hidden="true" focusable="false"><path class="gw-scene__fibre" d="M2 6H30" /></svg>A way requests can take</li>
+            <li class="gw-legend__item"><svg class="gw-scene__sample" viewBox="0 0 32 12" aria-hidden="true" focusable="false"><path class="gw-scene__fibre" data-weight="3" d="M2 6H30" /></svg>Used: thicker, more requests</li>
+            @if (!reduced() && !paused()) {
+              <li class="gw-legend__item" id="rm-live"><svg class="gw-scene__sample" viewBox="0 0 32 12" aria-hidden="true" focusable="false"><path class="gw-scene__fibre" data-weight="1" d="M2 6H30" /><circle class="gw-scene__pulse" cx="16" cy="6" r="4" /></svg>A light is one request, as it happens</li>
+            }
+          </ul>
+        </div>
+        <div class="gw-toolbar__end">
+          @if (reduced()) {
+            <p class="gw-text-caption gw-fg-muted" id="rm-motion">Motion is reduced: requests mark where they arrive.</p>
+          } @else {
+            <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" id="rm-pause" [attr.aria-pressed]="paused()" (click)="paused.set(!paused())"><svg lucideIcon="pause" class="gw-icon gw-icon--sm"></svg> Pause motion</button>
+          }
+        </div>
+      </div>
+    </section>
+
+    <section class="gw-card" aria-labelledby="rm-detail-title" id="rm-detail">
+      <header class="gw-card__header">
+        <div class="gw-card__heading">
+          @if (chosenNode(); as node) {
+            <h2 class="gw-card__title" id="rm-detail-title">{{ node.name }}</h2>
+            <p class="gw-card__description" id="rm-detail-description">
+              @switch (node.kind) {
+                @case ('app') { {{ node.linked ? 'AI app on this computer' + (node.endpoints.length ? ', connected to ' + node.endpoints.join(', ') : '') : 'Known by its requests' + (node.endpoints.length ? ' through ' + node.endpoints.join(', ') : '') + '; not set up from AI apps' }}. }
+                @case ('peer') { {{ node.email ?? 'Teammate' }}{{ node.external ? ', external' : '' }}. {{ node.share ? 'Uses “' + node.share + '”' + (node.endpoints.length ? ' (endpoint ' + node.endpoints[0] + ')' : '') + ' through this computer. ' : '' }}{{ node.live ? 'Connected now.' : 'Not connected.' }} }
+                @default { {{ node.title }} on this computer{{ node.endpoints.length ? ', in ' + node.endpoints.join(', ') : '' }}. }
+              }
+            </p>
+          } @else if (chosen() === 'gate') {
+            <h2 class="gw-card__title" id="rm-detail-title">This computer</h2>
+            <p class="gw-card__description" id="rm-detail-description">GateRook runs here. Every request passes it: access is checked here, and credentials stay here.</p>
+          } @else {
+            <h2 class="gw-card__title" id="rm-detail-title">Everything through this computer</h2>
+            <p class="gw-card__description" id="rm-detail-description">Choose an AI app, a teammate or a service on the map to see its requests.</p>
+          }
+        </div>
+        @if (chosen()) {
+          <div class="gw-card__actions"><button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" id="rm-detail-clear" (click)="chosen.set(null)">Show everything</button></div>
+        }
+      </header>
+      <div class="gw-card__body gw-stack">
+        <dl class="gw-kv gw-kv--grid" id="rm-detail-facts">
+          <div class="gw-kv__row"><dt class="gw-kv__key">Requests</dt><dd class="gw-kv__value gw-tabular">{{ detail().figures.calls.toLocaleString('en-US') }}</dd></div>
+          <div class="gw-kv__row"><dt class="gw-kv__key">Needed your approval</dt><dd class="gw-kv__value gw-tabular">{{ detail().figures.held.toLocaleString('en-US') }}</dd></div>
+          <div class="gw-kv__row"><dt class="gw-kv__key">Refused</dt><dd class="gw-kv__value gw-tabular">{{ detail().figures.refused.toLocaleString('en-US') }}</dd></div>
+          <div class="gw-kv__row"><dt class="gw-kv__key">Failed</dt><dd class="gw-kv__value gw-tabular">{{ detail().figures.failed.toLocaleString('en-US') }}</dd></div>
+        </dl>
+        @if (detail().top.length) {
+          <div class="gw-table-wrap" id="rm-detail-table">
+            <table class="gw-table gw-table--dense">
+              <caption class="gw-sr-only">Busiest routes of the selection</caption>
+              <thead><tr><th scope="col">{{ chosenNode() ? (chosenNode()?.kind === 'service' ? 'Asked by' : 'Reaches') : 'Route' }}</th><th scope="col">Requests</th></tr></thead>
+              <tbody>
+                @for (row of detail().top; track $index) {
+                  <tr>
+                    <th scope="row">
+                      @if (chosenNode(); as node) {
+                        {{ node.kind === 'service' ? row.from.name : (row.to?.name ?? 'GateRook tools') }}
+                      } @else {
+                        {{ row.from.name }} → {{ row.to?.name ?? 'GateRook tools' }}
+                      }
+                    </th>
+                    <td class="gw-tabular">{{ row.calls.toLocaleString('en-US') }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        } @else {
+          <p class="gw-text-small gw-fg-muted" id="rm-detail-none">No requests in this period.</p>
+        }
+        <div class="gw-toolbar">
+          <div class="gw-toolbar__start">
+            <a class="gw-btn gw-btn--sm" routerLink="/activity" [queryParams]="{ q: activityQuery(chosenNode()), range: activityRange() }"><svg lucideIcon="history" class="gw-icon gw-icon--sm"></svg> See these requests in Activity</a>
+            @if (chosenNode()?.kind === 'peer') {
+              <a class="gw-btn gw-btn--sm" routerLink="/teams"><svg lucideIcon="users" class="gw-icon gw-icon--sm"></svg> Open the share in Teams</a>
+            }
+            @if (chosenNode()?.kind === 'service' && !chosenNode()?.off) {
+              <a class="gw-btn gw-btn--sm" [routerLink]="['/connections', chosenNode()?.name]"><svg lucideIcon="database" class="gw-icon gw-icon--sm"></svg> Open the connection</a>
+            }
+            @if (waiting()) {
+              <a class="gw-btn gw-btn--sm" routerLink="/approvals"><svg lucideIcon="user-check" class="gw-icon gw-icon--sm"></svg> Review what waits</a>
+            }
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section [class.gw-sr-only]="view() !== 'table'" id="rm-table-wrap" aria-labelledby="rm-table-title">
+      <h2 class="gw-text-h3" id="rm-table-title">Routes</h2>
+      <div class="gw-table-wrap" role="region" aria-labelledby="rm-table-title" tabindex="0">
+        <table class="gw-table">
+          <caption class="gw-sr-only">Requests by route: who asked, what they reached, through which endpoint</caption>
+          <thead><tr><th scope="col">From</th><th scope="col">To</th><th scope="col">Endpoint</th><th scope="col">Requests</th><th scope="col">Needed approval</th><th scope="col">Refused</th><th scope="col">Failed</th></tr></thead>
+          <tbody id="rm-table-rows">
+            @for (row of rows(); track $index) {
+              <tr>
+                <th scope="row">{{ row.from.name }}<span class="gw-fg-muted"> · {{ row.from.kind === 'peer' ? 'teammate' : 'AI app' }}</span></th>
+                <td>@if (row.to; as to) {{{ to.name }}<span class="gw-fg-muted"> · {{ to.title }}</span>} @else {GateRook tools}</td>
+                <td><code class="gw-code">{{ row.endpoint }}</code></td>
+                <td class="gw-tabular">{{ row.calls.toLocaleString('en-US') }}</td>
+                <td class="gw-tabular">{{ row.held }}</td>
+                <td class="gw-tabular">{{ row.refused }}</td>
+                <td class="gw-tabular">{{ row.failed }}</td>
+              </tr>
+            } @empty {
+              <tr><td colspan="7" class="gw-fg-muted">No requests in this period.</td></tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+  }
+}
