@@ -214,6 +214,14 @@ export function endedBecause(r: Pick<ReceivedShare, 'state' | 'reason' | 'host'>
     case 'this-device-removed': return 'You removed this computer from GateRook Teams';
     case 'another-account': return 'Another account signed in on this computer';
     case 'lease-lapsed': return `${who}’s GateRook didn’t renew its lease in time`;
+    case 'org-deleted': return 'The organization it was shared in was deleted';
+    case 'org-abandoned': return 'The organization it was shared in has no admin left who could run it';
+    case 'member-removed': case 'member-left': return 'You are no longer a member of the organization it was shared in';
+    case 'team-deleted': return 'The team it was shared with was deleted';
+    case 'team-removed': case 'team-left': return 'You are no longer in the team it was shared with';
+    case 'host-ended': return 'This computer is no longer a host of the team it was given for';
+    case 'account-deleted': return `${who} deleted their GateRook Teams account`;
+    case 'device-revoked': return 'A computer it needs was removed from GateRook Teams';
     default: return 'It ended';
   }
 }
@@ -483,6 +491,12 @@ export class TeamsPage {
     const serving = this.shareProxies().filter((p) => p.state === 'active' && p.roles.includes('serve') && p.account !== me);
     return serving.find((p) => p.team === team) ?? serving.find((p) => p.team === null) ?? null;
   });
+  /** The host's name as the organization's member list has it, else the address its history holds. */
+  protected readonly shareHostName = computed(() => {
+    const host = this.shareHost();
+    const o = this.shareIn();
+    return host && o ? this.personName(o, host.account, host.email) : host?.email ?? '';
+  });
   /**
    * A sealed copy for the host when an admin shares with a team that has one, outside production; remote access
    * through this computer otherwise. The person doesn't choose: the roles do (docs/teams.md §6).
@@ -587,14 +601,20 @@ export class TeamsPage {
   protected readonly adminRows = computed(() => {
     const o = this.open();
     const rows = new Map<string, { readonly member: string; readonly name: string; readonly address: string; readonly me: boolean;
-      readonly computers: { readonly id: string; readonly name: string; readonly here: boolean }[] }>();
+      readonly computers: { readonly id: string; readonly name: string; readonly here: boolean; readonly removed: boolean }[] }>();
     for (const a of o?.key?.admins ?? []) {
       const row = rows.get(a.member) ?? { member: a.member, name: this.personName(o!, a.member, a.address), address: a.address, me: a.member === this.me(), computers: [] };
-      row.computers.push({ id: a.device, name: this.computerName(a.device), here: a.thisComputer });
+      row.computers.push({ id: a.device, name: this.computerName(a.device), here: a.thisComputer, removed: !!a.removed });
       rows.set(a.member, row);
     }
     return [...rows.values()];
   });
+  /**
+   * The computers that sign for an admin although they were removed from the admin's account: the history names them
+   * until an admin takes them out, and the card asks for that.
+   */
+  protected readonly removedComputers = computed(() => this.adminRows().flatMap((a) => a.computers.filter((c) => c.removed)
+    .map((c) => ({ ...c, admin: a.name, me: a.me, others: a.computers.filter((x) => !x.removed).map((x) => x.name) }))));
   /** "3 admins", or "4 admin computers" once an admin signs from more than one. */
   protected readonly adminsCount = computed(() => adminsCounted((this.open()?.key?.admins ?? []).map((a) => a.address)));
   /** The numbers "Changes to admins need" offers: one to the number of computers that sign. */
@@ -2413,6 +2433,18 @@ export class TeamsPage {
     this.toasts.show({
       tone: 'info', title: 'Your proposal waits for the other admins',
       body: `${doing} takes ${o.key?.threshold ?? 2} of ${this.adminsCountOf(o)}. It waits under People, ${this.kindWord(o)} key, for up to 7 days.`,
+    });
+  }
+
+  /**
+   * Takes one computer out of the ones that sign for an admin: one the Team Service says was removed from the admin's
+   * account. A change to the admins like any other, so it may wait for more admins.
+   */
+  protected async removeComputer(o: Org, c: { readonly id: string; readonly name: string; readonly admin: string; readonly others: readonly string[] }): Promise<void> {
+    await this.rootChange(o, { what: 'computer', device: c.id }, `Taking ${c.name} out`, {
+      tone: 'success', title: `${c.name} no longer signs for ${o.name}`,
+      body: c.others.length ? `Only ${c.others.join(' and ')} ${c.others.length === 1 ? 'signs' : 'sign'} for ${c.admin} now.`
+        : `${c.admin} is no longer an admin of ${o.name}.`,
     });
   }
 

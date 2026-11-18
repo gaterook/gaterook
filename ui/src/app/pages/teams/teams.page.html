@@ -1060,12 +1060,26 @@
                           @for (a of adminRows(); track a.member) {
                             <tr>
                               <th scope="row"><span class="gw-avatar gw-avatar--sm" aria-hidden="true">{{ initialsOf(a.name, a.address) }}</span> {{ a.name }}@if (a.name !== a.address) {&ngsp;<span class="gw-fg-muted">{{ a.address }}</span>}@if (a.me) {&ngsp;<span class="gw-badge gw-badge--sm">You</span>}</th>
-                              <td class="gw-table__cell--wrap">@for (c of a.computers; track c.id; let last = $last) {{{ c.name }}@if (c.here) {&ngsp;<span class="gw-badge gw-badge--brand gw-badge--sm">This computer</span>}@if (!last) {, }}</td>
+                              <td class="gw-table__cell--wrap">@for (c of a.computers; track c.id; let last = $last) {{{ c.name }}@if (c.here) {&ngsp;<span class="gw-badge gw-badge--brand gw-badge--sm">This computer</span>}@if (c.removed) {&ngsp;<span class="gw-badge gw-badge--sm"><svg lucideIcon="ban" class="gw-icon gw-badge__icon"></svg>Removed from the account</span>}@if (!last) {, }}</td>
                             </tr>
                           }
                         </tbody>
                       </table>
                     </div>
+
+                    <!-- A computer removed from its account takes the account out of no organization: it stays one that
+                         signs for its admin until an admin takes it out here, a change to the admins like any other.
+                         GateRook's team service takes nothing it signs meanwhile. -->
+                    @for (c of removedComputers(); track c.id) {
+                      <div class="gw-alert gw-alert--warning gw-alert--compact">
+                        <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+                        <div class="gw-alert__content">
+                          <p class="gw-alert__title">Take {{ c.name }} out.</p>
+                          <p class="gw-alert__body">It was removed from {{ c.me ? 'your' : 'the' }} account, but {{ o.name }}'s history still names it as a computer that signs for {{ c.admin }}.</p>
+                        </div>
+                        <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="confirmOff() || busy() ? 'true' : null" [attr.aria-describedby]="confirmOff()" (click)="removeComputer(o, c)">Remove<span class="gw-sr-only"> {{ c.name }} from the computers that sign for {{ c.admin }}</span></button></div>
+                      </div>
+                    }
 
                     <!-- How many admins a change to the admins takes: one to the number of computers that sign. With
                          one, there is nothing to choose: the select is natively disabled and the line says why. -->
@@ -1411,7 +1425,7 @@
               <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
               <div class="gw-alert__content">
                 <p class="gw-alert__title">A database file doesn't go with the copy.</p>
-                <p class="gw-alert__body">{{ files.join(', ') }} {{ files.length === 1 ? 'is a file' : 'are files' }} on this computer. The copy runs on {{ shareHost()?.name || shareHost()?.email || "the host" }}'s computer, where it would find nothing to open: share an endpoint whose connections reach a server.</p>
+                <p class="gw-alert__body">{{ files.join(', ') }} {{ files.length === 1 ? 'is a file' : 'are files' }} on this computer. The copy runs on {{ shareHostName() || "the host" }}'s computer, where it would find nothing to open: share an endpoint whose connections reach a server.</p>
               </div>
             </div>
           }

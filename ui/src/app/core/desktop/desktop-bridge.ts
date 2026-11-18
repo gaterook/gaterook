@@ -248,6 +248,7 @@ export type TeamAction =
   | { readonly kind: 'org-root'; readonly org: string;
       readonly change:
         | { readonly what: 'admin' | 'member'; readonly member: string }
+        | { readonly what: 'computer'; readonly device: string }
         | { readonly what: 'threshold'; readonly threshold: number }
         | { readonly what: 'recovery' | 'delete' }
         | { readonly what: 'sign'; readonly proposal: string } }

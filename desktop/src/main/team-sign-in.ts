@@ -133,8 +133,38 @@ export class VerificationGate {
   }
 }
 
-/** What became of a team action: it ran, or the person said no in the prompt (nothing ran). */
-export type TeamActionOutcome = 'done' | 'cancelled';
+/**
+ * What of the core's answer to an organization's action the page sees: whether a change to the admins waits for
+ * more admins (`state`), the new organization (`org.id`), and a recovery code the core made, which is shown this once
+ * and kept nowhere. Nothing else of the answer leaves main.
+ */
+export interface TeamActionAnswer {
+  readonly state?: string;
+  readonly org?: { readonly id: string };
+  readonly recoveryCode?: string;
+}
+
+/**
+ * What became of a team action: it ran, or the person said no in the prompt (nothing ran). An organization's action
+ * that ran says what the page needs of the core's answer.
+ */
+export type TeamActionOutcome = 'done' | 'cancelled' | { readonly outcome: 'done'; readonly answer: TeamActionAnswer };
+
+/** The actions whose answer the person needs: an organization made, a recovery code, a change that waits. */
+const ANSWERED: ReadonlySet<TeamAction['kind']> = new Set(['org-create', 'org-root', 'org-recovery']);
+
+/** The members of the core's answer that {@link TeamActionAnswer} names, each of its own form; null for none. */
+export function actionAnswer(kind: TeamAction['kind'], raw: unknown): TeamActionAnswer | null {
+  const r = record(raw);
+  if (!ANSWERED.has(kind) || !r) return null;
+  const state = typeof r['state'] === 'string' && /^[a-z]{1,20}$/.test(r['state']) ? r['state'] : undefined;
+  const code = typeof r['recoveryCode'] === 'string' && /^[A-Z2-7]{5}( [A-Z2-7]{1,5}){1,15}$/.test(r['recoveryCode'])
+    ? r['recoveryCode'] : undefined;
+  const org = orgId(record(r['org'])?.['id']);
+  if (state === undefined && code === undefined && org === null) return null;
+  return { ...(state !== undefined ? { state } : {}), ...(org ? { org: { id: org } } : {}),
+    ...(code !== undefined ? { recoveryCode: code } : {}) };
+}
 
 /**
  * How long main waits for the core to describe or run an action. The core asks the Team Service up to three times
@@ -378,12 +408,14 @@ export async function runTeamAction(core: CoreEndpoint | null, verify: UserVerif
     throw new Error('GateRook couldn’t describe this action.');
   }
   if (!(await verify(text))) return 'cancelled';
+  let answered: unknown;
   try {
-    await callCoreOk(core, 'POST', '/internal/teams/actions', { action, confirmed }, timeoutMs);
+    answered = await callCoreOk<unknown>(core, 'POST', '/internal/teams/actions', { action, confirmed }, timeoutMs);
   } catch (e) {
     // Without an answer nobody knows whether the core finished: the page says so instead of "it failed".
     throw new Error(coreProblem(e, 'GateRook can’t tell whether this was done: its core didn’t answer in time. '
       + 'Look at what is shared before you try again.'));
   }
-  return 'done';
+  const answer = actionAnswer(action.kind, answered);
+  return answer ? { outcome: 'done', answer } : 'done';
 }

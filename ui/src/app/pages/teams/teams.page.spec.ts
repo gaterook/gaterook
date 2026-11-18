@@ -822,6 +822,12 @@ describe('what a teammate shares with the person', () => {
     expect(endedBecause({ state: 'revoked', reason: 'lease-lapsed', host })).toBe('priya@acme.example’s GateRook didn’t renew its lease in time');
     expect(endedBecause({ state: 'expired', reason: null, host })).toBe('Its time ran out');
     expect(endedBecause({ state: 'revoked', reason: 'something-new', host: null })).toBe('It ended');
+    expect(endedBecause({ state: 'revoked', reason: 'org-deleted', host })).toBe('The organization it was shared in was deleted');
+    expect(endedBecause({ state: 'revoked', reason: 'org-abandoned', host })).toBe('The organization it was shared in has no admin left who could run it');
+    expect(endedBecause({ state: 'revoked', reason: 'member-removed', host })).toBe('You are no longer a member of the organization it was shared in');
+    expect(endedBecause({ state: 'revoked', reason: 'team-left', host })).toBe('You are no longer in the team it was shared with');
+    expect(endedBecause({ state: 'revoked', reason: 'host-ended', host })).toBe('This computer is no longer a host of the team it was given for');
+    expect(endedBecause({ state: 'revoked', reason: 'account-deleted', host })).toBe('priya@acme.example deleted their GateRook Teams account');
   });
 
   it('an offer waits for the person with who shares, the security code and what it means', async () => {
@@ -1112,10 +1118,10 @@ describe('copies', () => {
     expect(toasts.at(-1)?.body).toBe('A sealed copy goes to their GateRook and runs there. Revoking their access under Shared deletes it there.');
   });
 
-  it('invitations name the roles a person joins as', async () => {
+  it('invitations say that people join as clients: an invitation in the history names no role', async () => {
     const el = await render();
-    const options = Array.from(el.querySelectorAll<HTMLOptionElement>('#tm-invite-role option')).map((o) => [o.value, o.textContent?.trim()]);
-    expect(options).toEqual([['member', 'Client: uses shared endpoints through a host'], ['admin', 'Admin: manages people, teams and policy']]);
+    expect(el.querySelector('#tm-invite-role')).toBeNull();
+    expect(el.querySelector('#tm-invite-hint')?.textContent).toContain('They join as clients.');
   });
 
   it('a member’s role and their host status stand stacked in one cell', async () => {
@@ -1149,7 +1155,7 @@ describe('copies', () => {
     rolesWorld();
     const o = world.orgs[0];
     world.orgs = [{ ...o, role: 'member', access: 'host',
-      members: [...o.members.map((m) => (m.person.id === me.id ? { ...m, role: 'member', access: 'host' as const, hostTeam: 'tm_platform' } : m)),
+      members: [...o.members.map((m) => (m.person.id === me.id ? { ...m, role: 'member', access: 'host' as const, hostTeam: PLATFORM } : m)),
         { person: { id: 'ac_alice', name: 'Alice Adams', email: 'alice@acme.example', organization: 'acme.example', provider: 'google' }, role: 'owner', external: false, state: 'active', access: 'admin' as const, hostTeam: null }],
       teams: o.teams.map((t) => ({ ...t, access: 'host' as const, members: [...t.members, { person: { id: 'ac_alice', name: 'Alice Adams', email: 'alice@acme.example', organization: 'acme.example', provider: 'google' }, role: 'member' }] })) }];
     world.proxies = [];
@@ -1161,7 +1167,7 @@ describe('copies', () => {
     await settle();
     const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
     choose(dialog, '#tm-share-endpoint', 'alice-inventory');
-    choose(dialog, '#tm-share-team', 'tm_platform');
+    choose(dialog, '#tm-share-team', PLATFORM);
     await settle();
     const people = dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value;
     expect(people).toContain('jonas@acme.example');
@@ -1176,7 +1182,7 @@ describe('copies', () => {
     await settle();
     const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
     choose(dialog, '#tm-share-endpoint', 'dev');
-    choose(dialog, '#tm-share-team', 'tm_platform');
+    choose(dialog, '#tm-share-team', PLATFORM);
     await settle();
     expect(dialog.querySelector('#tm-share-desc')?.textContent).toBe('A sealed copy runs on each teammate\'s computer. They can\'t open its credentials or its connections\' settings; they see what its tools return.');
     expect(dialog.querySelector('#tm-share-files')?.textContent).toContain('shop-db is a file on this computer. The copy runs on Priya Nair\'s computer, where it would find nothing to open');
@@ -1288,7 +1294,7 @@ describe('copies', () => {
     rolesWorld();
     const o = world.orgs[0];
     world.orgs = [{ ...o, role: 'member', access: 'host',
-      members: o.members.map((m) => (m.person.id === me.id ? { ...m, role: 'member', access: 'host', hostTeam: 'tm_platform' } : m)),
+      members: o.members.map((m) => (m.person.id === me.id ? { ...m, role: 'member', access: 'host', hostTeam: PLATFORM } : m)),
       teams: o.teams.map((t) => ({ ...t, access: 'host' })) }];
     const el = await render();
     button(el, 'Share an endpoint').click();
@@ -1301,7 +1307,7 @@ describe('copies', () => {
     expect(route).toContain("A team's host shares with its team: choose Platform.");
     expect(route).toContain('Sharing with the whole organization takes an admin or a host of the organization.');
     expect(route).not.toContain('Clients use');
-    choose(dialog, '#tm-share-team', 'tm_platform');
+    choose(dialog, '#tm-share-team', PLATFORM);
     await settle();
     expect(dialog.querySelector('#tm-share-route')?.textContent).not.toContain("A team's host shares with its team");
   });
@@ -1684,6 +1690,33 @@ describe('organizations as signed histories', () => {
     expect(Array.from(card.querySelectorAll('#tm-key-need option')).map((o) => o.textContent)).toEqual(['1', '2', '3']);
     expect(card.querySelector('#tm-key-need-hint')?.textContent).toContain('two computers of one admin are two signatures');
     expect(card.querySelector('#tm-key-proposals-title')).toBeNull();
+  });
+
+  it('a computer removed from its admin’s account is marked, and one change takes it out of the ones that sign', async () => {
+    world.devices = [...world.devices, { ...miniOfAlex, state: 'revoked' }];
+    world.orgs = [org({
+      members: [person(me, 'admin'), person(priya, 'admin')], memberCount: 2,
+      key: key({ admins: [signer(me, MBP, true), { ...signer(me, MAC_MINI), removed: true }, signer(priya, PRIYA_AIR)] }),
+    })];
+    confirm = (a) => {
+      if (a.kind === 'org-root' && a.change.what === 'computer') {
+        world.orgs = [org({ members: [person(me, 'admin'), person(priya, 'admin')], memberCount: 2,
+          key: key({ admins: [signer(me, MBP, true), signer(priya, PRIYA_AIR)] }) })];
+      }
+      return Promise.resolve({ done: true, answer: { state: 'done' } });
+    };
+    const el = await render();
+    const card = el.querySelector('#company-key') as HTMLElement;
+    const admins = Array.from(card.querySelectorAll('[aria-labelledby="tm-key-admins-cap"] tbody tr')).map(flat);
+    expect(admins[0]).toBe('AM Alex Morgan alex@acme.example You Alex’s MacBook Pro This computer, Alex’s Mac mini Removed from the account');
+    const alert = card.querySelector('.gw-alert--warning') as HTMLElement;
+    expect(flat(alert)).toContain('Take Alex’s Mac mini out. It was removed from your account, but Acme\'s history still names it as a computer that signs for Alex Morgan.');
+    expect(button(alert, 'Remove').querySelector('.gw-sr-only')?.textContent).toBe(' Alex’s Mac mini from the computers that sign for Alex Morgan');
+    button(alert, 'Remove').click();
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'computer', device: MAC_MINI } }]);
+    expect(toasts()).toEqual(['Alex’s Mac mini no longer signs for Acme | Only Alex’s MacBook Pro signs for Alex Morgan now.']);
+    expect(card.querySelector('.gw-alert--warning')).toBeNull();
   });
 
   it('a group has a group key and a group code', async () => {

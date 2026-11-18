@@ -91,12 +91,17 @@ export interface OrgTeam {
   readonly members: readonly { readonly person: OrgPerson; readonly role: string; readonly access?: TeamAccess | null }[];
 }
 
-/** A computer an admin signs the organization's changes from. `member`: the admin, as {@link OrgPerson.id}. */
+/**
+ * A computer an admin signs the organization's changes from. `member`: the admin, as {@link OrgPerson.id}.
+ * `removed`: the Team Service says it was removed from the admin's account; the history names it until an admin takes
+ * it out. Absent on older cores.
+ */
 export interface OrgSigner {
   readonly device: string;
   readonly member: string;
   readonly address: string;
   readonly thisComputer: boolean;
+  readonly removed?: boolean;
 }
 
 /** The organization's key (docs/teams.md §11), as this computer verified it. */

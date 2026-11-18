@@ -142,7 +142,7 @@ test('the prompt shows one plain line of the core’s words', () => {
 
 /** A core that describes and runs team actions, and records what main asked it. */
 async function fakeCore(t: TestContext, answer: { text?: unknown; confirmed?: unknown; refuse?: number;
-    refuseRun?: number; stallRun?: boolean; page?: unknown } = {}) {
+    refuseRun?: number; stallRun?: boolean; page?: unknown; ran?: unknown } = {}) {
   const calls: Array<{ path: string; body: unknown }> = [];
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -167,7 +167,7 @@ async function fakeCore(t: TestContext, answer: { text?: unknown; confirmed?: un
         res.end(JSON.stringify({ title: 'Changed meanwhile', detail: 'This changed while you were confirming it.' }));
         return;
       }
-      res.end(JSON.stringify({ id: 'gr_' + 'B'.repeat(22) }));
+      res.end(JSON.stringify('ran' in answer ? answer.ran : { id: 'gr_' + 'B'.repeat(22) }));
     } else if (req.url?.startsWith('/internal/team-sign-ins/')) {
       res.end(JSON.stringify('page' in answer ? answer.page : { url: 'https://accounts.google.com/o/oauth2/v2/auth?x=1' }));
     } else {
@@ -198,6 +198,23 @@ test('main shows the core’s description, and runs only what the person confirm
     { path: '/internal/teams/actions/description', body: approve },
     { path: '/internal/teams/actions', body: { action: approve, confirmed: DIGEST } },
   ]);
+});
+
+test('of an organization’s action, the page gets the state, the new organization and a recovery code, nothing else', async (t) => {
+  const code = 'ABCDE FGHIJ KLMNO PQRST UVWXY Z2345';
+  const created = { org: { id: ORG, name: 'Acme', members: [{ person: { email: 'alex@acme.example' } }] }, recoveryCode: code };
+  const made = await fakeCore(t, { ran: created });
+  assert.deepEqual(await runTeamAction(made.core, async () => true, { kind: 'org-create', change: { name: 'Acme',
+    orgKind: 'company', recovery: true } }), { outcome: 'done', answer: { org: { id: ORG }, recoveryCode: code } });
+  const waiting = await fakeCore(t, { ran: { id: 'pr_' + 'P'.repeat(22), state: 'open', payload: { add: [] } } });
+  assert.deepEqual(await runTeamAction(waiting.core, async () => true, { kind: 'org-root', org: ORG,
+    change: { what: 'threshold', threshold: 2 } }), { outcome: 'done', answer: { state: 'open' } });
+  // A code of another form, and the answer of any other action, stay in main.
+  const odd = await fakeCore(t, { ran: { recoveryCode: '<b>code</b>', state: 'Done!' } });
+  assert.equal(await runTeamAction(odd.core, async () => true, { kind: 'org-root', org: ORG,
+    change: { what: 'recovery' } }), 'done');
+  const share = await fakeCore(t, { ran: { recoveryCode: code, state: 'open' } });
+  assert.equal(await runTeamAction(share.core, async () => true, approve), 'done');
 });
 
 test('nothing runs unless the person confirmed, and saying no is an answer, not an error', async (t) => {
