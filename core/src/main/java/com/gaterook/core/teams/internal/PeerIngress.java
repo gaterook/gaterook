@@ -56,8 +56,11 @@ public class PeerIngress {
   private final Map<String, Instant> windowRequests = new ConcurrentHashMap<>();
   /** Grants whose request to open access the host declined, and when: they aren't listed again for a while. */
   private final Map<String, Instant> declined = new ConcurrentHashMap<>();
-  /** How long "Not now" holds for the calls that keep asking. */
-  static final Duration DECLINE_HOLDS = Duration.ofMinutes(2);
+  /**
+   * How long "Not now" holds: long enough for the calls that were waiting to ask once more and stop, short enough
+   * that a later call asks the host again.
+   */
+  static final Duration DECLINE_HOLDS = Duration.ofSeconds(10);
 
   public PeerIngress(ShareStore store, GrantGate gate, McpGateway gateway, Catalogs catalogs,
       TeamAccounts accounts, EventBus events, Clock clock) {
@@ -93,12 +96,18 @@ public class PeerIngress {
   }
 
   /**
-   * The host declined a request to open access, or closed it: the calls that wait are told so, and the request isn't
-   * listed again while they keep asking ({@link #DECLINE_HOLDS}).
+   * The host declined a request to open access: the calls that wait are told so, and the request isn't listed again
+   * while they ask once more ({@link #DECLINE_HOLDS}). Closing access that was open declines nothing: a later call
+   * asks again.
    */
   public void windowDeclined(String grantId) {
     windowRequests.remove(grantId);
     declined.put(grantId, clock.instant());
+  }
+
+  /** Whether the recipient of {@code grantId} asked to open access and waits for the host's answer. */
+  public boolean asks(String grantId) {
+    return windowRequests.containsKey(grantId);
   }
 
   /** The caller of a grant's requests: the grant is the principal; the label names the verified person. */

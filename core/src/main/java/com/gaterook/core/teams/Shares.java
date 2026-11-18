@@ -632,8 +632,13 @@ public class Shares {
   public Grant closeWindow(String grantId) {
     TeamGrantEntity g = store.grant(grantId).filter(x -> "source".equals(x.role())).orElseThrow(() ->
         ProblemException.notFound("No such grant", "This grant isn't known here."));
+    // One route closes access that was open, and declines a request that waits: only the second is a "not now".
+    if (!g.windowOpen() && ingress.asks(g.id())) {
+      ingress.windowDeclined(g.id());
+    } else {
+      ingress.windowDecided(g.id());
+    }
     g.window(false, null);
-    ingress.windowDeclined(g.id());
     TeamGrantEntity saved = changes.narrowing(() -> store.save(g));
     store.share(g.shareId()).ifPresentOrElse(s -> ends.stop(s, saved, "Access through this computer was closed"),
         () -> sessions.closeAll(g.id(), "Access through this computer was closed"));
