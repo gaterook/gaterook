@@ -19,8 +19,13 @@ import tools.jackson.databind.node.ObjectNode;
  * key. An operation that needs several signers travels as several JWS over byte-identical payloads.
  *
  * <p>Every key that may sign an operation is named in the log by a signer who verified it: a root signer's entry, the
- * device a member was admitted from ({@code member.add}) and the computer a host role is for ({@code host.designate}),
- * each written as {@code {"id", "jwk"}}. So a log verifies by itself.
+ * device a member was admitted from ({@code member.add}) or that took its place ({@code member.device}), and the
+ * computer a host role is for ({@code host.designate}), each written as {@code {"id", "jwk"}}. So a log verifies by
+ * itself.
+ *
+ * <p>An operation's id is the base64url SHA-256 of its canonical payload. Nobody chooses it, so nobody can take the
+ * id of an operation that waits for its co-signers; a random {@code nonce} in the payload makes two operations that
+ * say the same two operations. Other operations name an operation by this id.
  *
  * <p>Parsing here checks the form of an operation and of each of its fields; whether an operation applies to an
  * organization, and whether its signers may make it, is the replay's question ({@link OrgLog}).
@@ -51,7 +56,7 @@ public final class OrgOperation {
   /** How far ahead a host designation may run. */
   public static final Duration DESIGNATION_TTL = Duration.ofDays(366);
 
-  private static final Set<String> COMMON = Set.of("v", "type", "id", "org", "op", "iat", "exp", "base");
+  private static final Set<String> COMMON = Set.of("v", "type", "nonce", "org", "op", "iat", "exp", "base");
   private static final Set<String> DEVICE_SIGNER = Set.of("id", "jwk", "account", "address", "organization",
       "certificate");
   private static final Set<String> RECOVERY_SIGNER = Set.of("id", "jwk");
@@ -59,8 +64,6 @@ public final class OrgOperation {
   private static final Set<String> ACCOUNT = Set.of("provider", "key");
   private static final Set<String> ADMISSION = Set.of("hosts");
   private static final Pattern PROVIDER = Pattern.compile("[a-z0-9][a-z0-9-]{0,31}");
-  private static final Pattern DOMAIN = Pattern.compile(
-      "[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+");
   private static final Pattern TENANT = Pattern.compile(
       "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
 
@@ -75,9 +78,10 @@ public final class OrgOperation {
     POLICY_SET("policy.set", Set.of("team", "policy", "version")),
     MEMBER_INVITE("member.invite", Set.of("address", "external", "team", "until")),
     MEMBER_UNINVITE("member.uninvite", Set.of("invite")),
-    MEMBER_ADD("member.add", Set.of("account", "address", "external", "device", "certificate", "invite", "request",
-        "offer")),
+    MEMBER_ADD("member.add", Set.of("account", "address", "external", "organization", "device", "certificate",
+        "invite", "request", "offer")),
     MEMBER_REMOVE("member.remove", Set.of("account", "reason")),
+    MEMBER_DEVICE("member.device", Set.of("account", "device", "certificate")),
     TEAM_CREATE("team.create", Set.of("team", "name")),
     TEAM_UPDATE("team.update", Set.of("team", "name")),
     TEAM_DELETE("team.delete", Set.of("team")),
@@ -174,7 +178,7 @@ public final class OrgOperation {
   // --- Making operations ---------------------------------------------------------------------------------------
 
   /**
-   * The payload of an operation: {@code fields} and the common members, with a fresh random {@code id}. {@code org}
+   * The payload of an operation: {@code fields} and the common members, with a fresh random {@code nonce}. {@code org}
    * and {@code base} are absent in {@code org.create} (pass {@code null} and {@code -1}); {@code exp} is {@code iat}
    * plus the operation's longest wait ({@link Op#ttl}).
    */
@@ -192,11 +196,11 @@ public final class OrgOperation {
         throw new IllegalArgumentException("The operation's fields set the common member " + reserved);
       }
     }
-    byte[] id = new byte[16];
-    random.nextBytes(id);
+    byte[] nonce = new byte[16];
+    random.nextBytes(nonce);
     p.put("v", 1);
     p.put("type", "org-op");
-    p.put("id", B64.encode(id));
+    p.put("nonce", B64.encode(nonce));
     p.put("op", op.wire());
     p.put("iat", iat.getEpochSecond());
     p.put("exp", exp.getEpochSecond());
@@ -295,7 +299,8 @@ public final class OrgOperation {
         throw new ProtocolException("malformed", "The operation has an unexpected member");
       }
     }
-    String id = opId(p, "id");
+    B64.decodeExact(TeamsJson.text(p, "nonce", 22, "The operation"), 16, "The operation's nonce");
+    String id = id(bytes);
     long iat = TeamsJson.integer(p, "iat", "The operation");
     long exp = TeamsJson.integer(p, "exp", "The operation");
     if (iat <= 0 || exp <= iat || exp - iat > op.ttl().toSeconds()) {
@@ -338,7 +343,7 @@ public final class OrgOperation {
             throw new ProtocolException("malformed", "A source appears twice");
           }
         }
-        object(p, "policy");
+        policy(p);
       }
       case ROOT_CHANGE -> {
         signers(p, "add", 0);
@@ -394,7 +399,7 @@ public final class OrgOperation {
         if (p.has("team")) {
           TeamsJson.id(p, "team", "The operation");
         }
-        object(p, "policy");
+        policy(p);
         long version = TeamsJson.integer(p, "version", "The operation");
         if (version < 2 || version > Integer.MAX_VALUE) {
           throw new ProtocolException("malformed", "A policy's version is outside its bounds");
@@ -410,9 +415,12 @@ public final class OrgOperation {
       }
       case MEMBER_UNINVITE -> opId(p, "invite");
       case MEMBER_ADD -> {
-        account(p.get("account"));
+        Account account = account(p.get("account"));
         address(p, "address");
         bool(p, "external");
+        if (p.has("organization")) {
+          organization(account.provider(), TeamsJson.text(p, "organization", 253, "The operation"));
+        }
         deviceKey(p.get("device"));
         hash(p, "certificate");
         int ways = (p.has("invite") ? 1 : 0) + (p.has("request") ? 1 : 0) + (p.has("offer") ? 1 : 0);
@@ -431,6 +439,11 @@ public final class OrgOperation {
         if (!"removed".equals(reason) && !"left".equals(reason)) {
           throw new ProtocolException("malformed", "A member is removed or leaves");
         }
+      }
+      case MEMBER_DEVICE -> {
+        account(p.get("account"));
+        deviceKey(p.get("device"));
+        hash(p, "certificate");
       }
       case TEAM_CREATE, TEAM_UPDATE -> {
         TeamsJson.id(p, "team", "The operation");
@@ -484,7 +497,7 @@ public final class OrgOperation {
     String provider = TeamsJson.text(node, "provider", 32, "The account");
     String key = TeamsJson.text(node, "key", 320, "The account");
     if (!PROVIDER.matcher(provider).matches() || !key.startsWith(provider + ":") || key.length() == provider.length() + 1
-        || !visible(key)) {
+        || !OrgText.isVisibleAscii(key, 320)) {
       throw new ProtocolException("malformed", "The account is not an identity provider's account key");
     }
     return new Account(provider, key);
@@ -549,13 +562,18 @@ public final class OrgOperation {
     }
   }
 
-  /** Whether {@code id} has the form of an operation id (16 bytes, base64url). */
+  /** The id of the operation whose canonical payload is {@code payload}: its base64url SHA-256. */
+  public static String id(byte[] payload) {
+    return B64.encode(Hashes.sha256(payload));
+  }
+
+  /** Whether {@code id} has the form of an operation id (a SHA-256, base64url). */
   public static boolean isOpId(String id) {
-    if (id == null || id.length() != 22) {
+    if (id == null || id.length() != 43) {
       return false;
     }
     try {
-      B64.decodeExact(id, 16, "The operation id");
+      B64.decodeExact(id, 32, "The operation id");
       return true;
     } catch (ProtocolException e) {
       return false;
@@ -569,8 +587,7 @@ public final class OrgOperation {
 
   /** Whether {@code value} is a text that people choose for a name: what {@code title} members take. */
   public static boolean isTitle(String value) {
-    return value != null && !value.isEmpty() && value.length() <= 100 && value.strip().equals(value)
-        && printable(value);
+    return OrgText.isName(value);
   }
 
   private static String sourceKey(JsonNode node) {
@@ -589,18 +606,19 @@ public final class OrgOperation {
   }
 
   private static void organization(String provider, String value) {
-    Pattern form = "entra".equals(provider) ? TENANT : DOMAIN;
-    if (value.length() > 253 || !form.matcher(value).matches()) {
+    boolean ok = "entra".equals(provider) ? TENANT.matcher(value).matches() : Addresses.isDomain(value);
+    if (!ok) {
       throw new ProtocolException("malformed", "An organization is a Workspace domain or an Entra tenant");
     }
   }
 
   private static void signers(ObjectNode p, String name, int min) {
     JsonNode list = array(p, name, min, MAX_SIGNERS);
-    Set<String> ids = new HashSet<>();
+    Set<String> keys = new HashSet<>();
     for (JsonNode s : list) {
       signer(s);
-      if (!ids.add(s.get("id").stringValue())) {
+      // One key is one signer, whatever id it comes under: a device's or the recovery key's.
+      if (!keys.add(EcKeys.thumbprint(EcKeys.fromJwk(s.get("jwk"))))) {
         throw new ProtocolException("malformed", "A signer appears twice");
       }
     }
@@ -636,16 +654,39 @@ public final class OrgOperation {
   }
 
   private static void title(ObjectNode p, String name) {
-    if (!isTitle(TeamsJson.text(p, name, 100, "The operation"))) {
+    if (!isTitle(TeamsJson.text(p, name, OrgText.MAX_NAME, "The operation"))) {
       throw new ProtocolException("malformed", "The operation's " + name + " is not a name people can read");
     }
   }
 
   private static void address(ObjectNode p, String name) {
-    String a = TeamsJson.text(p, name, 320, "The operation");
-    if (!a.equals(Addresses.normalize(a))) {
+    if (!Addresses.isCanonical(TeamsJson.text(p, name, 320, "The operation"))) {
       throw new ProtocolException("malformed", "The operation's " + name + " is not a normalized address");
     }
+  }
+
+  /** A policy an operation carries: an object at most {@value OrgText#MAX_POLICY_DEPTH} levels deep. */
+  private static void policy(ObjectNode p) {
+    object(p, "policy");
+    if (deeper(p.get("policy"), OrgText.MAX_POLICY_DEPTH)) {
+      throw new ProtocolException("malformed", "The operation's policy is nested too deeply");
+    }
+  }
+
+  /** Whether {@code node} holds objects or arrays more than {@code levels} deep, itself counted. */
+  private static boolean deeper(JsonNode node, int levels) {
+    if (!node.isContainer()) {
+      return false;
+    }
+    if (levels == 0) {
+      return true;
+    }
+    for (JsonNode child : node) {
+      if (deeper(child, levels - 1)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static void hash(ObjectNode p, String name) {
@@ -659,7 +700,7 @@ public final class OrgOperation {
   }
 
   private static String opId(ObjectNode p, String name) {
-    String id = TeamsJson.text(p, name, 22, "The operation");
+    String id = TeamsJson.text(p, name, 43, "The operation");
     if (!isOpId(id)) {
       throw new ProtocolException("malformed", "The operation's " + name + " is not an operation id");
     }
@@ -673,17 +714,4 @@ public final class OrgOperation {
     }
   }
 
-  /** No control, formatting, separator, private-use or lone surrogate characters. */
-  private static boolean printable(String v) {
-    return v.codePoints().noneMatch(cp -> switch (Character.getType(cp)) {
-      case Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR,
-           Character.PRIVATE_USE, Character.SURROGATE -> true;
-      default -> false;
-    });
-  }
-
-  /** Printable and without spaces of any kind. */
-  private static boolean visible(String v) {
-    return printable(v) && v.codePoints().noneMatch(cp -> Character.isWhitespace(cp) || Character.isSpaceChar(cp));
-  }
 }

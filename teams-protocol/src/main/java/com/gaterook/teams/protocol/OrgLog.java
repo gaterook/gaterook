@@ -23,9 +23,15 @@ import tools.jackson.databind.node.ObjectNode;
  * follow the head, and its time doesn't go back; every JWS has the form of an operation, all over one payload, by
  * distinct signers whose keys the log names ({@link OrgState#attested}), which verify them and who together satisfy
  * the operation's rule; the operation names this organization and its id was never applied; it was appended while it
- * was valid ({@code iat} less five minutes to {@code exp}); its {@code base} isn't ahead of the head; and the
- * operation's preconditions hold. An entry that breaks a rule makes the log invalid from that position: the state
- * stays the one before it.
+ * was valid ({@code iat} less five minutes to {@code exp}); its {@code base} isn't ahead of the head; nothing it
+ * gives was taken after it was signed; and the operation's preconditions hold. An entry that breaks a rule makes the
+ * log invalid from that position: the state stays the one before it.
+ *
+ * <p>The Team Service orders entries, so every order of valid operations must be safe. Preconditions are checked
+ * when an entry is applied, an operation applies once, and nothing signed before a removal undoes it: an operation
+ * that gives an account something (membership, a place in a team, a host designation, an attested computer, a
+ * device in the root set) applies only when its {@code base} is at or after the last entry that took something from
+ * that account, and a root operation only when its {@code base} is at or after the last change of the root set.
  *
  * <p>{@link #late} is a separate check with the verifier's own clock. It raises an alarm and decides nothing about
  * what the entries mean.
@@ -56,6 +62,11 @@ public final class OrgLog {
     EXPIRED("expired"),
     /** Its base is ahead of the head. */
     STALE("stale"),
+    /**
+     * It was signed before an entry that took what it gives, or, for a root operation, before the root set last
+     * changed: whoever still wants it signs it again against the newer history.
+     */
+    OVERTAKEN("overtaken"),
     /** A precondition of the operation doesn't hold. */
     PRECONDITION("precondition-failed");
 
@@ -224,10 +235,16 @@ public final class OrgLog {
       if (before != null && op.base() > entry.seq() - 1) {
         throw refuse(Rule.STALE, "The operation's base is ahead of the head");
       }
+      order();
       OrgState.Builder b = before == null ? new OrgState.Builder() : before.toBuilder();
       effect(b);
-      b.applied.add(op.id());
+      // An operation whose end has passed can never be appended again, so its id needn't be kept: time doesn't go
+      // back. What is left is what a second appending could still carry.
+      b.applied.put(op.id(), op.exp());
+      b.applied.values().removeIf(exp -> exp < t);
       b.invitations.values().removeIf(i -> !i.until().isAfter(at));
+      // A designation past its end attests nothing and holds no role: it goes like an invitation that ended.
+      b.hosts.values().removeIf(r -> !r.stands(at));
       b.seq = entry.seq();
       b.head = entry.hash();
       b.headAt = at;
@@ -282,6 +299,7 @@ public final class OrgLog {
     private List<Signer> resolve(List<OrgOperation.Signed> signed) {
       List<Signer> out = new ArrayList<>(signed.size());
       Map<String, OrgState.Signer> roots = before == null ? genesisRoots() : before.roots();
+      Set<String> keys = new HashSet<>();
       for (OrgOperation.Signed s : signed) {
         OrgState.Signer root = roots.get(s.signer());
         Signer signer;
@@ -291,7 +309,7 @@ public final class OrgLog {
         } else if (before == null) {
           throw refuse(Rule.SIGNER, "A device in the root set the genesis names signs it");
         } else {
-          OrgState.Attested device = before.attested(s.signer()).orElse(null);
+          OrgState.Attested device = before.attested(s.signer(), at).orElse(null);
           if (device == null) {
             throw refuse(Rule.SIGNER, "The log doesn't name the key that signed");
           }
@@ -299,6 +317,10 @@ public final class OrgLog {
         }
         if (!s.verifies(signer.key())) {
           throw refuse(Rule.SIGNATURE, "A signature of the entry doesn't verify");
+        }
+        // One key is one signer, whatever id it signs under.
+        if (!keys.add(EcKeys.thumbprint(signer.key()))) {
+          throw refuse(Rule.SIGNATURE, "A signer signed the entry twice");
         }
         out.add(signer);
       }
@@ -336,8 +358,8 @@ public final class OrgLog {
             throw refuse(Rule.SIGNER, "A root operation needs " + before.k() + " root signers");
           }
         }
-        case ORG_UPDATE, SOURCE_REMOVE, POLICY_SET, MEMBER_INVITE, MEMBER_UNINVITE, TEAM_CREATE, TEAM_UPDATE,
-             TEAM_DELETE, HOST_DESIGNATE -> admin();
+        case ORG_UPDATE, SOURCE_REMOVE, POLICY_SET, MEMBER_INVITE, MEMBER_UNINVITE, MEMBER_DEVICE, TEAM_CREATE,
+             TEAM_UPDATE, TEAM_DELETE, HOST_DESIGNATE -> admin();
         case SOURCE_ADD -> {
           Signer s = admin();
           OrgState.Signer root = before.roots().get(s.id());
@@ -352,11 +374,14 @@ public final class OrgLog {
           if (s.kind() == Signer.Kind.ROOT_DEVICE) {
             return;
           }
+          // A host admits through a share only in a company, and only somebody of the company's own sources: whether
+          // the person is one is checked for every admission, whoever signs it (see addMember).
           boolean external = op.get("external").booleanValue();
-          if (s.kind() != Signer.Kind.DEVICE || !op.payload().has("offer")
+          if (s.kind() != Signer.Kind.DEVICE || !op.payload().has("offer") || !before.company()
               || !"internal".equals(before.admissionHosts()) || external
               || before.heldBy(s.id(), at).filter(r -> r.serves(at)).isEmpty()) {
-            throw refuse(Rule.SIGNER, "An admin admits members; a host admits internal people through its share");
+            throw refuse(Rule.SIGNER, "An admin admits members; a company's host admits its colleagues through a "
+                + "share");
           }
         }
         case MEMBER_REMOVE -> {
@@ -445,8 +470,44 @@ public final class OrgLog {
      * {@code account}, a device the log attests for another one doesn't apply.
      */
     private void free(String device, String account) {
-      String holder = before.attested(device).map(OrgState.Attested::account).orElse(account);
+      String holder = before.attested(device, at).map(OrgState.Attested::account).orElse(account);
       require(holder.equals(account), "The log names this computer as another account's");
+      // One key is one signer: the recovery key is no computer's key.
+      require(before.recovery().filter(r -> EcKeys.thumbprint(r.key()).equals(device)).isEmpty(),
+          "The recovery key is no computer's key");
+    }
+
+    /**
+     * Nothing signed before a removal undoes it. What an operation gives an account (membership, a place in a
+     * team, a host designation, an attested computer, a device in the root set) it gives only when it was signed
+     * at or after the last entry that took something from that account, and a root operation applies only when it
+     * was signed at or after the last change of the root set.
+     */
+    private void order() {
+      if (before == null) {
+        return;
+      }
+      if (op.op().root() && op.base() < before.rootChangedAt()) {
+        throw refuse(Rule.OVERTAKEN, "The root set changed after this operation was signed");
+      }
+      List<String> given = switch (op.op()) {
+        case MEMBER_ADD, MEMBER_DEVICE, TEAM_ADD, HOST_DESIGNATE -> List.of(op.account().key());
+        case ROOT_CHANGE -> {
+          List<String> accounts = new ArrayList<>();
+          for (JsonNode added : op.get("add")) {
+            if (added.has("account")) {
+              accounts.add(OrgOperation.account(added.get("account")).key());
+            }
+          }
+          yield accounts;
+        }
+        default -> List.<String>of();
+      };
+      for (String account : given) {
+        if (op.base() < before.takenAt(account)) {
+          throw refuse(Rule.OVERTAKEN, "Something was taken from this account after the operation was signed");
+        }
+      }
     }
 
     private OrgState.HostRole designation(String id) {
@@ -526,6 +587,7 @@ public final class OrgLog {
           String account = op.account().key();
           require(before.member(account), "Not a member");
           require(!before.admin(account), "An admin leaves the root set before leaving the organization");
+          String address = before.members().get(account).address();
           b.members.remove(account);
           b.hosts.remove(account);
           for (OrgState.Team t : List.copyOf(b.teams.values())) {
@@ -533,6 +595,22 @@ public final class OrgLog {
               b.teams.put(t.id(), withoutMember(t, account));
             }
           }
+          // Nothing they hold brings them back by itself: an invitation of their address is over with them.
+          b.invitations.values().removeIf(i -> i.address().equals(address));
+          b.taken.put(account, entry.seq());
+        }
+        case MEMBER_DEVICE -> {
+          String account = op.account().key();
+          OrgState.Member member = before.members().get(account);
+          require(before.member(account), "Not a member");
+          ECPublicKey key = OrgOperation.deviceKey(p.get("device"));
+          String device = p.get("device").get("id").stringValue();
+          require(!device.equals(member.device()), "This is the member's computer already");
+          free(device, account);
+          b.members.put(account, member.on(device, key, p.get("certificate").stringValue()));
+          // The computer before is the account's no longer: an operation signed before this one doesn't bring it
+          // back.
+          b.taken.put(account, entry.seq());
         }
         case TEAM_CREATE -> {
           String id = p.get("team").stringValue();
@@ -548,7 +626,13 @@ public final class OrgLog {
         case TEAM_DELETE -> {
           OrgState.Team t = team(b, p);
           b.teams.remove(t.id());
-          b.hosts.values().removeIf(r -> t.id().equals(r.team()));
+          t.members().keySet().forEach(account -> b.taken.put(account, entry.seq()));
+          for (OrgState.HostRole r : List.copyOf(b.hosts.values())) {
+            if (t.id().equals(r.team())) {
+              b.hosts.remove(r.account());
+              b.taken.put(r.account(), entry.seq());
+            }
+          }
         }
         case TEAM_ADD -> {
           OrgState.Team t = team(b, p);
@@ -569,6 +653,7 @@ public final class OrgLog {
           if (role != null && t.id().equals(role.team())) {
             b.hosts.remove(account);
           }
+          b.taken.put(account, entry.seq());
         }
         case HOST_DESIGNATE -> {
           String account = op.account().key();
@@ -585,7 +670,10 @@ public final class OrgLog {
           free(device, account);
           List<String> roles = new ArrayList<>();
           p.get("roles").forEach(r -> roles.add(r.stringValue()));
-          b.hosts.remove(account);
+          if (b.hosts.remove(account) != null) {
+            // The designation before ended with this one: what was signed before doesn't bring it back.
+            b.taken.put(account, entry.seq());
+          }
           b.hosts.put(account, new OrgState.HostRole(op.id(), account, team, device, key,
               p.get("certificate").stringValue(), roles, until, signers.getFirst().id(), at, null));
         }
@@ -600,6 +688,7 @@ public final class OrgLog {
           String account = op.account().key();
           require(b.hosts.containsKey(account), "The member has no host role");
           b.hosts.remove(account);
+          b.taken.put(account, entry.seq());
         }
         default -> throw new IllegalStateException("Unknown operation " + op.op());
       }
@@ -643,7 +732,8 @@ public final class OrgLog {
       b.policy = ((ObjectNode) p.get("policy")).deepCopy();
       b.policyVersion = 1;
       b.members.put(creator.account().key(), new OrgState.Member(creator.account(), creator.address(), false,
-          creator.id(), creator.key(), creator.certificate(), "create", op.id(), at));
+          creator.organization(), creator.id(), creator.key(), creator.certificate(), "create", op.id(), at));
+      b.rootChangedAt = 0;
       b.genesis = entry.hash();
       b.createdAt = at;
     }
@@ -656,17 +746,29 @@ public final class OrgLog {
       long k = p.get("k").longValue();
       require(!add.isEmpty() || !remove.isEmpty() || k != before.k(), "The change changes nothing");
       for (String id : remove) {
-        require(b.roots.containsKey(id), "A removed signer isn't in the root set");
-      }
-      for (OrgState.Signer s : add) {
-        require(!b.roots.containsKey(s.id()), "An added signer is in the root set already");
-        if (!s.recovery()) {
-          require(before.member(s.account().key()), "An added device's account is a member");
-          free(s.id(), s.account().key());
+        OrgState.Signer gone = b.roots.get(id);
+        require(gone != null, "A removed signer isn't in the root set");
+        if (!gone.recovery()) {
+          b.taken.put(gone.account().key(), entry.seq());
         }
       }
       b.roots.keySet().removeAll(remove);
-      add.forEach(s -> b.roots.put(s.id(), s));
+      for (OrgState.Signer s : add) {
+        require(!b.roots.containsKey(s.id()), "An added signer is in the root set already");
+        // One key is one signer: a root set never holds a key twice, under a device's id and the recovery key's.
+        String thumbprint = EcKeys.thumbprint(s.key());
+        require(b.roots.values().stream().noneMatch(r -> EcKeys.thumbprint(r.key()).equals(thumbprint)),
+            "A key is in the root set once");
+        if (s.recovery()) {
+          require(before.attested(thumbprint, at).isEmpty(), "The recovery key is no computer's key");
+        } else {
+          require(before.member(s.account().key()), "An added device's account is a member");
+          String holder = before.attested(s.id(), at).map(OrgState.Attested::account).orElse(s.account().key());
+          require(holder.equals(s.account().key()), "The log names this computer as another account's");
+        }
+        b.roots.put(s.id(), s);
+      }
+      b.rootChangedAt = entry.seq();
       long devices = b.roots.values().stream().filter(s -> !s.recovery()).count();
       long recovery = b.roots.size() - devices;
       require(devices >= 1, "At least one admin device remains");
@@ -684,7 +786,8 @@ public final class OrgLog {
       if (team != null) {
         require(before.teams().containsKey(team), "The team doesn't exist");
       }
-      require(!external || !before.company() || before.allowExternal(), "The company admits no external members");
+      require(!external || before.company(), "Only a company tells its own people from external ones");
+      require(!external || before.allowExternal(), "The company admits no external members");
       require(before.members().values().stream().noneMatch(m -> m.address().equals(address)),
           "A member has this address");
       Instant until = Instant.ofEpochSecond(p.get("until").longValue());
@@ -698,8 +801,19 @@ public final class OrgLog {
       OrgOperation.Account account = op.account();
       String address = p.get("address").stringValue();
       boolean external = p.get("external").booleanValue();
+      String organization = p.has("organization") ? p.get("organization").stringValue() : null;
       require(!before.member(account.key()), "Already a member");
-      require(!external || !before.company() || before.allowExternal(), "The company admits no external members");
+      if (before.company()) {
+        // Whether somebody is the company's own is what their certificate says, as the signer read it, against the
+        // sources the log binds: not the signer's word, whoever signs.
+        boolean own = organization != null
+            && before.sources().contains(new OrgState.Source(account.provider(), organization));
+        require(external != own, "A member is external exactly when their certificate isn't of the company's own "
+            + "domains or tenants");
+        require(!external || before.allowExternal(), "The company admits no external members");
+      } else {
+        require(!external, "Only a company tells its own people from external ones");
+      }
       ECPublicKey key = OrgOperation.deviceKey(p.get("device"));
       String device = p.get("device").get("id").stringValue();
       free(device, account.key());
@@ -709,7 +823,7 @@ public final class OrgLog {
         OrgState.Invitation invitation = before.invitations().get(p.get("invite").stringValue());
         require(invitation != null && invitation.until().isAfter(at), "The invitation isn't open");
         require(invitation.address().equals(address), "The invitation names another address");
-        b.invitations.remove(invitation.id());
+        require(!external || invitation.external(), "The invitation is for somebody of the company's own domains");
         OrgState.Team team = invitation.team() == null ? null : b.teams.get(invitation.team());
         if (team != null) {
           Map<String, String> members = new java.util.LinkedHashMap<>(team.members());
@@ -723,7 +837,10 @@ public final class OrgLog {
       } else {
         how = "offer";
       }
-      b.members.put(account.key(), new OrgState.Member(account, address, external, device, key,
+      // However they came in, an invitation of their address has nothing left to do: none stays open to bring
+      // them back after a removal.
+      b.invitations.values().removeIf(i -> i.address().equals(address));
+      b.members.put(account.key(), new OrgState.Member(account, address, external, organization, device, key,
           p.get("certificate").stringValue(), how, op.id(), at));
     }
 
