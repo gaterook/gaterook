@@ -144,6 +144,18 @@ public class ReceivedGrants {
       case "another-account" -> share + " ended because another account signed in to GateRook Teams on this "
           + "computer";
       case "lease-lapsed" -> share + " ended because " + who + "'s GateRook didn't renew its lease in time";
+      // What an organization's history ends, here or as the Team Service acts on it.
+      case "org-deleted" -> share + " ended because the organization it was shared in was deleted";
+      case "org-abandoned" -> share + " ended because the organization it was shared in has no admin left who "
+          + "could run it";
+      case "member-removed", "member-left" -> share + " ended because the person at this computer is no longer a "
+          + "member of the organization it was shared in";
+      case "team-deleted" -> share + " ended because the team it was shared with was deleted";
+      case "team-removed", "team-left" -> share + " ended because the person at this computer is no longer in the "
+          + "team it was shared with";
+      case "host-ended" -> share + " ended because this computer is no longer a host of the team it was given for";
+      case "account-deleted" -> share + " ended because " + who + " deleted their GateRook Teams account";
+      case "device-revoked" -> share + " ended because a computer it needs was removed from GateRook Teams";
       default -> share + " was ended by " + who;
     };
   }

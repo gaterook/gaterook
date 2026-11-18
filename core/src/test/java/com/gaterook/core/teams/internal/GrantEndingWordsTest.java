@@ -42,6 +42,32 @@ class GrantEndingWordsTest {
   }
 
   @Test
+  void whatAnOrganizationsHistoryEndsIsSaidAsThat() {
+    String alice = "alice@example.com";
+    assertThat(ReceivedGrants.ending(ended("org-deleted", alice, "Alice")))
+        .isEqualTo("“Stage analytics” ended because the organization it was shared in was deleted");
+    assertThat(ReceivedGrants.ending(ended("org-abandoned", alice, "Alice")))
+        .isEqualTo("“Stage analytics” ended because the organization it was shared in has no admin left who could "
+            + "run it");
+    for (String reason : new String[] {"member-removed", "member-left"}) {
+      assertThat(ReceivedGrants.ending(ended(reason, alice, "Alice"))).isEqualTo("“Stage analytics” ended because "
+          + "the person at this computer is no longer a member of the organization it was shared in");
+    }
+    assertThat(ReceivedGrants.ending(ended("team-deleted", alice, "Alice")))
+        .isEqualTo("“Stage analytics” ended because the team it was shared with was deleted");
+    for (String reason : new String[] {"team-removed", "team-left"}) {
+      assertThat(ReceivedGrants.ending(ended(reason, alice, "Alice"))).isEqualTo("“Stage analytics” ended because "
+          + "the person at this computer is no longer in the team it was shared with");
+    }
+    assertThat(ReceivedGrants.ending(ended("host-ended", alice, "Alice")))
+        .isEqualTo("“Stage analytics” ended because this computer is no longer a host of the team it was given for");
+    assertThat(ReceivedGrants.ending(ended("account-deleted", alice, "Alice")))
+        .isEqualTo("“Stage analytics” ended because alice@example.com deleted their GateRook Teams account");
+    assertThat(ReceivedGrants.ending(ended("device-revoked", alice, "Alice")))
+        .isEqualTo("“Stage analytics” ended because a computer it needs was removed from GateRook Teams");
+  }
+
+  @Test
   void theAddressTheIdentityProviderVouchedForNamesThePersonBeforeTheirName() {
     assertThat(ReceivedGrants.ending(ended("source-revoked", null, "Alice")))
         .isEqualTo("“Stage analytics” was revoked by Alice");

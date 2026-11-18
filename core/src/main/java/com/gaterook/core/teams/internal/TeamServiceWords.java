@@ -149,6 +149,10 @@ public final class TeamServiceWords {
       Map.entry("expired", new Words("Expired", "This has expired.")),
       Map.entry("proposal-required", new Words("Needs more admins", "This needs the signatures of more admins: it "
           + "waits for them.")),
+      Map.entry("proposal-limit", new Words("Too many changes wait", "Twenty changes of this organization already "
+          + "wait for other admins. Sign or withdraw some of them first.")),
+      Map.entry("overtaken", new Words("Changed meanwhile", "Something was removed in the organization after this "
+          + "was signed, so it no longer counts. Reload the page, and make the change again if you still want it.")),
       Map.entry("signed-already", new Words("Signed already", "You signed this already.")),
       Map.entry("exists", new Words("Already there", "This exists already.")),
       Map.entry("unknown-account", new Words("Unknown account", "GateRook Teams doesn't know this account.")),

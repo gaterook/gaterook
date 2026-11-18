@@ -186,6 +186,14 @@ class OrganizationsIT {
       assertThat(world.logs.state(org).k()).isEqualTo(1);
       assertThat(second.bean(TeamInbox.class).inbox(true).proposals()).isEmpty();
 
+      // Bob's computer is removed from his account: the history still names it, and the Company key says so until
+      // an admin takes it out.
+      assertThat(alices.get(org).key().admins()).noneMatch(Organizations.Signer::removed);
+      world.logs.removedDevices.add(bobsDevice);
+      assertThat(alices.get(org).key().admins()).filteredOn(Organizations.Signer::removed)
+          .extracting(Organizations.Signer::device).containsExactly(bobsDevice);
+      world.logs.removedDevices.clear();
+
       // Bob stops being an admin: his computer leaves the root set and he is a client again.
       alices.setRole(org, bob, "member");
       assertThat(world.logs.state(org).admins()).containsExactly("test:alice");
@@ -201,6 +209,16 @@ class OrganizationsIT {
       assertThat(world.logs.state(org).recovery().orElseThrow().id())
           .isEqualTo(OrgRecovery.signer(replaced.recoveryCode()).id());
       assertThatThrownBy(() -> bobs.recover(org, made.recoveryCode())).isInstanceOf(ProblemException.class);
+
+      // Who administers is read from the root entries, which the service hands out in pages: the genesis and six
+      // changes of the admins here, two a page.
+      world.logs.rootPage = 2;
+      Organizations.FirstContact seen = bobs.firstContact(org);
+      assertThat(seen.admins()).extracting(Organizations.FirstContact.Admin::address)
+          .containsExactlyInAnyOrder("alice@acme.test", "bob@acme.test");
+      assertThat(seen.threshold()).isEqualTo(1);
+      assertThat(seen.recovery()).isTrue();
+      assertThat(seen.companyCode()).isEqualTo(alices.get(org).key().companyCode());
 
       // Deleting the organization is a root operation too.
       assertThat(alices.delete(org)).isNull();

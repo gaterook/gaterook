@@ -114,6 +114,9 @@ test('an organization’s action keeps the shapes of its kind and nothing else',
   assert.deepEqual(teamAction({ kind: 'org-root', org: ORG, change: { what: 'threshold', threshold: 2 } }),
     { kind: 'org-root', org: ORG, change: { what: 'threshold', threshold: 2 } });
   assert.equal(teamAction({ kind: 'org-root', org: ORG, change: { what: 'threshold', threshold: 1.5 } }), null);
+  assert.deepEqual(teamAction({ kind: 'org-root', org: ORG, change: { what: 'computer', device: 'D'.repeat(43),
+    member: MEMBER } }), { kind: 'org-root', org: ORG, change: { what: 'computer', device: 'D'.repeat(43) } });
+  assert.equal(teamAction({ kind: 'org-root', org: ORG, change: { what: 'computer', device: 'short' } }), null);
   assert.deepEqual(teamAction({ kind: 'org-root', org: ORG, change: { what: 'delete', member: MEMBER } }),
     { kind: 'org-root', org: ORG, change: { what: 'delete' } });
   assert.deepEqual(teamAction({ kind: 'org-root', org: ORG, change: { what: 'sign', proposal: 'pr_' + 'P'.repeat(22) } }),

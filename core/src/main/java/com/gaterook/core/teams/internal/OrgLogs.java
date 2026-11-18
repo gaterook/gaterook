@@ -108,6 +108,8 @@ public class OrgLogs {
   /** How long after a sync this home counts as online and synced, for the late-entry alarm. */
   private static final Duration SYNCED = Duration.ofMinutes(20);
   private static final int MAX_PAGES = 400;
+  /** How many pages of root entries a first contact reads: fifty entries a page, far past any organization. */
+  private static final int MAX_ROOT_PAGES = 40;
 
   private final TeamAccounts accounts;
   private final CheckpointPins pins;
@@ -224,19 +226,43 @@ public class OrgLogs {
    * @return the state the genesis gives and the certificates the root entries name, by their hash
    */
   public FirstContact firstContact(String org) {
-    JsonNode page = accounts.call("GET", "/v1/orgs/" + org + "/log/root", null);
-    List<OrgEntry> root = parse(page);
+    List<OrgEntry> root = new ArrayList<>();
+    Map<String, JsonNode> certificates = new java.util.LinkedHashMap<>();
+    long after = -1;
+    for (int pageNo = 0;; pageNo++) {
+      if (pageNo == MAX_ROOT_PAGES) {
+        throw new ProtocolException("malformed", "The organization's root entries don't end");
+      }
+      long asked = after;
+      JsonNode page = accounts.call("GET", "/v1/orgs/" + org + "/log/root" + (pageNo == 0 ? "" : "?after=" + after),
+          null);
+      for (OrgEntry e : parse(page)) {
+        if (e.seq() <= after) {
+          throw new ProtocolException("malformed", "The organization's root entries aren't in their order");
+        }
+        after = e.seq();
+        root.add(e);
+      }
+      checkpoint(page, org);
+      if (page.path("certificates").isObject()) {
+        page.get("certificates").properties().forEach(c -> certificates.putIfAbsent(c.getKey(), c.getValue()));
+      }
+      // The service names the position the next page starts after, or nothing on the last page.
+      JsonNode next = page.get("next");
+      if (next == null || next.isNull()) {
+        break;
+      }
+      if (!next.isIntegralNumber() || next.asLong() < after || next.asLong() == asked) {
+        throw new ProtocolException("malformed", "The organization's root entries don't go on where they stopped");
+      }
+      after = next.asLong();
+    }
     if (root.isEmpty() || root.getFirst().seq() != 0) {
       throw new ProtocolException("malformed", "The organization's root entries don't start with its genesis");
     }
     OrgLog.Step genesis = OrgLog.apply(null, root.getFirst());
     if (!genesis.state().id().equals(org)) {
       throw new ProtocolException("wrong-org", "The genesis is another organization's");
-    }
-    checkpoint(page, org);
-    Map<String, JsonNode> certificates = new java.util.LinkedHashMap<>();
-    if (page.path("certificates").isObject()) {
-      page.get("certificates").properties().forEach(c -> certificates.put(c.getKey(), c.getValue()));
     }
     return new FirstContact(genesis.state(), root, certificates);
   }
