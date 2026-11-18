@@ -19,6 +19,7 @@ import com.gaterook.core.teams.internal.PeerSession;
 import com.gaterook.core.teams.internal.PeerSessions;
 import com.gaterook.core.teams.internal.PeerUnavailable;
 import com.gaterook.core.teams.internal.RemoteSessions;
+import com.gaterook.core.teams.internal.TeamEvents;
 import com.gaterook.core.tunnel.TunnelService;
 import com.gaterook.teams.protocol.B64;
 import com.gaterook.teams.protocol.DeviceKey;
@@ -298,6 +299,32 @@ class PeerEndpointIT {
       assertThat(received.list().get(0).state()).as("only the host's own word ends it here").isIn("added", "revoked");
       assertThat(bob.jdbc().queryForObject("select count(*) from connection where name = ?", Integer.class,
           added.connection())).isLessThanOrEqualTo(1);
+    }
+  }
+
+  @Test
+  void aToolOfAShareThatEndedSaysThatItEndedAndWhoEndedIt() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("peer-departed-host");
+        TestCore bob = world.start("peer-departed-bob")) {
+      String grant = shared(world, host, bob, "host");
+      TeamFixtures.emptyEndpoint(bob, "my-dev");
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+      received.use(grant, "my-dev", null);
+      assertThat(call(bob, "my-dev", "stage_sql_query", "stage-db", "select 1").isError()).isFalse();
+      TestCore.await(() -> bob.bean(TeamEvents.class).connected(), "Bob's realtime channel");
+
+      // The host's signed revocation ends the grant here: the share's connection, and its tools, leave the endpoint.
+      host.bean(Shares.class).revokeGrant(grant);
+      TestCore.await(() -> "revoked".equals(received.list().get(0).state()), "the revocation to arrive");
+      int before = FakeConnectors.EXECUTIONS.size();
+      PlaygroundService.CallResult after = call(bob, "my-dev", "stage_sql_query", "stage-db", "select 2");
+      assertThat(after.isError()).isTrue();
+      assertThat(after.text()).as("taken away, not a name that never existed")
+          .isEqualTo("stage_sql_query left this endpoint: “Stage analytics” was revoked by alice@acme.test. "
+              + "Not executed.");
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
+      // A name the endpoint never published is still unknown.
+      assertThat(call(bob, "my-dev", "stage_sql_nothing", "stage-db", "select 3").text()).contains("Unknown tool");
     }
   }
 

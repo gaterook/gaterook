@@ -33,6 +33,52 @@ class CopyReachTest {
   }
 
   @Test
+  void aUrlInItsSetting() {
+    assertThat(ReceivedCopies.reach(TestCore.json("{\"url\":\"http://127.0.0.1:9090/metrics\"}")))
+        .isEqualTo("this-computer");
+    assertThat(ReceivedCopies.reach(TestCore.json("{\"serverUrl\":\"https://grafana.internal/\"}")))
+        .isEqualTo("private-network");
+    assertThat(ReceivedCopies.reach(TestCore.json("{\"databaseUrl\":\"https://db.example.com\"}")))
+        .isEqualTo("internet");
+  }
+
+  @Test
+  void aListOfUrlsAsTheHttpApiConnectorKeepsIt() {
+    // The HTTP API connector's addresses are its baseUrls: an API on this computer is said to be one.
+    assertThat(ReceivedCopies.reach(TestCore.json("{\"baseUrls\":[\"http://127.0.0.1:40123\"],"
+        + "\"auth\":{\"type\":\"bearer\"},\"advanced\":{\"allowPlainHttp\":true}}"))).isEqualTo("this-computer");
+    assertThat(ReceivedCopies.reach(TestCore.json("{\"baseUrls\":[\"https://api.example.com\","
+        + "\"http://10.0.0.7:8080/v1\"]}"))).isEqualTo("private-network");
+    assertThat(ReceivedCopies.reach(TestCore.json("{\"baseUrls\":[\"https://api.example.com/v1\"]}")))
+        .isEqualTo("internet");
+    assertThat(ReceivedCopies.reach(TestCore.json("{\"urls\":[\"http://[::1]:9200\"]}"))).isEqualTo("this-computer");
+  }
+
+  @Test
+  void aHostBesideItsPort() {
+    assertThat(ReceivedCopies.reach(TestCore.json("{\"host\":\"127.0.0.1\",\"port\":5432}")))
+        .isEqualTo("this-computer");
+    assertThat(ReceivedCopies.reach(TestCore.json("{\"host\":\"192.168.1.20\",\"port\":6379}")))
+        .isEqualTo("private-network");
+    assertThat(ReceivedCopies.reach(TestCore.json("{\"connection\":{\"host\":\"db.example.com\",\"port\":3306}}")))
+        .isEqualTo("internet");
+  }
+
+  @Test
+  void whatNamesWhereItGoesAndWhatDoesNot() {
+    for (String key : new String[] {"url", "baseurls", "serverurl", "uri", "uris", "host", "hosts", "apiaddress",
+        "endpoint", "contactpoints", "connectionstring", "dsn"}) {
+      assertThat(ReceivedCopies.addressKey(key)).as(key).isTrue();
+    }
+    for (String key : new String[] {"knownhosts", "port", "keyspaces", "points", "status", "database"}) {
+      assertThat(ReceivedCopies.addressKey(key)).as(key).isFalse();
+    }
+    // An SSH host's known keys name hosts, but the connection doesn't go there.
+    assertThat(ReceivedCopies.reach(TestCore.json("{\"host\":\"db.example.com\","
+        + "\"knownHosts\":\"bastion ssh-ed25519 AAAAC3Nza\"}"))).isEqualTo("internet");
+  }
+
+  @Test
   void theSettingsThatNameAnAddressAreRead() {
     assertThat(ReceivedCopies.reach(TestCore.json("{\"uri\":\"bolt://127.0.0.1:7687\"}"))).isEqualTo("this-computer");
     assertThat(ReceivedCopies.reach(TestCore.json("{\"connection\":{\"host\":\"db.example.com\"},"

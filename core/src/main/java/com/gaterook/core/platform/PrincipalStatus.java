@@ -22,6 +22,20 @@ public interface PrincipalStatus {
   boolean revoked(Caller.Kind kind, String principalId);
 
   /**
+   * Whether principal {@code principalId} of {@code kind} was given tool {@code tool} of the endpoint it calls, as a
+   * teammate's share names the tools it offers. A teammate hears why a tool it was given left the endpoint, never of
+   * one it wasn't given.
+   */
+  default boolean offered(Caller.Kind kind, String principalId, String tool) {
+    return false;
+  }
+
+  /** Whether a bean that answers for {@code kind} says principal {@code principalId} was given {@code tool}. */
+  static boolean offered(List<PrincipalStatus> statuses, Caller.Kind kind, String principalId, String tool) {
+    return statuses.stream().anyMatch(s -> s.supports(kind) && s.offered(kind, principalId, tool));
+  }
+
+  /**
    * The answer of all {@code statuses}: revoked when any bean that supports the kind says so, and when none does
    * (fail closed: a principal nobody vouches for doesn't act). The playground's principal belongs to the person at
    * this computer and is never revoked.

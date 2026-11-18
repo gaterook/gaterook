@@ -34,7 +34,7 @@ public class ReceivedGrants {
   }
 
   /** What is read from one approval: an approval never changes, so it is read once per row. */
-  private record Read(String jws, String device, String team, Terms terms) {}
+  private record Read(String jws, String id, String device, String team, Terms terms) {}
 
   private static final Terms STRICT = new Terms("ask", "recipient", "confirm");
 
@@ -48,6 +48,9 @@ public class ReceivedGrants {
   private final Map<String, Read> read = new ConcurrentHashMap<>();
   private final List<Consumer<String>> onApproved = new CopyOnWriteArrayList<>();
   private final List<Consumer<TeamGrantEntity>> onEnded = new CopyOnWriteArrayList<>();
+  private final List<java.util.function.BiConsumer<TeamGrantEntity, String>> onEnding = new CopyOnWriteArrayList<>();
+  /** The signed statement that is ending a grant, while those who hear of the ending act on it. */
+  private final Map<String, String> endingBy = new ConcurrentHashMap<>();
   private volatile java.util.function.Function<TeamGrantEntity, Optional<String>> connectionNames = g ->
       Optional.empty();
 
@@ -66,15 +69,80 @@ public class ReceivedGrants {
    * @return whether the grant was live before
    */
   public boolean end(TeamGrantEntity grant, String reason) {
+    return end(grant, reason, null);
+  }
+
+  /**
+   * {@link #end(TeamGrantEntity, String)} for a signed statement that this home verified: {@code statement} is its id
+   * (a revocation, a device's revocation), which the receipt of a copy's wipe refers to (docs/teams.md §8).
+   */
+  public boolean end(TeamGrantEntity grant, String reason, String statement) {
     TeamGrantEntity g = store.grant(grant.id()).orElse(grant);
     boolean live = "live".equals(g.state());
     if (live) {
+      // Heard while the grant still serves: what its tools were is noted before anything stops offering them.
+      for (java.util.function.BiConsumer<TeamGrantEntity, String> l : onEnding) {
+        try {
+          l.accept(g, reason);
+        } catch (RuntimeException e) {
+          org.slf4j.LoggerFactory.getLogger(ReceivedGrants.class).warn("The end of grant {} wasn't prepared for: {}",
+              g.id(), e.toString());
+        }
+      }
       g.revoked(clock.instant().truncatedTo(ChronoUnit.SECONDS), reason);
       g = store.save(g);
     }
-    ended(g);
+    if (statement != null) {
+      endingBy.put(g.id(), statement);
+    }
+    try {
+      ended(g);
+    } finally {
+      endingBy.remove(g.id());
+    }
     changed();
     return live;
+  }
+
+  /**
+   * The statement a receipt about the end of {@code g} answers (spec: a receipt {@code refers} to the statement it
+   * answers): the signed statement that is ending it now, when one is; else the approval, whose own terms (its end, its
+   * lease) or this computer ended it.
+   */
+  public Optional<String> endedBy(TeamGrantEntity g) {
+    String statement = endingBy.get(g.id());
+    if (statement != null) {
+      return Optional.of(statement);
+    }
+    String approval = read(g).id();
+    return approval == null || approval.isEmpty() ? Optional.empty() : Optional.of(approval);
+  }
+
+  /**
+   * Why a received grant has ended, as a teammate's agent reads it: what ended and who ended it, in the words of the
+   * host's endings ({@code “Stage data” was revoked by alice@example.com}), a sentence without its full stop.
+   */
+  public static String ending(TeamGrantEntity g) {
+    return ending(g, g.endReason());
+  }
+
+  /** {@link #ending(TeamGrantEntity)} for a grant that is about to end for {@code reason}. */
+  public static String ending(TeamGrantEntity g, String reason) {
+    String who = g.counterpartEmail() != null && !g.counterpartEmail().isBlank() ? g.counterpartEmail()
+        : g.counterpartName() != null && !g.counterpartName().isBlank() ? g.counterpartName()
+            : "the person who shared it";
+    String share = "“" + g.title() + "”";
+    return switch (reason == null ? "" : reason) {
+      case "source-revoked" -> share + " was revoked by " + who;
+      case "expired" -> share + ", shared by " + who + ", expired";
+      case "removed-here" -> share + " was removed by the person at this computer";
+      case "device-removed" -> share + " ended because " + who + " removed the computer it was shared from";
+      case "this-device-removed" -> share + " ended because this computer was removed from GateRook Teams";
+      case "another-account" -> share + " ended because another account signed in to GateRook Teams on this "
+          + "computer";
+      case "lease-lapsed" -> share + " ended because " + who + "'s GateRook didn't renew its lease in time";
+      default -> share + " was ended by " + who;
+    };
   }
 
   /** Tells the Teams page that what this computer asked for or received changed. */
@@ -150,6 +218,14 @@ public class ReceivedGrants {
     onEnded.add(listener);
   }
 
+  /**
+   * Who hears that a live received grant is about to end, with the reason's code, while it still serves: before its
+   * state changes, so that nothing has stopped offering its tools yet.
+   */
+  public void onEnding(java.util.function.BiConsumer<TeamGrantEntity, String> listener) {
+    onEnding.add(listener);
+  }
+
   private Read read(TeamGrantEntity g) {
     Read known = read.get(g.id());
     if (known != null && known.jws().equals(g.approvalJws())) {
@@ -159,13 +235,13 @@ public class ReceivedGrants {
     try {
       ObjectNode p = TeamsJson.parseObject(Jws.parse(g.approvalJws(), Statements.MAX_CHARS).payload(),
           Statements.MAX_CHARS, "The approval");
-      fresh = new Read(g.approvalJws(), p.path("recipient").path("device").asString(""),
+      fresh = new Read(g.approvalJws(), p.path("id").asString(""), p.path("recipient").path("device").asString(""),
           p.path("team").asString(null), new Terms(p.path("terms").path("access").asString("ask"),
               p.path("terms").path("approvals").asString("recipient"),
               p.path("terms").path("updates").asString("confirm")));
     } catch (RuntimeException e) {
       // A row whose approval can't be read is used by no device, under the strictest terms.
-      fresh = new Read(g.approvalJws(), "", null, STRICT);
+      fresh = new Read(g.approvalJws(), "", "", null, STRICT);
     }
     read.put(g.id(), fresh);
     return fresh;

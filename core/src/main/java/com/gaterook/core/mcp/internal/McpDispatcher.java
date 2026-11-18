@@ -261,6 +261,12 @@ public class McpDispatcher {
       return refuse(r, "arguments must be an object: the arguments of " + name + ".");
     }
     Optional<ToolCatalog.PublishedTool> found = r.catalog().tool(name).filter(ToolSearch::searchable);
+    if (found.isEmpty() && r.catalog().tool(name).isEmpty()) {
+      Optional<String> gone = tools.departed(r, name, null);
+      if (gone.isPresent()) {
+        return refuse(r, gone.get());
+      }
+    }
     if (found.isEmpty()) {
       return refuse(r, r.catalog().tool(name).map(ToolCatalog.PublishedTool::core).orElse(false)
           ? name + " is listed: call it directly."

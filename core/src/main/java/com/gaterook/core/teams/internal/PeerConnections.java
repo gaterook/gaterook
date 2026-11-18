@@ -6,6 +6,7 @@ import com.gaterook.core.connections.ConnectionRemovalParticipant;
 import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.connectors.ConnectorRegistry;
 import com.gaterook.core.connectors.PeerEndpoints;
+import com.gaterook.core.endpoints.DepartedTools;
 import com.gaterook.core.endpoints.EndpointConnections;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
@@ -45,13 +46,16 @@ public class PeerConnections implements ConnectionRemovalParticipant {
   private final PeerCatalogs catalogs;
   private final RemoteSessions sessions;
   private final PeerEndpointSource source;
+  private final ObjectProvider<DepartedTools> departed;
   /** Grants whose connection this class is deleting itself: their removal isn't the person's. */
   private final Map<String, Boolean> removing = new ConcurrentHashMap<>();
 
   public PeerConnections(ObjectProvider<ConnectionService> connections, ObjectProvider<ConnectionConfigs> configs,
       ObjectProvider<EndpointConnections> endpoints, ObjectProvider<ConnectorRegistry> registry, ShareStore store,
-      ReceivedGrants grants, PeerCatalogs catalogs, RemoteSessions sessions, PeerEndpointSource source) {
+      ReceivedGrants grants, PeerCatalogs catalogs, RemoteSessions sessions, PeerEndpointSource source,
+      ObjectProvider<DepartedTools> departed) {
     this.connections = connections;
+    this.departed = departed;
     this.configs = configs;
     this.endpoints = endpoints;
     this.registry = registry;
@@ -61,6 +65,7 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     this.sessions = sessions;
     this.source = source;
     grants.connectionNames(g -> configs.getObject().byId(g.connectionId()).map(ConnectionConfigs.Stored::name));
+    grants.onEnding(this::departing);
     grants.onEnded(this::ended);
     grants.onApproved(this::fetchSoon);
     sessions.onCatalogChanged(this::catalogChanged);
@@ -187,6 +192,18 @@ public class PeerConnections implements ConnectionRemovalParticipant {
         log.debug("The catalog of grant {} wasn't fetched yet: {}", grantId, e.getMessage());
       }
     });
+  }
+
+  /**
+   * A received grant is about to end: its connection's tools are noted as taken away while they are still published,
+   * so an agent that calls one after that is told that the share ended, and who ended it.
+   */
+  private void departing(TeamGrantEntity grant, String reason) {
+    if (grant.connectionId() == null) {
+      return;
+    }
+    configs.getObject().byId(grant.connectionId()).ifPresent(stored -> departed.getObject().leaving(stored.id(),
+        stored.name(), ReceivedGrants.ending(grant, reason)));
   }
 
   /** A received grant ended: its connection leaves every endpoint and goes, with the catalog. */

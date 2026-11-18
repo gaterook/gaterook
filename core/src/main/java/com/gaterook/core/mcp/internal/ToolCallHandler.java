@@ -18,6 +18,7 @@ import com.gaterook.core.audit.AuditWriter;
 import com.gaterook.core.connectors.CallListener;
 import com.gaterook.core.connectors.ConnectorRegistry;
 import com.gaterook.core.endpoints.CoreTools;
+import com.gaterook.core.endpoints.DepartedTools;
 import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
 import com.gaterook.core.endpoints.ToolCatalog;
@@ -77,14 +78,16 @@ public class ToolCallHandler {
   private final ConnectionImportTools connectionImports;
   private final ToolFinder finder;
   private final List<PrincipalStatus> principals;
+  private final DepartedTools departed;
 
   public ToolCallHandler(ToolCatalog catalogs, SchemaValidator validator, ConnectorRegistry registry,
       PolicyEngine engine, ToolGuard guard, AuditWriter audit, ConnectorInvoker invoker,
       ApprovalService approvals, ApprovalAnswers answers, ApprovalStatusTool statusTool, ApprovalDelivery delivery,
       RequestStateCodec states, CoreToolsHandler coreTools, Calls calls, ApprovalCards approvalCards,
       EndpointSnapshotService snapshots, InFlight inFlight, ConnectionImportTools connectionImports,
-      ToolFinder finder, List<PrincipalStatus> principals) {
+      ToolFinder finder, List<PrincipalStatus> principals, DepartedTools departed) {
     this.principals = List.copyOf(principals);
+    this.departed = departed;
     this.catalogs = catalogs;
     this.validator = validator;
     this.registry = registry;
@@ -127,8 +130,16 @@ public class ToolCallHandler {
     if (CoreTools.APPROVAL_STATUS.equals(name)) {
       return approvalStatus(r, args);
     }
-    ToolCatalog.PublishedTool published = r.catalog().tool(name)
-        .orElseThrow(() -> McpException.invalidParams("Unknown tool: " + name));
+    Optional<ToolCatalog.PublishedTool> listed = r.catalog().tool(name);
+    if (listed.isEmpty()) {
+      // A tool that a share's ending took away says so: it isn't a name that never existed.
+      Optional<String> gone = departed(r, name, null);
+      if (gone.isPresent()) {
+        return ResultWriter.toolError(env, gone.get(), null);
+      }
+      throw McpException.invalidParams("Unknown tool: " + name);
+    }
+    ToolCatalog.PublishedTool published = listed.get();
     if (r.caller().kind() == Caller.Kind.TEAM_PEER && published.core()
         && !CoreTools.FOR_TEAM_PEERS.contains(name)) {
       // A teammate gets discovery and the share's tools, never the gateway's import or card tools.
@@ -167,6 +178,10 @@ public class ToolCallHandler {
     String connection = args.path("connection").isString() ? args.get("connection").asString() : null;
     Optional<EndpointSnapshot.Pair> found = catalogs.resolve(r.catalog(), name, connection);
     if (found.isEmpty()) {
+      Optional<String> gone = departed(r, null, connection);
+      if (gone.isPresent()) {
+        return ResultWriter.toolError(env, gone.get(), null);
+      }
       TreeSet<String> available = new TreeSet<>();
       published.pairs().forEach(p -> available.add(p.connectionName()));
       return ResultWriter.toolError(env, "Connection " + connection + " is not available on " + r.snapshot().slug()
@@ -245,6 +260,23 @@ public class ToolCallHandler {
             published.outputSchema());
       }
     }
+  }
+
+  /**
+   * Why {@code tool}, or {@code connection}, left the endpoint when a share's ending took it away
+   * ({@link DepartedTools}). A teammate, whose view of this endpoint is its share's, hears it only of a tool its share
+   * offered, such as one of a copy this computer serves.
+   */
+  Optional<String> departed(McpRequest r, String tool, String connection) {
+    if (r.snapshot().id() == null) {
+      return Optional.empty();
+    }
+    if (r.caller().kind() == Caller.Kind.TEAM_PEER) {
+      return tool != null && PrincipalStatus.offered(principals, r.caller().kind(), r.caller().principalId(), tool)
+          ? departed.tool(r.snapshot().id(), tool) : Optional.empty();
+    }
+    return tool != null ? departed.tool(r.snapshot().id(), tool)
+        : connection == null ? Optional.empty() : departed.connection(r.snapshot().id(), connection);
   }
 
   /** Runs an allowed call and writes its {@code completed} row before the result leaves. */
