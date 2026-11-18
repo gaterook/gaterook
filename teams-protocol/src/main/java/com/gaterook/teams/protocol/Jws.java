@@ -3,6 +3,7 @@ package com.gaterook.teams.protocol;
 import java.nio.charset.StandardCharsets;
 import java.security.interfaces.ECPublicKey;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -22,15 +23,27 @@ public final class Jws {
   private Jws() {}
 
   public static String sign(DeviceKey key, String typ, byte[] payload) {
+    return sign(key.id(), key::sign, typ, payload);
+  }
+
+  /**
+   * Signs {@code payload} under {@code kid} with {@code signer}, which must make the 64-byte low-s ES256 signatures of
+   * {@link EcKeys#sign}: for keys that aren't a device's, such as an organization's recovery key or the Team Service's
+   * checkpoint key.
+   */
+  public static String sign(String kid, UnaryOperator<byte[]> signer, String typ, byte[] payload) {
     if (!TYP.matcher(typ).matches()) {
       throw new IllegalArgumentException("Not a statement type: " + typ);
     }
+    if (kid == null || kid.isEmpty() || kid.length() > 64) {
+      throw new IllegalArgumentException("A key id has 1 to 64 characters");
+    }
     ObjectNode header = TeamsJson.object();
     header.put("alg", "ES256");
-    header.put("kid", key.id());
+    header.put("kid", kid);
     header.put("typ", typ);
     String input = B64.encode(Jcs.bytes(header)) + "." + B64.encode(payload);
-    return input + "." + B64.encode(key.sign(input.getBytes(StandardCharsets.US_ASCII)));
+    return input + "." + B64.encode(signer.apply(input.getBytes(StandardCharsets.US_ASCII)));
   }
 
   /** Parses a compact JWS of at most {@code maxChars} characters under this profile. */

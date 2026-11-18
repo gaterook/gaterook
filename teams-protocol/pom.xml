@@ -2,8 +2,9 @@
 <!--
   The cryptography and wire formats of GateRook Teams: canonical JSON, device keys, the strict JWS profile of signed
   statements, device certificates bound by an identity provider's ID token, security codes, the X-Wing key
-  encapsulation and GSP/1, the protocol of peer sessions between two installations. Plain Java without Spring, so the
-  core and its tests use the same classes, and every check can be tested on its own.
+  encapsulation and GSP/1, the protocol of peer sessions between two installations, and an organization's signed log:
+  its operations, entries, checkpoints, recovery key and the replay of its rules. Plain Java without Spring, so the
+  core, the Team Service and their tests use the same classes, and every check can be tested on its own.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">

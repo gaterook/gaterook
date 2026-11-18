@@ -1,0 +1,512 @@
+package com.gaterook.teams.protocol;
+
+import java.security.interfaces.ECPublicKey;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * What an organization's verified log says, through its head (docs/teams.md §6): its kind, name and settings, the root
+ * set and its threshold, the sources, the members, the teams with their members, the host roles, the open
+ * invitations, the policies and whether it was deleted. Admins are derived from the root set, hosts from the host
+ * roles, clients from the rest. A state is immutable; {@link OrgLog} makes the next one from it and an entry.
+ */
+public final class OrgState {
+
+  /**
+   * A root signer: a device of an admin, with what its enroll certificate said when the signers verified it, or the
+   * recovery key, which has no account.
+   */
+  public record Signer(String id, ECPublicKey key, OrgOperation.Account account, String address, String organization,
+      String certificate) {
+
+    public boolean recovery() {
+      return account == null;
+    }
+
+    public ObjectNode toJson() {
+      return recovery() ? OrgOperation.recoverySigner(key)
+          : OrgOperation.deviceSigner(key, account, address, organization, certificate);
+    }
+  }
+
+  /** A company's source: a provider and a Workspace domain or an Entra tenant. */
+  public record Source(String provider, String value) {}
+
+  /**
+   * A member: the account, the address and the certificate the admitting signer verified, whether they are external,
+   * and how and when they were admitted ({@code create}, {@code invite}, {@code request} or {@code offer}, by the
+   * operation {@code by}).
+   */
+  public record Member(OrgOperation.Account account, String address, boolean external, String certificate, String how,
+      String by, Instant since) {}
+
+  /** A team: its name, policy and members by account key, each {@code member} or {@code admin}. */
+  public record Team(String id, String name, ObjectNode policy, int policyVersion, Map<String, String> members) {
+
+    public Team {
+      policy = policy.deepCopy();
+      members = Collections.unmodifiableMap(new LinkedHashMap<>(members));
+    }
+
+    @Override
+    public ObjectNode policy() {
+      return policy.deepCopy();
+    }
+  }
+
+  /**
+   * A host role: an admin's designation of a member (for the organization, or with {@code team} for one team; with
+   * {@code device} only that computer may accept), and once a device of the member accepted it, the {@code holder}
+   * that holds the role. It holds until {@code until}.
+   */
+  public record HostRole(String designation, String account, String team, String device, List<String> roles,
+      Instant until, String designatedBy, Instant designatedAt, String holder, Instant acceptedAt) {
+
+    public HostRole {
+      roles = List.copyOf(roles);
+    }
+
+    public boolean accepted() {
+      return holder != null;
+    }
+
+    /** Whether the role was accepted and hasn't ended at {@code now}. */
+    public boolean holds(Instant now) {
+      return accepted() && now.isBefore(until);
+    }
+
+    /** Whether it holds at {@code now} with the role {@code serve}: what makes someone a host. */
+    public boolean serves(Instant now) {
+      return holds(now) && roles.contains("serve");
+    }
+
+    /** Whether it holds at {@code now} with the role {@code relay}. */
+    public boolean relays(Instant now) {
+      return holds(now) && roles.contains("relay");
+    }
+
+    HostRole accept(String device, Instant at) {
+      return new HostRole(designation, account, team, this.device, roles, until, designatedBy, designatedAt, device,
+          at);
+    }
+  }
+
+  /** An open invitation, by the {@code member.invite} operation's id. */
+  public record Invitation(String id, String address, boolean external, String team, Instant until, String by,
+      Instant at) {}
+
+  /**
+   * What a member may do with shares (docs/teams.md §6): an {@code ADMIN} hosts for everything; a {@code HOST} for the
+   * whole organization or, with {@code team}, for one team; a {@code CLIENT} goes through a host.
+   */
+  public record Access(Kind kind, String team) {
+
+    public enum Kind { ADMIN, HOST, CLIENT }
+
+    public static final Access ADMIN = new Access(Kind.ADMIN, null);
+    public static final Access CLIENT = new Access(Kind.CLIENT, null);
+
+    /** Whether this access hosts for a share of {@code teamId}, {@code null} being one of the whole organization. */
+    public boolean hostsFor(String teamId) {
+      return kind == Kind.ADMIN || kind == Kind.HOST && (team == null || team.equals(teamId));
+    }
+
+    /** {@code admin}, {@code host} or {@code client}, as the Team Service answers it. */
+    public String wire() {
+      return kind.name().toLowerCase(java.util.Locale.ROOT);
+    }
+  }
+
+  private final String id;
+  private final String kind;
+  private final String name;
+  private final boolean allowExternal;
+  private final String admissionHosts;
+  private final boolean deleted;
+  private final Map<String, Signer> roots;
+  private final int k;
+  private final List<Source> sources;
+  private final ObjectNode policy;
+  private final int policyVersion;
+  private final Map<String, Member> members;
+  private final Map<String, Team> teams;
+  private final Set<String> teamIds;
+  private final Map<String, HostRole> hosts;
+  private final Map<String, Invitation> invitations;
+  private final Set<String> applied;
+  private final long seq;
+  private final String head;
+  private final Instant headAt;
+  private final String genesis;
+  private final Instant createdAt;
+
+  private OrgState(Builder b) {
+    this.id = b.id;
+    this.kind = b.kind;
+    this.name = b.name;
+    this.allowExternal = b.allowExternal;
+    this.admissionHosts = b.admissionHosts;
+    this.deleted = b.deleted;
+    this.roots = Collections.unmodifiableMap(new LinkedHashMap<>(b.roots));
+    this.k = b.k;
+    this.sources = List.copyOf(b.sources);
+    this.policy = b.policy.deepCopy();
+    this.policyVersion = b.policyVersion;
+    this.members = Collections.unmodifiableMap(new LinkedHashMap<>(b.members));
+    this.teams = Collections.unmodifiableMap(new LinkedHashMap<>(b.teams));
+    this.teamIds = Collections.unmodifiableSet(new LinkedHashSet<>(b.teamIds));
+    this.hosts = Collections.unmodifiableMap(new LinkedHashMap<>(b.hosts));
+    this.invitations = Collections.unmodifiableMap(new LinkedHashMap<>(b.invitations));
+    this.applied = Collections.unmodifiableSet(new LinkedHashSet<>(b.applied));
+    this.seq = b.seq;
+    this.head = b.head;
+    this.headAt = b.headAt;
+    this.genesis = b.genesis;
+    this.createdAt = b.createdAt;
+  }
+
+  // --- What the log says ---------------------------------------------------------------------------------------
+
+  public String id() {
+    return id;
+  }
+
+  /** {@code company} or {@code group}. */
+  public String kind() {
+    return kind;
+  }
+
+  public boolean company() {
+    return "company".equals(kind);
+  }
+
+  public String name() {
+    return name;
+  }
+
+  public boolean allowExternal() {
+    return allowExternal;
+  }
+
+  /** Whom hosts may admit through their shares: {@code none} or {@code internal}. */
+  public String admissionHosts() {
+    return admissionHosts;
+  }
+
+  public boolean deleted() {
+    return deleted;
+  }
+
+  /** The root signers, by id, in the order they joined. */
+  public Map<String, Signer> roots() {
+    return roots;
+  }
+
+  /** How many root signers a root operation needs. */
+  public int k() {
+    return k;
+  }
+
+  public List<Source> sources() {
+    return sources;
+  }
+
+  public ObjectNode policy() {
+    return policy.deepCopy();
+  }
+
+  public int policyVersion() {
+    return policyVersion;
+  }
+
+  /** The members, by account key, in the order they joined. */
+  public Map<String, Member> members() {
+    return members;
+  }
+
+  /** The teams, by id, in the order they were made. */
+  public Map<String, Team> teams() {
+    return teams;
+  }
+
+  /** The host roles, designated or accepted, by account key. */
+  public Map<String, HostRole> hosts() {
+    return hosts;
+  }
+
+  /** The open invitations, by the id of the operation that made each. */
+  public Map<String, Invitation> invitations() {
+    return invitations;
+  }
+
+  /** Whether an operation with this id was applied. */
+  public boolean applied(String opId) {
+    return applied.contains(opId);
+  }
+
+  /** Whether a team with this id was ever made. */
+  public boolean teamIdUsed(String teamId) {
+    return teamIds.contains(teamId);
+  }
+
+  /** The head's position. */
+  public long seq() {
+    return seq;
+  }
+
+  /** The head's hash. */
+  public String head() {
+    return head;
+  }
+
+  /** When the head was appended. */
+  public Instant headAt() {
+    return headAt;
+  }
+
+  /** The genesis entry's hash. */
+  public String genesis() {
+    return genesis;
+  }
+
+  /** When the organization was created. */
+  public Instant createdAt() {
+    return createdAt;
+  }
+
+  /** The company code: what two people compare to know they see the same organization. */
+  public String companyCode() {
+    return OrgIds.companyCode(genesis);
+  }
+
+  // --- What follows from it ------------------------------------------------------------------------------------
+
+  /** Whether the account has a device in the root set of an organization that wasn't deleted. */
+  public boolean admin(String accountKey) {
+    return !deleted && roots.values().stream().anyMatch(s -> !s.recovery() && s.account().key().equals(accountKey));
+  }
+
+  /** The admins' account keys, in the order their first device joined the root set. */
+  public List<String> admins() {
+    List<String> out = new ArrayList<>();
+    for (Signer s : roots.values()) {
+      if (!s.recovery() && !out.contains(s.account().key())) {
+        out.add(s.account().key());
+      }
+    }
+    return out;
+  }
+
+  /** The account's devices in the root set. */
+  public List<Signer> rootDevices(String accountKey) {
+    return roots.values().stream().filter(s -> !s.recovery() && s.account().key().equals(accountKey)).toList();
+  }
+
+  /** The recovery signer, if the root set has one. */
+  public Optional<Signer> recovery() {
+    return roots.values().stream().filter(Signer::recovery).findFirst();
+  }
+
+  /** Whether the account is a member of an organization that wasn't deleted. */
+  public boolean member(String accountKey) {
+    return !deleted && members.containsKey(accountKey);
+  }
+
+  /** The member's role in the team: {@code member}, {@code admin}, or {@code null} when not in it. */
+  public String teamRole(String teamId, String accountKey) {
+    Team t = teams.get(teamId);
+    return t == null ? null : t.members().get(accountKey);
+  }
+
+  /** The account's host role when it serves at {@code now}. */
+  public Optional<HostRole> serving(String accountKey, Instant now) {
+    HostRole r = hosts.get(accountKey);
+    return r != null && r.serves(now) ? Optional.of(r) : Optional.empty();
+  }
+
+  /** What the account may do with shares at {@code now}; empty when it isn't a member. */
+  public Optional<Access> access(String accountKey, Instant now) {
+    if (!member(accountKey)) {
+      return Optional.empty();
+    }
+    if (admin(accountKey)) {
+      return Optional.of(Access.ADMIN);
+    }
+    return Optional.of(serving(accountKey, now).map(r -> new Access(Access.Kind.HOST, r.team()))
+        .orElse(Access.CLIENT));
+  }
+
+  /** Whether the account hosts for a share of {@code teamId} ({@code null}: of the whole organization) at {@code now}. */
+  public boolean hostsFor(String accountKey, String teamId, Instant now) {
+    return access(accountKey, now).map(a -> a.hostsFor(teamId)).orElse(false);
+  }
+
+  /** The host role a device holds at {@code now}, if any. */
+  public Optional<HostRole> heldBy(String deviceId, Instant now) {
+    return hosts.values().stream().filter(r -> r.holds(now) && deviceId.equals(r.holder())).findFirst();
+  }
+
+  /**
+   * The state as canonical JSON: everything a replay derived, so that two states can be compared byte for byte and
+   * a state can be kept beside the entries it came from.
+   */
+  public ObjectNode toJson() {
+    ObjectNode o = TeamsJson.object();
+    o.put("id", id);
+    o.put("kind", kind);
+    o.put("name", name);
+    o.put("allowExternal", allowExternal);
+    o.put("admissionHosts", admissionHosts);
+    o.put("deleted", deleted);
+    ArrayNode r = o.putArray("roots");
+    roots.values().forEach(s -> r.add(s.toJson()));
+    o.put("k", k);
+    ArrayNode src = o.putArray("sources");
+    sources.forEach(s -> src.add(OrgOperation.source(s.provider(), s.value())));
+    o.set("policy", policy.deepCopy());
+    o.put("policyVersion", policyVersion);
+    ArrayNode m = o.putArray("members");
+    members.values().forEach(x -> {
+      ObjectNode e = m.addObject();
+      e.set("account", x.account().toJson());
+      e.put("address", x.address());
+      e.put("external", x.external());
+      e.put("certificate", x.certificate());
+      e.put("how", x.how());
+      e.put("by", x.by());
+      e.put("since", OrgEntry.formatTime(x.since()));
+    });
+    ArrayNode t = o.putArray("teams");
+    teams.values().forEach(x -> {
+      ObjectNode e = t.addObject();
+      e.put("id", x.id());
+      e.put("name", x.name());
+      e.set("policy", x.policy());
+      e.put("policyVersion", x.policyVersion());
+      ObjectNode tm = e.putObject("members");
+      x.members().forEach(tm::put);
+    });
+    ArrayNode ids = o.putArray("teamIds");
+    teamIds.forEach(ids::add);
+    ArrayNode h = o.putArray("hosts");
+    hosts.values().forEach(x -> {
+      ObjectNode e = h.addObject();
+      e.put("designation", x.designation());
+      e.put("account", x.account());
+      e.put("team", x.team());
+      e.put("device", x.device());
+      ArrayNode roles = e.putArray("roles");
+      x.roles().forEach(roles::add);
+      e.put("until", OrgEntry.formatTime(x.until()));
+      e.put("designatedBy", x.designatedBy());
+      e.put("designatedAt", OrgEntry.formatTime(x.designatedAt()));
+      e.put("holder", x.holder());
+      e.put("acceptedAt", x.acceptedAt() == null ? null : OrgEntry.formatTime(x.acceptedAt()));
+    });
+    ArrayNode inv = o.putArray("invitations");
+    invitations.values().forEach(x -> {
+      ObjectNode e = inv.addObject();
+      e.put("id", x.id());
+      e.put("address", x.address());
+      e.put("external", x.external());
+      e.put("team", x.team());
+      e.put("until", OrgEntry.formatTime(x.until()));
+      e.put("by", x.by());
+      e.put("at", OrgEntry.formatTime(x.at()));
+    });
+    ArrayNode ops = o.putArray("applied");
+    applied.forEach(ops::add);
+    o.put("seq", seq);
+    o.put("head", head);
+    o.put("headAt", OrgEntry.formatTime(headAt));
+    o.put("genesis", genesis);
+    o.put("createdAt", OrgEntry.formatTime(createdAt));
+    return o;
+  }
+
+  @Override
+  public boolean equals(Object other) {
+    return other instanceof OrgState s && Jcs.text(toJson()).equals(Jcs.text(s.toJson()));
+  }
+
+  @Override
+  public int hashCode() {
+    return Jcs.text(toJson()).hashCode();
+  }
+
+  @Override
+  public String toString() {
+    return "OrgState[" + id + " at " + seq + "]";
+  }
+
+  Builder toBuilder() {
+    return new Builder(this);
+  }
+
+  /** The mutable state of one entry being applied: changed only after every check passed. */
+  static final class Builder {
+
+    String id;
+    String kind;
+    String name;
+    boolean allowExternal;
+    String admissionHosts = "internal";
+    boolean deleted;
+    final Map<String, Signer> roots = new LinkedHashMap<>();
+    int k;
+    final List<Source> sources = new ArrayList<>();
+    ObjectNode policy = TeamsJson.object();
+    int policyVersion;
+    final Map<String, Member> members = new LinkedHashMap<>();
+    final Map<String, Team> teams = new LinkedHashMap<>();
+    final Set<String> teamIds = new LinkedHashSet<>();
+    final Map<String, HostRole> hosts = new LinkedHashMap<>();
+    final Map<String, Invitation> invitations = new LinkedHashMap<>();
+    final Set<String> applied = new LinkedHashSet<>();
+    long seq = -1;
+    String head;
+    Instant headAt;
+    String genesis;
+    Instant createdAt;
+
+    Builder() {}
+
+    Builder(OrgState s) {
+      id = s.id;
+      kind = s.kind;
+      name = s.name;
+      allowExternal = s.allowExternal;
+      admissionHosts = s.admissionHosts;
+      deleted = s.deleted;
+      roots.putAll(s.roots);
+      k = s.k;
+      sources.addAll(s.sources);
+      policy = s.policy.deepCopy();
+      policyVersion = s.policyVersion;
+      members.putAll(s.members);
+      teams.putAll(s.teams);
+      teamIds.addAll(s.teamIds);
+      hosts.putAll(s.hosts);
+      invitations.putAll(s.invitations);
+      applied.addAll(s.applied);
+      seq = s.seq;
+      head = s.head;
+      headAt = s.headAt;
+      genesis = s.genesis;
+      createdAt = s.createdAt;
+    }
+
+    OrgState build() {
+      return new OrgState(this);
+    }
+  }
+}
