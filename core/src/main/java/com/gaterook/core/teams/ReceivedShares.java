@@ -101,8 +101,12 @@ public class ReceivedShares {
       String approvals, String access, Instant expiresAt, Instant at, Instant endedAt, String connection,
       List<String> endpoints, boolean connected, String mode, TeamCopy.State copy) {}
 
-  /** What adding a received share to an endpoint did: its connection, how many tools it brought, what it left out. */
-  public record Added(String connection, String endpoint, int tools, List<String> skipped, List<String> warnings) {}
+  /**
+   * What adding a received share to an endpoint did: its connection, how many tools it brought, of which
+   * {@code endpointTools} are the shared endpoint's own, what it left out.
+   */
+  public record Added(String connection, String endpoint, int tools, int endpointTools, List<String> skipped,
+      List<String> warnings) {}
 
   private static final Logger log = LoggerFactory.getLogger(ReceivedShares.class);
   /** What an offer says (docs/teams.md §6); an offer with anything else is shown as one this version can't read. */
@@ -433,7 +437,8 @@ public class ReceivedShares {
           "/endpoint");
     }
     PeerConnections.Added added = peers.use(grantId, endpoint, prefix);
-    return new Added(added.connection(), added.endpoint(), added.tools(), added.skipped(), added.warnings());
+    return new Added(added.connection(), added.endpoint(), added.tools(), added.endpointTools(), added.skipped(),
+        added.warnings());
   }
 
   /** What adding copy {@code grantId} brings, for the person's review (docs/teams.md §8): nothing of its settings. */
