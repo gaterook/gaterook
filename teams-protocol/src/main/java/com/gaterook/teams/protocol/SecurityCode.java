@@ -1,6 +1,7 @@
 package com.gaterook.teams.protocol;
 
 import java.math.BigInteger;
+import java.util.Locale;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -36,7 +37,7 @@ public final class SecurityCode {
     byte[] first11 = new byte[11];
     System.arraycopy(digest, 0, first11, 0, 11);
     BigInteger value = new BigInteger(1, first11).shiftRight(88 - 83);
-    String digits = String.format("%025d", value);
+    String digits = String.format(Locale.ROOT, "%025d", value);
     StringBuilder out = new StringBuilder(29);
     for (int i = 0; i < 25; i += 5) {
       if (i > 0) {

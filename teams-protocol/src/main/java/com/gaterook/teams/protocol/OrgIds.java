@@ -19,7 +19,7 @@ public final class OrgIds {
 
   /** The id of the organization whose genesis operation has the canonical payload {@code genesisPayload}. */
   public static String orgId(byte[] genesisPayload) {
-    return "og" + Base32.encode(Hashes.sha256(genesisPayload)).toLowerCase(Locale.ROOT).substring(0, 23);
+    return "og" + OrgText.lowerAscii(Base32.encode(Hashes.sha256(genesisPayload))).substring(0, 23);
   }
 
   /** Whether {@code id} has the form of an organization id derived from its genesis. */
@@ -33,7 +33,7 @@ public final class OrgIds {
     byte[] first11 = new byte[11];
     System.arraycopy(hash, 0, first11, 0, 11);
     BigInteger value = new BigInteger(1, first11).shiftRight(88 - 83);
-    String digits = String.format("%025d", value);
+    String digits = String.format(Locale.ROOT, "%025d", value);
     StringBuilder out = new StringBuilder(29);
     for (int i = 0; i < 25; i += 5) {
       if (i > 0) {

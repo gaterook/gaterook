@@ -177,10 +177,31 @@ final class OrgWorld {
     f.set("account", p.accountJson());
     f.put("address", p.address());
     f.put("external", external);
+    if (p.organization() != null) {
+      f.put("organization", p.organization());
+    }
     f.set("device", p.deviceEntry(device));
     f.put("certificate", p.certificate());
     f.put(way, id);
     return f;
+  }
+
+  /** A member.device that puts {@code p}'s computer {@code device} in the place of the one they were admitted from. */
+  ObjectNode computer(Person p, int device) {
+    ObjectNode f = account(p);
+    f.set("device", p.deviceEntry(device));
+    f.put("certificate", p.certificate());
+    return f;
+  }
+
+  /** An operation signed against the head at {@code base}, as a computer that saw only that much signs it. */
+  List<String> opAt(long base, OrgOperation.Op op, ObjectNode f, OrgSigner... signers) {
+    ObjectNode payload = OrgOperation.payload(op, state.id(), base, now, f, random);
+    List<String> out = new ArrayList<>();
+    for (OrgSigner s : signers) {
+      out.add(OrgOperation.sign(s, payload));
+    }
+    return out;
   }
 
   ObjectNode account(Person p) {
@@ -253,9 +274,14 @@ final class OrgWorld {
 
   /** Admits {@code p} through an invitation: the invite, then the member.add, both by {@code admin}. */
   void admit(Person admin, Person p) {
-    List<String> inv = op(OrgOperation.Op.MEMBER_INVITE, invite(p.address(), false, null, Duration.ofDays(7)),
+    admit(admin, p, false);
+  }
+
+  /** As {@link #admit(Person, Person)}, for somebody whose certificate is of none of the company's sources. */
+  void admit(Person admin, Person p, boolean external) {
+    List<String> inv = op(OrgOperation.Op.MEMBER_INVITE, invite(p.address(), external, null, Duration.ofDays(7)),
         admin.signer());
     append(inv);
-    append(op(OrgOperation.Op.MEMBER_ADD, add(p, "invite", opId(inv), false), admin.signer()));
+    append(op(OrgOperation.Op.MEMBER_ADD, add(p, "invite", opId(inv), external), admin.signer()));
   }
 }
