@@ -23,6 +23,11 @@ export interface TeamsStatus {
   readonly account: TeamAccount | null;
   /** This home's device key: its id and the address of the account it serves. */
   readonly device: { readonly id: string; readonly accountLabel: string | null; readonly provider: string | null } | null;
+  /**
+   * By when the person has to confirm who they are again so that what teammates share with this computer keeps
+   * working; null or absent while nothing is due.
+   */
+  readonly confirmBy?: Iso | null;
 }
 
 export interface TeamSignIn {
@@ -510,6 +515,11 @@ export class TeamsApi {
 
   shares(): Promise<Share[]> {
     return this.api.get<Share[]>('/api/teams/shares');
+  }
+
+  /** Starts confirming who the signed-in person is again, in the browser like a sign-in. */
+  reconfirm(): Promise<TeamSignIn> {
+    return this.api.post<TeamSignIn>('/api/teams/reconfirmations', {});
   }
 
   /** What this computer asked for and received from teammates. */

@@ -21,7 +21,7 @@ import org.springframework.stereotype.Component;
 public class GrantGate {
 
   /** Why a grant lets nothing run. */
-  public enum Refusal { HOST_SIGNED_OUT, GRANT_ENDED, WINDOW_CLOSED, SHARE_UNAVAILABLE }
+  public enum Refusal { HOST_SIGNED_OUT, GRANT_ENDED, WINDOW_CLOSED, SHARE_UNAVAILABLE, RECONFIRM_NEEDED }
 
   /** A grant that may act, with its share and the endpoint as its teammate sees it. */
   public record Open(TeamGrantEntity grant, TeamShareEntity share, EndpointSnapshot endpoint) {}
@@ -42,10 +42,12 @@ public class GrantGate {
   private final TeamAccounts accounts;
   private final RestrictedEndpoints endpoints;
   private final GrantChanges changes;
+  private final Reconfirmations reconfirmations;
   private final Clock clock;
 
   public GrantGate(ShareStore store, TeamAccounts accounts, RestrictedEndpoints endpoints, GrantChanges changes,
-      Clock clock) {
+      Reconfirmations reconfirmations, Clock clock) {
+    this.reconfirmations = reconfirmations;
     this.store = store;
     this.accounts = accounts;
     this.endpoints = endpoints;
@@ -102,6 +104,11 @@ public class GrantGate {
     }
     if (call && "ask".equals(share.access()) && !windowOpen(grant.get())) {
       return refused(Refusal.WINDOW_CLOSED);
+    }
+    // A teammate whose identity provider hasn't vouched for them in a while is served nothing until it does again
+    // (docs/teams.md §4): someone who left the company stops being served when their provider stops vouching.
+    if (!reconfirmations.current(grant.get(), false)) {
+      return refused(Refusal.RECONFIRM_NEEDED);
     }
     Optional<EndpointSnapshot> endpoint = endpoints.forShare(share);
     if (endpoint.isEmpty()) {

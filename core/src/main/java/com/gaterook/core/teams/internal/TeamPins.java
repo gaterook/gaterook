@@ -122,6 +122,19 @@ public class TeamPins {
         .map(p -> EcKeys.fromJwk(TeamsJson.MAPPER.readTree(p.publicJwk())));
   }
 
+  /**
+   * When the person of pinned device {@code deviceId} last confirmed who they are, as this home verified it: the
+   * latest certificate of the device that verified against the identity provider's keys.
+   */
+  public Optional<Instant> confirmedAt(String deviceId) {
+    if (deviceId == null || !TeamsJson.isId(deviceId)) {
+      return Optional.empty();
+    }
+    return repository.findById(deviceId).filter(p -> TeamPinEntity.PINNED.equals(p.state())).filter(this::verified)
+        .map(p -> p.reconfirmedAt() != null && p.reconfirmedAt().isAfter(p.tokenIat()) ? p.reconfirmedAt()
+            : p.tokenIat());
+  }
+
   /** The account a pinned device serves. */
   public Optional<String> account(String deviceId) {
     return repository.findById(deviceId).filter(this::verified).map(TeamPinEntity::accountKey);

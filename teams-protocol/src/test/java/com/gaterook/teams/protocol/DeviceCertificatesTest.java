@@ -177,6 +177,34 @@ class DeviceCertificatesTest {
   }
 
   @Test
+  void aCounterpartChecksAnotherDevicesReconfirmationByItsAge() {
+    // The context is the Team Service's challenge, which only the reconfirming device saw: its age is what counts.
+    ObjectNode cic = cic(Cic.Purpose.RECONFIRM, "ch_0123456789abcdef");
+    DeviceCertificates.Certificate fresh = DeviceCertificates.create(device, google.token(googleClaims(cic)), cic);
+    assertThat(DeviceCertificates.verify(fresh, providers, both(),
+        DeviceCertificates.Expectation.reconfirmed(Duration.ofDays(30)), CLOCK).purpose())
+        .isEqualTo(Cic.Purpose.RECONFIRM);
+
+    ObjectNode oldCic = Cic.create(Cic.Purpose.RECONFIRM, device.publicKey(), "ch_0123456789abcdef",
+        NOW.minus(Duration.ofDays(31)), RANDOM);
+    ObjectNode old = googleClaims(oldCic);
+    old.put("iat", NOW.minus(Duration.ofDays(31)).getEpochSecond());
+    DeviceCertificates.Certificate stale = DeviceCertificates.create(device, google.token(old), oldCic);
+    assertThatThrownBy(() -> DeviceCertificates.verify(stale, providers, both(),
+        DeviceCertificates.Expectation.reconfirmed(Duration.ofDays(30)), CLOCK))
+        .isInstanceOf(ProtocolException.class).extracting("code").isEqualTo("stale");
+
+    // An acceptance is never read that way: it names the request it accepts.
+    ObjectNode accept = cic(Cic.Purpose.ACCEPT, "rq_0123456789abcdef");
+    assertThatThrownBy(() -> DeviceCertificates.verify(DeviceCertificates.create(device,
+        google.token(googleClaims(accept)), accept), providers, both(),
+        DeviceCertificates.Expectation.reconfirmed(Duration.ofDays(30)), CLOCK))
+        .isInstanceOf(ProtocolException.class).extracting("code").isEqualTo("wrong-type");
+    assertThatThrownBy(() -> new DeviceCertificates.Expectation(Cic.Purpose.ACCEPT, null, Duration.ofDays(30)))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
   void entraMembersMatchInsideTheirTenantAndGuestsDont() {
     ObjectNode cic = cic(Cic.Purpose.ACCEPT, "rq_0123456789abcdef");
     DeviceCertificates.Verified member = DeviceCertificates.verify(

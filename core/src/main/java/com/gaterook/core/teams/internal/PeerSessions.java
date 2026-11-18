@@ -43,6 +43,7 @@ public class PeerSessions implements DisposableBean {
   private final TeamPins pins;
   private final TeamAccounts accounts;
   private final PeerIngress ingress;
+  private final Reconfirmations reconfirmations;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private final Map<String, List<PeerSession>> byGrant = new ConcurrentHashMap<>();
@@ -50,7 +51,9 @@ public class PeerSessions implements DisposableBean {
   private volatile java.util.function.Predicate<String> relaysFor = org -> true;
   private ScheduledExecutorService sweeper;
 
-  public PeerSessions(ShareStore store, TeamPins pins, TeamAccounts accounts, PeerIngress ingress, Clock clock) {
+  public PeerSessions(ShareStore store, TeamPins pins, TeamAccounts accounts, PeerIngress ingress,
+      Reconfirmations reconfirmations, Clock clock) {
+    this.reconfirmations = reconfirmations;
     this.store = store;
     this.pins = pins;
     this.accounts = accounts;
@@ -70,6 +73,9 @@ public class PeerSessions implements DisposableBean {
     }
     TeamGrantEntity g = store.grant(grantId).filter(x -> "source".equals(x.role()) && "remote".equals(x.mode())
         && store.usable(x)).orElseThrow(() -> new IllegalStateException("No live grant " + grantId));
+    // A recipient who confirmed who they are since their pin was made is known so before the first call: the gate
+    // reads the pin, which this updates from the Team Service when it is too old.
+    reconfirmations.atSessionStart(g);
     Gsp.Params params = new Gsp.Params(accounts.key(), null, session, g.id(), Gsp.Purpose.REMOTE,
         g.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
             new ProtocolException("unknown-device", "The other device isn't pinned here")), localDtls, remoteDtls,

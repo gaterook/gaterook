@@ -173,6 +173,12 @@ function configure(): void {
       world.received = world.received.filter((r) => r.id !== id);
       return Promise.resolve();
     },
+    reconfirm: () => {
+      calls.push('reconfirm');
+      const flow: TeamSignIn = { id: 'tsi_reconfirm001', state: 'waiting', provider: 'google', message: null, email: null, kind: 'confirm' };
+      world.flows[flow.id] = flow;
+      return Promise.resolve(flow);
+    },
     signIn: (id) => Promise.resolve(world.flows[id]),
     cancelSignIn: (id) => (calls.push(`cancel ${id}`), Promise.resolve()),
     devices: () => Promise.resolve([]),
@@ -1071,5 +1077,64 @@ describe('incoming connections', () => {
     button(el.querySelector('#tm-incoming') as HTMLElement, 'Allow incoming connections').click();
     await settle();
     expect(el.querySelector('#tm-incoming [role="status"]')?.textContent).toContain('could not ask your system');
+  });
+});
+
+describe('confirming who the person is again', () => {
+  const DAY = 86_400_000;
+
+  it('says nothing while the date is more than three days away', async () => {
+    world.status = { ...status(), confirmBy: new Date(NOW + 20 * DAY).toISOString() };
+    const el = await render();
+    expect(el.querySelector('#tm-reconfirm')).toBeNull();
+  });
+
+  it('says nothing while nothing is due', async () => {
+    world.status = { ...status(), confirmBy: null };
+    const el = await render();
+    expect(el.querySelector('#tm-reconfirm')).toBeNull();
+  });
+
+  it('asks a few days before the date', async () => {
+    world.status = { ...status(), confirmBy: new Date(NOW + 2 * DAY).toISOString() };
+    const el = await render();
+    const notice = el.querySelector('#tm-reconfirm') as HTMLElement;
+    expect(notice.classList).toContain('gw-alert--info');
+    expect(notice.textContent).toContain('Confirm who you are by');
+    expect(notice.textContent).toContain('ask your Google account to confirm it is you every so often');
+  });
+
+  it('once the date passed, says that shares wait', async () => {
+    world.status = { ...status(), confirmBy: new Date(NOW - 3_600_000).toISOString() };
+    const el = await render();
+    const notice = el.querySelector('#tm-reconfirm') as HTMLElement;
+    expect(notice.classList).toContain('gw-alert--warning');
+    expect(notice.textContent).toContain('What teammates share with you waits until your Google account confirms it is you again.');
+  });
+
+  it('confirms in the browser like a sign-in, and the notice goes once it is done', async () => {
+    world.status = { ...status(), confirmBy: new Date(NOW - 3_600_000).toISOString() };
+    const el = await render();
+    button(el.querySelector('#tm-reconfirm') as HTMLElement, 'Confirm who I am').click();
+    await settle();
+    expect(calls).toEqual(['reconfirm', 'open tsi_reconfirm001']);
+
+    world.flows['tsi_reconfirm001'] = { ...world.flows['tsi_reconfirm001'], state: 'confirmed' };
+    world.status = { ...status(), confirmBy: new Date(NOW + 20 * DAY).toISOString() };
+    events.emit('team.sign-in', { id: 'tsi_reconfirm001', state: 'confirmed' });
+    await settle();
+    expect(el.querySelector('#tm-reconfirm')).toBeNull();
+  });
+
+  it('says so when the confirmation failed', async () => {
+    world.status = { ...status(), confirmBy: new Date(NOW - 3_600_000).toISOString() };
+    const el = await render();
+    button(el.querySelector('#tm-reconfirm') as HTMLElement, 'Confirm who I am').click();
+    await settle();
+    world.flows['tsi_reconfirm001'] = { ...world.flows['tsi_reconfirm001'], state: 'failed', message: 'This is another account than the one signed in.' };
+    events.emit('team.sign-in', { id: 'tsi_reconfirm001', state: 'failed' });
+    await settle();
+    expect(el.textContent).toContain('This is another account than the one signed in.');
+    expect(el.querySelector('#tm-reconfirm')).not.toBeNull();
   });
 });

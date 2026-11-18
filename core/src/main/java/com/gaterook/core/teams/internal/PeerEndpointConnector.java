@@ -264,6 +264,11 @@ final class PeerEndpointConnector implements Connector {
       if (e.code().equals("no-answer")) {
         throw ConnectorException.timeout(e.getMessage());
       }
+      if (e.code().equals("confirm-identity")) {
+        // Said to the agent: the person at this computer is the one who confirms.
+        throw ConnectorException.unavailable(host + " asks the person at this computer to confirm who they are "
+            + "again: in GateRook, open Teams and choose Confirm who I am. Calls go through once they have.", e);
+      }
       throw ConnectorException.unavailable(e.getMessage(), e);
     }
   }

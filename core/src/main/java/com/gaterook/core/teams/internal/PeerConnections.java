@@ -81,6 +81,9 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     try {
       sessions.refresh(grantId, FETCH);
     } catch (PeerUnavailable e) {
+      if ("confirm-identity".equals(e.code())) {
+        throw ProblemException.conflict("Confirm who you are", e.getMessage());
+      }
       if (catalogs.of(grant).isEmpty()) {
         throw ProblemException.conflict("Not reachable", e.getMessage() + " The tools of “" + grant.title()
             + "” can be added once their GateRook is online.");

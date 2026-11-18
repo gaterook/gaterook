@@ -204,6 +204,15 @@ public class RemoteSessions implements DisposableBean {
     List.copyOf(byGrant.keySet()).forEach(grant -> close(grant, reason));
   }
 
+  /**
+   * The next call to each host opens a new session, whose start the host checks again (after this person confirmed
+   * who they are, for one); the sessions open now end once nothing waits on them.
+   */
+  void renewAll() {
+    Instant now = clock.instant();
+    byGrant.values().forEach(e -> e.renewAt = now);
+  }
+
   // ── Internals ──────────────────────────────────────────────────────────────────────────────────────────────
 
   private TeamGrantEntity usable(String grantId) {
@@ -401,6 +410,8 @@ public class RemoteSessions implements DisposableBean {
       }
       case "host-signed-out" -> throw new PeerUnavailable("host-signed-out", who(grant) + "'s GateRook is signed "
           + "out of GateRook Teams right now.");
+      case "reconfirm-needed" -> throw new PeerUnavailable("confirm-identity", who(grant) + " asks you to confirm "
+          + "who you are again: in GateRook, open Teams and choose Confirm who I am.");
       case "share-unavailable" -> throw new PeerUnavailable("not-served", who(grant) + " paused “" + grant.title()
           + "”, or its endpoint isn't available right now.");
       case "terms-changed" -> {

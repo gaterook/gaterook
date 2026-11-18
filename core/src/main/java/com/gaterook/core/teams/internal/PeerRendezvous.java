@@ -244,7 +244,10 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     Optional<TeamGrantEntity> grant = transfer
         ? transfers.receivable(grantId).filter(g -> g.counterpartDevice().equals(peer))
         : store.grant(grantId).filter(g -> "source".equals(g.role()) && g.counterpartDevice().equals(peer));
-    if (grant.isEmpty() || !transfer && gate.refusal(grantId, false).isPresent()) {
+    // A recipient who has only to confirm who they are again gets a session all the same: it tells them so, and its
+    // start reads a newer confirmation of theirs (§4).
+    if (grant.isEmpty() || !transfer && gate.refusal(grantId, false)
+        .filter(r -> r != GrantGate.Refusal.RECONFIRM_NEEDED).isPresent()) {
       decline(session, "not-served");
       return;
     }
@@ -438,7 +441,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     }
     if (f.code().equals("reconfirmation-required")) {
       return new PeerUnavailable("confirm-identity", "Your identity has to be confirmed again before “"
-          + grant.title() + "” is used: sign in to GateRook Teams again.");
+          + grant.title() + "” is used: in GateRook, open Teams and choose Confirm who I am.");
     }
     if (f.status() == 410 || f.status() == 404) {
       return new PeerUnavailable("not-served", "GateRook's team service no longer arranges connections for “"

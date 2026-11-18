@@ -122,6 +122,7 @@ public class PeerIngress {
         case WINDOW_CLOSED -> error(id, "window-closed", "Waiting for the person who shared “" + title + "” to "
             + "allow access through their GateRook. Try again once access is allowed.");
         case SHARE_UNAVAILABLE -> error(id, "share-unavailable", "“" + title + "” isn't available right now.");
+        case RECONFIRM_NEEDED -> error(id, "reconfirm-needed", "Confirm who you are again in GateRook Teams.");
       };
     }
     GrantGate.Open open = decision.open();
