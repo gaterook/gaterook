@@ -15,9 +15,11 @@ import org.springframework.stereotype.Component;
 public class TeamPrincipals implements PrincipalStatus {
 
   private final GrantGate gate;
+  private final ShareStore store;
 
-  public TeamPrincipals(GrantGate gate) {
+  public TeamPrincipals(GrantGate gate, ShareStore store) {
     this.gate = gate;
+    this.store = store;
   }
 
   @Override
@@ -28,5 +30,13 @@ public class TeamPrincipals implements PrincipalStatus {
   @Override
   public boolean revoked(Caller.Kind kind, String principalId) {
     return kind != Caller.Kind.TEAM_PEER || gate.refusal(principalId, true).isPresent();
+  }
+
+  /** Whether the share of the teammate's grant offers a tool of that name. */
+  @Override
+  public boolean offered(Caller.Kind kind, String principalId, String tool) {
+    return kind == Caller.Kind.TEAM_PEER && store.grant(principalId).filter(g -> "source".equals(g.role()))
+        .flatMap(g -> store.share(g.shareId())).map(s -> ShareStore.pairs(s.pairs()).stream()
+            .anyMatch(p -> p.tool().equals(tool))).orElse(false);
   }
 }

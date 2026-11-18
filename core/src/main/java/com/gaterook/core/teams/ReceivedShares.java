@@ -465,13 +465,21 @@ public class ReceivedShares {
     TeamGrantEntity g = store.grant(grantId).filter(x -> "recipient".equals(x.role())).orElseThrow(() ->
         ProblemException.notFound("No such share", "This computer didn't receive that share."));
     boolean live = "live".equals(g.state());
-    end(g, "removed-here");
+    // Signed before the grant ends: the receipt of a copy's wipe refers to it.
+    Statements.Statement revocation = null;
     if (live && accounts.active() && accounts.key().id().equals(grants.recipientDevice(g))) {
       try {
         ObjectNode body = TeamsJson.object().put("share", g.shareId()).put("reason", "recipient-removed");
         body.putArray("grants").add(g.id());
-        Statements.Statement revocation = Statements.sign(accounts.key(), Statements.Type.REVOCATION, g.orgId(),
-            grants.team(g), body, clock.instant(), random);
+        revocation = Statements.sign(accounts.key(), Statements.Type.REVOCATION, g.orgId(), grants.team(g), body,
+            clock.instant(), random);
+      } catch (RuntimeException e) {
+        log.info("The removal of grant {} wasn't signed: {}", g.id(), e.getMessage());
+      }
+    }
+    end(g, "removed-here", revocation == null ? null : revocation.id());
+    if (revocation != null) {
+      try {
         accounts.call("POST", "/v1/revocations", TeamsJson.object().put("revocation", revocation.jws()));
       } catch (RuntimeException e) {
         log.info("The Team Service wasn't told that grant {} was removed here: {}", g.id(), e.getMessage());
@@ -488,6 +496,14 @@ public class ReceivedShares {
    */
   public boolean end(TeamGrantEntity grant, String reason) {
     return grants.end(grant, reason);
+  }
+
+  /**
+   * {@link #end(TeamGrantEntity, String)} for the signed statement {@code statement} (its id) that this home verified
+   * and that ends the grant: a revocation, a device's revocation. The receipt of a copy's wipe refers to it.
+   */
+  public boolean end(TeamGrantEntity grant, String reason, String statement) {
+    return grants.end(grant, reason, statement);
   }
 
   /** Forgets a received share that has ended: its line goes from the list. */

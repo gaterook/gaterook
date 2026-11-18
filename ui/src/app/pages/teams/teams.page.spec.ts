@@ -1064,6 +1064,28 @@ describe('copies', () => {
     expect(dialog.textContent).not.toContain('The credentials go with the copy.');
   });
 
+  it("a team's host shares with that team, and is told so when they choose the whole organization", async () => {
+    rolesWorld();
+    const o = world.orgs[0];
+    world.orgs = [{ ...o, role: 'member', access: 'host',
+      members: o.members.map((m) => (m.person.id === me.id ? { ...m, role: 'member', access: 'host', hostTeam: 'tm_platform' } : m)),
+      teams: o.teams.map((t) => ({ ...t, access: 'host' })) }];
+    const el = await render();
+    button(el, 'Share an endpoint').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
+    choose(dialog, '#tm-share-endpoint', 'dev');
+    choose(dialog, '#tm-share-team', '');
+    await settle();
+    const route = dialog.querySelector('#tm-share-route')?.textContent ?? '';
+    expect(route).toContain("A team's host shares with its team: choose Platform.");
+    expect(route).toContain('Sharing with the whole organization takes an admin or a host of the organization.');
+    expect(route).not.toContain('Clients use');
+    choose(dialog, '#tm-share-team', 'tm_platform');
+    await settle();
+    expect(dialog.querySelector('#tm-share-route')?.textContent).not.toContain("A team's host shares with its team");
+  });
+
   it('a client shares nothing, and is told who can', async () => {
     world.orgs = [{ ...org(), role: 'member', access: 'client' }];
     const el = await render();

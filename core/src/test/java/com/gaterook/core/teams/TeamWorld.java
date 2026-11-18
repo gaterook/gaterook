@@ -776,7 +776,26 @@ final class TeamWorld implements AutoCloseable {
       JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
       String jws = body.path("receipt").asString("");
       Statements.Statement receipt = Statements.verify(jws, Statements.Type.RECEIPT, deviceKeys::get);
-      String grant = receipt.payload().path("grant").asString("");
+      // As the service reads one: it names the device that signed it, a result code and the statement it answers
+      // (refers, required); the grant is the one grant names, else one of the signer's that the revocation refers
+      // to names.
+      if (!receipt.signer().equals(receipt.payload().path("device").asString(""))) {
+        throw new IllegalStateException("A receipt names the device that signed it");
+      }
+      if (!receipt.payload().path("result").asString("").matches("[a-z][a-z0-9-]{1,39}")) {
+        throw new IllegalStateException("A receipt gives its result as a code");
+      }
+      JsonNode refers = receipt.payload().get("refers");
+      if (refers == null || !refers.isString() || refers.asString().isEmpty() || refers.asString().length() > 64) {
+        throw new IllegalStateException("The statement lacks refers");
+      }
+      String grant = receipt.payload().path("grant").isString() ? receipt.payload().path("grant").asString()
+          : revocationStatements.stream().map(rv -> TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(rv,
+              16384).payload(), 16384, "revocation")).filter(rv -> rv.path("id").asString("").equals(refers
+              .asString())).flatMap(rv -> java.util.stream.StreamSupport.stream(rv.path("grants").spliterator(),
+              false)).map(JsonNode::asString).filter(g -> approvals.containsKey(g) && receipt.signer().equals(
+              TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(approvals.get(g), 16384).payload(), 16384,
+                  "approval").path("recipient").path("device").asString(""))).findFirst().orElse("");
       String approval = approvals.get(grant);
       ObjectNode p = approval == null ? null : TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(approval,
           16384).payload(), 16384, "approval");

@@ -289,7 +289,9 @@ public class CopyTransfers implements DisposableBean {
     Statements.Statement r = Statements.verify(jws, Statements.Type.RECEIPT,
         d -> d.equals(g.counterpartDevice()) ? recipient : null, RECEIPT_MEMBERS, clock.instant());
     ObjectNode p = r.payload();
+    // It answers the package this home sent (refers names its statement), for this grant and device, version and bytes.
     if (!g.id().equals(p.path("grant").asString("")) || !g.counterpartDevice().equals(p.path("device").asString(""))
+        || !built.statement().id().equals(p.path("refers").asString(""))
         || p.path("version").asLong(-1) != built.version() || !built.hash().equals(p.path("hash").asString(""))) {
       throw new ProtocolException("wrong-context", "The receipt is for another package");
     }
@@ -477,9 +479,9 @@ public class CopyTransfers implements DisposableBean {
           // One version, one package: what the person may be reviewing doesn't change under them.
           throw new ProtocolException("stale", "This computer holds other bytes of this version");
         }
-        // Already here: the receipt again, nothing sent.
+        // Already here: the receipt again, for the statement just sent, nothing sent.
         done = true;
-        return TeamsJson.object().put("receipt", receipt(g, "received", version, held.get().hash()));
+        return TeamsJson.object().put("receipt", receipt(g, "received", s.id(), version, held.get().hash()));
       }
       statement = s;
       parts = expected;
@@ -515,7 +517,7 @@ public class CopyTransfers implements DisposableBean {
       copies.store(g.id(), v.version(), all, statement.jws(), at);
       Arrays.fill(all, (byte) 0);
       time.observe(statement.issuedAt());
-      String receipt = receipt(g, "received", v.version(), v.hash());
+      String receipt = receipt(g, "received", statement.id(), v.version(), v.hash());
       onReceived.forEach(l -> {
         try {
           l.accept(g.id());
@@ -526,8 +528,12 @@ public class CopyTransfers implements DisposableBean {
       return TeamsJson.object().put("receipt", receipt);
     }
 
-    private String receipt(TeamGrantEntity g, String result, long version, String hash) {
-      ObjectNode body = TeamsJson.object().put("grant", g.id()).put("result", result)
+    /**
+     * The receipt of a package: it {@code refers} to the package's statement, the one this transfer brought, and
+     * binds the grant, the version and the hash it took.
+     */
+    private String receipt(TeamGrantEntity g, String result, String refers, long version, String hash) {
+      ObjectNode body = TeamsJson.object().put("refers", refers).put("grant", g.id()).put("result", result)
           .put("device", accounts.key().id()).put("version", version).put("hash", hash);
       return Statements.sign(accounts.key(), Statements.Type.RECEIPT, g.orgId(), grants.team(g), body,
           clock.instant().truncatedTo(ChronoUnit.SECONDS), random).jws();
@@ -539,19 +545,22 @@ public class CopyTransfers implements DisposableBean {
   }
 
   /**
-   * A receipt this device signs about {@code grant}: {@code result} with the revocation it {@code refers} to, or the
-   * grant alone. The Team Service keeps it; nothing waits for it.
+   * A receipt this device signs about {@code grant}: {@code result} for the statement it {@code refers} to (the
+   * specification's receipt always names the statement it answers, such as the revocation that ended the grant), with
+   * the grant beside it. Only the device the grant was made for signs one. The Team Service keeps it; nothing waits
+   * for it.
    */
   public void tell(TeamGrantEntity grant, String result, String refers) {
-    if (!accounts.active()) {
+    if (!accounts.active() || refers == null || !TeamsJson.isId(refers)) {
       return;
     }
     try {
-      ObjectNode body = TeamsJson.object().put("grant", grant.id()).put("result", result)
-          .put("device", accounts.key().id());
-      if (refers != null && TeamsJson.isId(refers)) {
-        body.put("refers", refers);
+      if (!accounts.key().id().equals(grants.recipientDevice(grant))) {
+        // Another account's device: the service takes a receipt only from the grant's own device.
+        return;
       }
+      ObjectNode body = TeamsJson.object().put("refers", refers).put("grant", grant.id()).put("result", result)
+          .put("device", accounts.key().id());
       String jws = Statements.sign(accounts.key(), Statements.Type.RECEIPT, grant.orgId(), grants.team(grant), body,
           clock.instant().truncatedTo(ChronoUnit.SECONDS), random).jws();
       accounts.call("POST", "/v1/receipts", TeamsJson.object().put("receipt", jws));

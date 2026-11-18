@@ -340,9 +340,43 @@ export function summary(model: MapModel, period: PeriodKey, waiting: number): st
   const peers = asked('peer');
   const all = figures(model, null).calls;
   const who = [apps ? plural(apps, 'AI app') : '', peers ? plural(peers, 'teammate') : ''].filter(Boolean).join(' and ');
-  const where = [plural(model.services.length, 'service'), model.remotes.length ? `${plural(model.remotes.length, 'endpoint')} teammates share` : ''].filter(Boolean).join(' and ');
-  const sent = all === 0 ? `No requests passed this computer in ${words}.` : `In ${words}, ${who || 'callers'} sent ${plural(all, 'request')} through this computer to ${where}.`;
+  // What the requests reached, not what stands on the walls: a service nobody asked is no part of the sentence.
+  const reached = (nodes: readonly MapNode[]): number => nodes.filter((node) => model.routes.some((route) => route.to === node.key && route.calls > 0)).length;
+  const services = reached(model.services);
+  const remotes = reached(model.remotes);
+  const where = [services ? plural(services, 'service') : '', remotes ? `${plural(remotes, 'endpoint')} teammates share` : ''].filter(Boolean).join(' and ');
+  const sent = all === 0 ? `No requests passed this computer in ${words}.` : `In ${words}, ${who || 'callers'} sent ${plural(all, 'request')} through this computer${where ? ` to ${where}` : ''}.`;
   return `${sent} ${waiting ? `${plural(waiting, 'request')} ${waiting === 1 ? 'waits' : 'wait'} for you.` : 'Nothing waits for you.'}`;
+}
+
+/**
+ * The callers the picture has places for: the busiest of the period, AI apps still before teammates. With more callers
+ * than places, the quiet ones are left to the table, whichever group they are of.
+ */
+export function pictured(model: MapModel, most: number): readonly MapNode[] {
+  if (model.callers.length <= most) return model.callers;
+  const sent = (key: string): number => model.routes.filter((route) => route.from === key).reduce((sum, route) => sum + route.calls, 0);
+  // Among equally quiet callers, one that can ask right now comes first: a connected teammate, an app that is set up.
+  const ready = (node: MapNode): number => Number(Boolean(node.live || node.linked));
+  const kept = new Set(
+    [...model.callers]
+      .sort((a, b) => sent(b.key) - sent(a.key) || ready(b) - ready(a) || a.name.localeCompare(b.name))
+      .slice(0, most)
+      .map((node) => node.key),
+  );
+  return model.callers.filter((node) => kept.has(node.key));
+}
+
+/** What the picture has no place for, in a sentence; null when everything is in it. */
+export function hiddenNote(hidden: { readonly callers: number; readonly services: number; readonly remotes: number }): string | null {
+  const parts = [
+    hidden.callers ? plural(hidden.callers, 'caller') : '',
+    hidden.services ? plural(hidden.services, 'service') : '',
+    hidden.remotes ? plural(hidden.remotes, 'shared endpoint') : '',
+  ].filter(Boolean);
+  if (!parts.length) return null;
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
+  return `Not in the picture: ${list} with fewer requests. The table lists every route.`;
 }
 
 /** The key of the caller and of the destination of one call event; null when the map has no such node. */
