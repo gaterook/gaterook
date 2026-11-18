@@ -246,7 +246,12 @@ public class ConnectorInvoker {
         : new ApprovedContext(call, approval.approvalId(), approval.preparedState(), approval.payload());
     ResourceTimer resource = new ResourceTimer();
     try (var resolver = secrets.resolver(r.cfg(), taint)) {
-      ToolResult raw = guard.run(r.cfg().id(), r.cfg().name(), connector.maxConcurrency(), timeout, call, () -> {
+      // A teammate's share queues its calls: its first calls wait for the session between the two computers, and an
+      // agent sends calls in parallel, so a call waits its turn instead of being refused at once.
+      Duration queue = com.gaterook.core.connectors.PeerEndpoints.is(r.cfg().type()) ? ToolGuard.queueWait(timeout)
+          : null;
+      ToolResult raw = guard.run(r.cfg().id(), r.cfg().name(), connector.maxConcurrency(), timeout, queue, call,
+          () -> {
         // Check after waiting for connector capacity, immediately before any resource operation.
         checkExecutionAllowed(r);
         ConnectionConfig cfg = forCall(r, resolver);

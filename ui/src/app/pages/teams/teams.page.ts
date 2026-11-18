@@ -280,6 +280,18 @@ export class TeamsPage {
     const mine = o.members?.find((m) => m.person.id === me);
     return o.access === 'host' && mine?.hostTeam ? 'client' : (o.access ?? null);
   });
+  /**
+   * The team the person hosts when they share with the whole organization, which takes an admin or a host of the
+   * organization: a team's host shares with its team (docs/teams.md §6). Null otherwise.
+   */
+  protected readonly shareHostedTeam = computed<string | null>(() => {
+    const o = this.shareIn();
+    if (!o || o.role === 'admin' || o.role === 'owner' || this.shareTeam() || o.access !== 'host') return null;
+    const me = this.teams.account()?.id;
+    const hosted = o.members?.find((m) => m.person.id === me)?.hostTeam;
+    if (!hosted) return null;
+    return o.teams.find((t) => t.id === hosted)?.name ?? 'your team';
+  });
   /** The accepted host who serves the chosen team: its own, or one of the whole organization; never the person. */
   protected readonly shareHost = computed<OrgProxy | null>(() => {
     const team = this.shareTeam();
@@ -299,6 +311,10 @@ export class TeamsPage {
     const team = this.shareTeams().find((t) => t.id === this.shareTeam());
     const host = this.shareHost();
     const endpoint = this.shareEndpoint() || 'the endpoint';
+    const hosted = this.shareHostedTeam();
+    if (hosted) {
+      return { refused: true, text: `A team's host shares with its team: choose ${hosted}. Sharing with the whole organization takes an admin or a host of the organization.` };
+    }
     if (access === 'client') {
       return { refused: true, text: 'Clients use what hosts and admins share. An admin can make you a host under People.' };
     }

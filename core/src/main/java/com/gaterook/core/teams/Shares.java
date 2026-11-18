@@ -417,7 +417,8 @@ public class Shares {
       throw ProblemException.conflict("Not approved", f.status() == 0
           ? "GateRook's team service didn't answer, so nothing was shared. Ask " + v.address() + " to request "
               + "access again, then approve the new request."
-          : "GateRook's team service refused the approval (" + clip(f.getMessage()) + "), so nothing was shared.");
+          : "GateRook's team service refused the approval, so nothing was shared. "
+              + com.gaterook.core.teams.internal.TeamServiceWords.sentence(f));
     } catch (RuntimeException e) {
       ends.end(s, row, "The approval wasn't sent");
       throw ProblemException.conflict("Not approved", "The approval couldn't be sent, so nothing was shared. Sign "
@@ -774,12 +775,11 @@ public class Shares {
     String access = o.access();
     String hostTeam = o.members().stream().filter(m -> me.equals(m.person().id())).findFirst()
         .map(Organizations.Member::hostTeam).orElse(null);
+    // A team's host serves that team: what is shared with the whole organization needs an admin or its host.
+    boolean teamHostForAll = team == null && "host".equals(access) && hostTeam != null;
     if (team != null) {
       access = o.teams().stream().filter(t -> team.equals(t.id())).findFirst().map(Organizations.Team::access)
           .orElse(access);
-    } else if ("host".equals(access) && hostTeam != null) {
-      // A team's host serves that team: what is shared with the whole organization needs an admin or its host.
-      access = "client";
     }
     if (access == null || "admin".equals(access)) {
       return;
@@ -787,6 +787,13 @@ public class Shares {
     if (copy) {
       throw ProblemException.conflict("Only an admin gives a copy", "A copy puts credentials on a host's computer, "
           + "so only an admin of " + o.name() + " offers one. Share it by remote access instead.");
+    }
+    if (teamHostForAll) {
+      String hosted = o.teams().stream().filter(t -> hostTeam.equals(t.id())).findFirst()
+          .map(t -> "“" + t.name() + "”").orElse("your team");
+      throw ProblemException.conflict("Only a host shares here", "A team's host shares with its team: share this "
+          + "with " + hosted + ". Sharing with the whole organization takes an admin or a host of the organization; "
+          + "an admin of " + o.name() + " can make you one under Teams, People.");
     }
     if (!"host".equals(access)) {
       throw ProblemException.conflict("Only a host shares here", "Clients use what hosts and admins share. An admin "

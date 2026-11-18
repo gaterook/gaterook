@@ -41,12 +41,13 @@ public class TeamAccounts implements DisposableBean {
   static final String TABLE = "team_account";
   private static final Duration EARLY = Duration.ofSeconds(30);
   /**
-   * How long before the service's deadline the identity provider is asked to vouch again. The deadline is a day
-   * after the last time, so a running app asks about every six hours, and one that was closed overnight still has
-   * most of a day left when it starts.
+   * How often the deadline is looked at. The identity provider is asked to vouch again {@link
+   * TeamsConfig#REVALIDATE_AHEAD} before the service's deadline, which is a day after the last time, so a running app
+   * asks about every six hours, and one that was closed overnight still has most of a day left when it starts.
    */
-  private static final Duration REVALIDATE_AHEAD = Duration.ofHours(18);
   private static final Duration CHECK_EVERY = Duration.ofMinutes(30);
+  /** How often a development build that shortened the lead time looks ({@code gateway.teams.test.revalidate-ahead}). */
+  private static final Duration TEST_CHECK_EVERY = Duration.ofSeconds(10);
   /** The first check after a start: a deadline that passed while the app was closed is met right away. */
   private static final Duration FIRST_CHECK = Duration.ofSeconds(15);
 
@@ -385,7 +386,7 @@ public class TeamAccounts implements DisposableBean {
     synchronized (this) {
       Optional<TeamAccountEntity> row = row();
       if (row.isEmpty() || !state.equals("signed-in") || row.get().revalidateBy() == null
-          || (!now && clock.instant().isBefore(row.get().revalidateBy().minus(REVALIDATE_AHEAD)))) {
+          || (!now && clock.instant().isBefore(row.get().revalidateBy().minus(config.revalidateAhead())))) {
         return;
       }
       account = row.get().accountKey();
@@ -439,7 +440,8 @@ public class TeamAccounts implements DisposableBean {
         } catch (RuntimeException e) {
           log.warn("Team session check failed: {}", e.toString());
         }
-      }, FIRST_CHECK.toMillis(), CHECK_EVERY.toMillis(), TimeUnit.MILLISECONDS);
+      }, FIRST_CHECK.toMillis(), (config.revalidateAhead().equals(TeamsConfig.REVALIDATE_AHEAD) ? CHECK_EVERY
+          : TEST_CHECK_EVERY).toMillis(), TimeUnit.MILLISECONDS);
     }
   }
 
