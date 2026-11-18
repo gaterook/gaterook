@@ -153,6 +153,28 @@ public class ReceivedGrants {
         .filter(r -> r.team() == null || r.team().equals(team)).isPresent();
   }
 
+  /**
+   * Why the source of an offer may not make it, by the organization's history as this home verified it
+   * (docs/teams.md §6): only an admin gives a copy, and only an admin or a serving host of the share's scope, on the
+   * computer that holds the role, offers anything. {@code null} when it may, and when this home holds no history
+   * of the organization that it trusts: then the question is asked again before anything received is used.
+   */
+  public String offerProblem(String org, String team, boolean copy, String account, String device, String who) {
+    OrgState s = org == null ? null : logs.trusted(org).orElse(null);
+    if (s == null || s.admin(account)) {
+      return null;
+    }
+    if (copy) {
+      return who + " isn't an admin of " + s.name() + ", and only an admin gives a copy. This share can only be "
+          + "declined.";
+    }
+    java.time.Instant now = clock.instant();
+    boolean host = s.heldBy(device, now).filter(r -> r.account().equals(account) && r.serves(now))
+        .filter(r -> r.team() == null || r.team().equals(team)).isPresent();
+    return host ? null : who + " isn't an admin or a host of " + (team == null ? s.name() : "this team of "
+        + s.name()) + ", so this share can only be declined.";
+  }
+
   /** The name of the connection that brings the grant's tools, when there is one. */
   public Optional<String> connectionName(TeamGrantEntity g) {
     return g.connectionId() == null ? Optional.empty() : connectionNames.apply(g);

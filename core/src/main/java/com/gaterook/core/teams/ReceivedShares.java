@@ -742,6 +742,12 @@ public class ReceivedShares {
     if (c.hostDevice().equals(deviceId())) {
       return "This computer shares it itself.";
     }
+    // Who may share in an organization is what its history says, as this computer verified it.
+    String role = grants.offerProblem(c.offer().org(), c.offer().team(), "copy".equals(o.get("mode").asString()),
+        c.host().accountKey(), c.hostDevice(), c.hostAddress());
+    if (role != null) {
+      return role;
+    }
     String mine = accounts.current().map(TeamAccounts.Account::email).orElse(null);
     if (c.address() == null || mine == null || !Addresses.same(c.address(), mine)) {
       return "This share was offered to " + (c.address() == null ? "another address" : c.address())

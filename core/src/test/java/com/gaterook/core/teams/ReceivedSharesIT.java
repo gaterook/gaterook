@@ -243,6 +243,40 @@ class ReceivedSharesIT {
   }
 
   @Test
+  void anOfferOfSomebodyWhoMayNotShareInTheOrganizationCanOnlyBeDeclined() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("recv-role-host");
+        TestCore bob = world.start("recv-role-bob")) {
+      world.silent = true;
+      world.signIn(host, "alice");
+      TeamFixtures.endpoint(host, "stage-share", "stage-db");
+      TeamFixtures.share(host, "stage-share", "stage-db", "Stage analytics", "bob@acme.test", "host");
+      world.signIn(bob, "bob");
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+      com.gaterook.core.teams.internal.OrgLogs logs = bob.bean(com.gaterook.core.teams.internal.OrgLogs.class);
+      logs.sync(world.org);
+      assertThat(received.offers()).singleElement().satisfies(o -> assertThat(o.problem()).isNull());
+
+      // Alice stops being an admin after she offered it. Bob's computer reads that in the organization's history:
+      // what a client offers can only be declined, whatever the Team Service still lists.
+      world.makeClient("alice");
+      logs.sync(world.org);
+      ReceivedShares.Offer offer = received.offers().getFirst();
+      assertThat(offer.problem()).contains("alice@acme.test isn't an admin or a host of Acme")
+          .contains("can only be declined");
+      assertThatThrownBy(() -> received.accept(offer.invitation(), offer.device(), offer.offer(),
+          offer.certificate())).isInstanceOf(ProblemException.class);
+      assertThat(bob.jdbc().queryForObject("select count(*) from team_pin", Integer.class))
+          .as("nobody is pinned for an offer that can't be accepted").isZero();
+
+      // An admin again, her offer is one to accept.
+      world.logs.makeAdmin(world.org, com.gaterook.teams.protocol.OrgSigner.of(world.rootKey), "alice",
+          host.bean(Teams.class).status().device().id());
+      logs.sync(world.org);
+      assertThat(received.offers().getFirst().problem()).isNull();
+    }
+  }
+
+  @Test
   void anOfferThatDoesntVerifyIsShownAsSuch() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore host = world.start("recv-bad-host");
         TestCore bob = world.start("recv-bad-bob")) {
@@ -277,9 +311,11 @@ class ReceivedSharesIT {
       world.offers.put(share.id(), Statements.sign(mallory, Statements.Type.OFFER, world.org, null, body,
           Instant.now(), world.random).jws());
       ReceivedShares.Offer forged = received.offers().get(0);
-      assertThat(forged.problem()).as("mallory@acme.test is who really signed it, and is shown as that").isNull();
-      assertThat(forged.host()).isEqualTo("mallory@acme.test");
+      assertThat(forged.host()).as("mallory@acme.test is who really signed it, and is shown as that")
+          .isEqualTo("mallory@acme.test");
       assertThat(forged.device()).isEqualTo(mallory.id());
+      // And she is no admin and no host of the organization: what she offers can only be declined.
+      assertThat(forged.problem()).contains("mallory@acme.test isn't an admin or a host of Acme");
     }
   }
 
