@@ -78,8 +78,8 @@ public class CopyLeases implements DisposableBean {
 
   private void floor() {
     if (!floored) {
-      store.grants("recipient").stream().filter(g -> g.leaseIat() != null).map(TeamGrantEntity::leaseIat)
-          .max(Instant::compareTo).ifPresent(time::observe);
+      store.grants("recipient").stream().filter(g -> "live".equals(g.state()) && g.leaseIat() != null)
+          .map(TeamGrantEntity::leaseIat).max(Instant::compareTo).ifPresent(time::observe);
       floored = true;
     }
   }
@@ -110,6 +110,16 @@ public class CopyLeases implements DisposableBean {
       log.debug("The policy of share {} couldn't be read: {}", share.id(), e.toString());
     }
     return Math.min(DEFAULT_DAYS, longest);
+  }
+
+  /** The team an approval names, or {@code null} for the whole organization (or one that can't be read). */
+  static String team(TeamGrantEntity grant) {
+    try {
+      return TeamsJson.parseObject(Jws.parse(grant.approvalJws(), Statements.MAX_CHARS).payload(),
+          Statements.MAX_CHARS, "The approval").path("team").asString(null);
+    } catch (RuntimeException e) {
+      return null;
+    }
   }
 
   /** The lease days an approval's terms name; 0 when there are none. */
@@ -230,10 +240,12 @@ public class CopyLeases implements DisposableBean {
         .orElseThrow(() -> new ProtocolException("wrong-context", "No copy of this grant is held here"));
     ECPublicKey host = pins.key(g.counterpartDevice()).orElseThrow(() -> new ProtocolException("unknown-device",
         "The device that shared is no longer trusted here"));
+    // Checked against the reference no signed time has moved: a source can't push the time forward lease by lease.
     Statements.Statement lease = Statements.verify(jws, Statements.Type.LEASE,
-        d -> d.equals(g.counterpartDevice()) ? host : null, LEASE_MEMBERS, time.now());
+        d -> d.equals(g.counterpartDevice()) ? host : null, LEASE_MEMBERS, time.reference());
     ObjectNode p = lease.payload();
-    if (!g.id().equals(p.path("grant").asString("")) || !g.orgId().equals(lease.org())) {
+    if (!g.id().equals(p.path("grant").asString("")) || !g.orgId().equals(lease.org())
+        || !java.util.Objects.equals(lease.team(), team(g))) {
       throw new ProtocolException("wrong-context", "The lease is for another grant");
     }
     long seq = TeamsJson.integer(p, "seq", "The lease");
@@ -298,6 +310,14 @@ public class CopyLeases implements DisposableBean {
       }
     } catch (RuntimeException e) {
       log.debug("Leases weren't looked after: {}", e.toString());
+    }
+  }
+
+  /** A sign-in: leases are renewed and fetched now, not at the next round. */
+  @org.springframework.context.event.EventListener
+  public void onTeamSessionChanged(TeamSessionChanged e) {
+    if (e.kind() == TeamSessionChanged.Kind.SIGNED_IN) {
+      soon();
     }
   }
 

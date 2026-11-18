@@ -208,6 +208,12 @@ public class EndpointConnections implements SmartInitializingSingleton {
   /** {@code DELETE /api/endpoints/{slug}/connections/{name}}: its tools stop; its pending requests there end. */
   public List<String> remove(String slug, String connectionName, String reason) {
     ConnectionConfigs.Stored c = connection(connectionName);
+    if (com.gaterook.core.connectors.TeamCopies.is(c.config())) {
+      // Off its endpoint, the endpoint would no longer be a copy's, and could be passed on (docs/teams.md §8).
+      throw ProblemException.unprocessable("A teammate's copy", connectionName + " came with a copy a teammate "
+          + "shared with you, and stays on the endpoint the copy made. Remove the copy under Teams › Shared with "
+          + "me.", "/connection");
+    }
     return writeTx.execute(s -> {
       EndpointEntity e = endpoints.findBySlug(slug).orElseThrow(() -> EndpointService.notFound(slug));
       // The endpoint row is signed again below: an edit made outside the core must not ride along.

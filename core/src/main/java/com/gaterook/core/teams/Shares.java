@@ -130,6 +130,7 @@ public class Shares {
   private final CopyLeases leases;
   private final CopyTransfers transfers;
   private final CopyPackages packages;
+  private final CopyVersions versions;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
 
@@ -140,6 +141,7 @@ public class Shares {
     this.leases = leases;
     this.transfers = transfers;
     this.packages = packages;
+    this.versions = versions;
     versions.announcer(this::announce);
     this.revocations = revocations;
     this.changes = changes;
@@ -258,13 +260,11 @@ public class Shares {
     TeamShareEntity row = new TeamShareEntity(id, org, team == null || team.isBlank() ? null : team, endpoint.id(),
         copy ? "copy" : "remote", env, t, a, u, ShareStore.pairs(pairs), offer.jws(), until, now);
     row.approvals(who);
-    if (copy) {
-      // What its packages hold now: a later change of the endpoint, its connections or their secrets is a new version.
-      try {
-        row.catalog(packages.contentHash(row), row.shareVersion());
-      } catch (RuntimeException e) {
-        // The endpoint offers nothing yet: the first look records it.
-      }
+    // What teammates get now (a copy's package, or the remote catalog): a later change of the endpoint, its
+    // connections or their secrets is a new version.
+    String offeredNow = versions.hash(row, row.shareVersion());
+    if (offeredNow != null) {
+      row.catalog(offeredNow, row.shareVersion());
     }
     return view(store.save(row));
   }
@@ -337,12 +337,13 @@ public class Shares {
     boolean copy = "copy".equals(s.mode());
     String catalogHash = null;
     if (copy) {
-      // A copy's package is made from the endpoint when it is sent: it must offer something now.
-      EndpointSnapshot endpoint = s.endpointId() == null ? null : snapshots.get(s.endpointId()).orElse(null);
-      if (endpoint == null || RestrictedEndpoints.restrict(endpoint, s).filter(x -> !x.pairs().isEmpty())
-          .isEmpty()) {
-        throw ProblemException.conflict("Endpoint unavailable", "“" + s.title() + "” can't be shared right now: "
-            + "its endpoint is gone, moved to another environment, or offers no tool.");
+      // A copy's package is made from the endpoint when it is sent: there must be something to copy now.
+      try {
+        packages.contentHash(s);
+      } catch (RuntimeException e) {
+        throw ProblemException.conflict("Nothing to copy", "“" + s.title() + "” can't be copied right now: its "
+            + "endpoint is gone, moved to another environment, or offers no tool of a connection that can be "
+            + "copied.");
       }
     } else {
       catalogHash = catalogs.current(s, s.shareVersion()).map(Catalogs.Catalog::hash).orElseThrow(() ->
@@ -404,6 +405,12 @@ public class Shares {
         TeamsJson.object()));
   }
 
+  /** How long one lease of a copy share lets it run, in days, as an approval now would say; 0 for remote access. */
+  public int leaseDays(String share) {
+    TeamShareEntity s = share(share);
+    return "copy".equals(s.mode()) ? leases.days(s) : 0;
+  }
+
   /** Revokes a whole share: every grant ends here at once, then the Team Service is told. */
   public void revoke(String share) {
     TeamShareEntity s = share(share);
@@ -446,7 +453,10 @@ public class Shares {
       throw ProblemException.conflict("Not paused", "“" + s.title() + "” isn't paused.");
     }
     s.state("active");
-    return view(store.save(s));
+    Share resumed = view(store.save(s));
+    // What changed while it was paused is a new version before anyone is served again.
+    versions.soon();
+    return resumed;
   }
 
   /**
@@ -493,6 +503,8 @@ public class Shares {
     }
     // A stricter setting takes access away at once (people ask before each use again), so the gate sees it whole.
     TeamShareEntity saved = changes.narrowing(() -> store.save(s));
+    // Which tools follow the endpoint, and who approves, are part of what teammates get: looked at again.
+    versions.soon();
     if (approvals != null && !approvals.equals(before)) {
       // Who approves changed: a teammate's GateRook learns it from the catalog a new session starts with, so the
       // open ones end; a call under the old terms that still arrives is refused or held for this home's person.
@@ -536,16 +548,8 @@ public class Shares {
           + "confirming. Look at them again, then share.");
     }
     s.pairs(ShareStore.pairs(pairs));
-    // A copy's share keeps the hash of what its packages hold: the new tools make a new one at once.
-    String hash = s.catalogHash();
-    if ("copy".equals(s.mode())) {
-      try {
-        hash = packages.contentHash(s);
-      } catch (RuntimeException e) {
-        hash = null;
-      }
-    }
-    s.catalog(hash, s.shareVersion() + 1);
+    // The share keeps the hash of what teammates get at its version: the new tools make a new one at once.
+    s.catalog(versions.hash(s, s.shareVersion() + 1), s.shareVersion() + 1);
     TeamShareEntity saved = store.save(s);
     announce(saved, true);
     return view(saved);

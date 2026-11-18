@@ -505,7 +505,8 @@ class ConnectionsController {
     out.put("env", cfg.env().id());
     out.put("description", manifest.description());
     ObjectNode visible = out.putObject("settings");
-    if (manifest.configSchema() != null) {
+    // A teammate's copy keeps the source's settings to itself (docs/teams.md §8).
+    if (manifest.configSchema() != null && !com.gaterook.core.connectors.TeamCopies.is(cfg)) {
       collectVisible(manifest.configSchema(), "", cfg, visible);
     }
     Limits l = policies.limits(cfg.env(), cfg.type());

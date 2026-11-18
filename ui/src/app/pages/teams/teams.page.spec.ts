@@ -85,9 +85,10 @@ function receivedShare(over: Partial<ReceivedShare> = {}): ReceivedShare {
 }
 
 const COPY_PREVIEW: CopyPreview = {
+  version: 1, hash: 'pkg-hash-1',
   endpoint: { slug: 'stage-share', description: null, access: 'standard' }, suggestedSlug: 'stage-share',
   connections: [{ id: 'stage-db', name: 'stage-db', type: 'postgres', env: 'stage', secretCount: 1, templateCount: 0, supported: true,
-    reach: 'private-network', tools: [{ toolKey: 'sql_query', mode: 'READ_ONLY' }, { toolKey: 'sql_execute', mode: 'APPROVAL' }, { toolKey: 'sql_drop', mode: 'OFF' }],
+    reach: 'private-network', needsSetup: false, tools: [{ toolKey: 'sql_query', mode: 'READ_ONLY' }, { toolKey: 'sql_execute', mode: 'APPROVAL' }, { toolKey: 'sql_drop', mode: 'OFF' }],
     warnings: [] }],
   warnings: ['Import enables the new endpoint and complete connections.'],
 };
@@ -161,12 +162,12 @@ function configure(): void {
       return Promise.resolve({ connection: 'priya-stage-analytics', endpoint, tools: 4, skipped: [] });
     },
     copyPreview: (grant) => (calls.push(`copy-preview ${grant}`), Promise.resolve(COPY_PREVIEW)),
-    addCopy: (grant, endpoint) => {
-      calls.push(`add-copy ${grant} ${endpoint}`);
+    addCopy: (grant, endpoint, version, hash) => {
+      calls.push(`add-copy ${grant} ${endpoint} ${version} ${hash}`);
       world.received = world.received.map((r) => (r.id === grant ? { ...r, state: 'added', endpoints: [endpoint ?? ''], copy: { ...r.copy!, applied: r.copy!.version, endpoint } } : r));
       return Promise.resolve({ endpoint: endpoint ?? '', connections: ['stage-db'], warnings: [] });
     },
-    updateCopy: (grant) => (calls.push(`update-copy ${grant}`), Promise.resolve({ endpoint: 'priya-stage', connections: ['stage-db'], warnings: [] })),
+    updateCopy: (grant, version, hash) => (calls.push(`update-copy ${grant} ${version} ${hash}`), Promise.resolve({ endpoint: 'priya-stage', connections: ['stage-db'], warnings: [] })),
     removeReceived: (id) => {
       calls.push(`remove-received ${id}`);
       world.received = world.received.filter((r) => r.id !== id);
@@ -901,7 +902,7 @@ describe('copies', () => {
   });
 
   it('a copy that arrived is reviewed without its settings and added under a name', async () => {
-    world.received = [receivedShare({ mode: 'copy', approvals: 'recipient', copy: { version: 1, applied: null, endpoint: null, suspended: false, leaseUntil: '2026-10-29T12:00:00Z', update: false } })];
+    world.received = [receivedShare({ mode: 'copy', approvals: 'recipient', copy: { version: 1, hash: 'pkg-hash-1', applied: null, endpoint: null, suspended: false, leaseUntil: '2026-10-29T12:00:00Z', update: false } })];
     const el = await render();
     const card = el.querySelector('#received article') as HTMLElement;
     expect(card.textContent).toContain('Ready to add');
@@ -926,7 +927,7 @@ describe('copies', () => {
     await settle();
     button(dialog, 'Add to GateRook').click();
     await settle();
-    expect(calls).toEqual(['copy-preview gr_stage00000000000000001', 'add-copy gr_stage00000000000000001 priya-stage']);
+    expect(calls).toEqual(['copy-preview gr_stage00000000000000001', 'add-copy gr_stage00000000000000001 priya-stage 1 pkg-hash-1']);
     expect(dialog.open).toBe(false);
     const added = el.querySelector('#received article') as HTMLElement;
     expect(added.textContent).toContain('On this computer');
@@ -935,7 +936,7 @@ describe('copies', () => {
   });
 
   it('a copy whose lease ran out says so, and a later version waits for an update', async () => {
-    world.received = [receivedShare({ id: 'gr_lapsed0000000000000001', mode: 'copy', state: 'added', endpoints: ['priya-stage'], copy: { version: 2, applied: 1, endpoint: 'priya-stage', suspended: true, leaseUntil: '2026-10-21T12:00:00Z', update: true } })];
+    world.received = [receivedShare({ id: 'gr_lapsed0000000000000001', mode: 'copy', state: 'added', endpoints: ['priya-stage'], copy: { version: 2, hash: 'pkg-hash-2', applied: 1, endpoint: 'priya-stage', suspended: true, leaseUntil: '2026-10-21T12:00:00Z', update: true } })];
     const el = await render();
     const card = el.querySelector('#received article') as HTMLElement;
     expect(card.textContent).toContain('Lease ran out');
@@ -946,7 +947,7 @@ describe('copies', () => {
     expect(confirmDialog.textContent).toContain('Update “Stage analytics”?');
     button(confirmDialog, 'Update').click();
     await settle();
-    expect(calls).toContain('update-copy gr_lapsed0000000000000001');
+    expect(calls).toContain('update-copy gr_lapsed0000000000000001 2 pkg-hash-2');
   });
 
   it('shares a copy outside production: no approvals of its own, and never production', async () => {

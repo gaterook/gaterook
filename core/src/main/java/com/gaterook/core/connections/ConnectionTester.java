@@ -224,6 +224,12 @@ public class ConnectionTester implements DisposableBean {
       java.util.List<String> templates = SecretFields.templates(manifest.configSchema());
       ConnectionConfigs.Stored stored = existing == null ? null : configs.byName(existing).orElseThrow(() ->
           ProblemException.notFound("Connection not found", "There is no connection " + existing + "."));
+      if (stored != null && com.gaterook.core.connectors.TeamCopies.is(stored.config())) {
+        // A teammate's copy (docs/teams.md §8): its credentials go only where its own settings send them, never to
+        // settings typed here.
+        throw ProblemException.unprocessable("A teammate's copy", existing + " came with a copy a teammate shared "
+            + "with you. Its settings are the source's: test it as it is stored.", "/existing");
+      }
       ConnectionService.checkSecrets(manifest.configSchema(), templates, typed)
           .forEach((field, input) -> {
             if (input.isLocal()) {

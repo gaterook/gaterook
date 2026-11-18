@@ -49,10 +49,14 @@ public final class PeerSession implements AutoCloseable {
   /**
    * Reads the JSON messages inside frames. Not the protocol's strict reader: a message carries tool arguments and
    * results, which are ordinary JSON (nested deeper than a statement, with numbers of any size); the frame around it
-   * is already authenticated and bounded in size.
+   * is already authenticated and bounded in size, and a million tokens hold a result of thousands of rows without
+   * so many nodes that memory runs out first.
    */
   private static final tools.jackson.databind.json.JsonMapper MESSAGES = tools.jackson.databind.json.JsonMapper
-      .builder().build();
+      .builder(tools.jackson.core.json.JsonFactory.builder().streamReadConstraints(tools.jackson.core
+          .StreamReadConstraints.builder().maxTokenCount(1_000_000).build()).build()).build();
+  /** Largest answer the source of a copy accepts while it sends a package: a go-ahead, an error or a receipt. */
+  static final int MAX_TRANSFER_ANSWER = 64 * 1024;
 
   /** Answers a request message; {@code grant} is the session's grant. */
   public interface Handler extends BiFunction<String, JsonNode, ObjectNode> {}
@@ -98,7 +102,8 @@ public final class PeerSession implements AutoCloseable {
     this.random = params.random();
     this.gspInitiator = initiator ? new GspInitiator(params) : null;
     this.gspResponder = initiator ? null : new GspResponder(params);
-    this.assembler = new GspSession.Assembler(initiator ? MAX_ANSWER : MAX_REQUEST);
+    this.assembler = new GspSession.Assembler(!initiator ? MAX_REQUEST
+        : params.purpose() == Gsp.Purpose.TRANSFER ? MAX_TRANSFER_ANSWER : MAX_ANSWER);
     this.state = initiator ? State.HELLO_SENT : State.AWAIT_HELLO;
   }
 

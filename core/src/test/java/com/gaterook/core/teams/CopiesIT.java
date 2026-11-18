@@ -94,7 +94,7 @@ class CopiesIT {
       assertThat(world.peerSessions.values()).anyMatch(d -> d[0].equals(hostDevice) && d[1].equals(bobDevice));
       TestCore.await(() -> host.bean(Shares.class).list().get(0).grants().get(0).delivered(),
           "the host to take the receipt");
-      assertThat(world.receiptPosters).contains(hostDevice);
+      TestCore.await(() -> world.receiptPosters.contains(hostDevice), "the host to pass the receipt on");
       for (byte[] frame : air.frames) {
         String seen = new String(frame, StandardCharsets.ISO_8859_1);
         assertThat(seen).as("a transport carries ciphertext").doesNotContain(PASSWORD).doesNotContain("db.test");
@@ -117,7 +117,7 @@ class CopiesIT {
       });
 
       // Added: an endpoint and a connection that are the grant's, with the secret sealed here.
-      TeamCopy.Added added = received.addCopy(grant.id(), "alice-stage");
+      TeamCopy.Added added = add(received, grant.id(), "alice-stage");
       assertThat(added.endpoint()).isEqualTo("alice-stage");
       String connection = added.connections().getFirst();
       ConnectionConfigs.Stored stored = bob.bean(ConnectionConfigs.class).byName(connection).orElseThrow();
@@ -215,7 +215,7 @@ class CopiesIT {
       ReceivedShares received = bob.bean(ReceivedShares.class);
       TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id())
           && "ready".equals(r.state())), "the package to arrive");
-      String connection = received.addCopy(grant.id(), "dev-copy").connections().getFirst();
+      String connection = add(received, grant.id(), "dev-copy").connections().getFirst();
       ShareStore bobStore = bob.bean(ShareStore.class);
       CopyLeases leases = bob.bean(CopyLeases.class);
       TeamGrantEntity held = bobStore.grant(grant.id()).orElseThrow();
@@ -285,7 +285,7 @@ class CopiesIT {
       ReceivedShares received = bob.bean(ReceivedShares.class);
       TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id())
           && "ready".equals(r.state())), "the package to arrive");
-      String connection = received.addCopy(grant.id(), "dev-copy").connections().getFirst();
+      String connection = add(received, grant.id(), "dev-copy").connections().getFirst();
 
       // The host points its connection at another server: a change of settings, which waits for review.
       ConnectionConfigs.Stored before = host.bean(ConnectionConfigs.class).byName("dev-db").orElseThrow();
@@ -297,7 +297,12 @@ class CopiesIT {
           .path("connection").path("host").asString()).as("nothing applied by itself").isEqualTo("db.test");
 
       // Reviewed: the copy's connections are made again in the same endpoint, still the grant's.
-      TeamCopy.Added updated = received.updateCopy(grant.id());
+      TeamCopy.State waiting = received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst()
+          .orElseThrow().copy();
+      assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> received.updateCopy(grant.id(),
+          waiting.version(), "another-hash-than-the-one-shown"))).as("only what was shown is applied")
+          .isInstanceOf(ProblemException.class);
+      TeamCopy.Added updated = received.updateCopy(grant.id(), waiting.version(), waiting.hash());
       assertThat(updated.endpoint()).isEqualTo("dev-copy");
       ConnectionConfigs.Stored now = bob.bean(ConnectionConfigs.class).byName(updated.connections().getFirst())
           .orElseThrow();
@@ -328,6 +333,12 @@ class CopiesIT {
               "READ_ONLY")), null, "confirm", null, null)).isInstanceOf(ProblemException.class)
           .hasMessageContaining("remote access");
     }
+  }
+
+  /** Adds a received copy as the person does: what its review showed. */
+  private static TeamCopy.Added add(ReceivedShares received, String grant, String slug) {
+    ObjectNode shown = received.copyPreview(grant);
+    return received.addCopy(grant, slug, shown.path("version").asLong(), shown.path("hash").asString());
   }
 
   private static String lease(TeamAccounts signer, String grant, long seq, Instant until, Instant iat) {

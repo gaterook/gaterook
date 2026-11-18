@@ -317,6 +317,13 @@ public class EndpointSnapshotService {
               + "approval to you.";
           mode = Mode.APPROVAL;
         }
+        Mode ceiling = com.gaterook.core.connectors.TeamCopies.ceiling(w.config(), offered.toolKey());
+        if (ceiling != null && !com.gaterook.core.connectors.TeamCopies.within(mode, ceiling)) {
+          // A tool of a teammate's copy runs as its package says or stricter, whatever mode was stored for it
+          // (docs/teams.md §8).
+          mode = ceiling;
+          bypassUntil = null;
+        }
         if (mode == Mode.READ_ONLY && offered.needsReadOnlyConfirmation() && !confirmed) {
           mode = Mode.APPROVAL;
         }

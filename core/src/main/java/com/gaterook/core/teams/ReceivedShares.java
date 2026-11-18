@@ -314,7 +314,7 @@ public class ReceivedShares {
             g.counterpartName(), g.external(), state, g.endReason(), code(device, g.counterpartDevice()),
             terms.approvals(), terms.access(), g.expiresAt(), g.createdAt(), g.revokedAt(), null,
             copy == null || copy.endpoint() == null ? List.of() : List.of(copy.endpoint()), false, "copy",
-            copy == null && "live".equals(g.state()) ? new TeamCopy.State(0, null, null, false,
+            copy == null && "live".equals(g.state()) ? new TeamCopy.State(0, null, null, null, false,
                 g.leaseUntil(), false) : copy));
         continue;
       }
@@ -445,13 +445,16 @@ public class ReceivedShares {
    * Adds copy {@code grantId} to this computer: its endpoint, named {@code slug} (or as the package suggests), and its
    * connections with their secrets, which only the copy changes and removes.
    */
-  public TeamCopy.Added addCopy(String grantId, String slug) {
-    return copies.add(grantId, slug);
+  public TeamCopy.Added addCopy(String grantId, String slug, long version, String hash) {
+    return copies.add(grantId, slug, version, hash);
   }
 
-  /** Applies the later version of copy {@code grantId} that waits for the person's review. */
-  public TeamCopy.Added updateCopy(String grantId) {
-    return copies.update(grantId);
+  /**
+   * Applies the later version of copy {@code grantId} that waits for the person's review: {@code version} and
+   * {@code hash}, the one the person was shown.
+   */
+  public TeamCopy.Added updateCopy(String grantId, long version, String hash) {
+    return copies.update(grantId, version, hash);
   }
 
   /**
@@ -596,7 +599,9 @@ public class ReceivedShares {
     if (copy) {
       // A copy: its lease's length, and nothing of production (this version takes no production copy).
       long days = TeamsJson.integer(terms, "lease", "The approval's terms");
-      if (days < 1 || days > CopyLeases.MAX_DAYS || "prod".equals(row.env()) || p.has("catalogHash")) {
+      if (days < 1 || days > CopyLeases.MAX_DAYS || "prod".equals(row.env()) || p.has("catalogHash")
+          || !"anytime".equals(terms.path("access").asString("")) || !"recipient".equals(terms.path("approvals")
+              .asString(""))) {
         throw new ProtocolException("malformed", "The approval's terms of a copy are unknown");
       }
     }

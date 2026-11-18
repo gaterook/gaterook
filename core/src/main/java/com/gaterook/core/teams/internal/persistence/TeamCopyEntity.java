@@ -44,6 +44,9 @@ public class TeamCopyEntity {
   @Column(name = "endpoint_id", length = 36)
   private String endpointId;
 
+  @Column(name = "connections", length = 8192)
+  private String connections;
+
   @Column(name = "suspended", nullable = false)
   private boolean suspended;
 
@@ -70,6 +73,8 @@ public class TeamCopyEntity {
   public Instant receivedAt() { return receivedAt; }
   public Long appliedVersion() { return appliedVersion; }
   public String endpointId() { return endpointId; }
+  /** The ids of the connections the copy made, as a JSON array, or {@code null} before it is added. */
+  public String connections() { return connections; }
   /** Whether the copy's lease ran out: its connections serve no call until a new lease comes. */
   public boolean suspended() { return suspended; }
   public byte[] mac() { return mac; }
@@ -91,6 +96,8 @@ public class TeamCopyEntity {
     this.appliedVersion = version;
     this.endpointId = endpointId;
   }
+
+  public void connections(String ids) { this.connections = ids; }
 
   public void suspended(boolean suspended) {
     this.suspended = suspended;

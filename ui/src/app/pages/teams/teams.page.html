@@ -1410,7 +1410,7 @@
                 <tbody>
                   @for (k of p.connections; track k.id) {
                     <tr>
-                      <th scope="row"><span class="gw-mono">{{ k.name }}</span> <span class="gw-fg-muted">{{ k.type }}</span></th>
+                      <th scope="row"><span class="gw-mono">{{ k.name }}</span> <span class="gw-fg-muted">{{ k.type }}</span>@if (k.needsSetup) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm">Stays off: needs setup</span>}</th>
                       <td>@if (k.reach === 'internet') {{{ reachWords(k.reach) }}} @else {<span class="gw-badge gw-badge--warning gw-badge--sm">{{ reachWords(k.reach) }}</span>}</td>
                       <td>{{ countOn(k.tools) }}</td>
                     </tr>

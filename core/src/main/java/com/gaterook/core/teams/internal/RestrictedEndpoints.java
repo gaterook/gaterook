@@ -150,8 +150,9 @@ public class RestrictedEndpoints {
       if (p.mode() == Mode.OFF) {
         continue;
       }
-      if (PeerEndpoints.is(p.config().type())) {
-        // Grants don't chain: what a teammate shared with this home is never served to another teammate.
+      if (PeerEndpoints.is(p.config().type()) || com.gaterook.core.connectors.TeamCopies.is(p.config())) {
+        // Grants don't chain: what a teammate shared with this home, by remote access or as a copy, is never served
+        // to another teammate.
         continue;
       }
       Optional<ShareStore.Pair> o = decided.stream().filter(x -> x.connectionId().equals(p.config().id())

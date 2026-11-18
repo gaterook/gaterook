@@ -279,8 +279,9 @@ export interface ReceivedShare {
 
 /** What became of a copy this computer received. */
 export interface CopyState {
-  /** The share version of the package held here (0 while none arrived). */
+  /** The share version of the package held here (0 while none arrived), and its hash: Update names both. */
   readonly version: number;
+  readonly hash: string | null;
   /** The version its endpoint was made from, or null until it is added. */
   readonly applied: number | null;
   readonly endpoint: string | null;
@@ -293,6 +294,9 @@ export interface CopyState {
 
 /** What adding a received copy brings: its endpoint, connections (with how far they reach) and warnings. */
 export interface CopyPreview {
+  /** The package shown: adding names it, so what is added is what was shown. */
+  readonly version: number;
+  readonly hash: string;
   readonly endpoint: { readonly slug: string; readonly description: string | null; readonly access: string };
   readonly suggestedSlug: string;
   readonly connections: readonly {
@@ -305,6 +309,8 @@ export interface CopyPreview {
     readonly supported: boolean;
     /** `this-computer`, `private-network`, `ssh-tunnel` or `internet`. */
     readonly reach: string;
+    /** It needs setup only this computer can do, which a copy can't take: it stays off. */
+    readonly needsSetup: boolean;
     readonly tools: readonly { readonly toolKey: string; readonly mode: string }[];
     readonly warnings: readonly string[];
   }[];
@@ -534,14 +540,17 @@ export class TeamsApi {
     return this.api.get<CopyPreview>(`/api/teams/received/${encodeURIComponent(grant)}/copy`);
   }
 
-  /** Adds a received copy as an endpoint of this computer, named `endpoint` (null: as its package suggests). */
-  addCopy(grant: string, endpoint: string | null): Promise<AddedCopy> {
-    return this.api.post<AddedCopy>(`/api/teams/received/${encodeURIComponent(grant)}/copy`, { endpoint });
+  /**
+   * Adds a received copy as an endpoint of this computer, named `endpoint` (null: as its package suggests): the
+   * package of `version` and `hash` its review showed.
+   */
+  addCopy(grant: string, endpoint: string | null, version: number, hash: string): Promise<AddedCopy> {
+    return this.api.post<AddedCopy>(`/api/teams/received/${encodeURIComponent(grant)}/copy`, { endpoint, version, hash });
   }
 
-  /** Applies the later version of a received copy that waits for review. */
-  updateCopy(grant: string): Promise<AddedCopy> {
-    return this.api.post<AddedCopy>(`/api/teams/received/${encodeURIComponent(grant)}/copy/update`, {});
+  /** Applies the later version of a received copy that waits for review: the one of `version` and `hash`. */
+  updateCopy(grant: string, version: number, hash: string): Promise<AddedCopy> {
+    return this.api.post<AddedCopy>(`/api/teams/received/${encodeURIComponent(grant)}/copy/update`, { version, hash });
   }
 
   /** Takes back a request that waits, removes a share that is live (the host is told), or forgets one that ended. */

@@ -77,8 +77,12 @@ public class CopyTransfers implements DisposableBean {
   /** One delivery at a time, in the order they were asked for; a grant waits once. */
   private final ExecutorService delivering = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
       new LinkedBlockingQueue<>(256), Thread.ofVirtual().name("copy-deliveries").factory(),
-      new ThreadPoolExecutor.DiscardPolicy());
+      new ThreadPoolExecutor.AbortPolicy());
   private final Set<String> queued = ConcurrentHashMap.newKeySet();
+  /** The source's transfer sessions that send a package now, by grant: an ending of the grant closes them. */
+  private final Map<String, PeerSession> sending = new ConcurrentHashMap<>();
+  /** How long a source spends on one package before it gives up: the recipient's own limit. */
+  private static final Duration SENDING = Duration.ofMinutes(5);
   /** When each undelivered grant is tried next, and how long it waited the last time. */
   private final Map<String, Instant> nextTry = new ConcurrentHashMap<>();
   private final Map<String, Duration> waited = new ConcurrentHashMap<>();
@@ -87,6 +91,8 @@ public class CopyTransfers implements DisposableBean {
   private final List<Consumer<String>> onReceived = new CopyOnWriteArrayList<>();
   private final ScheduledExecutorService sweeper = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual()
       .name("copy-transfers").factory());
+  /** How often deliveries and transfer sessions are looked after. */
+  private static final Duration SWEEP_EVERY = Duration.ofSeconds(15);
 
   public CopyTransfers(TeamAccounts accounts, ShareStore store, TeamPins pins, CopyPackages packages,
       CopyStore copies, ReceivedGrants grants, TrustedTime time, Clock clock) {
@@ -98,7 +104,7 @@ public class CopyTransfers implements DisposableBean {
     this.grants = grants;
     this.time = time;
     this.clock = clock;
-    sweeper.scheduleWithFixedDelay(this::sweep, 30, SWEEP.toSeconds(), TimeUnit.SECONDS);
+    sweeper.scheduleWithFixedDelay(this::sweep, 15, SWEEP_EVERY.toSeconds(), TimeUnit.SECONDS);
     grants.onEnded(g -> {
       PeerSession s = receiving.remove(g.id());
       if (s != null) {
@@ -118,15 +124,32 @@ public class CopyTransfers implements DisposableBean {
 
   // ── The source ─────────────────────────────────────────────────────────────────────────────────────────────
 
+  /** Stops sending the package of {@code grantId}: its grant ended, or can't be served now. */
+  public void stopSending(String grantId) {
+    PeerSession s = sending.remove(grantId);
+    if (s != null) {
+      s.close("This share has ended");
+    }
+  }
+
   /** Delivers the current package of copy grant {@code grantId} soon, if its recipient doesn't hold it yet. */
   public void deliverSoon(String grantId) {
     nextTry.remove(grantId);
     waited.remove(grantId);
+    queue(grantId);
+  }
+
+  /** Queues one delivery of {@code grantId}; a grant waits once, and a full queue leaves it to the next sweep. */
+  private void queue(String grantId) {
     if (queued.add(grantId)) {
-      delivering.execute(() -> {
+      try {
+        delivering.execute(() -> {
+          queued.remove(grantId);
+          store.grant(grantId).ifPresent(this::deliver);
+        });
+      } catch (java.util.concurrent.RejectedExecutionException e) {
         queued.remove(grantId);
-        store.grant(grantId).ifPresent(this::deliver);
-      });
+      }
     }
   }
 
@@ -158,17 +181,24 @@ public class CopyTransfers implements DisposableBean {
           Gsp.Purpose.TRANSFER, g.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
               new ProtocolException("unknown-device", "The recipient's device isn't pinned here")),
           channel.localDtls(), channel.remoteDtls(), random), channel.link());
+      PeerSession mine = session;
+      sending.put(g.id(), mine);
+      mine.onClosed(() -> sending.remove(g.id(), mine));
       session.awaitOpen(OPENING);
+      stillServed(g);
       int parts = (built.bytes().length + PART - 1) / PART;
       JsonNode answer = session.request(TeamsJson.object().put("type", "package.begin")
           .put("statement", built.statement().jws()).put("parts", parts), ANSWER);
       if (!answer.has("receipt")) {
         refusedOrFailed(answer);
         for (int i = 0; i < parts; i++) {
+          // A grant that ends while its package travels gets nothing more of it.
+          stillServed(g);
           byte[] part = Arrays.copyOfRange(built.bytes(), i * PART, Math.min(built.bytes().length, (i + 1) * PART));
           refusedOrFailed(session.request(TeamsJson.object().put("type", "package.part").put("index", i)
               .put("data", B64.encode(part)), ANSWER));
         }
+        stillServed(g);
         answer = session.request(TeamsJson.object().put("type", "package.end"), ANSWER);
       }
       Statements.Statement receipt = receipt(g, answer.path("receipt").asString(""), built);
@@ -206,6 +236,12 @@ public class CopyTransfers implements DisposableBean {
     }
   }
 
+  private void stillServed(TeamGrantEntity g) {
+    if (store.grant(g.id()).filter(store::usable).isEmpty() || !accounts.active()) {
+      throw new IllegalStateException("The grant ended while its package was sent");
+    }
+  }
+
   /** An answer that is neither a go-ahead nor a receipt ends the delivery. */
   private static void refusedOrFailed(JsonNode answer) {
     if (answer == null || answer.has("error") || !answer.path("ok").asBoolean(false) && !answer.has("receipt")) {
@@ -238,8 +274,27 @@ public class CopyTransfers implements DisposableBean {
     nextTry.put(grantId, clock.instant().plus(next));
   }
 
-  /** The source's copy grants whose recipients wait for a package, tried again as their pauses run out. */
+  /**
+   * The source's copy grants whose recipients wait for a package, tried again as their pauses run out; and the
+   * recipient's transfer sessions that didn't finish their handshake in half a minute, or their package in five.
+   */
   private void sweep() {
+    for (PeerSession s : List.copyOf(receiving.values())) {
+      if (!s.open() && s.age().compareTo(Duration.ofSeconds(30)) > 0) {
+        s.close("The transfer wasn't set up in time");
+      } else if (s.age().compareTo(RECEIVING) > 0) {
+        s.close("The transfer took too long");
+      }
+    }
+    // A package stops travelling when its grant ends, is paused or the source signs out, and after five minutes.
+    sending.forEach((grantId, s) -> {
+      boolean served = accounts.active() && store.grant(grantId).filter(store::usable).isPresent();
+      if (!served) {
+        s.close("This share has ended");
+      } else if (s.age().compareTo(SENDING) > 0) {
+        s.close("The transfer took too long");
+      }
+    });
     try {
       if (!accounts.active()) {
         return;
@@ -255,12 +310,7 @@ public class CopyTransfers implements DisposableBean {
             // First seen here (a start, a sign-in): tried now, and paused like any other after a failure.
             nextTry.put(g.id(), now);
           }
-          if (queued.add(g.id())) {
-            delivering.execute(() -> {
-              queued.remove(g.id());
-              store.grant(g.id()).ifPresent(this::deliver);
-            });
-          }
+          queue(g.id());
         }
       }
     } catch (RuntimeException e) {
@@ -284,7 +334,13 @@ public class CopyTransfers implements DisposableBean {
         g.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
             new ProtocolException("unknown-device", "The source's device isn't pinned here")), localDtls, remoteDtls,
         random), link, receiver::answer);
-    PeerSession earlier = receiving.put(g.id(), s);
+    PeerSession earlier = receiving.get(g.id());
+    if (earlier != null && earlier.open() && !earlier.closed()) {
+      // A transfer that is under way isn't given up for one that hasn't even shown who it is.
+      s.close("A transfer of this share is under way");
+      throw new IllegalStateException("A transfer of grant " + g.id() + " is under way");
+    }
+    receiving.put(g.id(), s);
     if (earlier != null) {
       earlier.close("A new transfer of this share started");
     }
@@ -360,7 +416,11 @@ public class CopyTransfers implements DisposableBean {
       }
       ECPublicKey host = pins.key(g.counterpartDevice()).orElseThrow(() -> new ProtocolException("unknown-device",
           "The source's device isn't pinned here"));
-      Statements.Statement s = CopyPackages.statement(g, host, message.path("statement").asString(""), time.now());
+      Statements.Statement s = CopyPackages.statement(g, host, message.path("statement").asString(""),
+          time.reference());
+      if (!java.util.Objects.equals(s.team(), grants.team(g))) {
+        throw new ProtocolException("wrong-context", "The package is for another team");
+      }
       long version = s.payload().path("version").asLong();
       long size = s.payload().path("size").asLong();
       int expected = (int) ((size + PART - 1) / PART);
@@ -371,15 +431,19 @@ public class CopyTransfers implements DisposableBean {
       if (held.isPresent() && held.get().shareVersion() > version) {
         throw new ProtocolException("stale", "This computer holds a later version of the package");
       }
-      if (held.isPresent() && held.get().shareVersion() == version
-          && held.get().hash().equals(s.payload().path("hash").asString(""))) {
+      if (held.isPresent() && held.get().shareVersion() == version) {
+        if (!held.get().hash().equals(s.payload().path("hash").asString(""))) {
+          // One version, one package: what the person may be reviewing doesn't change under them.
+          throw new ProtocolException("stale", "This computer holds other bytes of this version");
+        }
         // Already here: the receipt again, nothing sent.
         done = true;
         return TeamsJson.object().put("receipt", receipt(g, "received", version, held.get().hash()));
       }
       statement = s;
       parts = expected;
-      bytes = new ByteArrayOutputStream((int) size);
+      // Grows as the parts arrive: an announced size reserves nothing.
+      bytes = new ByteArrayOutputStream((int) Math.min(size, PART));
       return TeamsJson.object().put("ok", true);
     }
 
@@ -455,11 +519,21 @@ public class CopyTransfers implements DisposableBean {
     }
   }
 
+  /** A grant this home served ended: its package stops travelling once the ending is committed. */
+  @org.springframework.transaction.event.TransactionalEventListener(fallbackExecution = true)
+  public void onPrincipalRevoked(com.gaterook.core.platform.PrincipalRevoked e) {
+    if (e.kind() == com.gaterook.core.platform.Caller.Kind.TEAM_PEER) {
+      stopSending(e.principalId());
+    }
+  }
+
   /** Signing out, or a new sign-in, ends every transfer: what the new sign-in may receive starts anew. */
   @EventListener
   public void onTeamSessionChanged(TeamSessionChanged e) {
     List.copyOf(receiving.values()).forEach(s -> s.close("The team sign-in of this computer changed"));
     receiving.clear();
+    List.copyOf(sending.values()).forEach(s -> s.close("The team sign-in of this computer changed"));
+    sending.clear();
     nextTry.clear();
     waited.clear();
   }

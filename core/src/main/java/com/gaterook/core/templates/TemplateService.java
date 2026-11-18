@@ -104,6 +104,15 @@ public class TemplateService implements ConnectionRemovalParticipant {
   private final SignedCatalog catalog;
   private final Map<String, Compiled> compiled = new ConcurrentHashMap<>();
 
+  /** What holds connections as its own (a teammate's copy). */
+  private org.springframework.beans.factory.ObjectProvider<com.gaterook.core.connections.ConnectionHolders> holders;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  void holders(org.springframework.beans.factory.ObjectProvider<com.gaterook.core.connections.ConnectionHolders>
+      holders) {
+    this.holders = holders;
+  }
+
   public TemplateService(TemplateRepository templates, TemplateVersionRepository versions,
       ConnectionConfigs connections, ConnectorRegistry registry, RowMac rowMac, IntegrityAlerts alerts,
       ObjectProvider<SetupChangeRecorder> setupChanges, ApplicationEventPublisher publisher, JsonMapper json,
@@ -445,6 +454,13 @@ public class TemplateService implements ConnectionRemovalParticipant {
       TemplateEntity t = require(id);
       if (verify(t) && verifiedVersion(t).isPresent()) {
         return;
+      }
+      String on = t.getConnectionId();
+      if (on != null && (connections.byId(on).filter(c -> com.gaterook.core.connectors.TeamCopies.is(c.config()))
+          .isPresent() || holders != null && holders.orderedStream().anyMatch(h -> h.holder(on).isPresent()))) {
+        // A template of a teammate's copy changed outside GateRook is never vouched for: it goes with the copy.
+        throw ProblemException.conflict("A teammate's copy", "This template came with a copy a teammate shared "
+            + "with you and was changed outside GateRook. Remove the copy under Teams › Shared with me.");
       }
       String runsOnName = null;
       if (t.getConnectionId() == null) {

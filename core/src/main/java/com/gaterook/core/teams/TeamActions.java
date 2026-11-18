@@ -114,7 +114,7 @@ public class TeamActions {
         }
         Shares.Share s = share(a.share());
         yield new Prepared("share " + quoted(s.title()) + " with " + label(r.email())
-            + (r.external() ? ", who is outside your organization" : "") + ": " + terms(s),
+            + (r.external() ? ", who is outside your organization" : "") + ": " + terms(s, shares.leaseDays(s.id())),
             r.device(), r.email(), null, null, List.of());
       }
       case "open-window" -> {
@@ -204,6 +204,11 @@ public class TeamActions {
    * people connect, and whether tools added later join.
    */
   private static String terms(Shares.Share s) {
+    return terms(s, 0);
+  }
+
+  /** The terms in words; {@code leaseDays}: how long one lease of a copy lets it run (0: not said). */
+  private static String terms(Shares.Share s, int leaseDays) {
     StringBuilder t = new StringBuilder();
     if ("copy".equals(s.mode())) {
       // What a copy gives away can't be taken back from a computer someone fully controls: the prompt says so.
@@ -211,6 +216,9 @@ public class TeamActions {
           .append(" (").append(s.env()).append(") with ").append(s.tools()).append(s.tools() == 1 ? " tool" : " tools")
           .append(" and the credentials of its connections, which run on their computer; it lasts while this computer "
               + "renews its lease");
+      if (leaseDays > 0) {
+        t.append(", and ").append(leaseDays).append(leaseDays == 1 ? " day" : " days").append(" after the last renewal");
+      }
       if ("auto".equals(s.updates())) {
         t.append("; tools added later are sent automatically");
       }

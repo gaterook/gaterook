@@ -31,8 +31,11 @@ class ReceivedSharesController {
   /** The endpoint to add a received share's tools to, and the prefix its tools get ({@code null}: from its title). */
   record Use(String endpoint, String prefix) {}
 
-  /** The name of the endpoint a copy makes ({@code null}: the one its package suggests). */
-  record AddCopy(String endpoint) {}
+  /**
+   * The name of the endpoint a copy makes ({@code null}: the one its package suggests), and the version and hash of
+   * the package the person was shown.
+   */
+  record AddCopy(String endpoint, Long version, String hash) {}
 
   private final ReceivedShares received;
 
@@ -77,13 +80,15 @@ class ReceivedSharesController {
   /** Adds a received copy: its endpoint and connections, with their secrets, which only the copy changes. */
   @PostMapping("/api/teams/received/{grant}/copy")
   TeamCopy.Added addCopy(@PathVariable String grant, @RequestBody(required = false) AddCopy body) {
-    return received.addCopy(grant, body == null ? null : body.endpoint());
+    return received.addCopy(grant, body == null ? null : body.endpoint(),
+        body == null || body.version() == null ? -1 : body.version(), body == null ? null : body.hash());
   }
 
-  /** Applies the later version of a received copy that waits for the person's review. */
+  /** Applies the later version of a received copy that waits for the person's review, as the person was shown it. */
   @PostMapping("/api/teams/received/{grant}/copy/update")
-  TeamCopy.Added updateCopy(@PathVariable String grant) {
-    return received.updateCopy(grant);
+  TeamCopy.Added updateCopy(@PathVariable String grant, @RequestBody(required = false) AddCopy body) {
+    return received.updateCopy(grant, body == null || body.version() == null ? -1 : body.version(),
+        body == null ? null : body.hash());
   }
 
   /**

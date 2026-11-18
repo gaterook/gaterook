@@ -12,8 +12,9 @@ ALTER TABLE team_grant ADD COLUMN delivered_version BIGINT;
 -- with AES-256-GCM under the master key's team-seal key and bound to this row, hash their SHA-256 and statement_jws
 -- the source device's package statement naming the share, the grant, the version, the hash and the size. A newer
 -- package replaces it; one of a lower version never does. applied_version is the version whose endpoint and
--- connections this home made from it (null until the person adds it); endpoint_id that endpoint. suspended: the
--- copy's lease ran out and its connections serve no call until a new lease comes.
+-- connections this home made from it (null until the person adds it); endpoint_id that endpoint and connections the
+-- ids of those connections (a JSON array), so they are known as the copy's whatever their own rows say. suspended:
+-- the copy's lease ran out and its connections serve no call until a new lease comes.
 CREATE TABLE team_copy (
   grant_id              VARCHAR(40)    NOT NULL PRIMARY KEY,
   share_version         BIGINT         NOT NULL,
@@ -24,6 +25,7 @@ CREATE TABLE team_copy (
   received_at           TIMESTAMP      NOT NULL,
   applied_version       BIGINT,
   endpoint_id           VARCHAR(36),
+  connections           VARCHAR(8192),
   suspended             BOOLEAN        NOT NULL,
   mac                   BLOB,
   version               BIGINT         NOT NULL

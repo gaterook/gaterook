@@ -48,6 +48,11 @@ public class CopyPackages {
   public static final String FORMAT = "gaterook-team-package";
   /** The largest package: the endpoint-share payload's 6 MiB and what wraps it. */
   public static final int MAX_BYTES = EndpointShareService.MAX_BYTES + 64 * 1024;
+  /**
+   * Tokens a package may hold: an endpoint's settings, a hundred connections with their tools and templates fit many
+   * times over, and a package made of empty objects can't fill the memory before its checks refuse it.
+   */
+  static final long MAX_TOKENS = 400_000;
   /** What a package statement says; one with anything else is refused. */
   static final Set<String> STATEMENT_MEMBERS = Set.of("share", "grant", "version", "hash", "size");
   private static final Set<String> WRAPPER_MEMBERS = Set.of("format", "version", "share", "grant", "content");
@@ -60,7 +65,7 @@ public class CopyPackages {
       .recyclerPool(JsonRecyclerPools.nonRecyclingPool())
       .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
       .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(64).maxNumberLength(64)
-          .maxStringLength(MAX_BYTES).build())
+          .maxStringLength(MAX_BYTES).maxTokenCount(MAX_TOKENS).build())
       .build()).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
 
   /** A package the source built: its bytes, their hash, and the statement that names them. */
@@ -70,14 +75,20 @@ public class CopyPackages {
   public record Verified(long version, String hash, long size, Statements.Statement statement, JsonNode content) {}
 
   private final ObjectProvider<EndpointShareService> shareService;
+  private final ObjectProvider<com.gaterook.core.connections.ConnectionShares> connectionShares;
   private final EndpointSnapshotService snapshots;
   private final TeamAccounts accounts;
+  private final com.gaterook.core.platform.HmacKeys keys;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
 
-  public CopyPackages(ObjectProvider<EndpointShareService> shareService, EndpointSnapshotService snapshots,
-      TeamAccounts accounts, Clock clock) {
+  public CopyPackages(ObjectProvider<EndpointShareService> shareService,
+      ObjectProvider<com.gaterook.core.connections.ConnectionShares> connectionShares,
+      EndpointSnapshotService snapshots, TeamAccounts accounts, com.gaterook.core.platform.HmacKeys keys,
+      Clock clock) {
+    this.keys = keys;
     this.shareService = shareService;
+    this.connectionShares = connectionShares;
     this.snapshots = snapshots;
     this.accounts = accounts;
     this.clock = clock;
@@ -118,8 +129,15 @@ public class CopyPackages {
   public String contentHash(TeamShareEntity share) {
     ObjectNode content = content(share);
     content.remove("createdAt");
-    return B64.encode(Hashes.sha256(TeamsJson.MAPPER.writeValueAsString(ReceivedCopies.sorted(content))
-        .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    // Keyed: the content holds the connections' secrets, and a plain hash of it in the database would let someone
+    // with the file test guesses of them.
+    byte[] bytes = TeamsJson.MAPPER.writeValueAsString(ReceivedCopies.sorted(content))
+        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    byte[] label = "gaterook.copy-content.v1".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    byte[] input = new byte[label.length + bytes.length];
+    System.arraycopy(label, 0, input, 0, label.length);
+    System.arraycopy(bytes, 0, input, label.length, bytes.length);
+    return B64.encode(keys.mac(com.gaterook.core.platform.HmacKeys.Purpose.TEAM_SEAL, input));
   }
 
   private ObjectNode content(TeamShareEntity share) {
@@ -133,7 +151,13 @@ public class CopyPackages {
     for (EndpointSnapshot.Pair p : restricted.pairs()) {
       modes.put(p.config().name() + "\n" + p.toolKey(), p.mode());
     }
-    List<String> names = restricted.connections().stream().map(w -> w.config().name()).toList();
+    // Only what an import can make on another computer: an external MCP server, whose setup is that computer's
+    // own, isn't copied (its tools stay with remote access).
+    List<String> names = restricted.connections().stream().filter(w -> connectionShares.getObject()
+        .supported(w.config().type())).map(w -> w.config().name()).toList();
+    if (names.isEmpty()) {
+      throw new IllegalStateException("None of the shared connections can be copied");
+    }
     ObjectNode content = shareService.getObject().export(endpoint.slug(), names, true, false);
     for (JsonNode entry : content.path("connections")) {
       String connection = entry.path("name").asString("");
@@ -182,6 +206,7 @@ public class CopyPackages {
     ObjectNode wrapper = read(bytes);
     TeamsJson.onlyMembers(wrapper, WRAPPER_MEMBERS, "The package");
     JsonNode share = wrapper.path("share");
+    TeamsJson.onlyMembers(share, Set.of("id", "version", "env", "title"), "The package's share");
     if (!FORMAT.equals(wrapper.path("format").asString("")) || wrapper.path("version").asInt(0) != 1
         || !grant.id().equals(wrapper.path("grant").asString(""))
         || !grant.shareId().equals(share.path("id").asString(""))

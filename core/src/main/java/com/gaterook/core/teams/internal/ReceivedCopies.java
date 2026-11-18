@@ -59,7 +59,7 @@ import tools.jackson.databind.node.ObjectNode;
  * reach) waits for the person, who applies it by review.
  */
 @Component
-public class ReceivedCopies implements DisposableBean {
+public class ReceivedCopies implements DisposableBean, com.gaterook.core.connections.ConnectionHolders {
 
   private static final Logger log = LoggerFactory.getLogger(ReceivedCopies.class);
   private static final Duration ENFORCE_EVERY = Duration.ofMinutes(1);
@@ -67,11 +67,15 @@ public class ReceivedCopies implements DisposableBean {
 
   private final ShareStore store;
   private final TeamAccounts accounts;
+  private final TrustedTime time;
+  private final TeamsConfig config;
+  private final TeamDeviceFacts facts;
   private final CopyStore copies;
   private final CopyLeases leases;
   private final CopyTransfers transfers;
   private final ReceivedGrants grants;
   private final ObjectProvider<EndpointShareService> shareService;
+  private final ObjectProvider<com.gaterook.core.connections.ConnectionShares> connectionShares;
   private final ObjectProvider<EndpointService> endpoints;
   private final ObjectProvider<ConnectionService> connections;
   private final ObjectProvider<ConnectionConfigs> configs;
@@ -80,14 +84,17 @@ public class ReceivedCopies implements DisposableBean {
   private final ObjectProvider<EndpointTools> tools;
   private final TransactionTemplate tx;
   private final Clock clock;
+  private final java.security.SecureRandom random = new java.security.SecureRandom();
   /** One change of copies at a time: an add, an update, a suspension, a wipe. */
   private final ReentrantLock changing = new ReentrantLock();
   private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual()
       .name("received-copies").factory());
 
-  public ReceivedCopies(ShareStore store, TeamAccounts accounts, CopyStore copies, CopyLeases leases,
-      CopyTransfers transfers,
+  public ReceivedCopies(ShareStore store, TeamAccounts accounts, TrustedTime time, TeamsConfig config,
+      TeamDeviceFacts facts, CopyStore copies,
+      CopyLeases leases, CopyTransfers transfers,
       ReceivedGrants grants, ObjectProvider<EndpointShareService> shareService,
+      ObjectProvider<com.gaterook.core.connections.ConnectionShares> connectionShares,
       ObjectProvider<EndpointService> endpoints, ObjectProvider<ConnectionService> connections,
       ObjectProvider<ConnectionConfigs> configs, ObjectProvider<SecretService> secrets,
       EndpointSnapshotService snapshots, ObjectProvider<EndpointTools> tools, PlatformTransactionManager transactions,
@@ -95,11 +102,15 @@ public class ReceivedCopies implements DisposableBean {
     this.tools = tools;
     this.store = store;
     this.accounts = accounts;
+    this.time = time;
+    this.config = config;
+    this.facts = facts;
     this.copies = copies;
     this.leases = leases;
     this.transfers = transfers;
     this.grants = grants;
     this.shareService = shareService;
+    this.connectionShares = connectionShares;
     this.endpoints = endpoints;
     this.connections = connections;
     this.configs = configs;
@@ -143,8 +154,8 @@ public class ReceivedCopies implements DisposableBean {
     TeamCopyEntity c = row.get();
     String endpoint = c.endpointId() == null ? null : snapshots.get(c.endpointId()).map(EndpointSnapshot::slug)
         .orElse(null);
-    return Optional.of(new TeamCopy.State(c.shareVersion(), c.appliedVersion(), endpoint, c.suspended(), g.leaseUntil(),
-        c.appliedVersion() != null && c.appliedVersion() < c.shareVersion()));
+    return Optional.of(new TeamCopy.State(c.shareVersion(), c.hash(), c.appliedVersion(), endpoint, c.suspended(),
+        g.leaseUntil(), c.appliedVersion() != null && c.appliedVersion() < c.shareVersion()));
   }
 
   /**
@@ -153,14 +164,38 @@ public class ReceivedCopies implements DisposableBean {
    */
   public ObjectNode preview(String grantId) {
     TeamGrantEntity g = held(grantId);
-    JsonNode content = content(g);
+    TeamCopyEntity held = copies.copy(g.id()).orElseThrow();
+    JsonNode content = content(g, held);
     ObjectNode out = shareService.getObject().preview(content);
+    // What adding names: the package shown here, and no other that arrives meanwhile.
+    out.put("version", held.shareVersion()).put("hash", held.hash());
     Map<String, String> reach = new LinkedHashMap<>();
-    content.path("connections").forEach(c -> reach.put(c.path("id").asString(""), reach(c.path("config"))));
+    Map<String, Boolean> setup = new LinkedHashMap<>();
+    com.gaterook.core.connections.ConnectionShares shares = connectionShares.getObject();
+    content.path("connections").forEach(c -> {
+      reach.put(c.path("id").asString(""), reach(c.path("config")));
+      // What only this computer's person can set (a trust decision, an omitted credential, a local file): the copy
+      // makes the connection off with Setup required, and this version can't complete it for a copy.
+      boolean local = false;
+      for (JsonNode w : c.path("warnings")) {
+        local |= w.asString("").startsWith("Local file paths and credential profiles were omitted");
+      }
+      setup.put(c.path("id").asString(""), local || !shares.omittedSecretFields(c).isEmpty()
+          || shares.trustNote(c).isPresent());
+    });
+    int incomplete = 0;
     for (JsonNode c : out.path("connections")) {
       ObjectNode row = (ObjectNode) c;
       row.remove("config");
       row.put("reach", reach.getOrDefault(row.path("id").asString(""), "internet"));
+      boolean needs = setup.getOrDefault(row.path("id").asString(""), false);
+      row.put("needsSetup", needs);
+      incomplete += needs ? 1 : 0;
+    }
+    if (incomplete > 0) {
+      ((ArrayNode) out.path("warnings")).insert(0, (incomplete == 1 ? "1 connection needs" : incomplete
+          + " connections need") + " setup only this computer can do (a trust decision, a credential or a local "
+          + "file), which a copy can't take in this version: it stays off.");
     }
     return out;
   }
@@ -169,19 +204,24 @@ public class ReceivedCopies implements DisposableBean {
    * Adds the copy of grant {@code grantId}: its endpoint, under {@code slug} or the one the package suggests, and its
    * connections with their secrets, every one of them a shared object of the grant.
    */
-  public TeamCopy.Added add(String grantId, String slug) {
+  public TeamCopy.Added add(String grantId, String slug, long version, String hash) {
     changing.lock();
     try {
       TeamGrantEntity g = held(grantId);
+      TeamCopyEntity row = shown(g, version, hash);
       if (!leases.holds(g)) {
         throw ProblemException.conflict("Lease ran out", "“" + g.title() + "” can't be added until "
             + RemoteSessions.who(g) + "'s GateRook renews its lease.");
       }
-      TeamCopyEntity row = copies.copy(g.id()).orElseThrow();
+      if (!config.testProvider() && !"os".equals(facts.current().protection())) {
+        throw ProblemException.conflict("Protect the master key", "A copy keeps " + RemoteSessions.who(g) + "'s "
+            + "credentials on this computer, sealed with GateRook's master key: let the operating system protect "
+            + "that key (Settings › Security), then add it.");
+      }
       if (row.appliedVersion() != null) {
         throw ProblemException.conflict("Already added", "“" + g.title() + "” is on this computer already.");
       }
-      JsonNode content = content(g);
+      JsonNode content = content(g, row);
       List<String> ids = new ArrayList<>();
       content.path("connections").forEach(c -> ids.add(c.path("id").asString("")));
       String reason = "Copy of “" + g.title() + "” shared by " + RemoteSessions.who(g);
@@ -192,7 +232,8 @@ public class ReceivedCopies implements DisposableBean {
         List<String> names = mark(g, content, result.path("connections"));
         EndpointSnapshot made = snapshots.uncached(endpointId(endpointSlug)).orElseThrow();
         TeamCopyEntity fresh = copies.copy(g.id()).orElseThrow();
-        fresh.applied(fresh.shareVersion(), made.id());
+        fresh.applied(row.shareVersion(), made.id());
+        fresh.connections(ids(result.path("connections")));
         fresh.suspended(false);
         copies.save(fresh);
         List<String> warnings = new ArrayList<>();
@@ -210,11 +251,11 @@ public class ReceivedCopies implements DisposableBean {
    * Applies the later package of grant {@code grantId} that waits for the person's review: its connections replace
    * the ones the copy made, in the same endpoint, so the clients connected to it stay.
    */
-  public TeamCopy.Added update(String grantId) {
+  public TeamCopy.Added update(String grantId, long version, String hash) {
     changing.lock();
     try {
       TeamGrantEntity g = held(grantId);
-      TeamCopyEntity row = copies.copy(g.id()).orElseThrow();
+      TeamCopyEntity row = shown(g, version, hash);
       if (row.appliedVersion() == null || row.appliedVersion() >= row.shareVersion()) {
         throw ProblemException.conflict("Nothing to apply", "“" + g.title() + "” has no update waiting.");
       }
@@ -228,7 +269,7 @@ public class ReceivedCopies implements DisposableBean {
         throw ProblemException.conflict("Endpoint unavailable", "The endpoint of “" + g.title() + "” is gone. "
             + "Remove the share and ask for it again.");
       }
-      JsonNode content = content(g);
+      JsonNode content = content(g, row);
       List<String> ids = new ArrayList<>();
       content.path("connections").forEach(c -> ids.add(c.path("id").asString("")));
       String reason = "Update of the copy of “" + g.title() + "” shared by " + RemoteSessions.who(g);
@@ -239,7 +280,8 @@ public class ReceivedCopies implements DisposableBean {
         ObjectNode result = shareService.getObject().importInto(content, ids, endpointSlug, reason);
         List<String> names = mark(g, content, result.path("connections"));
         TeamCopyEntity fresh = copies.copy(g.id()).orElseThrow();
-        fresh.applied(fresh.shareVersion(), fresh.endpointId());
+        fresh.applied(row.shareVersion(), fresh.endpointId());
+        fresh.connections(ids(result.path("connections")));
         copies.save(fresh);
         List<String> warnings = new ArrayList<>();
         result.path("warnings").forEach(w -> warnings.add(w.asString()));
@@ -254,6 +296,19 @@ public class ReceivedCopies implements DisposableBean {
 
   // ── Internals ──────────────────────────────────────────────────────────────────────────────────────────────
 
+  /**
+   * The package held, when it is the one the person was shown: another that arrived meanwhile is shown first. What
+   * is added is read from this very row.
+   */
+  private TeamCopyEntity shown(TeamGrantEntity g, long version, String hash) {
+    TeamCopyEntity row = copies.copy(g.id()).orElseThrow();
+    if (row.shareVersion() != version || hash == null || !hash.equals(row.hash())) {
+      throw ProblemException.conflict("Changed meanwhile", "A newer version of “" + g.title() + "” arrived while "
+          + "you were looking at it. Look at it again.");
+    }
+    return row;
+  }
+
   /** A copy grant this home holds now, whose package is here. */
   private TeamGrantEntity held(String grantId) {
     TeamGrantEntity g = transfers.receivable(grantId).orElseThrow(() -> ProblemException.notFound("No such copy",
@@ -265,8 +320,7 @@ public class ReceivedCopies implements DisposableBean {
     return g;
   }
 
-  private JsonNode content(TeamGrantEntity g) {
-    TeamCopyEntity row = copies.copy(g.id()).orElseThrow();
+  private JsonNode content(TeamGrantEntity g, TeamCopyEntity row) {
     try {
       return CopyPackages.content(copies.open(row));
     } catch (TeamSeal.Unreadable e) {
@@ -287,6 +341,7 @@ public class ReceivedCopies implements DisposableBean {
       String source = c.path("source").asString("");
       ObjectNode marker = TeamsJson.object().put("grant", g.id()).put("share", g.shareId()).put("source", source)
           .put("settings", settingsHash(entries.get(source))).put("suspended", false);
+      marker.set("templates", c.path("templates").isObject() ? c.path("templates").deepCopy() : TeamsJson.object());
       marker.set("ceilings", c.path("modes").isObject() ? c.path("modes").deepCopy() : TeamsJson.object());
       connections.getObject().markTeamCopy(c.path("id").asString(), marker);
       names.add(c.path("name").asString());
@@ -298,9 +353,49 @@ public class ReceivedCopies implements DisposableBean {
     return endpoints.getObject().get(slug).id();
   }
 
-  /** The connections the copy of grant {@code grantId} made. */
+  /**
+   * The connections the copy of grant {@code grantId} made: those its row lists, whatever their own rows say now, and
+   * those marked as its.
+   */
   private List<ConnectionConfigs.Stored> own(String grantId) {
-    return configs.getObject().all().stream().filter(c -> grantId.equals(TeamCopies.grant(c.config()))).toList();
+    java.util.Set<String> listed = listed(copies.copy(grantId).map(TeamCopyEntity::connections).orElse(null));
+    return configs.getObject().all().stream().filter(c -> listed.contains(c.id())
+        || grantId.equals(TeamCopies.grant(c.config()))).toList();
+  }
+
+  /** The ids of the connections an import made, as the copy's row keeps them. */
+  private static String ids(JsonNode imported) {
+    ArrayNode out = JsonNodeFactory.instance.arrayNode();
+    imported.forEach(c -> out.add(c.path("id").asString("")));
+    return out.toString();
+  }
+
+  private static java.util.Set<String> listed(String ids) {
+    java.util.Set<String> out = new java.util.HashSet<>();
+    if (ids == null) {
+      return out;
+    }
+    try {
+      TeamsJson.MAPPER.readTree(ids).forEach(id -> out.add(id.asString("")));
+    } catch (RuntimeException e) {
+      // A row whose list doesn't read lists nothing; the markers still find its connections.
+    }
+    return out;
+  }
+
+  /** Why connection {@code connectionId} is a copy's: a copy held here lists it. */
+  @Override
+  public Optional<String> holder(String connectionId) {
+    try {
+      for (TeamCopyEntity c : copies.all()) {
+        if (listed(c.connections()).contains(connectionId)) {
+          return Optional.of("A teammate's copy");
+        }
+      }
+    } catch (RuntimeException e) {
+      // The master key isn't there: no row verifies, and nothing is vouched for meanwhile either.
+    }
+    return Optional.empty();
   }
 
   /**
@@ -315,9 +410,13 @@ public class ReceivedCopies implements DisposableBean {
       if (row == null || row.appliedVersion() == null || row.appliedVersion() >= row.shareVersion()) {
         return;
       }
-      JsonNode content = content(g);
+      JsonNode content = content(g, row);
       if (applyQuietly(g, row, content)) {
         log.info("The copy of grant {} took version {} by itself", grantId, row.shareVersion());
+      }
+      // A later package landed meanwhile: it gets its own turn.
+      if (copies.copy(grantId).filter(c -> c.shareVersion() > row.shareVersion()).isPresent()) {
+        timer.execute(() -> received(grantId));
       }
     } catch (RuntimeException e) {
       log.warn("A later package of grant {} wasn't applied: {}", grantId, e.toString());
@@ -358,8 +457,9 @@ public class ReceivedCopies implements DisposableBean {
       }
       for (JsonNode tool : e.getValue().path("tools")) {
         Mode mode = mode(tool.path("mode").asString(""));
-        Mode ceiling = TeamCopies.ceiling(mine.config(), tool.path("toolKey").asString(""));
-        if (!tool.path("toolKey").asString("").startsWith("tpl:") && !TeamCopies.within(mode, ceiling)) {
+        String key = local(marker, tool.path("toolKey").asString(""));
+        Mode ceiling = key == null ? null : TeamCopies.ceiling(mine.config(), key);
+        if (key == null || !TeamCopies.within(mode, ceiling)) {
           return false;
         }
       }
@@ -383,8 +483,8 @@ public class ReceivedCopies implements DisposableBean {
         ObjectNode marker = (ObjectNode) mine.config().metadata().path(TeamCopies.KEY).deepCopy();
         ObjectNode ceilings = marker.path("ceilings") instanceof ObjectNode o ? o : marker.putObject("ceilings");
         for (JsonNode tool : entry.path("tools")) {
-          String key = tool.path("toolKey").asString("");
-          if (!key.startsWith("tpl:") && ceilings.has(key)) {
+          String key = local(marker, tool.path("toolKey").asString(""));
+          if (key != null && ceilings.has(key)) {
             ceilings.put(key, mode(tool.path("mode").asString("")).name());
           }
         }
@@ -392,11 +492,24 @@ public class ReceivedCopies implements DisposableBean {
         connections.getObject().markTeamCopy(mine.config().id(), marker);
       }
       TeamCopyEntity fresh = copies.copy(g.id()).orElseThrow();
-      fresh.applied(fresh.shareVersion(), fresh.endpointId());
+      fresh.applied(row.shareVersion(), fresh.endpointId());
       copies.save(fresh);
     });
     narrowModes(g);
     return true;
+  }
+
+  /**
+   * The key here of a package's tool {@code key}: a template's tool is named by the template's id, which the import
+   * made anew; {@code null} for a template this copy doesn't hold.
+   */
+  private static String local(JsonNode marker, String key) {
+    if (!key.startsWith("tpl:")) {
+      return key;
+    }
+    int end = key.indexOf(':', 4);
+    String mine = end < 0 ? null : marker.path("templates").path(key.substring(4, end)).asString(null);
+    return mine == null ? null : "tpl:" + mine + key.substring(end);
   }
 
   /** Every tool of the copy's connections in the stricter of its mode and its ceiling. */
@@ -425,6 +538,7 @@ public class ReceivedCopies implements DisposableBean {
     if (!"copy".equals(grant.mode()) || !"recipient".equals(grant.role())) {
       return;
     }
+    boolean wiped = false;
     changing.lock();
     try {
       String reason = "The copy of “" + grant.title() + "” ended";
@@ -437,13 +551,38 @@ public class ReceivedCopies implements DisposableBean {
             endpoints.getObject().removeTeamCopy(s.slug(), reason));
         copies.delete(grant.id());
       });
-      if (row.isPresent()) {
-        transfers.tell(grant, "wiped", null);
-      }
+      wiped = row.isPresent();
     } catch (RuntimeException e) {
       log.error("The copy of grant {} wasn't wiped: {}", grant.id(), e.toString());
     } finally {
       changing.unlock();
+    }
+    // The source's device hears of it, off the lock: a slow Team Service holds up no other copy.
+    if (wiped) {
+      transfers.tell(grant, "wiped", null);
+    }
+    TeamGrantEntity ended = store.grant(grant.id()).orElse(grant);
+    if ("lease-lapsed".equals(ended.endReason())) {
+      // This computer ended it by itself: the source stops renewing and sending, as for the person's own removal.
+      tellEnded(ended, "lease-lapsed");
+    }
+  }
+
+  /** A revocation of {@code g} this device signs, when it is the one the grant was for. */
+  private void tellEnded(TeamGrantEntity g, String code) {
+    String device = signedInDevice();
+    if (device == null || !device.equals(grants.recipientDevice(g))) {
+      return;
+    }
+    try {
+      ObjectNode body = TeamsJson.object().put("share", g.shareId()).put("reason", code);
+      body.putArray("grants").add(g.id());
+      com.gaterook.teams.protocol.Statements.Statement revocation = com.gaterook.teams.protocol.Statements.sign(
+          accounts.key(), com.gaterook.teams.protocol.Statements.Type.REVOCATION, g.orgId(), grants.team(g), body,
+          clock.instant(), random);
+      accounts.call("POST", "/v1/revocations", TeamsJson.object().put("revocation", revocation.jws()));
+    } catch (RuntimeException e) {
+      log.debug("The Team Service wasn't told that grant {} ended here: {}", g.id(), e.toString());
     }
   }
 
@@ -458,10 +597,16 @@ public class ReceivedCopies implements DisposableBean {
    */
   private void enforceAll() {
     try {
+      boolean held = false;
       for (TeamGrantEntity g : store.grants("recipient")) {
         if ("copy".equals(g.mode()) && "live".equals(g.state())) {
+          held = true;
           enforce(g);
         }
+      }
+      if (held) {
+        // Written down, so a restart with the clock turned back starts from it.
+        time.persist();
       }
       for (TeamCopyEntity c : copies.all()) {
         if (store.grant(c.grantId()).filter(g -> "live".equals(g.state())).isEmpty()) {
@@ -626,73 +771,90 @@ public class ReceivedCopies implements DisposableBean {
     return reach;
   }
 
+  /** Keys whose value names where a connection goes: one address, or a list of them. */
+  private static final java.util.Set<String> ADDRESS_KEYS = java.util.Set.of("host", "hostname", "server", "address",
+      "endpoint", "hosts", "servers", "nodes", "brokers", "contactpoints", "bootstrapservers", "urls", "uris");
+
+  private static boolean addressKey(String key) {
+    return ADDRESS_KEYS.contains(key) || key.endsWith("url") || key.endsWith("uri") || key.endsWith("host")
+        || key.endsWith("connectionstring") || key.equals("dsn");
+  }
+
   private static void hosts(JsonNode node, List<String> out, int depth) {
-    if (depth > 16 || out.size() > 64) {
+    if (depth > 16 || out.size() > 64 || !(node instanceof ObjectNode o)) {
+      if (node instanceof ArrayNode a && depth <= 16) {
+        a.forEach(v -> hosts(v, out, depth + 1));
+      }
       return;
     }
-    if (node instanceof ObjectNode o) {
-      for (Iterator<Map.Entry<String, JsonNode>> it = o.properties().iterator(); it.hasNext(); ) {
-        Map.Entry<String, JsonNode> e = it.next();
-        String key = e.getKey().toLowerCase(Locale.ROOT);
-        if (e.getValue().isString() && (key.equals("host") || key.equals("hostname") || key.endsWith("url")
-            || key.equals("endpoint") || key.equals("address") || key.equals("server") || key.equals("hosts"))) {
-          out.add(e.getValue().asString());
-        } else {
-          hosts(e.getValue(), out, depth + 1);
+    for (Iterator<Map.Entry<String, JsonNode>> it = o.properties().iterator(); it.hasNext(); ) {
+      Map.Entry<String, JsonNode> e = it.next();
+      String key = e.getKey().toLowerCase(Locale.ROOT).replace("_", "").replace("-", "");
+      JsonNode v = e.getValue();
+      if (addressKey(key) && v.isString()) {
+        // A list in one string: "a:9042,b:9042".
+        for (String one : v.asString().split(",")) {
+          out.add(one);
         }
+      } else if (addressKey(key) && v.isArray()) {
+        v.forEach(item -> {
+          if (item.isString()) {
+            out.add(item.asString());
+          } else {
+            hosts(item, out, depth + 1);
+          }
+        });
+      } else {
+        hosts(v, out, depth + 1);
       }
-    } else if (node instanceof ArrayNode a) {
-      a.forEach(v -> {
-        if (v.isString()) {
-          out.add(v.asString());
-        } else {
-          hosts(v, out, depth + 1);
-        }
-      });
     }
   }
 
-  private static String reachOf(String value) {
+  /** How far one address reaches, read from the text alone: nothing is looked up. */
+  static String reachOf(String value) {
     String h = value.strip().toLowerCase(Locale.ROOT);
     int scheme = h.indexOf("://");
     if (scheme >= 0) {
       h = h.substring(scheme + 3);
     }
-    int at = h.lastIndexOf('@');
-    if (at >= 0) {
-      h = h.substring(at + 1);
-    }
-    for (char end : new char[] {'/', '?', '#', ','}) {
+    for (char end : new char[] {'/', '?', '#'}) {
       int i = h.indexOf(end);
       if (i >= 0) {
         h = h.substring(0, i);
       }
     }
+    int at = h.lastIndexOf('@');
+    if (at >= 0) {
+      h = h.substring(at + 1);
+    }
     if (h.startsWith("[")) {
       int close = h.indexOf(']');
-      h = close > 0 ? h.substring(1, close) : h;
+      h = close > 0 ? h.substring(1, close) : h.substring(1);
     } else if (h.indexOf(':') == h.lastIndexOf(':') && h.indexOf(':') > 0) {
       h = h.substring(0, h.indexOf(':'));
+    }
+    while (h.endsWith(".")) {
+      h = h.substring(0, h.length() - 1);
     }
     if (h.isEmpty()) {
       return "internet";
     }
-    if (h.equals("localhost") || h.endsWith(".localhost") || h.equals("::1") || h.startsWith("127.")
-        || h.equals("0.0.0.0") || h.equals("::")) {
+    if (h.equals("localhost") || h.endsWith(".localhost")) {
       return "this-computer";
     }
-    var m = IPV4.matcher(h);
-    if (m.matches()) {
-      int a = Integer.parseInt(m.group(1));
-      int b = Integer.parseInt(m.group(2));
-      if (a == 10 || a == 172 && b >= 16 && b <= 31 || a == 192 && b == 168 || a == 169 && b == 254
-          || a == 100 && b >= 64 && b <= 127) {
+    if (h.matches("[0-9.]+") || h.contains(":")) {
+      try {
+        java.net.InetAddress a = java.net.InetAddress.ofLiteral(h);
+        if (a.isLoopbackAddress() || a.isAnyLocalAddress()) {
+          return "this-computer";
+        }
+        byte[] b = a.getAddress();
+        boolean ula = b.length == 16 && (b[0] & 0xfe) == 0xfc;
+        boolean cgnat = b.length == 4 && (b[0] & 0xff) == 100 && (b[1] & 0xc0) == 64;
+        return a.isSiteLocalAddress() || a.isLinkLocalAddress() || ula || cgnat ? "private-network" : "internet";
+      } catch (IllegalArgumentException e) {
         return "private-network";
       }
-      return "internet";
-    }
-    if (h.contains(":")) {
-      return h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80") ? "private-network" : "internet";
     }
     if (!h.contains(".") || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".lan")
         || h.endsWith(".home.arpa") || h.endsWith(".corp")) {

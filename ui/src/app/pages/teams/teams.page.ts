@@ -824,10 +824,11 @@ export class TeamsPage {
     event.preventDefault();
     this.copyTried.set(true);
     const r = this.copying();
-    if (!r || !this.copyPreview() || this.busy() || Object.keys(this.copyErrors()).length > 0) return;
+    const shown = this.copyPreview();
+    if (!r || !shown || this.busy() || Object.keys(this.copyErrors()).length > 0) return;
     const slug = this.copySlug().trim();
     await this.inDialog(this.copyDialog(), 'copy', async () => {
-      const added = await this.api.addCopy(r.id, slug);
+      const added = await this.api.addCopy(r.id, slug, shown.version, shown.hash);
       this.toasts.show({
         tone: 'success', title: `“${r.title}” is on this computer as ${added.endpoint}`,
         body: `Connect your AI apps to ${added.endpoint}. Its calls run here, with ${this.hostOf(r)}’s credentials, which you can’t see.`,
@@ -843,7 +844,7 @@ export class TeamsPage {
       description: `${this.hostOf(r)} changed what the copy holds: its connections, settings or tools. Its connections are made again in ${r.copy?.endpoint ?? 'its endpoint'}; trust decisions you made for them are asked again.`,
       action: 'Update',
       run: async () => {
-        await this.api.updateCopy(r.id);
+        await this.api.updateCopy(r.id, r.copy?.version ?? 0, r.copy?.hash ?? '');
         await this.reloadReceived();
         this.toasts.show({ tone: 'success', title: `“${r.title}” is up to date` });
       },

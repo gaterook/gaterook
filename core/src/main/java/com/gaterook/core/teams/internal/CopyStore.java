@@ -46,6 +46,9 @@ public class CopyStore {
         copies.flush();
         return new TeamCopyEntity(grantId);
       });
+      if (row.statementJws() != null && version < row.shareVersion()) {
+        throw new IllegalStateException("A package never replaces a later version");
+      }
       row.received(version, B64.encode(Hashes.sha256(bytes)), bytes.length, seal.seal(place(grantId), bytes),
           statementJws, at);
       return save(row);
@@ -111,6 +114,7 @@ public class CopyStore {
     f.put("receivedAt", c.receivedAt().getEpochSecond());
     f.put("appliedVersion", c.appliedVersion());
     f.put("endpointId", c.endpointId());
+    f.put("connections", c.connections());
     f.put("suspended", c.suspended());
     return f;
   }

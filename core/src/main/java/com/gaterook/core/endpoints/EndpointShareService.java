@@ -242,6 +242,10 @@ public class EndpointShareService {
         } else if (into != null) {
           endpoint = repository.findBySlug(into).filter(rows::verify).orElseThrow(() -> ProblemException.conflict(
               "Endpoint unavailable", into + " is gone, or was changed outside GateRook."));
+          if (endpoint.isPublished()) {
+            throw ProblemException.conflict("Published", into + " is published through the tunnel: nothing is "
+                + "imported into it.");
+          }
         }
         for (String id : ids) {
           JsonNode entry = entries.get(id);
@@ -251,6 +255,9 @@ public class EndpointShareService {
           sharedTemplates.warnings().forEach(notes::add);
           ObjectNode importedEntry = imported.addObject().put("id", added.id()).put("name", added.name())
               .put("source", id).put("needsSetup", ready.needsSetup());
+          // The bundle's template ids and the ones made here, so a later version's tools can be found again.
+          ObjectNode templateIds = importedEntry.putObject("templates");
+          sharedTemplates.ids().forEach(templateIds::put);
           if (endpoint != null) {
             var stored = configs.byId(added.id()).orElseThrow();
             Wiring.mixing(endpoint.getEnv(), !wiring.wired(endpoint.getId()).isEmpty(), stored.config().env(), slug, added.name())

@@ -154,6 +154,21 @@ public class ConnectionService {
   private final ApplicationEventPublisher publisher;
   private final Clock clock;
   private final TransactionTemplate writeTx;
+  /** What holds connections as its own (a teammate's copy); none in a core without team features. */
+  private ObjectProvider<ConnectionHolders> holders;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  void holders(ObjectProvider<ConnectionHolders> holders) {
+    this.holders = holders;
+  }
+
+  /** Why something else holds connection {@code id}, or empty. */
+  private Optional<String> heldBy(String id) {
+    if (holders == null) {
+      return Optional.empty();
+    }
+    return holders.orderedStream().map(h -> h.holder(id)).flatMap(Optional::stream).findFirst();
+  }
 
   public ConnectionService(ConnectionRepository repository, ConnectionRows rows, ConnectionConfigs configs,
       ConnectorRegistry registry, SecretService secrets, SchemaValidator validator, Masker masker,
@@ -222,8 +237,8 @@ public class ConnectionService {
    * Refuses what only this computer's own connections take: a connection a teammate's copy brought is a shared object
    * of its grant (docs/teams.md §8), made, changed and removed by the copy alone.
    */
-  private static void requireOwn(ConnectionConfigs.Stored s, String why) {
-    if (TeamCopies.is(s.config())) {
+  private void requireOwn(ConnectionConfigs.Stored s, String why) {
+    if (TeamCopies.is(s.config()) || heldBy(s.id()).isPresent()) {
       throw ProblemException.unprocessable("A teammate's copy", s.name() + " came with a copy a teammate shared with "
           + "you, and " + why + " Remove the copy under Teams › Shared with me to stop using it.", "/name");
     }
@@ -755,6 +770,13 @@ public class ConnectionService {
       ConnectionEntity row = repository.findByName(name).orElseThrow(() -> notFound(name));
       if (rows.verify(row)) {
         return;
+      }
+      // A teammate's copy changed outside GateRook is never vouched for as it is: its settings and marker are the
+      // copy's to write. It goes with the copy.
+      Optional<String> held = heldBy(row.getId());
+      if (held.isPresent() || TeamCopies.is(configs.stored(row).config().metadata())) {
+        throw ProblemException.conflict("A teammate's copy", name + " came with a copy a teammate shared with you "
+            + "and was changed outside GateRook. Remove the copy under Teams › Shared with me.");
       }
       ConnectorManifest manifest = usableType(row.getType());
       ObjectNode stored = rows.storedConfig(row);
