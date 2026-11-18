@@ -1,5 +1,6 @@
 # GateRook installers (ARCHITECTURE.md §7.1 "Packaging", A20; report 14 §7.7). Built from:
-#   dist/          main and preload bundles (scripts/build.mjs --release: no development code, no node_modules)
+#   dist/          main, preload and transport page bundles (scripts/build.mjs --release: no development code, no
+#                  node_modules)
 #   stage/         everything else, laid out by ../scripts/stage.mjs (UI, native core, JRE, plugin host, bridges,
 #                  cloudflared, icons, disk image window)
 # This file defines packaging inputs and target configuration. Production build execution,
@@ -17,6 +18,8 @@ files:
   - package.json
   - dist/main.cjs
   - dist/preload.cjs
+  - dist/transport-preload.cjs        # the hidden transport page of team sessions: its preload and its script
+  - dist/transport.js
   - dist/icons/*.png
   - from: stage/ui
     to: ui
@@ -73,6 +76,9 @@ mac:
     - /cloudflared/[^/]+/cloudflared$
   extendInfo:
     NSUserNotificationAlertStyle: alert   # without it macOS hides the Review / Deny buttons
+    # macOS asks before an app reaches other devices of the local network: a teammate's GateRook in the same office.
+    # Without the permission a team session still connects, through the relay.
+    NSLocalNetworkUsageDescription: GateRook connects directly to a teammate's GateRook on your network when you use what they share with you, or they use what you share.
 dmg:
   title: ${productName}                   # volume and window name, without a version or architecture suffix
   # Finder sizes the window frame to this 640 × 512 pt picture; its background@2x.png sibling keeps it sharp on Retina
