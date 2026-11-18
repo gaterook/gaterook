@@ -60,6 +60,12 @@ class OrganizationsIT {
         assertThat(w.invitedBy()).isEqualTo("alice@acme.test");
       });
 
+      // A request that would go past the member limit is refused as a whole: an invitation holds a place, and none
+      // of a refused request is signed.
+      assertThatThrownBy(() -> alices.invite(org.id(), List.of("c1@acme.test", "c2@acme.test", "c3@acme.test",
+          "c4@acme.test"), null)).isInstanceOf(ProblemException.class).hasMessageContaining("as many members as it may");
+      assertThat(world.logs.state(org.id()).invitations()).hasSize(1);
+
       // Bob's computer sees the invitation. Before he accepts, it shows who administers the company, from the root
       // entries it checked itself, and the company code Alice can read to him.
       world.signIn(joiner, "bob");

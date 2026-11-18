@@ -574,7 +574,19 @@ public class Organizations {
       }
     }
     OrgState s = state(org);
-    Instant until = clock.instant().plus(INVITATION_LASTS).truncatedTo(ChronoUnit.SECONDS);
+    Instant now = clock.instant();
+    // All of them or none: an invitation holds a place of the member limit, so a request that would go past it
+    // is refused before anything is signed, and leaves no invitation behind.
+    Set<String> open = new java.util.HashSet<>();
+    s.invitations().values().stream().filter(i -> i.until().isAfter(now)).forEach(i -> open.add(i.address()));
+    long places = normalized.stream().distinct().filter(a -> !open.contains(a)).count();
+    int limit = get(org).memberLimit();
+    if (limit > 0 && s.members().size() + open.size() + places > limit) {
+      throw ProblemException.conflict("Member limit reached", "This organization has as many members as it may "
+          + "have (" + limit + (limit == DEFAULT_MEMBER_LIMIT ? " unless support raised it" : "") + "), counting "
+          + "the invitations that wait. Contact " + SUPPORT + " to add more.");
+    }
+    Instant until = now.plus(INVITATION_LASTS).truncatedTo(ChronoUnit.SECONDS);
     for (String address : normalized) {
       ObjectNode f = TeamsJson.object().put("address", address).put("external", external(s, address));
       if (team != null && !team.isBlank()) {
