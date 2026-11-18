@@ -145,6 +145,11 @@ public class OrgLogs {
         && !f.checkpointAt().isBefore(clock.instant().minus(within));
   }
 
+  /** Whether this home pinned the organization's genesis; it may not have read the log yet. */
+  public boolean pinned(String org) {
+    return orgs.findById(org).filter(this::verified).isPresent();
+  }
+
   /** The head this home verified, for a peer to compare. */
   public Optional<Head> head(String org) {
     return followed(org).map(f -> new Head(org, f.state().seq(), f.state().head()));
@@ -206,6 +211,35 @@ public class OrgLogs {
 
   /** What a first contact read: the genesis state, the root entries and the certificates they name. */
   public record FirstContact(OrgState genesis, List<OrgEntry> root, Map<String, JsonNode> certificates) {}
+
+  /**
+   * Pins {@code genesis}, the hash of entry 0 the person looked at, without reading the log: somebody who was only
+   * invited can't read it yet. A pin this home holds already stays; another genesis for the same organization is
+   * refused.
+   */
+  public void pin(String org, String genesis) {
+    ReentrantLock lock = lock(org);
+    lock.lock();
+    try {
+      TeamOrgEntity row = orgs.findById(org).orElse(null);
+      if (row != null && verified(row)) {
+        if (!row.genesis().equals(genesis)) {
+          throw ProblemException.conflict("Another company", "This computer already follows this organization "
+              + "with another company code. Nothing was changed.");
+        }
+        return;
+      }
+      TeamOrgEntity pinned = row != null ? row
+          : new TeamOrgEntity(org, genesis, clock.instant().truncatedTo(ChronoUnit.SECONDS));
+      writes.run(() -> {
+        TeamOrgEntity saved = orgs.saveAndFlush(pinned);
+        saved.mac(rowMac.sign(TABLE, saved.orgId(), saved.version(), fields(saved)));
+        orgs.saveAndFlush(saved);
+      });
+    } finally {
+      lock.unlock();
+    }
+  }
 
   /**
    * Pins {@code genesis}, the hash of entry 0 the person looked at, and reads the organization's log from its
@@ -506,8 +540,12 @@ public class OrgLogs {
       ObjectNode body = TeamsJson.object();
       ArrayNode list = body.putArray("op");
       jws.forEach(list::add);
-      accounts.call("POST", "/v1/orgs/" + org + "/log", body);
+      JsonNode answer = accounts.call("POST", "/v1/orgs/" + org + "/log", body);
       TeamOrgEntity row = orgs.findById(org).filter(this::verified).orElseThrow();
+      OrgLog.Applied direct = taken(row, state, answer);
+      if (direct != null) {
+        return direct;
+      }
       long from = row.seq();
       Followed after = read(row);
       for (TeamOrgEntryEntity e : entries.findByOrgIdAndSeqGreaterThanOrderBySeq(org, from)) {
@@ -525,6 +563,38 @@ public class OrgLogs {
     } finally {
       lock.unlock();
     }
+  }
+
+  /**
+   * The entry the Team Service answered an append with, when it directly follows the head this home verified: it is
+   * replayed, its checkpoint verified, and both are stored. This is also the only way to learn of an operation after
+   * which this account can't read the log any more (leaving, or deleting the organization).
+   *
+   * @return what applied, or {@code null} when other entries came in between and the log has to be read
+   */
+  private OrgLog.Applied taken(TeamOrgEntity row, OrgState state, JsonNode answer) {
+    if (answer == null || !answer.path("entry").isObject()) {
+      return null;
+    }
+    OrgEntry entry = OrgEntry.fromJson(answer.get("entry"));
+    if (entry.seq() != state.seq() + 1 || !state.head().equals(entry.prev())) {
+      return null;
+    }
+    OrgLog.Step step;
+    try {
+      step = OrgLog.apply(state, entry);
+    } catch (OrgLog.Refused refused) {
+      return null;
+    }
+    OrgCheckpoint.Checkpoint c = checkpoint(answer, row.orgId());
+    if (!c.states(row.orgId(), entry)) {
+      return null;
+    }
+    Instant now = clock.instant();
+    store(row, step.state(), List.of(entry), c, null, null, now);
+    syncedAt.put(row.orgId(), now);
+    publisher.publishEvent(new Changed(row.orgId(), state, step.state(), List.of(step.applied()), null));
+    return step.applied();
   }
 
   /** What a refusal of the rules says to the person. */

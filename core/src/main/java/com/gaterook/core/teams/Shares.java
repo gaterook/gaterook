@@ -761,7 +761,7 @@ public class Shares {
     } catch (ProblemException e) {
       return;
     }
-    String me = accounts.current().map(TeamAccounts.Account::accountId).orElse("");
+    String me = accounts.current().map(a -> Organizations.memberId(a.accountKey())).orElse("");
     String access = o.access();
     String hostTeam = o.members().stream().filter(m -> me.equals(m.person().id())).findFirst()
         .map(Organizations.Member::hostTeam).orElse(null);

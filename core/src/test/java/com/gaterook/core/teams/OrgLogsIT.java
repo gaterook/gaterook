@@ -162,9 +162,10 @@ class OrgLogsIT {
       JsonNode proof = TestCore.json(logs.proof(org).orElseThrow());
       Map<String, java.security.interfaces.ECPublicKey> pins =
           Map.of(world.logs.pin(), world.logs.checkpointKey.publicKey());
-      assertThat(proof.get("ours").stringValue()).isEqualTo(ours);
-      assertThat(OrgCheckpoint.fork(OrgCheckpoint.verify(proof.get("ours").stringValue(), pins),
-          OrgCheckpoint.verify(proof.get("theirs").stringValue(), pins))).isTrue();
+      OrgCheckpoint.Checkpoint kept = OrgCheckpoint.verify(proof.get("ours").stringValue(), pins);
+      assertThat(kept.covers(before)).isTrue();
+      assertThat(OrgCheckpoint.verify(ours, pins).hash()).isEqualTo(kept.hash());
+      assertThat(OrgCheckpoint.fork(kept, OrgCheckpoint.verify(proof.get("theirs").stringValue(), pins))).isTrue();
       // Nothing more is changed from here, and the mark stays when the service shows the first history again.
       assertThatThrownBy(() -> logs.append(org, Op.TEAM_CREATE, team("tm_" + "e".repeat(22), "Late")))
           .isInstanceOf(ProblemException.class).hasMessageContaining("doesn't verify");
