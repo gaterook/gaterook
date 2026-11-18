@@ -65,7 +65,8 @@ public final class DeviceCertificates {
 
   /**
    * What a verifier requires of a certificate besides its signatures. A certificate made to accept a request or to
-   * reconfirm an account is only good for that request and for a while, so both name a context and an age.
+   * reconfirm an account is only good for that request and for a while, so both name a context and an age; a
+   * counterpart reading another device's reconfirmation checks its age only ({@link #reconfirmed}).
    */
   public record Expectation(Cic.Purpose purpose, String ctx, Duration maxAge) {
 
@@ -73,7 +74,8 @@ public final class DeviceCertificates {
       if (purpose == null) {
         throw new IllegalArgumentException("An expectation names a purpose");
       }
-      if (purpose != Cic.Purpose.ENROLL && (ctx == null || ctx.isEmpty() || maxAge == null)) {
+      boolean reconfirmedByAge = purpose == Cic.Purpose.RECONFIRM && ctx == null && maxAge != null;
+      if (purpose != Cic.Purpose.ENROLL && !reconfirmedByAge && (ctx == null || ctx.isEmpty() || maxAge == null)) {
         throw new IllegalArgumentException("An " + purpose.wire() + " certificate is checked against its context "
             + "and age");
       }
@@ -82,6 +84,14 @@ public final class DeviceCertificates {
     /** An enrollment certificate, whatever its context and age: it proves a binding, not a moment. */
     public static Expectation of(Cic.Purpose purpose) {
       return new Expectation(purpose, null, null);
+    }
+
+    /**
+     * Another device's reconfirmation, as its counterpart reads it: the context is a challenge of the Team Service's
+     * that only that device and the service saw, so it is the age that counts, at most {@code maxAge}.
+     */
+    public static Expectation reconfirmed(Duration maxAge) {
+      return new Expectation(Cic.Purpose.RECONFIRM, null, maxAge);
     }
   }
 

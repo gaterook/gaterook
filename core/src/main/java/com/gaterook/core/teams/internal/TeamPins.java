@@ -113,6 +113,39 @@ public class TeamPins {
     return new Pinned(v.deviceId(), v.deviceKey(), v.identity(), true, v.hash());
   }
 
+  /**
+   * A later confirmation of device {@code device}, which this home pinned already: when {@code certificate} verifies
+   * as {@code expected}, is that device's, names the account the pin was made for and {@code acceptable} takes its
+   * identity, the pin's time moves on to its token's. Nothing is pinned here, and no time goes back.
+   *
+   * @return whether the pin moved
+   * @throws ProtocolException when the certificate doesn't verify or isn't that device's
+   */
+  public boolean moveOn(DeviceCertificates.Certificate certificate, DeviceCertificates.Expectation expected,
+      String device, java.util.function.Predicate<VerifiedIdentity> acceptable) {
+    DeviceCertificates.Verified v = DeviceCertificates.verify(certificate, config.providers(), keySets, expected,
+        clock);
+    if (!v.deviceId().equals(device)) {
+      throw new ProtocolException("wrong-device", "The confirmation is another device's");
+    }
+    synchronized (this) {
+      Optional<TeamPinEntity> existing = repository.findById(device).filter(x -> TeamPinEntity.PINNED.equals(
+          x.state())).filter(this::verified);
+      if (existing.isEmpty() || !existing.get().accountKey().equals(v.identity().accountKey())
+          || !acceptable.test(v.identity())) {
+        return false;
+      }
+      TeamPinEntity pin = existing.get();
+      Instant iat = v.identity().issuedAt().truncatedTo(ChronoUnit.SECONDS);
+      if (!iat.isAfter(pin.tokenIat())) {
+        return false;
+      }
+      pin.reconfirmed(v.hash(), iat);
+      save(pin);
+      return true;
+    }
+  }
+
   /** The pinned key of {@code deviceId}, when it is pinned, not revoked and its row verifies. */
   public Optional<ECPublicKey> key(String deviceId) {
     if (deviceId == null || !TeamsJson.isId(deviceId)) {
@@ -120,6 +153,19 @@ public class TeamPins {
     }
     return repository.findById(deviceId).filter(p -> TeamPinEntity.PINNED.equals(p.state())).filter(this::verified)
         .map(p -> EcKeys.fromJwk(TeamsJson.MAPPER.readTree(p.publicJwk())));
+  }
+
+  /**
+   * When the person of pinned device {@code deviceId} last confirmed who they are, as this home verified it: the
+   * latest certificate of the device that verified against the identity provider's keys.
+   */
+  public Optional<Instant> confirmedAt(String deviceId) {
+    if (deviceId == null || !TeamsJson.isId(deviceId)) {
+      return Optional.empty();
+    }
+    return repository.findById(deviceId).filter(p -> TeamPinEntity.PINNED.equals(p.state())).filter(this::verified)
+        .map(p -> p.reconfirmedAt() != null && p.reconfirmedAt().isAfter(p.tokenIat()) ? p.reconfirmedAt()
+            : p.tokenIat());
   }
 
   /** The account a pinned device serves. */

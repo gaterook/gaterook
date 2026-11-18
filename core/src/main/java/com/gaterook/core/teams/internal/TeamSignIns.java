@@ -165,6 +165,20 @@ public class TeamSignIns implements DisposableBean {
     return open(endpoints, key, account.accountKey(), account.email(), cic, purpose, context, then);
   }
 
+  /**
+   * Starts a reconfirmation of the signed-in person (docs/teams.md §4): a confirmation whose context is a challenge
+   * of the Team Service's, as a sign-in's is; {@code then} sends the certificate it makes.
+   */
+  public View reconfirm(Confirmed then) {
+    String challenge;
+    try {
+      challenge = TeamsJson.text(client.challenge(), "challenge", 64, "challenge");
+    } catch (TeamServiceClient.Failure | ProtocolException e) {
+      throw ProblemException.conflict("Team Service unavailable", e.getMessage());
+    }
+    return confirm(Cic.Purpose.RECONFIRM, challenge, then);
+  }
+
   /** Opens the listener and builds the authorization page of a sign-in or a confirmation. */
   private View open(TeamsConfig.Endpoints endpoints, DeviceKey key, String expectedAccount, String loginHint,
       ObjectNode cic, Cic.Purpose purpose, String context, Confirmed then) {

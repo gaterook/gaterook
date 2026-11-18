@@ -2,6 +2,7 @@ package com.gaterook.core.teams;
 
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.DeviceRemoval;
+import com.gaterook.core.teams.internal.Reconfirmations;
 import com.gaterook.core.teams.internal.TeamAccounts;
 import com.gaterook.core.teams.internal.TeamDevices;
 import com.gaterook.core.teams.internal.TeamServiceClient;
@@ -34,8 +35,13 @@ public class Teams {
   /** This home's device key, when it has one: its id, the account it serves and that account's provider. */
   public record ThisDevice(String id, String accountLabel, String provider) {}
 
-  /** What the Teams page shows first. */
-  public record Status(List<String> providers, Account account, ThisDevice device) {}
+  /**
+   * What the Teams page shows first.
+   *
+   * @param confirmBy by when the person has to confirm who they are again so that what teammates share with this
+   *                  computer keeps working, or {@code null} while nothing is due
+   */
+  public record Status(List<String> providers, Account account, ThisDevice device, Instant confirmBy) {}
 
   /**
    * One sign-in, or one confirmation of the signed-in person ({@code kind} {@code confirm}): {@code waiting},
@@ -52,9 +58,11 @@ public class Teams {
   private final TeamDevices devices;
   private final TeamSignIns signIns;
   private final DeviceRemoval removal;
+  private final Reconfirmations reconfirmations;
 
   public Teams(TeamsConfig config, TeamAccounts accounts, TeamDevices devices, TeamSignIns signIns,
-      DeviceRemoval removal) {
+      DeviceRemoval removal, Reconfirmations reconfirmations) {
+    this.reconfirmations = reconfirmations;
     this.config = config;
     this.accounts = accounts;
     this.devices = devices;
@@ -73,7 +81,15 @@ public class Teams {
     ThisDevice device = devices.stored().map(s -> new ThisDevice(s.key().id(), s.accountLabel(),
         s.accountKey() == null || !s.accountKey().contains(":") ? null
             : s.accountKey().substring(0, s.accountKey().indexOf(':')))).orElse(null);
-    return new Status(config.offered(), account, device);
+    return new Status(config.offered(), account, device, account == null ? null : reconfirmations.ownDue());
+  }
+
+  /**
+   * Starts confirming who the signed-in person is again (docs/teams.md §4): the browser round of a sign-in, whose
+   * certificate the Team Service keeps for the hosts of what is shared with this computer.
+   */
+  public SignIn reconfirm() {
+    return signIn(signIns.reconfirm((certificate, verified) -> reconfirmations.send(certificate)));
   }
 
   public SignIn startSignIn(String provider, boolean sameAccount) {

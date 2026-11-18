@@ -73,6 +73,17 @@ final class TeamWorld implements AutoCloseable {
   final List<String> revocationStatements = new CopyOnWriteArrayList<>();
   final Map<String, ObjectNode> proxies = new ConcurrentHashMap<>();
   final Map<String, ObjectNode> enrollCertificates = new ConcurrentHashMap<>();
+  /** The latest reconfirmation of each device, as it posted it. */
+  final Map<String, ObjectNode> reconfirmCertificates = new ConcurrentHashMap<>();
+  /**
+   * Whether the service hands out the devices' sign-in certificates. Off, a host learns of a newer confirmation only
+   * from a reconfirmation, as when someone's latest sign-in is as old as what the host already holds.
+   */
+  volatile boolean signInCertificates = true;
+  /** Whether the service passes a share's new version on as {@code share.version} events. */
+  volatile boolean versionEvents = true;
+  /** The policy's reconfirm.days for every environment. */
+  volatile int reconfirmDays = 30;
   /** The organization's members: the service's account id of each, and the identity provider's key behind it. */
   final Map<String, String> members = new ConcurrentHashMap<>();
   /** Account keys of members an admin removed, and devices their owners removed. */
@@ -691,7 +702,7 @@ final class TeamWorld implements AutoCloseable {
       approvals.forEach((grant, jws) -> {
         ObjectNode p = TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(jws, 16384).payload(), 16384,
             "approval");
-        if (share.equals(p.path("share").asString()) && !endedGrants.containsKey(grant)) {
+        if (versionEvents && share.equals(p.path("share").asString()) && !endedGrants.containsKey(grant)) {
           push(p.path("recipient").path("device").asString(), "share.version", TeamsJson.object().put("share", share)
               .put("version", body.path("version").asLong()).put("mode", p.path("mode").asString())
               .put("widens", body.path("widens").asBoolean()));
@@ -864,9 +875,44 @@ final class TeamWorld implements AutoCloseable {
         return json(404, TeamsJson.object().put("code", "not-found").put("title", "Not found"));
       }
       ObjectNode answer = TeamsJson.object();
-      answer.set("enroll", cert);
-      answer.putNull("reconfirm");
+      if (signInCertificates) {
+        answer.set("enroll", cert);
+      } else {
+        answer.putNull("enroll");
+      }
+      ObjectNode reconfirm = reconfirmCertificates.get(target.split("/")[3]);
+      if (reconfirm == null) {
+        answer.putNull("reconfirm");
+      } else {
+        answer.set("reconfirm", reconfirm);
+      }
       return json(200, answer);
+    }
+    if (method.equals("POST") && target.matches("/v1/me/devices/[A-Za-z0-9_-]{8,64}/certificates")) {
+      String device = target.split("/")[4];
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      // As the service takes one: a reconfirmation of the calling device, for a challenge, at most 15 minutes old.
+      DeviceCertificates.Verified v = DeviceCertificates.verify(DeviceCertificates.Certificate.fromJson(
+          body.get("certificate")), List.of(new IdentityProvider.Fixed("test", ISSUER, CLIENT,
+              URI.create(idp.url("/jwks").toString()))), keySource(),
+          DeviceCertificates.Expectation.reconfirmed(Duration.ofMinutes(15)), Clock.systemUTC());
+      if (!device.equals(proof.jkt()) || !v.deviceId().equals(device)) {
+        throw new IllegalStateException("A reconfirmation is the calling device's own");
+      }
+      reconfirmCertificates.put(device, (ObjectNode) body.get("certificate").deepCopy());
+      return new MockResponse.Builder().code(204).build();
+    }
+    if (method.equals("GET") && (target.equals("/v1/orgs/" + ORG + "/policy"))) {
+      ObjectNode policy = TeamsJson.object();
+      ObjectNode days = policy.putObject("reconfirm").putObject("days");
+      for (String env : new String[] {"dev", "stage", "prod"}) {
+        days.put(env, reconfirmDays);
+      }
+      ObjectNode lease = policy.putObject("lease").putObject("days");
+      for (String env : new String[] {"dev", "stage", "prod"}) {
+        lease.putObject(env).put("default", 7).put("max", 30);
+      }
+      return json(200, policy);
     }
     if (method.equals("DELETE") && target.equals("/v1/auth/sessions/current")) {
       return new MockResponse.Builder().code(204).build();

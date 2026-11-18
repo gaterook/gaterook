@@ -3,6 +3,7 @@ package com.gaterook.core.teams.internal;
 import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
 import com.gaterook.teams.protocol.Gsp;
 import com.gaterook.teams.protocol.ProtocolException;
+import com.gaterook.teams.protocol.TeamsJson;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -43,6 +44,7 @@ public class PeerSessions implements DisposableBean {
   private final TeamPins pins;
   private final TeamAccounts accounts;
   private final PeerIngress ingress;
+  private final Reconfirmations reconfirmations;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private final Map<String, List<PeerSession>> byGrant = new ConcurrentHashMap<>();
@@ -50,7 +52,9 @@ public class PeerSessions implements DisposableBean {
   private volatile java.util.function.Predicate<String> relaysFor = org -> true;
   private ScheduledExecutorService sweeper;
 
-  public PeerSessions(ShareStore store, TeamPins pins, TeamAccounts accounts, PeerIngress ingress, Clock clock) {
+  public PeerSessions(ShareStore store, TeamPins pins, TeamAccounts accounts, PeerIngress ingress,
+      Reconfirmations reconfirmations, Clock clock) {
+    this.reconfirmations = reconfirmations;
     this.store = store;
     this.pins = pins;
     this.accounts = accounts;
@@ -70,6 +74,9 @@ public class PeerSessions implements DisposableBean {
     }
     TeamGrantEntity g = store.grant(grantId).filter(x -> "source".equals(x.role()) && "remote".equals(x.mode())
         && store.usable(x)).orElseThrow(() -> new IllegalStateException("No live grant " + grantId));
+    // A recipient who confirmed who they are since their pin was made is known so before the first call: the gate
+    // reads the pin, which this updates from the Team Service when it is too old.
+    reconfirmations.atSessionStart(g);
     Gsp.Params params = new Gsp.Params(accounts.key(), null, session, g.id(), Gsp.Purpose.REMOTE,
         g.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
             new ProtocolException("unknown-device", "The other device isn't pinned here")), localDtls, remoteDtls,
@@ -103,6 +110,22 @@ public class PeerSessions implements DisposableBean {
     }
     startSweeper();
     return s;
+  }
+
+  /**
+   * Tells the open sessions of {@code grantId} that what its share offers is now at {@code version}: each recipient
+   * fetches the catalog again at once (docs/teams.md §6).
+   */
+  public void catalogChanged(String grantId, long version) {
+    List<PeerSession> sessions = byGrant.get(grantId);
+    if (sessions == null) {
+      return;
+    }
+    for (PeerSession s : sessions) {
+      if (s.open()) {
+        s.notice(TeamsJson.object().put("what", "catalog").put("version", version));
+      }
+    }
   }
 
   /** Closes every session of {@code grantId}: its grant ended, or can't act right now. */

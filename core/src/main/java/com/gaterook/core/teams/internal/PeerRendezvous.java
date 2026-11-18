@@ -122,6 +122,9 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   private final java.util.concurrent.ExecutorService signalling = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0,
       TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(1024),
       Thread.ofVirtual().name("peer-signals").factory(), new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+  /** Where an opened channel is answered with its session: one virtual thread each, never the transport's. */
+  private final java.util.concurrent.ExecutorService answerers = Executors.newThreadPerTaskExecutor(
+      Thread.ofVirtual().name("peer-answer").factory());
 
   private final CopyTransfers transfers;
 
@@ -244,7 +247,10 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     Optional<TeamGrantEntity> grant = transfer
         ? transfers.receivable(grantId).filter(g -> g.counterpartDevice().equals(peer))
         : store.grant(grantId).filter(g -> "source".equals(g.role()) && g.counterpartDevice().equals(peer));
-    if (grant.isEmpty() || !transfer && gate.refusal(grantId, false).isPresent()) {
+    // A recipient who has only to confirm who they are again gets a session all the same: it tells them so, and its
+    // start reads a newer confirmation of theirs (§4).
+    if (grant.isEmpty() || !transfer && gate.refusal(grantId, false)
+        .filter(r -> r != GrantGate.Refusal.RECONFIRM_NEEDED).isPresent()) {
       decline(session, "not-served");
       return;
     }
@@ -259,7 +265,9 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     if (pending.putIfAbsent(session, p) != null) {
       return;
     }
-    p.opened.whenComplete((channel, failure) -> {
+    // Answered off the transport's thread: a session's start may read the Team Service (§4), and every channel of
+    // this computer waits on that thread. The link keeps what arrives until the session listens.
+    p.opened.whenCompleteAsync((channel, failure) -> {
       if (channel == null) {
         return;
       }
@@ -275,7 +283,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
         channel.link().close("This share can't be served right now");
         pending.remove(session);
       }
-    });
+    }, answerers);
     try {
       transport.open(session, false, iceServers(data.path("iceServers")), "relay-only".equals(data.path("transport")
           .asString("")), listener(p));
@@ -438,7 +446,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     }
     if (f.code().equals("reconfirmation-required")) {
       return new PeerUnavailable("confirm-identity", "Your identity has to be confirmed again before “"
-          + grant.title() + "” is used: sign in to GateRook Teams again.");
+          + grant.title() + "” is used: in GateRook, open Teams and choose Confirm who I am.");
     }
     if (f.status() == 410 || f.status() == 404) {
       return new PeerUnavailable("not-served", "GateRook's team service no longer arranges connections for “"
@@ -460,6 +468,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   public void destroy() {
     sweeper.shutdownNow();
     signalling.shutdownNow();
+    answerers.shutdownNow();
   }
 
   /** A link whose rendezvous is forgotten when it closes, from either side. */

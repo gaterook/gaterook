@@ -92,6 +92,8 @@ public final class PeerSession implements AutoCloseable {
   private volatile State state;
   private volatile String closedReason;
   private volatile Runnable onClosed;
+  /** Who hears the notices the responder sends unasked; on the initiator's side only. */
+  private volatile java.util.function.Consumer<JsonNode> notices = m -> { };
   private GspSession session;
 
   private PeerSession(Gsp.Params params, PeerLink link, boolean initiator, Handler handler) {
@@ -181,6 +183,31 @@ public final class PeerSession implements AutoCloseable {
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new IllegalStateException("Interrupted");
+    }
+  }
+
+  /**
+   * The initiator's side: who hears the notices the responder sends unasked (docs/teams.md §10). A notice is a hint
+   * to ask for something, never acted on as it stands; the listener runs on the thread that reads the link, so it
+   * only schedules work.
+   */
+  public void onNotice(java.util.function.Consumer<JsonNode> listener) {
+    this.notices = listener;
+  }
+
+  /**
+   * The responder's side: sends {@code message} unasked, as a notice ({@code t} {@code notice}, no {@code id}, no
+   * answer). False when the session isn't open or can't take it now.
+   */
+  public boolean notice(ObjectNode message) {
+    if (initiator) {
+      throw new IllegalStateException("Only the responder sends notices");
+    }
+    try {
+      send(message.deepCopy().put("t", "notice"));
+      return true;
+    } catch (IllegalStateException e) {
+      return false;
     }
   }
 
@@ -328,6 +355,14 @@ public final class PeerSession implements AutoCloseable {
 
   private void message(JsonNode message) {
     if (initiator) {
+      if ("notice".equals(message.path("t").asString("")) && !message.has("id")) {
+        try {
+          notices.accept(message);
+        } catch (RuntimeException e) {
+          log.debug("A notice on grant {} wasn't taken: {}", grant, e.toString());
+        }
+        return;
+      }
       CompletableFuture<JsonNode> waiting = pending.get(message.path("id").asLong(-1));
       if (waiting != null) {
         waiting.complete(message);

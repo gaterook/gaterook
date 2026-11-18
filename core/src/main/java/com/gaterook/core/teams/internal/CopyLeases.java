@@ -53,6 +53,7 @@ public class CopyLeases implements DisposableBean {
   private final ShareStore store;
   private final TeamPins pins;
   private final TrustedTime time;
+  private final Reconfirmations reconfirmations;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private final ReentrantLock issuing = new ReentrantLock();
@@ -61,7 +62,9 @@ public class CopyLeases implements DisposableBean {
       .name("copy-leases").factory());
   private volatile Instant fetchedAt = Instant.EPOCH;
 
-  public CopyLeases(TeamAccounts accounts, ShareStore store, TeamPins pins, TrustedTime time, Clock clock) {
+  public CopyLeases(TeamAccounts accounts, ShareStore store, TeamPins pins, TrustedTime time,
+      Reconfirmations reconfirmations, Clock clock) {
+    this.reconfirmations = reconfirmations;
     this.accounts = accounts;
     this.store = store;
     this.pins = pins;
@@ -217,6 +220,10 @@ public class CopyLeases implements DisposableBean {
       }
       Duration half = Duration.ofDays(days).dividedBy(2);
       if (g.leaseUntil() == null || Duration.between(now, g.leaseUntil()).compareTo(half) < 0) {
+        // A recipient who hasn't confirmed who they are in a while gets no new lease until they do (§4).
+        if (!reconfirmations.current(g, true)) {
+          continue;
+        }
         // The last lease runs to the grant's end: nothing longer can be issued.
         if (g.leaseUntil() != null && !g.leaseUntil().isBefore(g.expiresAt())) {
           continue;

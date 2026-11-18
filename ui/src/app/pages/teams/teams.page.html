@@ -123,6 +123,26 @@
     </div>
   }
 
+  @if (confirmDue(); as by) {
+    <!-- Reconfirmation (docs/teams.md §4): the hosts of what is shared with this computer want the identity provider
+         to vouch for the person again every so often. -->
+    <div [class]="confirmOverdue() ? 'gw-alert gw-alert--warning' : 'gw-alert gw-alert--info'" id="tm-reconfirm">
+      <svg lucideIcon="shield-check" class="gw-icon gw-alert__icon"></svg>
+      <div class="gw-alert__content">
+        @if (confirmOverdue()) {
+          <p class="gw-alert__title">Confirm who you are</p>
+          <p class="gw-alert__body">What teammates share with you waits until your {{ providerName(teams.account()?.provider) }} account confirms it is you again.</p>
+        } @else {
+          <p class="gw-alert__title">Confirm who you are by <time [attr.datetime]="time.iso(by)" [attr.title]="time.absolute(by, false)">{{ time.date(by, true) }}</time></p>
+          <p class="gw-alert__body">The people who share with you ask your {{ providerName(teams.account()?.provider) }} account to confirm it is you every so often. After that date their shares wait until it has.</p>
+        }
+      </div>
+      <div class="gw-alert__actions">
+        <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" id="tm-reconfirm-go" [attr.aria-busy]="busy() === 'reconfirm' ? 'true' : null" [attr.aria-disabled]="busy() || !canConfirm() ? 'true' : null" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="reconfirm()">@if (busy() === 'reconfirm') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Confirm who I am</button>
+      </div>
+    </div>
+  }
+
   @if (incomingNeeded()) {
     <!-- The system asks once whether GateRook may accept incoming connections. Whoever didn't allow it then gets
          back to that question here; without it sessions still work, through the relay. -->

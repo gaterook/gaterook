@@ -317,6 +317,20 @@ export class TeamsPage {
     if (prefix && !this.using()?.connection && !validPrefix(prefix)) errors.prefix = 'A lower-case letter, up to 14 more letters or digits, then an underscore: stage_';
     return errors;
   });
+  /**
+   * When the person has to confirm who they are again, once that is three days away or past: what teammates share
+   * with this computer stops working then (docs/teams.md §4).
+   */
+  protected readonly confirmDue = computed(() => {
+    const by = this.teams.status()?.confirmBy;
+    return by && Date.parse(by) - this.time.now() < 3 * 86_400_000 ? by : null;
+  });
+  /** The confirmation in the browser that confirms who the person is again, while it runs. */
+  private reconfirming: string | null = null;
+  protected readonly confirmOverdue = computed(() => {
+    const by = this.confirmDue();
+    return by !== null && Date.parse(by) <= this.time.now();
+  });
   /** The system's question about incoming connections is open or answered with no: the page says how to change it. */
   protected readonly incomingNeeded = computed(() => {
     const state = this.incoming()?.state;
@@ -748,6 +762,22 @@ export class TeamsPage {
 
   private async afterConfirmation(ended: { readonly id: string; readonly state: string; readonly message: string | null;
     readonly about: { readonly title: string; readonly host: string } | null }): Promise<void> {
+    if (ended.id === this.reconfirming) {
+      this.reconfirming = null;
+      if (ended.state === 'confirmed') {
+        this.toasts.show({ tone: 'success', title: 'You confirmed who you are', body: 'What teammates share with you keeps working.' });
+      } else if (ended.state === 'failed') {
+        this.problem.set(ended.message ?? 'You weren’t confirmed. Try again.');
+      } else if (ended.state === 'expired') {
+        this.problem.set('Confirming took too long. Try again.');
+      }
+      try {
+        await this.teams.refresh();
+      } catch {
+        // Reload reads everything again.
+      }
+      return;
+    }
     const about = ended.about;
     if (!about) return;
     if (ended.state === 'confirmed') {
@@ -900,6 +930,25 @@ export class TeamsPage {
         this.toasts.show({ tone: 'success', title: `“${r.title}” is removed` });
       },
     });
+  }
+
+  /** Confirms who the person is again, in the browser like a sign-in. */
+  protected async reconfirm(): Promise<void> {
+    if (this.busy()) return;
+    if (this.teams.confirmation()) {
+      this.toasts.show({ tone: 'warning', title: 'A confirmation is open', body: 'Finish or cancel the confirmation that waits in your browser first.' });
+      return;
+    }
+    this.busy.set('reconfirm');
+    try {
+      const flow = await this.api.reconfirm();
+      this.reconfirming = flow.id;
+      await this.teams.confirmInBrowser(flow, null);
+    } catch (e) {
+      this.toasts.show({ tone: 'danger', title: 'Not confirmed', body: text(e) });
+    } finally {
+      this.busy.set(null);
+    }
   }
 
   // ── Incoming connections ─────────────────────────────────────────────────────────────────────────────────────

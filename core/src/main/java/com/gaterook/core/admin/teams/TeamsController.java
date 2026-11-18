@@ -60,6 +60,15 @@ class TeamsController {
         : request.provider(), same));
   }
 
+  /**
+   * Starts confirming who the signed-in person is again (docs/teams.md §4): a confirmation in the browser, like a
+   * sign-in, named by its id; Electron main opens its page.
+   */
+  @PostMapping("/api/teams/reconfirmations")
+  ResponseEntity<Teams.SignIn> reconfirm() {
+    return ResponseEntity.status(HttpStatus.CREATED).body(teams.reconfirm());
+  }
+
   @GetMapping("/api/teams/sign-ins/{id}")
   Teams.SignIn signIn(@PathVariable String id) {
     return teams.signIn(id);
