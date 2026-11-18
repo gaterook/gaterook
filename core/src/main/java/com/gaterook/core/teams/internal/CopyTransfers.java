@@ -186,6 +186,11 @@ public class CopyTransfers implements DisposableBean {
     }
     // Credentials go only to a host of the share's team or organization (§6), as this home verifies it now. One who
     // isn't one is tried again in half an hour; while the service can't be read, sooner.
+    if (!hosts.adminHere(g.orgId())) {
+      // Only an admin gives a copy: one who no longer is one by this home's history delivers no package.
+      retryLater(g.id(), LONGEST_RETRY);
+      return;
+    }
     Hosts.Verdict host = hosts.ofGrant(g, true);
     if (host != Hosts.Verdict.HOST) {
       retryLater(g.id(), host == Hosts.Verdict.NOT_HOST ? LONGEST_RETRY : null);
@@ -396,9 +401,10 @@ public class CopyTransfers implements DisposableBean {
     } catch (RuntimeException e) {
       return Optional.empty();
     }
+    // A package comes only from a source that is an admin by this home's verified history: only an admin gives a copy.
     return store.grant(grantId).filter(g -> "recipient".equals(g.role()) && "copy".equals(g.mode())
         && "live".equals(g.state()) && clock.instant().isBefore(g.expiresAt())
-        && device.equals(grants.recipientDevice(g)));
+        && device.equals(grants.recipientDevice(g)) && hosts.admin(g.orgId(), g.counterpartAccount()));
   }
 
   /** What one transfer session brings: the statement first, then every part in order, then the end. */

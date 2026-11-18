@@ -23,9 +23,12 @@ import tools.jackson.databind.JsonNode;
  * signs.
  *
  * <p>What gives someone access, or widens it, is Electron main's alone ({@code /internal/teams/actions}): creating an
- * organization, inviting and admitting people, making someone a host, and everything about the admins (who they are,
- * how many sign, the recovery code, deleting the organization). The page narrows: it removes members, withdraws
- * invitations, denies requests and leaves.
+ * organization, inviting and admitting people, making someone a host, everything about the admins (who they are, how
+ * many sign, the recovery code, deleting the organization), turning external members on, letting hosts admit
+ * colleagues, binding a domain or tenant, a looser policy, and putting somebody in a team or making them its admin.
+ * The page narrows: it removes members, withdraws invitations, denies requests, leaves, turns external members off,
+ * keeps admissions to the admins, unbinds a source, sets a policy as strict or stricter, and takes people out of a
+ * team or its administration. A route asked to widen answers "Confirm in the desktop app".
  */
 @RestController
 @RegisterReflectionForBinding({Organizations.Org.class, Organizations.Person.class, Organizations.Member.class,
@@ -88,10 +91,14 @@ class OrganizationsController {
         : request.allowExternal(), request == null ? null : request.admissionHosts());
   }
 
-  /** Binds the signed-in person's own domain or tenant to the company. */
+  /**
+   * Binding the signed-in person's own domain or tenant to a company makes its people the company's own: a confirmed
+   * action ({@code org-widen}), which this route only names.
+   */
   @PostMapping("/api/orgs/{org}/sources")
   ResponseEntity<Organizations.Source> bindSource(@PathVariable String org) {
-    return ResponseEntity.status(HttpStatus.CREATED).body(orgs.bindSource(org));
+    throw com.gaterook.core.platform.ProblemException.unprocessable("Confirm in the desktop app", "Binding a domain "
+        + "or tenant to a company is confirmed in the GateRook desktop app.", null);
   }
 
   @DeleteMapping("/api/orgs/{org}/sources/{source}")

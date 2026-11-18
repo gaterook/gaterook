@@ -160,6 +160,11 @@ export interface Org {
   readonly invitations: readonly OrgWaiting[];
   /** Whom hosts admit: `none` or `internal`. */
   readonly admissionHosts?: string | null;
+  /**
+   * The history this computer verified names the person as a member, but the Team Service no longer serves them as
+   * one and no entry that removed them could be verified: nothing changes on the service's word. Absent on older cores.
+   */
+  readonly unconfirmed?: boolean;
 }
 
 /**
@@ -200,13 +205,22 @@ export interface OrgInvitation {
   readonly expiresAt: Iso | null;
 }
 
+/**
+ * A request to join a company, the person as the certificate of the computer they asked from says. `problem`: why it
+ * can't be admitted (that certificate doesn't verify, or the Team Service lists it under another account); such a
+ * request can only be declined.
+ */
 export interface JoinRequest {
   readonly id: string;
   readonly person: OrgPerson;
   readonly createdAt: Iso | null;
+  readonly problem?: string | null;
 }
 
-/** A change to an organization's admins that waits for more signatures. `signers`: the computers that signed. */
+/**
+ * A change to an organization's admins that waits for more signatures, as this computer verified it: `op` and
+ * `payload` are what its signatures carry, `signers` the computers that signed.
+ */
 export interface OrgProposal {
   readonly id: string;
   readonly org: string;
@@ -295,6 +309,12 @@ export interface Share {
   /** How many tools the share offers, and how many of them run without anyone's approval (ceiling Bypass). */
   readonly tools: number;
   readonly bypass: number;
+  /**
+   * The organization's name as the history this computer verified has it, which names an organization the Team
+   * Service no longer lists, and whether that history says it was deleted. Absent on older cores.
+   */
+  readonly orgName?: string | null;
+  readonly orgDeleted?: boolean;
 }
 
 /** A request to a share, as this computer verified it. */
@@ -336,14 +356,18 @@ export interface NewShare {
   readonly expiresAt: Iso | null;
 }
 
-/** Someone asking to join an organization the person administers. */
+/**
+ * Someone asking to join an organization the person administers, as the certificate of the computer they asked from
+ * says: `email` is the address it vouches for. `problem`: why the request can't be admitted; it can only be declined.
+ */
 export interface InboxJoin {
   readonly id: string;
   readonly org: string;
   readonly orgName: string;
-  readonly name: string;
+  readonly name: string | null;
   readonly email: string;
   readonly at: Iso | null;
+  readonly problem?: string | null;
 }
 
 /** An admin asking this computer to be a host (or a relay) of an organization. It names this very computer. */
@@ -571,7 +595,8 @@ export interface WindowRequest {
 /**
  * GateRook Teams: the account, companies and groups, and shares (`/api/teams/*`, `/api/orgs/*`). What gives someone
  * access or widens it has no route here: the desktop's main process runs it after the person confirmed it
- * (`DesktopBridge.teamActionResult`).
+ * (`DesktopBridge.teamActionResult`). That includes putting somebody in a team, turning external members on and
+ * binding a domain or tenant.
  */
 @Injectable({ providedIn: 'root' })
 export class TeamsApi {
@@ -625,12 +650,12 @@ export class TeamsApi {
     return this.api.post<Org>(`/api/orgs/${encodeURIComponent(org)}/follow`, { genesis });
   }
 
-  setExternal(org: string, allowExternal: boolean): Promise<Org> {
-    return this.api.patch<Org>(`/api/orgs/${encodeURIComponent(org)}`, { allowExternal });
-  }
-
-  bindSource(org: string): Promise<unknown> {
-    return this.api.post<unknown>(`/api/orgs/${encodeURIComponent(org)}/sources`);
+  /**
+   * Turns external members off: it narrows, so it applies at once. Turning them on, and binding a domain or tenant,
+   * are team actions the person confirms in the desktop app.
+   */
+  externalOff(org: string): Promise<Org> {
+    return this.api.patch<Org>(`/api/orgs/${encodeURIComponent(org)}`, { allowExternal: false });
   }
 
   /** Withdraws an invitation that waits. Inviting is a team action the person confirms in the desktop app. */
@@ -687,11 +712,6 @@ export class TeamsApi {
 
   deleteTeam(org: string, team: string): Promise<void> {
     return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}`);
-  }
-
-  setTeamMember(org: string, team: string, member: string, role: 'admin' | 'member'): Promise<void> {
-    return this.api.put<void>(`/api/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/members/`
-      + encodeURIComponent(member), { role });
   }
 
   removeTeamMember(org: string, team: string, member: string): Promise<void> {

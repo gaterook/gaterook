@@ -136,6 +136,39 @@ class PeerHeadsIT {
   }
 
   @Test
+  void aHostThatCantReadUpToAHeadTheServiceSignedServesNothingUntilItCan() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("heads-stale")) {
+      Shared s = shared(world, core, "req_bob000000034");
+      OrgLogs logs = core.bean(OrgLogs.class);
+      long seq = logs.sync(s.org()).state().seq();
+      world.silent = true;
+
+      // An admin removes Bob on another computer; the service shows the host nothing after what it holds, and signs
+      // that head before the checkpoint Bob's GateRook shows of the newer one, so nothing proves it held back.
+      world.logs.withheld.put(s.org(), seq);
+      world.logs.append(s.org(), world.logs.sign(s.org(), Op.MEMBER_REMOVE, OrgLogsIT.account("bob")
+          .put("reason", "removed"), OrgSigner.of(world.rootKey)));
+      OrgState newer = world.logs.state(s.org());
+      Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+      world.logs.checkpointTime = now.minusSeconds(30);
+      String peers = OrgCheckpoint.sign(OrgSigner.of(world.logs.checkpointKey), s.org(), newer.seq(), newer.head(),
+          now);
+      PeerSession peer = connect(core, world, s, new Gsp.Head(s.org(), newer.seq(), newer.head(), peers));
+      assertThat(asked(peer)).as("a host behind a head the service signed serves nothing").isIn("org-unverified",
+          "closed");
+      peer.close("Done");
+      assertThat(logs.trusted(s.org())).as("what proves nothing stops no organization").isPresent();
+
+      // Once the service shows the host the entries, the next session brings the removal with it.
+      world.logs.withheld.remove(s.org());
+      world.logs.checkpointTime = null;
+      PeerSession again = connect(core, world, s, new Gsp.Head(s.org(), newer.seq(), newer.head(), peers));
+      assertThat(asked(again)).isIn("grant-ended", "closed");
+      assertThat(logs.trusted(s.org()).orElseThrow().member("test:bob")).isFalse();
+    }
+  }
+
+  @Test
   void aHistoryNobodyProvesKeepsTwoComputersApartAndOneTheServiceSignedIsAFork() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore core = world.start("heads-apart")) {
       Shared s = shared(world, core, "req_bob000000032");
@@ -229,12 +262,13 @@ class PeerHeadsIT {
   @Test
   void aTeammatesNewerCheckpointOfTheSameHeadKeepsAHostServing() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore core = world.start("heads-fresh")) {
+      // Every statement the service makes to this computer about the organization's head carries one date eight
+      // days back: the host verified its log up to a checkpoint that old. (Statements dated in an order that
+      // contradicts their heads would prove that the service went back; these don't.)
+      world.logs.checkpointTime = Instant.now().minus(Duration.ofDays(8));
       Shared s = shared(world, core, "req_bob000000033");
       OrgLogs logs = core.bean(OrgLogs.class);
       world.silent = true;
-      // The organization moves on, and from then on every statement the service makes to this computer about its
-      // head carries a date eight days back: the host verified its log up to a checkpoint that old.
-      world.logs.checkpointTime = Instant.now().minus(Duration.ofDays(8));
       world.logs.append(s.org(), world.logs.sign(s.org(), Op.TEAM_CREATE, OrgLogsIT.team("tm_" + "a".repeat(22),
           "Platform"), OrgSigner.of(world.rootKey)));
       OrgState state = logs.sync(s.org()).state();

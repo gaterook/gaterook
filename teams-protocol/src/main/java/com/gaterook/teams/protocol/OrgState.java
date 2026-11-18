@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -24,9 +25,13 @@ import tools.jackson.databind.node.ObjectNode;
  * designation's end. A device id is attested for one account at a time, and one key is one signer.
  *
  * <p>Beside what the organization is, the state keeps what the order of entries needs: the operations that may still
- * be appended a second time (those whose end hasn't passed), the position of the last change of the root set, and
- * for each account the position of the last entry that took something from it, so that nothing signed before a
- * removal undoes it.
+ * be appended a second time (those whose end hasn't passed), the position of the last change of the root set, for
+ * each account the position of the last entry that took something from it, and the position of the last entry that
+ * narrowed something given to no account (an address's membership or invitation, a source, external members, whom
+ * hosts admit), so that nothing signed before a removal or a narrowing undoes it.
+ *
+ * <p>A state can be kept as {@link #toJson} and read back with {@link #fromJson}: a log extended from the state read
+ * back gives the same states as one extended from the state itself.
  */
 public final class OrgState {
 
@@ -174,6 +179,7 @@ public final class OrgState {
   private final Map<String, Invitation> invitations;
   private final Map<String, Long> applied;
   private final Map<String, Long> taken;
+  private final Map<String, Long> narrowed;
   private final long rootChangedAt;
   private final long seq;
   private final String head;
@@ -182,24 +188,33 @@ public final class OrgState {
   private final Instant createdAt;
 
   private OrgState(Builder b) {
+    this(b, false);
+  }
+
+  /**
+   * A state of what {@code b} holds: a copy, or with {@code view} the builder's own collections behind read-only
+   * views, which follow the builder's later changes. A view lives only while one entry is checked against it.
+   */
+  private OrgState(Builder b, boolean view) {
     this.id = b.id;
     this.kind = b.kind;
     this.name = b.name;
     this.allowExternal = b.allowExternal;
     this.admissionHosts = b.admissionHosts;
     this.deleted = b.deleted;
-    this.roots = Collections.unmodifiableMap(new LinkedHashMap<>(b.roots));
+    this.roots = Collections.unmodifiableMap(view ? b.roots : new LinkedHashMap<>(b.roots));
     this.k = b.k;
-    this.sources = List.copyOf(b.sources);
-    this.policy = b.policy.deepCopy();
+    this.sources = view ? Collections.unmodifiableList(b.sources) : List.copyOf(b.sources);
+    this.policy = view ? b.policy : b.policy.deepCopy();
     this.policyVersion = b.policyVersion;
-    this.members = Collections.unmodifiableMap(new LinkedHashMap<>(b.members));
-    this.teams = Collections.unmodifiableMap(new LinkedHashMap<>(b.teams));
-    this.teamIds = Collections.unmodifiableSet(new LinkedHashSet<>(b.teamIds));
-    this.hosts = Collections.unmodifiableMap(new LinkedHashMap<>(b.hosts));
-    this.invitations = Collections.unmodifiableMap(new LinkedHashMap<>(b.invitations));
-    this.applied = Collections.unmodifiableMap(new LinkedHashMap<>(b.applied));
-    this.taken = Collections.unmodifiableMap(new LinkedHashMap<>(b.taken));
+    this.members = Collections.unmodifiableMap(view ? b.members : new LinkedHashMap<>(b.members));
+    this.teams = Collections.unmodifiableMap(view ? b.teams : new LinkedHashMap<>(b.teams));
+    this.teamIds = Collections.unmodifiableSet(view ? b.teamIds : new LinkedHashSet<>(b.teamIds));
+    this.hosts = Collections.unmodifiableMap(view ? b.hosts : new LinkedHashMap<>(b.hosts));
+    this.invitations = Collections.unmodifiableMap(view ? b.invitations : new LinkedHashMap<>(b.invitations));
+    this.applied = Collections.unmodifiableMap(view ? b.applied : new LinkedHashMap<>(b.applied));
+    this.taken = Collections.unmodifiableMap(view ? b.taken : new LinkedHashMap<>(b.taken));
+    this.narrowed = Collections.unmodifiableMap(view ? b.narrowed : new LinkedHashMap<>(b.narrowed));
     this.rootChangedAt = b.rootChangedAt;
     this.seq = b.seq;
     this.head = b.head;
@@ -299,6 +314,41 @@ public final class OrgState {
     Long at = taken.get(accountKey);
     return at == null ? -1 : at;
   }
+
+  /**
+   * The position of the last entry that closed the address's way in, or -1: the removal of a member with this address
+   * (whatever the reason) or the withdrawal of its invitation. An invitation of the address applies only when it was
+   * signed at or after that position.
+   */
+  public long addressClosedAt(String address) {
+    return narrowedAt(ADDRESS + address);
+  }
+
+  /**
+   * The position of the last entry that unbound the source, or -1: binding it again applies only when it was signed
+   * at or after that position.
+   */
+  public long sourceUnboundAt(Source source) {
+    return narrowedAt(SOURCE + source.provider() + ":" + source.value());
+  }
+
+  /**
+   * The position of the last entry that narrowed a setting, or -1: {@code allowExternal} (external members turned off)
+   * or {@code admissionHosts} (hosts no longer admitting colleagues). Widening it again applies only when it was
+   * signed at or after that position.
+   */
+  public long settingNarrowedAt(String setting) {
+    return narrowedAt(SETTING + setting);
+  }
+
+  long narrowedAt(String key) {
+    Long at = narrowed.get(key);
+    return at == null ? -1 : at;
+  }
+
+  static final String ADDRESS = "address:";
+  static final String SOURCE = "source:";
+  static final String SETTING = "setting:";
 
   /** The position of the last entry that changed the root set: a root operation signed before it doesn't apply. */
   public long rootChangedAt() {
@@ -531,6 +581,8 @@ public final class OrgState {
     applied.forEach(ops::put);
     ObjectNode took = o.putObject("taken");
     taken.forEach(took::put);
+    ObjectNode narrow = o.putObject("narrowed");
+    narrowed.forEach(narrow::put);
     o.put("rootChangedAt", rootChangedAt);
     o.put("seq", seq);
     o.put("head", head);
@@ -538,6 +590,136 @@ public final class OrgState {
     o.put("genesis", genesis);
     o.put("createdAt", OrgEntry.formatTime(createdAt));
     return o;
+  }
+
+  /**
+   * Reads back a state that {@link #toJson} wrote: {@code fromJson(s.toJson())} equals {@code s}, and extending it
+   * gives what extending {@code s} gives. Nothing is verified here; a state is only as good as the place it was kept,
+   * and a log replayed from its genesis needs none.
+   *
+   * @throws ProtocolException when the JSON isn't a state of this form
+   */
+  public static OrgState fromJson(JsonNode o) {
+    try {
+      Builder b = new Builder();
+      b.id = text(o, "id");
+      b.kind = text(o, "kind");
+      b.name = text(o, "name");
+      b.allowExternal = flag(o, "allowExternal");
+      b.admissionHosts = text(o, "admissionHosts");
+      b.deleted = flag(o, "deleted");
+      for (JsonNode r : array(o, "roots")) {
+        Signer signer = OrgLog.rootSigner(r);
+        b.roots.put(signer.id(), signer);
+      }
+      b.k = number(o, "k").intValue();
+      for (JsonNode source : array(o, "sources")) {
+        b.sources.add(new Source(text(source, "provider"), OrgOperation.sourceValue(source)));
+      }
+      b.policy = object(o, "policy").deepCopy();
+      b.policyVersion = number(o, "policyVersion").intValue();
+      for (JsonNode m : array(o, "members")) {
+        OrgOperation.Account account = OrgOperation.account(m.get("account"));
+        ECPublicKey key = OrgOperation.deviceKey(m.get("device"));
+        b.members.put(account.key(), new Member(account, text(m, "address"), flag(m, "external"),
+            optionalText(m, "organization"), text(m.get("device"), "id"), key, text(m, "certificate"), text(m, "how"),
+            text(m, "by"), time(m, "since")));
+      }
+      for (JsonNode t : array(o, "teams")) {
+        Map<String, String> members = new LinkedHashMap<>();
+        object(t, "members").properties().forEach(e -> members.put(e.getKey(), e.getValue().stringValue()));
+        b.teams.put(text(t, "id"), new Team(text(t, "id"), text(t, "name"), object(t, "policy"),
+            number(t, "policyVersion").intValue(), members));
+      }
+      for (JsonNode id : array(o, "teamIds")) {
+        b.teamIds.add(id.stringValue());
+      }
+      for (JsonNode h : array(o, "hosts")) {
+        List<String> roles = new ArrayList<>();
+        array(h, "roles").forEach(r -> roles.add(r.stringValue()));
+        ECPublicKey key = OrgOperation.deviceKey(h.get("device"));
+        b.hosts.put(text(h, "account"), new HostRole(text(h, "designation"), text(h, "account"),
+            optionalText(h, "team"), text(h.get("device"), "id"), key, text(h, "certificate"), roles, time(h, "until"),
+            text(h, "designatedBy"), time(h, "designatedAt"), optionalText(h, "acceptedAt") == null ? null
+                : time(h, "acceptedAt")));
+      }
+      for (JsonNode i : array(o, "invitations")) {
+        b.invitations.put(text(i, "id"), new Invitation(text(i, "id"), text(i, "address"), flag(i, "external"),
+            optionalText(i, "team"), time(i, "until"), text(i, "by"), time(i, "at")));
+      }
+      positions(object(o, "applied"), b.applied);
+      positions(object(o, "taken"), b.taken);
+      positions(object(o, "narrowed"), b.narrowed);
+      b.rootChangedAt = number(o, "rootChangedAt").longValue();
+      b.seq = number(o, "seq").longValue();
+      b.head = text(o, "head");
+      b.headAt = time(o, "headAt");
+      b.genesis = text(o, "genesis");
+      b.createdAt = time(o, "createdAt");
+      return b.build();
+    } catch (ProtocolException e) {
+      throw new ProtocolException("malformed", "Not a state of an organization's log: " + e.getMessage());
+    } catch (RuntimeException e) {
+      throw new ProtocolException("malformed", "Not a state of an organization's log");
+    }
+  }
+
+  private static String text(JsonNode o, String name) {
+    JsonNode n = o.get(name);
+    if (n == null || !n.isString()) {
+      throw new ProtocolException("malformed", name + " is missing");
+    }
+    return n.stringValue();
+  }
+
+  private static String optionalText(JsonNode o, String name) {
+    JsonNode n = o.get(name);
+    return n == null || n.isNull() ? null : text(o, name);
+  }
+
+  private static boolean flag(JsonNode o, String name) {
+    JsonNode n = o.get(name);
+    if (n == null || !n.isBoolean()) {
+      throw new ProtocolException("malformed", name + " is missing");
+    }
+    return n.booleanValue();
+  }
+
+  private static JsonNode number(JsonNode o, String name) {
+    JsonNode n = o.get(name);
+    if (n == null || !n.isIntegralNumber()) {
+      throw new ProtocolException("malformed", name + " is missing");
+    }
+    return n;
+  }
+
+  private static JsonNode array(JsonNode o, String name) {
+    JsonNode n = o.get(name);
+    if (n == null || !n.isArray()) {
+      throw new ProtocolException("malformed", name + " is missing");
+    }
+    return n;
+  }
+
+  private static ObjectNode object(JsonNode o, String name) {
+    JsonNode n = o.get(name);
+    if (!(n instanceof ObjectNode on)) {
+      throw new ProtocolException("malformed", name + " is missing");
+    }
+    return on;
+  }
+
+  private static Instant time(JsonNode o, String name) {
+    return OrgEntry.parseTime(text(o, name));
+  }
+
+  private static void positions(ObjectNode from, Map<String, Long> into) {
+    from.properties().forEach(e -> {
+      if (!e.getValue().isIntegralNumber()) {
+        throw new ProtocolException("malformed", "A position isn't a number");
+      }
+      into.put(e.getKey(), e.getValue().longValue());
+    });
   }
 
   @Override
@@ -580,6 +762,7 @@ public final class OrgState {
     final Map<String, Invitation> invitations = new LinkedHashMap<>();
     final Map<String, Long> applied = new LinkedHashMap<>();
     final Map<String, Long> taken = new LinkedHashMap<>();
+    final Map<String, Long> narrowed = new LinkedHashMap<>();
     long rootChangedAt;
     long seq = -1;
     String head;
@@ -608,6 +791,7 @@ public final class OrgState {
       invitations.putAll(s.invitations);
       applied.putAll(s.applied);
       taken.putAll(s.taken);
+      narrowed.putAll(s.narrowed);
       rootChangedAt = s.rootChangedAt;
       seq = s.seq;
       head = s.head;
@@ -618,6 +802,11 @@ public final class OrgState {
 
     OrgState build() {
       return new OrgState(this);
+    }
+
+    /** What the builder holds now, without a copy: valid only until the builder changes what is read. */
+    OrgState view() {
+      return new OrgState(this, true);
     }
   }
 }

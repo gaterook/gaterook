@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test, type TestContext } from 'node:test';
 import type { CoreEndpoint } from '../src/main/proxy.ts';
-import { VerificationGate, grantId, orgId, promptText, requestId, runTeamAction, shareId, teamAction, teamSignInId, teamSignInPage, teamSignInUrl } from '../src/main/team-sign-in.ts';
+import { VerificationGate, grantId, orgId, policyOf, promptText, requestId, runTeamAction, shareId, teamAction, teamSignInId, teamSignInPage, teamSignInUrl } from '../src/main/team-sign-in.ts';
 
 test('only sign-in ids the core makes are accepted', () => {
   assert.equal(teamSignInId('tsi_abc123def456'), 'tsi_abc123def456');
@@ -128,6 +128,51 @@ test('an organization’s action keeps the shapes of its kind and nothing else',
     { kind: 'org-recovery', org: ORG, change: { code: 'aaaqe ayeau daoca jbifq ydiob 4' } });
   assert.equal(teamAction({ kind: 'org-recovery', org: ORG, change: { code: 'not a code!' } }), null);
   assert.equal(teamAction({ kind: 'org-recovery', org: 'og_x', change: { code: 'AAAQE' } }), null);
+});
+
+test('an organization’s widening keeps the shape of its change and nothing else', () => {
+  for (const what of ['external', 'admission', 'source']) {
+    assert.deepEqual(teamAction({ kind: 'org-widen', org: ORG, change: { what, member: MEMBER, policy: {} }, share: SHARE }),
+      { kind: 'org-widen', org: ORG, change: { what } });
+  }
+  assert.deepEqual(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'team', team: TEAM, member: MEMBER,
+    addresses: ['x@y.example'] } }), { kind: 'org-widen', org: ORG, change: { what: 'team', team: TEAM, member: MEMBER } });
+  assert.deepEqual(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'team', team: TEAM, member: MEMBER, role: 'admin' } }),
+    { kind: 'org-widen', org: ORG, change: { what: 'team', team: TEAM, member: MEMBER, role: 'admin' } });
+  assert.equal(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'team', team: TEAM, member: MEMBER, role: 'owner' } }), null);
+  assert.equal(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'team', team: 'tm_../x', member: MEMBER } }), null);
+  assert.equal(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'team', member: MEMBER } }), null);
+  assert.equal(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'team', team: TEAM, member: 'priya@acme.example' } }), null);
+  const policy = { sharing: { enabled: true, external: { dev: 'allowed' } }, reconfirm: { days: { prod: 30 } }, transport: { relay: 'relay-only' } };
+  assert.deepEqual(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'policy', team: TEAM, policy, member: MEMBER } }),
+    { kind: 'org-widen', org: ORG, change: { what: 'policy', team: TEAM, policy } });
+  assert.deepEqual(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'policy', policy } }),
+    { kind: 'org-widen', org: ORG, change: { what: 'policy', policy } });
+  assert.equal(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'policy' } }), null, 'no policy');
+  assert.equal(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'policy', policy, team: 'x' } }), null);
+  assert.equal(teamAction({ kind: 'org-widen', org: 'og_x', change: { what: 'external' } }), null);
+  assert.equal(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'everything' } }), null);
+  assert.equal(teamAction({ kind: 'org-widen', org: ORG }), null);
+});
+
+test('a policy is rebuilt from settings of the forms a policy has, and nothing else', () => {
+  const nested = { a: { b: { c: { d: { e: { f: { g: { h: true } } } } } } } };
+  assert.deepEqual(policyOf(nested), nested, 'eight levels, the policy itself counted');
+  assert.equal(policyOf({ a: nested }), null, 'nine levels');
+  assert.equal(policyOf([{ sharing: true }]), null);
+  assert.equal(policyOf('{"sharing":true}'), null);
+  assert.equal(policyOf({ sharing: { enabled: 'yes please' } }), null, 'text that is no setting’s word');
+  assert.equal(policyOf({ sharing: { enabled: null } }), null);
+  assert.equal(policyOf({ share: { maxDays: { prod: 1.5 } } }), null);
+  assert.equal(policyOf({ share: { maxDays: { prod: 2 ** 60 } } }), null);
+  assert.equal(policyOf({ modes: ['copy'] }), null);
+  assert.equal(policyOf({ __proto__x: true }), null);
+  assert.equal(policyOf({ 'sharing.enabled': true }), null, 'a name is one setting’s');
+  assert.equal(policyOf(JSON.parse('{"__proto__":{"polluted":true}}')), null);
+  const many: Record<string, number> = {};
+  for (let i = 0; i < 300; i++) many[`s${i}`] = i;
+  assert.equal(policyOf(many), null);
+  assert.deepEqual(policyOf({}), {});
 });
 
 test('the prompt shows one plain line of the core’s words', () => {

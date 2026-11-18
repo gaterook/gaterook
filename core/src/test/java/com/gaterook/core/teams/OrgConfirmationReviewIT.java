@@ -1,0 +1,194 @@
+package com.gaterook.core.teams;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.teams.internal.OrgLogs;
+import com.gaterook.teams.protocol.DeviceKey;
+import com.gaterook.teams.protocol.OrgEntry;
+import com.gaterook.teams.protocol.OrgLog;
+import com.gaterook.teams.protocol.OrgOperation;
+import com.gaterook.teams.protocol.OrgState;
+import com.gaterook.teams.protocol.TeamsJson;
+import com.gaterook.testfixtures.TestCore;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * Review of the organization log's confirmed actions (spec §9.5, docs/teams.md §6 "Confirmed actions"): what the person
+ * confirms in the desktop's prompt is what the core then signs. Each test plays a Team Service that doesn't follow
+ * the protocol in one answer, and checks what the core signs after the person confirmed the core's own words. A core
+ * that refuses the action instead passes.
+ */
+class OrgConfirmationReviewIT {
+
+  private static TeamActions.Action action(String kind, String org, String request, TeamActions.OrgChange change) {
+    return new TeamActions.Action(kind, null, request, org, null, null, null, null, null, change);
+  }
+
+  private static TeamActions.OrgChange create(String name) {
+    return new TeamActions.OrgChange(null, name, "company", false, null, null, null, null, null, null, null, null,
+        null);
+  }
+
+  private static TeamActions.OrgChange join() {
+    return new TeamActions.OrgChange("join", null, null, null, null, null, null, null, null, null, null, null, null);
+  }
+
+  private static TeamActions.OrgChange root(String what, String member, Integer threshold, String proposal) {
+    return new TeamActions.OrgChange(what, null, null, null, null, null, member, null, null, null, threshold,
+        proposal, null);
+  }
+
+  /** Runs {@code a} as the desktop does: described first, then run with the digest of that description. */
+  private static Object run(TeamActions actions, TeamActions.Action a) {
+    return actions.run(a, actions.describe(a).confirmed());
+  }
+
+  /** A proposal as the Team Service lists it ({@code Proposal} in the service's API), with the members a test gives. */
+  private static ObjectNode proposal(String id, String org, OrgOperation.Parsed shown, String firstSignature) {
+    ObjectNode p = TeamsJson.object().put("id", id).put("org", org).put("opId", shown.id()).put("op",
+        shown.op().wire()).put("needed", 2).put("state", "open").put("expiresAt", shown.expiresAt().toString());
+    p.set("payload", shown.payload().deepCopy());
+    p.putArray("signatures").add(firstSignature);
+    p.putArray("signers").add(OrgOperation.parse(firstSignature).signer());
+    return p;
+  }
+
+  /**
+   * Finding: signing another admin's proposal signs the operation inside the proposal's first JWS, while the prompt
+   * and its digest are made from the proposal's separate {@code payload} and {@code op} members. A Team Service that
+   * puts another root operation's signature first (here Alice's withdrawn {@code org.delete}) gets Bob's signature of
+   * that operation under a prompt that said "make changes to the admins need 1".
+   */
+  @Test
+  void signingAnotherAdminsProposalSignsTheOperationThePromptDescribed() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore first = world.start("rv-proposal-a");
+        TestCore second = world.start("rv-proposal-b")) {
+      world.joinOnSignIn = false;
+      world.signIn(first, "alice");
+      TeamActions alices = first.bean(TeamActions.class);
+      Organizations alicesOrgs = first.bean(Organizations.class);
+      String org = ((Organizations.Created) run(alices, action("org-create", null, null, create("Acme")))).org().id();
+
+      // Bob joins on his computer and becomes the second admin; from then on a change of the admins takes both.
+      world.signIn(second, "bob");
+      TeamActions bobs = second.bean(TeamActions.class);
+      Organizations bobsOrgs = second.bean(Organizations.class);
+      bobsOrgs.askToJoin(org);
+      run(alices, action("org-admit", org, alicesOrgs.joinRequests(org).getFirst().id(), join()));
+      bobsOrgs.follow(org, bobsOrgs.firstContact(org).genesis());
+      run(alices, action("org-root", org, null, root("admin", Organizations.memberId("test:bob"), null, null)));
+      run(alices, action("org-root", org, null, root("threshold", null, 2, null)));
+      assertThat(world.logs.state(org).k()).isEqualTo(2);
+
+      // Alice proposes to delete the organization and withdraws it; the service keeps her signature. Then she
+      // proposes to let one admin change the admins again.
+      Organizations.Proposal deleting = (Organizations.Proposal) run(alices, action("org-root", org, null,
+          root("delete", null, null, null)));
+      String alicesDelete = world.logs.org(org).proposals.get(deleting.id()).getFirst();
+      alicesOrgs.withdrawProposal(org, deleting.id());
+      Organizations.Proposal lowering = (Organizations.Proposal) run(alices, action("org-root", org, null,
+          root("threshold", null, 1, null)));
+      OrgOperation.Parsed lower = OrgOperation.parse(world.logs.org(org).proposals.get(lowering.id()).getFirst())
+          .op();
+
+      // The service lists that proposal with its own payload and op, and Alice's withdrawn signature first.
+      ReviewServiceTap tap = new ReviewServiceTap(world);
+      AtomicReference<String> bobSigned = new AtomicReference<>();
+      tap.on(r -> {
+        if (ReviewServiceTap.is(r, "GET", "/v1/orgs/" + org + "/proposals")) {
+          ArrayNode list = TeamsJson.MAPPER.createArrayNode();
+          list.add(proposal(lowering.id(), org, lower, alicesDelete));
+          return TeamWorld.json(200, list);
+        }
+        if (ReviewServiceTap.is(r, "POST", "/v1/orgs/" + org + "/proposals/" + lowering.id() + "/signatures")) {
+          bobSigned.set(TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body").path("op").asString(""));
+          return TeamWorld.json(200, proposal(lowering.id(), org, lower, alicesDelete));
+        }
+        return null;
+      });
+
+      second.bean(OrgLogs.class).sync(org);
+      TeamActions.Action signing = action("org-root", org, null, root("sign", null, null, lowering.id()));
+      TeamActions.Described prompt = bobs.describe(signing);
+      try {
+        bobs.run(signing, prompt.confirmed());
+      } catch (ProblemException refused) {
+        // Refusing to sign what the prompt didn't describe is what the rules ask.
+      }
+
+      String posted = bobSigned.get();
+      OrgOperation.Parsed signed = posted == null ? null : OrgOperation.parse(posted).op();
+      // What Bob's signature makes with Alice's withdrawn one, as every GateRook would replay it.
+      boolean deletes = false;
+      if (posted != null) {
+        try {
+          deletes = OrgLog.apply(world.logs.state(org), OrgEntry.next(world.logs.org(org).entries.getLast(),
+              world.logs.now(), List.of(alicesDelete, posted))).state().deleted();
+        } catch (OrgLog.Refused r) {
+          deletes = false;
+        }
+      }
+      assertThat(signed == null ? lower.op() : signed.op())
+          .as("Bob confirmed \"%s\"; the operation his computer signed, which with Alice's withdrawn signature %s",
+              prompt.text(), deletes ? "deletes the organization" : "doesn't delete it")
+          .isEqualTo(OrgOperation.Op.ROOT_CHANGE);
+      assertThat(signed == null ? lower.payload() : signed.payload()).isEqualTo(lower.payload());
+    }
+  }
+
+  /**
+   * Finding: the prompt for admitting somebody who asked to join names them by the address the Team Service lists
+   * for the request ({@code account.email}), while the {@code member.add} the core then signs names whoever the
+   * request's certificate is of. A service that lists Mallory's request as Bob's gets Mallory admitted under a
+   * prompt that said "let bob@acme.test join".
+   */
+  @Test
+  void admittingSomebodyWhoAskedToJoinAdmitsThePersonThePromptNamed() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("rv-join")) {
+      world.joinOnSignIn = false;
+      world.signIn(core, "alice");
+      TeamActions alices = core.bean(TeamActions.class);
+      String org = ((Organizations.Created) run(alices, action("org-create", null, null, create("Acme")))).org().id();
+
+      // Mallory, of the company's own domain, signed in to GateRook Teams on a computer of hers and asked to join.
+      DeviceKey mallory = DeviceKey.generate(world.random);
+      world.enroll(mallory, "mallory");
+      String request = "jr_" + "m".repeat(12);
+      world.logs.org(org).joinRequests.put(request, new String[] {"test:mallory", mallory.id()});
+
+      // The service lists her request under Bob's account and address, with her computer and its certificate.
+      ReviewServiceTap tap = new ReviewServiceTap(world);
+      tap.on(r -> {
+        if (!ReviewServiceTap.is(r, "GET", "/v1/orgs/" + org + "/admissions")) {
+          return null;
+        }
+        ObjectNode a = TeamsJson.object().put("kind", "request").put("id", request).put("device", mallory.id())
+            .put("at", java.time.Instant.now().toString());
+        a.putObject("account").put("id", "ac_test_bob").put("accountKey", "test:bob").put("provider", "test")
+            .put("organization", "acme.test").put("email", "bob@acme.test").put("name", "Bob");
+        a.set("certificate", world.enrollCertificates.get(mallory.id()));
+        return TeamWorld.json(200, TeamsJson.MAPPER.createArrayNode().add(a));
+      });
+
+      TeamActions.Action admitting = action("org-admit", org, request, join());
+      TeamActions.Described prompt = alices.describe(admitting);
+      try {
+        alices.run(admitting, prompt.confirmed());
+      } catch (ProblemException refused) {
+        // Refusing an admission whose certificate isn't of the person the prompt named is what the rules ask.
+      }
+
+      List<String> admitted = world.logs.state(org).members().values().stream()
+          .filter(m -> !m.account().key().equals("test:alice")).map(OrgState.Member::address).toList();
+      for (String address : admitted) {
+        assertThat(prompt.text()).as("the prompt Alice confirmed, after which %s became a member", address)
+            .contains(address);
+      }
+    }
+  }
+}
