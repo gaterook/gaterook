@@ -5,8 +5,8 @@
 // somebody in the middle fails there, whatever the signaling said.
 //
 // No DOM is touched here: the WebRTC stack comes in as `RtcRuntime`, so the unit tests run this file with a fake one.
-import { FINGERPRINT, iceServers, MAX_FRAME, MAX_SDP, MAX_SESSIONS, SESSION_ID, signalPayload, type IceServer,
-  type SignalPayload, type TransportReport } from './protocol.ts';
+import { FINGERPRINT, iceServers, MAX_FRAME, MAX_INLINE_CANDIDATES, MAX_SDP, MAX_SESSIONS, SESSION_ID, signalPayload,
+  usableCandidate, type CloseCode, type IceServer, type SignalPayload, type TransportReport } from './protocol.ts';
 
 /** Candidates of the other side taken per session: a path is found with a handful. */
 export const MAX_REMOTE_CANDIDATES = 64;
@@ -50,6 +50,8 @@ export interface RtcConnectionLike {
   readonly sctp: { readonly transport: { getRemoteCertificates(): ArrayBuffer[] } } | null;
   onicecandidate: ((event: { candidate: RtcCandidateLike | null }) => void) | null;
   onconnectionstatechange: (() => void) | null;
+  /** The other side opened a channel of its own: this app's sessions have exactly the one both sides make. */
+  ondatachannel: ((event: unknown) => void) | null;
   createDataChannel(label: string, init: { negotiated: boolean; id: number; ordered: boolean }): RtcChannelLike;
   createOffer(): Promise<{ sdp?: string }>;
   createAnswer(): Promise<{ sdp?: string }>;
@@ -121,7 +123,7 @@ export class TransportPeers {
     if (typeof raw !== 'object' || raw === null) return;
     const c = raw as Record<string, unknown>;
     if (c['t'] === 'reset') {
-      for (const peer of [...this.peers.values()]) this.end(peer, '', false);
+      for (const peer of [...this.peers.values()]) this.end(peer, 'closed', false);
       return;
     }
     if (c['t'] === 'probe') {
@@ -148,7 +150,7 @@ export class TransportPeers {
         this.send(peer, c['data']);
         break;
       case 'close':
-        this.end(peer, '', false);
+        this.end(peer, 'closed', false);
         break;
       default:
         break;
@@ -173,7 +175,7 @@ export class TransportPeers {
         if (event.candidate) candidates++;
       };
       pc.createDataChannel('gsp', { negotiated: true, id: 0, ordered: true });
-      await pc.setLocalDescription({ type: 'offer', sdp: dataOnly((await pc.createOffer()).sdp) });
+      await pc.setLocalDescription({ type: 'offer', sdp: dataOnly((await pc.createOffer()).sdp, false) });
       await new Promise<void>((resolve) => setTimeout(resolve, this.probeHoldMs));
     } catch {
       // No stack to gather with: the answer below says that nothing was found.
@@ -196,7 +198,7 @@ export class TransportPeers {
   private open(session: string, initiator: boolean, relayOnly: boolean, servers: IceServer[]): void {
     if (this.peers.has(session)) return;
     if (this.peers.size >= MAX_SESSIONS) {
-      this.post({ t: 'closed', session, reason: 'This computer carries as many team connections as it will' });
+      this.post({ t: 'closed', session, reason: 'limit' });
       return;
     }
     const peer: Peer = {
@@ -223,17 +225,17 @@ export class TransportPeers {
           ...(c.sdpMid === null ? {} : { mid: c.sdpMid }), ...(c.sdpMLineIndex === null ? {} : { index: c.sdpMLineIndex }) } });
       };
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-          this.end(peer, 'The connection to the other computer was lost', true);
-        }
+        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this.end(peer, 'lost', true);
       };
+      // Nothing the other side says adds a channel: one that tries is no peer of this app.
+      pc.ondatachannel = () => this.end(peer, 'protocol', true);
       dc.onopen = () => this.run(peer, () => this.opened(peer));
       dc.onmessage = (event) => this.received(peer, event.data);
-      dc.onclose = () => this.end(peer, 'The other side closed the connection', true);
-      dc.onerror = () => this.end(peer, 'The connection failed', true);
+      dc.onclose = () => this.end(peer, 'closed', true);
+      dc.onerror = () => this.end(peer, 'lost', true);
       dc.onbufferedamountlow = () => this.drain(peer);
       if (initiator) {
-        const sdp = dataOnly((await pc.createOffer()).sdp);
+        const sdp = dataOnly((await pc.createOffer()).sdp, false);
         await pc.setLocalDescription({ type: 'offer', sdp });
         peer.localSdp = sdp;
         this.say(peer, { t: 'signal', session, payload: { kind: 'offer', sdp } });
@@ -252,11 +254,11 @@ export class TransportPeers {
     }
     // The initiator takes one answer, the responder one offer; anything else is somebody's mistake.
     if ((payload.kind === 'offer') === peer.initiator || peer.remoteSdp !== null) return;
-    const sdp = dataOnly(payload.sdp);
+    const sdp = dataOnly(payload.sdp, true);
     await pc.setRemoteDescription({ type: payload.kind, sdp });
     peer.remoteSdp = sdp;
     if (!peer.initiator) {
-      const mine = dataOnly((await pc.createAnswer()).sdp);
+      const mine = dataOnly((await pc.createAnswer()).sdp, false);
       await pc.setLocalDescription({ type: 'answer', sdp: mine });
       peer.localSdp = mine;
       this.say(peer, { t: 'signal', session: peer.session, payload: { kind: 'answer', sdp: mine } });
@@ -296,12 +298,12 @@ export class TransportPeers {
     if (peer.done) return;
     const frame = bytes(data);
     if (!frame || frame.byteLength === 0 || frame.byteLength > MAX_FRAME) {
-      this.end(peer, 'The other side sent something that is no session message', true);
+      this.end(peer, 'protocol', true);
       return;
     }
     if (peer.opened) this.say(peer, { t: 'frame', session: peer.session, data: frame });
     else if (peer.early.length < MAX_EARLY) peer.early.push(frame);
-    else this.end(peer, 'The other side sent too much before the session began', true);
+    else this.end(peer, 'protocol', true);
   }
 
   private send(peer: Peer, data: unknown): void {
@@ -310,7 +312,7 @@ export class TransportPeers {
     peer.outbox.push(frame);
     peer.queued += frame.byteLength;
     if (peer.queued > MAX_QUEUED) {
-      this.end(peer, 'The connection didn\'t keep up', true);
+      this.end(peer, 'stuck', true);
       return;
     }
     this.drain(peer);
@@ -324,8 +326,8 @@ export class TransportPeers {
       peer.queued -= next.byteLength;
       try {
         dc.send(next);
-      } catch (e) {
-        this.end(peer, `The connection failed: ${message(e)}`, true);
+      } catch {
+        this.end(peer, 'lost', true);
         return;
       }
     }
@@ -333,7 +335,7 @@ export class TransportPeers {
 
   // ── Ending ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-  private end(peer: Peer, reason: string, report: boolean): void {
+  private end(peer: Peer, reason: CloseCode, report: boolean): void {
     if (peer.done) return;
     peer.done = true;
     this.peers.delete(peer.session);
@@ -354,6 +356,7 @@ export class TransportPeers {
     if (pc) {
       pc.onicecandidate = null;
       pc.onconnectionstatechange = null;
+      pc.ondatachannel = null;
       try {
         pc.close();
       } catch {
@@ -372,8 +375,9 @@ export class TransportPeers {
       if (peer.done) return;
       try {
         await step();
-      } catch (e) {
-        this.end(peer, `The connection couldn't be set up: ${message(e)}`, true);
+      } catch {
+        // Whatever the stack said about a description or a candidate stays here: it may quote the other side's text.
+        this.end(peer, 'failed', true);
       }
     });
   }
@@ -411,11 +415,20 @@ async function isRelayed(pc: RtcConnectionLike): Promise<boolean> {
   }
 }
 
-/** A session description that carries a data channel and nothing else: no audio, no video. */
-function dataOnly(sdp: unknown): string {
+/**
+ * A session description that carries a data channel and nothing else: no audio, no video. The other side's may bring
+ * a few candidates inline, each one this computer may try; this app's own bring none, they trickle.
+ */
+function dataOnly(sdp: unknown, remote: boolean): string {
   if (typeof sdp !== 'string' || sdp.length === 0 || sdp.length > MAX_SDP) throw new Error('an unusable session description');
+  let candidates = 0;
   for (const line of sdp.split(/\r\n|\r|\n/)) {
     if (line.startsWith('m=') && !line.startsWith('m=application ')) throw new Error('a session description with media');
+    if (remote && /^a=candidate:/i.test(line)) {
+      if (++candidates > MAX_INLINE_CANDIDATES || !usableCandidate(line.slice(2).trimEnd())) {
+        throw new Error('a session description with candidates this computer won\'t try');
+      }
+    }
   }
   return sdp;
 }
@@ -465,8 +478,4 @@ function hex(data: Uint8Array): string {
   const parts: string[] = [];
   for (const b of data) parts.push(b.toString(16).padStart(2, '0').toUpperCase());
   return parts.join(':');
-}
-
-function message(e: unknown): string {
-  return (e instanceof Error ? e.message : String(e)).slice(0, 160);
 }

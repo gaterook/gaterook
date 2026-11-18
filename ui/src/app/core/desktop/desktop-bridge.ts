@@ -99,6 +99,8 @@ export interface FullBackupResult {
 export interface IncomingConnections {
   readonly state: 'allowed' | 'not-asked' | 'blocked' | 'unknown';
   readonly system: 'macos' | 'windows' | 'other';
+  /** The name under which the system's firewall lists this app, where main knows it ("GateRook Helper"). */
+  readonly program?: string;
 }
 
 export interface IncomingAnswer extends IncomingConnections {
@@ -114,7 +116,10 @@ function incoming(value: unknown): IncomingConnections | null {
   const state = v['state'];
   const system = v['system'];
   if (state !== 'allowed' && state !== 'not-asked' && state !== 'blocked' && state !== 'unknown') return null;
-  return { state, system: system === 'macos' || system === 'windows' ? system : 'other' };
+  const program = v['program'];
+  // A name to show, never markup or a path: letters, digits, spaces and a few marks.
+  const named = typeof program === 'string' && /^[\p{L}\p{N} ._()-]{1,60}$/u.test(program) ? { program } : {};
+  return { state, system: system === 'macos' || system === 'windows' ? system : 'other', ...named };
 }
 
 /** What Electron's preload exposes as `window.gwDesktop` (§7.1): no secrets; paths only from explicit selection. */

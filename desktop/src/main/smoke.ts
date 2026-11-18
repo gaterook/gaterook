@@ -863,6 +863,22 @@ async function transportScenario(host: SmokeHost): Promise<void> {
   { web: page['web'], core: page['core'], app: page['app'], own: page['own'], violations: page['violations'] });
   expect('the transport page gets no microphone, sets no HTML and evaluates no text', page['microphone'] !== 'granted'
     && page['html'] === 'TypeError' && page['eval'] === 'EvalError', { microphone: page['microphone'], html: page['html'], eval: page['eval'] });
+  // The walls that count once the page itself is compromised: its session's request filter and its own protocol
+  // handler, asked from main past the page's CSP.
+  const viaSession = async (url: string): Promise<number | string> => {
+    try {
+      return (await first.webContents.session.fetch(url)).status;
+    } catch (e) {
+      return (e as Error).name;
+    }
+  };
+  const sessionCore = await viaSession(`http://127.0.0.1:${core.port}/api/health`);
+  const sessionWeb = await viaSession('https://example.com/');
+  const sessionApp = await viaSession('app://gw/');
+  const sessionInternal = await viaSession('app://transport/internal/peer/transport');
+  expect('the transport session itself reaches no network and serves nothing of the app', typeof sessionCore === 'string'
+    && typeof sessionWeb === 'string' && sessionApp === 404 && sessionInternal === 404,
+  { core: sessionCore, web: sessionWeb, app: sessionApp, internal: sessionInternal });
   first.webContents.executeJavaScript('location.href = "https://example.com/"; true', true).catch(() => undefined);
   await sleep(300);
   expect('the transport page never navigates', first.webContents.getURL() === 'app://transport/', first.webContents.getURL());
@@ -921,7 +937,7 @@ async function transportScenario(host: SmokeHost): Promise<void> {
     && f[1] === i >> 8), framesOf(a).length);
 
   // One side closes: the other hears it.
-  a.page.send({ t: 'close', session: session1, reason: 'done' });
+  a.page.send({ t: 'close', session: session1 });
   const closed = await until('the other side to hear the close', () => b.reports.find((r) => r['t'] === 'closed'), 20_000).catch(() => null);
   expect('closing one end ends the other', !!closed, b.reports.at(-1));
   a.page.destroy();

@@ -14,6 +14,20 @@ export const MAX_FRAME = 13 + 64 * 1024 + 16;
 /** The largest SDP either side sends: the Team Service relays signals of at most 16 KiB. */
 export const MAX_SDP = 12_000;
 export const MAX_CANDIDATE = 1_000;
+/** Candidates a description may carry inline: this app's own descriptions carry none, they trickle. */
+export const MAX_INLINE_CANDIDATES = 16;
+
+/**
+ * Why a channel closed, as a code. The words a person or an agent reads are the core's own: nothing the renderer, the
+ * other computer or the signaling writes ends up in them.
+ */
+export const CLOSE_CODES = ['closed', 'lost', 'failed', 'protocol', 'stuck', 'limit'] as const;
+export type CloseCode = (typeof CLOSE_CODES)[number];
+
+/** A closing code as either side may send it; anything else is plain `closed`. */
+export function closeCode(value: unknown): CloseCode {
+  return (CLOSE_CODES as readonly unknown[]).includes(value) ? (value as CloseCode) : 'closed';
+}
 
 export const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** A DTLS fingerprint as SDP writes it, the form GSP/1 binds. */
@@ -35,7 +49,7 @@ export type TransportCommand =
       readonly iceServers: readonly IceServer[] }
   | { readonly t: 'signal'; readonly session: string; readonly payload: SignalPayload }
   | { readonly t: 'frame'; readonly session: string; readonly data: Uint8Array }
-  | { readonly t: 'close'; readonly session: string; readonly reason: string }
+  | { readonly t: 'close'; readonly session: string }
   /** Every connection goes: the core no longer knows them. */
   | { readonly t: 'reset' }
   /**
@@ -55,7 +69,7 @@ export type TransportReport =
   | { readonly t: 'open'; readonly session: string; readonly localDtls: string; readonly remoteDtls: string;
       readonly relayed: boolean }
   | { readonly t: 'frame'; readonly session: string; readonly data: Uint8Array }
-  | { readonly t: 'closed'; readonly session: string; readonly reason: string }
+  | { readonly t: 'closed'; readonly session: string; readonly reason: CloseCode }
   /** A probe ended; `candidates` is how many addresses of this computer it found. */
   | { readonly t: 'probed'; readonly candidates: number };
 
@@ -71,7 +85,9 @@ export function signalPayload(value: unknown): SignalPayload | null {
     const candidate = v['candidate'];
     const mid = v['mid'];
     const index = v['index'];
+    // An empty candidate says "no more"; any other must be one this computer may try.
     if (typeof candidate !== 'string' || candidate.length > MAX_CANDIDATE) return null;
+    if (candidate !== '' && !usableCandidate(candidate)) return null;
     if (mid !== undefined && (typeof mid !== 'string' || mid.length > 16)) return null;
     if (index !== undefined && (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index > 16)) return null;
     return { kind: 'candidate', candidate, ...(mid === undefined ? {} : { mid }), ...(index === undefined ? {} : { index }) };
@@ -94,4 +110,79 @@ export function iceServers(value: unknown): IceServer[] {
     out.push(typeof username === 'string' && typeof credential === 'string' ? { urls, username, credential } : { urls });
   }
   return out;
+}
+
+/**
+ * Whether a candidate is one this computer may try. The other computer's candidates come through the signaling, so
+ * whoever relays it could name anything: only UDP is taken, and only an address written out that is somewhere (not
+ * this computer itself, not "any", not a group address) or a `.local` name of the kind a browser makes for its own
+ * address. Any other name would be looked up, and a TCP candidate would have this computer connect to a port of the
+ * sender's choosing.
+ */
+export function usableCandidate(line: string): boolean {
+  // candidate:<foundation> <component> <transport> <priority> <address> <port> typ <type> …
+  const m = /^candidate:\S{1,64} \d{1,5} (\S{1,8}) \d{1,10} (\S{1,128}) (\d{1,5}) typ (host|srflx|prflx|relay)(?: |$)/.exec(line);
+  if (!m) return false;
+  const port = Number(m[3]);
+  return (m[1] as string).toLowerCase() === 'udp' && port >= 1 && port <= 65535 && usableAddress(m[2] as string);
+}
+
+function usableAddress(address: string): boolean {
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.local$/i.test(address)) return true;
+  const v4 = ipv4(address);
+  if (v4) return usableV4(v4);
+  const v6 = ipv6(address);
+  if (!v6) return false;
+  const [g0 = 0, , , , , g5 = 0, g6 = 0, g7 = 0] = v6;
+  // An IPv4 address written as IPv6 is judged as the IPv4 address it is.
+  if (v6.slice(0, 5).every((g) => g === 0) && (g5 === 0xffff || g5 === 0)) {
+    if (g5 === 0 && g6 === 0 && g7 <= 1) return false; // "any" and this computer itself
+    return usableV4([g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff]);
+  }
+  return (g0 & 0xff00) !== 0xff00; // not a group address
+}
+
+function usableV4(o: readonly number[]): boolean {
+  const first = o[0] ?? 0;
+  return first !== 0 && first !== 127 && first < 224;
+}
+
+function ipv4(text: string): number[] | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text);
+  if (!m) return null;
+  const o = m.slice(1).map(Number);
+  return o.every((n) => n <= 255) ? o : null;
+}
+
+/** The eight groups of an IPv6 address as written, or null. */
+function ipv6(text: string): number[] | null {
+  if (!/^[0-9a-fA-F:.]{2,45}$/.test(text) || !text.includes(':')) return null;
+  let head = text;
+  let tail: number[] = [];
+  const lastColon = text.lastIndexOf(':');
+  if (text.includes('.')) {
+    const v4 = ipv4(text.slice(lastColon + 1));
+    if (!v4) return null;
+    const [a = 0, b = 0, c = 0, d = 0] = v4;
+    tail = [(a << 8) | b, (c << 8) | d];
+    head = text.slice(0, lastColon + 1);
+    if (!head.endsWith('::')) head = head.slice(0, -1);
+  }
+  const halves = head.split('::');
+  if (halves.length > 2) return null;
+  const groups = (part: string): number[] | null => {
+    if (part === '') return [];
+    const out: number[] = [];
+    for (const g of part.split(':')) {
+      if (!/^[0-9a-fA-F]{1,4}$/.test(g)) return null;
+      out.push(parseInt(g, 16));
+    }
+    return out;
+  };
+  const left = groups(halves[0] as string);
+  const right = halves.length === 2 ? groups(halves[1] as string) : [];
+  if (!left || !right) return null;
+  const known = left.length + right.length + tail.length;
+  if (halves.length === 2 ? known > 7 : known !== 8) return null;
+  return [...left, ...new Array<number>(8 - known).fill(0), ...right, ...tail];
 }

@@ -34,6 +34,9 @@ public class TeamsConfig {
   public static final String GOOGLE_CLIENT_ID =
       "1095451952221-q0qf2s56cr2eh2gk297153fg5tbu65is.apps.googleusercontent.com";
 
+  /** The STUN and TURN hosts of GateRook's own Team Service, besides its own host. */
+  public static final String ICE_HOSTS = "turn.gaterook.com";
+
   /** How the browser signs in at one identity provider. */
   public record Endpoints(String provider, URI authorize, URI token, String scopes, String loopbackHost,
       Map<String, String> extra, String clientId, String clientSecret) {}
@@ -60,7 +63,7 @@ public class TeamsConfig {
       @Value("${gateway.teams.test.key-set:}") String testKeySet,
       @Value("${gateway.teams.test.authorize:}") String testAuthorize,
       @Value("${gateway.teams.test.token:}") String testToken,
-      @Value("${gateway.teams.ice-hosts:}") String iceHosts) {
+      @Value("${gateway.teams.ice-hosts:" + ICE_HOSTS + "}") String iceHosts) {
     this.serviceUrl = URI.create(serviceUrl.endsWith("/") ? serviceUrl.substring(0, serviceUrl.length() - 1)
         : serviceUrl);
     if (!secure(this.serviceUrl)) {
@@ -88,11 +91,10 @@ public class TeamsConfig {
   }
 
   /**
-   * Whether a STUN or TURN server on {@code host} may be given to the transport: the Team Service's own host, a
-   * host under the same parent domain ({@code turn.gaterook.com} beside {@code teams.gaterook.com}), or one the
-   * build names in {@code gateway.teams.ice-hosts} (a host, or {@code .example.com} for every host under it). The
-   * Team Service issues the servers of a rendezvous, and nothing else it says is trusted with where this computer
-   * sends packets.
+   * Whether a STUN or TURN server on {@code host} may be given to the transport: the Team Service's own host, or one
+   * the build names in {@code gateway.teams.ice-hosts} (a host, or {@code .example.com} for every host under it;
+   * {@link #ICE_HOSTS} by default). The Team Service issues the servers of a rendezvous; it doesn't choose which hosts
+   * this computer sends its requests for them to.
    */
   public boolean iceHost(String host) {
     if (host == null || host.isEmpty()) {
@@ -104,14 +106,7 @@ public class TeamsConfig {
         return true;
       }
     }
-    String service = serviceUrl.getHost().toLowerCase(java.util.Locale.ROOT);
-    if (h.equals(service)) {
-      return true;
-    }
-    // A name of at least three labels shares its parent with its siblings; an address or a bare name shares nothing.
-    String[] labels = service.split("\\.");
-    boolean name = labels.length >= 3 && !service.matches("[0-9.]+") && !service.startsWith("[");
-    return name && h.endsWith(service.substring(service.indexOf('.')));
+    return h.equals(serviceUrl.getHost().toLowerCase(java.util.Locale.ROOT));
   }
 
   public URI serviceUrl() {

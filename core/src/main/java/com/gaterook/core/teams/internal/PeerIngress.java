@@ -137,6 +137,15 @@ public class PeerIngress {
       return error(id, "terms-changed", "The person who shared “" + share.title() + "” left the approval of its "
           + "calls to you. Fetch what it shares again, then repeat the call.");
     }
+    if (call && RestrictedEndpoints.recipientApproves(share, open.endpoint())
+        && RestrictedEndpoints.recipientApproved(share, open.endpoint()).contains(message.get("request")
+            .path("params").path("name").asString(""))
+        && !message.path("approved").asBoolean(false)) {
+      // A tool whose calls this home runs unattended, called without an approval of the recipient's person: the
+      // caller decided under an earlier catalog, in which someone else approved it. Nothing runs.
+      return error(id, "terms-changed", "The person who shared “" + share.title() + "” left the approval of this "
+          + "tool to you. Fetch what it shares again, then repeat the call.");
+    }
     if (type.equals("window.request")) {
       return window(id, g, share);
     }

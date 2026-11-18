@@ -5,6 +5,7 @@ import com.gaterook.teams.protocol.TeamsJson;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -41,8 +42,13 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   private static final Logger log = LoggerFactory.getLogger(PeerRendezvous.class);
   /** How long a rendezvous has to open its channel. */
   static final Duration OPENING = Duration.ofSeconds(30);
-  /** Rendezvous this home answers at once while their channels open. */
+  /** Rendezvous this home answers at once while their channels open, in all and for one grant. */
   private static final int ANSWERING = 8;
+  private static final int ANSWERING_PER_GRANT = 2;
+  /** Signals of the other device taken for one rendezvous: an offer or an answer and its candidates are a handful. */
+  private static final int MAX_SIGNALS = 200;
+  /** Declines sent at once; more are left to lapse at the service by themselves. */
+  private static final int DECLINING = 4;
   private static final int MAX_ICE_SERVERS = 8;
   private static final Pattern RENDEZVOUS = Pattern.compile("ps_[A-Za-z0-9_-]{22}");
   /** How long a rendezvous lasts when the service doesn't say: its TURN credentials' ten minutes. */
@@ -51,7 +57,20 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   private static final Duration REFUSED_PAUSE = Duration.ofSeconds(60);
   /** {@code stun:}, {@code turn:} or {@code turns:} with a host name or IPv4 address, a port and a transport. */
   private static final Pattern ICE_URL = Pattern.compile(
-      "(stun|turn|turns):([A-Za-z0-9.-]{1,253})(:[0-9]{1,5})?(\\?transport=(udp|tcp))?");
+      "(stun|turn|turns):([A-Za-z0-9.-]{1,253})(?::([0-9]{1,5}))?(\\?transport=(udp|tcp))?");
+
+  /**
+   * A channel that is open now.
+   *
+   * @param initiator whether this home asked for it (it uses a teammate's share) or answered (it serves one)
+   * @param relayed   whether its path ran through the TURN relay when it opened (or the transport didn't say)
+   */
+  public record Open(String session, String grant, boolean initiator, boolean relayed, Instant since) {}
+
+  /** The channels between this computer and teammates' that are open now. */
+  public List<Open> channels() {
+    return List.copyOf(open.values());
+  }
 
   /** A rendezvous whose channel this home opens or holds. */
   private static final class Pending {
@@ -63,6 +82,8 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     final Instant expiresAt;
     final long startedNanos = System.nanoTime();
     final CompletableFuture<Channel> opened = new CompletableFuture<>();
+    /** Signals of the other device taken for this rendezvous. */
+    final java.util.concurrent.atomic.AtomicInteger signals = new java.util.concurrent.atomic.AtomicInteger();
 
     Pending(String session, String grant, String peerDevice, boolean initiator, Instant expiresAt) {
       this.session = session;
@@ -81,11 +102,21 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   private final ShareStore store;
   private final TeamsConfig config;
   private final Map<String, Pending> pending = new ConcurrentHashMap<>();
+  /** The channels that are open now, by rendezvous: what a session runs over until either side closes it. */
+  private final Map<String, Open> open = new ConcurrentHashMap<>();
   private final Clock clock;
   /** Until when the Team Service takes no rendezvous of this account: it said so (too many at once). */
   private volatile Instant refusedUntil = Instant.EPOCH;
   private final ScheduledExecutorService sweeper = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual()
       .name("peer-rendezvous").factory());
+  private final java.util.concurrent.Semaphore declining = new java.util.concurrent.Semaphore(DECLINING);
+  /**
+   * This side's signals for the Team Service, sent in order on a thread of their own: the desktop's reports, frames of
+   * every session among them, never wait for the service.
+   */
+  private final java.util.concurrent.ExecutorService signalling = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0,
+      TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(1024),
+      Thread.ofVirtual().name("peer-signals").factory(), new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
 
   public PeerRendezvous(TeamAccounts accounts, TeamEvents events, DesktopTransport transport,
       PeerSessions hostSessions, GrantGate gate, ShareStore store, TeamsConfig config, RemoteSessions remote,
@@ -138,7 +169,11 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
           + "can't use.");
     }
     Pending p = new Pending(session, grant.id(), grant.counterpartDevice(), true, expiry(view));
-    pending.put(session, p);
+    if (pending.putIfAbsent(session, p) != null) {
+      // A rendezvous id this home already uses: the service repeats itself, and no second channel takes the id.
+      throw new PeerUnavailable("team-service", "GateRook's team service answered with a rendezvous this computer "
+          + "can't use.");
+    }
     try {
       transport.open(session, true, iceServers(view.path("iceServers")), "relay-only".equals(view.path("transport")
           .asString("")), listener(p));
@@ -184,12 +219,16 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       return;
     }
     long answering = pending.values().stream().filter(p -> !p.initiator && !p.opened.isDone()).count();
-    if (!transport.attached() || answering >= ANSWERING) {
+    long forGrant = pending.values().stream().filter(p -> !p.initiator && !p.opened.isDone()
+        && p.grant.equals(grantId)).count();
+    if (!transport.attached() || answering >= ANSWERING || forGrant >= ANSWERING_PER_GRANT) {
       decline(session, "busy");
       return;
     }
     Pending p = new Pending(session, grantId, peer, false, expiry(data));
-    pending.put(session, p);
+    if (pending.putIfAbsent(session, p) != null) {
+      return;
+    }
     p.opened.whenComplete((channel, failure) -> {
       if (channel == null) {
         return;
@@ -216,7 +255,14 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   private void signal(JsonNode data) {
     Pending p = pending.get(data.path("session").asString(""));
     if (p == null || !p.peerDevice.equals(data.path("from").asString("")) || !(data.get("payload") instanceof
-        ObjectNode payload)) {
+        ObjectNode payload) || p.signals.incrementAndGet() > MAX_SIGNALS) {
+      return;
+    }
+    try {
+      if (com.gaterook.teams.protocol.Jcs.bytes(payload).length > TeamEvents.MAX_SIGNAL) {
+        return;
+      }
+    } catch (RuntimeException e) {
       return;
     }
     transport.signal(p.session, payload);
@@ -234,19 +280,23 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     return new DesktopTransport.Listener() {
       @Override
       public void signal(ObjectNode payload) {
-        try {
-          events.signal(p.session, payload);
-        } catch (IllegalStateException e) {
-          log.debug("A signal of rendezvous {} wasn't sent: {}", p.session, e.getMessage());
-        }
+        signalling.execute(() -> {
+          try {
+            events.signal(p.session, payload);
+          } catch (IllegalStateException e) {
+            log.debug("A signal of rendezvous {} wasn't sent: {}", p.session, e.getMessage());
+          }
+        });
       }
 
       @Override
       public void open(String localDtls, String remoteDtls, boolean relayed, PeerLink link) {
         // The session that runs over the link takes its closing from here on. A path through the relay lasts as
         // long as the rendezvous' credentials: whoever uses the channel replaces it before then.
+        open.put(p.session, new Open(p.session, p.grant, p.initiator, relayed, clock.instant()));
         if (!p.opened.complete(new Channel(p.session, new Watched(link, p.session), localDtls, remoteDtls,
             relayed ? p.expiresAt : null))) {
+          open.remove(p.session);
           link.close("Nobody waited for this connection any more");
         }
       }
@@ -281,11 +331,17 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   }
 
   private void decline(String session, String reason) {
+    if (!declining.tryAcquire()) {
+      // Enough are on their way: this one lapses at the service by itself in a few minutes.
+      return;
+    }
     Thread.ofVirtual().name("peer-decline").start(() -> {
       try {
         accounts.call("POST", "/v1/peer-sessions/" + session + "/decline", TeamsJson.object().put("reason", reason));
       } catch (RuntimeException e) {
         // The rendezvous lapses by itself in a few minutes.
+      } finally {
+        declining.release();
       }
     });
   }
@@ -321,7 +377,8 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       JsonNode given = server.path("urls");
       for (JsonNode url : given.isArray() ? given : TeamsJson.MAPPER.createArrayNode().add(given)) {
         Matcher m = ICE_URL.matcher(url.asString(""));
-        if (urls.size() < 4 && m.matches() && config.iceHost(m.group(2))) {
+        if (urls.size() < 4 && m.matches() && config.iceHost(m.group(2)) && (m.group(3) == null
+            || Integer.parseInt(m.group(3)) >= 1 && Integer.parseInt(m.group(3)) <= 65535)) {
           urls.add(url.asString());
         }
       }
@@ -360,13 +417,15 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       return new PeerUnavailable("team-service", "Too many connections to " + who + "'s GateRook were asked for. "
           + "Try again in a few minutes.");
     }
-    return new PeerUnavailable("team-service", "GateRook's team service refused to set up the connection ("
-        + f.getMessage() + ").");
+    // Its status only: what the service writes is no text for a person or an agent to read in GateRook's voice.
+    return new PeerUnavailable("team-service", "GateRook's team service refused to set up the connection (HTTP "
+        + f.status() + ").");
   }
 
   @Override
   public void destroy() {
     sweeper.shutdownNow();
+    signalling.shutdownNow();
   }
 
   /** A link whose rendezvous is forgotten when it closes, from either side. */
@@ -393,6 +452,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     public void onClose(java.util.function.Consumer<String> closed) {
       link.onClose(reason -> {
         pending.remove(session);
+        open.remove(session);
         closed.accept(reason);
       });
     }
@@ -400,6 +460,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     @Override
     public void close(String reason) {
       pending.remove(session);
+      open.remove(session);
       link.close(reason);
     }
   }

@@ -79,6 +79,7 @@ public class RemoteSessions implements DisposableBean {
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private final Map<String, Entry> byGrant = new ConcurrentHashMap<>();
+  private final java.util.Set<String> refreshing = ConcurrentHashMap.newKeySet();
   private final List<Consumer<TeamGrantEntity>> catalogListeners = new CopyOnWriteArrayList<>();
   private volatile PeerCarrier carrier;
   private ScheduledExecutorService sweeper;
@@ -118,10 +119,25 @@ public class RemoteSessions implements DisposableBean {
    *                         {@code no-answer} the message did leave, and may have been acted on
    */
   public JsonNode request(String grantId, ObjectNode message, Duration timeout) {
+    return request(grantId, message, timeout, null);
+  }
+
+  /**
+   * Like {@link #request(String, ObjectNode, Duration)}, for a message made from the catalog of hash {@code catalog}:
+   * when this home holds another catalog by the time the session is open (the session's start fetched a newer one),
+   * the message isn't sent, since whoever made it decided under terms the host has since changed.
+   *
+   * @throws PeerUnavailable with code {@code terms-changed} when the catalog changed; nothing left this computer
+   */
+  public JsonNode request(String grantId, ObjectNode message, Duration timeout, String catalog) {
     long deadline = System.nanoTime() + timeout.toNanos();
     for (int attempt = 0; ; attempt++) {
       TeamGrantEntity grant = usable(grantId);
       PeerSession s = session(grant, remaining(deadline)).session();
+      if (catalog != null && !catalog.equals(catalogs.of(grant).map(PeerCatalogs.Catalog::hash).orElse(null))) {
+        throw new PeerUnavailable("terms-changed", "What " + who(grant) + " shares in “" + grant.title()
+            + "” changed a moment ago. Nothing was sent: call the tool again.");
+      }
       JsonNode answer;
       try {
         answer = s.request(message, remaining(deadline));
@@ -133,8 +149,11 @@ public class RemoteSessions implements DisposableBean {
         }
         throw new PeerUnavailable("host-offline", who(grant) + "'s GateRook can't be reached right now.");
       } catch (IllegalStateException e) {
-        forget(grantId, s);
-        throw new PeerUnavailable("no-answer", who(grant) + "'s GateRook didn't answer: " + e.getMessage());
+        // A session that is still open is kept: it carries the next call, and the sweeper ends it when idle.
+        if (!s.open()) {
+          forget(grantId, s);
+        }
+        throw new PeerUnavailable("no-answer", who(grant) + "'s GateRook didn't answer in time.");
       }
       refused(grant, answer);
       return answer;
@@ -233,6 +252,13 @@ public class RemoteSessions implements DisposableBean {
         throw ex;
       }
       PeerSession s = carried.session();
+      if (byGrant.get(grant.id()) != e || grants.usable(grant.id()).isEmpty()) {
+        // The grant ended, or this computer signed out, while the session was being opened: it carries nothing.
+        s.close("This share can't be used any more");
+        throw new PeerUnavailable(accounts.active() ? "grant-ended" : "signed-out", accounts.active()
+            ? "This share is no longer shared with you." : "Sign in to GateRook Teams to use what teammates share "
+                + "with you.");
+      }
       boolean changed;
       try {
         // Before anything else: what the host shares now, and who approves its calls.
@@ -377,8 +403,30 @@ public class RemoteSessions implements DisposableBean {
           + "out of GateRook Teams right now.");
       case "share-unavailable" -> throw new PeerUnavailable("not-served", who(grant) + " paused “" + grant.title()
           + "”, or its endpoint isn't available right now.");
+      case "terms-changed" -> {
+        // The host changed who approves what since this home's catalog: it is fetched again for the next call.
+        refreshSoon(grant);
+        throw new PeerUnavailable("terms-changed", who(grant) + " changed how calls of “" + grant.title()
+            + "” are approved. Nothing ran: call the tool again.");
+      }
       default -> { }
     }
+  }
+
+  /** Fetches the catalog of {@code grant} again, off the caller's thread, one fetch at a time per grant. */
+  private void refreshSoon(TeamGrantEntity grant) {
+    if (!refreshing.add(grant.id())) {
+      return;
+    }
+    Thread.ofVirtual().name("peer-catalog-" + grant.id()).start(() -> {
+      try {
+        refresh(grant.id(), Duration.ofSeconds(20));
+      } catch (RuntimeException e) {
+        log.debug("The catalog of grant {} wasn't fetched again: {}", grant.id(), e.getMessage());
+      } finally {
+        refreshing.remove(grant.id());
+      }
+    });
   }
 
   private void forget(String grantId, PeerSession s) {

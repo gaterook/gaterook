@@ -59,6 +59,7 @@ class FakeConnection implements RtcConnectionLike {
   sctp: { readonly transport: { getRemoteCertificates(): ArrayBuffer[] } } | null = null;
   onicecandidate: ((event: { candidate: RtcCandidateLike | null }) => void) | null = null;
   onconnectionstatechange: (() => void) | null = null;
+  ondatachannel: ((event: unknown) => void) | null = null;
   readonly id: string;
   readonly certificate: FakeCertificate;
   channel: FakeChannel | null = null;
@@ -98,7 +99,8 @@ class FakeConnection implements RtcConnectionLike {
   }
 
   setLocalDescription(): Promise<void> {
-    setImmediate(() => this.onicecandidate?.({ candidate: { candidate: `candidate:1 1 udp 1 ${this.id}.local 9 typ host`,
+    const n = Number(this.id.slice(1)) % 250 + 1;
+    setImmediate(() => this.onicecandidate?.({ candidate: { candidate: `candidate:1 1 udp 2122260223 192.168.7.${n} 9 typ host`,
       sdpMid: '0', sdpMLineIndex: 0 } }));
     setImmediate(() => this.onicecandidate?.({ candidate: null }));
     return Promise.resolve();
@@ -253,7 +255,7 @@ describe('the transport renderer\'s connections', () => {
 
     // The core closes its side: the other end hears it, this one says nothing more.
     const before = p.reportsA.length;
-    p.a.command({ t: 'close', session: 'ps_one', reason: 'done' });
+    p.a.command({ t: 'close', session: 'ps_one' });
     await waitFor('the other side to hear it', () => p.reportsB.some((r) => r.t === 'closed' && r.session === 'ps_one'));
     assert.equal(p.reportsA.length, before);
     assert.equal(p.a.size(), 0);
@@ -343,7 +345,7 @@ describe('the transport renderer\'s connections', () => {
     const [initiator] = [...p.net.connections.values()];
     initiator!.channel!.onmessage?.({ data: 'some text' });
     const closed = await waitFor('the end', () => p.reportsA.find((r) => r.t === 'closed'));
-    assert.match((closed as { reason: string }).reason, /no session message/);
+    assert.equal((closed as { reason: string }).reason, 'protocol');
     assert.equal(p.a.size(), 0);
 
     const q = new Pair();
@@ -361,7 +363,7 @@ describe('the transport renderer\'s connections', () => {
     p.b.command({ t: 'signal', session: 'ps_media', payload: { kind: 'offer',
       sdp: 'v=0\r\no=- c9 2 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n' } });
     const closed = await waitFor('the refusal', () => p.reportsB.find((r) => r.t === 'closed'));
-    assert.match((closed as { reason: string }).reason, /media/);
+    assert.equal((closed as { reason: string }).reason, 'failed', 'a code: what the stack said stays here');
     assert.equal([...p.net.connections.values()][0]!.remoteDescriptions, 0);
 
     p.b.command({ t: 'open', session: 'ps_long', role: 'responder', relayOnly: false, iceServers: [] });
@@ -424,6 +426,26 @@ describe('the transport renderer\'s connections', () => {
     assert.equal(connection!.connectionState, 'closed');
     assert.equal(connection!.remoteDescriptions, 0);
     assert.equal(peers.size(), 0, 'a probe is no session');
+  });
+
+  it('takes no candidate this computer may not try, inline or trickled, and no channel the other side opens', async () => {
+    const p = new Pair();
+    p.relay = false;
+    p.b.command({ t: 'open', session: 'ps_inline', role: 'responder', relayOnly: false, iceServers: [] });
+    const offer = (candidate: string) => 'v=0\r\no=- c9 2 IN IP4 127.0.0.1\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n'
+      + `a=${candidate}\r\n`;
+    p.b.command({ t: 'signal', session: 'ps_inline', payload: { kind: 'offer', sdp: offer('candidate:1 1 tcp 2122260223 10.0.0.9 22 typ host tcptype passive') } });
+    const refused = await waitFor('the refusal', () => p.reportsB.find((r) => r.t === 'closed'));
+    assert.equal((refused as { reason: string }).reason, 'failed');
+    assert.equal([...p.net.connections.values()][0]!.remoteDescriptions, 0, 'never handed to the stack');
+
+    const q = new Pair();
+    q.open('ps_extra');
+    await q.opened('ps_extra');
+    const [initiator] = [...q.net.connections.values()];
+    initiator!.ondatachannel?.({ channel: {} });
+    const ended = await waitFor('the end', () => q.reportsA.find((r) => r.t === 'closed'));
+    assert.equal((ended as { reason: string }).reason, 'protocol');
   });
 
   it('drops whatever is no command', () => {

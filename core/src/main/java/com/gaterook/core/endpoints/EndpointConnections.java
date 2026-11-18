@@ -339,6 +339,12 @@ public class EndpointConnections implements SmartInitializingSingleton {
           continue;
         }
         Mode mode = ToolPairs.initial(offered, e.getEnv(), readOnly);
+        if (!stored.isEmpty() && com.gaterook.core.connectors.PeerEndpoints.tool(offered.definition())
+            && mode != Mode.OFF) {
+          // A teammate's tool that appears after their share joined this endpoint waits for the person here first,
+          // as a changed one does: a new name is no way past a review.
+          mode = Mode.APPROVAL;
+        }
         EndpointToolEntity created = new EndpointToolEntity(e, c.id(), offered.toolKey(), mode, clock.instant());
         created.setReviewedDefinition(ToolPairs.reviewedDefinition(offered), clock.instant());
         rows.save(created);

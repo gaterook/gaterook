@@ -132,7 +132,7 @@
       <div class="gw-alert__content">
         @if (net?.state === 'blocked') {
           <p class="gw-alert__title">Your Mac blocks incoming connections to GateRook</p>
-          <p class="gw-alert__body">Sessions with teammates still work through GateRook's relay, encrypted end to end. To let a teammate on your network connect to this computer directly, allow incoming connections for GateRook Helper under System Settings › Network › Firewall › Options. macOS asks only once, so the answer changes there.</p>
+          <p class="gw-alert__body">Sessions with teammates still work through GateRook's relay, encrypted end to end. To let a teammate on your network connect to this computer directly, allow incoming connections for {{ net?.program || 'GateRook Helper' }} under System Settings › Network › Firewall › Options. macOS asks only once, so the answer changes there.</p>
         } @else {
           <p class="gw-alert__title">Allow incoming connections for direct sessions</p>
           <p class="gw-alert__body">Your Mac asks once whether GateRook may accept incoming network connections. With them a teammate on your network connects to this computer directly; without them sessions go through GateRook's relay. They are encrypted end to end either way.</p>
@@ -153,7 +153,7 @@
       <span class="gw-spinner gw-alert__icon" aria-hidden="true"></span>
       <div class="gw-alert__content">
         <p class="gw-alert__title">Confirm in your browser that it's you</p>
-        <p class="gw-alert__body">Then this computer asks {{ hostOf(a.offer) }} for “{{ a.offer.title }}”. This page continues as soon as the browser comes back.</p>
+        <p class="gw-alert__body">Then this computer asks {{ a.host }} for “{{ a.title }}”. This page continues as soon as the browser comes back.</p>
       </div>
       <div class="gw-alert__actions">
         <button class="gw-btn gw-btn--sm" type="button" (click)="reopenAccept()">Open the page again</button>
@@ -857,7 +857,7 @@
                     <h2 class="gw-card__title" id="tm-direct-title">Direct connections</h2>
                     <p class="gw-card__description" id="tm-direct-desc">@switch (net.state) {
                       @case ('allowed') {This computer accepts incoming connections: a teammate on your network connects to it directly.}
-                      @case ('blocked') {Your Mac blocks incoming connections to GateRook. Sessions go through GateRook's relay, encrypted end to end. Allow GateRook Helper under System Settings › Network › Firewall › Options to connect directly.}
+                      @case ('blocked') {Your Mac blocks incoming connections to GateRook. Sessions go through GateRook's relay, encrypted end to end. Allow {{ net.program || 'GateRook Helper' }} under System Settings › Network › Firewall › Options to connect directly.}
                       @case ('not-asked') {Your Mac hasn't asked yet whether GateRook may accept incoming connections. Until you allow them, sessions go through GateRook's relay, encrypted end to end.}
                       @default {Windows asks the first time GateRook accepts a connection. If you didn't allow it then, sessions go through GateRook's relay, encrypted end to end. Ask again here; if Windows stays silent, allow GateRook under Windows Security › Firewall & network protection › Allow an app through firewall.}
                     }</p>

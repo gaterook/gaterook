@@ -57,13 +57,15 @@ class ReceivedSharesIT {
       assertThat(inbox.offers()).extracting(ReceivedShares.Offer::share).containsExactly(share.id());
       assertThat(inbox.count()).isEqualTo(1);
 
-      assertThatThrownBy(() -> received.accept(offer.invitation(), bobDevice, offer.offer()))
+      assertThatThrownBy(() -> received.accept(offer.invitation(), bobDevice, offer.offer(), offer.certificate()))
           .as("another device than the one the person was shown").isInstanceOf(ProblemException.class)
           .hasMessageContaining("changed while you were looking");
-      assertThatThrownBy(() -> received.accept(offer.invitation(), offer.device(), "x".repeat(43)))
+      assertThatThrownBy(() -> received.accept(offer.invitation(), offer.device(), offer.offer(), "x".repeat(43)))
+          .as("another certificate than the one shown").isInstanceOf(ProblemException.class);
+      assertThatThrownBy(() -> received.accept(offer.invitation(), offer.device(), "x".repeat(43), offer.certificate()))
           .as("another offer than the one the person was shown").isInstanceOf(ProblemException.class);
 
-      Teams.SignIn flow = received.accept(offer.invitation(), offer.device(), offer.offer());
+      Teams.SignIn flow = received.accept(offer.invitation(), offer.device(), offer.offer(), offer.certificate());
       assertThat(flow.kind()).isEqualTo("confirm");
       assertThat(flow.state()).isEqualTo("waiting");
       assertThat(world.requests).as("nothing is sent before the person confirmed").isEmpty();
@@ -86,7 +88,7 @@ class ReceivedSharesIT {
       assertThat(waiting).hasSize(1);
       assertThat(waiting.get(0).state()).isEqualTo("waiting");
       assertThat(waiting.get(0).host()).isEqualTo("alice@acme.test");
-      assertThatThrownBy(() -> received.accept(offer.invitation(), offer.device(), offer.offer()))
+      assertThatThrownBy(() -> received.accept(offer.invitation(), offer.device(), offer.offer(), offer.certificate()))
           .isInstanceOf(ProblemException.class);
 
       // The host verifies the request itself and sees the same security code.
@@ -213,7 +215,7 @@ class ReceivedSharesIT {
       ReceivedShares.Offer offer = received.offers().get(0);
 
       // Someone else confirms in the browser: nothing is sent, nobody is pinned.
-      Teams.SignIn flow = received.accept(offer.invitation(), offer.device(), offer.offer());
+      Teams.SignIn flow = received.accept(offer.invitation(), offer.device(), offer.offer(), offer.certificate());
       Teams.SignIn other = world.confirm(bob, "carol", flow);
       assertThat(other.state()).isEqualTo("failed");
       assertThat(other.message()).contains("another account");
@@ -225,7 +227,7 @@ class ReceivedSharesIT {
       // The Team Service refuses the acceptance: the request never left, and says so.
       world.refuseAcceptance = "conflict";
       Teams.SignIn refused = world.confirm(bob, "bob", received.accept(offer.invitation(), offer.device(),
-          offer.offer()));
+          offer.offer(), offer.certificate()));
       assertThat(refused.state()).isEqualTo("failed");
       assertThat(received.list()).extracting(ReceivedShares.Received::state).containsExactly("failed");
       assertThat(received.offers()).as("it can be accepted again").hasSize(1);
@@ -263,7 +265,7 @@ class ReceivedSharesIT {
       assertThat(swapped.problem()).isNotNull();
       assertThat(swapped.title()).as("nothing unverified is shown as a fact").isNull();
       assertThat(swapped.host()).isNull();
-      assertThatThrownBy(() -> received.accept(swapped.invitation(), hostDevice, "x".repeat(43)))
+      assertThatThrownBy(() -> received.accept(swapped.invitation(), hostDevice, "x".repeat(43), swapped.certificate()))
           .isInstanceOf(ProblemException.class);
       world.enrollCertificates.put(hostDevice, real);
 

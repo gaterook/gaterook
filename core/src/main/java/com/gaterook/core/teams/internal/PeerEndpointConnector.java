@@ -66,6 +66,8 @@ final class PeerEndpointConnector implements Connector {
   private final String title;
   private final String prefix;
   private final String approvals;
+  /** The catalog this connector was made from: a call is sent only while this home still holds it. */
+  private final String catalogHash;
   private final ConnectorManifest manifest;
   private final Map<String, Entry> byExposed = new LinkedHashMap<>();
   private final List<String> rejected = new ArrayList<>();
@@ -74,10 +76,11 @@ final class PeerEndpointConnector implements Connector {
       PeerCatalogs.Catalog catalog, RemoteSessions sessions, Function<String, Optional<String>> reserved) {
     this.sessions = sessions;
     this.grantId = grant.id();
-    this.host = RemoteSessions.who(grant);
-    this.title = grant.title();
+    this.host = clean(RemoteSessions.who(grant), 254, false);
+    this.title = clean(grant.title(), 80, false);
     this.prefix = cfg.string("/toolPrefix");
     this.approvals = catalog.approvals();
+    this.catalogHash = catalog.hash();
     List<ToolDefinition> tools = new ArrayList<>();
     Set<String> taken = new HashSet<>();
     for (PeerCatalogs.Tool t : catalog.tools()) {
@@ -87,6 +90,14 @@ final class PeerEndpointConnector implements Connector {
         continue;
       }
       ObjectNode input = (ObjectNode) t.definition().get("inputSchema").deepCopy();
+      String unusable = schemaProblem(input, "inputSchema");
+      if (unusable == null && t.definition().get("outputSchema") instanceof ObjectNode output) {
+        unusable = schemaProblem(output, "outputSchema");
+      }
+      if (unusable != null) {
+        rejected.add(t.name() + ": " + unusable);
+        continue;
+      }
       boolean takesConnection = renameConnection(input);
       if (takesConnection && collides(t.definition().get("inputSchema"))) {
         rejected.add(t.name() + ": it has an argument named " + HOST_CONNECTION);
@@ -221,7 +232,10 @@ final class PeerEndpointConnector implements Connector {
       }
       arguments = p.path("arguments") instanceof ObjectNode o ? o : JsonNodeFactory.instance.objectNode();
     }
-    ObjectNode message = TeamsJson.object().put("t", "rpc").put("approvals", approvals);
+    // Whether a person approved this very call here: the host runs a tool it left to this computer's approval only
+    // for a call that says so.
+    ObjectNode message = TeamsJson.object().put("t", "rpc").put("approvals", approvals)
+        .put("approved", ctx.approvalId().isPresent());
     ObjectNode request = message.putObject("request").put("jsonrpc", "2.0").put("id", 1).put("method", "tools/call");
     ObjectNode params = request.putObject("params").put("name", tool.name());
     params.set("arguments", forHost(e, arguments));
@@ -241,7 +255,7 @@ final class PeerEndpointConnector implements Connector {
   /** One request to the host; what can't be reached, or didn't answer, in the connector's own terms. */
   private JsonNode ask(ObjectNode message, Duration budget, PeerCatalogs.Tool tool) throws ConnectorException {
     try {
-      return sessions.request(grantId, message, budget);
+      return sessions.request(grantId, message, budget, catalogHash);
     } catch (PeerUnavailable e) {
       if (e.code().equals("no-answer") && !tool.read()) {
         throw ConnectorException.outcomeUnknown(e.getMessage() + " The call left this computer, so it may have "
@@ -330,6 +344,10 @@ final class PeerEndpointConnector implements Connector {
     JsonNode structured = result.path("structuredContent").isObject() ? result.get("structuredContent") : null;
     boolean error = result.path("isError").asBoolean(false);
     String handle = structured == null ? "" : structured.path("handle").asString("");
+    if (!handle.matches("[A-Za-z0-9_-]{1,64}")) {
+      // Not a handle of the host's approvals: no words of the host's are passed on as one.
+      handle = "";
+    }
     if (structured != null && "pending".equals(structured.path("status").asString("")) && !handle.isEmpty()) {
       // The host's own words name its approval page and its tool names: here the call waits for the host's person,
       // and the status is asked through this share.
@@ -430,6 +448,74 @@ final class PeerEndpointConnector implements Connector {
       }
     }
     return renamed;
+  }
+
+  /** Largest schema of a teammate's tool, as JSON. */
+  static final int MAX_SCHEMA_BYTES = 64 * 1024;
+  private static final int MAX_SCHEMA_NODES = 5_000;
+
+  /**
+   * Why a schema of a teammate's tool can't be offered to this computer's agents, or {@code null}: an object of at
+   * most 64 KiB and a bounded number of parts, with no invisible or control characters anywhere (agents read schemas
+   * as they read descriptions), that this computer's validator can apply.
+   */
+  static String schemaProblem(ObjectNode schema, String what) {
+    if (TeamsJson.MAPPER.writeValueAsString(schema).getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+        > MAX_SCHEMA_BYTES) {
+      return what + " is over 64 KiB";
+    }
+    int[] nodes = {0};
+    String hidden = hidden(schema, 0, nodes);
+    if (hidden != null) {
+      return what + " " + hidden;
+    }
+    try {
+      new com.gaterook.core.platform.SchemaValidator().validateBounded(schema, JsonNodeFactory.instance.objectNode(),
+          com.gaterook.core.platform.SchemaValidator.BUDGET);
+    } catch (RuntimeException e) {
+      return what + " can't be applied here";
+    }
+    return null;
+  }
+
+  private static String hidden(JsonNode node, int depth, int[] nodes) {
+    if (++nodes[0] > MAX_SCHEMA_NODES || depth > com.gaterook.core.platform.SchemaValidator.MAX_DEPTH) {
+      return "is too large";
+    }
+    if (node.isString()) {
+      return invisible(node.stringValue()) ? "has invisible characters" : null;
+    }
+    if (node.isObject()) {
+      for (var e : node.properties()) {
+        if (invisible(e.getKey())) {
+          return "has invisible characters";
+        }
+        String inner = hidden(e.getValue(), depth + 1, nodes);
+        if (inner != null) {
+          return inner;
+        }
+      }
+    } else if (node.isArray()) {
+      for (JsonNode item : node) {
+        String inner = hidden(item, depth + 1, nodes);
+        if (inner != null) {
+          return inner;
+        }
+      }
+    }
+    return null;
+  }
+
+  private static boolean invisible(String text) {
+    return text.codePoints().anyMatch(c -> {
+      if (c == '\n' || c == '\t' || c == '\r') {
+        return false;
+      }
+      int type = Character.getType(c);
+      return type == Character.CONTROL || type == Character.FORMAT || type == Character.PRIVATE_USE
+          || type == Character.UNASSIGNED || type == Character.SURROGATE || type == Character.LINE_SEPARATOR
+          || type == Character.PARAGRAPH_SEPARATOR;
+    });
   }
 
   /** Whether the host's tool already has an argument of the name its connection is published under. */

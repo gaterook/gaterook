@@ -12,18 +12,28 @@ class TeamsConfigTest {
   }
 
   @Test
-  void theServicesOwnHostAndItsSiblingsRelay() {
-    TeamsConfig c = config("https://teams.gaterook.com", "");
+  void theServicesOwnHostAndTheHostsTheBuildNames() {
+    TeamsConfig c = config("https://teams.gaterook.com", TeamsConfig.ICE_HOSTS);
     assertThat(c.iceHost("teams.gaterook.com")).isTrue();
     assertThat(c.iceHost("turn.gaterook.com")).isTrue();
     assertThat(c.iceHost("TURN.GateRook.com")).isTrue();
-    assertThat(c.iceHost("a.turn.gaterook.com")).isTrue();
+  }
+
+  @Test
+  void aSiblingOfTheServiceIsNoRelayByItself() {
+    TeamsConfig c = config("https://teams.gaterook.com", TeamsConfig.ICE_HOSTS);
+    assertThat(c.iceHost("a.turn.gaterook.com")).as("under a named host is no named host").isFalse();
+    assertThat(c.iceHost("other.gaterook.com")).isFalse();
+    assertThat(c.iceHost("gaterook.com")).isFalse();
+    // A service hosted under a shared suffix has strangers as siblings.
+    TeamsConfig shared = config("https://gaterook.herokuapp.com", "");
+    assertThat(shared.iceHost("gaterook.herokuapp.com")).isTrue();
+    assertThat(shared.iceHost("evil.herokuapp.com")).isFalse();
   }
 
   @Test
   void aHostElsewhereIsLeftOut() {
-    TeamsConfig c = config("https://teams.gaterook.com", "");
-    assertThat(c.iceHost("gaterook.com")).as("the parent itself is no sibling").isFalse();
+    TeamsConfig c = config("https://teams.gaterook.com", TeamsConfig.ICE_HOSTS);
     assertThat(c.iceHost("turn.gaterook.com.example")).isFalse();
     assertThat(c.iceHost("evilgaterook.com")).isFalse();
     assertThat(c.iceHost("192.168.1.1")).isFalse();
@@ -33,14 +43,10 @@ class TeamsConfigTest {
   }
 
   @Test
-  void anAddressOrABareNameHasNoSiblings() {
+  void aDevelopmentServiceOnThisComputerNamesItself() {
     TeamsConfig local = config("http://127.0.0.1:8443", "");
     assertThat(local.iceHost("127.0.0.1")).isTrue();
     assertThat(local.iceHost("10.0.0.1")).isFalse();
-    assertThat(local.iceHost("1.0.0.1")).as("an address is no domain").isFalse();
-    TeamsConfig two = config("https://gaterook.example", "");
-    assertThat(two.iceHost("gaterook.example")).isTrue();
-    assertThat(two.iceHost("turn.example")).as("two labels share nothing").isFalse();
   }
 
   @Test
@@ -50,5 +56,6 @@ class TeamsConfigTest {
     assertThat(c.iceHost("other.example.net")).isFalse();
     assertThat(c.iceHost("eu.turn.example.org")).isTrue();
     assertThat(c.iceHost("turn.example.org")).as("a leading dot names what is under it").isFalse();
+    assertThat(c.iceHost("turn.gaterook.com")).as("hosts named replace the default").isFalse();
   }
 }

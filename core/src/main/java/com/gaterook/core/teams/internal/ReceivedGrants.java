@@ -111,9 +111,14 @@ public class ReceivedGrants {
     } catch (RuntimeException e) {
       return Optional.empty();
     }
-    return store.grant(grantId).filter(g -> "recipient".equals(g.role()) && "remote".equals(g.mode())
-        && "live".equals(g.state()) && clock.instant().isBefore(g.expiresAt())
-        && device.equals(recipientDevice(g)));
+    Optional<TeamGrantEntity> grant = store.grant(grantId).filter(g -> "recipient".equals(g.role())
+        && "remote".equals(g.mode()) && "live".equals(g.state()) && device.equals(recipientDevice(g)));
+    if (grant.isPresent() && !clock.instant().isBefore(grant.get().expiresAt())) {
+      // The approval's own end: the first use after it ends the grant, and its tools leave the endpoints.
+      end(grant.get(), "expired");
+      return Optional.empty();
+    }
+    return grant;
   }
 
   /** The name of the connection that brings the grant's tools, when there is one. */

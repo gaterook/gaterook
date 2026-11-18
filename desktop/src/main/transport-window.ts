@@ -33,7 +33,14 @@ export function transportPages(o: TransportWindowOptions): OpenTransportPage {
   const transportSession = (): Session => {
     if (prepared) return prepared;
     const s = session.fromPartition(PARTITION);
-    s.protocol.handle('app', (request) => serveTransport(request.url, request.method, () => (script ??= readFile(o.script, 'utf8'))));
+    s.protocol.handle('app', (request) => serveTransport(request.url, request.method, () => {
+      // Read once; a read that failed is tried again by the next page.
+      script ??= readFile(o.script, 'utf8').catch((e: unknown) => {
+        script = null;
+        throw e;
+      });
+      return script;
+    }));
     s.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     s.setPermissionCheckHandler(() => false);
     s.setDevicePermissionHandler(() => false);
@@ -85,6 +92,8 @@ export function transportPages(o: TransportWindowOptions): OpenTransportPage {
         enableWebSQL: false,
         experimentalFeatures: false,
         images: false,
+        // No alert, confirm or prompt of its own: nobody is there to answer one.
+        disableDialogs: true,
         // Hidden for good: its timers and connections must not slow down for that.
         backgroundThrottling: false,
         devTools: o.dev,

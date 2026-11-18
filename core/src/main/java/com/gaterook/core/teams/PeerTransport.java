@@ -2,7 +2,11 @@ package com.gaterook.core.teams;
 
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.DesktopTransport;
+import com.gaterook.core.teams.internal.PeerRendezvous;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
@@ -20,14 +24,32 @@ public class PeerTransport {
   /** A reader of the command stream. */
   public record Reader(long number) {}
 
+  /**
+   * A data channel between this computer and a teammate's that is open now.
+   *
+   * @param grant   the grant it carries sessions of
+   * @param role    {@code host}: this computer serves the grant; {@code recipient}: it uses a teammate's share
+   * @param relayed whether its path ran through the TURN relay when it opened; a path can change while it lives
+   */
+  public record Channel(String session, String grant, String role, boolean relayed, Instant since) {}
+
   private static final Pattern INSTANCE = Pattern.compile("[A-Za-z0-9_-]{8,64}");
   /** Messages one report may carry. */
   private static final int MAX_BATCH = 512;
 
   private final DesktopTransport transport;
+  private final PeerRendezvous rendezvous;
 
-  public PeerTransport(DesktopTransport transport) {
+  public PeerTransport(DesktopTransport transport, PeerRendezvous rendezvous) {
     this.transport = transport;
+    this.rendezvous = rendezvous;
+  }
+
+  /** The channels to and from teammates' computers that are open now, the oldest first. */
+  public List<Channel> channels() {
+    return rendezvous.channels().stream().sorted(Comparator.comparing(PeerRendezvous.Open::since))
+        .map(o -> new Channel(o.session(), o.grant(), o.initiator() ? "recipient" : "host", o.relayed(), o.since()))
+        .toList();
   }
 
   /**

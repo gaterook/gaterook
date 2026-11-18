@@ -69,7 +69,7 @@ final class TeamFixtures {
       throw new AssertionError("Expected one acceptable offer, got " + offers);
     }
     ReceivedShares.Offer offer = offers.get(0);
-    Teams.SignIn flow = received.accept(offer.invitation(), offer.device(), offer.offer());
+    Teams.SignIn flow = received.accept(offer.invitation(), offer.device(), offer.offer(), offer.certificate());
     Teams.SignIn done = world.confirm(core, sub, flow);
     if (!"confirmed".equals(done.state())) {
       throw new AssertionError("The acceptance wasn't confirmed: " + done);

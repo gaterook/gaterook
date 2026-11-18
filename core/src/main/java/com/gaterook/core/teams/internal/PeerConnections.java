@@ -34,7 +34,7 @@ public class PeerConnections implements ConnectionRemovalParticipant {
   private static final Duration FETCH = Duration.ofSeconds(30);
 
   /** What adding a share to an endpoint did. */
-  public record Added(String connection, String endpoint, int tools, List<String> skipped) {}
+  public record Added(String connection, String endpoint, int tools, List<String> skipped, List<String> warnings) {}
 
   private final ObjectProvider<ConnectionService> connections;
   private final ObjectProvider<ConnectionConfigs> configs;
@@ -77,10 +77,11 @@ public class PeerConnections implements ConnectionRemovalParticipant {
   public Added use(String grantId, String slug, String prefix) {
     TeamGrantEntity grant = grants.usable(grantId).orElseThrow(() -> ProblemException.conflict("Not shared",
         "This share can't be used right now: it ended, or this computer is signed out of GateRook Teams."));
-    if (catalogs.of(grant).isEmpty()) {
-      try {
-        sessions.refresh(grantId, FETCH);
-      } catch (PeerUnavailable e) {
+    // What the host shares now: a catalog held from earlier may be behind it.
+    try {
+      sessions.refresh(grantId, FETCH);
+    } catch (PeerUnavailable e) {
+      if (catalogs.of(grant).isEmpty()) {
         throw ProblemException.conflict("Not reachable", e.getMessage() + " The tools of “" + grant.title()
             + "” can be added once their GateRook is online.");
       }
@@ -106,7 +107,7 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     List<String> skipped = all.byName(name).flatMap(c -> source.connector(c.config()))
         .map(PeerEndpointConnector::rejected).orElse(List.of());
     grants.changed();
-    return new Added(name, slug, preview.tools().size(), skipped);
+    return new Added(name, slug, preview.tools().size(), skipped, List.copyOf(preview.warnings()));
   }
 
   /** The grant's connection, made now: its settings name the grant, its tools come under {@code prefix}. */

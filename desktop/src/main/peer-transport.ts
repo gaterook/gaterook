@@ -15,7 +15,7 @@ import { signRequest } from '@gaterook/broker';
 import { callCore } from './core-client.ts';
 import type { CoreEndpoint } from './proxy.ts';
 import { SseParser } from './sse.ts';
-import { FINGERPRINT, iceServers, MAX_FRAME, MAX_SESSIONS, SESSION_ID, signalPayload, type TransportCommand }
+import { closeCode, FINGERPRINT, iceServers, MAX_FRAME, MAX_SESSIONS, SESSION_ID, signalPayload, type TransportCommand }
   from '../transport/protocol.ts';
 
 /** The renderer as the pump uses it. */
@@ -45,6 +45,8 @@ export interface PeerTransportOptions {
   readonly silenceMs?: number;
   /** How long the renderer stays after its last session closed. */
   readonly idleMs?: number;
+  /** How long a new renderer has to say that it listens before it is given up. */
+  readonly readyMs?: number;
   readonly instance?: () => string;
 }
 
@@ -53,6 +55,10 @@ const BATCH_MESSAGES = 64;
 const BATCH_BYTES = 1024 * 1024;
 /** Reports that wait for the core: more than this and the run is given up. */
 const MAX_WAITING_BYTES = 64 * 1024 * 1024;
+/** What one session's reports may hold of that: past it, that session alone is closed. */
+const MAX_SESSION_WAITING_BYTES = 16 * 1024 * 1024;
+/** Signals one session's renderer may report: an offer or an answer and its candidates are a handful. */
+const MAX_SESSION_SIGNALS = 128;
 /** Commands that wait for a renderer that is still loading. */
 const MAX_PENDING = 2048;
 
@@ -69,12 +75,14 @@ export class PeerTransportPump {
   /** The run whose stream is open, as the core knows it. */
   private instance: string | null = null;
   private failures = 0;
-  private readonly sessions = new Set<string>();
+  /** The sessions of this run, each with what its reports hold in the queue and how many signals it reported. */
+  private readonly sessions = new Map<string, { waiting: number; signals: number }>();
+  private readyTimer: NodeJS.Timeout | null = null;
   private page: TransportPage | null = null;
   private pageNumber = 0;
   private pageReady = false;
   private pending: TransportCommand[] = [];
-  private reports: { message: Report; size: number }[] = [];
+  private reports: { message: Report; size: number; session: string }[] = [];
   private waitingBytes = 0;
   private posting = false;
 
@@ -239,10 +247,10 @@ export class PeerTransportPump {
         const role = c['role'];
         if (this.sessions.has(session) || (role !== 'initiator' && role !== 'responder')) return;
         if (this.sessions.size >= MAX_SESSIONS) {
-          this.enqueue({ t: 'closed', session, reason: 'This computer carries as many team connections as it will' }, 0);
+          this.enqueue({ t: 'closed', session, reason: 'limit' }, 0, session);
           return;
         }
-        this.sessions.add(session);
+        this.sessions.set(session, { waiting: 0, signals: 0 });
         this.toPage({ t: 'open', session, role, relayOnly: c['relayOnly'] === true, iceServers: iceServers(c['iceServers']) });
         break;
       }
@@ -261,7 +269,8 @@ export class PeerTransportPump {
       }
       case 'close':
         if (this.sessions.delete(session)) {
-          this.toPage({ t: 'close', session, reason: typeof c['reason'] === 'string' ? c['reason'].slice(0, 200) : '' });
+          // Why the core closed it stays with the core: the renderer has no use for it.
+          this.toPage({ t: 'close', session });
           this.idleSoon();
         }
         break;
@@ -278,6 +287,15 @@ export class PeerTransportPump {
     if (!this.page) {
       const number = ++this.pageNumber;
       this.pageReady = false;
+      // A page whose script never says that it listens holds every session that waits for it.
+      this.readyTimer = setTimeout(() => {
+        this.readyTimer = null;
+        if (number === this.pageNumber && this.page && !this.pageReady) {
+          this.closePage();
+          this.restart('the transport page didn\'t start');
+        }
+      }, this.options.readyMs ?? 15_000);
+      this.readyTimer.unref?.();
       try {
         this.page = this.options.openPage({
           ready: () => {
@@ -307,6 +325,8 @@ export class PeerTransportPump {
 
   private pageIsReady(): void {
     this.pageReady = true;
+    if (this.readyTimer) clearTimeout(this.readyTimer);
+    this.readyTimer = null;
     for (const command of this.pending.splice(0)) this.page?.send(command);
     this.idleSoon();
   }
@@ -316,6 +336,8 @@ export class PeerTransportPump {
     this.pageReady = false;
     this.pending = [];
     this.pageNumber++;
+    if (this.readyTimer) clearTimeout(this.readyTimer);
+    this.readyTimer = null;
     if (this.sessions.size > 0) this.restart(`the transport page stopped (${reason.slice(0, 60)})`);
   }
 
@@ -324,6 +346,8 @@ export class PeerTransportPump {
     this.page = null;
     this.pageReady = false;
     this.pageNumber++;
+    if (this.readyTimer) clearTimeout(this.readyTimer);
+    this.readyTimer = null;
     try {
       page?.destroy();
     } catch {
@@ -347,11 +371,14 @@ export class PeerTransportPump {
     if (typeof raw !== 'object' || raw === null) return;
     const r = raw as Record<string, unknown>;
     const session = r['session'];
-    if (typeof session !== 'string' || !this.sessions.has(session)) return;
+    const known = typeof session === 'string' ? this.sessions.get(session) : undefined;
+    if (typeof session !== 'string' || !known) return;
     switch (r['t']) {
       case 'signal': {
         const payload = signalPayload(r['payload']);
-        if (payload) this.enqueue({ t: 'signal', session, payload }, JSON.stringify(payload).length);
+        if (payload && ++known.signals <= MAX_SESSION_SIGNALS) {
+          this.enqueue({ t: 'signal', session, payload }, JSON.stringify(payload).length, session);
+        }
         break;
       }
       case 'open': {
@@ -359,7 +386,7 @@ export class PeerTransportPump {
         const remote = r['remoteDtls'];
         if (typeof local === 'string' && typeof remote === 'string' && FINGERPRINT.test(local) && FINGERPRINT.test(remote)) {
           // Anything but a plain "no" counts as relayed: the core then replaces the session before the relay stops.
-          this.enqueue({ t: 'open', session, localDtls: local, remoteDtls: remote, relayed: r['relayed'] !== false }, 0);
+          this.enqueue({ t: 'open', session, localDtls: local, remoteDtls: remote, relayed: r['relayed'] !== false }, 0, session);
         }
         break;
       }
@@ -367,12 +394,13 @@ export class PeerTransportPump {
         const data = r['data'];
         if (!ArrayBuffer.isView(data) || data.byteLength === 0 || data.byteLength > MAX_FRAME) return;
         const text = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('base64');
-        this.enqueue({ t: 'frame', session, data: text }, text.length);
+        this.enqueue({ t: 'frame', session, data: text }, text.length, session);
         break;
       }
       case 'closed':
         this.sessions.delete(session);
-        this.enqueue({ t: 'closed', session, reason: typeof r['reason'] === 'string' ? r['reason'].slice(0, 200) : '' }, 0);
+        // A code, never the renderer's own words: the core says why in its own.
+        this.enqueue({ t: 'closed', session, reason: closeCode(r['reason']) }, 0, session);
         this.idleSoon();
         break;
       default:
@@ -380,16 +408,36 @@ export class PeerTransportPump {
     }
   }
 
-  private enqueue(message: Report, size: number): void {
+  private enqueue(message: Report, size: number, session: string): void {
     if (this.instance === null) return;
     const weight = size + 200;
-    this.reports.push({ message, size: weight });
+    this.reports.push({ message, size: weight, session });
     this.waitingBytes += weight;
+    const own = this.sessions.get(session);
+    if (own) {
+      own.waiting += weight;
+      if (own.waiting > MAX_SESSION_WAITING_BYTES) {
+        // One session sends faster than the core takes it: that one goes, the others stay.
+        this.dropSession(session);
+        return;
+      }
+    }
     if (this.waitingBytes > MAX_WAITING_BYTES) {
       this.restart('the core didn\'t keep up');
       return;
     }
     void this.flush();
+  }
+
+  /** Closes one session whose reports pile up: what waited of it is dropped, and both sides are told. */
+  private dropSession(session: string): void {
+    this.sessions.delete(session);
+    const kept = this.reports.filter((r) => r.session !== session);
+    this.waitingBytes -= this.reports.reduce((n, r) => n + (r.session === session ? r.size : 0), 0);
+    this.reports = kept;
+    this.toPage({ t: 'close', session });
+    this.enqueue({ t: 'closed', session, reason: 'stuck' }, 0, session);
+    this.idleSoon();
   }
 
   /** One report at a time, each with the messages that waited, in the order the renderer made them. */
@@ -403,10 +451,12 @@ export class PeerTransportPump {
         const batch: Report[] = [];
         let bytes = 0;
         while (this.reports.length > 0 && batch.length < BATCH_MESSAGES && (batch.length === 0 || bytes < BATCH_BYTES)) {
-          const next = this.reports.shift() as { message: Report; size: number };
+          const next = this.reports.shift() as { message: Report; size: number; session: string };
           batch.push(next.message);
           bytes += next.size;
           this.waitingBytes -= next.size;
+          const own = this.sessions.get(next.session);
+          if (own) own.waiting -= next.size;
         }
         let problem: string | null = null;
         try {

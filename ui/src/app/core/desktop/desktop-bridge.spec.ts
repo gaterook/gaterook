@@ -24,6 +24,10 @@ describe('DesktopBridge: incoming connections', () => {
     let answer: unknown = { state: 'not-asked', system: 'macos', more: 'ignored' };
     const b = bridge({ platform: 'darwin', incomingConnections: () => Promise.resolve(answer) });
     expect(await b.incomingConnections()).toEqual({ state: 'not-asked', system: 'macos' });
+    answer = { state: 'blocked', system: 'macos', program: 'GateRook Helper' };
+    expect(await b.incomingConnections()).toEqual({ state: 'blocked', system: 'macos', program: 'GateRook Helper' });
+    answer = { state: 'blocked', system: 'macos', program: '/Applications/<b>x</b>' };
+    expect(await b.incomingConnections()).toEqual({ state: 'blocked', system: 'macos' });
     answer = { state: 'unknown', system: 'windows' };
     expect(await b.incomingConnections()).toEqual({ state: 'unknown', system: 'windows' });
     answer = { state: 'allowed', system: 'linux' };

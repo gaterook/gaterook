@@ -73,8 +73,8 @@ public class ReceivedShares {
    */
   public record Offer(String invitation, String share, String title, String mode, String env, String org,
       String team, String host, String hostName, boolean external, String device, String offer,
-      String securityCode, String address, String access, String approvals, String updates, Instant expiresAt,
-      String problem) {}
+      String certificate, String securityCode, String address, String access, String approvals, String updates,
+      Instant expiresAt, String problem) {}
 
   /**
    * A share this home asked for or received.
@@ -94,7 +94,7 @@ public class ReceivedShares {
       List<String> endpoints, boolean connected) {}
 
   /** What adding a received share to an endpoint did: its connection, how many tools it brought, what it left out. */
-  public record Added(String connection, String endpoint, int tools, List<String> skipped) {}
+  public record Added(String connection, String endpoint, int tools, List<String> skipped, List<String> warnings) {}
 
   private static final Logger log = LoggerFactory.getLogger(ReceivedShares.class);
   /** What an offer says (docs/teams.md §6); an offer with anything else is shown as one this version can't read. */
@@ -134,6 +134,11 @@ public class ReceivedShares {
   private final SecureRandom random = new SecureRandom();
   /** Why an approval the Team Service delivered wasn't taken, by request: shown instead of waiting forever. */
   private final Map<String, String> refused = new ConcurrentHashMap<>();
+  /**
+   * Requests the Team Service says were declined. Its word, so a label only: nothing is stored on it, and an approval
+   * that comes all the same is taken.
+   */
+  private final Map<String, String> declinedBy = new ConcurrentHashMap<>();
   private volatile Instant syncedAt = Instant.EPOCH;
   /**
    * One change of a request's row at a time: an approval is taken by whoever looks first (the page, or the Team
@@ -195,12 +200,14 @@ public class ReceivedShares {
    * device signs the request and sends it with the certificate of that confirmation. The host's device is pinned at
    * that moment, as the person was shown it.
    *
-   * @param device the host's device the person was shown ({@link Offer#device})
-   * @param offer  the offer the person was shown ({@link Offer#offer})
+   * @param device          the host's device the person was shown ({@link Offer#device})
+   * @param offer           the offer the person was shown ({@link Offer#offer})
+   * @param certificateHash the host's certificate the person was shown ({@link Offer#certificate}): who holds the
+   *                        device
    * @return the confirmation to open in the browser, as a sign-in is
    * @throws ProblemException 409 when the offer now comes from another device or says something else
    */
-  public Teams.SignIn accept(String invitationId, String device, String offer) {
+  public Teams.SignIn accept(String invitationId, String device, String offer, String certificateHash) {
     if (!accounts.active()) {
       throw ProblemException.conflict("Signed out", "Sign in to GateRook Teams first.");
     }
@@ -215,8 +222,9 @@ public class ReceivedShares {
     if (problem != null) {
       throw ProblemException.conflict("Can't accept", problem);
     }
-    if (device == null || offer == null || !device.equals(checked.hostDevice())
-        || !offer.equals(hash(checked.offer().jws()))) {
+    // What the person was shown: the device, the offer, and the certificate that says who holds the device.
+    if (device == null || offer == null || certificateHash == null || !device.equals(checked.hostDevice())
+        || !offer.equals(hash(checked.offer().jws())) || !certificateHash.equals(checked.certificateHash())) {
       throw ProblemException.conflict("Changed meanwhile", "This share changed while you were looking at it. Look "
           + "at it again, then accept.");
     }
@@ -261,7 +269,8 @@ public class ReceivedShares {
           || TeamRequestEntity.WITHDRAWN.equals(r.state())) {
         continue;
       }
-      String state = switch (r.state()) {
+      String state = TeamRequestEntity.PENDING.equals(r.state()) && declinedBy.containsKey(r.id()) ? "denied"
+          : switch (r.state()) {
         case TeamRequestEntity.DENIED -> "denied";
         case TeamRequestEntity.FAILED, TeamRequestEntity.SENDING -> "failed";
         default -> now.isBefore(r.createdAt().plus(REQUEST_LIFETIME)) ? "waiting" : "unanswered";
@@ -329,6 +338,7 @@ public class ReceivedShares {
         try {
           take(row.get(), g.get("approval").stringValue(), key.id(), account);
           refused.remove(requestId);
+          declinedBy.remove(requestId);
           taken++;
         } catch (ProtocolException | IllegalArgumentException e) {
           log.warn("An approval of request {} wasn't taken: {}", requestId, e.getMessage());
@@ -346,23 +356,14 @@ public class ReceivedShares {
 
   /** The Team Service says a request of this device was denied or lapsed: it stops waiting. */
   public void decided(String requestId, String state) {
-    if (!"denied".equals(state)) {
-      return;
+    // A label: the request still waits here, and a signed approval that comes all the same is taken.
+    if ("denied".equals(state) && requests.request(requestId).filter(r -> TeamRequestEntity.PENDING.equals(r.state()))
+        .isPresent() && declinedBy.size() < 1000) {
+      declinedBy.put(requestId, state);
+      changed();
     }
-    rows.lock();
-    try {
-      Optional<TeamRequestEntity> row = requests.request(requestId)
-          .filter(r -> TeamRequestEntity.PENDING.equals(r.state()));
-      if (row.isEmpty()) {
-        return;
-      }
-      row.get().state(TeamRequestEntity.DENIED, clock.instant().truncatedTo(ChronoUnit.SECONDS));
-      requests.save(row.get());
-    } finally {
-      rows.unlock();
-    }
-    changed();
   }
+
 
   /** Forgets a request that ended without a grant, or takes back one that still waits. */
   public void dismiss(String requestId) {
@@ -384,6 +385,7 @@ public class ReceivedShares {
       rows.unlock();
     }
     refused.remove(requestId);
+    declinedBy.remove(requestId);
     changed();
   }
 
@@ -399,7 +401,7 @@ public class ReceivedShares {
           "/endpoint");
     }
     PeerConnections.Added added = peers.use(grantId, endpoint, prefix);
-    return new Added(added.connection(), added.endpoint(), added.tools(), added.skipped());
+    return new Added(added.connection(), added.endpoint(), added.tools(), added.skipped(), added.warnings());
   }
 
   /**
@@ -576,7 +578,8 @@ public class ReceivedShares {
       String device = accounts.key().id();
       return new Offer(id, shareId, o.get("title").asString(), o.get("mode").asString(), o.get("env").asString(),
           c.offer().org(), c.offer().team(), c.hostAddress(), clip(c.host().name(), 200),
-          outside(c.host()), c.hostDevice(), hash(c.offer().jws()), code(device, c.hostDevice()), c.address(),
+          outside(c.host()), c.hostDevice(), hash(c.offer().jws()), c.certificateHash(), code(device,
+          c.hostDevice()), c.address(),
           o.get("access").asString(), o.get("approvals").asString(), o.get("updates").asString(),
           Instant.ofEpochSecond(o.get("expiresAt").asLong()), problem(c));
     } catch (ProtocolException | IllegalArgumentException e) {
@@ -591,7 +594,7 @@ public class ReceivedShares {
 
   /** A share that didn't verify: nothing the Team Service says about it is shown as a fact. */
   private static Offer unverified(String invitation, String share, JsonNode view, String address, String problem) {
-    return new Offer(invitation, share, null, null, null, null, null, null, null, true, null, null, null,
+    return new Offer(invitation, share, null, null, null, null, null, null, null, true, null, null, null, null,
         address, null, null, null, time(view.path("expiresAt").asString("")), problem);
   }
 
@@ -661,6 +664,11 @@ public class ReceivedShares {
     }
     if (c.hostDevice().equals(deviceId())) {
       return "This computer shares it itself.";
+    }
+    String mine = accounts.current().map(TeamAccounts.Account::email).orElse(null);
+    if (c.address() == null || mine == null || !Addresses.same(c.address(), mine)) {
+      return "This share was offered to " + (c.address() == null ? "another address" : c.address())
+          + ", and you are signed in as " + (mine == null ? "an account without an address" : mine) + ".";
     }
     return null;
   }

@@ -21,6 +21,8 @@ export interface IncomingStatus {
   readonly state: IncomingState;
   /** Whose question it is: the words the page uses depend on it. */
   readonly system: 'macos' | 'windows' | 'other';
+  /** The name under which the system's firewall lists this app ("GateRook Helper"), where it lists it by one. */
+  readonly program?: string;
 }
 
 export interface IncomingAnswer extends IncomingStatus {
@@ -103,34 +105,58 @@ export interface IncomingOptions {
   readonly probeTimeoutMs?: number;
 }
 
+/** How long one reading of the system's state answers the page: a page that asks in a loop starts no process each time. */
+const STATUS_KEPT_MS = 1000;
+/** The least time between two "allow" requests: each may open a window of the system's. */
+const ALLOW_EVERY_MS = 3000;
+
 export class IncomingConnections {
   private readonly o: IncomingOptions;
   private probing: Promise<boolean> | null = null;
+  private kept: { readonly at: number; readonly status: Promise<IncomingStatus> } | null = null;
+  private lastAllow: { readonly at: number; readonly answer: Promise<IncomingAnswer> } | null = null;
 
   constructor(options: IncomingOptions) {
     this.o = options;
   }
 
-  async status(): Promise<IncomingStatus> {
+  /** What the system says now; asked again at most once a second. */
+  status(): Promise<IncomingStatus> {
+    const now = Date.now();
+    if (!this.kept || now - this.kept.at > STATUS_KEPT_MS) this.kept = { at: now, status: this.read() };
+    return this.kept.status;
+  }
+
+  private async read(): Promise<IncomingStatus> {
     if (this.o.platform === 'darwin') {
-      return { state: await macIncoming(this.o.run ?? runFile, macHelperApp(realPath(this.o.execPath)), this.o.packaged),
-        system: 'macos' };
+      const helper = macHelperApp(realPath(this.o.execPath));
+      const program = helper ? /([^/]+)\.app$/.exec(helper)?.[1] : undefined;
+      return { state: await macIncoming(this.o.run ?? runFile, helper, this.o.packaged), system: 'macos',
+        ...(program ? { program } : {}) };
     }
     // Windows asks in its own window the first time and says nothing afterwards that a program may read without
     // more rights. Elsewhere no system asks per program.
     return this.o.platform === 'win32' ? { state: 'unknown', system: 'windows' } : { state: 'allowed', system: 'other' };
   }
 
-  /** The person chose "Allow incoming connections". */
-  async allow(): Promise<IncomingAnswer> {
-    const before = await this.status();
+  /** The person chose "Allow incoming connections". A second request within a few seconds gets the first one's answer. */
+  allow(): Promise<IncomingAnswer> {
+    const now = Date.now();
+    if (!this.lastAllow || now - this.lastAllow.at > ALLOW_EVERY_MS) {
+      this.lastAllow = { at: now, answer: this.ask() };
+    }
+    return this.lastAllow.answer;
+  }
+
+  private async ask(): Promise<IncomingAnswer> {
+    const before = await this.read();
     if (before.state === 'blocked' && before.system === 'macos') {
       // macOS asks once per program: after a refusal only its settings change the answer.
       await this.o.openExternal(MAC_FIREWALL_SETTINGS);
       return { ...before, asked: false, settings: true };
     }
     const asked = await (this.probing ??= this.probe().finally(() => (this.probing = null)));
-    return { ...(await this.status()), asked, settings: false };
+    return { ...(await this.read()), asked, settings: false };
   }
 
   /** A transport page opens the sockets of a session's start for a moment: the system asks now if it wants to. */

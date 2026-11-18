@@ -216,9 +216,13 @@ export interface ShareOffer {
   readonly hostName: string | null;
   /** The host isn't of the person's own work domain or tenant. */
   readonly external: boolean;
-  /** The host's device and the offer's hash: accepting names both, so what was shown is what is accepted. */
+  /**
+   * The host's device, the offer's hash and the host's certificate: accepting names all three, so what was shown is
+   * what is accepted.
+   */
   readonly device: string | null;
   readonly offer: string | null;
+  readonly certificate: string | null;
   readonly securityCode: string | null;
   /** `ask`: the host is asked before each use. */
   readonly access: string | null;
@@ -266,6 +270,8 @@ export interface AddedShare {
   readonly tools: number;
   /** Tools of the share that couldn't be offered here, each with why. */
   readonly skipped: readonly string[];
+  /** What adding them warns of (production, external tools). Absent on older cores. */
+  readonly warnings?: readonly string[];
 }
 
 /** `GET /api/teams/inbox`: everything that waits for the person's decision. */
@@ -456,7 +462,7 @@ export class TeamsApi {
    */
   acceptOffer(o: ShareOffer): Promise<TeamSignIn> {
     return this.api.post<TeamSignIn>(`/api/teams/invitations/${encodeURIComponent(o.invitation)}/acceptance`,
-      { device: o.device, offer: o.offer });
+      { device: o.device, offer: o.offer, certificate: o.certificate });
   }
 
   declineOffer(invitation: string): Promise<void> {

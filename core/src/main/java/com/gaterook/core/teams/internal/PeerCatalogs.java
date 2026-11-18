@@ -39,6 +39,8 @@ import tools.jackson.databind.node.ObjectNode;
 @Component
 public class PeerCatalogs {
 
+  private final Map<String, Object> locks = new java.util.concurrent.ConcurrentHashMap<>();
+
   /** Largest catalog body: far more tools than an endpoint publishes. */
   static final int MAX_BODY = 2 * 1024 * 1024;
   /** Tools one catalog brings; more are refused whole, like a list cut short on the host. */
@@ -104,6 +106,13 @@ public class PeerCatalogs {
    * @throws ProtocolException when the catalog doesn't verify; the one this home holds stays
    */
   public boolean take(TeamGrantEntity grant, JsonNode message) {
+    // Two calls that fetched at once store one after the other: the row's version settles between them.
+    synchronized (locks.computeIfAbsent(grant.id(), k -> new Object())) {
+      return takeNow(grant, message);
+    }
+  }
+
+  private boolean takeNow(TeamGrantEntity grant, JsonNode message) {
     if (message == null || !"catalog".equals(message.path("t").asString(""))) {
       throw new ProtocolException("malformed", "The host sent no catalog");
     }
@@ -129,6 +138,10 @@ public class PeerCatalogs {
     Optional<TeamCatalogEntity> held = store.catalog(grant.id());
     if (held.isPresent() && version < held.get().shareVersion()) {
       throw new ProtocolException("stale", "The catalog is older than the one this computer holds");
+    }
+    if (held.isPresent() && statement.issuedAt().isBefore(held.get().statementIat().minus(Statements.CLOCK_SKEW))) {
+      // An older statement never replaces a newer one, whatever version it names.
+      throw new ProtocolException("stale", "The catalog was signed before the one this computer holds");
     }
     // Read before it is stored: a body this home can't use never replaces one it can.
     Catalog catalog = parse(grant, body, hash, version, now);
@@ -173,6 +186,7 @@ public class PeerCatalogs {
   /** Forgets the catalog of a grant that ended. */
   public void forget(String grantId) {
     parsed.remove(grantId);
+    locks.remove(grantId);
     store.deleteCatalog(grantId);
   }
 

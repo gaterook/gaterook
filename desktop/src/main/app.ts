@@ -826,7 +826,11 @@ export class Desktop {
     handle(IPC.teamAction, (action) =>
       runTeamAction(this.supervisor.endpoint(), (reason) => this.verification.verify(reason), action));
     handle(IPC.incomingConnections, () => this.incoming.status());
-    handle(IPC.allowIncomingConnections, () => this.incoming.allow());
+    handle(IPC.allowIncomingConnections, () => {
+      // It may bring up a window of the operating system: only for someone who is at GateRook's own window.
+      if (!this.window?.win.isFocused()) throw new Error('Choose this from the GateRook window.');
+      return this.incoming.allow();
+    });
     handle(IPC.openClientConfig, (id) => openClientConfig(files, id));
     handle(IPC.reveal, (kind) => reveal(files, kind));
     handle(IPC.applyGeneral, (raw) => {

@@ -218,8 +218,8 @@ class PeerEndpointIT {
       ObjectNode params = request.putObject("params").put("name", "sql_execute");
       params.putObject("arguments").put("connection", "stage-db").put("sql", "delete from stale");
       params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion", "2026-07-28");
-      assertThat(bob.bean(RemoteSessions.class).request(grant, stale, java.time.Duration.ofSeconds(10))
-          .path("code").asString()).isEqualTo("terms-changed");
+      assertThatThrownBy(() -> bob.bean(RemoteSessions.class).request(grant, stale, java.time.Duration.ofSeconds(10)))
+          .isInstanceOfSatisfying(PeerUnavailable.class, e -> assertThat(e.code()).isEqualTo("terms-changed"));
       assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 2);
     }
   }

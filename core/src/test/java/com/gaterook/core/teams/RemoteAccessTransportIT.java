@@ -88,6 +88,16 @@ class RemoteAccessTransportIT {
       }
       assertThat(received.list().get(0).connected()).isTrue();
       assertThat(host.bean(Shares.class).list().get(0).grants().get(0).sessions()).isEqualTo(1);
+      // Each side knows the channel it holds: whose grant, which side it is, and which path it took.
+      assertThat(bob.bean(PeerTransport.class).channels()).singleElement().satisfies(c -> {
+        assertThat(c.grant()).isEqualTo(grant.id());
+        assertThat(c.role()).isEqualTo("recipient");
+        assertThat(c.relayed()).isFalse();
+      });
+      assertThat(host.bean(PeerTransport.class).channels()).singleElement().satisfies(c -> {
+        assertThat(c.grant()).isEqualTo(grant.id());
+        assertThat(c.role()).isEqualTo("host");
+      });
 
       // Revocation: the host's own table decides at once and its session closes. The signed statement reaches the
       // recipient through the Team Service, which verifies it against the device it pinned: the share ends there
@@ -99,6 +109,8 @@ class RemoteAccessTransportIT {
       TestCore.await(() -> bob.jdbc().queryForObject("select count(*) from connection where type = 'peer-endpoint'",
           Integer.class) == 0, "the share's connection to go");
       assertThat(bob.jdbc().queryForObject("select count(*) from team_catalog", Integer.class)).isZero();
+      TestCore.await(() -> bob.bean(PeerTransport.class).channels().isEmpty()
+          && host.bean(PeerTransport.class).channels().isEmpty(), "both channels to close");
       PlaygroundService.CallResult after = bob.bean(PlaygroundService.class).call("my-dev", "stage_sql_query",
           TeamsJson.object().put("host_connection", "stage-db").put("sql", "select 2"), PlaygroundService.LEGACY);
       assertThat(after.isError()).as("nothing runs after the revocation").isTrue();

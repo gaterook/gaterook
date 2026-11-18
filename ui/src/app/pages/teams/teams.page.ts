@@ -203,8 +203,12 @@ export class TeamsPage {
   /** A confirmation is open in the desktop's prompt: nothing else that gives access starts meanwhile. */
   protected readonly prompting = signal(false);
   protected readonly problem = signal<string | null>(null);
-  /** The offer being accepted: its confirmation is open in the browser. */
-  protected readonly accepting = signal<{ readonly id: string; readonly offer: ShareOffer } | null>(null);
+  /** The offer being accepted, as the store keeps it: its confirmation is open in the browser, page or no page. */
+  protected readonly accepting = computed(() => {
+    const flow = this.teams.confirmation();
+    const about = this.teams.confirmationFor();
+    return flow && about ? { id: flow.id, title: about.title, host: about.host } : null;
+  });
   /** What the system says about incoming connections; null in a browser tab or when it doesn't say. */
   protected readonly incoming = signal<IncomingConnections | null>(null);
   /** What choosing "Allow incoming connections" led to, in a line under the notice. */
@@ -370,7 +374,6 @@ export class TeamsPage {
         this.proxies.set([]);
         this.shares.set([]);
         this.received.set([]);
-        this.accepting.set(null);
         this.devices.set([]);
         this.proxyRoles.set([]);
         this.relayed.set([]);
@@ -688,10 +691,8 @@ export class TeamsPage {
     this.problem.set(null);
     try {
       const flow = await this.api.acceptOffer(o);
-      this.accepting.set({ id: flow.id, offer: o });
-      await this.teams.confirmInBrowser(flow);
+      await this.teams.confirmInBrowser(flow, { title: o.title, host: this.hostOf(o) });
     } catch (e) {
-      this.accepting.set(null);
       this.problem.set(text(e));
     } finally {
       this.busy.set(null);
@@ -699,7 +700,6 @@ export class TeamsPage {
   }
 
   protected async cancelAccept(): Promise<void> {
-    this.accepting.set(null);
     await this.teams.cancelConfirmation();
   }
 
@@ -711,12 +711,12 @@ export class TeamsPage {
     }
   }
 
-  private async afterConfirmation(ended: { readonly id: string; readonly state: string; readonly message: string | null }): Promise<void> {
-    const mine = this.accepting();
-    if (!mine || mine.id !== ended.id) return;
-    this.accepting.set(null);
+  private async afterConfirmation(ended: { readonly id: string; readonly state: string; readonly message: string | null;
+    readonly about: { readonly title: string; readonly host: string } | null }): Promise<void> {
+    const about = ended.about;
+    if (!about) return;
     if (ended.state === 'confirmed') {
-      this.toasts.show({ tone: 'success', title: `You asked to use “${mine.offer.title}”`, body: `${this.hostOf(mine.offer)} approves it on their computer. Until then it waits under Shared with me.` });
+      this.toasts.show({ tone: 'success', title: `You asked to use “${about.title}”`, body: `${about.host} approves it on their computer. Until then it waits under Shared with me.` });
     } else if (ended.state === 'failed') {
       this.problem.set(ended.message ?? 'The request wasn’t sent. Accept the share again.');
     } else if (ended.state === 'expired') {
@@ -757,9 +757,10 @@ export class TeamsPage {
     await this.inDialog(this.useDialog(), 'use', async () => {
       const added = await this.api.useReceived(r.id, endpoint, prefix);
       const count = added.tools === 1 ? '1 tool' : `${added.tools} tools`;
+      const warning = added.warnings?.[0];
       this.toasts.show({
-        tone: 'success', title: `${count} of “${r.title}” ${added.tools === 1 ? 'is' : 'are'} in ${added.endpoint}`,
-        body: added.skipped.length > 0 ? `${added.skipped.length === 1 ? '1 tool' : added.skipped.length + ' tools'} couldn’t be offered here: ${added.skipped[0]}` : `Calls run on ${this.hostOf(r)}’s computer, under their rules.`,
+        tone: warning ? 'warning' : 'success', title: `${count} of “${r.title}” ${added.tools === 1 ? 'is' : 'are'} in ${added.endpoint}`,
+        body: warning ? warning : added.skipped.length > 0 ? `${added.skipped.length === 1 ? '1 tool' : added.skipped.length + ' tools'} couldn’t be offered here: ${added.skipped[0]}` : `Calls run on ${this.hostOf(r)}’s computer, under their rules.`,
       });
       await this.reloadReceived();
     });
@@ -812,7 +813,7 @@ export class TeamsPage {
       this.incoming.set(answer);
       if (answer.state !== 'allowed') {
         this.incomingNote.set(answer.settings
-          ? 'Your firewall settings are open. Allow incoming connections for GateRook Helper there.'
+          ? `Your firewall settings are open. Allow incoming connections for ${answer.program ?? 'GateRook Helper'} there.`
           : answer.asked
             ? 'If your system has a question about GateRook, it is asking now. Choose Allow in its window.'
             : 'GateRook couldn’t open a connection to ask with. Try again.');

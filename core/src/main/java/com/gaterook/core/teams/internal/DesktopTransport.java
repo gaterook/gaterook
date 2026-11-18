@@ -9,7 +9,8 @@ import java.util.Base64;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.LinkedBlockingDeque;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
@@ -41,6 +42,18 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
   static final int MAX_CHANNELS = 32;
   /** Bytes that may wait for the desktop on one channel before the channel is given up as stuck. */
   static final long MAX_WAITING_BYTES = 16L * 1024 * 1024;
+  /** Signals one channel's transport may report: an offer or an answer and its candidates are a handful. */
+  static final int MAX_SIGNALS = 200;
+  /**
+   * Why a channel closed, by the transport's code, in the core's own words: nothing the renderer, the other computer
+   * or the signaling writes reaches a person or an agent.
+   */
+  private static final Map<String, String> CLOSED = Map.of(
+      "lost", "The connection to the other computer was lost",
+      "failed", "The connection couldn't be set up",
+      "protocol", "The other computer sent something that is no session message",
+      "stuck", "The connection didn't keep up",
+      "limit", "This computer carries as many team connections as it will");
   /** The largest message either end may send over a channel: a handshake message or one sealed frame. */
   static final int MAX_MESSAGE = Math.max(Gsp.MAX_HANDSHAKE_BYTES,
       GspSession.HEADER_BYTES + GspSession.MAX_PLAINTEXT + GspSession.TAG_BYTES);
@@ -65,7 +78,9 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
   private record Out(ObjectNode message, Channel channel, int size) {}
 
   private final Map<String, Channel> channels = new ConcurrentHashMap<>();
-  private final LinkedBlockingQueue<Out> outbound = new LinkedBlockingQueue<>();
+  private final LinkedBlockingDeque<Out> outbound = new LinkedBlockingDeque<>();
+  /** Taking the stream and letting it go happen one at a time. */
+  private final Object streamLock = new Object();
   private final AtomicLong readers = new AtomicLong();
   /** The run of the desktop's transport that reads the stream now, or {@code null}. */
   private volatile String instance;
@@ -129,12 +144,15 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
    * @return the reader's number, which {@link #next} and {@link #detach} take
    */
   public long attach(String transportInstance) {
-    long mine = readers.incrementAndGet();
-    closeAll("The desktop's transport started again");
-    outbound.clear();
-    reader = mine;
-    instance = transportInstance;
-    return mine;
+    synchronized (streamLock) {
+      long mine = readers.incrementAndGet();
+      // The reader before this one stops taking commands now: none of this run's can go to it.
+      reader = mine;
+      closeAll("The desktop's transport started again");
+      outbound.clear();
+      instance = transportInstance;
+      return mine;
+    }
   }
 
   /** The next command for reader {@code number}, or empty after {@code timeout}; ends the reader that was replaced. */
@@ -151,6 +169,11 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
       }
       // In short waits: a reader that was replaced, or a core that stops, ends its stream at once.
       out = outbound.poll(Math.min(left, TimeUnit.MILLISECONDS.toNanos(250)), TimeUnit.NANOSECONDS);
+      if (out != null && reader != number) {
+        // Replaced while it waited: the command belongs to the reader that took the stream.
+        outbound.offerFirst(out);
+        throw new IllegalStateException("Another reader took the stream");
+      }
     }
     if (out.channel() != null) {
       out.channel().waiting.addAndGet(-out.size());
@@ -160,10 +183,12 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
 
   /** Reader {@code number} went away: its channels end. */
   public void detach(long number) {
-    if (reader == number) {
-      instance = null;
-      closeAll("The desktop's transport stopped");
-      outbound.clear();
+    synchronized (streamLock) {
+      if (reader == number) {
+        instance = null;
+        closeAll("The desktop's transport stopped");
+        outbound.clear();
+      }
     }
   }
 
@@ -189,6 +214,10 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
         if (!(message.get("payload") instanceof ObjectNode payload)) {
           throw new IllegalArgumentException("A signal carries an object");
         }
+        if (c.signals.incrementAndGet() > MAX_SIGNALS) {
+          c.remoteClosed(CLOSED.get("protocol"));
+          return;
+        }
         c.listener.signal(payload);
       }
       // Anything but a plain "no" counts as relayed: such a session is replaced before the relay stops.
@@ -207,7 +236,8 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
         }
         c.frame(data);
       }
-      case "closed" -> c.remoteClosed(clip(message.path("reason").asString("The connection closed")));
+      case "closed" -> c.remoteClosed(CLOSED.getOrDefault(message.path("reason").asString(""),
+          "The connection closed"));
       default -> throw new IllegalArgumentException("Unknown transport message");
     }
   }
@@ -247,15 +277,13 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
     }
   }
 
-  private static String clip(String s) {
-    return s.length() > 200 ? s.substring(0, 200) : s;
-  }
-
   /** One data channel as the core's sessions use it. */
   private final class Channel implements PeerLink {
     final String session;
     final Listener listener;
+    final AtomicInteger signals = new AtomicInteger();
     private final AtomicLong waiting = new AtomicLong();
+    private volatile String closedReason;
     private final ArrayDeque<byte[]> early = new ArrayDeque<>();
     private volatile Consumer<byte[]> receiver;
     private volatile Consumer<String> closed;
@@ -296,6 +324,11 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
     @Override
     public void onClose(Consumer<String> closed) {
       this.closed = closed;
+      String reason = closedReason;
+      if (done && reason != null) {
+        // It closed before anyone listened: told now, on a thread of its own, since the caller may hold a lock.
+        Thread.ofVirtual().name("peer-channel-closed").start(() -> closed.accept(reason));
+      }
     }
 
     @Override
@@ -304,9 +337,10 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
         return;
       }
       done = true;
+      closedReason = reason;
       channels.remove(session, this);
-      outbound.add(new Out(TeamsJson.object().put("t", "close").put("session", session).put("reason",
-          clip(reason)), null, 0));
+      // Why it closed stays here: the renderer has no use for it.
+      outbound.add(new Out(TeamsJson.object().put("t", "close").put("session", session), null, 0));
       if (!open) {
         listener.failed(reason);
       }
@@ -343,9 +377,9 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
         return;
       }
       done = true;
+      closedReason = reason;
       channels.remove(session, this);
-      outbound.add(new Out(TeamsJson.object().put("t", "close").put("session", session).put("reason",
-          clip(reason)), null, 0));
+      outbound.add(new Out(TeamsJson.object().put("t", "close").put("session", session), null, 0));
       Consumer<String> c = closed;
       if (c != null) {
         try {

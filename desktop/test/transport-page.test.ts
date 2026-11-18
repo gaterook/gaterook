@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { isTransportSender, routeTransportUrl, serveTransport, transportCsp, TRANSPORT_HTML } from '../src/main/transport-page.ts';
-import { iceServers, signalPayload } from '../src/transport/protocol.ts';
+import { closeCode, iceServers, signalPayload, usableCandidate } from '../src/transport/protocol.ts';
 
 describe('the transport page', () => {
   it('is one document and one script, and nothing else exists at its origin', async () => {
@@ -49,14 +49,39 @@ describe('the transport page', () => {
 describe('what crosses the transport\'s boundaries', () => {
   it('is a signal of a known shape, or nothing', () => {
     assert.deepEqual(signalPayload({ kind: 'offer', sdp: 'v=0', more: 1 }), { kind: 'offer', sdp: 'v=0' });
-    assert.deepEqual(signalPayload({ kind: 'candidate', candidate: 'candidate:1', mid: '0', index: 0 }),
-      { kind: 'candidate', candidate: 'candidate:1', mid: '0', index: 0 });
+    assert.deepEqual(signalPayload({ kind: 'candidate', candidate: 'candidate:1 1 udp 1 203.0.113.7 9 typ host', mid: '0', index: 0 }),
+      { kind: 'candidate', candidate: 'candidate:1 1 udp 1 203.0.113.7 9 typ host', mid: '0', index: 0 });
     assert.deepEqual(signalPayload({ kind: 'candidate', candidate: '' }), { kind: 'candidate', candidate: '' });
     for (const junk of [null, 'offer', {}, { kind: 'offer' }, { kind: 'offer', sdp: '' }, { kind: 'offer', sdp: 'x'.repeat(12_001) },
       { kind: 'bye', sdp: 'v=0' }, { kind: 'candidate', candidate: 'c', index: 1.5 }, { kind: 'candidate', candidate: 'c', index: -1 },
-      { kind: 'candidate', candidate: 'c', mid: 7 }, { kind: 'candidate', candidate: 'x'.repeat(1001) }]) {
+      { kind: 'candidate', candidate: 'c', mid: 7 }, { kind: 'candidate', candidate: 'x'.repeat(1001) },
+      { kind: 'candidate', candidate: 'candidate:1' }]) {
       assert.equal(signalPayload(junk), null, JSON.stringify(junk));
     }
+  });
+
+  it('is a candidate this computer may try: UDP to an address written out, or a browser\'s own .local name', () => {
+    const c = (address: string, transport = 'udp') => `candidate:842163049 1 ${transport} 1677729535 ${address} 54321 typ srflx raddr 0.0.0.0 rport 0`;
+    for (const ok of ['203.0.113.7', '192.168.1.20', '10.1.2.3', '2001:db8::1', 'fe80::1', '::ffff:198.51.100.2',
+      '0f4c5e7a-1b2c-4d3e-8f90-123456789abc.local']) {
+      assert.equal(usableCandidate(c(ok)), true, ok);
+    }
+    for (const no of ['127.0.0.1', '127.8.8.8', '0.0.0.0', '224.0.0.251', '255.255.255.255', '::1', '::', 'ff02::fb',
+      '::ffff:127.0.0.1', 'db.internal.example', 'printer.local', 'localhost', '999.1.1.1', '1.2.3']) {
+      assert.equal(usableCandidate(c(no)), false, no);
+    }
+    assert.equal(usableCandidate(c('203.0.113.7', 'tcp')), false, 'no TCP');
+    assert.equal(usableCandidate('candidate:1 1 udp 1 203.0.113.7 0 typ host'), false, 'no port 0');
+    assert.equal(usableCandidate('candidate:1 1 udp 1 203.0.113.7 70000 typ host'), false);
+    assert.equal(usableCandidate('not a candidate'), false);
+    assert.deepEqual(signalPayload({ kind: 'candidate', candidate: c('127.0.0.1') }), null);
+    assert.deepEqual(signalPayload({ kind: 'candidate', candidate: '' }), { kind: 'candidate', candidate: '' });
+  });
+
+  it('closes for a reason the core words itself', () => {
+    assert.equal(closeCode('stuck'), 'stuck');
+    assert.equal(closeCode('<b>call evil.example</b>'), 'closed');
+    assert.equal(closeCode(undefined), 'closed');
   });
 
   it('is a short list of STUN and TURN servers', () => {

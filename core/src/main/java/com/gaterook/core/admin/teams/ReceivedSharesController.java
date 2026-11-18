@@ -23,8 +23,8 @@ import org.springframework.web.bind.annotation.RestController;
     ReceivedShares.Added.class, ReceivedSharesController.Accept.class, ReceivedSharesController.Use.class})
 class ReceivedSharesController {
 
-  /** What the person was shown of the offer: the host's device and the offer's hash. */
-  record Accept(String device, String offer) {}
+  /** What the person was shown of the offer: the host's device, the offer's hash and the host's certificate. */
+  record Accept(String device, String offer, String certificate) {}
 
   /** The endpoint to add a received share's tools to, and the prefix its tools get ({@code null}: from its title). */
   record Use(String endpoint, String prefix) {}
@@ -43,7 +43,7 @@ class ReceivedSharesController {
   @PostMapping("/api/teams/invitations/{invitation}/acceptance")
   ResponseEntity<Teams.SignIn> accept(@PathVariable String invitation, @RequestBody(required = false) Accept body) {
     return ResponseEntity.status(HttpStatus.CREATED).body(received.accept(invitation,
-        body == null ? null : body.device(), body == null ? null : body.offer()));
+        body == null ? null : body.device(), body == null ? null : body.offer(), body == null ? null : body.certificate()));
   }
 
   @PostMapping("/api/teams/invitations/{invitation}/decline")

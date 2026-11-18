@@ -102,9 +102,9 @@ describe('Allow incoming connections', () => {
     const opened: string[] = [];
     const incoming = new IncomingConnections({ platform: 'darwin', execPath: EXEC, packaged: false, run: m.run,
       openPage: () => p.open, openExternal: (url) => (opened.push(url), Promise.resolve()) });
-    assert.deepEqual(await incoming.status(), { state: 'not-asked', system: 'macos' });
+    assert.deepEqual(await incoming.status(), { state: 'not-asked', system: 'macos', program: 'GateRook Helper' });
     const answer = await incoming.allow();
-    assert.deepEqual(answer, { state: 'not-asked', system: 'macos', asked: true, settings: false });
+    assert.deepEqual(answer, { state: 'not-asked', system: 'macos', program: 'GateRook Helper', asked: true, settings: false });
     assert.deepEqual(p.made.map((x) => x.sent), [[{ t: 'probe' }]], 'the transport page opened a session\'s sockets once');
     assert.equal(p.made[0]!.destroyed, true, 'and went again');
     assert.deepEqual(opened, []);
@@ -116,7 +116,8 @@ describe('Allow incoming connections', () => {
     const opened: string[] = [];
     const incoming = new IncomingConnections({ platform: 'darwin', execPath: EXEC, packaged: true, run: m.run,
       openPage: () => p.open, openExternal: (url) => (opened.push(url), Promise.resolve()) });
-    assert.deepEqual(await incoming.allow(), { state: 'blocked', system: 'macos', asked: false, settings: true });
+    assert.deepEqual(await incoming.allow(), { state: 'blocked', system: 'macos', program: 'GateRook Helper', asked: false,
+      settings: true });
     assert.deepEqual(opened, [MAC_FIREWALL_SETTINGS]);
     assert.deepEqual(p.made, [], 'no sockets for a question that can\'t come');
   });

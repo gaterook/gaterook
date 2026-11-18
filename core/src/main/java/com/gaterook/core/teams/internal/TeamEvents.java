@@ -11,7 +11,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -49,6 +48,10 @@ public class TeamEvents implements DisposableBean {
   private static final long QUIET_MILLIS = 120_000;
   private static final long FIRST_PAUSE = 1_000;
   private static final long LONGEST_PAUSE = 60_000;
+  /** A channel that stayed up this long, or brought a message, counts as working: the next pause starts short. */
+  private static final long STABLE_MILLIS = 30_000;
+  /** Messages that may wait for their handlers; a service that sends faster loses the channel and resumes later. */
+  private static final int MAX_WAITING = 256;
 
   /** Reads the service's messages: ordinary JSON, bounded, no member twice. */
   private static final JsonMapper MESSAGES = JsonMapper.builder(JsonFactory.builder()
@@ -59,8 +62,9 @@ public class TeamEvents implements DisposableBean {
   private final TeamAccounts accounts;
   private final Map<String, List<Consumer<JsonNode>>> handlers = new ConcurrentHashMap<>();
   private final List<Runnable> connectedListeners = new CopyOnWriteArrayList<>();
-  private final ExecutorService dispatch = Executors.newSingleThreadExecutor(Thread.ofVirtual()
-      .name("team-events-dispatch").factory());
+  private final ExecutorService dispatch = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+      new java.util.concurrent.ArrayBlockingQueue<>(MAX_WAITING), Thread.ofVirtual().name("team-events-dispatch")
+          .factory());
   private final Object sending = new Object();
   private volatile WebSocket socket;
   private volatile boolean running;
@@ -68,6 +72,8 @@ public class TeamEvents implements DisposableBean {
   private volatile int generation;
   private volatile long lastEventId;
   private volatile long lastHeard;
+  /** A message arrived on the current channel. */
+  private volatile boolean heard;
   private Thread loop;
 
   public TeamEvents(TeamAccounts accounts) {
@@ -116,6 +122,17 @@ public class TeamEvents implements DisposableBean {
   }
 
   /** A sign-in starts the channel anew under the new session; signing out and an ended session stop it. */
+  /**
+   * The master key came back (restored or created while the core was locked): a person signed in before is signed
+   * in again, and the channel starts.
+   */
+  @org.springframework.transaction.event.TransactionalEventListener(fallbackExecution = true)
+  void onMasterKeyChanged(com.gaterook.core.platform.MasterKeyChanged e) {
+    if (!running && accounts.active()) {
+      start();
+    }
+  }
+
   @EventListener
   public void onTeamSessionChanged(TeamSessionChanged e) {
     stop();
@@ -185,10 +202,19 @@ public class TeamEvents implements DisposableBean {
           return;
         }
         socket = ws;
-        lastHeard = System.currentTimeMillis();
-        pause = FIRST_PAUSE;
-        dispatch.execute(() -> connectedListeners.forEach(TeamEvents::quietly));
+        long connectedAt = System.currentTimeMillis();
+        lastHeard = connectedAt;
+        heard = false;
+        try {
+          dispatch.execute(() -> connectedListeners.forEach(TeamEvents::quietly));
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+          ws.abort();
+        }
         awaitClosed(mine, ws, closed);
+        // Only a channel that worked resets the pause: one the service accepts and drops at once is tried less often.
+        if (heard || System.currentTimeMillis() - connectedAt >= STABLE_MILLIS) {
+          pause = FIRST_PAUSE;
+        }
       } catch (TeamServiceClient.Failure f) {
         log.debug("The Team Service's realtime channel isn't up: {}", f.getMessage());
       } catch (RuntimeException e) {
@@ -200,7 +226,8 @@ public class TeamEvents implements DisposableBean {
         }
       }
       try {
-        Thread.sleep(pause + ThreadLocalRandom.current().nextLong(pause / 2 + 1));
+        // Spread over as long again: computers that lost the service together don't come back together.
+        Thread.sleep(pause + ThreadLocalRandom.current().nextLong(pause + 1));
       } catch (InterruptedException e) {
         return;
       }
@@ -264,14 +291,17 @@ public class TeamEvents implements DisposableBean {
       return;
     }
     long id = message.path("id").asLong(0);
+    boolean handled = true;
     for (Consumer<JsonNode> handler : handlers.getOrDefault(type, List.of())) {
       try {
         handler.accept(data);
       } catch (RuntimeException e) {
+        handled = false;
         log.warn("A Team Service event of type {} wasn't handled: {}", type, e.toString());
       }
     }
-    if (id > 0) {
+    // An event a handler failed on isn't acknowledged: the service may send it again.
+    if (id > 0 && handled) {
       lastEventId = Math.max(lastEventId, id);
       try {
         send(TeamsJson.object().put("type", "ack").put("id", id));
@@ -294,6 +324,7 @@ public class TeamEvents implements DisposableBean {
     private final CompletableFuture<Void> closed;
     private StringBuilder parts = new StringBuilder();
     private boolean oversized;
+    private volatile boolean overflowed;
 
     Listener(CompletableFuture<Void> closed) {
       this.closed = closed;
@@ -307,6 +338,11 @@ public class TeamEvents implements DisposableBean {
     @Override
     public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
       lastHeard = System.currentTimeMillis();
+      heard = true;
+      if (overflowed) {
+        // This channel fell behind: nothing more of it is taken, and the next one resumes after the last event taken.
+        return null;
+      }
       if (!oversized && parts.length() + data.length() > MAX_MESSAGE) {
         oversized = true;
         parts = new StringBuilder();
@@ -317,7 +353,15 @@ public class TeamEvents implements DisposableBean {
       if (last) {
         if (!oversized) {
           String text = parts.toString();
-          dispatch.execute(() -> received(text));
+          try {
+            dispatch.execute(() -> received(text));
+          } catch (java.util.concurrent.RejectedExecutionException e) {
+            overflowed = true;
+            log.debug("The Team Service sent more than this computer handles at once; reconnecting");
+            webSocket.abort();
+            closed.complete(null);
+            return null;
+          }
         }
         parts = new StringBuilder();
         oversized = false;

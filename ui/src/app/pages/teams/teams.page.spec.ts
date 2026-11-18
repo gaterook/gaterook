@@ -72,7 +72,7 @@ class FakeEvents {
 
 const OFFER: ShareOffer = {
   invitation: 'inv_stage00000000000000001', share: 'sh_BBBBBBBBBBBBBBBBBBBBBB', title: 'Stage analytics', env: 'stage', host: 'priya@acme.example',
-  hostName: 'Priya Nair', external: false, device: 'dev_priya', offer: 'offer-hash', securityCode: '11111 22222 33333', access: 'anytime',
+  hostName: 'Priya Nair', external: false, device: 'dev_priya', offer: 'offer-hash', certificate: 'cert-hash', securityCode: '11111 22222 33333', access: 'anytime',
   approvals: 'host', expiresAt: '2027-01-10T00:00:00Z', problem: null,
 };
 
@@ -141,7 +141,7 @@ function configure(): void {
     shares: () => Promise.resolve(world.shares),
     received: () => Promise.resolve(world.received),
     acceptOffer: (o) => {
-      calls.push(`accept ${o.invitation} ${o.device} ${o.offer}`);
+      calls.push(`accept ${o.invitation} ${o.device} ${o.offer} ${o.certificate}`);
       const flow: TeamSignIn = { id: 'tsi_confirm00001', state: 'waiting', provider: 'google', message: null, email: null, kind: 'confirm' };
       world.flows[flow.id] = flow;
       return Promise.resolve(flow);
@@ -687,7 +687,7 @@ describe('what a teammate shares with the person', () => {
     const el = await render();
     button(el, 'Accept').click();
     await settle();
-    expect(calls).toEqual(['accept inv_stage00000000000000001 dev_priya offer-hash', 'open tsi_confirm00001']);
+    expect(calls).toEqual(['accept inv_stage00000000000000001 dev_priya offer-hash cert-hash', 'open tsi_confirm00001']);
     expect(el.textContent).toContain('Confirm in your browser that it\'s you');
     expect(button(el, 'Accept').getAttribute('aria-disabled')).toBe('true');
 
@@ -743,7 +743,7 @@ describe('what a teammate shares with the person', () => {
   });
 
   it('an offer that doesn’t verify can only be declined', async () => {
-    world.inbox = inbox({ offers: [{ ...OFFER, securityCode: null, device: null, offer: null, problem: 'This share doesn’t verify: the signature is not the host’s.' }], count: 0 });
+    world.inbox = inbox({ offers: [{ ...OFFER, securityCode: null, device: null, offer: null, certificate: null, problem: 'This share doesn’t verify: the signature is not the host’s.' }], count: 0 });
     const el = await render();
     const waiting = el.querySelector('[aria-label="Waiting for you"]') as HTMLElement;
     expect(waiting.textContent).toContain('A share offered to you can\'t be accepted');
@@ -846,6 +846,22 @@ describe('what a teammate shares with the person', () => {
     expect(el.querySelector('#tm-received-none-title')).not.toBeNull();
   });
 
+  it('a confirmation under way outlives the page: back on Teams, it still shows and can be cancelled', async () => {
+    world.inbox = inbox({ offers: [OFFER], count: 1 });
+    let el = await render();
+    button(el, 'Accept').click();
+    await settle();
+    fixture.destroy();
+    document.body.innerHTML = '';
+    el = await render();
+    expect(el.textContent).toContain('Then this computer asks priya@acme.example for “Stage analytics”');
+    expect(button(el, 'Accept').getAttribute('aria-disabled')).toBe('true');
+    button(el, 'Cancel').click();
+    await settle();
+    expect(calls).toContain('cancel tsi_confirm00001');
+    expect(button(el, 'Accept').getAttribute('aria-disabled')).toBeNull();
+  });
+
   it('reads what was received again when the core says it changed', async () => {
     const el = await render();
     expect(el.querySelector('#tm-received-none-title')).not.toBeNull();
@@ -897,16 +913,16 @@ describe('incoming connections', () => {
   });
 
   it('a refusal the system recorded leads to its settings, since it won’t ask again', async () => {
-    world.incoming = { state: 'blocked', system: 'macos' };
-    world.allow = () => Promise.resolve({ state: 'blocked', system: 'macos', asked: false, settings: true });
+    world.incoming = { state: 'blocked', system: 'macos', program: 'GateRook Dev Helper' };
+    world.allow = () => Promise.resolve({ state: 'blocked', system: 'macos', program: 'GateRook Dev Helper', asked: false, settings: true });
     const el = await render();
     const notice = el.querySelector('#tm-incoming') as HTMLElement;
     expect(notice.textContent).toContain('Your Mac blocks incoming connections to GateRook');
-    expect(notice.textContent).toContain('System Settings › Network › Firewall › Options');
+    expect(notice.textContent).toContain('for GateRook Dev Helper under System Settings › Network › Firewall › Options');
     button(notice, 'Open Firewall settings').click();
     await settle();
     expect(calls).toEqual(['allow incoming']);
-    expect(notice.querySelector('[role="status"]')?.textContent).toContain('Your firewall settings are open');
+    expect(notice.querySelector('[role="status"]')?.textContent).toContain('Your firewall settings are open. Allow incoming connections for GateRook Dev Helper there.');
   });
 
   it('on Windows, which tells no program what it decided, the way back is under Account', async () => {

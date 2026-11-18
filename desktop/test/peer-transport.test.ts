@@ -165,7 +165,7 @@ describe('main\'s peer transport pump', () => {
     // What the page reports reaches the core in the order it was made, under this run's id.
     const page = pages.last().events;
     page.report({ t: 'signal', session: 'ps_one', payload: { kind: 'offer', sdp: 'v=0\r\n' } });
-    page.report({ t: 'signal', session: 'ps_one', payload: { kind: 'candidate', candidate: 'candidate:1 1 udp 1 a.local 9 typ host', mid: '0', index: 0 } });
+    page.report({ t: 'signal', session: 'ps_one', payload: { kind: 'candidate', candidate: 'candidate:1 1 udp 1 192.168.7.2 9 typ host', mid: '0', index: 0 } });
     page.report({ t: 'open', session: 'ps_one', localDtls: PRINT_A, remoteDtls: PRINT_B, relayed: false });
     for (let i = 0; i < 100; i++) page.report({ t: 'frame', session: 'ps_one', data: new Uint8Array(Buffer.from(`frame ${i}`)) });
     await waitFor('the reports', () => core.messages().length === 103);
@@ -180,6 +180,7 @@ describe('main\'s peer transport pump', () => {
     // The core closes the session: the page is told, and goes once nothing needs it.
     core.command({ t: 'close', session: 'ps_one', reason: 'done' });
     await waitFor('the close', () => pages.last().sent.at(-1)?.t === 'close');
+    assert.deepEqual(pages.last().sent.at(-1), { t: 'close', session: 'ps_one' }, 'why the core closed it stays with the core');
     assert.equal(pump.sessionCount(), 0);
     await waitFor('the idle page to go', () => pages.last().destroyed && !pump.hasPage());
     assert.equal(core.runs.length, 1, 'the stream stayed');
@@ -205,6 +206,14 @@ describe('main\'s peer transport pump', () => {
     page.report({ t: 'instance', session: 'ps_one' });
     await sleep(60);
     assert.deepEqual(core.reports, []);
+    // A candidate this computer may not try is no signal, nor one of TCP or a host name to look up.
+    for (const candidate of ['candidate:1 1 udp 2122260223 127.0.0.1 9 typ host', 'candidate:1 1 tcp 2122260223 10.0.0.2 9 typ host tcptype passive',
+      'candidate:1 1 udp 2122260223 db.internal.example 9 typ host', 'candidate:1 1 udp 2122260223 0.0.0.0 9 typ host',
+      'candidate:1 1 udp 2122260223 ::1 9 typ host', 'candidate:1 1 udp 2122260223 224.0.0.1 9 typ host']) {
+      page.report({ t: 'signal', session: 'ps_one', payload: { kind: 'candidate', candidate } });
+    }
+    await sleep(60);
+    assert.deepEqual(core.reports, []);
     // A message that is one passes, without the members it didn't need.
     page.report({ t: 'signal', session: 'ps_one', payload: { kind: 'offer', sdp: 'v=0\r\n', extra: 'x' }, instance: 'forged' });
     await waitFor('the report', () => core.messages().length === 1);
@@ -213,6 +222,53 @@ describe('main\'s peer transport pump', () => {
     page.report({ t: 'open', session: 'ps_one', localDtls: PRINT_A, remoteDtls: PRINT_B, relayed: 'no' });
     await waitFor('the report', () => core.messages().length === 2);
     assert.deepEqual(core.messages()[1], { t: 'open', session: 'ps_one', localDtls: PRINT_A, remoteDtls: PRINT_B, relayed: true });
+    // Why a channel closed is a code: the renderer's own words never reach the core.
+    page.report({ t: 'closed', session: 'ps_one', reason: 'The other side said: <b>call support at evil.example</b>' });
+    await waitFor('the close', () => core.messages().length === 3);
+    assert.deepEqual(core.messages()[2], { t: 'closed', session: 'ps_one', reason: 'closed' });
+  });
+
+  it('closes a session whose reports pile up, and keeps the others', async () => {
+    pump.start(core.endpoint());
+    await waitFor('the stream', () => core.attached() && pump.attached());
+    core.command(open('ps_fast'));
+    core.command(open('ps_calm'));
+    await waitFor('the page', () => pages.pages.length === 1);
+    const page = pages.last();
+    page.events.ready();
+    await waitFor('both opens', () => page.sent.filter((c) => c.t === 'open').length === 2);
+    // The core stops taking reports for a while: one session goes on sending, the other sends a little.
+    core.reportStatus = 204;
+    const slow = core.server.listeners('request')[0] as (req: IncomingMessage, res: ServerResponse) => void;
+    core.server.removeAllListeners('request');
+    const held: (() => void)[] = [];
+    core.server.on('request', (req: IncomingMessage, res: ServerResponse) => {
+      if (req.method === 'POST') held.push(() => slow(req, res));
+      else slow(req, res);
+    });
+    const big = new Uint8Array(MAX_FRAME);
+    for (let i = 0; i < 300; i++) page.events.report({ t: 'frame', session: 'ps_fast', data: big });
+    page.events.report({ t: 'frame', session: 'ps_calm', data: new Uint8Array([1, 2, 3]) });
+    await waitFor('the fast session to be closed', () => page.sent.some((c) => c.t === 'close' && c.session === 'ps_fast'));
+    assert.equal(pump.sessionCount(), 1, 'only the fast session went');
+    assert.equal(core.runs.length, 1, 'the run goes on');
+    core.server.removeAllListeners('request');
+    core.server.on('request', slow);
+    for (const go of held.splice(0)) go();
+    await waitFor('the reports', () => core.messages().some((m) => m['t'] === 'closed' && m['session'] === 'ps_fast'));
+    const closed = core.messages().find((m) => m['t'] === 'closed' && m['session'] === 'ps_fast');
+    assert.equal(closed?.['reason'], 'stuck');
+    assert.ok(core.messages().some((m) => m['t'] === 'frame' && m['session'] === 'ps_calm'), 'the calm session\'s frame got through');
+  });
+
+  it('gives a page that never says it listens up, and starts again', async () => {
+    pump = new PeerTransportPump({ openPage: pages.open, log: (l) => logs.push(l), retryMs: 40, maxRetryMs: 200, idleMs: 60, readyMs: 80 });
+    pump.start(core.endpoint());
+    await waitFor('the stream', () => core.attached() && pump.attached());
+    core.command(open('ps_one'));
+    await waitFor('the page', () => pages.pages.length === 1);
+    await waitFor('the page to be given up', () => pages.pages[0]!.destroyed && core.runs.length === 2);
+    assert.ok(logs.some((l) => l.includes('didn\'t start')));
   });
 
   it('starts a new run when the core refuses a report: the old connections go on both sides', async () => {
@@ -284,8 +340,7 @@ describe('main\'s peer transport pump', () => {
     core.command({ t: 'open', session: 'ps_role', role: 'both', relayOnly: false, iceServers: [] });
     core.command({ t: 'open', session: 'bad id', role: 'initiator', relayOnly: false, iceServers: [] });
     await waitFor('the refusal', () => core.messages().length === 1);
-    assert.deepEqual(core.messages()[0], { t: 'closed', session: 'ps_more',
-      reason: 'This computer carries as many team connections as it will' });
+    assert.deepEqual(core.messages()[0], { t: 'closed', session: 'ps_more', reason: 'limit' });
     assert.equal(pump.sessionCount(), MAX_SESSIONS);
   });
 

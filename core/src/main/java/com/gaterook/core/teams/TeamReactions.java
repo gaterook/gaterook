@@ -66,6 +66,16 @@ class TeamReactions {
   private final EventBus bus;
   private final Clock clock;
   private volatile long revocationCursor;
+  /**
+   * The work an event starts that asks the Team Service runs off the realtime channel's own thread, one at a time per
+   * kind: a flood of events costs a flag, not a request each.
+   */
+  private final java.util.concurrent.atomic.AtomicBoolean syncing = new java.util.concurrent.atomic.AtomicBoolean();
+  private volatile boolean syncAgain;
+  private final java.util.concurrent.atomic.AtomicBoolean catchingUp = new java.util.concurrent.atomic.AtomicBoolean();
+  private final java.util.concurrent.atomic.AtomicBoolean checkingSession =
+      new java.util.concurrent.atomic.AtomicBoolean();
+  private final Set<String> refreshing = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
   TeamReactions(TeamEvents events, ReceivedShares received, TeamInbox inbox, ShareStore store, TeamPins pins,
       TeamAccounts accounts, GrantEnds ends, PeerSessions hostSessions, RemoteSessions remoteSessions,
@@ -93,7 +103,13 @@ class TeamReactions {
     events.on("device.revoked", this::deviceRevoked);
     events.on("share.version", this::shareVersion);
     events.on("session.revoked", data -> sessionRevoked());
-    events.onConnected(this::catchUp);
+    events.onConnected(this::catchUpSoon);
+  }
+
+  /** Another account, or none: revocations are read again from the start of the new account's list. */
+  @org.springframework.context.event.EventListener
+  void onTeamSessionChanged(com.gaterook.core.teams.internal.TeamSessionChanged e) {
+    revocationCursor = 0;
   }
 
   /** Something waits, or stopped waiting: the page reads the inbox again, from the Team Service. */
@@ -129,8 +145,12 @@ class TeamReactions {
     look();
   }
 
-  /** A signed revocation: it counts for the grants whose counterpart device signed it. */
   private void revocation(JsonNode data) {
+    revocation(data, true);
+  }
+
+  /** A signed revocation: it counts for the grants whose counterpart device signed it. */
+  private void revocation(JsonNode data, boolean notify) {
     String jws = data.path("jws").asString("");
     Statements.Statement s;
     try {
@@ -141,7 +161,9 @@ class TeamReactions {
     if (s == null) {
       // Signed by a device this home never pinned (an admin's), or not signed at all.
       unverifiedRevocation(data);
-      look();
+      if (notify) {
+        look();
+      }
       return;
     }
     JsonNode named = s.payload().path("grants");
@@ -166,7 +188,9 @@ class TeamReactions {
         }
       }
     }
-    look();
+    if (notify) {
+      look();
+    }
   }
 
   /** A revocation this home can't verify: a host closes the sessions of the grants it names, and ends nothing. */
@@ -221,12 +245,16 @@ class TeamReactions {
   private void shareVersion(JsonNode data) {
     String share = data.path("share").asString("");
     for (TeamGrantEntity g : store.grantsOf(share)) {
-      if ("recipient".equals(g.role()) && "live".equals(g.state()) && remoteSessions.connected(g.id())) {
+      // One fetch per grant at a time, however often the service announces a version.
+      if ("recipient".equals(g.role()) && "live".equals(g.state()) && remoteSessions.connected(g.id())
+          && refreshing.add(g.id())) {
         Thread.ofVirtual().name("peer-catalog-" + g.id()).start(() -> {
           try {
             remoteSessions.refresh(g.id(), Duration.ofSeconds(20));
           } catch (RuntimeException e) {
             log.debug("The new catalog of grant {} wasn't fetched: {}", g.id(), e.getMessage());
+          } finally {
+            refreshing.remove(g.id());
           }
         });
       }
@@ -235,16 +263,40 @@ class TeamReactions {
 
   /** The service says this home's session ended: the next request finds out for itself. */
   private void sessionRevoked() {
-    try {
-      accounts.call("GET", "/v1/me", null);
-    } catch (RuntimeException e) {
-      // A session that ended says so there, and the sign-in state follows.
+    if (!checkingSession.compareAndSet(false, true)) {
+      return;
     }
+    Thread.ofVirtual().name("team-session-check").start(() -> {
+      try {
+        accounts.call("GET", "/v1/me", null);
+      } catch (RuntimeException e) {
+        // A session that ended says so there, and the sign-in state follows.
+      } finally {
+        checkingSession.set(false);
+      }
+    });
+  }
+
+  private void catchUpSoon() {
+    if (!catchingUp.compareAndSet(false, true)) {
+      return;
+    }
+    Thread.ofVirtual().name("team-catch-up").start(() -> {
+      try {
+        catchUp();
+      } finally {
+        catchingUp.set(false);
+      }
+    });
   }
 
   /** After every connection: what was decided or revoked while this home wasn't listening. */
   private void catchUp() {
-    takeApprovals();
+    try {
+      received.sync();
+    } catch (RuntimeException e) {
+      log.debug("Approvals couldn't be read from the Team Service: {}", e.toString());
+    }
     try {
       for (int page = 0; page < MAX_CATCH_UP; page++) {
         JsonNode answer = accounts.call("GET", "/v1/revocations?after=" + revocationCursor, null);
@@ -254,7 +306,7 @@ class TeamReactions {
         }
         for (JsonNode item : items) {
           ObjectNode data = TeamsJson.object().put("jws", item.path("jws").asString(""));
-          revocation(data);
+          revocation(data, false);
         }
         long next = answer.path("next").asLong(revocationCursor);
         if (next <= revocationCursor) {
@@ -268,12 +320,29 @@ class TeamReactions {
     look();
   }
 
+  /** Reads approvals again, off the channel's thread; a request while one reads makes it read once more. */
   private void takeApprovals() {
-    try {
-      received.sync();
-    } catch (RuntimeException e) {
-      log.debug("Approvals couldn't be read from the Team Service: {}", e.toString());
+    syncAgain = true;
+    if (!syncing.compareAndSet(false, true)) {
+      return;
     }
+    Thread.ofVirtual().name("team-approvals").start(() -> {
+      try {
+        while (syncAgain) {
+          syncAgain = false;
+          try {
+            received.sync();
+          } catch (RuntimeException e) {
+            log.debug("Approvals couldn't be read from the Team Service: {}", e.toString());
+          }
+        }
+      } finally {
+        syncing.set(false);
+      }
+      if (syncAgain) {
+        takeApprovals();
+      }
+    });
   }
 
   /**

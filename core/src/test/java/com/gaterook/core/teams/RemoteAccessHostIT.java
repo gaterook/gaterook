@@ -266,6 +266,15 @@ class RemoteAccessHostIT {
           "body"));
       assertThat(listed.path("approvals").asString()).isEqualTo("recipient");
       assertThat(listed.path("recipientApproves")).extracting(JsonNode::asString).contains("sql_execute");
+      // One that knows, but whose person didn't approve this call (its catalog said someone else would): nothing runs.
+      JsonNode unapproved = rpc(peer, "tools/call", call("open-db", "sql_execute", "update t set a = 9"), "recipient",
+          false);
+      assertThat(unapproved.path("code").asString()).isEqualTo("terms-changed");
+      JsonNode viaCallTool = rpc(peer, "tools/call", TeamsJson.object().put("name", "call_tool").set("arguments",
+          TeamsJson.object().put("name", "sql_execute").set("arguments", TeamsJson.object()
+              .put("connection", "open-db").put("sql", "update t set a = 8"))), "recipient", false);
+      assertThat(viaCallTool.path("code").asString()).as("nor by the gateway's own call_tool").isEqualTo("terms-changed");
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
       JsonNode write = rpc(peer, "tools/call", call("open-db", "sql_execute", "update t set a = 1"), "recipient");
       assertThat(write.path("response").path("result").path("isError").asBoolean(true)).as(write.toString())
           .isFalse();
@@ -629,6 +638,12 @@ class RemoteAccessHostIT {
 
   /** {@code approvals}: who approves, as the teammate's GateRook knows it and says with a call; {@code null}: unsaid. */
   private static JsonNode rpc(PeerSession peer, String method, ObjectNode params, String approvals) {
+    return rpc(peer, method, params, approvals, "recipient".equals(approvals));
+  }
+
+  /** {@code approved}: whether the teammate's person approved this very call on their computer. */
+  private static JsonNode rpc(PeerSession peer, String method, ObjectNode params, String approvals,
+      boolean approved) {
     ObjectNode request = TeamsJson.object().put("jsonrpc", "2.0").put("id", 7).put("method", method);
     ObjectNode p = params.deepCopy();
     ObjectNode meta = p.putObject("_meta");
@@ -639,7 +654,7 @@ class RemoteAccessHostIT {
     request.set("params", p);
     ObjectNode message = TeamsJson.object().put("t", "rpc");
     if (approvals != null) {
-      message.put("approvals", approvals);
+      message.put("approvals", approvals).put("approved", approved);
     }
     message.set("request", request);
     return peer.request(message, Duration.ofSeconds(20));
