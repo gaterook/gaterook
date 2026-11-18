@@ -12,7 +12,7 @@ import tools.jackson.databind.node.ObjectNode;
 public final class GspResponder implements AutoCloseable {
 
   private static final Set<String> HELLO = Set.of("proto", "suite", "session", "grant", "purpose", "device", "nonce",
-      "dtls", "ek", "cert");
+      "dtls", "ek", "cert", "head");
   private static final Set<String> FINISH = Set.of("sig");
 
   private enum State { NEW, SENT_REPLY, DONE, FAILED }
@@ -22,6 +22,7 @@ public final class GspResponder implements AutoCloseable {
   private ECPublicKey peer;
   private byte[] th3;
   private GspSession pending;
+  private Gsp.Head peerHead;
 
   public GspResponder(Gsp.Params params) {
     this.p = params;
@@ -55,6 +56,7 @@ public final class GspResponder implements AutoCloseable {
       byte[] ek = B64.decodeExact(TeamsJson.text(hello, "ek", 2 * XWing.PUBLIC_KEY_BYTES, "The hello"),
           XWing.PUBLIC_KEY_BYTES, "The hello's ephemeral key");
       peer = Gsp.peerKey(p, device, hello.get("cert"));
+      peerHead = Gsp.Head.ofPeer(hello.get("head"), p, "The hello");
 
       byte[] th1 = Hashes.sha256(Gsp.LABEL_TRANSCRIPT, Jcs.bytes(hello));
       XWing.Encapsulation enc = XWing.encapsulate(ek, p.random());
@@ -67,6 +69,7 @@ public final class GspResponder implements AutoCloseable {
       if (p.selfCertificate() != null) {
         reply.set("cert", p.selfCertificate().deepCopy());
       }
+      Gsp.putHead(reply, p);
       byte[] th2 = Hashes.sha256(th1, Jcs.bytes(reply));
       byte[] sigR = p.self().sign(Gsp.concat(Gsp.LABEL_REPLY, th2));
       reply.put("sig", B64.encode(sigR));
@@ -111,6 +114,17 @@ public final class GspResponder implements AutoCloseable {
       throw new IllegalStateException("The handshake has not completed");
     }
     return pending;
+  }
+
+  /**
+   * The head of the share's organization the other side showed in {@code hello}, once {@link #onFinish} proved that
+   * the expected device sent it; {@code null} when it showed none.
+   */
+  public Gsp.Head peerHead() {
+    if (state != State.DONE) {
+      throw new IllegalStateException("The handshake has not completed");
+    }
+    return peerHead;
   }
 
   /** Ends a handshake that didn't complete: the traffic keys it had derived are wiped. A completed one is untouched. */
