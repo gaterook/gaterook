@@ -123,6 +123,15 @@ class ApprovalDeliveryTest {
     a = delivery.first(request(false, "auto", 15), view("pending", null), digest);
     assertThat(a.result().content().getFirst().text()).isEqualTo("Approved by you and executed on dev-db (dev): "
         + "1 row updated");
+    assertThat(a.result().isError()).isFalse();
+
+    // Approved, and then the run failed (refused where it ran, or by its own tool): it reads as the error it is.
+    when(approvals.await(eq("ap_1"), eq(Duration.ofSeconds(15)))).thenReturn(view("completed", ToolResult.error(
+        "Rejected by the person who shared this endpoint. Not executed.")));
+    a = delivery.first(request(false, "auto", 15), view("pending", null), digest);
+    assertThat(a.result().isError()).isTrue();
+    assertThat(a.result().content().getFirst().text()).isEqualTo("Approved by you, but the call on dev-db (dev) "
+        + "didn't succeed: Rejected by the person who shared this endpoint. Not executed.");
   }
 
   @Test

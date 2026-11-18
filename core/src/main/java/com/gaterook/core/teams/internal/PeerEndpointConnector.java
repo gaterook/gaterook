@@ -54,7 +54,13 @@ final class PeerEndpointConnector implements Connector {
   private static final int MAX_TITLE = 120;
   private static final int MAX_DESCRIPTION = 8_000;
   /** How long a call waits for the host to open access of an "ask before each use" share. */
-  private static final Duration WINDOW_WAIT = Duration.ofSeconds(30);
+  /**
+   * How long a call waits for the host to open access: less than the call's own time, so that the agent is told it
+   * waits for the host, not that nobody answered.
+   */
+  private static final Duration WINDOW_WAIT = Duration.ofSeconds(20);
+  /** What a call keeps of its own time for saying why it stopped waiting. */
+  private static final Duration WINDOW_MARGIN = Duration.ofSeconds(5);
   private static final Duration WINDOW_POLL = Duration.ofSeconds(2);
 
   /** One published tool: its name here, and the catalog's tool behind it. */
@@ -279,11 +285,16 @@ final class PeerEndpointConnector implements Connector {
    */
   private JsonNode afterWindow(ObjectNode message, Duration budget, PeerCatalogs.Tool tool, ExecContext ctx)
       throws ConnectorException {
-    Duration wait = min(budget, WINDOW_WAIT);
+    Duration left = budget.minus(WINDOW_MARGIN);
+    Duration wait = min(left.isNegative() || left.isZero() ? Duration.ofSeconds(1) : left, WINDOW_WAIT);
     long deadline = System.nanoTime() + wait.toNanos();
     while (System.nanoTime() < deadline && !ctx.cancelled()) {
-      JsonNode window = ask(TeamsJson.object().put("t", "window.request"), min(budget, Duration.ofSeconds(10)),
+      JsonNode window = ask(TeamsJson.object().put("t", "window.request"), min(wait, Duration.ofSeconds(10)),
           tool);
+      if ("declined".equals(window.path("state").asString(""))) {
+        throw ConnectorException.unavailable(host + " said not now: access through their GateRook stays closed. "
+            + "Ask them before trying again.", null);
+      }
       if ("open".equals(window.path("state").asString(""))) {
         JsonNode again = ask(message, budget, tool);
         if (!"window-closed".equals(again.path("code").asString(""))) {
@@ -352,6 +363,12 @@ final class PeerEndpointConnector implements Connector {
     if (!handle.matches("[A-Za-z0-9_-]{1,64}")) {
       // Not a handle of the host's approvals: no words of the host's are passed on as one.
       handle = "";
+    }
+    if (structured != null && structured.has("approvalUrl")) {
+      // The host's approval page opens only on the host's computer: it isn't passed on, whatever the state.
+      ObjectNode own = ((ObjectNode) structured).deepCopy();
+      own.remove("approvalUrl");
+      structured = own;
     }
     if (structured != null && "pending".equals(structured.path("status").asString("")) && !handle.isEmpty()) {
       // The host's own words name its approval page and its tool names: here the call waits for the host's person,

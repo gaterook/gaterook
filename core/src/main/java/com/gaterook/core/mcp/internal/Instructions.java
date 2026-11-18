@@ -37,11 +37,17 @@ public final class Instructions {
   public static String defaults(EndpointSnapshot s, ToolCatalog.Catalog catalog) {
     Set<String> approval = new LinkedHashSet<>();
     Set<String> bypass = new LinkedHashSet<>();
+    // A teammate's tool in Forward is stored as Bypass, but what runs and what waits is decided on their computer.
+    Set<String> forwarded = new LinkedHashSet<>();
     boolean allChange = true;
     for (EndpointSnapshot.Pair p : s.onPairs()) {
       // Only what the model calls by a name it has: a tool only an MCP App may call isn't its, and in search
       // find_tools says this of the tools it finds.
       if (catalog.tool(p.tool().name()).filter(t -> !t.appOnly() && catalog.listed(t.name())).isEmpty()) {
+        continue;
+      }
+      if (com.gaterook.core.connectors.PeerEndpoints.forwarded(p.tool(), p.mode())) {
+        forwarded.add(p.tool().name());
         continue;
       }
       if (p.mode() == Mode.BYPASS) {
@@ -86,6 +92,11 @@ public final class Instructions {
     if (!bypass.isEmpty()) {
       wrap(out, "- Bypass is enabled for " + join(new ArrayList<>(bypass))
           + ": calls run without approval, including changes. Policy limits still apply.", 72);
+    }
+    if (!forwarded.isEmpty()) {
+      wrap(out, "- " + join(new ArrayList<>(forwarded)) + (forwarded.size() == 1 ? " runs" : " run")
+          + " on a teammate's computer: their GateRook decides what runs at once and what waits for its person.",
+          72);
     }
     if (s.readOnly()) {
       out.append("- This endpoint is read only: nothing that changes data runs here.\n");

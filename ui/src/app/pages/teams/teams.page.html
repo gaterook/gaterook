@@ -212,8 +212,8 @@
           <li class="gw-alert gw-alert--warning">
             <svg lucideIcon="clock" class="gw-icon gw-alert__icon"></svg>
             <div class="gw-alert__content">
-              <p class="gw-alert__title">{{ g?.person || w.person || g?.email || 'A teammate' }} wants to use “{{ w.title }}” now</p>
-              <p class="gw-alert__body">@if (g?.email) {{{ g?.email }}@if (g?.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>} · }You asked to be asked before each use. Open access for a while, or until you close it.</p>
+              <p class="gw-alert__title">{{ who }} wants to use “{{ w.title }}” now</p>
+              <p class="gw-alert__body">@if (g?.person || w.name; as name) {{{ name }} · }@if (g?.external) {<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span> · }You asked to be asked before each use. Open access for a while, or until you close it.</p>
             </div>
             <div class="gw-alert__actions">
               <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="canConfirm() && !prompting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="allow(w, '1h')">Allow 1 hour<span class="gw-sr-only"> for {{ who }} on {{ w.title }}</span></button>

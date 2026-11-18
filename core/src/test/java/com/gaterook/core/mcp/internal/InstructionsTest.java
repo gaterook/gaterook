@@ -29,6 +29,19 @@ class InstructionsTest {
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
   @Test
+  void aTeammatesToolInForwardIsNotSaidToRunInBypass() {
+    // Forward is stored as Bypass: what runs and what waits is decided on the teammate's computer (docs/teams.md §7).
+    Endpoint e = new Endpoint();
+    e.tool("bob-shop", "bobshop_sql_execute", Mode.BYPASS, null, "{\"approves\":\"host\"}");
+    e.tool("local", "local_write", Mode.BYPASS, null);
+
+    String text = Instructions.defaults(e.snapshot(null), e.catalog(null));
+
+    assertThat(text).contains("bobshop_sql_execute runs on a teammate's computer").contains("Bypass is enabled for "
+        + "local_write on local").doesNotContain("Bypass is enabled for bobshop_sql_execute");
+  }
+
+  @Test
   void theApprovalListNamesOnlyWhatTheModelCanCall() {
     Endpoint e = new Endpoint();
     e.tool("crm", "crm_send", Mode.APPROVAL, "{\"ui\":{\"resourceUri\":\"ui://gaterook/connections/crm/app.html\"}}");
@@ -94,9 +107,14 @@ class InstructionsTest {
     final List<EndpointSnapshot.Pair> pairs = new ArrayList<>();
 
     void tool(String connection, String name, Mode mode, String meta) {
+      tool(connection, name, mode, meta, null);
+    }
+
+    void tool(String connection, String name, Mode mode, String meta, String declared) {
       ToolDefinition t = ToolDefinition.builder(name).description(name)
           .inputSchema(JsonNodeFactory.instance.objectNode().put("type", "object"))
           .nature(ToolDefinition.Nature.READ)
+          .declared(declared == null ? null : JSON.readTree(declared))
           .meta(meta == null ? null : JSON.readTree(meta)).build();
       String typeName = Character.toUpperCase(connection.charAt(0)) + connection.substring(1);
       ConnectorManifest manifest = ConnectorManifest.builder(connection + "-mcp", "1.0.0",

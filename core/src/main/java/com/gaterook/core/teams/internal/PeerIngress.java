@@ -54,6 +54,13 @@ public class PeerIngress {
   private final Map<String, Deque<Instant>> messages = new ConcurrentHashMap<>();
   private final Map<String, AtomicInteger> running = new ConcurrentHashMap<>();
   private final Map<String, Instant> windowRequests = new ConcurrentHashMap<>();
+  /** Grants whose request to open access the host declined, and when: they aren't listed again for a while. */
+  private final Map<String, Instant> declined = new ConcurrentHashMap<>();
+  /**
+   * How long "Not now" holds: long enough for the calls that were waiting to ask once more and stop, short enough
+   * that a later call asks the host again.
+   */
+  static final Duration DECLINE_HOLDS = Duration.ofSeconds(10);
 
   public PeerIngress(ShareStore store, GrantGate gate, McpGateway gateway, Catalogs catalogs,
       TeamAccounts accounts, EventBus events, Clock clock) {
@@ -71,20 +78,45 @@ public class PeerIngress {
    * can no longer act is dropped: there is nothing left to decide.
    */
   public Map<String, Instant> windowRequests() {
-    windowRequests.keySet().removeIf(grant -> gate.refusal(grant, false).isPresent());
+    // Nothing is left to decide for a grant that can't act, or one whose share no longer asks or whose access is open.
+    windowRequests.keySet().removeIf(grant -> gate.refusal(grant, false).isPresent() || !stillAsks(grant));
     return Map.copyOf(windowRequests);
   }
 
-  /** The host decided about a window request. */
+  private boolean stillAsks(String grantId) {
+    Optional<TeamGrantEntity> g = store.grant(grantId);
+    return g.isPresent() && !gate.windowOpen(g.get()) && store.share(g.get().shareId())
+        .filter(s -> "ask".equals(s.access())).isPresent();
+  }
+
+  /** The host decided about a window request: it opened access. */
   public void windowDecided(String grantId) {
     windowRequests.remove(grantId);
+    declined.remove(grantId);
+  }
+
+  /**
+   * The host declined a request to open access: the calls that wait are told so, and the request isn't listed again
+   * while they ask once more ({@link #DECLINE_HOLDS}). Closing access that was open declines nothing: a later call
+   * asks again.
+   */
+  public void windowDeclined(String grantId) {
+    windowRequests.remove(grantId);
+    declined.put(grantId, clock.instant());
+  }
+
+  /** Whether the recipient of {@code grantId} asked to open access and waits for the host's answer. */
+  public boolean asks(String grantId) {
+    return windowRequests.containsKey(grantId);
   }
 
   /** The caller of a grant's requests: the grant is the principal; the label names the verified person. */
   static Caller caller(TeamGrantEntity g) {
-    String who = g.counterpartName() != null && !g.counterpartName().isBlank() ? g.counterpartName()
-        : g.counterpartEmail();
-    String label = who == null ? "teammate" : who;
+    // The label of a teammate's calls is the address their identity provider vouched for when they were approved: a
+    // display name is whatever its owner typed, and one teammate could take another's (docs/teams.md §7).
+    String who = g.counterpartEmail() != null && !g.counterpartEmail().isBlank() ? g.counterpartEmail()
+        : g.counterpartName();
+    String label = who == null || who.isBlank() ? "teammate" : who;
     return new Caller(Caller.Kind.TEAM_PEER, g.id(), label.length() > 64 ? label.substring(0, 64) : label,
         "teammate", Ingress.TEAM_PEER, "peer");
   }
@@ -195,10 +227,16 @@ public class PeerIngress {
     if (!"ask".equals(share.access()) || gate.windowOpen(g)) {
       return TeamsJson.object().put("t", "window").put("id", id).put("state", "open");
     }
+    Instant no = declined.get(g.id());
+    if (no != null && clock.instant().isBefore(no.plus(DECLINE_HOLDS))) {
+      return TeamsJson.object().put("t", "window").put("id", id).put("state", "declined");
+    }
+    declined.remove(g.id());
     if (windowRequests.putIfAbsent(g.id(), clock.instant()) == null) {
+      // The address the teammate's identity provider vouched for names them, not the name they chose (§7).
       events.publish("team.window-request", TeamsJson.object().put("grant", g.id()).put("share", share.id())
-          .put("title", share.title()).put("person", g.counterpartName() == null ? g.counterpartEmail()
-              : g.counterpartName()));
+          .put("title", share.title()).put("person", g.counterpartEmail() == null ? g.counterpartName()
+              : g.counterpartEmail()));
     }
     return TeamsJson.object().put("t", "window").put("id", id).put("state", "pending");
   }

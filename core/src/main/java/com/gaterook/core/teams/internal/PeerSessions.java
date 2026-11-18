@@ -136,6 +136,25 @@ public class PeerSessions implements DisposableBean {
     }
   }
 
+  /**
+   * Closes the sessions of {@code grantId} once the requests they work on are answered, or after {@code wait}: a call
+   * that an ending rejected is told so before its session goes (docs/teams.md §7). Off the caller's thread; what
+   * arrives meanwhile is refused by the gate, since the grant no longer acts.
+   */
+  public void closeAllAnswered(String grantId, String reason, java.time.Duration wait) {
+    List<PeerSession> sessions = byGrant.remove(grantId);
+    if (sessions == null) {
+      return;
+    }
+    Thread.ofVirtual().name("peer-close-" + grantId).start(() -> {
+      long deadline = System.nanoTime() + wait.toNanos();
+      while (System.nanoTime() < deadline && sessions.stream().anyMatch(s -> s.open() && s.answering() > 0)) {
+        java.util.concurrent.locks.LockSupport.parkNanos(50_000_000L);
+      }
+      sessions.forEach(s -> s.close(reason));
+    });
+  }
+
   /** Who says whether this home still relays for an organization; relays of one it doesn't end at the next sweep. */
   public void relaysWhile(java.util.function.Predicate<String> relaysFor) {
     this.relaysFor = relaysFor;

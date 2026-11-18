@@ -156,6 +156,11 @@ public final class PeerSession implements AutoCloseable {
     return pending.size();
   }
 
+  /** On the responder's side: how many requests it works on now, whose answers are still to be sent. */
+  public int answering() {
+    return initiator ? 0 : CONCURRENT_REQUESTS - working.availablePermits();
+  }
+
   /** Runs {@code action} once when the session ends. */
   public void onClosed(Runnable action) {
     this.onClosed = action;

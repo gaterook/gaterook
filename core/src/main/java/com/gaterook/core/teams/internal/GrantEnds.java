@@ -61,12 +61,20 @@ public class GrantEnds {
     this.clock = clock;
   }
 
+  /** How long the sessions of an ending grant answer what they work on before they close. */
+  private static final java.time.Duration ANSWERING = java.time.Duration.ofSeconds(5);
+
+  /** A teammate as the reason they read names them: the address their identity provider vouched for. */
+  private static String label(TeamGrantEntity g) {
+    return g.counterpartEmail() != null && !g.counterpartEmail().isBlank() ? g.counterpartEmail()
+        : g.counterpartName() != null && !g.counterpartName().isBlank() ? g.counterpartName() : "a teammate";
+  }
+
   /** Ends one grant of {@code share}; returns how many waiting approvals were rejected. */
   public int end(TeamShareEntity share, TeamGrantEntity grant, String reason) {
     String slug = share.endpointId() == null ? null : snapshots.get(share.endpointId()).map(EndpointSnapshot::slug)
         .orElse(null);
-    String who = grant.counterpartName() != null && !grant.counterpartName().isBlank() ? grant.counterpartName()
-        : grant.counterpartEmail() == null ? "a teammate" : grant.counterpartEmail();
+    String who = label(grant);
     Integer rejected = changes.narrowing(() -> writeTx.execute(tx -> {
       int n = 0;
       TeamGrantEntity g = store.grant(grant.id()).orElse(grant);
@@ -76,15 +84,16 @@ public class GrantEnds {
       }
       if (share.endpointId() != null) {
         for (EndpointRemovalParticipant p : participants.orderedStream().toList()) {
-          n += p.onPrincipalRevoked(share.endpointId(), slug == null ? "" : slug, grant.id(), who, reason)
+          n += p.onPrincipalStopped(share.endpointId(), slug == null ? "" : slug, grant.id(), who, reason)
               .rejectedApprovals();
         }
       }
       publisher.publishEvent(new PrincipalRevoked(Caller.Kind.TEAM_PEER, grant.id(), share.endpointId(), slug));
       return n;
     }));
+    // What the ending rejected is answered before the sessions go: the teammate is told why it didn't run.
     afterCommit(() -> {
-      sessions.closeAll(grant.id(), "“" + share.title() + "” is no longer shared with you");
+      sessions.closeAllAnswered(grant.id(), "“" + share.title() + "” is no longer shared with you", ANSWERING);
       ingress.forget(grant.id());
     });
     return rejected == null ? 0 : rejected;
@@ -137,17 +146,16 @@ public class GrantEnds {
   public int stop(TeamShareEntity share, TeamGrantEntity grant, String reason) {
     String slug = share.endpointId() == null ? null : snapshots.get(share.endpointId()).map(EndpointSnapshot::slug)
         .orElse(null);
-    String who = grant.counterpartName() != null && !grant.counterpartName().isBlank() ? grant.counterpartName()
-        : grant.counterpartEmail() == null ? "a teammate" : grant.counterpartEmail();
+    String who = label(grant);
     Integer rejected = share.endpointId() == null ? Integer.valueOf(0) : writeTx.execute(tx -> {
       int n = 0;
       for (EndpointRemovalParticipant p : participants.orderedStream().toList()) {
-        n += p.onPrincipalRevoked(share.endpointId(), slug == null ? "" : slug, grant.id(), who, reason)
+        n += p.onPrincipalStopped(share.endpointId(), slug == null ? "" : slug, grant.id(), who, reason)
             .rejectedApprovals();
       }
       return n;
     });
-    afterCommit(() -> sessions.closeAll(grant.id(), reason));
+    afterCommit(() -> sessions.closeAllAnswered(grant.id(), reason, ANSWERING));
     return rejected == null ? 0 : rejected;
   }
 

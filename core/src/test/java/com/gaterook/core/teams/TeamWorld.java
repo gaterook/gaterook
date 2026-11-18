@@ -128,6 +128,12 @@ final class TeamWorld implements AutoCloseable {
   final Map<String, List<ObjectNode>> pushed = new ConcurrentHashMap<>();
   /** Rendezvous the service made: the initiator's and the responder's device. */
   final Map<String, String[]> peerSessions = new ConcurrentHashMap<>();
+  /** Every session the service arranged, open or ended since, by id: initiator and responder. */
+  final Map<String, String[]> startedSessions = new ConcurrentHashMap<>();
+  /** Sessions ended at the service, as {@code session:reason}, in order. */
+  final List<String> sessionEnds = new CopyOnWriteArrayList<>();
+  /** Open sessions one device may have started at once, as the service's limit per account counts them. */
+  volatile int openSessionLimit = Integer.MAX_VALUE;
   /** How long a rendezvous, and with it its TURN credentials, lasts. */
   volatile Duration peerSessionLife = Duration.ofMinutes(10);
   /** While set, the service takes no rendezvous: the account has too many open. */
@@ -510,7 +516,8 @@ final class TeamWorld implements AutoCloseable {
         return json(410, TeamsJson.object().put("code", "gone").put("title", "Gone")
             .put("detail", "The grant is no longer live"));
       }
-      if (tooManyPeerSessions) {
+      long started = peerSessions.values().stream().filter(d -> d[0].equals(proof.jkt())).count();
+      if (tooManyPeerSessions || started >= openSessionLimit) {
         refusedPeerSessions.incrementAndGet();
         return json(429, TeamsJson.object().put("code", "rate-limited").put("title", "Too many requests"));
       }
@@ -518,6 +525,7 @@ final class TeamWorld implements AutoCloseable {
           : originOfShare.get(p.path("share").asString());
       String id = String.format("ps_%022d", rendezvousIds.incrementAndGet());
       peerSessions.put(id, new String[] {proof.jkt(), responder});
+      startedSessions.put(id, new String[] {proof.jkt(), responder});
       String expires = Instant.now().plus(peerSessionLife).toString();
       ArrayNode ice = TeamsJson.MAPPER.createArrayNode();
       ice.addObject().putArray("urls").add("stun:" + url.getHost() + ":3478");
@@ -536,11 +544,15 @@ final class TeamWorld implements AutoCloseable {
     }
     if (method.equals("POST") && target.matches("/v1/peer-sessions/ps_[A-Za-z0-9_-]{22}/decline")) {
       String id = target.split("/")[3];
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      String reason = body.path("reason").asString("declined");
+      // As the service: the first word ends the session and frees its place; later ones change nothing.
       String[] devices = peerSessions.remove(id);
       if (devices != null) {
+        sessionEnds.add(id + ":" + reason);
         for (String d : devices) {
           if (!d.equals(proof.jkt())) {
-            push(d, "peer-session.declined", TeamsJson.object().put("id", id).put("reason", "declined"));
+            push(d, "peer-session.declined", TeamsJson.object().put("id", id).put("reason", reason));
           }
         }
       }
