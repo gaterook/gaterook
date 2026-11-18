@@ -48,6 +48,7 @@ import {
   healthOptions,
   idOf,
   isMcpServer,
+  isCopy,
   isShared,
   lastChecked,
   optionLabel,
@@ -173,6 +174,8 @@ export class ConnectionsPage {
         mcpServer: isMcpServer(row),
         /** A teammate's shared endpoint: it opens in Teams, where it is added and removed. */
         shared: isShared(row),
+        /** A connection of a teammate's copy: no Duplicate, and it is removed in Teams. */
+        copy: isCopy(row),
       };
     });
   });
