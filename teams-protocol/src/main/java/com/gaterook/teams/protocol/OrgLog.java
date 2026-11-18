@@ -336,8 +336,8 @@ public final class OrgLog {
             throw refuse(Rule.SIGNER, "A root operation needs " + before.k() + " root signers");
           }
         }
-        case ORG_UPDATE, SOURCE_REMOVE, POLICY_SET, MEMBER_INVITE, TEAM_CREATE, TEAM_UPDATE, TEAM_DELETE,
-             HOST_DESIGNATE -> admin();
+        case ORG_UPDATE, SOURCE_REMOVE, POLICY_SET, MEMBER_INVITE, MEMBER_UNINVITE, TEAM_CREATE, TEAM_UPDATE,
+             TEAM_DELETE, HOST_DESIGNATE -> admin();
         case SOURCE_ADD -> {
           Signer s = admin();
           OrgState.Signer root = before.roots().get(s.id());
@@ -516,6 +516,11 @@ public final class OrgLog {
           }
         }
         case MEMBER_INVITE -> invite(b, p);
+        case MEMBER_UNINVITE -> {
+          OrgState.Invitation invitation = before.invitations().get(p.get("invite").stringValue());
+          require(invitation != null && invitation.until().isAfter(at), "The invitation isn't open");
+          b.invitations.remove(invitation.id());
+        }
         case MEMBER_ADD -> addMember(b, p);
         case MEMBER_REMOVE -> {
           String account = op.account().key();
