@@ -409,6 +409,17 @@ public class TemplateService implements ConnectionRemovalParticipant {
   @Override
   public Removal onRemoving(String connectionId, String connectionName, String reason) {
     List<String> names = new ArrayList<>();
+    if (connections.byId(connectionId).filter(c -> com.gaterook.core.connectors.TeamCopies.is(c.config()))
+        .isPresent()) {
+      // A teammate's copy goes whole (docs/teams.md §8): its templates are the source's and stay with nobody here.
+      for (TemplateEntity t : templates.findByConnectionId(connectionId)) {
+        names.add(t.getName());
+        templates.delete(t);
+        publisher.publishEvent(new TemplateChanged(t.getId(), null));
+      }
+      templates.flush();
+      return new Removal(List.of(), 0, List.copyOf(names), List.of());
+    }
     for (TemplateEntity t : templates.findByConnectionId(connectionId)) {
       boolean verified = verify(t);
       t.detach(clock.instant());
@@ -707,6 +718,11 @@ public class TemplateService implements ConnectionRemovalParticipant {
     if (!runsOn.verified()) {
       throw ProblemException.conflict("Changed outside GateRook", runsOn.name() + " was changed outside "
           + "GateRook. Review it first.");
+    }
+    if (com.gaterook.core.connectors.TeamCopies.is(runsOn.config())) {
+      // A teammate's copy (docs/teams.md §8) brings its templates; a new or changed one would add what it doesn't.
+      throw ProblemException.unprocessable("A teammate's copy", runsOn.name() + " came with a copy a teammate "
+          + "shared with you: its templates are the copy's.", "/connection");
     }
     if (!kind.connectionTypes().contains(runsOn.config().type())) {
       throw ProblemException.unprocessable("Wrong connection", kind.kind() + " templates run on "

@@ -552,6 +552,12 @@ public class ConnectionTester implements DisposableBean {
       return Optional.of("The connection was deleted.");
     }
     ConnectionConfig cfg = peeked.get();
+    if (com.gaterook.core.connectors.TeamCopies.is(cfg)) {
+      // A teammate's copy (docs/teams.md §8): rotating at the source from here would change the source's own
+      // credential, and give this computer one its person chose.
+      return Optional.of(cfg.name() + " came with a copy a teammate shared with you. Its credentials are the "
+          + "source's, and change only there.");
+    }
     Optional<Connector> connector = registry.connectorFor(cfg);
     if (connector.isEmpty() || !(connector.get() instanceof SecretResolver.CredentialRotator rotator)) {
       return Optional.of("This connector can't issue a new value for itself. Replace it with a new value.");

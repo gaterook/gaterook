@@ -529,7 +529,7 @@ public class EndpointService {
           throw ProblemException.unprocessable("Prod endpoint", slug + " has prod connections, and a prod endpoint "
               + "is never published through the tunnel.", "/endpoint");
         }
-        if (snapshots.uncached(e.getId()).filter(EndpointSnapshot::holdsPeerTools).isPresent()) {
+        if (snapshots.uncached(e.getId()).filter(EndpointSnapshot::holdsShared).isPresent()) {
           throw ProblemException.unprocessable("Shared tools", slug + " holds tools a teammate shared with you, and "
               + "such an endpoint is never published through the tunnel.", "/endpoint");
         }
@@ -552,6 +552,23 @@ public class EndpointService {
     if (!slug.equals(confirmSlug)) {
       throw ProblemException.unprocessable("Type the slug to delete", "Type " + slug + " to confirm.", "/confirmSlug");
     }
+    EndpointEntity found = require(slug);
+    if (snapshots.uncached(found.getId()).filter(EndpointSnapshot::holdsCopies).isPresent()) {
+      throw ProblemException.unprocessable("A teammate's copy", slug + " holds a copy a teammate shared with you. "
+          + "Remove the copy under Teams › Shared with me: its endpoint goes with it.", "/endpoint");
+    }
+    return remove(slug, reason);
+  }
+
+  /**
+   * Deletes endpoint {@code slug} that a teammate's copy made (docs/teams.md §8), as {@link #delete} does. Only for the
+   * copy itself: its grant ended, or the person removed it.
+   */
+  public DeleteSummary removeTeamCopy(String slug, String reason) {
+    return remove(slug, reason);
+  }
+
+  private DeleteSummary remove(String slug, String reason) {
     return writeTx.execute(s -> {
       EndpointEntity e = require(slug);
       String id = e.getId();

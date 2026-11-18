@@ -96,10 +96,13 @@ public class RestrictedEndpoints {
 
   /**
    * Whether the share leaves approvals to the recipient on this endpoint: the share says so, and the endpoint is
-   * neither production nor read only (where the host's own modes stay).
+   * neither production nor read only (where the host's own modes stay). A copy's calls never reach this home: its
+   * package carries the modes a teammate's call gets as the host approves (docs/teams.md §8), and the recipient's
+   * GateRook asks its own person for what they hold in Approval.
    */
   public static boolean recipientApproves(TeamShareEntity share, EndpointSnapshot endpoint) {
-    return "recipient".equals(share.approvals()) && !endpoint.readOnly() && !"prod".equals(share.env());
+    return "recipient".equals(share.approvals()) && !"copy".equals(share.mode()) && !endpoint.readOnly()
+        && !"prod".equals(share.env());
   }
 
   /**

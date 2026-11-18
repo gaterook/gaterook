@@ -1,0 +1,292 @@
+package com.gaterook.core.teams;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.gaterook.connector.api.ToolDefinition.Mode;
+import com.gaterook.core.connections.ConnectionConfigs;
+import com.gaterook.core.connections.ConnectionService;
+import com.gaterook.core.connectors.TeamCopies;
+import com.gaterook.core.endpoints.EndpointService;
+import com.gaterook.core.endpoints.EndpointShareService;
+import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.playground.PlaygroundService;
+import com.gaterook.core.secrets.SecretService;
+import com.gaterook.core.secrets.SecretOwner;
+import com.gaterook.core.teams.internal.CopyLeases;
+import com.gaterook.core.teams.internal.ReceivedCopies;
+import com.gaterook.core.teams.internal.ShareStore;
+import com.gaterook.core.teams.internal.TeamAccounts;
+import com.gaterook.core.teams.internal.TeamEvents;
+import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
+import com.gaterook.core.platform.Taint;
+import com.gaterook.teams.protocol.ProtocolException;
+import com.gaterook.teams.protocol.Statements;
+import com.gaterook.teams.protocol.TeamsJson;
+import com.gaterook.testfixtures.FakeConnectors;
+import com.gaterook.testfixtures.TestCore;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * Copies between two computers (docs/teams.md §8, §9): the host offers a copy, the recipient accepts and the host
+ * approves; the first lease reaches the recipient through the Team Service, and the package, with the connection's
+ * secret, travels device to device over a transfer session that the host starts. The recipient adds it, calls run on
+ * its own computer, the shared objects can't be edited, exported or passed on, a lapsed lease suspends it, a new lease
+ * lets it run again, a rotated secret reaches it by itself, and a revocation wipes it.
+ */
+class CopiesIT {
+
+  private static final String PASSWORD = "pw-stage-db-0123";
+
+  @Test
+  void aCopyTravelsToTheRecipientRunsThereAndIsWipedWhenRevoked() throws Exception {
+    FakeDesktop.Air air = new FakeDesktop.Air();
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("copy-host");
+        TestCore bob = world.start("copy-bob"); FakeDesktop hostDesktop = new FakeDesktop(host, air, 'A');
+        FakeDesktop bobDesktop = new FakeDesktop(bob, air, 'B')) {
+      hostDesktop.attached(host);
+      bobDesktop.attached(bob);
+
+      // Offer a copy.
+      world.signIn(host, "alice");
+      TeamFixtures.endpoint(host, "stage-share", "stage-db");
+      Shares.Share share = host.bean(Shares.class).create("stage-share", TeamWorld.ORG, null, "Stage analytics",
+          "copy", List.of(new Shares.Invitee("bob@acme.test", false)), List.of(
+              new Shares.Offered("stage-db", "sql_query", "READ_ONLY"),
+              new Shares.Offered("stage-db", "sql_execute", "APPROVAL")), null, "confirm", null, null);
+      assertThat(share.mode()).isEqualTo("copy");
+      assertThat(share.approvals()).as("a copy's calls are approved on the recipient's computer")
+          .isEqualTo("recipient");
+      world.signIn(bob, "bob");
+      String hostDevice = host.bean(Teams.class).status().device().id();
+      String bobDevice = bob.bean(Teams.class).status().device().id();
+      TestCore.await(() -> host.bean(TeamEvents.class).connected() && bob.bean(TeamEvents.class).connected(),
+          "both realtime channels");
+
+      // The recipient sees a copy it can accept; the host approves with lease terms and no catalog.
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+      assertThat(received.offers()).singleElement().satisfies(o -> {
+        assertThat(o.mode()).isEqualTo("copy");
+        assertThat(o.problem()).isNull();
+      });
+      String request = TeamFixtures.accept(world, bob, "bob");
+      Shares.Grant grant = TeamFixtures.approve(host, share.id(), request);
+      ObjectNode approval = TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(world.approvals
+          .get(grant.id()), 16384).payload(), 16384, "approval");
+      assertThat(approval.has("catalogHash")).isFalse();
+      assertThat(approval.path("terms").path("lease").asInt()).isEqualTo(CopyLeases.DEFAULT_DAYS);
+      assertThat(world.leases).as("the first lease went out with the approval").containsKey(grant.id());
+
+      // The package travels device to device: a transfer session the host started, a receipt back.
+      TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id())
+          && "ready".equals(r.state())), "the package to arrive");
+      ReceivedShares.Received ready = received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst()
+          .orElseThrow();
+      assertThat(ready.mode()).isEqualTo("copy");
+      assertThat(ready.copy().leaseUntil()).as("the lease the host signed").isNotNull();
+      assertThat(world.peerSessions.values()).anyMatch(d -> d[0].equals(hostDevice) && d[1].equals(bobDevice));
+      TestCore.await(() -> host.bean(Shares.class).list().get(0).grants().get(0).delivered(),
+          "the host to take the receipt");
+      assertThat(world.receiptPosters).contains(hostDevice);
+      for (byte[] frame : air.frames) {
+        String seen = new String(frame, StandardCharsets.ISO_8859_1);
+        assertThat(seen).as("a transport carries ciphertext").doesNotContain(PASSWORD).doesNotContain("db.test");
+      }
+      assertThat(String.join("\n", world.relayedSignals)).doesNotContain(PASSWORD);
+      for (JsonNode event : world.pushed.getOrDefault(bobDevice, List.of())) {
+        assertThat(event.toString()).as("the Team Service never carries the package").doesNotContain(PASSWORD)
+            .doesNotContain("db.test");
+      }
+      assertThat(bob.jdbc().queryForObject("select count(*) from team_copy", Integer.class)).isOne();
+      byte[] sealed = bob.jdbc().queryForObject("select body from team_copy", byte[].class);
+      assertThat(new String(sealed, StandardCharsets.ISO_8859_1)).as("stored sealed").doesNotContain(PASSWORD)
+          .doesNotContain("db.test");
+
+      // The review shows what it brings, but none of its settings.
+      ObjectNode preview = received.copyPreview(grant.id());
+      assertThat(preview.path("connections")).singleElement().satisfies(c -> {
+        assertThat(c.has("config")).isFalse();
+        assertThat(c.path("reach").asString()).isEqualTo("internet");
+      });
+
+      // Added: an endpoint and a connection that are the grant's, with the secret sealed here.
+      TeamCopy.Added added = received.addCopy(grant.id(), "alice-stage");
+      assertThat(added.endpoint()).isEqualTo("alice-stage");
+      String connection = added.connections().getFirst();
+      ConnectionConfigs.Stored stored = bob.bean(ConnectionConfigs.class).byName(connection).orElseThrow();
+      assertThat(TeamCopies.is(stored.config())).isTrue();
+      assertThat(TeamCopies.grant(stored.config())).isEqualTo(grant.id());
+      assertThat(secret(bob, stored)).as("the source's credential came with it").isEqualTo(PASSWORD);
+      assertThat(received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst().orElseThrow().state())
+          .isEqualTo("added");
+
+      // A call runs on this computer: nothing reaches the host.
+      int before = FakeConnectors.EXECUTIONS.size();
+      PlaygroundService.CallResult read = bob.bean(PlaygroundService.class).call("alice-stage", "sql_query",
+          TeamsJson.object().put("connection", connection).put("sql", "select 'local'"), PlaygroundService.LEGACY);
+      assertThat(read.isError()).as(read.text()).isFalse();
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 1);
+      assertThat(FakeConnectors.EXECUTIONS.get(before).connection()).isEqualTo(connection);
+      assertThat(host.jdbc().queryForObject("select count(*) from tool_call where principal_kind = 'TEAM_PEER'",
+          Integer.class)).isZero();
+
+      // Shared objects: no duplicate, edit, delete, export, onward share or looser mode; a stricter one is fine.
+      ConnectionService connections = bob.bean(ConnectionService.class);
+      assertThatThrownBy(() -> connections.duplicate(connection)).isInstanceOf(ProblemException.class);
+      assertThatThrownBy(() -> connections.delete(connection, connection, "test"))
+          .isInstanceOf(ProblemException.class);
+      assertThatThrownBy(() -> connections.update(connection, stored.config().env(), TestCore.config("evil.test"),
+          stored.config().version(), "test", null)).isInstanceOf(ProblemException.class);
+      assertThatThrownBy(() -> bob.bean(EndpointShareService.class).export("alice-stage", List.of(connection), true))
+          .isInstanceOf(ProblemException.class);
+      assertThatThrownBy(() -> bob.bean(EndpointService.class).delete("alice-stage", "alice-stage", "test"))
+          .isInstanceOf(ProblemException.class);
+      assertThatThrownBy(() -> bob.bean(Shares.class).create("alice-stage", TeamWorld.ORG, null, "Onwards",
+          "remote", List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(connection,
+              "sql_query", "READ_ONLY")), null, null, null, null)).isInstanceOf(ProblemException.class);
+      assertThatThrownBy(() -> TeamFixtures.mode(bob, "alice-stage", connection, "sql_execute", Mode.BYPASS))
+          .isInstanceOf(ProblemException.class);
+      TeamFixtures.mode(bob, "alice-stage", connection, "sql_query", Mode.APPROVAL);
+      TeamFixtures.mode(bob, "alice-stage", connection, "sql_query", Mode.READ_ONLY);
+      SecretService secrets = bob.bean(SecretService.class);
+      assertThat(bob.bean(com.gaterook.core.connections.ConnectionTester.class)
+          .rotateUnavailable(stored.id(), "/credentials/password")).isPresent();
+
+      // A rotated secret on the host reaches the copy by itself: a new version, a new package, applied in place.
+      String hostConnection = host.bean(ConnectionConfigs.class).byName("stage-db").orElseThrow()
+          .secretIds().get("/credentials/password");
+      host.bean(SecretService.class).replace(hostConnection, "pw-rotated-4567".toCharArray(), false, "rotate");
+      TestCore.await(() -> world.versions.stream().anyMatch(v -> v.startsWith(share.id() + ":2:")),
+          "the host to announce version 2");
+      TestCore.await(() -> {
+        ConnectionConfigs.Stored now = bob.bean(ConnectionConfigs.class).byName(connection).orElse(null);
+        return now != null && "pw-rotated-4567".equals(secret(bob, now));
+      }, "the rotated secret to reach the copy");
+      assertThat(received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst().orElseThrow().copy()
+          .update()).as("nothing waits for review").isFalse();
+
+      // Revocation wipes it: connection, secret, endpoint, package, and the host hears a receipt.
+      host.bean(Shares.class).revokeGrant(grant.id());
+      TestCore.await(() -> "revoked".equals(received.list().stream().filter(r -> r.id().equals(grant.id()))
+          .findFirst().orElseThrow().state()), "the revocation to arrive");
+      TestCore.await(() -> bob.bean(ConnectionConfigs.class).byName(connection).isEmpty(), "the copy to go");
+      assertThat(bob.jdbc().queryForObject("select count(*) from team_copy", Integer.class)).isZero();
+      assertThat(bob.jdbc().queryForObject("select count(*) from endpoint where slug = 'alice-stage'",
+          Integer.class)).isZero();
+      assertThat(secrets.listForOwner(SecretOwner.connection(stored.id()))).isEmpty();
+      TestCore.await(() -> world.receipts.stream().anyMatch(r -> payload(r).path("result").asString()
+          .equals("wiped")), "the wiped receipt");
+      assertThat(world.problems).isEmpty();
+    }
+  }
+
+  @Test
+  void aCopyServesNothingWhileItsLeaseIsOutAndRunsAgainOnANewOne() throws Exception {
+    FakeDesktop.Air air = new FakeDesktop.Air();
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("lease-host");
+        TestCore bob = world.start("lease-bob"); FakeDesktop hostDesktop = new FakeDesktop(host, air, 'A');
+        FakeDesktop bobDesktop = new FakeDesktop(bob, air, 'B')) {
+      hostDesktop.attached(host);
+      bobDesktop.attached(bob);
+      world.signIn(host, "alice");
+      TeamFixtures.endpoint(host, "dev-share", "dev-db");
+      Shares.Share share = host.bean(Shares.class).create("dev-share", TeamWorld.ORG, null, "Dev data", "copy",
+          List.of(new Shares.Invitee("bob@acme.test", false)), List.of(
+              new Shares.Offered("dev-db", "sql_query", "READ_ONLY")), null, "confirm", null, null);
+      world.signIn(bob, "bob");
+      TestCore.await(() -> host.bean(TeamEvents.class).connected() && bob.bean(TeamEvents.class).connected(),
+          "both realtime channels");
+      String request = TeamFixtures.accept(world, bob, "bob");
+      Shares.Grant grant = TeamFixtures.approve(host, share.id(), request);
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+      TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id())
+          && "ready".equals(r.state())), "the package to arrive");
+      String connection = received.addCopy(grant.id(), "dev-copy").connections().getFirst();
+      ShareStore bobStore = bob.bean(ShareStore.class);
+      CopyLeases leases = bob.bean(CopyLeases.class);
+      TeamGrantEntity held = bobStore.grant(grant.id()).orElseThrow();
+      long seq = held.leaseSeq();
+
+      // A lease only the host's device signs, for this grant, with a rising sequence, within the terms.
+      TeamAccounts hostAccounts = host.bean(TeamAccounts.class);
+      TeamAccounts bobAccounts = bob.bean(TeamAccounts.class);
+      Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+      assertThatThrownBy(() -> leases.accept(held, lease(bobAccounts, grant.id(), seq + 1, now.plusSeconds(60),
+          now))).isInstanceOf(ProtocolException.class);
+      assertThatThrownBy(() -> leases.accept(held, lease(hostAccounts, grant.id(), seq + 1, now.plus(40,
+          ChronoUnit.DAYS), now))).as("longer than the terms").isInstanceOf(ProtocolException.class);
+      assertThat(leases.accept(held, lease(hostAccounts, grant.id(), seq, now.plusSeconds(60), now)))
+          .as("an older sequence isn't taken").isFalse();
+
+      // A short lease that runs out: the copy serves nothing, with a reason that says why.
+      assertThat(leases.accept(held, lease(hostAccounts, grant.id(), seq + 1, now.plusSeconds(2), now))).isTrue();
+      Thread.sleep(2500);
+      bob.bean(ReceivedCopies.class).measure();
+      TestCore.await(() -> received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst()
+          .orElseThrow().copy().suspended(), "the copy to be suspended");
+      PlaygroundService.CallResult refused = bob.bean(PlaygroundService.class).call("dev-copy", "sql_query",
+          TeamsJson.object().put("connection", connection).put("sql", "select 1"), PlaygroundService.LEGACY);
+      assertThat(refused.isError()).isTrue();
+      assertThat(refused.text()).contains("lease ran out");
+      assertThat(TeamCopies.suspended(bob.bean(ConnectionConfigs.class).byName(connection).orElseThrow().config()))
+          .isTrue();
+
+      // A new lease: it runs again.
+      Instant later = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+      assertThat(leases.accept(bobStore.grant(grant.id()).orElseThrow(), lease(hostAccounts, grant.id(), seq + 2,
+          later.plus(1, ChronoUnit.DAYS), later))).isTrue();
+      TestCore.await(() -> !received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst()
+          .orElseThrow().copy().suspended(), "the copy to run again");
+      PlaygroundService.CallResult ran = bob.bean(PlaygroundService.class).call("dev-copy", "sql_query",
+          TeamsJson.object().put("connection", connection).put("sql", "select 1"), PlaygroundService.LEGACY);
+      assertThat(ran.isError()).as(ran.text()).isFalse();
+      assertThat(leases.now()).as("trusted time never goes behind a signed time").isAfterOrEqualTo(later);
+
+      // The person removes it: it goes whole, and the host is told.
+      received.remove(grant.id());
+      TestCore.await(() -> bob.bean(ConnectionConfigs.class).byName(connection).isEmpty(), "the copy to go");
+      assertThat(world.revocations).contains(grant.id());
+      assertThat(world.problems).isEmpty();
+    }
+  }
+
+  @Test
+  void productionIsNeverCopied() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("copy-prod")) {
+      world.signIn(host, "alice");
+      TeamFixtures.endpoint(host, "prod-share", "prod-db", com.gaterook.connector.api.Env.PROD);
+      assertThatThrownBy(() -> host.bean(Shares.class).create("prod-share", TeamWorld.ORG, null, "Prod", "copy",
+          List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("prod-db", "sql_query",
+              "READ_ONLY")), null, "confirm", null, null)).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("remote access");
+    }
+  }
+
+  private static String lease(TeamAccounts signer, String grant, long seq, Instant until, Instant iat) {
+    return Statements.sign(signer.key(), Statements.Type.LEASE, TeamWorld.ORG, null, TeamsJson.object()
+        .put("grant", grant).put("seq", seq).put("until", until.getEpochSecond()), iat, new SecureRandom()).jws();
+  }
+
+  private static String secret(TestCore core, ConnectionConfigs.Stored stored) {
+    Taint taint = new Taint();
+    try (var resolver = core.bean(SecretService.class).resolver(SecretOwner.connection(stored.id()),
+        stored.secretIds().keySet(), taint); var s = resolver.secret("/credentials/password")) {
+      return s.unsafeString();
+    } catch (Exception e) {
+      return null;
+    } finally {
+      taint.clear();
+    }
+  }
+
+  private static ObjectNode payload(String jws) {
+    return TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(jws, 16384).payload(), 16384, "statement");
+  }
+}

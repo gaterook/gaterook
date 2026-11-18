@@ -437,8 +437,8 @@ public final class FullBackupDatabase {
    * device, so none of them comes back; the pins of other people's devices stay, since a device that was revoked must
    * stay revoked.
    */
-  private static final List<String> TEAM_DEVICE_TABLES = List.of("team_catalog", "team_request", "team_grant",
-      "team_share", "team_proxy", "team_account", "team_device");
+  private static final List<String> TEAM_DEVICE_TABLES = List.of("team_copy", "team_catalog", "team_request",
+      "team_grant", "team_share", "team_proxy", "team_account", "team_device");
 
   /**
    * The connection type of a share received from a teammate (docs/teams.md §7): such a connection is nothing without
@@ -454,7 +454,23 @@ public final class FullBackupDatabase {
     update(c, "DELETE FROM endpoint_tool WHERE connection_id IN " + shared, PEER_ENDPOINT);
     update(c, "DELETE FROM endpoint_connection WHERE connection_id IN " + shared, PEER_ENDPOINT);
     update(c, "DELETE FROM connection WHERE type = ?", PEER_ENDPOINT);
+    // A teammate's copy (docs/teams.md §8): its connections, their secrets and templates are the source's, and a
+    // backup never holds them; its endpoint stays, empty.
+    String copies = "(SELECT id FROM connection WHERE json_extract(metadata, '$." + COPY_MARKER + "') IS NOT NULL)";
+    update(c, "DELETE FROM endpoint_tool WHERE connection_id IN " + copies);
+    update(c, "DELETE FROM endpoint_connection WHERE connection_id IN " + copies);
+    update(c, "DELETE FROM template_version WHERE template_id IN (SELECT id FROM template WHERE connection_id IN "
+        + copies + ")");
+    update(c, "DELETE FROM template WHERE connection_id IN " + copies);
+    String secrets = "(SELECT id FROM secret WHERE owner_kind = 'connection' AND owner_id IN " + copies + ")";
+    update(c, "DELETE FROM secret_lease WHERE secret_id IN " + secrets);
+    update(c, "DELETE FROM secret_version WHERE secret_id IN " + secrets);
+    update(c, "DELETE FROM secret WHERE owner_kind = 'connection' AND owner_id IN " + copies);
+    update(c, "DELETE FROM connection WHERE json_extract(metadata, '$." + COPY_MARKER + "') IS NOT NULL");
   }
+
+  /** The metadata member of a connection a teammate's copy brought ({@code TeamCopies.KEY}). */
+  private static final String COPY_MARKER = "teamCopy";
 
   /**
    * Takes this home's team device out of a snapshot that is about to become a backup: the backup never holds the

@@ -96,11 +96,29 @@ public record EndpointSnapshot(String id, String slug, String description, Env e
     return connections.stream().anyMatch(w -> com.gaterook.core.connectors.PeerEndpoints.is(w.config().type()));
   }
 
+  /**
+   * Whether a connection of the endpoint came with a teammate's copy (docs/teams.md §8): such an endpoint is never
+   * shared onwards, exported, duplicated or published through the tunnel either, which would pass on the source's
+   * credentials.
+   */
+  public boolean holdsCopies() {
+    return connections.stream().anyMatch(w -> com.gaterook.core.connectors.TeamCopies.is(w.config()));
+  }
+
+  /** {@link #holdsPeerTools} or {@link #holdsCopies}: what a teammate shared with this computer. */
+  public boolean holdsShared() {
+    return holdsPeerTools() || holdsCopies();
+  }
+
   /** User pauses keep discovery intact and refuse resource access with an actionable explanation. */
   public String disabledReason(String connection) {
     if (!enabled) return "Endpoint " + slug + " is disabled by the user. Ask the user to enable it in GateRook "
         + "before retrying. Nothing ran.";
     Optional<Wired> configured = connection(connection);
+    if (configured.filter(w -> com.gaterook.core.connectors.TeamCopies.suspended(w.config())).isPresent()) {
+      return "Connection " + connection + " is a teammate's copy whose lease ran out. It runs again when the person "
+          + "who shared it renews it from their GateRook. Nothing ran.";
+    }
     if (configured.filter(w -> com.gaterook.core.connections.ConnectionService.needsSetup(w.config())).isPresent()) {
       return "Connection " + connection + " needs setup. Complete its settings in GateRook before enabling access. Nothing ran.";
     }

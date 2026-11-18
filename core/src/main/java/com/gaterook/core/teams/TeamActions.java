@@ -205,6 +205,17 @@ public class TeamActions {
    */
   private static String terms(Shares.Share s) {
     StringBuilder t = new StringBuilder();
+    if ("copy".equals(s.mode())) {
+      // What a copy gives away can't be taken back from a computer someone fully controls: the prompt says so.
+      t.append("a copy of endpoint ").append(s.endpoint() == null ? "(deleted)" : label(s.endpoint()))
+          .append(" (").append(s.env()).append(") with ").append(s.tools()).append(s.tools() == 1 ? " tool" : " tools")
+          .append(" and the credentials of its connections, which run on their computer; it lasts while this computer "
+              + "renews its lease");
+      if ("auto".equals(s.updates())) {
+        t.append("; tools added later are sent automatically");
+      }
+      return t.toString();
+    }
     t.append(s.tools()).append(s.tools() == 1 ? " tool" : " tools").append(" of endpoint ")
         .append(s.endpoint() == null ? "(deleted)" : label(s.endpoint())).append(" (").append(s.env()).append(")");
     if ("recipient".equals(s.approvals())) {

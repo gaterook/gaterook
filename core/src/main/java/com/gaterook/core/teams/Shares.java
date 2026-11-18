@@ -5,6 +5,10 @@ import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.Catalogs;
+import com.gaterook.core.teams.internal.CopyLeases;
+import com.gaterook.core.teams.internal.CopyPackages;
+import com.gaterook.core.teams.internal.CopyTransfers;
+import com.gaterook.core.teams.internal.CopyVersions;
 import com.gaterook.core.teams.internal.GrantChanges;
 import com.gaterook.core.teams.internal.GrantEnds;
 import com.gaterook.core.teams.internal.PeerIngress;
@@ -63,9 +67,15 @@ public class Shares {
    */
   public record Offered(String connection, String tool, String ceiling) {}
 
-  /** A grant as the source sees it. */
+  /**
+   * A grant as the source sees it.
+   *
+   * @param leaseUntil for a copy: until when the lease this computer issued lets it run, or {@code null}
+   * @param delivered  for a copy: whether the recipient's GateRook confirmed the share's current package
+   */
   public record Grant(String id, String share, String person, String email, boolean external, String state,
-      Instant expiresAt, boolean windowOpen, Instant windowUntil, int sessions) {}
+      Instant expiresAt, boolean windowOpen, Instant windowUntil, int sessions, Instant leaseUntil,
+      boolean delivered) {}
 
   /**
    * A share this home offers.
@@ -117,12 +127,20 @@ public class Shares {
   private final Revocations revocations;
   private final GrantChanges changes;
   private final EndpointSnapshotService snapshots;
+  private final CopyLeases leases;
+  private final CopyTransfers transfers;
+  private final CopyPackages packages;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
 
   public Shares(ShareStore store, TeamAccounts accounts, TeamPins pins, Catalogs catalogs, PeerSessions sessions,
       PeerIngress ingress, GrantEnds ends, Revocations revocations, GrantChanges changes,
-      EndpointSnapshotService snapshots, Clock clock) {
+      EndpointSnapshotService snapshots, CopyLeases leases, CopyTransfers transfers, CopyPackages packages,
+      CopyVersions versions, Clock clock) {
+    this.leases = leases;
+    this.transfers = transfers;
+    this.packages = packages;
+    versions.announcer(this::announce);
     this.revocations = revocations;
     this.changes = changes;
     this.store = store;
@@ -138,10 +156,12 @@ public class Shares {
 
   /**
    * Offers endpoint {@code endpointSlug} to {@code invitees} of organization {@code org} (and {@code team}) by
-   * remote access.
+   * remote access, or as a copy ({@code mode} {@code copy}, outside production only): the endpoint, the offered
+   * tools' connections and their secrets go to each approved recipient's computer and run there (docs/teams.md §8).
    *
    * @param offered   the (connection, tool) pairs teammates may call, each with its ceiling
-   * @param approvals {@code host} (the default) or {@code recipient}
+   * @param approvals {@code host} (the default) or {@code recipient}; a copy's calls are always approved on the
+   *                  recipient's computer
    */
   public Share create(String endpointSlug, String org, String team, String title, String mode,
       List<Invitee> invitees, List<Offered> offered, String access, String updates, String approvals,
@@ -180,16 +200,26 @@ public class Shares {
       throw ProblemException.unprocessable("Title needed", "Give the share a title of at most 80 characters.",
           "/title");
     }
-    if ("copy".equals(mode)) {
-      throw ProblemException.unprocessable("Not available yet", "Copies to a teammate's computer aren't available "
-          + "in this version. Share by remote access: teammates call the tools through this computer.", "/mode");
+    boolean copy = "copy".equals(mode);
+    if (mode != null && !"remote".equals(mode) && !copy) {
+      throw ProblemException.unprocessable("Unknown way to share", "Share by remote access or as a copy.", "/mode");
     }
-    if (mode != null && !"remote".equals(mode)) {
-      throw ProblemException.unprocessable("Unknown way to share", "Share by remote access.", "/mode");
+    if (copy && prod) {
+      throw ProblemException.unprocessable("Remote access in production", "Production endpoints are shared by "
+          + "remote access only: a copy would put production credentials on a teammate's computer.", "/mode");
     }
-    String a = access == null ? (prod ? "ask" : "anytime") : access;
+    if (copy && "ask".equals(access)) {
+      throw ProblemException.unprocessable("Nothing to open", "A copy runs on the teammate's computer, so there is "
+          + "no access to open before each use.", "/access");
+    }
+    if (endpoint.holdsCopies()) {
+      throw ProblemException.unprocessable("Shared with you", endpoint.slug() + " holds a copy a teammate shared "
+          + "with you. It is yours to use, not to pass on.", "/endpoint");
+    }
+    String a = copy ? "anytime" : access == null ? (prod ? "ask" : "anytime") : access;
     String u = updates == null ? (prod ? "confirm" : "auto") : updates;
-    String who = approvals == null ? "host" : approvals;
+    // A copy's calls run on the recipient's computer, which asks its own person for what its modes hold for approval.
+    String who = copy ? "recipient" : approvals == null ? "host" : approvals;
     if (!ACCESS.contains(a)) {
       throw ProblemException.unprocessable("Unknown setting", "Choose when approved people may connect.", "/access");
     }
@@ -213,7 +243,8 @@ public class Shares {
     List<ShareStore.Pair> pairs = pairs(endpoint, offered, prod);
     ArrayNode list = invitees(invitees, prod);
     String id = "sh_" + B64.encode(randomBytes(16));
-    ObjectNode body = TeamsJson.object().put("share", id).put("mode", "remote").put("env", env).put("title", t)
+    ObjectNode body = TeamsJson.object().put("share", id).put("mode", copy ? "copy" : "remote").put("env", env)
+        .put("title", t)
         .put("access", a).put("updates", u).put("approvals", who).put("expiresAt", until.getEpochSecond());
     body.set("invitees", list);
     Statements.Statement offer;
@@ -225,8 +256,16 @@ public class Shares {
     }
     Teams.service(() -> accounts.call("POST", "/v1/shares", TeamsJson.object().put("offer", offer.jws())));
     TeamShareEntity row = new TeamShareEntity(id, org, team == null || team.isBlank() ? null : team, endpoint.id(),
-        "remote", env, t, a, u, ShareStore.pairs(pairs), offer.jws(), until, now);
+        copy ? "copy" : "remote", env, t, a, u, ShareStore.pairs(pairs), offer.jws(), until, now);
     row.approvals(who);
+    if (copy) {
+      // What its packages hold now: a later change of the endpoint, its connections or their secrets is a new version.
+      try {
+        row.catalog(packages.contentHash(row), row.shareVersion());
+      } catch (RuntimeException e) {
+        // The endpoint offers nothing yet: the first look records it.
+      }
+    }
     return view(store.save(row));
   }
 
@@ -295,18 +334,37 @@ public class Shares {
           : "This request changed while you were confirming it.");
     }
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
-    String catalogHash = catalogs.current(s, s.shareVersion()).map(Catalogs.Catalog::hash).orElseThrow(() ->
-        ProblemException.conflict("Endpoint unavailable", "“" + s.title() + "” can't be shared right now: its "
-            + "endpoint is gone or moved to another environment."));
+    boolean copy = "copy".equals(s.mode());
+    String catalogHash = null;
+    if (copy) {
+      // A copy's package is made from the endpoint when it is sent: it must offer something now.
+      EndpointSnapshot endpoint = s.endpointId() == null ? null : snapshots.get(s.endpointId()).orElse(null);
+      if (endpoint == null || RestrictedEndpoints.restrict(endpoint, s).filter(x -> !x.pairs().isEmpty())
+          .isEmpty()) {
+        throw ProblemException.conflict("Endpoint unavailable", "“" + s.title() + "” can't be shared right now: "
+            + "its endpoint is gone, moved to another environment, or offers no tool.");
+      }
+    } else {
+      catalogHash = catalogs.current(s, s.shareVersion()).map(Catalogs.Catalog::hash).orElseThrow(() ->
+          ProblemException.conflict("Endpoint unavailable", "“" + s.title() + "” can't be shared right now: its "
+              + "endpoint is gone or moved to another environment."));
+    }
     String grantId = "gr_" + B64.encode(randomBytes(16));
     VerifiedIdentity who = v.identity();
     ObjectNode body = TeamsJson.object().put("share", s.id()).put("request", requestId).put("grant", grantId)
-        .put("mode", s.mode()).put("version", s.shareVersion()).put("expiresAt", s.expiresAt().getEpochSecond())
-        .put("catalogHash", catalogHash);
+        .put("mode", s.mode()).put("version", s.shareVersion()).put("expiresAt", s.expiresAt().getEpochSecond());
+    if (!copy) {
+      body.put("catalogHash", catalogHash);
+    }
     body.set("recipient", TeamsJson.object().put("account", who.accountKey()).put("address", v.address())
         .put("device", v.device()).put("certificate", v.certificateHash()));
-    body.set("terms", TeamsJson.object().put("access", s.access()).put("approvals", s.approvals())
-        .put("updates", s.updates()));
+    ObjectNode terms = TeamsJson.object().put("access", s.access()).put("approvals", s.approvals())
+        .put("updates", s.updates());
+    if (copy) {
+      // How long one lease lets the copy run while this computer doesn't renew it.
+      terms.put("lease", leases.days(s));
+    }
+    body.set("terms", terms);
     Statements.Statement approval = Statements.sign(accounts.key(), Statements.Type.APPROVAL, s.orgId(), s.teamId(),
         body, now, random);
     // The grant exists here first, so the id the service is told can't be one this home doesn't know.
@@ -329,6 +387,13 @@ public class Shares {
       ends.end(s, row, "The approval wasn't sent");
       throw ProblemException.conflict("Not approved", "The approval couldn't be sent, so nothing was shared. Sign "
           + "in to GateRook Teams again, then approve the request.");
+    }
+    if (copy) {
+      // The first lease, then the package: a lease that isn't taken now is issued at the next round, and a package
+      // waits until the recipient's GateRook is online.
+      leases.issue(s, row);
+      transfers.deliverSoon(row.id());
+      return grant(store.grant(row.id()).orElse(row));
     }
     return grant(row);
   }
@@ -396,6 +461,12 @@ public class Shares {
     }
     boolean prod = "prod".equals(s.env());
     String before = s.approvals();
+    if ("copy".equals(s.mode()) && (approvals != null && !approvals.equals(s.approvals())
+        || "ask".equals(access))) {
+      throw ProblemException.unprocessable("A copy runs there", "A copy's calls run on the teammate's computer, "
+          + "which asks its own person: who approves, and when they may connect, aren't settings of a copy.",
+          approvals != null ? "/approvals" : "/access");
+    }
     if (approvals != null) {
       if (!APPROVALS.contains(approvals)) {
         throw ProblemException.unprocessable("Unknown setting", "Choose who approves teammates' calls.",
@@ -465,8 +536,36 @@ public class Shares {
           + "confirming. Look at them again, then share.");
     }
     s.pairs(ShareStore.pairs(pairs));
-    s.catalog(s.catalogHash(), s.shareVersion() + 1);
-    return view(store.save(s));
+    // A copy's share keeps the hash of what its packages hold: the new tools make a new one at once.
+    String hash = s.catalogHash();
+    if ("copy".equals(s.mode())) {
+      try {
+        hash = packages.contentHash(s);
+      } catch (RuntimeException e) {
+        hash = null;
+      }
+    }
+    s.catalog(hash, s.shareVersion() + 1);
+    TeamShareEntity saved = store.save(s);
+    announce(saved, true);
+    return view(saved);
+  }
+
+  /**
+   * Tells the recipients of {@code share} that its version rose ({@code widens}: it shares more than before): the
+   * Team Service passes it on as {@code share.version}, and a copy's recipients get the new package from here.
+   */
+  void announce(TeamShareEntity share, boolean widens) {
+    try {
+      accounts.call("POST", "/v1/shares/" + Teams.segment(share.id()) + "/versions", TeamsJson.object()
+          .put("version", share.shareVersion()).put("widens", widens));
+    } catch (RuntimeException e) {
+      // Recipients read the version again at their next session, and a copy's package goes out below anyway.
+    }
+    if ("copy".equals(share.mode())) {
+      store.grantsOf(share.id()).stream().filter(g -> "source".equals(g.role()) && store.usable(g))
+          .forEach(g -> transfers.deliverSoon(g.id()));
+    }
   }
 
   /**
@@ -703,8 +802,10 @@ public class Shares {
   }
 
   private Grant grant(TeamGrantEntity g) {
+    boolean copy = "copy".equals(g.mode());
     return new Grant(g.id(), g.shareId(), g.counterpartName(), g.counterpartEmail(), g.external(), g.state(),
-        g.expiresAt(), g.windowOpen(), g.windowUntil(), sessions.open(g.id()));
+        g.expiresAt(), g.windowOpen(), g.windowUntil(), sessions.open(g.id()), copy ? g.leaseUntil() : null,
+        copy && !transfers.undelivered(g));
   }
 
   private byte[] randomBytes(int n) {

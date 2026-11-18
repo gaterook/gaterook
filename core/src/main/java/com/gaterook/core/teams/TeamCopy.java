@@ -1,0 +1,26 @@
+package com.gaterook.core.teams;
+
+import java.time.Instant;
+import java.util.List;
+
+/** What the person sees of a copy this computer received (docs/teams.md §8, §13). */
+public final class TeamCopy {
+
+  private TeamCopy() {}
+
+  /**
+   * What became of a copy this home received.
+   *
+   * @param version    the share version of the package held here ({@code 0} while none arrived)
+   * @param applied    the version its endpoint and connections were made from, or {@code null} until it is added
+   * @param endpoint   that endpoint, while it exists
+   * @param suspended  its lease ran out: it serves nothing until a new lease comes
+   * @param leaseUntil until when the lease held here lets it run
+   * @param update     a later package waits for the person's review
+   */
+  public record State(long version, Long applied, String endpoint, boolean suspended, Instant leaseUntil,
+      boolean update) {}
+
+  /** What adding or updating a copy made: its endpoint, its connections and the import's warnings. */
+  public record Added(String endpoint, List<String> connections, List<String> warnings) {}
+}

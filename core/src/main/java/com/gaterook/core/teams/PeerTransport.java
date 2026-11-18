@@ -48,7 +48,7 @@ public class PeerTransport {
   /** The channels to and from teammates' computers that are open now, the oldest first. */
   public List<Channel> channels() {
     return rendezvous.channels().stream().sorted(Comparator.comparing(PeerRendezvous.Open::since))
-        .map(o -> new Channel(o.session(), o.grant(), o.initiator() ? "recipient" : "host", o.relayed(), o.since()))
+        .map(o -> new Channel(o.session(), o.grant(), o.host() ? "host" : "recipient", o.relayed(), o.since()))
         .toList();
   }
 

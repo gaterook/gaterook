@@ -92,6 +92,12 @@ public class TeamGrantEntity {
   @Column(name = "end_reason", length = 40)
   private String endReason;
 
+  @Column(name = "lease_iat")
+  private Instant leaseIat;
+
+  @Column(name = "delivered_version")
+  private Long deliveredVersion;
+
   @OptimisticLock(excluded = true)
   @Column(name = "mac")
   private byte[] mac;
@@ -153,6 +159,10 @@ public class TeamGrantEntity {
   public Instant createdAt() { return createdAt; }
   public Instant revokedAt() { return revokedAt; }
   public String endReason() { return endReason; }
+  /** When the source's device signed the latest lease this home holds for a copy. */
+  public Instant leaseIat() { return leaseIat; }
+  /** On the source's side: the share version whose package the recipient confirmed with a signed receipt. */
+  public Long deliveredVersion() { return deliveredVersion; }
   public byte[] mac() { return mac; }
   public long version() { return version; }
 
@@ -182,5 +192,11 @@ public class TeamGrantEntity {
     this.leaseUntil = until;
     this.leaseSeq = seq;
   }
+  /** A lease the source's device signed at {@code iat}, running until {@code until}. */
+  public void lease(Instant until, long seq, Instant iat) {
+    lease(until, seq);
+    this.leaseIat = iat;
+  }
+  public void delivered(long version) { this.deliveredVersion = version; }
   public void connection(String connectionId) { this.connectionId = connectionId; }
 }

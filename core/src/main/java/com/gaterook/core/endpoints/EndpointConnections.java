@@ -345,6 +345,11 @@ public class EndpointConnections implements SmartInitializingSingleton {
           // as a changed one does: a new name is no way past a review.
           mode = Mode.APPROVAL;
         }
+        Mode ceiling = com.gaterook.core.connectors.TeamCopies.ceiling(c, offered.toolKey());
+        if (ceiling != null && !com.gaterook.core.connectors.TeamCopies.within(mode, ceiling)) {
+          // A tool of a teammate's copy runs as its package says or stricter: one the package doesn't name stays Off.
+          mode = ceiling;
+        }
         EndpointToolEntity created = new EndpointToolEntity(e, c.id(), offered.toolKey(), mode, clock.instant());
         created.setReviewedDefinition(ToolPairs.reviewedDefinition(offered), clock.instant());
         rows.save(created);
@@ -601,6 +606,11 @@ public class EndpointConnections implements SmartInitializingSingleton {
     }
     if (snapshot.connection(c.name()).isPresent()) {
       return Optional.of(c.name() + " is already on " + snapshot.slug());
+    }
+    if (com.gaterook.core.connectors.TeamCopies.is(c.config())) {
+      // A copy's connections are wired by the copy itself, into the endpoint it made (docs/teams.md §8).
+      return Optional.of(c.name() + " came with a copy a teammate shared with you, and stays on the endpoint the "
+          + "copy made.");
     }
     if (PeerEndpoints.is(c.config().type()) && snapshot.published()) {
       return Optional.of(snapshot.slug() + " is published through the tunnel, and tools a teammate shared never "

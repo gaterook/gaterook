@@ -55,11 +55,24 @@ class SecretsController {
   private final SecretService secrets;
   private final CloudCredentials cloud;
   private final SecretStores stores;
+  private final com.gaterook.core.connections.ConnectionConfigs connections;
 
-  SecretsController(SecretService secrets, CloudCredentials cloud, SecretStores stores) {
+  SecretsController(SecretService secrets, CloudCredentials cloud, SecretStores stores,
+      com.gaterook.core.connections.ConnectionConfigs connections) {
     this.secrets = secrets;
     this.cloud = cloud;
     this.stores = stores;
+    this.connections = connections;
+  }
+
+  /** A credential that came with a teammate's copy (docs/teams.md §8) is the source's: it changes only there. */
+  private void requireOwn(String id) {
+    SecretInfo info = secrets.get(id);
+    if (info.owner().kind() == com.gaterook.core.secrets.SecretOwner.Kind.CONNECTION && connections
+        .byId(info.owner().id()).filter(c -> com.gaterook.core.connectors.TeamCopies.is(c.config())).isPresent()) {
+      throw ApiRequestException.unprocessable("A teammate's copy", "This credential came with a copy a teammate "
+          + "shared with you. It is the source's, and changes only there.", "/value");
+    }
   }
 
   @GetMapping("/api/secrets")
@@ -72,6 +85,7 @@ class SecretsController {
     if (request.reason() != null && request.reason().length() > 500) {
       throw ApiRequestException.unprocessable("Comment too long", "A comment has at most 500 characters", "/reason");
     }
+    requireOwn(id);
     SecretService.ReplaceResult result = secrets.replace(id, request.value() == null ? new char[0] : request.value(),
         Boolean.TRUE.equals(request.testBefore()), request.reason());
     return new Replaced(result.id(), result.version(), result.state(), result.tested(), result.testMessage());
@@ -89,6 +103,7 @@ class SecretsController {
     if (reason != null && reason.length() > 500) {
       throw ApiRequestException.unprocessable("Comment too long", "A comment has at most 500 characters", "/reason");
     }
+    requireOwn(id);
     SecretService.ReplaceResult result = secrets.rotate(id, reason);
     return ResponseEntity.status(HttpStatus.ACCEPTED).body(new Rotated(Ids.next("job_"), result.id(),
         result.version(), result.state()));

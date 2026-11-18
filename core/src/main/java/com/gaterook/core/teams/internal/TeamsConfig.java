@@ -109,6 +109,14 @@ public class TeamsConfig {
     return h.equals(serviceUrl.getHost().toLowerCase(java.util.Locale.ROOT));
   }
 
+  /**
+   * Whether the fixed test identity provider is on (never in a release). Development and tests run with it, on homes
+   * whose master key the operating system doesn't protect: they take copies all the same.
+   */
+  public boolean testProvider() {
+    return testEnabled;
+  }
+
   public URI serviceUrl() {
     return serviceUrl;
   }
