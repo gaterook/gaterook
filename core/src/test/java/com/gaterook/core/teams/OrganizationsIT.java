@@ -105,10 +105,17 @@ class OrganizationsIT {
       assertThat(asBob.key().namedHere()).isTrue();
       assertThat(asBob.key().companyCode()).isEqualTo(org.key().companyCode());
 
-      // Teams, by signed operations; a plain member signs none of them.
+      // Teams, by signed operations; a plain member signs none of them. Putting somebody in a team gives them what
+      // the team is given: a confirmed action, which the page's own route refuses.
       Organizations.Team team = alices.createTeam(org.id(), "Platform");
-      alices.setTeamMember(org.id(), team.id(), member(alices.get(org.id()), "bob@acme.test").person().id(),
-          "member");
+      String bob = member(alices.get(org.id()), "bob@acme.test").person().id();
+      assertThatThrownBy(() -> alices.setTeamMember(org.id(), team.id(), bob, "member"))
+          .isInstanceOf(ProblemException.class).hasMessageContaining("confirmed in the GateRook desktop app");
+      TeamActions actions = admin.bean(TeamActions.class);
+      TeamActions.Action adding = new TeamActions.Action("org-widen", null, null, org.id(), null, null, null, null,
+          null, new TeamActions.OrgChange("team", null, null, null, null, team.id(), bob, null, null, null, null, null,
+              null));
+      actions.run(adding, actions.describe(adding).confirmed());
       assertThatThrownBy(() -> bobs.createTeam(org.id(), "Shadow")).isInstanceOf(ProblemException.class)
           .hasMessageContaining("admin");
       TestCore.await(() -> bobs.get(org.id()).teams().size() == 1, "Bob's computer hears of the team");

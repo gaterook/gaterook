@@ -26,8 +26,11 @@ import org.springframework.stereotype.Service;
 @Service
 public class TeamInbox {
 
-  /** Someone asking to join an organization the person administers. */
-  public record Join(String id, String org, String orgName, String name, String email, Instant at) {}
+  /**
+   * Someone asking to join an organization the person administers, as the certificate of the computer they asked
+   * from says. {@code problem}: why the request can't be admitted, which then can only be declined.
+   */
+  public record Join(String id, String org, String orgName, String name, String email, Instant at, String problem) {}
 
   /** An admin's request that this computer host (or relay) for an organization or one of its teams. */
   public record ProxyAsk(String org, String orgName, List<String> roles, String admin, Instant until, String team,
@@ -35,7 +38,8 @@ public class TeamInbox {
 
   /**
    * A change of an organization's admins that waits for this computer's signature (docs/teams.md §11): who proposed
-   * it, by the address the organization's history holds for them, and what it does, in words.
+   * it, by the address the organization's history holds for them, and what it does, in words made from the operation
+   * its signatures carry, as the prompt that signs it says it.
    */
   public record Proposed(String id, String org, String orgName, String by, String words, Instant expiresAt) {}
 
@@ -195,7 +199,7 @@ public class TeamInbox {
         if (o.role().equals("admin")) {
           try {
             orgs.joinRequests(o.id()).forEach(j -> joins.add(new Join(j.id(), o.id(), o.name(), j.person().name(),
-                j.person().email(), j.createdAt())));
+                j.person().email(), j.createdAt(), j.problem())));
           } catch (ProblemException e) {
             complete = false;
           }
@@ -229,8 +233,8 @@ public class TeamInbox {
       complete = false;
     }
     int count = (int) requests.stream().filter(r -> r.problem() == null).count() + windows.size()
-        + (int) offers.stream().filter(o -> o.problem() == null).count() + invitations.size() + joins.size()
-        + asks.size() + proposed.size();
+        + (int) offers.stream().filter(o -> o.problem() == null).count() + invitations.size()
+        + (int) joins.stream().filter(j -> j.problem() == null).count() + asks.size() + proposed.size();
     return new Inbox(List.copyOf(requests), List.copyOf(windows), List.copyOf(offers), List.copyOf(invitations),
         List.copyOf(joins), List.copyOf(asks), List.copyOf(proposed), count, complete);
   }

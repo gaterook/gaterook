@@ -181,7 +181,7 @@ export function grantId(id: unknown): string | null {
 /**
  * What an organization's action changes (`TeamActions.OrgChange`). The only words here are the ones the person typed
  * for this very action: a new organization's name, the addresses to invite, a recovery code. The prompt's text is
- * the core's, made from them.
+ * the core's, made from them. A policy is settings: names and values of the forms a policy has ({@link policyOf}).
  */
 export interface OrgChange {
   readonly what?: string;
@@ -197,12 +197,19 @@ export interface OrgChange {
   readonly threshold?: number;
   readonly proposal?: string;
   readonly code?: string;
+  readonly role?: string;
+  readonly policy?: PolicySettings;
+}
+
+/** A policy's settings: further settings by name, or a value (a switch, a whole number, one of a setting's words). */
+export interface PolicySettings {
+  readonly [name: string]: PolicySettings | boolean | number | string;
 }
 
 /** A team action as the core takes it (`TeamActions.Action`): ids and settings, never words of the page's own. */
 export interface TeamAction {
   readonly kind: 'approve-request' | 'open-window' | 'resume-share' | 'share-settings' | 'share-new-tools'
-    | 'org-create' | 'org-admit' | 'org-host' | 'accept-host' | 'org-root' | 'org-recovery';
+    | 'org-create' | 'org-admit' | 'org-host' | 'accept-host' | 'org-root' | 'org-recovery' | 'org-widen';
   readonly share?: string;
   readonly request?: string;
   readonly org?: string;
@@ -242,6 +249,41 @@ function addressList(raw: unknown): string[] | null {
 /** An optional member: absent stays absent, a wrong one refuses the action. */
 function optional<T>(raw: unknown, read: (value: unknown) => T | null): T | undefined | null {
   return raw === undefined || raw === null ? undefined : read(raw);
+}
+
+/** How deep a policy's settings go, the policy itself counted, and how many values and how much text it holds. */
+const POLICY_DEPTH = 8;
+const POLICY_VALUES = 256;
+const POLICY_CHARS = 8192;
+
+/**
+ * A policy as the core takes one in `org-widen`, rebuilt, or null: an object of settings named like the Team
+ * Service's (letters and digits), whose values are further settings, switches, whole numbers or a setting's words
+ * (`allowed`, `relay-only`), at most eight levels deep and 8 KB in all.
+ */
+export function policyOf(raw: unknown): PolicySettings | null {
+  let values = 0;
+  const copy = (node: unknown, depth: number): PolicySettings | null => {
+    const r = record(node);
+    if (!r || depth > POLICY_DEPTH) return null;
+    const out: Record<string, PolicySettings | boolean | number | string> = {};
+    for (const [name, value] of Object.entries(r)) {
+      if (!/^[A-Za-z][A-Za-z0-9]{0,63}$/.test(name) || ++values > POLICY_VALUES) return null;
+      if (typeof value === 'boolean' || (typeof value === 'string' && /^[a-z][a-z-]{0,31}$/.test(value))) {
+        out[name] = value;
+      } else if (typeof value === 'number') {
+        if (!Number.isSafeInteger(value)) return null;
+        out[name] = value;
+      } else {
+        const nested = copy(value, depth + 1);
+        if (!nested) return null;
+        out[name] = nested;
+      }
+    }
+    return out;
+  };
+  const policy = copy(raw, 1);
+  return policy && JSON.stringify(policy).length <= POLICY_CHARS ? policy : null;
 }
 
 const WINDOWS: ReadonlySet<string> = new Set(['1h', '8h', 'forever']);
@@ -353,6 +395,33 @@ export function teamAction(raw: unknown): TeamAction | null {
       const org = orgId(r['org']);
       const code = typed(record(r['change'])?.['code'], 64);
       return org && code && /^[A-Za-z2-7 -]+$/.test(code) ? { kind: 'org-recovery', org, change: { code } } : null;
+    }
+    case 'org-widen': {
+      // What lets more people into an organization, or gives them more: the core says what, from its history.
+      const org = orgId(r['org']);
+      const c = record(r['change']);
+      if (!org || !c) return null;
+      switch (c['what']) {
+        case 'external':
+        case 'admission':
+        case 'source':
+          return { kind: 'org-widen', org, change: { what: c['what'] } };
+        case 'team': {
+          const team = teamId(c['team']);
+          const member = digestId(c['member']);
+          const role = optional(c['role'], (v) => (v === 'member' || v === 'admin' ? v : null));
+          if (!team || !member || role === null) return null;
+          return { kind: 'org-widen', org, change: { what: 'team', team, member, ...(role ? { role } : {}) } };
+        }
+        case 'policy': {
+          const team = optional(c['team'], teamId);
+          const policy = policyOf(c['policy']);
+          if (team === null || !policy) return null;
+          return { kind: 'org-widen', org, change: { what: 'policy', ...(team ? { team } : {}), policy } };
+        }
+        default:
+          return null;
+      }
     }
     case 'share-settings': {
       const share = shareId(r['share']);

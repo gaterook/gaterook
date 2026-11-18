@@ -1,0 +1,321 @@
+package com.gaterook.core.teams.internal;
+
+import com.gaterook.teams.protocol.Jcs;
+import com.gaterook.teams.protocol.ProtocolException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * Whether a change of an organization's policy, or of a team's, loosens it (docs/teams.md §6): such a change is a
+ * confirmed action, while one that keeps every setting as strict or makes it stricter is the page's.
+ *
+ * <p>A policy is compared with the one in force setting by setting, each by the order of its values that the Team
+ * Service applies when it takes a team's policy, which may only be stricter than its organization's: a lower number,
+ * a choice further along its list, a switch on its stricter side. Whatever can't be shown to be as strict as before
+ * counts as looser: a setting removed, a value of a kind its setting doesn't take, a change of a setting this version
+ * doesn't know, and any value of a setting the verified history doesn't hold yet (it is in force at the Team
+ * Service's default, which no history states) unless that value is the setting's strictest.
+ */
+public final class OrgPolicies {
+
+  /**
+   * A setting the new policy loosens, or can't be shown to keep as strict: its path, and the new value in words for
+   * the system's prompt; {@code null} words for a setting this version doesn't know or one the new policy leaves out.
+   */
+  public record Loosened(String path, String words) {}
+
+  private enum Kind {
+    /** {@code true} or {@code false}; {@code order} holds the looser value, then the stricter one. */
+    SWITCH,
+    /** One of {@code order}, from the loosest to the strictest. */
+    CHOICE,
+    /** A whole number of at least one; a lower one is stricter. */
+    NUMBER,
+    /** {@code auto}, looser than either of the others, which can't be compared with each other. */
+    RELAY
+  }
+
+  private record Setting(String path, Kind kind, List<String> order) {
+
+    /** Whether {@code v} is a value this setting takes. */
+    boolean takes(JsonNode v) {
+      return switch (kind) {
+        case SWITCH -> v.isBoolean();
+        case CHOICE, RELAY -> v.isString() && order.contains(v.stringValue());
+        case NUMBER -> v.isIntegralNumber() && v.canConvertToLong() && v.longValue() >= 1;
+      };
+    }
+
+    /** Whether {@code next} is at least as strict as {@code now}, both values this setting takes. */
+    boolean asStrict(JsonNode next, JsonNode now) {
+      return switch (kind) {
+        case SWITCH -> next.booleanValue() == now.booleanValue()
+            || String.valueOf(next.booleanValue()).equals(order.get(1));
+        case CHOICE -> order.indexOf(next.stringValue()) >= order.indexOf(now.stringValue());
+        case NUMBER -> next.longValue() <= now.longValue();
+        case RELAY -> next.stringValue().equals(now.stringValue()) || "auto".equals(now.stringValue());
+      };
+    }
+
+    /** Whether {@code v} is as strict as any value this setting takes. */
+    boolean strictest(JsonNode v) {
+      return switch (kind) {
+        case SWITCH -> String.valueOf(v.booleanValue()).equals(order.get(1));
+        case CHOICE -> v.stringValue().equals(order.getLast());
+        case NUMBER -> v.longValue() <= 1;
+        case RELAY -> false;
+      };
+    }
+  }
+
+  private static final List<String> ENVS = List.of("dev", "stage", "prod");
+  private static final List<String> ALLOWED = List.of("allowed", "not-allowed");
+  /** The settings of a policy as the Team Service keeps them, in the order the prompt names them. */
+  private static final Map<String, Setting> SETTINGS = settings();
+  /** How many loosened settings a prompt names; it says how many more there are. */
+  private static final int NAMED = 3;
+
+  private OrgPolicies() {}
+
+  /** The settings {@code next}, an organization's new policy, loosens against {@code now}, the one in force. */
+  public static List<Loosened> organization(JsonNode now, JsonNode next) {
+    return compare(leaves(now), leaves(next));
+  }
+
+  /**
+   * The settings a team's new overrides {@code next} loosen against its overrides in force {@code now}, where its
+   * organization's policy is {@code org}: compared by what the team's shares get, a setting's override where it is
+   * at least as strict as the organization's value, and the organization's value otherwise.
+   */
+  public static List<Loosened> team(JsonNode org, JsonNode now, JsonNode next) {
+    Map<String, JsonNode> base = leaves(org);
+    return compare(effective(base, leaves(now)), effective(base, leaves(next)));
+  }
+
+  /**
+   * The loosened settings for the prompt: the first few by name, then how many more, so the prompt stays one short
+   * line ("sharing is on; production shares last up to 365 days and 4 more settings").
+   */
+  public static String words(List<Loosened> loosened) {
+    List<String> named = new ArrayList<>();
+    int unnamed = 0;
+    for (Loosened l : loosened) {
+      if (l.words() != null && named.size() < NAMED) {
+        named.add(l.words());
+      } else {
+        unnamed++;
+      }
+    }
+    if (named.isEmpty()) {
+      return unnamed == 1 ? "one setting that GateRook can't name" : unnamed + " settings that GateRook can't name";
+    }
+    String out = String.join("; ", named);
+    return unnamed == 0 ? out : out + " and " + unnamed + (unnamed == 1 ? " more setting" : " more settings");
+  }
+
+  private static List<Loosened> compare(Map<String, JsonNode> before, Map<String, JsonNode> after) {
+    Set<String> paths = new LinkedHashSet<>();
+    for (String path : SETTINGS.keySet()) {
+      if (before.containsKey(path) || after.containsKey(path)) {
+        paths.add(path);
+      }
+    }
+    List<String> others = new ArrayList<>();
+    for (String path : union(before.keySet(), after.keySet())) {
+      if (!SETTINGS.containsKey(path)) {
+        others.add(path);
+      }
+    }
+    Collections.sort(others);
+    paths.addAll(others);
+    List<Loosened> out = new ArrayList<>();
+    for (String path : paths) {
+      JsonNode was = before.get(path);
+      JsonNode is = after.get(path);
+      Setting s = SETTINGS.get(path);
+      boolean looser;
+      if (s == null) {
+        looser = !same(was, is);
+      } else if (is == null || !s.takes(is)) {
+        looser = true;
+      } else if (was == null || !s.takes(was)) {
+        looser = !s.strictest(is);
+      } else {
+        looser = !s.asStrict(is, was);
+      }
+      if (looser) {
+        out.add(new Loosened(path, s == null || is == null || !s.takes(is) ? null : words(path, is)));
+      }
+    }
+    return out;
+  }
+
+  /** What a team's shares get: each override at least as strict as its organization's value, else that value. */
+  private static Map<String, JsonNode> effective(Map<String, JsonNode> org, Map<String, JsonNode> team) {
+    Map<String, JsonNode> out = new LinkedHashMap<>(org);
+    team.forEach((path, v) -> {
+      Setting s = SETTINGS.get(path);
+      JsonNode base = org.get(path);
+      if (s == null || base == null || !s.takes(v) || !s.takes(base) || s.asStrict(v, base)) {
+        out.put(path, v);
+      }
+    });
+    return out;
+  }
+
+  /** The values of a policy by their dotted paths: every member that isn't an object of further members. */
+  private static Map<String, JsonNode> leaves(JsonNode policy) {
+    Map<String, JsonNode> out = new LinkedHashMap<>();
+    if (policy != null && policy.isObject()) {
+      walk(policy, "", out);
+    }
+    return out;
+  }
+
+  private static void walk(JsonNode node, String prefix, Map<String, JsonNode> out) {
+    for (var member : node.properties()) {
+      String path = prefix.isEmpty() ? member.getKey() : prefix + "." + member.getKey();
+      if (member.getValue().isObject() && !member.getValue().isEmpty()) {
+        walk(member.getValue(), path, out);
+      } else {
+        out.put(path, member.getValue());
+      }
+    }
+  }
+
+  private static Set<String> union(Set<String> a, Set<String> b) {
+    Set<String> out = new LinkedHashSet<>(a);
+    out.addAll(b);
+    return out;
+  }
+
+  /** Whether two values of a setting this version doesn't know are the same, whatever form a number took. */
+  private static boolean same(JsonNode a, JsonNode b) {
+    if (a == null || b == null) {
+      return a == b;
+    }
+    if (a.isNumber() && b.isNumber()) {
+      return a.decimalValue().compareTo(b.decimalValue()) == 0;
+    }
+    if (a.isContainer() || b.isContainer()) {
+      try {
+        return Jcs.text(a).equals(Jcs.text(b));
+      } catch (ProtocolException e) {
+        return false;
+      }
+    }
+    return a.equals(b);
+  }
+
+  /** A loosened setting's new value in words: what it lets happen now. */
+  private static String words(String path, JsonNode v) {
+    String env = env(path);
+    String choice = v.isString() ? v.stringValue() : "";
+    boolean allowed = "allowed".equals(choice);
+    long n = v.isIntegralNumber() ? v.longValue() : 0;
+    String setting = env == null ? path : path.replace("." + envKey(path), "");
+    return switch (setting) {
+      case "sharing.enabled" -> v.booleanValue() ? "sharing is on" : "sharing is off";
+      case "sharing.external" -> allowed ? env + " shares may go to people outside the organization"
+          : env + " shares go to the organization's own people only";
+      case "modes.remote" -> allowed ? env + " endpoints may be shared by remote access"
+          : env + " endpoints aren't shared by remote access";
+      case "modes.copy" -> allowed ? "copies of " + env + " endpoints may be shared"
+          : "copies of " + env + " endpoints aren't shared";
+      case "remote.access" -> "anytime".equals(choice) ? "people use " + env + " shares at any time"
+          : "people ask before each use of a " + env + " share";
+      case "lease.days.default" -> "a copy of a " + env + " endpoint runs " + days(n) + " on a lease by default";
+      case "lease.days.max" -> "a copy of a " + env + " endpoint runs up to " + days(n) + " on a lease";
+      case "verification.code" -> switch (choice) {
+        case "never" -> "nobody compares security codes for " + env + " shares";
+        case "new-devices" -> "security codes are compared only for new devices on " + env + " shares";
+        default -> "security codes are compared for every device on " + env + " shares";
+      };
+      case "reconfirm.days" -> "people confirm who they are every " + days(n) + " for " + env + " shares";
+      case "share.maxDays" -> env + " shares last up to " + days(n);
+      case "updates.widen" -> "auto".equals(choice) ? "tools added later join " + env + " shares by themselves"
+          : "tools added later wait for a confirmation before they join " + env + " shares";
+      case "proxies.serve" -> allowed ? "hosts may serve " + env + " endpoints" : "hosts don't serve " + env
+          + " endpoints";
+      case "proxies.relay" -> allowed ? "members' computers may relay sessions"
+          : "no member's computer relays sessions";
+      case "remote.limits.callsPerMinute" -> "teammates make up to " + n + " calls a minute";
+      case "remote.limits.concurrent" -> "teammates make up to " + n + " calls at once";
+      case "remote.limits.bytesPerHour" -> "teammates get up to " + n + " bytes an hour";
+      case "copy.requireProtection" -> v.booleanValue() ? "copies go only to computers that protect GateRook's key"
+          : "copies may go to computers that don't protect GateRook's key";
+      case "recipient.showSettings" -> v.booleanValue() ? "people who receive a copy see its settings"
+          : "people who receive a copy don't see its settings";
+      case "transport.relay" -> switch (choice) {
+        case "relay-only" -> "sessions go through a relay only";
+        case "direct-only" -> "sessions go directly only";
+        default -> "sessions go directly or through a relay";
+      };
+      case "invite.members" -> v.booleanValue() ? "members may invite people" : "only admins invite people";
+      case "join.auto" -> v.booleanValue() ? "people of the company's domains join without an admin"
+          : "an admin lets people of the company's domains join";
+      default -> null;
+    };
+  }
+
+  private static String days(long n) {
+    return n == 1 ? "1 day" : n + " days";
+  }
+
+  /** The environment a setting is of, in words ({@code production}); {@code null} for one of every environment. */
+  private static String env(String path) {
+    return switch (envKey(path)) {
+      case "dev" -> "development";
+      case "stage" -> "staging";
+      case "prod" -> "production";
+      default -> null;
+    };
+  }
+
+  private static String envKey(String path) {
+    for (String part : path.split("\\.")) {
+      if (ENVS.contains(part)) {
+        return part;
+      }
+    }
+    return "";
+  }
+
+  private static Map<String, Setting> settings() {
+    Map<String, Setting> m = new LinkedHashMap<>();
+    add(m, "sharing.enabled", Kind.SWITCH, "true", "false");
+    for (String env : ENVS) {
+      add(m, "sharing.external." + env, Kind.CHOICE, ALLOWED.toArray(String[]::new));
+      add(m, "modes.remote." + env, Kind.CHOICE, ALLOWED.toArray(String[]::new));
+      add(m, "modes.copy." + env, Kind.CHOICE, ALLOWED.toArray(String[]::new));
+      add(m, "remote.access." + env, Kind.CHOICE, "anytime", "ask");
+      add(m, "lease.days." + env + ".default", Kind.NUMBER);
+      add(m, "lease.days." + env + ".max", Kind.NUMBER);
+      add(m, "verification.code." + env, Kind.CHOICE, "never", "new-devices", "always");
+      add(m, "reconfirm.days." + env, Kind.NUMBER);
+      add(m, "share.maxDays." + env, Kind.NUMBER);
+      add(m, "updates.widen." + env, Kind.CHOICE, "auto", "confirm");
+      add(m, "proxies.serve." + env, Kind.CHOICE, ALLOWED.toArray(String[]::new));
+    }
+    add(m, "proxies.relay", Kind.CHOICE, ALLOWED.toArray(String[]::new));
+    add(m, "remote.limits.callsPerMinute", Kind.NUMBER);
+    add(m, "remote.limits.concurrent", Kind.NUMBER);
+    add(m, "remote.limits.bytesPerHour", Kind.NUMBER);
+    add(m, "copy.requireProtection", Kind.SWITCH, "false", "true");
+    add(m, "recipient.showSettings", Kind.SWITCH, "true", "false");
+    add(m, "transport.relay", Kind.RELAY, "auto", "relay-only", "direct-only");
+    add(m, "invite.members", Kind.SWITCH, "true", "false");
+    add(m, "join.auto", Kind.SWITCH, "true", "false");
+    return Collections.unmodifiableMap(m);
+  }
+
+  private static void add(Map<String, Setting> m, String path, Kind kind, String... order) {
+    m.put(path, new Setting(path, kind, List.of(order)));
+  }
+}

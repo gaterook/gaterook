@@ -285,9 +285,10 @@ export function domainOf(address: string | null | undefined): string {
  *
  * What gives someone access or widens it (approving a request, loosening a share, sharing more tools; in an
  * organization: creating it, inviting and admitting people, making someone a host and accepting that, every change
- * to the admins, recovering admin access) is confirmed in the desktop app: main shows the core's description in the
- * operating system's verification prompt. The page only names the action. What narrows (deny, pause, revoke, make a
- * share stricter, remove a member, withdraw an invitation, leave) happens here directly.
+ * to the admins, recovering admin access, turning external members on, binding a domain, putting someone in a team)
+ * is confirmed in the desktop app: main shows the core's description in the operating system's verification prompt.
+ * The page only names the action. What narrows (deny, pause, revoke, make a share stricter, remove a member, withdraw
+ * an invitation, leave, turn external members off, take someone out of a team) happens here directly.
  *
  * An organization is its signed history (docs/teams.md §6): the page shows it as this computer verified it, says
  * when that stopped being possible, and offers what an admin signs only where this computer signs for one.
@@ -720,6 +721,10 @@ export class TeamsPage {
   protected readonly approvable = computed(() => (this.inbox()?.requests ?? []).filter((r) => !r.problem));
   /** Requests that don't verify or weren't invited: they can only be declined, and come last. */
   protected readonly unapprovable = computed(() => (this.inbox()?.requests ?? []).filter((r) => !!r.problem));
+  /** People asking to join whom an admin can let in, as their computer's certificate names them. */
+  protected readonly admissible = computed(() => (this.inbox()?.joins ?? []).filter((j) => !j.problem));
+  /** Requests to join that can't be admitted (the certificate doesn't verify, or is listed for someone else). */
+  protected readonly inadmissible = computed(() => (this.inbox()?.joins ?? []).filter((j) => !!j.problem));
   protected readonly waitingCount = computed(() => this.teams.waiting());
   protected readonly liveShares = computed(() => this.shares().filter((s) => s.state !== 'revoked'));
   protected readonly endedShares = computed(() => this.shares().filter((s) => s.state === 'revoked'));
@@ -2265,9 +2270,17 @@ export class TeamsPage {
     });
   }
 
+  /**
+   * Turns external members on, which lets people from outside the company's domains in: the desktop confirms it.
+   * Turning them off narrows, so it applies at once.
+   */
   protected async setExternal(o: Org, allow: boolean, input: HTMLInputElement): Promise<void> {
     try {
-      await this.act('org', async () => this.showOrg(await this.api.setExternal(o.id, allow)));
+      if (allow) {
+        await this.confirmed({ kind: 'org-widen', org: o.id, change: { what: 'external' } }, () => this.reloadOrgs());
+      } else {
+        await this.act('org', async () => this.showOrg(await this.api.externalOff(o.id)));
+      }
     } finally {
       // The switch shows what the organization allows, also when the change was refused or never started.
       input.checked = this.open()?.allowExternal ?? o.allowExternal;
@@ -2280,11 +2293,10 @@ export class TeamsPage {
     if (this.open()?.id === org.id) this.open.set(org);
   }
 
+  /** Binds the person's own domain or tenant to the company: its people count as the company's own, so it is confirmed. */
   protected bindSource(o: Org): Promise<void> {
-    return this.act('org', async () => {
-      await this.api.bindSource(o.id);
-      await this.reloadOrgs();
-    });
+    if (this.busy()) return Promise.resolve();
+    return this.confirmed({ kind: 'org-widen', org: o.id, change: { what: 'source' } }, () => this.reloadOrgs());
   }
 
   protected startTeam(opener?: HTMLElement | null): void {
@@ -2304,13 +2316,11 @@ export class TeamsPage {
     });
   }
 
+  /** Puts a member in a team, which gives them what the team is given: the desktop confirms it. */
   protected addToTeam(t: OrgTeam, member: string): Promise<void> {
     const o = this.open();
-    if (!o || !member) return Promise.resolve();
-    return this.act('team', async () => {
-      await this.api.setTeamMember(o.id, t.id, member, 'member');
-      await this.reloadOrgs();
-    });
+    if (!o || !member || this.busy()) return Promise.resolve();
+    return this.confirmed({ kind: 'org-widen', org: o.id, change: { what: 'team', team: t.id, member } }, () => this.reloadOrgs());
   }
 
   protected removeFromTeam(t: OrgTeam, member: string): Promise<void> {
