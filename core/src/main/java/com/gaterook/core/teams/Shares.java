@@ -113,6 +113,14 @@ public class Shares {
    */
   public record WindowRequest(String grant, String share, String title, String person, String name, Instant at) {}
 
+  /**
+   * An invitation to a share this home offers that waits for its person: they haven't asked from their GateRook yet.
+   *
+   * @param external this home's own word in its signed offer: the person may be outside its organization
+   * @param expiresAt when the invitation runs out (14 days after it was sent, or the share's end)
+   */
+  public record Invitation(String id, String share, String address, boolean external, Instant expiresAt) {}
+
   private static final Set<String> ACCESS = Set.of("anytime", "ask");
   private static final Set<String> UPDATES = Set.of("auto", "confirm");
   private static final Set<String> APPROVALS = Set.of("host", "recipient");
@@ -149,6 +157,8 @@ public class Shares {
   private final com.gaterook.core.teams.internal.OrgLogs logs;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
+  /** One offer is signed again at a time: each replacement must be newer than the one the Team Service holds. */
+  private final Object offering = new Object();
 
   public Shares(ShareStore store, TeamAccounts accounts, TeamPins pins, Catalogs catalogs, PeerSessions sessions,
       PeerIngress ingress, GrantEnds ends, Revocations revocations, GrantChanges changes,
@@ -664,6 +674,92 @@ public class Shares {
     return out;
   }
 
+  /**
+   * The invitations of the shares this home offers that wait for their people (docs/teams.md §8). The Team Service
+   * keeps them, with their ids, states and ends, and they are read from it each time: nothing of them is stored here.
+   * Only an address this home's own signed offer names counts, so the service can't put anybody on the list.
+   */
+  public List<Invitation> invitations() {
+    if (!accounts.active()) {
+      return List.of();
+    }
+    JsonNode list = Teams.service(() -> accounts.call("GET", "/v1/shares?role=source", null));
+    Instant now = clock.instant();
+    List<Invitation> out = new ArrayList<>();
+    if (list == null || !list.isArray()) {
+      return out;
+    }
+    for (JsonNode share : list) {
+      TeamShareEntity s = store.share(share.path("id").asString("")).orElse(null);
+      if (s == null || "revoked".equals(s.state()) || !now.isBefore(s.expiresAt())) {
+        continue;
+      }
+      java.util.Map<String, Boolean> offered;
+      try {
+        offered = offeredTo(s);
+      } catch (ProtocolException | IllegalArgumentException e) {
+        continue;
+      }
+      for (JsonNode i : share.path("invitations")) {
+        String id = i.path("id").asString("");
+        String address = normalized(i.path("address").asString(""));
+        Instant until = instant(i.path("expiresAt").asString(""));
+        if (id.isEmpty() || address == null || !offered.containsKey(address)
+            || !"sent".equals(i.path("state").asString("")) || until == null || !until.isAfter(now)) {
+          continue;
+        }
+        out.add(new Invitation(id, s.id(), address, offered.get(address), until));
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Withdraws invitation {@code invitationId} of {@code share} while it waits (docs/teams.md §8): this home signs the
+   * share's offer again without that address, and the Team Service cancels the invitation when it takes the new
+   * offer. It narrows who may ask, so it applies at once, and a request from that address can't be approved any
+   * more. Everything else the offer says stays as it was signed.
+   *
+   * @throws ProblemException 409 when the share invites nobody else: it is stopped instead
+   */
+  public void withdraw(String share, String invitationId) {
+    synchronized (offering) {
+      TeamShareEntity s = share(share);
+      if ("revoked".equals(s.state()) || !clock.instant().isBefore(s.expiresAt())) {
+        throw ProblemException.conflict("Share ended", "“" + s.title() + "” ended, and its invitations with it.");
+      }
+      Invitation waiting = invitations().stream().filter(i -> i.share().equals(s.id())
+          && i.id().equals(invitationId)).findFirst().orElseThrow(() -> ProblemException.notFound(
+              "No such invitation", "This invitation isn't waiting any more: they asked or declined, it ran out, or it "
+                  + "was withdrawn."));
+      Statements.Statement current = ownOffer(s);
+      ArrayNode kept = TeamsJson.MAPPER.createArrayNode();
+      for (JsonNode i : current.payload().path("invitees")) {
+        if (!Addresses.same(i.path("address").asString(""), waiting.address())) {
+          kept.add(i.deepCopy());
+        }
+      }
+      if (kept.isEmpty()) {
+        throw ProblemException.conflict("Nobody else is invited", "“" + s.title() + "” invites only "
+            + waiting.address() + ". Stop sharing it instead.");
+      }
+      ObjectNode body = current.payload().deepCopy();
+      for (String signed : new String[] {"v", "id", "type", "iat", "org", "team"}) {
+        body.remove(signed);
+      }
+      body.set("invitees", kept);
+      // The Team Service takes an offer only when it is newer than the one it holds.
+      Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+      Instant at = now.isAfter(current.issuedAt()) ? now : current.issuedAt().plusSeconds(1);
+      Statements.Statement offer = Statements.sign(accounts.key(), Statements.Type.OFFER, s.orgId(), s.teamId(),
+          body, at, random);
+      Teams.service(() -> accounts.call("PUT", "/v1/shares/" + Teams.segment(s.id()) + "/offer",
+          TeamsJson.object().put("offer", offer.jws())));
+      s.offer(offer.jws());
+      store.save(s);
+    }
+  }
+
   // ── Internals ──────────────────────────────────────────────────────────────────────────────────────────────
 
   private record Verified(VerifiedIdentity identity, String device, String address, String certificateHash,
@@ -997,14 +1093,47 @@ public class Shares {
 
   /** Whether this home's own signed offer invites {@code address}, as external when {@code external}. */
   private boolean invited(TeamShareEntity s, String address, boolean external) {
-    Statements.Statement offer = Statements.verify(s.offerJws(), Statements.Type.OFFER,
-        device -> device.equals(accounts.key().id()) ? accounts.key().publicKey() : null);
-    for (JsonNode i : offer.payload().path("invitees")) {
+    for (JsonNode i : ownOffer(s).payload().path("invitees")) {
       if (Addresses.same(i.path("address").asString(""), address)) {
         return !external || i.path("external").asBoolean(false);
       }
     }
     return false;
+  }
+
+  /** The share's offer as this home signed it, verified against this device's own key. */
+  private Statements.Statement ownOffer(TeamShareEntity s) {
+    return Statements.verify(s.offerJws(), Statements.Type.OFFER,
+        device -> device.equals(accounts.key().id()) ? accounts.key().publicKey() : null);
+  }
+
+  /** Whom this home's own signed offer of {@code s} invites, by address, each with whether it may be external. */
+  private java.util.Map<String, Boolean> offeredTo(TeamShareEntity s) {
+    java.util.Map<String, Boolean> out = new java.util.LinkedHashMap<>();
+    for (JsonNode i : ownOffer(s).payload().path("invitees")) {
+      String address = normalized(i.path("address").asString(""));
+      if (address != null) {
+        out.put(address, i.path("external").asBoolean(false));
+      }
+    }
+    return out;
+  }
+
+  /** {@code address} as an offer writes it, or {@code null} when it isn't one. */
+  private static String normalized(String address) {
+    try {
+      return Addresses.normalize(address);
+    } catch (RuntimeException e) {
+      return null;
+    }
+  }
+
+  private static Instant instant(String text) {
+    try {
+      return text == null || text.isEmpty() ? null : Instant.parse(text);
+    } catch (java.time.format.DateTimeParseException e) {
+      return null;
+    }
   }
 
   private ArrayNode invitees(List<Invitee> invitees, boolean prod) {

@@ -494,12 +494,22 @@
                       </div>
                     }
 
-                    @if (grants.length > 0) {
+                    @let invited = invitedTo(s);
+                    @if (grants.length > 0 || invited.length > 0) {
                       <div class="gw-table-wrap" role="region" [attr.aria-labelledby]="'tm-share-' + n + '-cap'" tabindex="0">
                         <table class="gw-table gw-table--dense">
-                          <caption class="gw-sr-only" [id]="'tm-share-' + n + '-cap'">People who can use {{ s.title }}</caption>
+                          <caption class="gw-sr-only" [id]="'tm-share-' + n + '-cap'">@if (invited.length > 0) {People invited to {{ s.title }}, and who can use it} @else {People who can use {{ s.title }}}</caption>
                           <thead><tr><th scope="col">Person</th><th scope="col">Access</th><th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th></tr></thead>
                           <tbody>
+                            <!-- Who was invited and hasn't asked yet, as GateRook Teams holds it: withdrawing applies at
+                                 once. Their requests wait at the top of the page; who was approved follows. -->
+                            @for (i of invited; track i.id) {
+                              <tr>
+                                <th scope="row"><span class="gw-avatar gw-avatar--sm" aria-hidden="true">{{ initialsOf(null, i.address) }}</span> {{ i.address }}@if (i.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>}</th>
+                                <td><span class="gw-fg-muted">Invited · until <time [attr.datetime]="time.iso(i.expiresAt)" [attr.title]="time.absolute(i.expiresAt, false)">{{ time.date(i.expiresAt, true) }}</time></span></td>
+                                <td class="gw-table__cell--actions"><button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="withdrawShareInvitation(s, i)">Withdraw<span class="gw-sr-only"> the invitation of {{ i.address }}</span></button></td>
+                              </tr>
+                            }
                             @for (g of grants; track g.id) {
                               @let gs = grantStatus(s, g);
                               <tr>
@@ -516,7 +526,8 @@
                           </tbody>
                         </table>
                       </div>
-                    } @else {
+                    }
+                    @if (grants.length === 0) {
                       <p class="gw-text-small gw-fg-muted">Nobody has access yet. The people you invited ask from their GateRook, and their requests wait for you at the top of this page.</p>
                     }
 
@@ -1433,10 +1444,18 @@
 
         <div class="gw-field">
           <label class="gw-field__label" for="tm-share-people">People</label>
-          <textarea class="gw-textarea gw-textarea--wrap" id="tm-share-people" rows="2" spellcheck="false" autocapitalize="off" placeholder="name@company.com, another@company.com" [value]="sharePeople()" [attr.aria-invalid]="tried && errors.people ? 'true' : null" [attr.aria-describedby]="(tried && errors.people ? 'tm-share-people-err ' : '') + 'tm-share-people-hint'" (input)="typePeople(value($event))"></textarea>
+          <textarea class="gw-textarea gw-textarea--wrap" id="tm-share-people" rows="2" spellcheck="false" autocapitalize="off" placeholder="name@company.com, another@company.com" [value]="sharePeople()" [attr.aria-invalid]="tried && errors.people ? 'true' : null" [attr.aria-describedby]="(tried && errors.people ? 'tm-share-people-err ' : '') + 'tm-share-people-hint' + (shareJoinLine() ? ' tm-share-joining' : '')" (input)="typePeople(value($event))"></textarea>
           @if (tried && errors.people) {<p class="gw-field__error" id="tm-share-people-err"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ errors.people }}</p>}
           <p class="gw-field__hint" id="tm-share-people-hint">Their work email addresses, separated by commas or spaces. Each gets an email and asks from their own GateRook; you approve them one by one.</p>
         </div>
+        <!-- Only members use a share (docs/teams.md §6): whom the organization doesn't name yet is invited to it on
+             Share, in the prompt of Invite people, and shows under People as Invited. -->
+        @if (shareJoinLine(); as line) {
+          <div class="gw-alert gw-alert--info gw-alert--compact" id="tm-share-joining" role="status">
+            <svg lucideIcon="user-plus" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content"><p class="gw-alert__body">{{ line }}</p></div>
+          </div>
+        }
         <!-- Who may accept: people of the sharer's own organization always; anyone else only when the share says so.
              Whether someone is inside is decided when they ask, by what their identity provider says about them. -->
         @if (shareAddresses().length > 0) {
@@ -1592,7 +1611,8 @@
     </div>
     <footer class="gw-dialog__footer">
       <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
-      <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'share' ? 'true' : null" [attr.aria-disabled]="busy() ? 'true' : null">@if (busy() === 'share') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Share{{ shareAddresses().length > 0 ? ' with ' + people(shareAddresses().length) : '' }}</button>
+      @let invitesFirst = shareJoins().invite.length > 0;
+      <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'share' ? 'true' : null" [attr.aria-disabled]="busy() || prompting() || (invitesFirst && !canConfirm()) ? 'true' : null" [attr.aria-describedby]="invitesFirst && !canConfirm() ? 'tm-desktop-only' : null">@if (busy() === 'share') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Share{{ shareAddresses().length > 0 ? ' with ' + people(shareAddresses().length) : '' }}</button>
     </footer>
   </form>
 </dialog>
