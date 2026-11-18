@@ -89,7 +89,10 @@ const NAV: readonly NavGroup[] = [
   {
     id: 'gw-nav-enterprise',
     label: 'Enterprise',
-    links: [{ label: 'Teams', route: '/teams', icon: 'users' }],
+    links: [
+      { label: 'Teams', route: '/teams', icon: 'users' },
+      { label: 'Request map', route: '/request-map', icon: 'network' },
+    ],
   },
   { id: null, label: null, end: true, links: [{ label: 'Settings', route: '/settings', icon: 'settings' }] },
 ];

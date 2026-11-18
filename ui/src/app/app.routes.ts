@@ -160,6 +160,12 @@ export const routes: Routes = [
         data: data('Teams'),
         loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
       },
+      {
+        path: 'request-map',
+        title: 'Request map',
+        data: data('Request map'),
+        loadComponent: () => import('./pages/request-map/request-map.page').then((m) => m.RequestMapPage),
+      },
       { path: 'settings', pathMatch: 'full', redirectTo: 'settings/general' },
       {
         path: 'settings/:section',

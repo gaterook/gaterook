@@ -1,5 +1,5 @@
 // Generated Lucide icon data from @lucide/angular 1.49.0; do not edit by hand.
-// 182 kit icon names → 182 icons (aliases keep the kit's spelling).
+// 183 kit icon names → 183 icons (aliases keep the kit's spelling).
 import type { LucideIconData } from '@lucide/angular';
 
 /** Every icon the kit uses (the `icon` data of the @lucide/angular class named in each comment). */
@@ -220,6 +220,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"monitor-smartphone","size":24,"node":[["path",{"d":"M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8","key":"10dyio"}],["path",{"d":"M10 19v-3.96 3.15","key":"1irgej"}],["path",{"d":"M7 19h5","key":"qswx4l"}],["rect",{"width":"6","height":"10","x":"16","y":"12","rx":"2","key":"1egngj"}]]},
   // LucideMoon
   {"name":"moon","size":24,"node":[["path",{"d":"M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401","key":"kfwtm"}]]},
+  // LucideNetwork
+  {"name":"network","size":24,"node":[["rect",{"x":"16","y":"16","width":"6","height":"6","rx":"1","key":"4q2zg0"}],["rect",{"x":"2","y":"16","width":"6","height":"6","rx":"1","key":"8cvhb9"}],["rect",{"x":"9","y":"2","width":"6","height":"6","rx":"1","key":"1egb70"}],["path",{"d":"M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3","key":"1jsf9p"}],["path",{"d":"M12 12V8","key":"2874zd"}]]},
   // LucidePackage
   {"name":"package","size":24,"node":[["path",{"d":"M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z","key":"1a0edw"}],["path",{"d":"M12 22V12","key":"d0xqtd"}],["polyline",{"points":"3.29 7 12 12 20.71 7","key":"ousv84"}],["path",{"d":"m7.5 4.27 9 5.15","key":"1c824w"}]]},
   // LucidePackageCheck
@@ -481,6 +483,7 @@ export const KIT_ICON_NAMES: readonly string[] = [
   'monitor',
   'monitor-smartphone',
   'moon',
+  'network',
   'package',
   'package-check',
   'panel-left',
