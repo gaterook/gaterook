@@ -1,0 +1,338 @@
+package com.gaterook.core.teams.internal;
+
+import com.gaterook.teams.protocol.Jcs;
+import com.gaterook.teams.protocol.TeamsJson;
+import java.net.http.WebSocket;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadConstraints;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * The Team Service's realtime channel (docs/teams.md §5, §10): one WebSocket held by the core while a person is signed
+ * in, authenticated at the upgrade like every request. It brings the service's events (a request arrived, a grant
+ * changed, a revocation, a device removed, another device asking for a session) and carries signaling between the two
+ * devices of a rendezvous. It reconnects with a growing, jittered pause and resumes after the last event it took.
+ *
+ * <p>Everything that arrives here is the Team Service's word: a hint to look, to verify, or to try a connection.
+ * Whoever handles an event decides nothing on it alone (docs/teams.md §2).
+ */
+@Component
+public class TeamEvents implements DisposableBean {
+
+  private static final Logger log = LoggerFactory.getLogger(TeamEvents.class);
+  /** Largest message the service may send: a request with its certificate fits many times. */
+  private static final int MAX_MESSAGE = 512 * 1024;
+  /** Largest signal payload, as canonical JSON (the service's own limit). */
+  static final int MAX_SIGNAL = 16 * 1024;
+  private static final long QUIET_MILLIS = 120_000;
+  private static final long FIRST_PAUSE = 1_000;
+  private static final long LONGEST_PAUSE = 60_000;
+
+  /** Reads the service's messages: ordinary JSON, bounded, no member twice. */
+  private static final JsonMapper MESSAGES = JsonMapper.builder(JsonFactory.builder()
+      .enable(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+      .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(64).maxNumberLength(40)
+          .maxStringLength(MAX_MESSAGE).build()).build()).build();
+
+  private final TeamAccounts accounts;
+  private final Map<String, List<Consumer<JsonNode>>> handlers = new ConcurrentHashMap<>();
+  private final List<Runnable> connectedListeners = new CopyOnWriteArrayList<>();
+  private final ExecutorService dispatch = Executors.newSingleThreadExecutor(Thread.ofVirtual()
+      .name("team-events-dispatch").factory());
+  private final Object sending = new Object();
+  private volatile WebSocket socket;
+  private volatile boolean running;
+  private volatile long lastEventId;
+  private volatile long lastHeard;
+  private Thread loop;
+
+  public TeamEvents(TeamAccounts accounts) {
+    this.accounts = accounts;
+  }
+
+  /** Hears the events of {@code type}, each with its {@code data}, one after the other in the order they arrived. */
+  public void on(String type, Consumer<JsonNode> handler) {
+    handlers.computeIfAbsent(type, k -> new CopyOnWriteArrayList<>()).add(handler);
+  }
+
+  /** Runs after every connection: what may have been missed while the channel was down is read again. */
+  public void onConnected(Runnable listener) {
+    connectedListeners.add(listener);
+  }
+
+  public boolean connected() {
+    return socket != null;
+  }
+
+  /**
+   * Sends a signal of rendezvous {@code session} to its other device.
+   *
+   * @throws IllegalStateException when the channel is down or the signal can't be sent
+   */
+  public void signal(String session, ObjectNode payload) {
+    int size;
+    try {
+      size = Jcs.bytes(payload).length;
+    } catch (RuntimeException e) {
+      throw new IllegalStateException("The signal can't be written as the Team Service takes it");
+    }
+    if (size > MAX_SIGNAL) {
+      throw new IllegalStateException("The signal is larger than the Team Service relays");
+    }
+    ObjectNode message = TeamsJson.object().put("type", "signal").put("session", session);
+    message.set("payload", payload);
+    send(message);
+  }
+
+  @EventListener(ApplicationReadyEvent.class)
+  void ready() {
+    if (accounts.active()) {
+      start();
+    }
+  }
+
+  /** A sign-in starts the channel anew under the new session; signing out and an ended session stop it. */
+  @EventListener
+  public void onTeamSessionChanged(TeamSessionChanged e) {
+    stop();
+    if (e.kind() == TeamSessionChanged.Kind.SIGNED_IN) {
+      lastEventId = 0;
+      start();
+    }
+  }
+
+  public synchronized void start() {
+    if (running) {
+      return;
+    }
+    running = true;
+    loop = Thread.ofVirtual().name("team-events").start(this::run);
+  }
+
+  public synchronized void stop() {
+    running = false;
+    WebSocket ws = socket;
+    socket = null;
+    if (ws != null) {
+      ws.abort();
+    }
+    if (loop != null) {
+      loop.interrupt();
+      loop = null;
+    }
+  }
+
+  @Override
+  public void destroy() {
+    stop();
+    dispatch.shutdownNow();
+  }
+
+  // ── Internals ──────────────────────────────────────────────────────────────────────────────────────────────
+
+  private void run() {
+    long pause = FIRST_PAUSE;
+    while (running && !Thread.currentThread().isInterrupted()) {
+      CompletableFuture<Void> closed = new CompletableFuture<>();
+      try {
+        if (!accounts.active()) {
+          // Nobody to connect as: a sign-in starts the channel again.
+          running = false;
+          return;
+        }
+        long after = lastEventId;
+        WebSocket ws = accounts.socket("/v1/events" + (after > 0 ? "?after=" + after : ""), new Listener(closed));
+        socket = ws;
+        lastHeard = System.currentTimeMillis();
+        pause = FIRST_PAUSE;
+        dispatch.execute(() -> connectedListeners.forEach(TeamEvents::quietly));
+        awaitClosed(ws, closed);
+      } catch (TeamServiceClient.Failure f) {
+        log.debug("The Team Service's realtime channel isn't up: {}", f.getMessage());
+      } catch (RuntimeException e) {
+        log.debug("The Team Service's realtime channel failed: {}", e.toString());
+      } finally {
+        socket = null;
+      }
+      try {
+        Thread.sleep(pause + ThreadLocalRandom.current().nextLong(pause / 2 + 1));
+      } catch (InterruptedException e) {
+        return;
+      }
+      pause = Math.min(pause * 2, LONGEST_PAUSE);
+    }
+  }
+
+  /** Waits until the socket closes; one that says nothing for two minutes (no event, no ping) is given up. */
+  private void awaitClosed(WebSocket ws, CompletableFuture<Void> closed) {
+    while (running) {
+      try {
+        closed.get(30, TimeUnit.SECONDS);
+        return;
+      } catch (TimeoutException e) {
+        if (System.currentTimeMillis() - lastHeard > QUIET_MILLIS) {
+          ws.abort();
+          return;
+        }
+      } catch (ExecutionException e) {
+        return;
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        ws.abort();
+        return;
+      }
+    }
+    ws.abort();
+  }
+
+  private void send(ObjectNode message) {
+    WebSocket ws = socket;
+    if (ws == null) {
+      throw new IllegalStateException("The Team Service's realtime channel is down");
+    }
+    String text = TeamsJson.MAPPER.writeValueAsString(message);
+    // One send at a time: the socket takes a message only after the one before it left.
+    synchronized (sending) {
+      try {
+        ws.sendText(text, true).get(10, TimeUnit.SECONDS);
+      } catch (ExecutionException | TimeoutException | RuntimeException e) {
+        ws.abort();
+        throw new IllegalStateException("The Team Service's realtime channel dropped a message");
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException("Interrupted");
+      }
+    }
+  }
+
+  private void received(String text) {
+    JsonNode message;
+    try {
+      message = MESSAGES.readTree(text);
+    } catch (JacksonException e) {
+      log.debug("The Team Service sent a message that isn't JSON");
+      return;
+    }
+    String type = message.path("type").asString("");
+    JsonNode data = message.path("data");
+    if (type.isEmpty() || type.length() > 64 || !data.isObject()) {
+      return;
+    }
+    long id = message.path("id").asLong(0);
+    for (Consumer<JsonNode> handler : handlers.getOrDefault(type, List.of())) {
+      try {
+        handler.accept(data);
+      } catch (RuntimeException e) {
+        log.warn("A Team Service event of type {} wasn't handled: {}", type, e.toString());
+      }
+    }
+    if (id > 0) {
+      lastEventId = Math.max(lastEventId, id);
+      try {
+        send(TeamsJson.object().put("type", "ack").put("id", id));
+      } catch (IllegalStateException e) {
+        // The channel went down: the event comes again after the reconnect, and handling it twice changes nothing.
+      }
+    }
+  }
+
+  private static void quietly(Runnable r) {
+    try {
+      r.run();
+    } catch (RuntimeException e) {
+      log.debug("Catching up with the Team Service failed: {}", e.toString());
+    }
+  }
+
+  /** Collects the parts of each text message and hands whole ones to the dispatcher, in order. */
+  private final class Listener implements WebSocket.Listener {
+    private final CompletableFuture<Void> closed;
+    private StringBuilder parts = new StringBuilder();
+    private boolean oversized;
+
+    Listener(CompletableFuture<Void> closed) {
+      this.closed = closed;
+    }
+
+    @Override
+    public void onOpen(WebSocket webSocket) {
+      webSocket.request(1);
+    }
+
+    @Override
+    public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+      lastHeard = System.currentTimeMillis();
+      if (!oversized && parts.length() + data.length() > MAX_MESSAGE) {
+        oversized = true;
+        parts = new StringBuilder();
+      }
+      if (!oversized) {
+        parts.append(data);
+      }
+      if (last) {
+        if (!oversized) {
+          String text = parts.toString();
+          dispatch.execute(() -> received(text));
+        }
+        parts = new StringBuilder();
+        oversized = false;
+      }
+      webSocket.request(1);
+      return null;
+    }
+
+    @Override
+    public CompletionStage<?> onPing(WebSocket webSocket, java.nio.ByteBuffer message) {
+      lastHeard = System.currentTimeMillis();
+      webSocket.request(1);
+      return null;
+    }
+
+    @Override
+    public CompletionStage<?> onPong(WebSocket webSocket, java.nio.ByteBuffer message) {
+      lastHeard = System.currentTimeMillis();
+      webSocket.request(1);
+      return null;
+    }
+
+    @Override
+    public CompletionStage<?> onBinary(WebSocket webSocket, java.nio.ByteBuffer data, boolean last) {
+      // The service sends text only.
+      webSocket.request(1);
+      return null;
+    }
+
+    @Override
+    public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+      closed.complete(null);
+      return null;
+    }
+
+    @Override
+    public void onError(WebSocket webSocket, Throwable error) {
+      closed.complete(null);
+    }
+  }
+}

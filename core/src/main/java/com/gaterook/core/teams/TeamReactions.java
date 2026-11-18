@@ -1,0 +1,304 @@
+package com.gaterook.core.teams;
+
+import com.gaterook.core.platform.EventBus;
+import com.gaterook.core.teams.internal.GrantEnds;
+import com.gaterook.core.teams.internal.PeerSessions;
+import com.gaterook.core.teams.internal.RemoteSessions;
+import com.gaterook.core.teams.internal.Revocations;
+import com.gaterook.core.teams.internal.ShareStore;
+import com.gaterook.core.teams.internal.TeamAccounts;
+import com.gaterook.core.teams.internal.TeamEvents;
+import com.gaterook.core.teams.internal.TeamPins;
+import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
+import com.gaterook.core.teams.internal.persistence.TeamShareEntity;
+import com.gaterook.teams.protocol.Jws;
+import com.gaterook.teams.protocol.ProtocolException;
+import com.gaterook.teams.protocol.Statements;
+import com.gaterook.teams.protocol.TeamsJson;
+import java.security.interfaces.ECPublicKey;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * What this home does with the Team Service's events (docs/teams.md §2, §9). The service is an untrusted
+ * intermediary, so an event is one of three things:
+ *
+ * <ul>
+ *   <li>a <b>signed statement</b> this home can verify with a key it pinned itself (a revocation by the device that
+ *       shared, or by the recipient device of a grant this home gave; a device removal by the device itself or by
+ *       another pinned device of the same account): it ends grants here, for good;</li>
+ *   <li>a <b>hint to look</b> (a request arrived, a request was decided, a grant changed): this home reads what
+ *       waits again and verifies each thing as it always does;</li>
+ *   <li>a <b>claim it can't verify</b> (the service ended a grant, an admin removed a member): nothing is ended on
+ *       it. A host closes the open sessions of the grant concerned, which the service could cut off anyway by no
+ *       longer arranging them, and a session that comes back is checked against this home's own table as before.</li>
+ * </ul>
+ */
+@Component
+class TeamReactions {
+
+  private static final Logger log = LoggerFactory.getLogger(TeamReactions.class);
+  /** The event that makes the app's page read what waits for the person again. */
+  static final String INBOX = "team.inbox";
+  private static final Set<String> REVOCATION_MEMBERS = Set.of("share", "reason", "grants");
+  private static final Set<String> DEVICE_REVOCATION_MEMBERS = Set.of("device", "reason");
+  private static final int MAX_CATCH_UP = 10;
+
+  private final TeamEvents events;
+  private final ReceivedShares received;
+  private final TeamInbox inbox;
+  private final ShareStore store;
+  private final TeamPins pins;
+  private final TeamAccounts accounts;
+  private final GrantEnds ends;
+  private final PeerSessions hostSessions;
+  private final RemoteSessions remoteSessions;
+  private final Revocations revocations;
+  private final EventBus bus;
+  private final Clock clock;
+  private volatile long revocationCursor;
+
+  TeamReactions(TeamEvents events, ReceivedShares received, TeamInbox inbox, ShareStore store, TeamPins pins,
+      TeamAccounts accounts, GrantEnds ends, PeerSessions hostSessions, RemoteSessions remoteSessions,
+      Revocations revocations, EventBus bus, Clock clock) {
+    this.events = events;
+    this.received = received;
+    this.inbox = inbox;
+    this.store = store;
+    this.pins = pins;
+    this.accounts = accounts;
+    this.ends = ends;
+    this.hostSessions = hostSessions;
+    this.remoteSessions = remoteSessions;
+    this.revocations = revocations;
+    this.bus = bus;
+    this.clock = clock;
+    for (String type : List.of("request.created", "invitation.created", "invitation.updated",
+        "org-invitation.created", "member.changed", "org.changed", "team.changed", "policy.changed",
+        "proxy.designated", "proxy.changed", "share.updated")) {
+      events.on(type, data -> look());
+    }
+    events.on("request.decided", this::requestDecided);
+    events.on("grant.updated", this::grantUpdated);
+    events.on("revocation", this::revocation);
+    events.on("device.revoked", this::deviceRevoked);
+    events.on("share.version", this::shareVersion);
+    events.on("session.revoked", data -> sessionRevoked());
+    events.onConnected(this::catchUp);
+  }
+
+  /** Something waits, or stopped waiting: the page reads the inbox again, from the Team Service. */
+  private void look() {
+    inbox.invalidate();
+    bus.publish(INBOX, TeamsJson.object());
+  }
+
+  /** A request of this device was answered: an approval is fetched and verified, a denial stops the waiting. */
+  private void requestDecided(JsonNode data) {
+    String state = data.path("state").asString("");
+    if (state.equals("approved")) {
+      takeApprovals();
+    } else {
+      received.decided(data.path("id").asString(""), state);
+    }
+    look();
+  }
+
+  /**
+   * The service says a grant changed. For one this home received, approvals are read again. For one this home gave
+   * that the service no longer serves, the open sessions close: nothing is ended on the service's word.
+   */
+  private void grantUpdated(JsonNode data) {
+    String id = data.path("id").asString("");
+    String state = data.path("state").asString("");
+    Optional<TeamGrantEntity> grant = store.grant(id);
+    if (grant.isEmpty() || "recipient".equals(grant.get().role())) {
+      takeApprovals();
+    } else if (!state.equals("live") && !state.isEmpty()) {
+      hostSessions.closeAll(id, "GateRook's team service no longer arranges this share for you");
+    }
+    look();
+  }
+
+  /** A signed revocation: it counts for the grants whose counterpart device signed it. */
+  private void revocation(JsonNode data) {
+    String jws = data.path("jws").asString("");
+    Statements.Statement s;
+    try {
+      s = verified(jws, Statements.Type.REVOCATION, REVOCATION_MEMBERS);
+    } catch (ProtocolException | IllegalArgumentException e) {
+      s = null;
+    }
+    if (s == null) {
+      // Signed by a device this home never pinned (an admin's), or not signed at all.
+      unverifiedRevocation(data);
+      look();
+      return;
+    }
+    JsonNode named = s.payload().path("grants");
+    boolean all = named.isString() && "all".equals(named.stringValue());
+    for (TeamGrantEntity g : store.grantsOf(s.payload().path("share").asString(""))) {
+      boolean concerned = all;
+      for (JsonNode n : named) {
+        concerned |= g.id().equals(n.asString(""));
+      }
+      if (!concerned || !"live".equals(g.state()) || !s.org().equals(g.orgId())
+          || !s.signer().equals(g.counterpartDevice())) {
+        continue;
+      }
+      if ("recipient".equals(g.role())) {
+        // The device that shared says it no longer does.
+        received.end(g, "source-revoked");
+      } else {
+        // The recipient's own device removed what it was given.
+        Optional<TeamShareEntity> share = store.share(g.shareId());
+        if (share.isPresent()) {
+          ends.end(share.get(), g, "The recipient removed “" + share.get().title() + "”");
+        }
+      }
+    }
+    look();
+  }
+
+  /** A revocation this home can't verify: a host closes the sessions of the grants it names, and ends nothing. */
+  private void unverifiedRevocation(JsonNode data) {
+    for (JsonNode n : data.path("grants")) {
+      store.grant(n.asString("")).filter(g -> "source".equals(g.role())).ifPresent(g ->
+          hostSessions.closeAll(g.id(), "GateRook's team service reports this share as revoked"));
+    }
+  }
+
+  /**
+   * A device was removed from its account. It counts when the device says so itself, or when another device this
+   * home pinned for the same account does: then nothing that device signs is trusted here again, and the grants
+   * with it end.
+   */
+  private void deviceRevoked(JsonNode data) {
+    Statements.Statement s;
+    try {
+      s = verified(data.path("statement").asString(""), Statements.Type.DEVICE_REVOCATION,
+          DEVICE_REVOCATION_MEMBERS);
+    } catch (ProtocolException | IllegalArgumentException e) {
+      s = null;
+    }
+    if (s == null) {
+      look();
+      return;
+    }
+    String device = s.payload().path("device").asString("");
+    Optional<String> account = pins.account(device);
+    boolean vouched = s.signer().equals(device) || (account.isPresent() && account.equals(pins.account(s.signer())));
+    if (!vouched || !pins.revokePinned(device)) {
+      look();
+      return;
+    }
+    for (TeamGrantEntity g : store.grants("recipient")) {
+      if (device.equals(g.counterpartDevice()) && "live".equals(g.state())) {
+        received.end(g, "device-removed");
+      }
+    }
+    for (TeamGrantEntity g : store.grants("source")) {
+      if (device.equals(g.counterpartDevice()) && "live".equals(g.state())) {
+        store.share(g.shareId()).ifPresent(share -> {
+          ends.end(share, g, "The computer “" + share.title() + "” was shared with was removed");
+          revocations.tell(share, g.id(), "device-removed");
+        });
+      }
+    }
+    look();
+  }
+
+  /** The host announced a new version of a share: its catalog is fetched over the session that is open. */
+  private void shareVersion(JsonNode data) {
+    String share = data.path("share").asString("");
+    for (TeamGrantEntity g : store.grantsOf(share)) {
+      if ("recipient".equals(g.role()) && "live".equals(g.state()) && remoteSessions.connected(g.id())) {
+        Thread.ofVirtual().name("peer-catalog-" + g.id()).start(() -> {
+          try {
+            remoteSessions.refresh(g.id(), Duration.ofSeconds(20));
+          } catch (RuntimeException e) {
+            log.debug("The new catalog of grant {} wasn't fetched: {}", g.id(), e.getMessage());
+          }
+        });
+      }
+    }
+  }
+
+  /** The service says this home's session ended: the next request finds out for itself. */
+  private void sessionRevoked() {
+    try {
+      accounts.call("GET", "/v1/me", null);
+    } catch (RuntimeException e) {
+      // A session that ended says so there, and the sign-in state follows.
+    }
+  }
+
+  /** After every connection: what was decided or revoked while this home wasn't listening. */
+  private void catchUp() {
+    takeApprovals();
+    try {
+      for (int page = 0; page < MAX_CATCH_UP; page++) {
+        JsonNode answer = accounts.call("GET", "/v1/revocations?after=" + revocationCursor, null);
+        JsonNode items = answer == null ? null : answer.path("items");
+        if (items == null || !items.isArray() || items.isEmpty()) {
+          break;
+        }
+        for (JsonNode item : items) {
+          ObjectNode data = TeamsJson.object().put("jws", item.path("jws").asString(""));
+          revocation(data);
+        }
+        long next = answer.path("next").asLong(revocationCursor);
+        if (next <= revocationCursor) {
+          break;
+        }
+        revocationCursor = next;
+      }
+    } catch (RuntimeException e) {
+      log.debug("Revocations couldn't be read from the Team Service: {}", e.toString());
+    }
+    look();
+  }
+
+  private void takeApprovals() {
+    try {
+      received.sync();
+    } catch (RuntimeException e) {
+      log.debug("Approvals couldn't be read from the Team Service: {}", e.toString());
+    }
+  }
+
+  /**
+   * A statement of {@code type} signed by a device this home knows by itself: its own, or one it pinned. Anything
+   * else is {@code null}: the Team Service's word alone.
+   */
+  private Statements.Statement verified(String jws, Statements.Type type, Set<String> members) {
+    if (jws.isEmpty()) {
+      return null;
+    }
+    String signer = Jws.parse(jws, Statements.MAX_CHARS).kid();
+    ECPublicKey key = null;
+    try {
+      if (signer.equals(accounts.key().id())) {
+        key = accounts.key().publicKey();
+      }
+    } catch (RuntimeException e) {
+      // No device key here: only pinned devices count.
+    }
+    if (key == null) {
+      key = pins.key(signer).orElse(null);
+    }
+    if (key == null) {
+      return null;
+    }
+    ECPublicKey trusted = key;
+    return Statements.verify(jws, type, d -> d.equals(signer) ? trusted : null, members, clock.instant());
+  }
+}

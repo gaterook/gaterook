@@ -1,0 +1,368 @@
+package com.gaterook.core.teams.internal;
+
+import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
+import com.gaterook.teams.protocol.TeamsJson;
+import java.time.Duration;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * Sets up the channel of a peer session between two computers (docs/teams.md §10): the Team Service makes a
+ * rendezvous for a live grant, issues short-lived TURN credentials and relays the two devices' signaling over its
+ * realtime channel; the desktop's transport makes the WebRTC data channel. The recipient of remote access asks, the
+ * host answers.
+ *
+ * <p>Nothing here is trusted with a session: the rendezvous only says where to try. Who is at the other end is
+ * settled by the GSP/1 handshake that follows, against the device key this home pinned, and that handshake binds the
+ * rendezvous id and the DTLS fingerprints of the channel made here. A rendezvous the Team Service invents costs a
+ * connection attempt that fails; they are few at a time and short-lived.
+ */
+@Component
+public class PeerRendezvous implements PeerCarrier, DisposableBean {
+
+  private static final Logger log = LoggerFactory.getLogger(PeerRendezvous.class);
+  /** How long a rendezvous has to open its channel. */
+  static final Duration OPENING = Duration.ofSeconds(30);
+  /** Rendezvous this home answers at once while their channels open. */
+  private static final int ANSWERING = 8;
+  private static final int MAX_ICE_SERVERS = 8;
+  private static final Pattern RENDEZVOUS = Pattern.compile("ps_[A-Za-z0-9_-]{22}");
+  /** {@code stun:}, {@code turn:} or {@code turns:} with a host name or IPv4 address, a port and a transport. */
+  private static final Pattern ICE_URL = Pattern.compile(
+      "(stun|turn|turns):([A-Za-z0-9.-]{1,253})(:[0-9]{1,5})?(\\?transport=(udp|tcp))?");
+
+  /** A rendezvous whose channel this home opens or holds. */
+  private static final class Pending {
+    final String session;
+    final String grant;
+    final String peerDevice;
+    final boolean initiator;
+    final long startedNanos = System.nanoTime();
+    final CompletableFuture<Channel> opened = new CompletableFuture<>();
+
+    Pending(String session, String grant, String peerDevice, boolean initiator) {
+      this.session = session;
+      this.grant = grant;
+      this.peerDevice = peerDevice;
+      this.initiator = initiator;
+    }
+  }
+
+  private final TeamAccounts accounts;
+  private final TeamEvents events;
+  private final DesktopTransport transport;
+  private final PeerSessions hostSessions;
+  private final GrantGate gate;
+  private final ShareStore store;
+  private final TeamsConfig config;
+  private final Map<String, Pending> pending = new ConcurrentHashMap<>();
+  private final ScheduledExecutorService sweeper = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual()
+      .name("peer-rendezvous").factory());
+
+  public PeerRendezvous(TeamAccounts accounts, TeamEvents events, DesktopTransport transport,
+      PeerSessions hostSessions, GrantGate gate, ShareStore store, TeamsConfig config, RemoteSessions remote) {
+    this.accounts = accounts;
+    this.events = events;
+    this.transport = transport;
+    this.hostSessions = hostSessions;
+    this.gate = gate;
+    this.store = store;
+    this.config = config;
+    remote.carrier(this);
+    events.on("signal", this::signal);
+    events.on("peer-session.requested", this::requested);
+    events.on("peer-session.declined", this::declined);
+    sweeper.scheduleWithFixedDelay(this::sweep, 5, 5, TimeUnit.SECONDS);
+  }
+
+  /** The recipient's side: asks the Team Service for a rendezvous with the host and opens its channel. */
+  @Override
+  public Channel open(TeamGrantEntity grant, Duration timeout) {
+    String who = RemoteSessions.who(grant);
+    if (!transport.attached()) {
+      throw new PeerUnavailable("no-transport", "Reaching " + who + "'s GateRook takes the GateRook desktop app on "
+          + "this computer.");
+    }
+    JsonNode view;
+    try {
+      view = accounts.call("POST", "/v1/peer-sessions", TeamsJson.object().put("grant", grant.id())
+          .put("purpose", "remote"));
+    } catch (TeamServiceClient.Failure f) {
+      throw unavailable(f, grant, who);
+    } catch (RuntimeException e) {
+      throw new PeerUnavailable("signed-out", "Sign in to GateRook Teams to use what teammates share with you.");
+    }
+    String session = view == null ? "" : view.path("id").asString("");
+    if (!RENDEZVOUS.matcher(session).matches() || !grant.counterpartDevice().equals(view.path("peerDevice")
+        .asString("")) || !"initiator".equals(view.path("role").asString("")) || !view.path("via").isNull()
+        && !view.path("via").isMissingNode()) {
+      throw new PeerUnavailable("team-service", "GateRook's team service answered with a rendezvous this computer "
+          + "can't use.");
+    }
+    Pending p = new Pending(session, grant.id(), grant.counterpartDevice(), true);
+    pending.put(session, p);
+    try {
+      transport.open(session, true, iceServers(view.path("iceServers")), "relay-only".equals(view.path("transport")
+          .asString("")), listener(p));
+    } catch (IllegalStateException e) {
+      pending.remove(session);
+      throw new PeerUnavailable("no-transport", "This computer's transport can't open another connection now: "
+          + e.getMessage() + ".");
+    }
+    Duration wait = timeout.compareTo(OPENING) < 0 ? timeout : OPENING;
+    try {
+      return p.opened.get(wait.toMillis(), TimeUnit.MILLISECONDS);
+    } catch (TimeoutException e) {
+      give(p, "timeout");
+      throw new PeerUnavailable("host-offline", who + "'s GateRook didn't answer. It may be offline, or closed.");
+    } catch (ExecutionException e) {
+      give(p, "failed");
+      throw new PeerUnavailable("host-offline", who + "'s GateRook couldn't be reached: "
+          + e.getCause().getMessage());
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      give(p, "cancelled");
+      throw new PeerUnavailable("failed", "Interrupted while connecting to " + who + "'s GateRook.");
+    }
+  }
+
+  /**
+   * The host's side: the Team Service says the recipient device of a grant wants a session. It is answered only for
+   * a grant this home serves now, with the device it was approved for, and a few at a time.
+   */
+  private void requested(JsonNode data) {
+    String session = data.path("id").asString("");
+    String grantId = data.path("grant").asString("");
+    String peer = data.path("peerDevice").asString("");
+    if (!RENDEZVOUS.matcher(session).matches() || !"remote".equals(data.path("purpose").asString(""))
+        || !"responder".equals(data.path("role").asString("")) || !data.path("via").isNull()
+        && !data.path("via").isMissingNode() || pending.containsKey(session)) {
+      return;
+    }
+    Optional<TeamGrantEntity> grant = store.grant(grantId).filter(g -> "source".equals(g.role())
+        && g.counterpartDevice().equals(peer));
+    if (grant.isEmpty() || gate.refusal(grantId, false).isPresent()) {
+      decline(session, "not-served");
+      return;
+    }
+    long answering = pending.values().stream().filter(p -> !p.initiator && !p.opened.isDone()).count();
+    if (!transport.attached() || answering >= ANSWERING) {
+      decline(session, "busy");
+      return;
+    }
+    Pending p = new Pending(session, grantId, peer, false);
+    pending.put(session, p);
+    p.opened.whenComplete((channel, failure) -> {
+      if (channel == null) {
+        return;
+      }
+      try {
+        hostSessions.respond(session, grantId, channel.localDtls(), channel.remoteDtls(), channel.link());
+      } catch (RuntimeException e) {
+        // The grant ended meanwhile, or the fingerprints can't be used: the channel goes, nothing is served.
+        log.debug("A session for grant {} wasn't answered: {}", grantId, e.getMessage());
+        channel.link().close("This share can't be served right now");
+        pending.remove(session);
+      }
+    });
+    try {
+      transport.open(session, false, iceServers(data.path("iceServers")), "relay-only".equals(data.path("transport")
+          .asString("")), listener(p));
+    } catch (IllegalStateException e) {
+      pending.remove(session);
+      decline(session, "busy");
+    }
+  }
+
+  /** A signal of the other device of a rendezvous this home takes part in, relayed by the Team Service. */
+  private void signal(JsonNode data) {
+    Pending p = pending.get(data.path("session").asString(""));
+    if (p == null || !p.peerDevice.equals(data.path("from").asString("")) || !(data.get("payload") instanceof
+        ObjectNode payload)) {
+      return;
+    }
+    transport.signal(p.session, payload);
+  }
+
+  /** The other side, or the service, gave the rendezvous up. */
+  private void declined(JsonNode data) {
+    Pending p = pending.get(data.path("id").asString(""));
+    if (p != null && !p.opened.isDone()) {
+      transport.close(p.session, "The other GateRook declined the connection");
+    }
+  }
+
+  private DesktopTransport.Listener listener(Pending p) {
+    return new DesktopTransport.Listener() {
+      @Override
+      public void signal(ObjectNode payload) {
+        try {
+          events.signal(p.session, payload);
+        } catch (IllegalStateException e) {
+          log.debug("A signal of rendezvous {} wasn't sent: {}", p.session, e.getMessage());
+        }
+      }
+
+      @Override
+      public void open(String localDtls, String remoteDtls, PeerLink link) {
+        // The session that runs over the link takes its closing from here on.
+        if (!p.opened.complete(new Channel(p.session, new Watched(link, p.session), localDtls, remoteDtls))) {
+          link.close("Nobody waited for this connection any more");
+        }
+      }
+
+      @Override
+      public void failed(String reason) {
+        pending.remove(p.session);
+        p.opened.completeExceptionally(new IllegalStateException(reason));
+      }
+    };
+  }
+
+  /** Gives up a rendezvous whose channel didn't open: the transport closes it, and the service is told. */
+  private void give(Pending p, String reason) {
+    pending.remove(p.session);
+    transport.close(p.session, "The connection wasn't set up in time");
+    decline(p.session, reason);
+  }
+
+  private void decline(String session, String reason) {
+    Thread.ofVirtual().name("peer-decline").start(() -> {
+      try {
+        accounts.call("POST", "/v1/peer-sessions/" + session + "/decline", TeamsJson.object().put("reason", reason));
+      } catch (RuntimeException e) {
+        // The rendezvous lapses by itself in a few minutes.
+      }
+    });
+  }
+
+  /** Rendezvous that didn't open in time go; so do the entries of channels that closed. */
+  private void sweep() {
+    try {
+      for (Pending p : pending.values()) {
+        boolean late = System.nanoTime() - p.startedNanos > OPENING.toNanos();
+        if (!p.opened.isDone() && late && !p.initiator) {
+          give(p, "timeout");
+        }
+      }
+    } catch (RuntimeException e) {
+      log.debug("Rendezvous weren't swept: {}", e.toString());
+    }
+  }
+
+  /**
+   * The STUN and TURN servers of a rendezvous as the transport gets them: a few, each a {@code stun:}, {@code turn:}
+   * or {@code turns:} address on a host of the Team Service's own, with its credential. Anything else is left out.
+   */
+  ArrayNode iceServers(JsonNode servers) {
+    ArrayNode out = TeamsJson.MAPPER.createArrayNode();
+    if (servers == null || !servers.isArray()) {
+      return out;
+    }
+    for (JsonNode server : servers) {
+      if (out.size() == MAX_ICE_SERVERS) {
+        break;
+      }
+      ArrayNode urls = TeamsJson.MAPPER.createArrayNode();
+      JsonNode given = server.path("urls");
+      for (JsonNode url : given.isArray() ? given : TeamsJson.MAPPER.createArrayNode().add(given)) {
+        Matcher m = ICE_URL.matcher(url.asString(""));
+        if (urls.size() < 4 && m.matches() && config.iceHost(m.group(2))) {
+          urls.add(url.asString());
+        }
+      }
+      if (urls.isEmpty()) {
+        continue;
+      }
+      ObjectNode entry = out.addObject();
+      entry.set("urls", urls);
+      String username = server.path("username").asString("");
+      String credential = server.path("credential").asString("");
+      if (!username.isEmpty() && username.length() <= 256 && credential.length() <= 256) {
+        entry.put("username", username).put("credential", credential);
+      }
+    }
+    return out;
+  }
+
+  /** What the Team Service's refusal of a rendezvous means for the person. */
+  private static PeerUnavailable unavailable(TeamServiceClient.Failure f, TeamGrantEntity grant, String who) {
+    if (f.status() == 0) {
+      return new PeerUnavailable("team-service", "GateRook's team service can't be reached, so no connection to "
+          + who + "'s GateRook can be set up right now.");
+    }
+    if (f.code().equals("reconfirmation-required")) {
+      return new PeerUnavailable("confirm-identity", "Your identity has to be confirmed again before “"
+          + grant.title() + "” is used: sign in to GateRook Teams again.");
+    }
+    if (f.status() == 410 || f.status() == 404) {
+      return new PeerUnavailable("not-served", "GateRook's team service no longer arranges connections for “"
+          + grant.title() + "”. Ask " + who + " whether it is still shared with you.");
+    }
+    if (f.status() == 401) {
+      return new PeerUnavailable("signed-out", "Sign in to GateRook Teams again to use what teammates share.");
+    }
+    if (f.status() == 429) {
+      return new PeerUnavailable("team-service", "Too many connections to " + who + "'s GateRook were asked for. "
+          + "Try again in a few minutes.");
+    }
+    return new PeerUnavailable("team-service", "GateRook's team service refused to set up the connection ("
+        + f.getMessage() + ").");
+  }
+
+  @Override
+  public void destroy() {
+    sweeper.shutdownNow();
+  }
+
+  /** A link whose rendezvous is forgotten when it closes, from either side. */
+  private final class Watched implements PeerLink {
+    private final PeerLink link;
+    private final String session;
+
+    Watched(PeerLink link, String session) {
+      this.link = link;
+      this.session = session;
+    }
+
+    @Override
+    public void send(byte[] message) {
+      link.send(message);
+    }
+
+    @Override
+    public void onReceive(java.util.function.Consumer<byte[]> receiver) {
+      link.onReceive(receiver);
+    }
+
+    @Override
+    public void onClose(java.util.function.Consumer<String> closed) {
+      link.onClose(reason -> {
+        pending.remove(session);
+        closed.accept(reason);
+      });
+    }
+
+    @Override
+    public void close(String reason) {
+      pending.remove(session);
+      link.close(reason);
+    }
+  }
+}

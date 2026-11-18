@@ -27,6 +27,8 @@ class ReceivedSharesIT {
   void aPersonAcceptsAShareAndTakesTheHostsApproval() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore host = world.start("recv-host");
         TestCore bob = world.start("recv-bob")) {
+      // Approvals are taken by asking here; what the service's events do is TeamEventsIT's.
+      world.silent = true;
       world.signIn(host, "alice");
       TeamFixtures.endpoint(host, "stage-share", "stage-db");
       Shares.Share share = TeamFixtures.share(host, "stage-share", "stage-db", "Stage analytics", "bob@acme.test",
@@ -139,6 +141,8 @@ class ReceivedSharesIT {
   void onlyAnApprovalOfThePinnedHostForThisRequestIsTaken() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore host = world.start("recv-forged-host");
         TestCore bob = world.start("recv-forged-bob")) {
+      // Approvals are taken by asking here; what the service's events do is TeamEventsIT's.
+      world.silent = true;
       world.signIn(host, "alice");
       TeamFixtures.endpoint(host, "stage-share", "stage-db");
       Shares.Share share = TeamFixtures.share(host, "stage-share", "stage-db", "Stage analytics", "bob@acme.test",
@@ -199,6 +203,8 @@ class ReceivedSharesIT {
   void theConfirmationIsForTheSignedInAccountAndTheInvitedAddress() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore host = world.start("recv-who-host");
         TestCore bob = world.start("recv-who-bob")) {
+      // Approvals are taken by asking here; what the service's events do is TeamEventsIT's.
+      world.silent = true;
       world.signIn(host, "alice");
       TeamFixtures.endpoint(host, "stage-share", "stage-db");
       TeamFixtures.share(host, "stage-share", "stage-db", "Stage analytics", "bob@acme.test", "host");
@@ -238,6 +244,8 @@ class ReceivedSharesIT {
   void anOfferThatDoesntVerifyIsShownAsSuch() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore host = world.start("recv-bad-host");
         TestCore bob = world.start("recv-bad-bob")) {
+      // Approvals are taken by asking here; what the service's events do is TeamEventsIT's.
+      world.silent = true;
       world.signIn(host, "alice");
       TeamFixtures.endpoint(host, "stage-share", "stage-db");
       Shares.Share share = TeamFixtures.share(host, "stage-share", "stage-db", "Stage analytics", "bob@acme.test",

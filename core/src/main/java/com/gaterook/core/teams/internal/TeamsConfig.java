@@ -48,6 +48,7 @@ public class TeamsConfig {
   private final String testKeySet;
   private final String testAuthorize;
   private final String testToken;
+  private final List<String> iceHosts;
 
   public TeamsConfig(@Value("${gateway.teams.url:https://teams.gaterook.com}") String serviceUrl,
       @Value("${gateway.teams.google.client-id:" + GOOGLE_CLIENT_ID + "}") String googleClientId,
@@ -58,7 +59,8 @@ public class TeamsConfig {
       @Value("${gateway.teams.test.client-id:}") String testClientId,
       @Value("${gateway.teams.test.key-set:}") String testKeySet,
       @Value("${gateway.teams.test.authorize:}") String testAuthorize,
-      @Value("${gateway.teams.test.token:}") String testToken) {
+      @Value("${gateway.teams.test.token:}") String testToken,
+      @Value("${gateway.teams.ice-hosts:}") String iceHosts) {
     this.serviceUrl = URI.create(serviceUrl.endsWith("/") ? serviceUrl.substring(0, serviceUrl.length() - 1)
         : serviceUrl);
     if (!secure(this.serviceUrl)) {
@@ -76,6 +78,40 @@ public class TeamsConfig {
     this.testKeySet = testKeySet.strip();
     this.testAuthorize = testAuthorize.strip();
     this.testToken = testToken.strip();
+    List<String> hosts = new ArrayList<>();
+    for (String h : iceHosts.split(",")) {
+      if (!h.isBlank()) {
+        hosts.add(h.strip().toLowerCase(java.util.Locale.ROOT));
+      }
+    }
+    this.iceHosts = List.copyOf(hosts);
+  }
+
+  /**
+   * Whether a STUN or TURN server on {@code host} may be given to the transport: the Team Service's own host, a
+   * host under the same parent domain ({@code turn.gaterook.com} beside {@code teams.gaterook.com}), or one the
+   * build names in {@code gateway.teams.ice-hosts} (a host, or {@code .example.com} for every host under it). The
+   * Team Service issues the servers of a rendezvous, and nothing else it says is trusted with where this computer
+   * sends packets.
+   */
+  public boolean iceHost(String host) {
+    if (host == null || host.isEmpty()) {
+      return false;
+    }
+    String h = host.toLowerCase(java.util.Locale.ROOT);
+    for (String allowed : iceHosts) {
+      if (allowed.startsWith(".") ? h.endsWith(allowed) : h.equals(allowed)) {
+        return true;
+      }
+    }
+    String service = serviceUrl.getHost().toLowerCase(java.util.Locale.ROOT);
+    if (h.equals(service)) {
+      return true;
+    }
+    // A name of at least three labels shares its parent with its siblings; an address or a bare name shares nothing.
+    String[] labels = service.split("\\.");
+    boolean name = labels.length >= 3 && !service.matches("[0-9.]+") && !service.startsWith("[");
+    return name && h.endsWith(service.substring(service.indexOf('.')));
   }
 
   public URI serviceUrl() {

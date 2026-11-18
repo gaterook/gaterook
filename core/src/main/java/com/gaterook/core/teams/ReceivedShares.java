@@ -41,6 +41,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -134,6 +135,11 @@ public class ReceivedShares {
   /** Why an approval the Team Service delivered wasn't taken, by request: shown instead of waiting forever. */
   private final Map<String, String> refused = new ConcurrentHashMap<>();
   private volatile Instant syncedAt = Instant.EPOCH;
+  /**
+   * One change of a request's row at a time: an approval is taken by whoever looks first (the page, or the Team
+   * Service's event), and the other finds it taken.
+   */
+  private final ReentrantLock rows = new ReentrantLock();
 
   public ReceivedShares(TeamAccounts accounts, TeamPins pins, TeamSignIns signIns, ReceivedStore requests,
       ShareStore store, ReceivedGrants grants, TeamWrites writes, PeerConnections peers, RemoteSessions sessions,
@@ -307,25 +313,30 @@ public class ReceivedShares {
     if (list == null || !list.isArray()) {
       return 0;
     }
-    for (JsonNode g : list) {
-      String requestId = g.path("request").asString("");
-      if (!key.id().equals(g.path("recipientDevice").asString("")) || !g.path("approval").isString()) {
-        continue;
+    rows.lock();
+    try {
+      for (JsonNode g : list) {
+        String requestId = g.path("request").asString("");
+        if (!key.id().equals(g.path("recipientDevice").asString("")) || !g.path("approval").isString()) {
+          continue;
+        }
+        Optional<TeamRequestEntity> row = requests.request(requestId).filter(r -> key.id().equals(r.deviceId()));
+        if (row.isEmpty() || TeamRequestEntity.APPROVED.equals(row.get().state())
+            || TeamRequestEntity.WITHDRAWN.equals(row.get().state())) {
+          // An approval nobody here asked for (or one already taken, or one the person took back) gives nothing.
+          continue;
+        }
+        try {
+          take(row.get(), g.get("approval").stringValue(), key.id(), account);
+          refused.remove(requestId);
+          taken++;
+        } catch (ProtocolException | IllegalArgumentException e) {
+          log.warn("An approval of request {} wasn't taken: {}", requestId, e.getMessage());
+          refused.put(requestId, "approval-refused");
+        }
       }
-      Optional<TeamRequestEntity> row = requests.request(requestId).filter(r -> key.id().equals(r.deviceId()));
-      if (row.isEmpty() || TeamRequestEntity.APPROVED.equals(row.get().state())
-          || TeamRequestEntity.WITHDRAWN.equals(row.get().state())) {
-        // An approval nobody here asked for (or one already taken, or one the person took back) gives nothing.
-        continue;
-      }
-      try {
-        take(row.get(), g.get("approval").stringValue(), key.id(), account);
-        refused.remove(requestId);
-        taken++;
-      } catch (ProtocolException | IllegalArgumentException e) {
-        log.warn("An approval of request {} wasn't taken: {}", requestId, e.getMessage());
-        refused.put(requestId, "approval-refused");
-      }
+    } finally {
+      rows.unlock();
     }
     if (taken > 0) {
       changed();
@@ -335,28 +346,42 @@ public class ReceivedShares {
 
   /** The Team Service says a request of this device was denied or lapsed: it stops waiting. */
   public void decided(String requestId, String state) {
-    requests.request(requestId).filter(r -> TeamRequestEntity.PENDING.equals(r.state())).ifPresent(r -> {
-      if ("denied".equals(state)) {
-        r.state(TeamRequestEntity.DENIED, clock.instant().truncatedTo(ChronoUnit.SECONDS));
-        requests.save(r);
-        changed();
+    if (!"denied".equals(state)) {
+      return;
+    }
+    rows.lock();
+    try {
+      Optional<TeamRequestEntity> row = requests.request(requestId)
+          .filter(r -> TeamRequestEntity.PENDING.equals(r.state()));
+      if (row.isEmpty()) {
+        return;
       }
-    });
+      row.get().state(TeamRequestEntity.DENIED, clock.instant().truncatedTo(ChronoUnit.SECONDS));
+      requests.save(row.get());
+    } finally {
+      rows.unlock();
+    }
+    changed();
   }
 
   /** Forgets a request that ended without a grant, or takes back one that still waits. */
   public void dismiss(String requestId) {
-    TeamRequestEntity r = requests.request(requestId).orElseThrow(() -> ProblemException.notFound("No such request",
-        "This computer didn't ask for that."));
-    if (TeamRequestEntity.APPROVED.equals(r.state())) {
-      throw ProblemException.conflict("Approved", "This request was approved. Remove the share instead.");
-    }
-    if (TeamRequestEntity.PENDING.equals(r.state())) {
-      // An approval that still arrives for it gives nothing.
-      r.state(TeamRequestEntity.WITHDRAWN, clock.instant().truncatedTo(ChronoUnit.SECONDS));
-      requests.save(r);
-    } else {
-      requests.delete(r);
+    rows.lock();
+    try {
+      TeamRequestEntity r = requests.request(requestId).orElseThrow(() -> ProblemException.notFound(
+          "No such request", "This computer didn't ask for that."));
+      if (TeamRequestEntity.APPROVED.equals(r.state())) {
+        throw ProblemException.conflict("Approved", "This request was approved. Remove the share instead.");
+      }
+      if (TeamRequestEntity.PENDING.equals(r.state())) {
+        // An approval that still arrives for it gives nothing.
+        r.state(TeamRequestEntity.WITHDRAWN, clock.instant().truncatedTo(ChronoUnit.SECONDS));
+        requests.save(r);
+      } else {
+        requests.delete(r);
+      }
+    } finally {
+      rows.unlock();
     }
     refused.remove(requestId);
     changed();
@@ -466,17 +491,27 @@ public class ReceivedShares {
     try {
       accounts.call("POST", "/v1/invitations/" + Teams.segment(invitationId) + "/acceptance", acceptance);
     } catch (TeamServiceClient.Failure f) {
-      row.state(TeamRequestEntity.FAILED, now);
-      requests.save(row);
+      sent(row.id(), TeamRequestEntity.FAILED, now);
       throw Teams.problem(f);
     } catch (RuntimeException e) {
-      row.state(TeamRequestEntity.FAILED, now);
-      requests.save(row);
+      sent(row.id(), TeamRequestEntity.FAILED, now);
       throw e;
     }
-    row.state(TeamRequestEntity.PENDING, now);
-    requests.save(row);
+    sent(row.id(), TeamRequestEntity.PENDING, now);
     changed();
+  }
+
+  /** What became of a request that was being sent, unless something settled it meanwhile. */
+  private void sent(String requestId, String state, Instant at) {
+    rows.lock();
+    try {
+      requests.request(requestId).filter(r -> TeamRequestEntity.SENDING.equals(r.state())).ifPresent(r -> {
+        r.state(state, at);
+        requests.save(r);
+      });
+    } finally {
+      rows.unlock();
+    }
   }
 
   /** Verifies an approval for {@code row} and stores the grant it gives. */

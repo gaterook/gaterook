@@ -92,6 +92,58 @@ public class TeamServiceClient {
     return send(method, path, body, key, accessToken, ifMatch, true);
   }
 
+  /**
+   * Opens the realtime channel {@code path} ({@code /v1/events}) as the device of {@code key}: a WebSocket upgrade
+   * with the access token and a DPoP proof for the {@code GET}, like any other request. A {@code use_dpop_nonce}
+   * refusal is retried once with the server's nonce.
+   *
+   * @throws Failure when the service refuses the upgrade or can't be reached
+   */
+  public java.net.http.WebSocket socket(String path, DeviceKey key, String accessToken,
+      java.net.http.WebSocket.Listener listener) {
+    return socket(path, key, accessToken, listener, true);
+  }
+
+  private java.net.http.WebSocket socket(String path, DeviceKey key, String accessToken,
+      java.net.http.WebSocket.Listener listener, boolean retryNonce) {
+    URI http = URI.create(config.serviceUrl() + path);
+    URI ws = URI.create(("https".equals(http.getScheme()) ? "wss" : "ws") + http.toString()
+        .substring(http.getScheme().length()));
+    String used = nonce.get();
+    java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+    headers.put("Authorization", "DPoP " + accessToken);
+    headers.put("DPoP", Dpop.create(key, "GET", http, accessToken, used, clock.instant(), random));
+    try {
+      return http().webSocket(ws, headers, listener).get(TIMEOUT.toMillis(),
+          java.util.concurrent.TimeUnit.MILLISECONDS);
+    } catch (java.util.concurrent.ExecutionException e) {
+      if (e.getCause() instanceof java.net.http.WebSocketHandshakeException refused) {
+        java.net.http.HttpResponse<?> r = refused.getResponse();
+        r.headers().firstValue("DPoP-Nonce").filter(TeamServiceClient::usableNonce).ifPresent(nonce::set);
+        if (r.statusCode() == 401 && retryNonce
+            && r.headers().firstValue("WWW-Authenticate").orElse("").contains("use_dpop_nonce")
+            && !java.util.Objects.equals(used, nonce.get())) {
+          return socket(path, key, accessToken, listener, false);
+        }
+        throw new Failure(r.statusCode(), r.statusCode() == 401 ? "unauthorized" : "refused",
+            "Team Service refused the connection", "The Team Service refused the realtime connection ("
+                + r.statusCode() + ").");
+      }
+      throw new Failure(0, "unreachable", "Team Service unreachable", "GateRook couldn't reach " + http.getHost()
+          + ": " + (e.getCause() == null ? e.getMessage() : e.getCause().getMessage()));
+    } catch (java.util.concurrent.TimeoutException e) {
+      throw new Failure(0, "unreachable", "Team Service unreachable", "GateRook couldn't reach " + http.getHost()
+          + " in time.");
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new Failure(0, "interrupted", "Interrupted", "The connection to the Team Service was interrupted.");
+    }
+  }
+
+  private TeamHttp http() {
+    return http;
+  }
+
   private JsonNode send(String method, String path, JsonNode body, DeviceKey key, String accessToken,
       String ifMatch, boolean retryNonce) {
     URI uri = URI.create(config.serviceUrl() + path);

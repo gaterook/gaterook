@@ -383,9 +383,12 @@ class PeerEndpointIT {
         approvals);
     world.signIn(bob, "bob");
     String request = TeamFixtures.accept(world, bob, "bob");
-    Shares.Grant grant = TeamFixtures.approve(host, share.id(), request);
     bob.bean(RemoteSessions.class).carrier(pipeTo(host));
-    assertThat(bob.bean(ReceivedShares.class).sync()).isEqualTo(1);
+    Shares.Grant grant = TeamFixtures.approve(host, share.id(), request);
+    // Taken here, or a moment earlier when the Team Service's event said the request was decided.
+    bob.bean(ReceivedShares.class).sync();
+    assertThat(bob.jdbc().queryForObject("select count(*) from team_grant where id = ? and role = 'recipient'",
+        Integer.class, grant.id())).isEqualTo(1);
     return grant.id();
   }
 

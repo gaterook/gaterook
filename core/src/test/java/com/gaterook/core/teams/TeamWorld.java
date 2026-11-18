@@ -98,6 +98,17 @@ final class TeamWorld implements AutoCloseable {
   final Map<String, String> endedGrants = new ConcurrentHashMap<>();
   /** What the service answers instead of taking an acceptance, when set: a problem code. */
   volatile String refuseAcceptance;
+  /** The realtime connections, by device; what was pushed to each device, by event id. */
+  final Map<String, okhttp3.WebSocket> sockets = new ConcurrentHashMap<>();
+  final Map<String, List<ObjectNode>> pushed = new ConcurrentHashMap<>();
+  /** Rendezvous the service made: the initiator's and the responder's device. */
+  final Map<String, String[]> peerSessions = new ConcurrentHashMap<>();
+  /** Signals the service relayed, as text: what a Team Service gets to see of a session. */
+  final List<String> relayedSignals = new CopyOnWriteArrayList<>();
+  /** While set, the service pushes nothing: a device that is offline, or a service that withholds. */
+  volatile boolean silent;
+  private final java.util.concurrent.atomic.AtomicLong eventIds = new java.util.concurrent.atomic.AtomicLong();
+  private final java.util.concurrent.atomic.AtomicInteger rendezvousIds = new java.util.concurrent.atomic.AtomicInteger();
   private final java.util.concurrent.atomic.AtomicInteger invitationIds = new java.util.concurrent.atomic.AtomicInteger();
   final SecureRandom random = new SecureRandom();
   private final HttpClient browser = HttpClient.newHttpClient();
@@ -166,6 +177,31 @@ final class TeamWorld implements AutoCloseable {
     browser.send(HttpRequest.newBuilder(URI.create(q.get("redirect_uri") + "?code=code-" + sub + "&state="
         + URLEncoder.encode(q.get("state"), StandardCharsets.UTF_8))).build(), HttpResponse.BodyHandlers.ofString());
     return teams.signIn(flow.id());
+  }
+
+  /** Pushes an event to one device over its realtime connection, as the service does. */
+  void push(String device, String type, ObjectNode data) {
+    ObjectNode event = TeamsJson.object().put("id", eventIds.incrementAndGet()).put("type", type);
+    event.set("data", data.deepCopy());
+    pushed.computeIfAbsent(device, k -> new CopyOnWriteArrayList<>()).add(event);
+    okhttp3.WebSocket socket = sockets.get(device);
+    if (socket != null && !silent) {
+      socket.send(event.toString());
+    }
+  }
+
+  /** Pushes an event to every device of an account. */
+  void pushAccount(String accountKey, String type, ObjectNode data) {
+    accountOfDevice.forEach((device, account) -> {
+      if (account.equals(accountKey)) {
+        push(device, type, data);
+      }
+    });
+  }
+
+  /** The account that offered {@code share}. */
+  private String sourceOf(String share) {
+    return accountOfDevice.get(originOfShare.get(share));
   }
 
   /** The id of the invitation of {@code address} to {@code share}. */
@@ -299,6 +335,88 @@ final class TeamWorld implements AutoCloseable {
       return json(401, TeamsJson.object().put("code", "unauthorized").put("title", "Unauthorized"));
     }
     Dpop.Proof proof = Dpop.verify(r.getHeaders().get("DPoP"), method, url, token.substring(5), null, Instant.now());
+    if (method.equals("GET") && target.startsWith("/v1/events") && "websocket".equalsIgnoreCase(
+        r.getHeaders().get("Upgrade"))) {
+      String device = proof.jkt();
+      long after = target.contains("after=") ? Long.parseLong(target.substring(target.indexOf("after=") + 6)) : -1;
+      return new MockResponse.Builder().webSocketUpgrade(new okhttp3.WebSocketListener() {
+        @Override
+        public void onOpen(okhttp3.WebSocket socket, okhttp3.Response response) {
+          sockets.put(device, socket);
+          if (after >= 0 && !silent) {
+            pushed.getOrDefault(device, List.of()).stream().filter(e -> e.get("id").asLong() > after)
+                .forEach(e -> socket.send(e.toString()));
+          }
+        }
+
+        @Override
+        public void onMessage(okhttp3.WebSocket socket, String text) {
+          try {
+            realtime(device, TeamsJson.parseObject(text.getBytes(StandardCharsets.UTF_8), 32 * 1024, "message"));
+          } catch (RuntimeException e) {
+            problems.add("realtime: " + e);
+          }
+        }
+
+        @Override
+        public void onClosed(okhttp3.WebSocket socket, int code, String reason) {
+          sockets.remove(device, socket);
+        }
+
+        @Override
+        public void onFailure(okhttp3.WebSocket socket, Throwable t, okhttp3.Response response) {
+          sockets.remove(device, socket);
+        }
+      }).build();
+    }
+    if (method.equals("POST") && target.equals("/v1/peer-sessions")) {
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      String grant = body.path("grant").asString("");
+      String approval = approvals.get(grant);
+      if (approval == null || !"remote".equals(body.path("purpose").asString(""))) {
+        return json(404, TeamsJson.object().put("code", "not-found").put("title", "Not found"));
+      }
+      ObjectNode p = TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(approval, 16384).payload(), 16384,
+          "approval");
+      // Only the grant's recipient device asks for a remote session, and only while the service serves the grant.
+      if (!proof.jkt().equals(p.path("recipient").path("device").asString(""))) {
+        return json(403, TeamsJson.object().put("code", "forbidden").put("title", "Forbidden"));
+      }
+      if (endedGrants.containsKey(grant)) {
+        return json(410, TeamsJson.object().put("code", "gone").put("title", "Gone")
+            .put("detail", "The grant is no longer live"));
+      }
+      String responder = originOfShare.get(p.path("share").asString());
+      String id = String.format("ps_%022d", rendezvousIds.incrementAndGet());
+      peerSessions.put(id, new String[] {proof.jkt(), responder});
+      String expires = Instant.now().plus(Duration.ofMinutes(10)).toString();
+      ArrayNode ice = TeamsJson.MAPPER.createArrayNode();
+      ice.addObject().putArray("urls").add("stun:" + url.getHost() + ":3478");
+      ObjectNode turn = ice.addObject().put("username", Instant.now().plusSeconds(600).getEpochSecond() + ":" + id)
+          .put("credential", "turn-credential");
+      turn.putArray("urls").add("turn:" + url.getHost() + ":3478?transport=udp");
+      // A server the Team Service has no business naming: the core must not hand it to the transport.
+      ice.addObject().putArray("urls").add("stun:elsewhere.example:3478");
+      ObjectNode mine = TeamsJson.object().put("id", id).put("grant", grant).put("share", p.path("share").asString())
+          .put("purpose", "remote").put("peerDevice", responder).put("role", "initiator").putNull("via")
+          .put("expiresAt", expires).put("transport", "auto");
+      mine.set("iceServers", ice);
+      ObjectNode theirs = mine.deepCopy().put("peerDevice", proof.jkt()).put("role", "responder");
+      push(responder, "peer-session.requested", theirs);
+      return json(201, mine);
+    }
+    if (method.equals("POST") && target.matches("/v1/peer-sessions/ps_[A-Za-z0-9_-]{22}/decline")) {
+      String id = target.split("/")[3];
+      String[] devices = peerSessions.remove(id);
+      if (devices != null) {
+        for (String d : devices) {
+          if (!d.equals(proof.jkt())) {
+            push(d, "peer-session.declined", TeamsJson.object().put("id", id).put("reason", "declined"));
+          }
+        }
+      }
+      return new MockResponse.Builder().code(204).build();
+    }
     if (method.equals("POST") && target.equals("/v1/auth/revalidations")) {
       JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
       if (body.path("idToken").asString("").isEmpty()) {
@@ -388,6 +506,7 @@ final class TeamWorld implements AutoCloseable {
       entry.set("certificate", body.get("certificate").deepCopy());
       requests.computeIfAbsent(invitation.path("share").asString(), k -> TeamsJson.MAPPER.createArrayNode())
           .add(entry);
+      pushAccount(sourceOf(invitation.path("share").asString()), "request.created", entry);
       return json(201, entry);
     }
     if (method.equals("POST") && target.matches("/v1/invitations/inv_[a-z0-9]{12}/decline")) {
@@ -439,7 +558,21 @@ final class TeamWorld implements AutoCloseable {
           ((ObjectNode) x).put("state", "approved");
         }
       }));
+      String recipient = approval.payload().path("recipient").path("account").asString();
+      pushAccount(recipient, "request.decided", TeamsJson.object().put("id", approval.payload().get("request")
+          .asString()).put("share", approval.payload().get("share").asString()).put("state", "approved")
+          .put("grant", grant));
       return json(201, TeamsJson.object().put("id", grant));
+    }
+    if (method.equals("GET") && target.startsWith("/v1/revocations")) {
+      long after = target.contains("after=") ? Long.parseLong(target.substring(target.indexOf("after=") + 6)) : 0;
+      ObjectNode answer = TeamsJson.object();
+      ArrayNode items = answer.putArray("items");
+      for (int i = (int) after; i < revocationStatements.size() && !silent; i++) {
+        items.addObject().put("id", "rv" + i).put("jws", revocationStatements.get(i));
+      }
+      answer.put("next", silent ? after : revocationStatements.size());
+      return json(200, answer);
     }
     if (method.equals("POST") && target.equals("/v1/revocations")) {
       JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
@@ -465,6 +598,23 @@ final class TeamWorld implements AutoCloseable {
         }
       });
       revocationStatements.add(revocation.jws());
+      // The signed statement goes to both sides: each verifies it for itself.
+      ObjectNode told = TeamsJson.object().put("id", revocation.id()).put("share", revoked)
+          .put("reason", revocation.payload().path("reason").asString()).put("jws", revocation.jws());
+      ArrayNode named = told.putArray("grants");
+      java.util.Set<String> accounts = new java.util.LinkedHashSet<>();
+      accounts.add(sourceOf(revoked));
+      approvals.forEach((grant, jws) -> {
+        if ("revoked".equals(endedGrants.get(grant))) {
+          ObjectNode ap = TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(jws, 16384).payload(), 16384,
+              "approval");
+          if (revoked.equals(ap.path("share").asString())) {
+            named.add(grant);
+            accounts.add(ap.path("recipient").path("account").asString());
+          }
+        }
+      });
+      accounts.stream().filter(java.util.Objects::nonNull).forEach(a -> pushAccount(a, "revocation", told));
       return new MockResponse.Builder().code(204).build();
     }
     if (method.equals("DELETE") && target.matches("/v1/orgs/" + ORG + "/members/ac_[A-Za-z0-9_]+")) {
@@ -587,6 +737,28 @@ final class TeamWorld implements AutoCloseable {
       return new MockResponse.Builder().code(204).build();
     }
     return json(404, TeamsJson.object().put("code", "not-found").put("title", "Not found"));
+  }
+
+  /** A message a device sent over its realtime connection: a signal for the other device of a rendezvous, or an ack. */
+  private void realtime(String device, ObjectNode message) {
+    if (!"signal".equals(message.path("type").asString(""))) {
+      return;
+    }
+    if (message.size() != 3 || !message.path("payload").isObject()) {
+      throw new IllegalStateException("A signal is {type, session, payload}");
+    }
+    String[] devices = peerSessions.get(message.path("session").asString(""));
+    if (devices == null || !(devices[0].equals(device) || devices[1].equals(device))) {
+      throw new IllegalStateException("This session doesn't relay signals for this device");
+    }
+    relayedSignals.add(message.get("payload").toString());
+    okhttp3.WebSocket to = sockets.get(devices[0].equals(device) ? devices[1] : devices[0]);
+    if (to != null) {
+      ObjectNode out = TeamsJson.object().put("type", "signal");
+      out.set("data", TeamsJson.object().put("session", message.get("session").asString()).put("from", device)
+          .set("payload", message.get("payload")));
+      to.send(out.toString());
+    }
   }
 
   private static ObjectNode tokens() {
