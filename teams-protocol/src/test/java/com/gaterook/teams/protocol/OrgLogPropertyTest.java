@@ -123,6 +123,13 @@ class OrgLogPropertyTest {
     assertThat(prefix.state()).isEqualTo(states.get(cut));
     assertThat(OrgLog.extend(prefix.state(), w.entries.subList(cut + 1, w.entries.size())).state())
         .isEqualTo(w.state);
+    // A state kept as its JSON reads back as itself, and the log extends from it as from the state.
+    for (int i = 0; i < states.size(); i += 5) {
+      OrgState read = OrgState.fromJson(TeamsJson.MAPPER.readTree(Jcs.text(states.get(i).toJson())));
+      assertThat(read).as("seed %d, state %d", seed, i).isEqualTo(states.get(i));
+      assertThat(OrgLog.extend(read, w.entries.subList(i + 1, w.entries.size())).state())
+          .as("seed %d, from state %d", seed, i).isEqualTo(w.state);
+    }
     return applied;
   }
 

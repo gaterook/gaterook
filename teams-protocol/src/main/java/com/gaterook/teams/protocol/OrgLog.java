@@ -44,6 +44,10 @@ public final class OrgLog {
   /** How long after its operation's {@code exp} a synced, online GateRook may see an entry for the first time. */
   public static final Duration LATE = Duration.ofMinutes(10);
 
+  /** The settings a narrowing of which an earlier widening doesn't undo (see {@link OrgState#settingNarrowedAt}). */
+  public static final String EXTERNAL = "allowExternal";
+  public static final String ADMISSION = "admissionHosts";
+
   /** Why an entry doesn't apply. */
   public enum Rule {
     /** Its position, previous hash or time doesn't follow the head. */
@@ -149,20 +153,30 @@ public final class OrgLog {
     return extend(null, entries);
   }
 
-  /** Applies {@code entries} after {@code state} ({@code null}: from the genesis), stopping at the first refusal. */
+  /**
+   * Applies {@code entries} after {@code state} ({@code null}: from the genesis), stopping at the first refusal. The
+   * entries are applied to one mutable state and copied once at the end, so that what an entry costs doesn't grow
+   * with what the organization holds; the result is what applying them one by one gives.
+   */
   public static Result extend(OrgState state, List<OrgEntry> entries) {
     List<Applied> applied = new ArrayList<>(entries.size());
-    OrgState s = state;
-    for (OrgEntry e : entries) {
+    OrgState.Builder b = state == null ? null : state.toBuilder();
+    for (int i = 0; i < entries.size(); i++) {
       try {
-        Step step = apply(s, e);
-        s = step.state();
-        applied.add(step.applied());
+        Applier applier = new Applier(b == null ? null : b.view(), entries.get(i), b);
+        applied.add(applier.apply());
+        b = applier.b;
       } catch (Refused r) {
-        return new Result(s, applied, r.refusal());
+        if (i == 0) {
+          return new Result(state, applied, r.refusal());
+        }
+        // The refused entry may have changed part of the state before it failed: the state through the entries that
+        // applied is made again from where this run started, which gives the same entries the same outcome.
+        Result through = extend(state, entries.subList(0, i));
+        return new Result(through.state(), applied, r.refusal());
       }
     }
-    return new Result(s, applied, null);
+    return new Result(b == null ? state : b.build(), applied, null);
   }
 
   /**
@@ -171,7 +185,9 @@ public final class OrgLog {
    * @throws Refused when it doesn't apply
    */
   public static Step apply(OrgState before, OrgEntry entry) {
-    return new Applier(before, entry).apply();
+    Applier applier = new Applier(before, entry, null);
+    Applied applied = applier.apply();
+    return new Step(applier.b.build(), applied);
   }
 
   /**
@@ -203,14 +219,20 @@ public final class OrgLog {
     private final Instant at;
     private OrgOperation.Parsed op;
     private List<Signer> signers;
+    /**
+     * What the entry changes: a copy of {@code before}, or the builder {@code before} is a view of. Every check reads
+     * {@code before} before the entry changes what it reads.
+     */
+    private OrgState.Builder b;
 
-    Applier(OrgState before, OrgEntry entry) {
+    Applier(OrgState before, OrgEntry entry, OrgState.Builder into) {
       this.before = before;
       this.entry = entry;
       this.at = entry.at();
+      this.b = into;
     }
 
-    Step apply() {
+    Applied apply() {
       chain();
       List<OrgOperation.Signed> signed = parse();
       op = signed.getFirst().op();
@@ -236,7 +258,9 @@ public final class OrgLog {
         throw refuse(Rule.STALE, "The operation's base is ahead of the head");
       }
       order();
-      OrgState.Builder b = before == null ? new OrgState.Builder() : before.toBuilder();
+      if (b == null) {
+        b = before == null ? new OrgState.Builder() : before.toBuilder();
+      }
       effect(b);
       // An operation whose end has passed can never be appended again, so its id needn't be kept: time doesn't go
       // back. What is left is what a second appending could still carry.
@@ -248,8 +272,7 @@ public final class OrgLog {
       b.seq = entry.seq();
       b.head = entry.hash();
       b.headAt = at;
-      return new Step(b.build(), new Applied(entry, op,
-          signers.stream().map(x -> new SignedBy(x.id(), x.account())).toList()));
+      return new Applied(entry, op, signers.stream().map(x -> new SignedBy(x.id(), x.account())).toList());
     }
 
     private void chain() {
@@ -478,10 +501,12 @@ public final class OrgLog {
     }
 
     /**
-     * Nothing signed before a removal undoes it. What an operation gives an account (membership, a place in a
-     * team, a host designation, an attested computer, a device in the root set) it gives only when it was signed
-     * at or after the last entry that took something from that account, and a root operation applies only when it
-     * was signed at or after the last change of the root set.
+     * Nothing signed before a removal or a narrowing undoes it. What an operation gives an account (membership, a
+     * place or the admin role in a team, a host designation, an attested computer, a device in the root set) it gives
+     * only when it was signed at or after the last entry that took something from that account; a root operation
+     * applies only when it was signed at or after the last change of the root set; and an invitation of an address,
+     * the binding of a source, and turning external members or the hosts' admissions on apply only when they were
+     * signed at or after the last entry that closed that address, unbound that source or turned that setting off.
      */
     private void order() {
       if (before == null) {
@@ -489,6 +514,33 @@ public final class OrgLog {
       }
       if (op.op().root() && op.base() < before.rootChangedAt()) {
         throw refuse(Rule.OVERTAKEN, "The root set changed after this operation was signed");
+      }
+      switch (op.op()) {
+        case MEMBER_INVITE -> {
+          if (op.base() < before.addressClosedAt(op.text("address"))) {
+            throw refuse(Rule.OVERTAKEN, "A member with this address was removed, or its invitation withdrawn, after "
+                + "the invitation was signed");
+          }
+        }
+        case SOURCE_ADD -> {
+          if (op.base() < before.sourceUnboundAt(new OrgState.Source(op.text("provider"),
+              OrgOperation.sourceValue(op.payload())))) {
+            throw refuse(Rule.OVERTAKEN, "The source was unbound after this operation was signed");
+          }
+        }
+        case ORG_UPDATE -> {
+          ObjectNode p = op.payload();
+          if (p.has("allowExternal") && p.get("allowExternal").booleanValue()
+              && op.base() < before.settingNarrowedAt(EXTERNAL)) {
+            throw refuse(Rule.OVERTAKEN, "External members were turned off after this operation was signed");
+          }
+          if (p.has("admission") && "internal".equals(p.get("admission").get("hosts").stringValue())
+              && op.base() < before.settingNarrowedAt(ADMISSION)) {
+            throw refuse(Rule.OVERTAKEN, "Hosts stopped admitting colleagues after this operation was signed");
+          }
+        }
+        default -> {
+        }
       }
       List<String> given = switch (op.op()) {
         case MEMBER_ADD, MEMBER_DEVICE, TEAM_ADD, HOST_DESIGNATE -> List.of(op.account().key());
@@ -534,10 +586,18 @@ public final class OrgLog {
             if (!before.company()) {
               require(false, "Only a company has external members to allow");
             }
-            b.allowExternal = p.get("allowExternal").booleanValue();
+            boolean allow = p.get("allowExternal").booleanValue();
+            if (before.allowExternal() && !allow) {
+              b.narrowed.put(OrgState.SETTING + EXTERNAL, entry.seq());
+            }
+            b.allowExternal = allow;
           }
           if (p.has("admission")) {
-            b.admissionHosts = p.get("admission").get("hosts").stringValue();
+            String hosts = p.get("admission").get("hosts").stringValue();
+            if ("internal".equals(before.admissionHosts()) && !"internal".equals(hosts)) {
+              b.narrowed.put(OrgState.SETTING + ADMISSION, entry.seq());
+            }
+            b.admissionHosts = hosts;
           }
         }
         case ORG_DELETE -> {
@@ -561,6 +621,7 @@ public final class OrgLog {
           require(b.sources.contains(source), "The source isn't bound");
           require(b.sources.size() > 1, "A company keeps one source");
           b.sources.remove(source);
+          b.narrowed.put(OrgState.SOURCE + source.provider() + ":" + source.value(), entry.seq());
         }
         case POLICY_SET -> {
           int version = p.get("version").intValue();
@@ -581,6 +642,8 @@ public final class OrgLog {
           OrgState.Invitation invitation = before.invitations().get(p.get("invite").stringValue());
           require(invitation != null && invitation.until().isAfter(at), "The invitation isn't open");
           b.invitations.remove(invitation.id());
+          // Another invitation of the address signed before the withdrawal doesn't open it again.
+          b.narrowed.put(OrgState.ADDRESS + invitation.address(), entry.seq());
         }
         case MEMBER_ADD -> addMember(b, p);
         case MEMBER_REMOVE -> {
@@ -595,9 +658,11 @@ public final class OrgLog {
               b.teams.put(t.id(), withoutMember(t, account));
             }
           }
-          // Nothing they hold brings them back by itself: an invitation of their address is over with them.
+          // Nothing they hold brings them back by itself: an invitation of their address is over with them, and one
+          // signed before the removal opens none again.
           b.invitations.values().removeIf(i -> i.address().equals(address));
           b.taken.put(account, entry.seq());
+          b.narrowed.put(OrgState.ADDRESS + address, entry.seq());
         }
         case MEMBER_DEVICE -> {
           String account = op.account().key();
@@ -640,6 +705,10 @@ public final class OrgLog {
           String role = p.get("role").stringValue();
           require(before.member(account), "Team members are members of the organization");
           require(!role.equals(t.members().get(account)), "The member already has this role in the team");
+          if ("admin".equals(t.members().get(account))) {
+            // The team's administration is taken from them: a promotion signed before this doesn't give it back.
+            b.taken.put(account, entry.seq());
+          }
           Map<String, String> members = new java.util.LinkedHashMap<>(t.members());
           members.put(account, role);
           b.teams.put(t.id(), new OrgState.Team(t.id(), t.name(), t.policy(), t.policyVersion(), members));
@@ -745,19 +814,22 @@ public final class OrgLog {
       p.get("add").forEach(r -> add.add(rootSigner(r)));
       long k = p.get("k").longValue();
       require(!add.isEmpty() || !remove.isEmpty() || k != before.k(), "The change changes nothing");
+      // The root set after the change is made on a copy of it (a few dozen signers at most), so that every check
+      // below reads the state as it was before the entry.
+      Map<String, OrgState.Signer> roots = new java.util.LinkedHashMap<>(b.roots);
       for (String id : remove) {
-        OrgState.Signer gone = b.roots.get(id);
+        OrgState.Signer gone = roots.get(id);
         require(gone != null, "A removed signer isn't in the root set");
         if (!gone.recovery()) {
           b.taken.put(gone.account().key(), entry.seq());
         }
       }
-      b.roots.keySet().removeAll(remove);
+      roots.keySet().removeAll(remove);
       for (OrgState.Signer s : add) {
-        require(!b.roots.containsKey(s.id()), "An added signer is in the root set already");
+        require(!roots.containsKey(s.id()), "An added signer is in the root set already");
         // One key is one signer: a root set never holds a key twice, under a device's id and the recovery key's.
         String thumbprint = EcKeys.thumbprint(s.key());
-        require(b.roots.values().stream().noneMatch(r -> EcKeys.thumbprint(r.key()).equals(thumbprint)),
+        require(roots.values().stream().noneMatch(r -> EcKeys.thumbprint(r.key()).equals(thumbprint)),
             "A key is in the root set once");
         if (s.recovery()) {
           require(before.attested(thumbprint, at).isEmpty(), "The recovery key is no computer's key");
@@ -766,16 +838,18 @@ public final class OrgLog {
           String holder = before.attested(s.id(), at).map(OrgState.Attested::account).orElse(s.account().key());
           require(holder.equals(s.account().key()), "The log names this computer as another account's");
         }
-        b.roots.put(s.id(), s);
+        roots.put(s.id(), s);
       }
-      b.rootChangedAt = entry.seq();
-      long devices = b.roots.values().stream().filter(s -> !s.recovery()).count();
-      long recovery = b.roots.size() - devices;
+      long devices = roots.values().stream().filter(s -> !s.recovery()).count();
+      long recovery = roots.size() - devices;
       require(devices >= 1, "At least one admin device remains");
       require(recovery <= 1, "A root set has at most one recovery key");
-      require(b.roots.size() <= OrgOperation.MAX_SIGNERS, "A root set has at most " + OrgOperation.MAX_SIGNERS
+      require(roots.size() <= OrgOperation.MAX_SIGNERS, "A root set has at most " + OrgOperation.MAX_SIGNERS
           + " signers");
-      require(k >= 1 && k <= b.roots.size(), "The threshold is between one and the number of signers");
+      require(k >= 1 && k <= roots.size(), "The threshold is between one and the number of signers");
+      b.roots.clear();
+      b.roots.putAll(roots);
+      b.rootChangedAt = entry.seq();
       b.k = (int) k;
     }
 
