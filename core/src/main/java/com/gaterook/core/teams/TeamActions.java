@@ -1,6 +1,7 @@
 package com.gaterook.core.teams;
 
 import com.gaterook.core.platform.ProblemException;
+import com.gaterook.teams.protocol.Addresses;
 import com.gaterook.teams.protocol.B64;
 import com.gaterook.teams.protocol.Hashes;
 import com.gaterook.teams.protocol.TeamsJson;
@@ -187,9 +188,21 @@ public class TeamActions {
           throw ProblemException.conflict("Can't approve", r.problem());
         }
         Shares.Share s = share(a.share());
+        // What approving does beyond the share is part of what the person confirms: somebody who isn't in the
+        // organization, or in the share's team, is signed into it by this computer.
+        List<String> notes = new ArrayList<>();
+        if (r.external()) {
+          notes.add("is outside your organization");
+        }
+        if (r.joinsOrg() != null) {
+          notes.add("becomes a member of " + quoted(r.joinsOrg()));
+        }
+        if (r.joinsTeam() != null) {
+          notes.add("joins the team " + quoted(r.joinsTeam()));
+        }
         yield new Prepared("share " + quoted(s.title()) + " with " + label(r.email())
-            + (r.external() ? ", who is outside your organization" : "") + ": " + terms(s, shares.leaseDays(s.id())),
-            r.device(), r.email(), null, null, List.of());
+            + (notes.isEmpty() ? "" : ", who " + String.join(" and ", notes)) + ": "
+            + terms(s, shares.leaseDays(s.id())), r.device(), r.email(), null, null, List.of());
       }
       case "open-window" -> {
         Shares.Share s = shareOfGrant(a.grant());
@@ -298,8 +311,9 @@ public class TeamActions {
           yield new Prepared("let " + label(r.person().email()) + " join " + name, null, r.person().email(),
               null, null, List.of());
         }
-        List<String> who = c.addresses() == null ? List.of() : c.addresses().stream().map(String::strip).sorted()
-            .toList();
+        // The addresses as they will be signed: what the prompt shows is what the invitations say.
+        List<String> who = c.addresses() == null ? List.of() : c.addresses().stream().map(TeamActions::address)
+            .distinct().sorted().toList();
         if (who.isEmpty()) {
           throw ProblemException.unprocessable("Addresses needed", "Say whom to invite.", "/addresses");
         }
@@ -370,6 +384,14 @@ public class TeamActions {
   }
 
   /** A proposed root operation in words: who joins or leaves the admins, and how many sign. */
+  private static String address(String typed) {
+    try {
+      return Addresses.normalize(typed);
+    } catch (RuntimeException e) {
+      throw ProblemException.unprocessable("Not an address", "One of these isn't an email address.", "/addresses");
+    }
+  }
+
   private static String words(Organizations.Org org, Organizations.Proposal p) {
     if ("org.delete".equals(p.op())) {
       return "delete the organization";

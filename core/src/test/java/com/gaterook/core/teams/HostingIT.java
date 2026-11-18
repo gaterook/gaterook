@@ -58,6 +58,25 @@ class HostingIT {
 
       // Bob becomes a host of the organization on his computer; then his request is approved and the copy arrives.
       assertThat(shares.request(copy.id(), bobRequest).problem()).as("not a host yet").isNotNull();
+      // A role that another computer of his holds doesn't make this one a host: credentials go only to the computer
+      // the organization's history attests.
+      com.gaterook.teams.protocol.DeviceKey laptop = com.gaterook.teams.protocol.DeviceKey.generate(world.random);
+      world.enroll(laptop, "bob");
+      world.makeClient("bob");
+      com.gaterook.core.teams.internal.OrgLogs alicesLogs = alice.bean(com.gaterook.core.teams.internal.OrgLogs.class);
+      alicesLogs.sync(world.org);
+      alice.bean(Proxies.class).designate(world.org, Organizations.memberId("test:bob"), List.of("serve"), null, null,
+          laptop.id());
+      world.logs.append(world.org, world.logs.sign(world.org, com.gaterook.teams.protocol.OrgOperation.Op.HOST_ACCEPT,
+          TeamsJson.object().put("designation", world.logs.state(world.org).hosts().get("test:bob").designation())
+              .put("device", laptop.id()), com.gaterook.teams.protocol.OrgSigner.of(laptop)));
+      alicesLogs.sync(world.org);
+      assertThat(alicesLogs.trusted(world.org).orElseThrow().hosts().get("test:bob").holder()).isEqualTo(laptop.id());
+      Shares.Request onAnotherComputer = shares.request(copy.id(), bobRequest);
+      assertThat(onAnotherComputer.problem()).contains("A copy goes only to a host").contains("on the computer "
+          + "that asks");
+      assertThatThrownBy(() -> shares.approve(copy.id(), bobRequest, onAnotherComputer.device(),
+          onAnotherComputer.email())).isInstanceOf(ProblemException.class).hasMessageContaining("only to a host");
       TeamFixtures.host(world, alice, bob, "bob");
       carol.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
       Shares.Grant grant = TeamFixtures.approve(alice, copy.id(), bobRequest);
