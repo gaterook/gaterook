@@ -72,6 +72,15 @@ class HostingIT {
           List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(
               connection(bob, "alice-dev"), "sql_query", "READ_ONLY")), null, "confirm", null, null))
           .hasMessageContaining("only an admin");
+      // Who approves a copy's calls isn't the teammate's to say, and the copy goes to people it was given for only.
+      assertThatThrownBy(() -> hostShares.create("alice-dev", TeamWorld.ORG, null, "Dev data", "remote",
+          List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(
+              connection(bob, "alice-dev"), "sql_query", "READ_ONLY")), null, "confirm", "recipient", null))
+          .hasMessageContaining("its calls that need approval wait for you");
+      assertThatThrownBy(() -> hostShares.create("alice-dev", TeamWorld.ORG, null, "Dev data", "remote",
+          List.of(new Shares.Invitee("dave@acme.test", false)), List.of(new Shares.Offered(
+              connection(bob, "alice-dev"), "sql_query", "READ_ONLY")), null, "confirm", null, null))
+          .hasMessageContaining("isn't a member");
       Shares.Share served = hostShares.create("alice-dev", TeamWorld.ORG, null, "Dev data", "remote",
           List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(
               connection(bob, "alice-dev"), "sql_query", "READ_ONLY")), null, "confirm", null, null);
@@ -93,8 +102,9 @@ class HostingIT {
       assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 1);
       assertThat(carol.jdbc().queryForObject("select count(*) from team_copy", Integer.class)).isZero();
 
-      // Bob stops hosting: the copy stays his to use, and is served to nobody any more.
-      bob.bean(Proxies.class).stop(TeamWorld.ORG);
+      // Alice withdraws Bob's role: his computer hears it, and the copy is served to nobody any more.
+      alice.bean(Proxies.class).withdraw(TeamWorld.ORG, "ac_test_bob");
+      TestCore.await(() -> !bob.bean(Proxies.class).hosts(TeamWorld.ORG, null), "Bob's computer to stop hosting");
       PlaygroundService.CallResult after = carol.bean(PlaygroundService.class).call("my-dev", "dev_sql_query",
           TeamsJson.object().put("host_connection", connection(bob, "alice-dev")).put("sql", "select 2"),
           PlaygroundService.LEGACY);

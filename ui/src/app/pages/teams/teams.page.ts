@@ -258,6 +258,8 @@ export class TeamsPage {
   protected readonly shareOrg = signal('');
   protected readonly shareTeam = signal('');
   protected readonly sharePeople = signal('');
+  /** Whether the person typed the people themself: then the team and the mode no longer fill them in. */
+  protected readonly sharePeopleTyped = signal(false);
   protected readonly sharePreset = signal<SharePreset>('read');
   protected readonly shareRows = signal<Offerable[]>([]);
   protected readonly shareApprovals = signal<'host' | 'recipient'>('host');
@@ -427,6 +429,10 @@ export class TeamsPage {
     else if (this.shareProd() && this.personal()) errors.endpoint = 'Production endpoints are shared only with people of your own work domain or tenant, and you are signed in with a personal account.';
     if (!this.shareOrg()) errors.org = 'Choose the company or group to share in.';
     else if (this.shareRoute().refused) errors.org = this.shareRoute().text;
+    const host = this.shareHost();
+    if (this.shareCopy() && host && this.shareAddresses().some((a) => a.toLowerCase() !== host.email.toLowerCase())) {
+      errors.people = `The copy goes to ${host.name || host.email} only: the team’s clients use it through their host.`;
+    }
     const list = this.shareAddresses();
     const bad = list.find((a) => !looksLikeAddress(a));
     const org = this.shareIn();
@@ -445,6 +451,14 @@ export class TeamsPage {
   protected readonly shareValid = computed(() => Object.keys(this.shareErrors()).length === 0);
 
   constructor() {
+    // The people of a team's share follow the team and the mode (a copy for the host, or the clients through this
+    // computer) until the person types their own.
+    effect(() => {
+      const people = this.teamPeople();
+      untracked(() => {
+        if (!this.sharePeopleTyped()) this.sharePeople.set(people);
+      });
+    });
     effect(() => {
       // Another account, or none: nothing of the one before stays on the page, and its late answers are dropped.
       const account = this.shownAccount();
@@ -654,6 +668,20 @@ export class TeamsPage {
     const scope = p.team ? (o.teams.find((t) => t.id === p.team)?.name ?? 'a team') : 'everyone';
     if (p.state === 'designated') return { tone: 'warning', label: `Host for ${scope} · not accepted yet` };
     return { tone: p.online ? 'success' : 'neutral', label: `Host for ${scope} · ${p.online ? 'online' : 'offline'}` };
+  }
+
+  /**
+   * Who could host team `t`: its members who serve nowhere yet. One member holds one designation, so choosing
+   * someone who hosts elsewhere would move them; that happens through their role instead.
+   */
+  protected hostCandidates(t: OrgTeam): OrgTeam['members'] {
+    return t.members.filter((m) => !(this.proxyOf(m.person.id)?.roles.includes('serve')));
+  }
+
+  /** A member's role of relaying only, which the role select doesn't show. */
+  protected relayOnly(m: OrgMember): OrgProxy | null {
+    const p = this.proxyOf(m.person.id);
+    return p && !p.roles.includes('serve') ? p : null;
   }
 
   /** Who hosts team `t`: its own host, or one for the whole organization. */
@@ -1101,6 +1129,7 @@ export class TeamsPage {
     this.dialogError.set(null);
     this.shareTried.set(false);
     this.sharePeople.set('');
+    this.sharePeopleTyped.set(false);
     this.sharePreset.set('read');
     this.shareApprovals.set('host');
     this.shareTitle.set('');
@@ -1122,6 +1151,7 @@ export class TeamsPage {
     const request = ++this.shareOrgRequest;
     this.shareOrg.set(id);
     this.shareTeam.set('');
+    if (!this.sharePeopleTyped()) this.sharePeople.set('');
     this.shareOutsideChoice.set(null);
     this.shareOrgInfo.set(null);
     this.shareProxies.set([]);
@@ -1140,20 +1170,29 @@ export class TeamsPage {
     }
   }
 
-  /**
-   * The team to share with: its people are filled in, the host alone when it gets a copy, and its other members when
-   * this computer serves them.
-   */
+  /** The team to share with; its people follow it until the person types their own. */
   protected pickShareTeam(id: string): void {
     this.shareTeam.set(id);
-    const team = this.shareTeams().find((t) => t.id === id);
-    if (!team) return;
+  }
+
+  protected typePeople(text: string): void {
+    this.sharePeopleTyped.set(true);
+    this.sharePeople.set(text);
+  }
+
+  /**
+   * Who the chosen team's share goes to: the host alone when it gets a copy, the team's other members when this
+   * computer serves them, nobody filled in for everyone.
+   */
+  protected readonly teamPeople = computed(() => {
+    const team = this.shareTeams().find((t) => t.id === this.shareTeam());
+    if (!team) return '';
     const host = this.shareHost();
     const me = this.teams.account()?.id;
     const people = this.shareCopy() && host ? [host.email]
       : team.members.filter((m) => m.person.id !== me).map((m) => m.person.email);
-    this.sharePeople.set(people.filter((a) => !!a).join(', '));
-  }
+    return people.filter((a) => !!a).join(', ');
+  });
 
   protected async pickEndpoint(slug: string): Promise<void> {
     // The endpoint chosen last is the one whose tools show, whichever answer arrives last.

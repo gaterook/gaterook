@@ -75,9 +75,8 @@ public class RestrictedEndpoints {
       return Optional.of(c.restricted());
     }
     Optional<EndpointSnapshot> restricted = restrict(source.get(), share, servesCopy);
-    boolean serving = restricted.isPresent() && restricted.get().connections().stream()
-        .anyMatch(w -> com.gaterook.core.connectors.TeamCopies.is(w.config()));
-    if (restricted.isPresent() && !serving) {
+    // An endpoint that holds a copy is served on only while its host role stands: its view is never kept.
+    if (restricted.isPresent() && !source.get().holdsCopies()) {
       cache.put(share.id(), new Cached(source.get(), share.version(), restricted.get()));
     } else {
       cache.remove(share.id());
@@ -116,8 +115,9 @@ public class RestrictedEndpoints {
    * GateRook asks its own person for what they hold in Approval.
    */
   public static boolean recipientApproves(TeamShareEntity share, EndpointSnapshot endpoint) {
+    // A copy an admin gave this computer runs under its own modes and ceilings: who approves isn't the teammate.
     return "recipient".equals(share.approvals()) && !"copy".equals(share.mode()) && !endpoint.readOnly()
-        && !"prod".equals(share.env());
+        && !"prod".equals(share.env()) && !endpoint.holdsCopies();
   }
 
   /**
@@ -165,6 +165,7 @@ public class RestrictedEndpoints {
     // Outside production, a share that follows its endpoint takes in tools and connections added later.
     boolean follows = "auto".equals(share.updates()) && !prod;
     List<ShareStore.Pair> decided = ShareStore.pairs(share.pairs());
+    Map<String, Boolean> served = new java.util.HashMap<>();
     List<EndpointSnapshot.Pair> pairs = new ArrayList<>();
     Set<String> connections = new HashSet<>();
     for (EndpointSnapshot.Pair p : s.pairs()) {
@@ -172,7 +173,7 @@ public class RestrictedEndpoints {
         continue;
       }
       if (PeerEndpoints.is(p.config().type()) || com.gaterook.core.connectors.TeamCopies.is(p.config())
-          && !servesCopy.test(share, p.config())) {
+          && !served.computeIfAbsent(p.config().id(), id -> servesCopy.test(share, p.config()))) {
         // Grants don't chain: what a teammate shared with this home, by remote access or as a copy, is never served
         // to another teammate; but for a copy its host serves to the team it was given for (§6).
         continue;

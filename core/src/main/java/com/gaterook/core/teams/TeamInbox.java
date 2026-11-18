@@ -27,7 +27,6 @@ public class TeamInbox {
   /** Someone asking to join an organization the person administers. */
   public record Join(String id, String org, String orgName, String name, String email, Instant at) {}
 
-  /** An admin asking this computer to be a proxy of an organization. */
   /** An admin's request that this computer host (or relay) for an organization or one of its teams. */
   public record ProxyAsk(String org, String orgName, List<String> roles, String admin, Instant until, String team,
       String teamName) {}

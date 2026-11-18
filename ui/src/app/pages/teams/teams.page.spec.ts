@@ -1012,6 +1012,41 @@ describe('copies', () => {
     expect(dialog.textContent).toContain('Who approves their calls');
   });
 
+  it('the people follow the team and the mode until the person types their own', async () => {
+    rolesWorld();
+    const el = await render();
+    button(el, 'Share an endpoint').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
+    const people = dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!;
+    choose(dialog, '#tm-share-endpoint', 'dev');
+    await settle();
+    choose(dialog, '#tm-share-team', 'tm_platform');
+    await settle();
+    expect(people.value).toBe('priya@acme.example');
+    choose(dialog, '#tm-share-endpoint', 'incident-prod');
+    await settle();
+    expect(people.value).toBe('priya@acme.example, jonas@acme.example');
+    choose(dialog, '#tm-share-endpoint', 'dev');
+    await settle();
+    expect(people.value).toBe('priya@acme.example');
+
+    // Typed: a copy still goes to the host only, and the people stay as typed.
+    people.value = 'priya@acme.example, jonas@acme.example';
+    people.dispatchEvent(new Event('input'));
+    await settle();
+    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+    expect(created).toEqual([]);
+    expect(dialog.textContent).toContain('The copy goes to Priya Nair only');
+    choose(dialog, '#tm-share-team', '');
+    await settle();
+    expect(people.value).toBe('priya@acme.example, jonas@acme.example');
+    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+    expect(created[0]).toMatchObject({ mode: 'remote', team: null });
+  });
+
   it('a team without a host is served by this computer, and its members are filled in', async () => {
     rolesWorld();
     world.proxies = [];

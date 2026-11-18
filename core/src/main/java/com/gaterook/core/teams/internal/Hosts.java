@@ -44,10 +44,19 @@ public class Hosts {
 
   private record Known(Verdict verdict, Instant until) {}
 
+  /** The Team Service's list of an organization's proxies, as read at {@code at}. */
+  private record Listed(JsonNode list, Instant until) {}
+
+  /** How long one read of an organization's proxies answers for all its requesters. */
+  private static final Duration LIST = Duration.ofSeconds(10);
+
   private final TeamAccounts accounts;
   private final TeamPins pins;
   private final Clock clock;
   private final Map<String, Known> known = new ConcurrentHashMap<>();
+  private final Map<String, Listed> lists = new ConcurrentHashMap<>();
+  /** Rises when what was said is forgotten: a read that began before isn't kept. */
+  private final java.util.concurrent.atomic.AtomicLong generation = new java.util.concurrent.atomic.AtomicLong();
 
   public Hosts(TeamAccounts accounts, TeamPins pins, TeamEvents events, Clock clock) {
     this.accounts = accounts;
@@ -76,7 +85,11 @@ public class Hosts {
     if (!fresh && k != null && now.isBefore(k.until())) {
       return k.verdict();
     }
-    Verdict v = read(org, team, accountKey, device, deviceKey, now);
+    long began = generation.get();
+    Verdict v = read(org, team, accountKey, device, deviceKey, now, fresh);
+    if (generation.get() != began) {
+      return v;
+    }
     if (v != Verdict.UNKNOWN) {
       known.put(key, new Known(v, now.plus(v == Verdict.HOST ? VERDICT : NOT_YET)));
     } else if (k != null && now.isBefore(k.until())) {
@@ -93,16 +106,22 @@ public class Hosts {
   }
 
   private Verdict read(String org, String team, String accountKey, String device, ECPublicKey deviceKey,
-      Instant now) {
-    if (!accounts.active()) {
+      Instant now, boolean fresh) {
+    if (!accounts.active() || !TeamsJson.isId(org)) {
       return Verdict.UNKNOWN;
     }
     JsonNode list;
-    try {
-      list = accounts.call("GET", "/v1/orgs/" + org + "/proxies", null);
-    } catch (RuntimeException e) {
-      log.debug("The hosts of {} weren't read: {}", org, e.toString());
-      return Verdict.UNKNOWN;
+    Listed listed = lists.get(org);
+    if (!fresh && listed != null && now.isBefore(listed.until())) {
+      list = listed.list();
+    } else {
+      try {
+        list = accounts.call("GET", "/v1/orgs/" + org + "/proxies", null);
+      } catch (RuntimeException e) {
+        log.debug("The hosts of {} weren't read: {}", org, e.toString());
+        return Verdict.UNKNOWN;
+      }
+      lists.put(org, new Listed(list, now.plus(LIST)));
     }
     if (list == null || !list.isArray()) {
       return Verdict.UNKNOWN;
@@ -135,6 +154,9 @@ public class Hosts {
       return false;
     }
     String signer = Jws.parse(designationJws, Statements.MAX_CHARS).kid();
+    if (!TeamsJson.isId(signer)) {
+      throw new ProtocolException("malformed", "The designation names no device");
+    }
     JsonNode certificates = accounts.call("GET", "/v1/devices/" + signer + "/certificates", null);
     if (certificates == null || !certificates.path("enroll").isObject()) {
       throw new ProtocolException("malformed", "The admin's device has no certificate");
@@ -143,6 +165,10 @@ public class Hosts {
         new DeviceCertificates.Expectation(Cic.Purpose.ENROLL, null, ADMIN_CERTIFICATE_AGE));
     if (!admin.deviceId().equals(signer)) {
       throw new ProtocolException("wrong-signer", "The certificate is another device's");
+    }
+    // Someone else designates a host: a designation its own person signed makes nobody a host here.
+    if (accountKey.equals(admin.identity().accountKey())) {
+      return false;
     }
     Statements.Statement d = Statements.verify(designationJws, Statements.Type.PROXY_DESIGNATION,
         k -> k.equals(admin.deviceId()) ? admin.key() : null, DESIGNATION_MEMBERS, now);
@@ -172,6 +198,8 @@ public class Hosts {
 
   /** What was said about a device is read again next time: its role changed, or a grant of it ended. */
   public void forget() {
+    generation.incrementAndGet();
     known.clear();
+    lists.clear();
   }
 }

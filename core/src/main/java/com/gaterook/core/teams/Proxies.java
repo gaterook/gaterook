@@ -22,6 +22,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -35,6 +37,8 @@ import tools.jackson.databind.node.ObjectNode;
  */
 @Service
 public class Proxies {
+
+  private static final Logger log = LoggerFactory.getLogger(Proxies.class);
 
   /** A proxy of an organization as the Team Service lists it. */
   public record Proxy(String account, String name, String email, String device, List<String> roles, String team,
@@ -78,10 +82,18 @@ public class Proxies {
   private final Organizations orgs;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
+  private final java.util.concurrent.atomic.AtomicBoolean rechecking = new java.util.concurrent.atomic.AtomicBoolean();
 
   public Proxies(TeamAccounts accounts, TeamPins pins, TeamProxyRepository repository, RowMac rowMac,
-      PeerSessions sessions, com.gaterook.core.teams.internal.TeamWrites writes, Organizations orgs, Clock clock) {
+      PeerSessions sessions, com.gaterook.core.teams.internal.TeamWrites writes, Organizations orgs,
+      com.gaterook.core.teams.internal.TeamEvents events, Clock clock) {
     this.writes = writes;
+    // A role an admin withdrew, replaced or gave another computer stops here when the service says something changed,
+    // and when the channel comes back after a gap.
+    for (String type : List.of("proxy.changed", "proxy.designated", "member.changed")) {
+      events.on(type, data -> recheckSoon());
+    }
+    events.onConnected(this::recheckSoon);
     this.orgs = orgs;
     // A relayed session lasts only while its role does: the sessions' sweeper asks here.
     sessions.relaysWhile(this::relays);
@@ -137,8 +149,19 @@ public class Proxies {
     body.put("until", ends.getEpochSecond());
     Statements.Statement designation = Statements.sign(accounts.key(), Statements.Type.PROXY_DESIGNATION,
         Teams.segment(org), team == null ? null : Teams.segment(team), body, now, random);
-    Teams.service(() -> accounts.call("PUT", "/v1/orgs/" + Teams.segment(org) + "/proxies/" + Teams.segment(account),
-        TeamsJson.object().put("designation", designation.jws())));
+    try {
+      accounts.call("PUT", "/v1/orgs/" + Teams.segment(org) + "/proxies/" + Teams.segment(account),
+          TeamsJson.object().put("designation", designation.jws()));
+    } catch (com.gaterook.core.teams.internal.TeamServiceClient.Failure f) {
+      // An organization whose policy allows no relays still has hosts: they serve without relaying.
+      if ("policy-forbids".equals(f.code()) && roles.contains("relay") && roles.contains("serve")) {
+        designate(org, account, List.of("serve"), team, until);
+        return;
+      }
+      throw Teams.problem(f);
+    } catch (IllegalStateException e) {
+      throw ProblemException.conflict("Signed out", "Sign in to team features first.");
+    }
   }
 
   /** An admin withdraws a member's proxy role, or the member stops being one. */
@@ -286,6 +309,61 @@ public class Proxies {
   public boolean hosts(String org, String team) {
     return active(org).filter(r -> List.of(r.roles().split(",")).contains("serve"))
         .filter(r -> r.teamId() == null || r.teamId().equals(team)).isPresent();
+  }
+
+  /** Reads again, off the caller's thread, whether the roles this computer holds still stand. */
+  private void recheckSoon() {
+    if (!rechecking.compareAndSet(false, true)) {
+      return;
+    }
+    Thread.ofVirtual().name("proxy-recheck").start(() -> {
+      try {
+        recheck();
+      } catch (RuntimeException e) {
+        log.debug("The roles of this computer weren't read again: {}", e.toString());
+      } finally {
+        rechecking.set(false);
+      }
+    });
+  }
+
+  /**
+   * Whether the roles this computer holds still stand at the Team Service (docs/teams.md §6): one the service lists no
+   * longer as active for this account, or lists with another designation or another computer, stops here, and with it
+   * whatever this computer serves under it. A list that can't be read leaves the role as it is.
+   */
+  void recheck() {
+    if (!accounts.active()) {
+      return;
+    }
+    String me = accounts.current().map(TeamAccounts.Account::accountId).orElse(null);
+    String device = deviceId();
+    if (me == null || device == null) {
+      return;
+    }
+    for (TeamProxyEntity r : repository.findAll()) {
+      if (!verified(r) || !"active".equals(r.state()) || !device.equals(signer(r.acceptanceJws()))) {
+        continue;
+      }
+      JsonNode list;
+      try {
+        list = accounts.call("GET", "/v1/orgs/" + Teams.segment(r.orgId()) + "/proxies", null);
+      } catch (RuntimeException e) {
+        continue;
+      }
+      boolean stands = false;
+      if (list != null && list.isArray()) {
+        for (JsonNode p : list) {
+          stands |= me.equals(p.path("account").path("id").asString("")) && "active".equals(p.path("state")
+              .asString("")) && r.designationJws().equals(p.path("designation").asString(""))
+              && device.equals(p.path("device").asString(""));
+        }
+      }
+      if (!stands) {
+        log.info("The proxy role of this computer in {} ended at the Team Service; it stops here", r.orgId());
+        stopLocally(r.orgId());
+      }
+    }
   }
 
   /** Whether this home relays sessions for {@code org} right now. */

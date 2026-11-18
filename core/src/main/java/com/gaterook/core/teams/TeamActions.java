@@ -108,7 +108,7 @@ public class TeamActions {
     check(a);
     return switch (a.kind()) {
       case "approve-request" -> {
-        Shares.Request r = shares.request(a.share(), a.request());
+        Shares.Request r = shares.requestToApprove(a.share(), a.request());
         if (r.problem() != null) {
           throw ProblemException.conflict("Can't approve", r.problem());
         }
@@ -216,8 +216,9 @@ public class TeamActions {
       // What a copy gives away can't be taken back from a computer someone fully controls: the prompt says so.
       t.append("a copy of endpoint ").append(s.endpoint() == null ? "(deleted)" : label(s.endpoint()))
           .append(" (").append(s.env()).append(") with ").append(s.tools()).append(s.tools() == 1 ? " tool" : " tools")
-          .append(" and the credentials of its connections, which run on their computer; it lasts while this computer "
-              + "renews its lease");
+          .append(" and the credentials of its connections, which run on their computer, a host that serves ")
+          .append(s.team() == null ? "the organization's" : "its team's").append(" clients; it lasts while this "
+              + "computer renews its lease");
       if (leaseDays > 0) {
         t.append(", and ").append(leaseDays).append(leaseDays == 1 ? " day" : " days").append(" after the last renewal");
       }

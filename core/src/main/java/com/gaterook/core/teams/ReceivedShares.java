@@ -547,6 +547,10 @@ public class ReceivedShares {
       accounts.call("POST", "/v1/invitations/" + Teams.segment(invitationId) + "/acceptance", acceptance);
     } catch (TeamServiceClient.Failure f) {
       sent(row.id(), TeamRequestEntity.FAILED, now);
+      if (f.code().equals("host-required")) {
+        throw ProblemException.conflict("Only a host receives a copy", "A copy goes only to a host of its team or "
+            + "organization. An admin can make you one under Teams, People; then accept it again.");
+      }
       throw Teams.problem(f);
     } catch (RuntimeException e) {
       sent(row.id(), TeamRequestEntity.FAILED, now);

@@ -182,8 +182,11 @@ public class CopyTransfers implements DisposableBean {
     if (!reconfirmations.current(g, true)) {
       return;
     }
-    // Credentials go only to a host of the share's team or organization (§6), as this home verified it.
-    if (hosts.ofGrant(g, false) != Hosts.Verdict.HOST) {
+    // Credentials go only to a host of the share's team or organization (§6), as this home verifies it now. One who
+    // isn't one is tried again in half an hour; while the service can't be read, sooner.
+    Hosts.Verdict host = hosts.ofGrant(g, true);
+    if (host != Hosts.Verdict.HOST) {
+      retryLater(g.id(), host == Hosts.Verdict.NOT_HOST ? LONGEST_RETRY : null);
       return;
     }
     PeerSession session = null;

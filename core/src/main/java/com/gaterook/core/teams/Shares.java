@@ -113,6 +113,8 @@ public class Shares {
   private static final Duration MAX_SHARE = Duration.ofDays(365);
   private static final Duration MAX_PROD_SHARE = Duration.ofDays(90);
   private static final int MAX_INVITEES = 50;
+  private static final String COPY_APPROVALS = "This endpoint holds a copy an admin gave this computer: its calls "
+      + "that need approval wait for you, as its modes and ceilings say.";
   private static final String PROD_APPROVALS = "On a production endpoint, calls that need approval always wait for "
       + "you: approvals can't be left to the recipient.";
   /** What an access request says (docs/teams.md §11); a request with anything else is refused. */
@@ -146,7 +148,6 @@ public class Shares {
       CopyVersions versions, CopyStore copies, Hosts hosts, Proxies proxies, Organizations orgs,
       RestrictedEndpoints restricted, Clock clock) {
     this.orgs = orgs;
-    restricted.servingCopies(this::servesCopy);
     this.copies = copies;
     this.hosts = hosts;
     this.proxies = proxies;
@@ -166,6 +167,7 @@ public class Shares {
     this.ends = ends;
     this.snapshots = snapshots;
     this.clock = clock;
+    restricted.servingCopies(this::servesCopy);
   }
 
   /**
@@ -250,6 +252,12 @@ public class Shares {
     if (prod && who.equals("recipient")) {
       throw ProblemException.unprocessable("You approve in production", PROD_APPROVALS, "/approvals");
     }
+    if (who.equals("recipient") && endpoint.holdsCopies()) {
+      throw ProblemException.unprocessable("You approve here", COPY_APPROVALS, "/approvals");
+    }
+    if (endpoint.holdsCopies()) {
+      servedTo(org, team == null || team.isBlank() ? null : team, invitees);
+    }
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
     Duration longest = prod ? MAX_PROD_SHARE : MAX_SHARE;
     Instant until = expiresAt == null ? now.plus(longest) : expiresAt.truncatedTo(ChronoUnit.SECONDS);
@@ -302,7 +310,13 @@ public class Shares {
   /** One request, for the question the desktop asks before an approval. */
   public Request request(String share, String requestId) {
     TeamShareEntity s = share(share);
-    return request(s, find(s, requestId));
+    return request(s, find(s, requestId), false);
+  }
+
+  /** {@link #request} as the approval prompt shows it: who hosts is read from the Team Service now. */
+  public Request requestToApprove(String share, String requestId) {
+    TeamShareEntity s = share(share);
+    return request(s, find(s, requestId), true);
   }
 
   /**
@@ -501,6 +515,10 @@ public class Shares {
       if (prod && approvals.equals("recipient")) {
         throw ProblemException.unprocessable("You approve in production", PROD_APPROVALS, "/approvals");
       }
+      if (approvals.equals("recipient") && s.endpointId() != null && snapshots.get(s.endpointId())
+          .filter(EndpointSnapshot::holdsCopies).isPresent()) {
+        throw ProblemException.unprocessable("You approve here", COPY_APPROVALS, "/approvals");
+      }
       s.approvals(approvals);
     }
     if (access != null) {
@@ -651,9 +669,13 @@ public class Shares {
   }
 
   private Request request(TeamShareEntity s, JsonNode r) {
+    return request(s, r, false);
+  }
+
+  private Request request(TeamShareEntity s, JsonNode r, boolean freshHosts) {
     String id = r.path("id").asString("");
     try {
-      Verified v = verify(s, r, false);
+      Verified v = verify(s, r, false, freshHosts);
       VerifiedIdentity who = v.identity();
       return new Request(id, s.id(), s.title(), who.name(), v.address(), who.organization(), who.provider(),
           v.external(), v.newDevice(), v.device(), SecurityCode.of(accounts.key().id(), v.device()),
@@ -807,6 +829,25 @@ public class Shares {
     TeamGrantEntity g = grantId == null ? null : store.grant(grantId).orElse(null);
     return "remote".equals(share.mode()) && given(g, share.orgId(), share.teamId())
         && proxies.hosts(share.orgId(), share.teamId());
+  }
+
+  /**
+   * A copy a host serves on goes to people already in the team (or the organization) it was given for: accepting a
+   * team's share makes someone a member, and who joins isn't the host's to decide.
+   */
+  private void servedTo(String org, String team, List<Invitee> invitees) {
+    Organizations.Org o = orgs.get(org);
+    List<String> members = team == null
+        ? o.members().stream().map(m -> m.person().email()).toList()
+        : o.teams().stream().filter(t -> team.equals(t.id())).flatMap(t -> t.members().stream())
+            .map(m -> m.person().email()).toList();
+    for (Invitee i : invitees == null ? List.<Invitee>of() : invitees) {
+      if (i == null || members.stream().noneMatch(m -> Addresses.same(m, i.address()))) {
+        throw ProblemException.unprocessable("Not in the team", (i == null ? "Someone" : i.address()) + " isn't a "
+            + "member of " + (team == null ? o.name() : "the team") + ". A host serves its copy to the people it "
+            + "was given for; an admin adds others first.", "/invitees");
+      }
+    }
   }
 
   /** Whether this home's own signed offer invites {@code address}, as external when {@code external}. */

@@ -224,7 +224,7 @@ public class CopyLeases implements DisposableBean {
       if (g.leaseUntil() == null || Duration.between(now, g.leaseUntil()).compareTo(half) < 0) {
         // A recipient who hasn't confirmed who they are in a while gets no new lease until they do (§4), and one who
         // no longer hosts the share's team gets none at all (§6): the copy stops when its last lease runs out.
-        if (!reconfirmations.current(g, true) || hosts.ofGrant(g, false) != Hosts.Verdict.HOST) {
+        if (!reconfirmations.current(g, true) || hosts.ofGrant(g, true) != Hosts.Verdict.HOST) {
           continue;
         }
         // The last lease runs to the grant's end: nothing longer can be issued.

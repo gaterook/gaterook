@@ -680,6 +680,9 @@
                           }
                           @if (host) {
                             <span class="gw-status" [class.gw-status--success]="host.tone === 'success'" [class.gw-status--warning]="host.tone === 'warning'" [class.gw-status--neutral]="host.tone === 'neutral'" [id]="'tm-member-' + m.person.id + '-host'"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ host.label }}</span></span>
+                          } @else if (relayOnly(m); as r) {
+                            <span class="gw-status gw-status--neutral"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Relays sessions{{ r.state === 'designated' ? ' · not accepted yet' : '' }}</span></span>
+                            @if (admin()) {&ngsp;<button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="withdrawProxy(r)">Withdraw<span class="gw-sr-only"> relaying of {{ m.person.name || m.person.email }}</span></button>}
                           }
                         </td>
                         <td>@for (t of memberTeams(o, m); track t.id) {<span class="gw-badge gw-badge--outline gw-badge--sm">{{ t.name }}</span>&ngsp;} @empty {<span class="gw-fg-muted">None</span>}</td>
@@ -695,7 +698,7 @@
               </div>
             </div>
             <footer class="gw-card__footer">
-              <!-- The three roles (owner's decision, 2026-11-18). Choosing Host asks the member to accept on the computer
+              <!-- The three roles. Choosing Host asks the member to accept on the computer
                    that should hold the credentials; choosing a team's host happens in its Host cell below. -->
               <dl class="gw-kv gw-kv--dense" aria-label="Roles">
                 <div class="gw-kv__row"><dt class="gw-kv__key">Admin</dt><dd class="gw-kv__value">Manages {{ o.name }}: people, teams and policy. Gives hosts the credentials they serve.</dd></div>
@@ -731,11 +734,11 @@
                             @if (h) {
                               @let st = hostState(h, t);
                               <span class="gw-avatar gw-avatar--sm" aria-hidden="true">{{ initialsOf(h.name, h.email) }}</span> {{ h.name || h.email }}&ngsp;<span class="gw-status" [class.gw-status--success]="st.tone === 'success'" [class.gw-status--warning]="st.tone === 'warning'" [class.gw-status--neutral]="st.tone === 'neutral'"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ st.label }}</span></span>
-                            } @else if (admin() && t.members.length > 0) {
+                            } @else if (admin() && hostCandidates(t).length > 0) {
                               <div class="gw-menu-host">
                                 <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="menu" [gwMenuTrigger]="chooseHostMenu">Choose a host<span class="gw-sr-only"> for {{ t.name }}</span></button>
                                 <div class="gw-menu" gwMenu #chooseHostMenu="gwMenu" [id]="'tm-team-' + t.id + '-host'" role="menu" [attr.aria-label]="'Members who could host ' + t.name" hidden>
-                                  @for (m of t.members; track m.person.id) {
+                                  @for (m of hostCandidates(t); track m.person.id) {
                                     <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="chooseHost(t, m.person.id)"><span class="gw-menu__label">{{ m.person.name || m.person.email }}</span></button>
                                   }
                                 </div>
@@ -821,9 +824,8 @@
             <div class="gw-toolbar__start">
               @if (admin()) {
                 <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" (click)="askDeleteOrg(o, $event)"><svg lucideIcon="trash-2" class="gw-icon"></svg> Delete {{ o.name }}</button>
-              } @else {
-                <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" (click)="askLeave(o, $event)"><svg lucideIcon="log-out" class="gw-icon"></svg> Leave {{ o.name }}</button>
               }
+              <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" (click)="askLeave(o, $event)"><svg lucideIcon="log-out" class="gw-icon"></svg> Leave {{ o.name }}</button>
             </div>
           </div>
         }
@@ -1015,7 +1017,7 @@
 
         <div class="gw-field">
           <label class="gw-field__label" for="tm-share-people">People</label>
-          <textarea class="gw-textarea gw-textarea--wrap" id="tm-share-people" rows="2" spellcheck="false" autocapitalize="off" placeholder="name@company.com, another@company.com" [value]="sharePeople()" [attr.aria-invalid]="tried && errors.people ? 'true' : null" [attr.aria-describedby]="(tried && errors.people ? 'tm-share-people-err ' : '') + 'tm-share-people-hint'" (input)="sharePeople.set(value($event))"></textarea>
+          <textarea class="gw-textarea gw-textarea--wrap" id="tm-share-people" rows="2" spellcheck="false" autocapitalize="off" placeholder="name@company.com, another@company.com" [value]="sharePeople()" [attr.aria-invalid]="tried && errors.people ? 'true' : null" [attr.aria-describedby]="(tried && errors.people ? 'tm-share-people-err ' : '') + 'tm-share-people-hint'" (input)="typePeople(value($event))"></textarea>
           @if (tried && errors.people) {<p class="gw-field__error" id="tm-share-people-err"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ errors.people }}</p>}
           <p class="gw-field__hint" id="tm-share-people-hint">Their work email addresses, separated by commas or spaces. Each gets an email and asks from their own GateRook; you approve them one by one.</p>
         </div>
