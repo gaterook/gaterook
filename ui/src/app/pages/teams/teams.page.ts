@@ -18,6 +18,7 @@ import {
   ShareGrant,
   ShareOffer,
   ShareRequest,
+  TeamAccess,
   TeamDevice,
   TeamsApi,
   WindowRequest,
@@ -187,7 +188,6 @@ export class TeamsPage {
   private readonly inviteDialog = viewChild<GwDialog>('inviteDialog');
   private readonly orgDialog = viewChild<GwDialog>('orgDialog');
   private readonly teamDialog = viewChild<GwDialog>('teamDialog');
-  private readonly proxyDialog = viewChild<GwDialog>('proxyDialog');
   private readonly confirmDialog = viewChild<GwDialog>('confirmDialog');
   private readonly useDialog = viewChild<GwDialog>('useDialog');
   private readonly copyDialog = viewChild<GwDialog>('copyDialog');
@@ -231,8 +231,6 @@ export class TeamsPage {
   protected readonly inviteText = signal('');
   protected readonly inviteRole = signal<'member' | 'admin'>('member');
   protected readonly newTeamName = signal('');
-  protected readonly proxyMember = signal('');
-  protected readonly proxyKind = signal<'relay' | 'serve' | 'both'>('relay');
   protected readonly dialogError = signal<string | null>(null);
   protected readonly confirming = signal<Confirmation | null>(null);
 
@@ -264,8 +262,55 @@ export class TeamsPage {
   protected readonly shareRows = signal<Offerable[]>([]);
   protected readonly shareApprovals = signal<'host' | 'recipient'>('host');
   /** `remote`: teammates call through this computer; `copy`: a sealed copy runs on their computer (not production). */
-  protected readonly shareMode = signal<'remote' | 'copy'>('remote');
-  protected readonly shareCopy = computed(() => this.shareMode() === 'copy' && !this.shareProd());
+  /** The hosts of the organization chosen to share in, read with it. */
+  protected readonly shareProxies = signal<OrgProxy[]>([]);
+  /**
+   * What the person is where they share: to the team chosen, or to the whole organization (a team's host isn't a
+   * host of everyone). Null while the Team Service names no roles: the core and the service decide then.
+   */
+  protected readonly shareAccess = computed<TeamAccess | null>(() => {
+    const o = this.shareIn();
+    if (!o) return null;
+    if (o.role === 'admin' || o.role === 'owner') return 'admin';
+    const team = this.shareTeam();
+    if (team) return o.teams.find((t) => t.id === team)?.access ?? o.access ?? null;
+    const me = this.teams.account()?.id;
+    const mine = o.members?.find((m) => m.person.id === me);
+    return o.access === 'host' && mine?.hostTeam ? 'client' : (o.access ?? null);
+  });
+  /** The accepted host who serves the chosen team: its own, or one of the whole organization; never the person. */
+  protected readonly shareHost = computed<OrgProxy | null>(() => {
+    const team = this.shareTeam();
+    if (!team) return null;
+    const me = this.teams.account()?.id;
+    const serving = this.shareProxies().filter((p) => p.state === 'active' && p.roles.includes('serve') && p.account !== me);
+    return serving.find((p) => p.team === team) ?? serving.find((p) => p.team === null) ?? null;
+  });
+  /**
+   * A sealed copy for the host when an admin shares with a team that has one, outside production; remote access
+   * through this computer otherwise. The person doesn't choose: the roles do (docs/teams.md §6).
+   */
+  protected readonly shareCopy = computed(() => this.shareAccess() === 'admin' && this.shareHost() !== null && !this.shareProd());
+  /** Who runs the calls, in a sentence; `refused` when the person can't share here. */
+  protected readonly shareRoute = computed<{ readonly text: string; readonly refused: boolean }>(() => {
+    const access = this.shareAccess();
+    const team = this.shareTeams().find((t) => t.id === this.shareTeam());
+    const host = this.shareHost();
+    const endpoint = this.shareEndpoint() || 'the endpoint';
+    if (access === 'client') {
+      return { refused: true, text: 'Clients use what hosts and admins share. An admin can make you a host under People.' };
+    }
+    if (this.shareCopy() && host && team) {
+      return { refused: false, text: `${host.name || host.email} hosts ${team.name}: their GateRook gets a sealed copy of ${endpoint} and serves it to the team's clients.` };
+    }
+    if (access === 'admin' && team && host && this.shareProd()) {
+      return { refused: false, text: `Production is shared through this computer only: ${team.name}'s clients use it here, not through ${host.name || host.email}.` };
+    }
+    if (access === 'admin' && team) {
+      return { refused: false, text: `Its clients use it through this computer while ${team.name} has no host.` };
+    }
+    return { refused: false, text: 'They use it through this computer.' };
+  });
   protected readonly shareAsk = signal(false);
   protected readonly shareAuto = signal(true);
   protected readonly shareTitle = signal('');
@@ -381,6 +426,7 @@ export class TeamsPage {
     if (!this.shareEndpoint()) errors.endpoint = 'Choose the endpoint to share.';
     else if (this.shareProd() && this.personal()) errors.endpoint = 'Production endpoints are shared only with people of your own work domain or tenant, and you are signed in with a personal account.';
     if (!this.shareOrg()) errors.org = 'Choose the company or group to share in.';
+    else if (this.shareRoute().refused) errors.org = this.shareRoute().text;
     const list = this.shareAddresses();
     const bad = list.find((a) => !looksLikeAddress(a));
     const org = this.shareIn();
@@ -508,7 +554,7 @@ export class TeamsPage {
       try {
         proxies = await this.api.proxies(id);
       } catch {
-        // The relays table says so by being empty; the rest of the organization is shown.
+        // Hosts show as clients until it can be read; the rest of the organization is shown.
       }
       if (current()) this.proxies.set(proxies);
     } catch (e) {
@@ -574,18 +620,60 @@ export class TeamsPage {
     return this.orgs().find((o) => o.id === id)?.name ?? 'an organization';
   }
 
-  protected teamName(org: string, team: string | null): string | null {
-    return team ? (this.orgs().find((o) => o.id === org)?.teams.find((t) => t.id === team)?.name ?? null) : null;
-  }
-
   protected roleWords(roles: readonly string[]): string {
     const relay = roles.includes('relay');
     const serve = roles.includes('serve');
     return relay && serve ? 'relay and serve shared endpoints' : serve ? 'serve shared endpoints' : 'relay encrypted sessions';
   }
 
-  protected roleLabel(role: string): string {
-    return role === 'owner' ? 'Owner' : role === 'admin' ? 'Admin' : 'Member';
+  /**
+   * What a member is to the organization (docs/teams.md §6): an admin, a host (designated to serve, accepted or
+   * not yet), or a client, who uses shared endpoints through a host.
+   */
+  protected accessOf(m: OrgMember): TeamAccess {
+    if (m.role === 'admin' || m.role === 'owner') return 'admin';
+    const p = this.proxyOf(m.person.id);
+    if (p && p.roles.includes('serve')) return 'host';
+    return m.access === 'host' ? 'host' : 'client';
+  }
+
+  protected accessLabel(a: TeamAccess | null | undefined): string {
+    return a === 'admin' ? 'Admin' : a === 'host' ? 'Host' : 'Client';
+  }
+
+  /** What the person is to `o`, as a phrase: "an admin", "a host", "a client". */
+  protected accessPhrase(o: Org): string {
+    const a: TeamAccess = o.role === 'admin' || o.role === 'owner' ? 'admin' : (o.access ?? 'client');
+    return a === 'admin' ? 'an admin' : a === 'host' ? 'a host' : 'a client';
+  }
+
+  /** "Host for Platform · online", or that it waits for them to accept on their computer. */
+  protected hostStatus(o: Org, m: OrgMember): { readonly tone: string; readonly label: string } | null {
+    const p = this.proxyOf(m.person.id);
+    if (!p || !p.roles.includes('serve')) return null;
+    const scope = p.team ? (o.teams.find((t) => t.id === p.team)?.name ?? 'a team') : 'everyone';
+    if (p.state === 'designated') return { tone: 'warning', label: `Host for ${scope} · not accepted yet` };
+    return { tone: p.online ? 'success' : 'neutral', label: `Host for ${scope} · ${p.online ? 'online' : 'offline'}` };
+  }
+
+  /** Who hosts team `t`: its own host, or one for the whole organization. */
+  protected teamHost(t: OrgTeam): OrgProxy | null {
+    const serving = this.proxies().filter((p) => p.state !== 'withdrawn' && p.roles.includes('serve'));
+    return serving.find((p) => p.team === t.id) ?? serving.find((p) => p.team === null && p.state === 'active') ?? null;
+  }
+
+  /** A host's status in the Teams table: waiting to accept, hosting everyone, or online. */
+  protected hostState(p: OrgProxy, t: OrgTeam): { readonly tone: string; readonly label: string } {
+    if (p.state === 'designated') return { tone: 'warning', label: 'Waiting to accept' };
+    if (p.team !== t.id) return { tone: p.online ? 'success' : 'neutral', label: 'Hosting for everyone' };
+    return { tone: p.online ? 'success' : 'neutral', label: p.online ? 'Online' : 'Offline' };
+  }
+
+  /** The name of team `team` of organization `org`, from what the page knows; null for the whole organization. */
+  protected teamName(org: string, team: string | null): string | null {
+    if (!team) return null;
+    const o = this.open()?.id === org ? this.open() : this.orgs().find((x) => x.id === org);
+    return o?.teams.find((t) => t.id === team)?.name ?? null;
   }
 
   protected kindLabel(kind: string): string {
@@ -1015,7 +1103,6 @@ export class TeamsPage {
     this.sharePeople.set('');
     this.sharePreset.set('read');
     this.shareApprovals.set('host');
-    this.shareMode.set('remote');
     this.shareTitle.set('');
     void this.pickShareOrg(orgs.find((o) => o.id === this.open()?.id)?.id ?? orgs[0]?.id ?? '');
     const endpoints = this.endpoints();
@@ -1037,6 +1124,7 @@ export class TeamsPage {
     this.shareTeam.set('');
     this.shareOutsideChoice.set(null);
     this.shareOrgInfo.set(null);
+    this.shareProxies.set([]);
     if (!id) return;
     try {
       const org = await this.api.org(id);
@@ -1044,6 +1132,27 @@ export class TeamsPage {
     } catch {
       // What the list says about it stands; the core checks the share anyway.
     }
+    try {
+      const proxies = await this.api.proxies(id);
+      if (request === this.shareOrgRequest) this.shareProxies.set(proxies);
+    } catch {
+      // Without its hosts the team is served by this computer; the core checks the share anyway.
+    }
+  }
+
+  /**
+   * The team to share with: its people are filled in, the host alone when it gets a copy, and its other members when
+   * this computer serves them.
+   */
+  protected pickShareTeam(id: string): void {
+    this.shareTeam.set(id);
+    const team = this.shareTeams().find((t) => t.id === id);
+    if (!team) return;
+    const host = this.shareHost();
+    const me = this.teams.account()?.id;
+    const people = this.shareCopy() && host ? [host.email]
+      : team.members.filter((m) => m.person.id !== me).map((m) => m.person.email);
+    this.sharePeople.set(people.filter((a) => !!a).join(', '));
   }
 
   protected async pickEndpoint(slug: string): Promise<void> {
@@ -1058,10 +1167,7 @@ export class TeamsPage {
     }
     const prod = this.endpoints().find((e) => e.slug === slug)?.env === 'prod';
     // In production the host always approves, and nothing is copied.
-    if (prod) {
-      this.shareApprovals.set('host');
-      this.shareMode.set('remote');
-    }
+    if (prod) this.shareApprovals.set('host');
     this.shareAsk.set(prod);
     this.shareAuto.set(!prod);
     this.shareEnds.set(prod ? '30' : '90');
@@ -1265,17 +1371,35 @@ export class TeamsPage {
     });
   }
 
-  protected async setRole(m: OrgMember, role: string, select: HTMLSelectElement): Promise<void> {
+  /**
+   * Makes a member an admin, a host or a client. A host is asked by a designation they accept on the computer that
+   * should hold the credentials (roles `relay` and `serve`); a client holds no role.
+   */
+  protected async setAccess(m: OrgMember, to: string, select: HTMLSelectElement): Promise<void> {
     const o = this.open();
     if (!o) return;
+    const from = this.accessOf(m);
     try {
+      if (to === from) return;
       await this.act('member', async () => {
-        await this.api.setRole(o.id, m.person.id, role);
+        const p = this.proxyOf(m.person.id);
+        if (to === 'admin') {
+          await this.api.setRole(o.id, m.person.id, 'admin');
+        } else {
+          if (from === 'admin') await this.api.setRole(o.id, m.person.id, 'member');
+          // A host of the whole organization; a team's host is chosen in that team's row.
+          if (to === 'host' && !(p && p.roles.includes('serve'))) await this.api.designate(o.id, m.person.id, ['relay', 'serve'], null);
+          if (to === 'client' && p) await this.api.withdrawProxy(o.id, m.person.id);
+        }
         await this.reloadOrgs();
+        if (to === 'host') {
+          this.toasts.show({ tone: 'success', title: `Asked ${m.person.name || m.person.email} to host`, body: 'They accept on the computer that should hold the credentials. Until then they are a client.' });
+        }
       });
     } finally {
-      // The select shows the role the member has, whatever became of the change.
-      select.value = this.open()?.members.find((x) => x.person.id === m.person.id)?.role ?? m.role;
+      // The select shows what the member is, whatever became of the change.
+      const now = this.open()?.members.find((x) => x.person.id === m.person.id) ?? m;
+      select.value = this.accessOf(now);
     }
   }
 
@@ -1359,23 +1483,15 @@ export class TeamsPage {
     });
   }
 
-  protected startProxy(opener?: HTMLElement | null): void {
-    this.dialogError.set(null);
-    this.proxyMember.set('');
-    this.proxyKind.set('relay');
-    this.proxyDialog()?.open(opener);
-  }
-
-  protected async designate(event: Event): Promise<void> {
-    event.preventDefault();
+  /** Asks a member of team `t` to host it: they accept on the computer that should hold the credentials. */
+  protected chooseHost(t: OrgTeam, account: string): Promise<void> {
     const o = this.open();
-    const account = this.proxyMember();
-    if (!o || !account || this.busy()) return;
-    const kind = this.proxyKind();
-    await this.inDialog(this.proxyDialog(), 'proxy', async () => {
-      await this.api.designate(o.id, account, kind === 'both' ? ['relay', 'serve'] : [kind]);
+    if (!o) return Promise.resolve();
+    return this.act('proxy', async () => {
+      await this.api.designate(o.id, account, ['relay', 'serve'], t.id);
       this.proxies.set(await this.api.proxies(o.id));
-      this.toasts.show({ tone: 'success', title: 'Asked', body: 'They accept the role on their own computer.' });
+      const m = t.members.find((x) => x.person.id === account);
+      this.toasts.show({ tone: 'success', title: `Asked ${m?.person.name || m?.person.email || 'them'} to host ${t.name}`, body: 'They accept on the computer that should hold the credentials. Until then the team works through this computer.' });
     });
   }
 

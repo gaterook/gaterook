@@ -169,6 +169,19 @@ public class Teams {
           + "have (" + Organizations.DEFAULT_MEMBER_LIMIT + " unless support raised it). Contact "
           + Organizations.SUPPORT + " to add more.");
     }
+    // The organization's roles (docs/teams.md §6), in words that say who can do it instead.
+    if (f.code().equals("admin-required")) {
+      return ProblemException.conflict("Only an admin gives a copy", "A copy puts credentials on a host's computer, so "
+          + "only an admin of the organization offers one. Share it by remote access instead.");
+    }
+    if (f.code().equals("host-required")) {
+      return ProblemException.conflict("Only a host shares here", "Clients use what hosts and admins share. An admin "
+          + "can make you a host of the team or the organization under Teams, People.");
+    }
+    if (f.code().equals("last-admin")) {
+      return ProblemException.conflict("The last admin", "An organization always keeps an admin. Make someone else an "
+          + "admin first.");
+    }
     if (f.code().equals("not-admitted")) {
       // The organization's own rule about who may be invited, in words the person can act on.
       return ProblemException.unprocessable("Not allowed in this organization", f.getMessage().contains("external")

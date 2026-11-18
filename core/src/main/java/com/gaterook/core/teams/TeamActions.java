@@ -188,13 +188,15 @@ public class TeamActions {
         }
         String mine = teams.status().account() == null ? null : teams.status().account().organization();
         boolean outside = mine != null && !Objects.equals(mine, d.adminOrganization());
-        boolean relay = d.roles().contains("relay");
         boolean serve = d.roles().contains("serve");
-        yield new Prepared("let " + quoted(org.name()) + " use this computer "
-            + (relay && serve ? "to relay encrypted sessions and serve shared endpoints"
-                : serve ? "to serve shared endpoints" : "to relay encrypted sessions")
-            + ", as " + label(d.admin()) + " asked" + (outside ? ", who is outside your organization" : ""),
-            null, null, d.hash(), d.certificate(), List.of());
+        String team = d.team() == null ? null : org.teams().stream().filter(t -> d.team().equals(t.id()))
+            .map(Organizations.Team::name).findFirst().orElse("a team");
+        // A host holds what admins give and serves it to clients (docs/teams.md §6); a relay only passes sessions on.
+        yield new Prepared((serve ? "make this computer a host" + (team == null ? " of " + quoted(org.name())
+            : " of " + quoted(team) + " in " + quoted(org.name())) + ": it holds credentials admins give and "
+            + "serves them to clients" : "let " + quoted(org.name()) + " use this computer to relay encrypted "
+            + "sessions") + ", as " + label(d.admin()) + " asked" + (outside ? ", who is outside your organization"
+            : ""), null, null, d.hash(), d.certificate(), List.of());
       }
     };
   }

@@ -61,6 +61,18 @@ final class TeamFixtures {
     return shares.approve(share, request, r.device(), r.email());
   }
 
+  /**
+   * Makes the person {@code sub} a host of the whole organization (docs/teams.md §6): an admin's designation with the
+   * relay and serve roles, made on {@code admin}, which {@code member} accepts.
+   */
+  static void host(TeamWorld world, TestCore admin, TestCore member, String sub) {
+    String account = "ac_test_" + sub;
+    world.members.put(account, "test:" + sub);
+    admin.bean(Proxies.class).designate(TeamWorld.ORG, account, List.of("relay", "serve"), null, null);
+    Proxies.Designation d = member.bean(Proxies.class).designation(TeamWorld.ORG);
+    member.bean(Proxies.class).accept(TeamWorld.ORG, d.hash(), d.certificate());
+  }
+
   /** The recipient accepts the only offer it sees and confirms in the browser as {@code sub}. */
   static String accept(TeamWorld world, TestCore core, String sub) throws Exception {
     ReceivedShares received = core.bean(ReceivedShares.class);

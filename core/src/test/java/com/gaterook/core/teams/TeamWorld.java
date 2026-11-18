@@ -91,6 +91,8 @@ final class TeamWorld implements AutoCloseable {
   final List<String> removedDevices = new CopyOnWriteArrayList<>();
   /** The signed-in person's role in the organization. */
   volatile String role = "member";
+  /** What each account (by the identity provider's key) is to the organization, as the service says it. */
+  final Map<String, String> access = new ConcurrentHashMap<>();
   /** The Workspace domain the identity provider reports; {@code null}: a personal account. */
   volatile String domain = "acme.test";
   /** While set, the service wants the identity provider to vouch again before it answers anything else. */
@@ -807,10 +809,18 @@ final class TeamWorld implements AutoCloseable {
     if (method.equals("GET") && target.equals("/v1/orgs/" + ORG)) {
       ObjectNode org = TeamsJson.object().put("id", ORG).put("kind", "company").put("name", orgName)
           .put("role", role).put("version", "1");
+      if (access.containsKey(caller)) {
+        org.put("access", access.get(caller));
+      }
       ArrayNode list = org.putArray("members");
-      members.forEach((id, key) -> list.addObject().put("role", "member").put("external", false)
-          .put("state", "active").set("account", TeamsJson.object().put("id", id).put("accountKey", key)
-              .put("provider", "test").put("name", key.substring(5)).put("email", key.substring(5) + "@acme.test")));
+      members.forEach((id, key) -> {
+        ObjectNode m = list.addObject().put("role", "member").put("external", false).put("state", "active");
+        if (access.containsKey(key)) {
+          m.put("access", access.get(key)).putNull("hostTeam");
+        }
+        m.set("account", TeamsJson.object().put("id", id).put("accountKey", key).put("provider", "test")
+            .put("name", key.substring(5)).put("email", key.substring(5) + "@acme.test"));
+      });
       return json(200, org);
     }
     if (method.equals("PUT") && target.matches("/v1/orgs/" + ORG + "/proxies/ac_[A-Za-z0-9_]+")) {

@@ -279,6 +279,15 @@ public class Proxies {
     }
   }
 
+  /**
+   * Whether this computer hosts {@code team} of {@code org} ({@code null}: the whole organization) now: it accepted a
+   * designation with the serve role there, for the whole organization or for that team, that hasn't ended.
+   */
+  public boolean hosts(String org, String team) {
+    return active(org).filter(r -> List.of(r.roles().split(",")).contains("serve"))
+        .filter(r -> r.teamId() == null || r.teamId().equals(team)).isPresent();
+  }
+
   /** Whether this home relays sessions for {@code org} right now. */
   public boolean relays(String org) {
     return active(org).filter(r -> List.of(r.roles().split(",")).contains("relay")).isPresent();

@@ -54,6 +54,7 @@ public class CopyLeases implements DisposableBean {
   private final TeamPins pins;
   private final TrustedTime time;
   private final Reconfirmations reconfirmations;
+  private final Hosts hosts;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private final ReentrantLock issuing = new ReentrantLock();
@@ -63,7 +64,8 @@ public class CopyLeases implements DisposableBean {
   private volatile Instant fetchedAt = Instant.EPOCH;
 
   public CopyLeases(TeamAccounts accounts, ShareStore store, TeamPins pins, TrustedTime time,
-      Reconfirmations reconfirmations, Clock clock) {
+      Reconfirmations reconfirmations, Hosts hosts, Clock clock) {
+    this.hosts = hosts;
     this.reconfirmations = reconfirmations;
     this.accounts = accounts;
     this.store = store;
@@ -116,7 +118,7 @@ public class CopyLeases implements DisposableBean {
   }
 
   /** The team an approval names, or {@code null} for the whole organization (or one that can't be read). */
-  static String team(TeamGrantEntity grant) {
+  public static String team(TeamGrantEntity grant) {
     try {
       return TeamsJson.parseObject(Jws.parse(grant.approvalJws(), Statements.MAX_CHARS).payload(),
           Statements.MAX_CHARS, "The approval").path("team").asString(null);
@@ -220,8 +222,9 @@ public class CopyLeases implements DisposableBean {
       }
       Duration half = Duration.ofDays(days).dividedBy(2);
       if (g.leaseUntil() == null || Duration.between(now, g.leaseUntil()).compareTo(half) < 0) {
-        // A recipient who hasn't confirmed who they are in a while gets no new lease until they do (§4).
-        if (!reconfirmations.current(g, true)) {
+        // A recipient who hasn't confirmed who they are in a while gets no new lease until they do (§4), and one who
+        // no longer hosts the share's team gets none at all (§6): the copy stops when its last lease runs out.
+        if (!reconfirmations.current(g, true) || hosts.ofGrant(g, false) != Hosts.Verdict.HOST) {
           continue;
         }
         // The last lease runs to the grant's end: nothing longer can be issued.

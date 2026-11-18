@@ -3,7 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { vi } from 'vitest';
 import { EndpointsApi } from '../../core/api/endpoints.api';
-import { CopyPreview, NewShare, Org, ReceivedShare, Share, ShareOffer, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus } from '../../core/api/teams.api';
+import { CopyPreview, NewShare, Org, OrgProxy, ReceivedShare, Share, ShareOffer, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus } from '../../core/api/teams.api';
 import { DesktopBridge, IncomingAnswer, IncomingConnections, TeamAction } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { CoreStore } from '../../core/stores/core.store';
@@ -29,6 +29,29 @@ function status(signedIn = true): TeamsStatus {
     account: signedIn ? { id: me.id, provider: 'google', email: me.email, name: me.name, organization: 'acme.example', state: 'signed-in', signedInAt: '2026-10-13T08:00:00Z', revalidateBy: null } : null,
     device: signedIn ? { id: 'dev_alex', accountLabel: me.email, provider: 'google' } : null,
   };
+}
+
+const priya = { id: 'ac_priya', name: 'Priya Nair', email: 'priya@acme.example', organization: 'acme.example', provider: 'google' };
+const jonas = { id: 'ac_jonas', name: 'Jonas Weber', email: 'jonas@acme.example', organization: 'acme.example', provider: 'google' };
+
+/** Acme with a team, Platform, whose host Priya accepted; Jonas is a client there; the person is an admin. */
+function rolesWorld(): void {
+  const o = org();
+  world.orgs = [{
+    ...o, access: 'admin', memberCount: 3,
+    members: [...o.members,
+      { person: priya, role: 'member', external: false, state: 'active', access: 'host', hostTeam: 'tm_platform' },
+      { person: jonas, role: 'member', external: false, state: 'active', access: 'client', hostTeam: null }],
+    teams: [{ id: 'tm_platform', org: o.id, name: 'Platform', role: 'member', access: 'admin',
+      members: [{ person: me, role: 'member' }, { person: priya, role: 'member', access: 'host' }, { person: jonas, role: 'member', access: 'client' }] }],
+  }];
+  world.proxies = [{ account: 'ac_priya', name: 'Priya Nair', email: 'priya@acme.example', device: 'dev_priya', roles: ['relay', 'serve'], team: 'tm_platform', state: 'active', online: true, until: null }];
+}
+
+function choose(root: HTMLElement, selector: string, value: string): void {
+  const select = root.querySelector<HTMLSelectElement>(selector)!;
+  select.value = value;
+  select.dispatchEvent(new Event('change'));
 }
 
 function org(): Org {
@@ -98,7 +121,7 @@ let actions: TeamAction[];
 let created: NewShare[];
 let events: FakeEvents;
 let world: { status: TeamsStatus; shares: Share[]; inbox: TeamInbox; orgs: Org[]; received: ReceivedShare[]; flows: Record<string, TeamSignIn>;
-  incoming: IncomingConnections | null; allow: () => Promise<IncomingAnswer> };
+  incoming: IncomingConnections | null; allow: () => Promise<IncomingAnswer>; proxies: OrgProxy[] };
 let desktop: { teamAction?: (a: TeamAction) => Promise<boolean>; confirmsTeamActions: boolean; openTeamSignIn: (id: string) => Promise<void>;
   incomingConnections: () => Promise<IncomingConnections | null>; allowIncomingConnections: () => Promise<IncomingAnswer> };
 /** What the desktop's prompt answers: true when the action ran, false when the person said no there. */
@@ -122,7 +145,7 @@ function configure(): void {
   created = [];
   world = {
     status: status(), shares: [share()], inbox: inbox(), orgs: [org()], received: [], flows: {}, incoming: null,
-    allow: () => Promise.resolve({ state: 'not-asked', system: 'macos', asked: true, settings: false }),
+    allow: () => Promise.resolve({ state: 'not-asked', system: 'macos', asked: true, settings: false }), proxies: [],
   };
   events = new FakeEvents();
   confirm = () => Promise.resolve(true);
@@ -146,7 +169,9 @@ function configure(): void {
     inbox: () => Promise.resolve(world.inbox),
     orgs: () => Promise.resolve(world.orgs),
     org: (id) => Promise.resolve(world.orgs.find((o) => o.id === id)!),
-    proxies: () => Promise.resolve([]),
+    proxies: () => Promise.resolve(world.proxies),
+    designate: (o, account, roles, team) => (calls.push(`designate ${account} ${roles.join(',')} ${team}`), Promise.resolve()),
+    withdrawProxy: (o, account) => (calls.push(`withdraw ${account}`), Promise.resolve()),
     shares: () => Promise.resolve(world.shares),
     received: () => Promise.resolve(world.received),
     acceptOffer: (o) => {
@@ -643,13 +668,13 @@ describe('TeamsPage', () => {
     world.orgs = [{ ...org(), members: [...org().members, { person: sam, role: 'member', external: false, state: 'active' }], memberCount: 2 }];
     const el = await render();
     const role = el.querySelector<HTMLSelectElement>('select[aria-label="Role of Sam Lee"]')!;
-    expect(role.value).toBe('member');
+    expect(role.value).toBe('client');
     role.value = 'admin';
     role.dispatchEvent(new Event('change'));
     await settle();
     expect(calls).toEqual(['role ac_sam admin']);
     expect(el.querySelector('[role="alert"]')?.textContent).toContain('Only an owner changes an admin.');
-    expect(el.querySelector<HTMLSelectElement>('select[aria-label="Role of Sam Lee"]')!.value).toBe('member');
+    expect(el.querySelector<HTMLSelectElement>('select[aria-label="Role of Sam Lee"]')!.value).toBe('client');
   });
 
   it('the support address is text to copy, not a mail link the desktop app wouldn’t open', async () => {
@@ -956,36 +981,68 @@ describe('copies', () => {
     expect(calls).toContain('update-copy gr_lapsed0000000000000001 2 pkg-hash-2');
   });
 
-  it('shares a copy outside production: no approvals of its own, and never production', async () => {
+  it('an admin sharing with a team that has a host gives the host a sealed copy, never in production', async () => {
+    rolesWorld();
     const el = await render();
     button(el, 'Share an endpoint').click();
     await settle();
     const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
-    const endpoint = dialog.querySelector<HTMLSelectElement>('#tm-share-endpoint')!;
-    endpoint.value = 'dev';
-    endpoint.dispatchEvent(new Event('change'));
+    choose(dialog, '#tm-share-endpoint', 'dev');
+    await settle();
+    choose(dialog, '#tm-share-team', 'tm_platform');
+    await settle();
+    expect(dialog.querySelector('#tm-share-route')?.textContent).toContain("Priya Nair hosts Platform: their GateRook gets a sealed copy of dev and serves it to the team's clients.");
+    expect(dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value).toBe('priya@acme.example');
+    expect(dialog.textContent).toContain('The credentials go with the copy.');
+    expect(dialog.querySelector('input[name="tm-share-mode"]')).toBeNull();
+    expect(dialog.querySelector('#tm-share-ask')).toBeNull();
+    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+    expect(created[0]).toMatchObject({ endpoint: 'dev', team: 'tm_platform', mode: 'copy', access: 'anytime', invitees: [{ address: 'priya@acme.example' }] });
+
+    // Production: through this computer, whoever hosts the team.
+    button(el, 'Share an endpoint').click();
+    await settle();
+    choose(dialog, '#tm-share-endpoint', 'incident-prod');
+    await settle();
+    choose(dialog, '#tm-share-team', 'tm_platform');
+    await settle();
+    expect(dialog.querySelector('#tm-share-route')?.textContent).toContain('Production is shared through this computer only');
+    expect(dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value).toBe('priya@acme.example, jonas@acme.example');
+    expect(dialog.textContent).toContain('Who approves their calls');
+  });
+
+  it('a team without a host is served by this computer, and its members are filled in', async () => {
+    rolesWorld();
+    world.proxies = [];
+    const el = await render();
+    button(el, 'Share an endpoint').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
+    choose(dialog, '#tm-share-endpoint', 'dev');
+    await settle();
+    choose(dialog, '#tm-share-team', 'tm_platform');
+    await settle();
+    expect(dialog.querySelector('#tm-share-route')?.textContent).toContain('Its clients use it through this computer while Platform has no host.');
+    expect(dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value).toBe('priya@acme.example, jonas@acme.example');
+    expect(dialog.textContent).not.toContain('The credentials go with the copy.');
+  });
+
+  it('a client shares nothing, and is told who can', async () => {
+    world.orgs = [{ ...org(), role: 'member', access: 'client' }];
+    const el = await render();
+    button(el, 'Share an endpoint').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
+    expect(dialog.querySelector('#tm-share-route')?.textContent).toContain('Clients use what hosts and admins share. An admin can make you a host under People.');
+    choose(dialog, '#tm-share-endpoint', 'dev');
     const people = dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!;
     people.value = 'sam@acme.example';
     people.dispatchEvent(new Event('input'));
     await settle();
-    const copy = dialog.querySelector<HTMLInputElement>('input[name="tm-share-mode"][value="copy"]')!;
-    copy.click();
-    await settle();
-    expect(dialog.textContent).toContain('The credentials go with the copy.');
-    expect(dialog.textContent).not.toContain('Who approves their calls');
-    expect(dialog.querySelector('#tm-share-ask')).toBeNull();
     dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
     await settle();
-    expect(created[0]).toMatchObject({ endpoint: 'dev', mode: 'copy', access: 'anytime' });
-
-    // Production: the copy can't be chosen.
-    button(el, 'Share an endpoint').click();
-    await settle();
-    endpoint.value = 'incident-prod';
-    endpoint.dispatchEvent(new Event('change'));
-    await settle();
-    expect(dialog.querySelector<HTMLInputElement>('input[name="tm-share-mode"][value="copy"]')!.disabled).toBe(true);
-    expect(dialog.textContent).toContain('Who approves their calls');
+    expect(created).toEqual([]);
   });
 
   it('a copy share shows who holds the copy and until when its lease runs', async () => {
@@ -1136,5 +1193,36 @@ describe('confirming who the person is again', () => {
     await settle();
     expect(el.textContent).toContain('This is another account than the one signed in.');
     expect(el.querySelector('#tm-reconfirm')).not.toBeNull();
+  });
+});
+
+
+describe('roles', () => {
+  it('members are admins, hosts or clients, and a host’s status stands under its select', async () => {
+    rolesWorld();
+    world.proxies = [{ account: 'ac_priya', name: 'Priya Nair', email: 'priya@acme.example', device: 'dev_priya', roles: ['relay', 'serve'], team: 'tm_platform', state: 'designated', online: false, until: null }];
+    const el = await render();
+    const priya = el.querySelector<HTMLSelectElement>('select[aria-label="Role of Priya Nair"]')!;
+    expect(priya.value).toBe('host');
+    expect(el.querySelector(`#${priya.getAttribute('aria-describedby')}`)?.textContent).toContain('Host for Platform · not accepted yet');
+    const jonas = el.querySelector<HTMLSelectElement>('select[aria-label="Role of Jonas Weber"]')!;
+    expect(jonas.value).toBe('client');
+    jonas.value = 'host';
+    jonas.dispatchEvent(new Event('change'));
+    await settle();
+    expect(calls).toContain('designate ac_jonas relay,serve null');
+    expect(el.querySelector('[aria-label="Roles"]')?.textContent).toContain('Uses shared endpoints through a host. Never holds credentials.');
+  });
+
+  it('a team without a host offers its members as hosts', async () => {
+    rolesWorld();
+    world.proxies = [];
+    const el = await render();
+    const row = Array.from(el.querySelectorAll('#tm-teams-cap ~ tbody tr, table tr')).find((r) => r.querySelector('th')?.textContent?.trim() === 'Platform') as HTMLElement;
+    button(row, 'Choose a host').click();
+    await settle();
+    (Array.from(row.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((b) => b.textContent?.includes('Jonas Weber'))!).click();
+    await settle();
+    expect(calls).toContain('designate ac_jonas relay,serve tm_platform');
   });
 });
