@@ -66,6 +66,7 @@ public class ReceivedCopies implements DisposableBean {
   private static final Pattern IPV4 = Pattern.compile("(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})");
 
   private final ShareStore store;
+  private final TeamAccounts accounts;
   private final CopyStore copies;
   private final CopyLeases leases;
   private final CopyTransfers transfers;
@@ -84,7 +85,8 @@ public class ReceivedCopies implements DisposableBean {
   private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual()
       .name("received-copies").factory());
 
-  public ReceivedCopies(ShareStore store, CopyStore copies, CopyLeases leases, CopyTransfers transfers,
+  public ReceivedCopies(ShareStore store, TeamAccounts accounts, CopyStore copies, CopyLeases leases,
+      CopyTransfers transfers,
       ReceivedGrants grants, ObjectProvider<EndpointShareService> shareService,
       ObjectProvider<EndpointService> endpoints, ObjectProvider<ConnectionService> connections,
       ObjectProvider<ConnectionConfigs> configs, ObjectProvider<SecretService> secrets,
@@ -92,6 +94,7 @@ public class ReceivedCopies implements DisposableBean {
       TeamEvents events, Clock clock) {
     this.tools = tools;
     this.store = store;
+    this.accounts = accounts;
     this.copies = copies;
     this.leases = leases;
     this.transfers = transfers;
@@ -511,6 +514,12 @@ public class ReceivedCopies implements DisposableBean {
       grants.end(g, "expired");
       return;
     }
+    String device = signedInDevice();
+    if (device != null && !device.equals(grants.recipientDevice(g))) {
+      // Another account signed in on this home, with a device key of its own: the copy was for the device before.
+      grants.end(g, "another-account");
+      return;
+    }
     if (leases.holds(g)) {
       suspend(g, false);
       return;
@@ -522,6 +531,15 @@ public class ReceivedCopies implements DisposableBean {
       return;
     }
     suspend(g, true);
+  }
+
+  /** The device key this home is signed in with, or {@code null} while nobody is. */
+  private String signedInDevice() {
+    try {
+      return accounts.active() ? accounts.key().id() : null;
+    } catch (RuntimeException e) {
+      return null;
+    }
   }
 
   private void suspend(TeamGrantEntity g, boolean suspended) {

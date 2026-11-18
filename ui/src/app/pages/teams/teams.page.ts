@@ -3,6 +3,7 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
 import { EndpointSummary, EndpointsApi, ToolGroup } from '../../core/api/endpoints.api';
 import {
+  CopyPreview,
   InboxJoin,
   InboxProxyAsk,
   Org,
@@ -101,6 +102,9 @@ export function endedBecause(r: Pick<ReceivedShare, 'state' | 'reason' | 'host'>
     case 'source-revoked': return `${who} stopped sharing it`;
     case 'removed-here': return 'You removed it';
     case 'device-removed': return `${who} removed the computer it was shared from`;
+    case 'this-device-removed': return 'You removed this computer from GateRook Teams';
+    case 'another-account': return 'Another account signed in on this computer';
+    case 'lease-lapsed': return `${who}’s GateRook didn’t renew its lease in time`;
     default: return 'It ended';
   }
 }
@@ -186,6 +190,7 @@ export class TeamsPage {
   private readonly proxyDialog = viewChild<GwDialog>('proxyDialog');
   private readonly confirmDialog = viewChild<GwDialog>('confirmDialog');
   private readonly useDialog = viewChild<GwDialog>('useDialog');
+  private readonly copyDialog = viewChild<GwDialog>('copyDialog');
 
   // What the page shows.
   protected readonly orgs = signal<Org[]>([]);
@@ -236,6 +241,19 @@ export class TeamsPage {
   protected readonly useEndpoint = signal('');
   protected readonly usePrefix = signal('');
   protected readonly useTried = signal(false);
+  /** The copy being added (Add to GateRook): what its package brings, and the endpoint name it gets. */
+  protected readonly copying = signal<ReceivedShare | null>(null);
+  protected readonly copyPreview = signal<CopyPreview | null>(null);
+  protected readonly copyLoadError = signal<string | null>(null);
+  protected readonly copySlug = signal('');
+  protected readonly copyTried = signal(false);
+  protected readonly copyErrors = computed(() => {
+    const errors: { slug?: string } = {};
+    const slug = this.copySlug().trim();
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(slug)) errors.slug = 'Lower-case letters, digits and hyphens, up to 63: alice-stage';
+    else if (this.endpoints().some((e) => e.slug === slug)) errors.slug = 'An endpoint of this computer has that name already.';
+    return errors;
+  });
 
   // Share an endpoint.
   protected readonly shareEndpoint = signal('');
@@ -245,6 +263,9 @@ export class TeamsPage {
   protected readonly sharePreset = signal<SharePreset>('read');
   protected readonly shareRows = signal<Offerable[]>([]);
   protected readonly shareApprovals = signal<'host' | 'recipient'>('host');
+  /** `remote`: teammates call through this computer; `copy`: a sealed copy runs on their computer (not production). */
+  protected readonly shareMode = signal<'remote' | 'copy'>('remote');
+  protected readonly shareCopy = computed(() => this.shareMode() === 'copy' && !this.shareProd());
   protected readonly shareAsk = signal(false);
   protected readonly shareAuto = signal(true);
   protected readonly shareTitle = signal('');
@@ -507,6 +528,16 @@ export class TeamsPage {
   }
 
   protected receivedStatus(r: ReceivedShare): { tone: string; text: string } {
+    if (r.mode === 'copy') {
+      switch (r.state) {
+        case 'delivering': return { tone: 'warning', text: 'Arriving' };
+        case 'ready': return { tone: 'info', text: 'Ready to add' };
+        case 'added':
+          return r.copy?.suspended ? { tone: 'warning', text: 'Lease ran out' }
+            : r.copy?.update ? { tone: 'info', text: 'Update waits' } : { tone: 'success', text: 'On this computer' };
+        default: break;
+      }
+    }
     switch (r.state) {
       case 'waiting': return { tone: 'warning', text: `Waiting for ${this.hostOf(r)}` };
       case 'denied': return { tone: 'neutral', text: 'Declined' };
@@ -560,6 +591,10 @@ export class TeamsPage {
 
   protected grantStatus(s: Share, g: ShareGrant): { tone: string; text: string } {
     if (g.state !== 'live') return { tone: 'neutral', text: 'Revoked' };
+    if (s.mode === 'copy') {
+      if (!g.delivered) return { tone: 'warning', text: 'Copy on its way' };
+      return g.leaseUntil ? { tone: 'success', text: `Has the copy · lease until ${this.time.date(g.leaseUntil, true)}` } : { tone: 'warning', text: 'Has the copy · no lease yet' };
+    }
     if (g.sessions > 0) return { tone: 'success', text: 'Connected now' };
     if (s.access === 'ask') return g.windowOpen ? { tone: 'info', text: g.windowUntil ? `Open until ${this.time.clock(g.windowUntil)}` : 'Open until you close it' } : { tone: 'neutral', text: 'Asks before each use' };
     return { tone: 'neutral', text: 'Has access' };
@@ -766,6 +801,81 @@ export class TeamsPage {
     });
   }
 
+  /** Opens "Add to GateRook" for a copy whose package arrived: what it brings is read first, none of its settings. */
+  protected async startCopy(r: ReceivedShare, opener?: HTMLElement | null): Promise<void> {
+    this.dialogError.set(null);
+    this.copyTried.set(false);
+    this.copying.set(r);
+    this.copyPreview.set(null);
+    this.copyLoadError.set(null);
+    this.copySlug.set('');
+    this.copyDialog()?.open(opener);
+    try {
+      const preview = await this.api.copyPreview(r.id);
+      if (this.copying()?.id !== r.id) return;
+      this.copyPreview.set(preview);
+      this.copySlug.set(preview.suggestedSlug);
+    } catch (e) {
+      this.copyLoadError.set(text(e));
+    }
+  }
+
+  protected async addCopy(event: Event): Promise<void> {
+    event.preventDefault();
+    this.copyTried.set(true);
+    const r = this.copying();
+    if (!r || !this.copyPreview() || this.busy() || Object.keys(this.copyErrors()).length > 0) return;
+    const slug = this.copySlug().trim();
+    await this.inDialog(this.copyDialog(), 'copy', async () => {
+      const added = await this.api.addCopy(r.id, slug);
+      this.toasts.show({
+        tone: 'success', title: `“${r.title}” is on this computer as ${added.endpoint}`,
+        body: `Connect your AI apps to ${added.endpoint}. Its calls run here, with ${this.hostOf(r)}’s credentials, which you can’t see.`,
+      });
+      await this.reloadReceived();
+    });
+  }
+
+  /** Applies the later version of a copy that waits for review: its connections are made again in its endpoint. */
+  protected applyCopyUpdate(r: ReceivedShare, opener: Event): void {
+    this.ask(opener, {
+      tone: 'warning', icon: 'refresh-cw', title: `Update “${r.title}”?`,
+      description: `${this.hostOf(r)} changed what the copy holds: its connections, settings or tools. Its connections are made again in ${r.copy?.endpoint ?? 'its endpoint'}; trust decisions you made for them are asked again.`,
+      action: 'Update',
+      run: async () => {
+        await this.api.updateCopy(r.id);
+        await this.reloadReceived();
+        this.toasts.show({ tone: 'success', title: `“${r.title}” is up to date` });
+      },
+    });
+  }
+
+  /** How many of a copy's tools run, in words. */
+  protected countOn(tools: readonly { readonly mode: string }[]): string {
+    const on = tools.filter((t) => t.mode !== 'OFF').length;
+    return on === 1 ? '1 tool' : `${on} tools`;
+  }
+
+  /** Whether a connection of the copy reaches this computer or a private network from here. */
+  protected copyReachesHere(p: CopyPreview): boolean {
+    return p.connections.some((k) => k.reach === 'this-computer' || k.reach === 'private-network');
+  }
+
+  /** What the import says about a copy, once: each connection's own notes, then the general ones. */
+  protected copyNotes(p: CopyPreview): string[] {
+    return [...new Set([...p.connections.flatMap((k) => k.warnings), ...p.warnings])].slice(0, 6);
+  }
+
+  /** What a connection of a copy reaches, in words. */
+  protected reachWords(reach: string): string {
+    switch (reach) {
+      case 'this-computer': return 'this computer';
+      case 'private-network': return 'a private network';
+      case 'ssh-tunnel': return 'through an SSH host';
+      default: return 'the internet';
+    }
+  }
+
   /** Takes back a request that waits, or clears one that ended without a share. */
   protected dismissReceived(r: ReceivedShare): Promise<void> {
     return this.act('received', async () => {
@@ -776,7 +886,9 @@ export class TeamsPage {
 
   protected askRemoveReceived(r: ReceivedShare, opener: Event): void {
     const who = this.hostOf(r);
-    const where = r.endpoints.length === 0 ? '' : ` Its tools leave ${r.endpoints.length === 1 ? 'endpoint ' + r.endpoints[0] : 'your endpoints ' + r.endpoints.join(', ')}.`;
+    const where = r.mode === 'copy'
+      ? (r.copy?.endpoint ? ` Endpoint ${r.copy.endpoint}, its connections and their credentials are deleted from this computer.` : ' The copy is deleted from this computer.')
+      : r.endpoints.length === 0 ? '' : ` Its tools leave ${r.endpoints.length === 1 ? 'endpoint ' + r.endpoints[0] : 'your endpoints ' + r.endpoints.join(', ')}.`;
     this.ask(opener, {
       tone: 'danger', icon: 'trash-2', title: `Remove “${r.title}”?`,
       description: `You give up what ${who} shared with you, and ${who} is told.${where} To use it again, ${who} has to share it with you again.`,
@@ -853,6 +965,7 @@ export class TeamsPage {
     this.sharePeople.set('');
     this.sharePreset.set('read');
     this.shareApprovals.set('host');
+    this.shareMode.set('remote');
     this.shareTitle.set('');
     void this.pickShareOrg(orgs.find((o) => o.id === this.open()?.id)?.id ?? orgs[0]?.id ?? '');
     const endpoints = this.endpoints();
@@ -894,8 +1007,11 @@ export class TeamsPage {
       return;
     }
     const prod = this.endpoints().find((e) => e.slug === slug)?.env === 'prod';
-    // In production the host always approves.
-    if (prod) this.shareApprovals.set('host');
+    // In production the host always approves, and nothing is copied.
+    if (prod) {
+      this.shareApprovals.set('host');
+      this.shareMode.set('remote');
+    }
     this.shareAsk.set(prod);
     this.shareAuto.set(!prod);
     this.shareEnds.set(prod ? '30' : '90');
@@ -951,9 +1067,10 @@ export class TeamsPage {
     this.busy.set('share');
     try {
       await this.api.createShare({
-        endpoint: this.shareEndpoint(), org: this.shareOrg(), team: this.shareTeam() || null, title, mode: 'remote',
-        invitees, tools, access: this.shareAsk() ? 'ask' : 'anytime', updates: this.shareAuto() && !this.shareProd() ? 'auto' : 'confirm',
-        approvals: this.shareApprovals(), expiresAt: new Date(this.time.now() + days * 86_400_000).toISOString(),
+        endpoint: this.shareEndpoint(), org: this.shareOrg(), team: this.shareTeam() || null, title,
+        mode: this.shareCopy() ? 'copy' : 'remote', invitees, tools,
+        access: this.shareAsk() && !this.shareCopy() ? 'ask' : 'anytime', updates: this.shareAuto() && !this.shareProd() ? 'auto' : 'confirm',
+        approvals: this.shareCopy() ? 'host' : this.shareApprovals(), expiresAt: new Date(this.time.now() + days * 86_400_000).toISOString(),
       });
       this.shareDialog()?.element.close();
       this.toasts.show({ tone: 'success', title: `“${title}” is shared`, body: `${invitees.length === 1 ? invitees[0].address + ' gets' : 'The people you invited get'} an email. When they ask from their GateRook, you approve them here.` });
@@ -1020,9 +1137,12 @@ export class TeamsPage {
 
   protected askRevokeShare(s: Share, opener: Event): void {
     const n = this.liveGrants(s).length;
+    const copy = s.mode === 'copy' && n > 0;
     this.ask(opener, {
       tone: 'danger', icon: 'ban', title: `Stop sharing “${s.title}”?`,
-      description: `${n === 0 ? 'Nobody has access yet, and the people you invited can no longer ask.' : this.people(n) + ' lose access at once: open sessions close and calls waiting for approval are declined.'} This can’t be undone; share the endpoint again to give access back.`,
+      description: copy
+        ? `${this.people(n)} lose the copy: their GateRook deletes it with its credentials when it hears of this, and at the latest when its lease ends. A copy someone extracted can’t be recalled: change the credentials of its connections if they matter. This can’t be undone.`
+        : `${n === 0 ? 'Nobody has access yet, and the people you invited can no longer ask.' : this.people(n) + ' lose access at once: open sessions close and calls waiting for approval are declined.'} This can’t be undone; share the endpoint again to give access back.`,
       action: `Stop sharing “${s.title}”`,
       run: async () => {
         await this.api.revoke(s.id);
@@ -1036,7 +1156,9 @@ export class TeamsPage {
     const who = g.person || g.email || 'this person';
     this.ask(opener, {
       tone: 'danger', icon: 'user-x', title: `Revoke ${who}’s access?`,
-      description: `${who} loses access to “${s.title}” at once: an open session closes and calls waiting for approval are declined. They need a new approval to come back.`,
+      description: s.mode === 'copy'
+        ? `${who}’s GateRook deletes its copy of “${s.title}” with its credentials when it hears of this, and at the latest when its lease ends. A copy someone extracted can’t be recalled: change the credentials of its connections if they matter.`
+        : `${who} loses access to “${s.title}” at once: an open session closes and calls waiting for approval are declined. They need a new approval to come back.`,
       action: `Revoke ${who}’s access`,
       run: async () => {
         await this.api.revokeGrant(g.id);

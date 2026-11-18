@@ -258,6 +258,60 @@ class CopiesIT {
   }
 
   @Test
+  void aChangedSettingWaitsForReviewAndRemovingThisComputerWipesTheCopy() throws Exception {
+    FakeDesktop.Air air = new FakeDesktop.Air();
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("review-host");
+        TestCore bob = world.start("review-bob"); FakeDesktop hostDesktop = new FakeDesktop(host, air, 'A');
+        FakeDesktop bobDesktop = new FakeDesktop(bob, air, 'B')) {
+      hostDesktop.attached(host);
+      bobDesktop.attached(bob);
+      world.signIn(host, "alice");
+      TeamFixtures.endpoint(host, "dev-share", "dev-db");
+      Shares.Share share = host.bean(Shares.class).create("dev-share", TeamWorld.ORG, null, "Dev data", "copy",
+          List.of(new Shares.Invitee("bob@acme.test", false)), List.of(
+              new Shares.Offered("dev-db", "sql_query", "READ_ONLY")), null, "confirm", null, null);
+      world.signIn(bob, "bob");
+      TestCore.await(() -> host.bean(TeamEvents.class).connected() && bob.bean(TeamEvents.class).connected(),
+          "both realtime channels");
+      String request = TeamFixtures.accept(world, bob, "bob");
+      Shares.Grant grant = TeamFixtures.approve(host, share.id(), request);
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+      TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id())
+          && "ready".equals(r.state())), "the package to arrive");
+      String connection = received.addCopy(grant.id(), "dev-copy").connections().getFirst();
+
+      // The host points its connection at another server: a change of settings, which waits for review.
+      ConnectionConfigs.Stored before = host.bean(ConnectionConfigs.class).byName("dev-db").orElseThrow();
+      host.bean(ConnectionService.class).update("dev-db", before.config().env(), TestCore.config("db2.test"),
+          before.config().version(), "move", ConnectionService.CONFIRM_NEW_HOST);
+      TestCore.await(() -> received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst()
+          .orElseThrow().copy().update(), "the new version to wait for review");
+      assertThat(bob.bean(ConnectionConfigs.class).byName(connection).orElseThrow().config().config()
+          .path("connection").path("host").asString()).as("nothing applied by itself").isEqualTo("db.test");
+
+      // Reviewed: the copy's connections are made again in the same endpoint, still the grant's.
+      TeamCopy.Added updated = received.updateCopy(grant.id());
+      assertThat(updated.endpoint()).isEqualTo("dev-copy");
+      ConnectionConfigs.Stored now = bob.bean(ConnectionConfigs.class).byName(updated.connections().getFirst())
+          .orElseThrow();
+      assertThat(now.config().config().path("connection").path("host").asString()).isEqualTo("db2.test");
+      assertThat(TeamCopies.grant(now.config())).isEqualTo(grant.id());
+      assertThat(secret(bob, now)).isEqualTo("pw-dev-db-0123");
+      assertThat(received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst().orElseThrow().copy()
+          .update()).isFalse();
+
+      // Removing this computer from GateRook Teams takes what it received with it.
+      bob.bean(Teams.class).signOut(true);
+      TestCore.await(() -> bob.bean(ConnectionConfigs.class).byName(updated.connections().getFirst()).isEmpty(),
+          "the copy to go with the computer");
+      assertThat(bob.jdbc().queryForObject("select count(*) from team_copy", Integer.class)).isZero();
+      assertThat(bob.jdbc().queryForObject("select count(*) from endpoint where slug = 'dev-copy'",
+          Integer.class)).isZero();
+      assertThat(world.problems).isEmpty();
+    }
+  }
+
+  @Test
   void productionIsNeverCopied() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore host = world.start("copy-prod")) {
       world.signIn(host, "alice");

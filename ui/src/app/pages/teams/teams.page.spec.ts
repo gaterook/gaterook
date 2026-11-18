@@ -3,7 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { vi } from 'vitest';
 import { EndpointsApi } from '../../core/api/endpoints.api';
-import { NewShare, Org, ReceivedShare, Share, ShareOffer, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus } from '../../core/api/teams.api';
+import { CopyPreview, NewShare, Org, ReceivedShare, Share, ShareOffer, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus } from '../../core/api/teams.api';
 import { DesktopBridge, IncomingAnswer, IncomingConnections, TeamAction } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { CoreStore } from '../../core/stores/core.store';
@@ -84,6 +84,14 @@ function receivedShare(over: Partial<ReceivedShare> = {}): ReceivedShare {
   };
 }
 
+const COPY_PREVIEW: CopyPreview = {
+  endpoint: { slug: 'stage-share', description: null, access: 'standard' }, suggestedSlug: 'stage-share',
+  connections: [{ id: 'stage-db', name: 'stage-db', type: 'postgres', env: 'stage', secretCount: 1, templateCount: 0, supported: true,
+    reach: 'private-network', tools: [{ toolKey: 'sql_query', mode: 'READ_ONLY' }, { toolKey: 'sql_execute', mode: 'APPROVAL' }, { toolKey: 'sql_drop', mode: 'OFF' }],
+    warnings: [] }],
+  warnings: ['Import enables the new endpoint and complete connections.'],
+};
+
 let calls: string[];
 let actions: TeamAction[];
 let created: NewShare[];
@@ -152,6 +160,13 @@ function configure(): void {
       world.received = world.received.map((r) => (r.id === grant ? { ...r, state: 'added', connection: 'priya-stage-analytics', endpoints: [...r.endpoints, endpoint] } : r));
       return Promise.resolve({ connection: 'priya-stage-analytics', endpoint, tools: 4, skipped: [] });
     },
+    copyPreview: (grant) => (calls.push(`copy-preview ${grant}`), Promise.resolve(COPY_PREVIEW)),
+    addCopy: (grant, endpoint) => {
+      calls.push(`add-copy ${grant} ${endpoint}`);
+      world.received = world.received.map((r) => (r.id === grant ? { ...r, state: 'added', endpoints: [endpoint ?? ''], copy: { ...r.copy!, applied: r.copy!.version, endpoint } } : r));
+      return Promise.resolve({ endpoint: endpoint ?? '', connections: ['stage-db'], warnings: [] });
+    },
+    updateCopy: (grant) => (calls.push(`update-copy ${grant}`), Promise.resolve({ endpoint: 'priya-stage', connections: ['stage-db'], warnings: [] })),
     removeReceived: (id) => {
       calls.push(`remove-received ${id}`);
       world.received = world.received.filter((r) => r.id !== id);
@@ -664,6 +679,9 @@ describe('what a teammate shares with the person', () => {
     expect(endedBecause({ state: 'revoked', reason: 'source-revoked', host })).toBe('priya@acme.example stopped sharing it');
     expect(endedBecause({ state: 'revoked', reason: 'removed-here', host })).toBe('You removed it');
     expect(endedBecause({ state: 'revoked', reason: 'device-removed', host })).toBe('priya@acme.example removed the computer it was shared from');
+    expect(endedBecause({ state: 'revoked', reason: 'this-device-removed', host })).toBe('You removed this computer from GateRook Teams');
+    expect(endedBecause({ state: 'revoked', reason: 'another-account', host })).toBe('Another account signed in on this computer');
+    expect(endedBecause({ state: 'revoked', reason: 'lease-lapsed', host })).toBe('priya@acme.example’s GateRook didn’t renew its lease in time');
     expect(endedBecause({ state: 'expired', reason: null, host })).toBe('Its time ran out');
     expect(endedBecause({ state: 'revoked', reason: 'something-new', host: null })).toBe('It ended');
   });
@@ -869,6 +887,112 @@ describe('what a teammate shares with the person', () => {
     events.emit('team.received');
     await settle();
     expect(el.querySelector('#received article')?.textContent).toContain('Stage analytics');
+  });
+});
+
+describe('copies', () => {
+  it('a copy is offered as a copy: its credentials come sealed and it runs on this computer', async () => {
+    world.inbox = inbox({ offers: [{ ...OFFER, mode: 'copy', approvals: 'recipient' }], count: 1 });
+    const el = await render();
+    const waiting = el.querySelector('[aria-label="Waiting for you"]') as HTMLElement;
+    expect(waiting.textContent).toContain('shares a copy of “Stage analytics” with you');
+    expect(waiting.textContent).toContain('credentials sealed here');
+    expect(waiting.textContent).toContain('renews its lease');
+  });
+
+  it('a copy that arrived is reviewed without its settings and added under a name', async () => {
+    world.received = [receivedShare({ mode: 'copy', approvals: 'recipient', copy: { version: 1, applied: null, endpoint: null, suspended: false, leaseUntil: '2026-10-29T12:00:00Z', update: false } })];
+    const el = await render();
+    const card = el.querySelector('#received article') as HTMLElement;
+    expect(card.textContent).toContain('Ready to add');
+    button(card, 'Add to GateRook').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-copy')!;
+    expect(dialog.open).toBe(true);
+    expect(calls).toEqual(['copy-preview gr_stage00000000000000001']);
+    expect(dialog.textContent).toContain('a private network');
+    expect(dialog.textContent).toContain('2 tools');
+    expect(dialog.textContent).toContain('It reaches more than the internet from here.');
+    const slug = dialog.querySelector<HTMLInputElement>('#tm-copy-slug')!;
+    expect(slug.value).toBe('stage-share');
+    slug.value = 'dev';
+    slug.dispatchEvent(new Event('input'));
+    await settle();
+    button(dialog, 'Add to GateRook').click();
+    await settle();
+    expect(dialog.textContent).toContain('has that name already');
+    slug.value = 'priya-stage';
+    slug.dispatchEvent(new Event('input'));
+    await settle();
+    button(dialog, 'Add to GateRook').click();
+    await settle();
+    expect(calls).toEqual(['copy-preview gr_stage00000000000000001', 'add-copy gr_stage00000000000000001 priya-stage']);
+    expect(dialog.open).toBe(false);
+    const added = el.querySelector('#received article') as HTMLElement;
+    expect(added.textContent).toContain('On this computer');
+    expect(added.querySelector('a[href="/endpoints/priya-stage"]')).not.toBeNull();
+    expect(added.textContent).toContain('You can\'t see, change or pass them on');
+  });
+
+  it('a copy whose lease ran out says so, and a later version waits for an update', async () => {
+    world.received = [receivedShare({ id: 'gr_lapsed0000000000000001', mode: 'copy', state: 'added', endpoints: ['priya-stage'], copy: { version: 2, applied: 1, endpoint: 'priya-stage', suspended: true, leaseUntil: '2026-10-21T12:00:00Z', update: true } })];
+    const el = await render();
+    const card = el.querySelector('#received article') as HTMLElement;
+    expect(card.textContent).toContain('Lease ran out');
+    expect(card.textContent).toContain('serves nothing until priya@acme.example\'s GateRook renews it');
+    button(card, 'Update').click();
+    await settle();
+    const confirmDialog = el.querySelector<HTMLDialogElement>('#tm-confirm')!;
+    expect(confirmDialog.textContent).toContain('Update “Stage analytics”?');
+    button(confirmDialog, 'Update').click();
+    await settle();
+    expect(calls).toContain('update-copy gr_lapsed0000000000000001');
+  });
+
+  it('shares a copy outside production: no approvals of its own, and never production', async () => {
+    const el = await render();
+    button(el, 'Share an endpoint').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
+    const endpoint = dialog.querySelector<HTMLSelectElement>('#tm-share-endpoint')!;
+    endpoint.value = 'dev';
+    endpoint.dispatchEvent(new Event('change'));
+    const people = dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!;
+    people.value = 'sam@acme.example';
+    people.dispatchEvent(new Event('input'));
+    await settle();
+    const copy = dialog.querySelector<HTMLInputElement>('input[name="tm-share-mode"][value="copy"]')!;
+    copy.click();
+    await settle();
+    expect(dialog.textContent).toContain('The credentials go with the copy.');
+    expect(dialog.textContent).not.toContain('Who approves their calls');
+    expect(dialog.querySelector('#tm-share-ask')).toBeNull();
+    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+    expect(created[0]).toMatchObject({ endpoint: 'dev', mode: 'copy', access: 'anytime' });
+
+    // Production: the copy can't be chosen.
+    button(el, 'Share an endpoint').click();
+    await settle();
+    endpoint.value = 'incident-prod';
+    endpoint.dispatchEvent(new Event('change'));
+    await settle();
+    expect(dialog.querySelector<HTMLInputElement>('input[name="tm-share-mode"][value="copy"]')!.disabled).toBe(true);
+    expect(dialog.textContent).toContain('Who approves their calls');
+  });
+
+  it('a copy share shows who holds the copy and until when its lease runs', async () => {
+    world.shares = [share({ mode: 'copy', approvals: 'recipient', grants: [
+      { id: 'gr_1', share: SHARE, person: 'Sam Lee', email: 'sam@acme.example', external: false, state: 'live', expiresAt: '2027-01-10T00:00:00Z', windowOpen: false, windowUntil: null, sessions: 0, leaseUntil: '2026-10-29T12:00:00Z', delivered: true },
+      { id: 'gr_2', share: SHARE, person: 'Jo Park', email: 'jo@acme.example', external: false, state: 'live', expiresAt: '2027-01-10T00:00:00Z', windowOpen: false, windowUntil: null, sessions: 0, leaseUntil: '2026-10-29T12:00:00Z', delivered: false },
+    ] })];
+    const el = await render();
+    const card = el.querySelector('#shared article') as HTMLElement;
+    expect(card.textContent).toContain('Copy');
+    expect(card.textContent).toContain('Has the copy · lease until');
+    expect(card.textContent).toContain('Copy on its way');
+    expect(card.textContent).not.toContain('I approve their calls');
+    expect(card.textContent).not.toContain('Ask me before each use');
   });
 });
 

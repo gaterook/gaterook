@@ -116,6 +116,10 @@ export interface ShareGrant {
   readonly windowOpen: boolean;
   readonly windowUntil: Iso | null;
   readonly sessions: number;
+  /** For a copy: until when the lease this computer issued lets it run. Absent on older cores. */
+  readonly leaseUntil?: Iso | null;
+  /** For a copy: whether the recipient's GateRook confirmed the share's current package. */
+  readonly delivered?: boolean;
 }
 
 /** A share this computer offers. */
@@ -126,7 +130,7 @@ export interface Share {
   readonly endpointId: string | null;
   /** The endpoint's slug; null when the endpoint is gone. */
   readonly endpoint: string | null;
-  /** `remote`: teammates call the tools through this computer. */
+  /** `remote`: teammates call the tools through this computer; `copy`: a sealed copy runs on their computer. */
   readonly mode: string;
   readonly env: string;
   readonly title: string;
@@ -175,7 +179,8 @@ export interface NewShare {
   readonly org: string;
   readonly team: string | null;
   readonly title: string;
-  readonly mode: 'remote';
+  /** `remote` (the default), or `copy`: outside production, a sealed copy runs on each recipient's computer. */
+  readonly mode: 'remote' | 'copy';
   readonly invitees: readonly { readonly address: string; readonly external: boolean }[];
   /** `ceiling`: the most a teammate's call of the tool may run in: `READ_ONLY`, `APPROVAL` or `BYPASS`. */
   readonly tools: readonly { readonly connection: string; readonly tool: string; readonly ceiling: string }[];
@@ -210,6 +215,8 @@ export interface ShareOffer {
   readonly invitation: string;
   readonly share: string;
   readonly title: string;
+  /** `remote` or `copy` (a sealed copy that runs on this computer). */
+  readonly mode?: string | null;
   readonly env: string;
   /** The address the host's identity provider vouches for, and the name they chose. */
   readonly host: string | null;
@@ -261,6 +268,54 @@ export interface ReceivedShare {
   readonly endpoints: readonly string[];
   /** A session to the host's computer is open right now. */
   readonly connected: boolean;
+  /** `remote` or `copy`. Absent on older cores. */
+  readonly mode?: string;
+  /**
+   * For a copy: what became of it. A copy's `state` is `delivering` until its package arrives, then `ready`, then
+   * `added`.
+   */
+  readonly copy?: CopyState | null;
+}
+
+/** What became of a copy this computer received. */
+export interface CopyState {
+  /** The share version of the package held here (0 while none arrived). */
+  readonly version: number;
+  /** The version its endpoint was made from, or null until it is added. */
+  readonly applied: number | null;
+  readonly endpoint: string | null;
+  /** Its lease ran out: it serves nothing until the person who shared it renews it. */
+  readonly suspended: boolean;
+  readonly leaseUntil: Iso | null;
+  /** A later version waits for the person's review. */
+  readonly update: boolean;
+}
+
+/** What adding a received copy brings: its endpoint, connections (with how far they reach) and warnings. */
+export interface CopyPreview {
+  readonly endpoint: { readonly slug: string; readonly description: string | null; readonly access: string };
+  readonly suggestedSlug: string;
+  readonly connections: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly type: string;
+    readonly env: string;
+    readonly secretCount: number;
+    readonly templateCount: number;
+    readonly supported: boolean;
+    /** `this-computer`, `private-network`, `ssh-tunnel` or `internet`. */
+    readonly reach: string;
+    readonly tools: readonly { readonly toolKey: string; readonly mode: string }[];
+    readonly warnings: readonly string[];
+  }[];
+  readonly warnings: readonly string[];
+}
+
+/** What adding or updating a copy made. */
+export interface AddedCopy {
+  readonly endpoint: string;
+  readonly connections: readonly string[];
+  readonly warnings: readonly string[];
 }
 
 /** What adding a received share to an endpoint did. */
@@ -472,6 +527,21 @@ export class TeamsApi {
   /** Adds a received share's tools to an endpoint; `prefix` names its tools the first time (null: from its title). */
   useReceived(grant: string, endpoint: string, prefix: string | null): Promise<AddedShare> {
     return this.api.post<AddedShare>(`/api/teams/received/${encodeURIComponent(grant)}/endpoints`, { endpoint, prefix });
+  }
+
+  /** What adding a received copy brings, for the person's review; none of its settings. */
+  copyPreview(grant: string): Promise<CopyPreview> {
+    return this.api.get<CopyPreview>(`/api/teams/received/${encodeURIComponent(grant)}/copy`);
+  }
+
+  /** Adds a received copy as an endpoint of this computer, named `endpoint` (null: as its package suggests). */
+  addCopy(grant: string, endpoint: string | null): Promise<AddedCopy> {
+    return this.api.post<AddedCopy>(`/api/teams/received/${encodeURIComponent(grant)}/copy`, { endpoint });
+  }
+
+  /** Applies the later version of a received copy that waits for review. */
+  updateCopy(grant: string): Promise<AddedCopy> {
+    return this.api.post<AddedCopy>(`/api/teams/received/${encodeURIComponent(grant)}/copy/update`, {});
   }
 
   /** Takes back a request that waits, removes a share that is live (the host is told), or forgets one that ended. */
