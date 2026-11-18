@@ -216,18 +216,39 @@ declare global {
 const NOOP = (): void => undefined;
 
 /**
- * A team action main runs after the person confirmed it (docs/teams.md §6): ids and settings only.
+ * A team action main runs after the person confirmed it (docs/teams.md §6): ids and settings, and the few words the
+ * person typed for the action itself (a new organization's name, addresses to invite, a recovery code).
  * `approve-request` names a share and a request; `open-window` a grant and how long; `resume-share` a share;
- * `accept-proxy` an organization; `share-settings` a share and the settings to change; `share-new-tools` a share.
+ * `share-settings` a share and the settings to change; `share-new-tools` a share. In an organization: `org-create`
+ * makes one; `org-admit` invites addresses or admits somebody who asked to join; `org-host` makes a member's computer
+ * a host or relay; `accept-host` takes that role on this computer; `org-root` changes who administers (make or
+ * unmake an admin, the number of admins a change needs, the recovery code, deleting the organization, signing
+ * another admin's proposal); `org-recovery` recovers admin access with the recovery code.
  */
 export type TeamAction =
   | { readonly kind: 'approve-request'; readonly share: string; readonly request: string }
   | { readonly kind: 'open-window'; readonly grant: string; readonly duration: '1h' | '8h' | 'forever' }
   | { readonly kind: 'resume-share'; readonly share: string }
-  | { readonly kind: 'accept-proxy'; readonly org: string }
   | { readonly kind: 'share-settings'; readonly share: string; readonly approvals?: 'host' | 'recipient';
       readonly access?: 'anytime' | 'ask'; readonly updates?: 'auto' | 'confirm' }
-  | { readonly kind: 'share-new-tools'; readonly share: string };
+  | { readonly kind: 'share-new-tools'; readonly share: string }
+  | { readonly kind: 'org-create';
+      readonly change: { readonly name: string; readonly orgKind: 'company' | 'group'; readonly recovery: boolean } }
+  | { readonly kind: 'org-admit'; readonly org: string;
+      readonly change: { readonly what: 'invite'; readonly addresses: readonly string[]; readonly team?: string } }
+  | { readonly kind: 'org-admit'; readonly org: string; readonly request: string;
+      readonly change: { readonly what: 'join' } }
+  | { readonly kind: 'org-host'; readonly org: string;
+      readonly change: { readonly member: string; readonly roles: readonly ('relay' | 'serve')[];
+        readonly team?: string; readonly device?: string; readonly until?: string } }
+  | { readonly kind: 'accept-host'; readonly org: string }
+  | { readonly kind: 'org-root'; readonly org: string;
+      readonly change:
+        | { readonly what: 'admin' | 'member'; readonly member: string }
+        | { readonly what: 'threshold'; readonly threshold: number }
+        | { readonly what: 'recovery' | 'delete' }
+        | { readonly what: 'sign'; readonly proposal: string } }
+  | { readonly kind: 'org-recovery'; readonly org: string; readonly change: { readonly code: string } };
 
 /**
  * What main said when a desktop call failed (an Error over IPC, prefixed by Electron with "Error invoking remote

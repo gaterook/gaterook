@@ -73,9 +73,29 @@ export function requestId(id: unknown): string | null {
   return typeof id === 'string' && /^req_[a-z0-9]{12}$/.test(id) ? id : null;
 }
 
-/** An organization id as the Team Service makes them (`og_` and its random part), or null. */
+/** An organization id as its genesis gives it (`og` and 23 lowercase base32 characters), or null. */
 export function orgId(id: unknown): string | null {
-  return typeof id === 'string' && /^og_[A-Za-z0-9_-]{8,40}$/.test(id) ? id : null;
+  return typeof id === 'string' && /^og[a-z2-7]{23}$/.test(id) ? id : null;
+}
+
+/** A team id (`tm_` and 22 base64url characters), or null. */
+export function teamId(id: unknown): string | null {
+  return typeof id === 'string' && /^tm_[A-Za-z0-9_-]{22}$/.test(id) ? id : null;
+}
+
+/** A digest of 32 bytes in base64url: how the app names a member, a device and an operation's signer; or null. */
+export function digestId(id: unknown): string | null {
+  return typeof id === 'string' && /^[A-Za-z0-9_-]{43}$/.test(id) ? id : null;
+}
+
+/** A request to join an organization (`jr_` and its random part), or null. */
+export function joinRequestId(id: unknown): string | null {
+  return typeof id === 'string' && /^jr_[A-Za-z0-9_-]{8,24}$/.test(id) ? id : null;
+}
+
+/** A proposal of a root operation (`pr_` and 22 base64url characters), or null. */
+export function proposalId(id: unknown): string | null {
+  return typeof id === 'string' && /^pr_[A-Za-z0-9_-]{22}$/.test(id) ? id : null;
 }
 
 /** How main asks the person to verify themself; `reason` completes "GateRook is trying to …". True when they did. */
@@ -128,9 +148,31 @@ export function grantId(id: unknown): string | null {
   return typeof id === 'string' && /^gr_[A-Za-z0-9_-]{22}$/.test(id) ? id : null;
 }
 
-/** A team action as the core takes it (`TeamActions.Action`): ids and settings, never words. */
+/**
+ * What an organization's action changes (`TeamActions.OrgChange`). The only words here are the ones the person typed
+ * for this very action: a new organization's name, the addresses to invite, a recovery code. The prompt's text is
+ * the core's, made from them.
+ */
+export interface OrgChange {
+  readonly what?: string;
+  readonly name?: string;
+  readonly orgKind?: string;
+  readonly recovery?: boolean;
+  readonly addresses?: readonly string[];
+  readonly team?: string;
+  readonly member?: string;
+  readonly roles?: readonly string[];
+  readonly device?: string;
+  readonly until?: string;
+  readonly threshold?: number;
+  readonly proposal?: string;
+  readonly code?: string;
+}
+
+/** A team action as the core takes it (`TeamActions.Action`): ids and settings, never words of the page's own. */
 export interface TeamAction {
-  readonly kind: 'approve-request' | 'open-window' | 'resume-share' | 'accept-proxy' | 'share-settings' | 'share-new-tools';
+  readonly kind: 'approve-request' | 'open-window' | 'resume-share' | 'share-settings' | 'share-new-tools'
+    | 'org-create' | 'org-admit' | 'org-host' | 'accept-host' | 'org-root' | 'org-recovery';
   readonly share?: string;
   readonly request?: string;
   readonly org?: string;
@@ -139,6 +181,37 @@ export interface TeamAction {
   readonly updates?: string;
   readonly grant?: string;
   readonly duration?: string;
+  readonly change?: OrgChange;
+}
+
+const HOST_ROLES: ReadonlySet<string> = new Set(['relay', 'serve']);
+
+function record(raw: unknown): Record<string, unknown> | null {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+}
+
+/** One line a person typed: no control or formatting characters, within `max` characters; or null. */
+function typed(raw: unknown, max: number): string | null {
+  if (typeof raw !== 'string') return null;
+  const t = raw.trim();
+  return t.length > 0 && t.length <= max && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(t) ? t : null;
+}
+
+/** Up to 50 addresses, each one line with an `@`; or null. */
+function addressList(raw: unknown): string[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 50) return null;
+  const out: string[] = [];
+  for (const a of raw) {
+    const t = typed(a, 320);
+    if (!t || !/^[^\s@]+@[^\s@]+$/.test(t)) return null;
+    out.push(t);
+  }
+  return out;
+}
+
+/** An optional member: absent stays absent, a wrong one refuses the action. */
+function optional<T>(raw: unknown, read: (value: unknown) => T | null): T | undefined | null {
+  return raw === undefined || raw === null ? undefined : read(raw);
 }
 
 const WINDOWS: ReadonlySet<string> = new Set(['1h', '8h', 'forever']);
@@ -168,9 +241,77 @@ export function teamAction(raw: unknown): TeamAction | null {
       const share = shareId(r['share']);
       return share ? { kind: 'resume-share', share } : null;
     }
-    case 'accept-proxy': {
+    case 'accept-host': {
       const org = orgId(r['org']);
-      return org ? { kind: 'accept-proxy', org } : null;
+      return org ? { kind: 'accept-host', org } : null;
+    }
+    case 'org-create': {
+      const c = record(r['change']);
+      const name = typed(c?.['name'], 80);
+      const orgKind = c?.['orgKind'];
+      if (!c || !name || (orgKind !== 'company' && orgKind !== 'group')) return null;
+      return { kind: 'org-create', change: { name, orgKind, recovery: c['recovery'] === true } };
+    }
+    case 'org-admit': {
+      const org = orgId(r['org']);
+      const c = record(r['change']);
+      if (!org || !c) return null;
+      if (c['what'] === 'join') {
+        const request = joinRequestId(r['request']);
+        return request ? { kind: 'org-admit', org, request, change: { what: 'join' } } : null;
+      }
+      const addresses = addressList(c['addresses']);
+      const team = optional(c['team'], teamId);
+      if (c['what'] !== 'invite' || !addresses || team === null) return null;
+      return { kind: 'org-admit', org, change: { what: 'invite', addresses, ...(team ? { team } : {}) } };
+    }
+    case 'org-host': {
+      const org = orgId(r['org']);
+      const c = record(r['change']);
+      const member = digestId(c?.['member']);
+      const roles = c?.['roles'];
+      if (!org || !c || !member || !Array.isArray(roles) || roles.length === 0 || roles.length > 2
+          || !roles.every((x) => typeof x === 'string' && HOST_ROLES.has(x)) || new Set(roles).size !== roles.length) {
+        return null;
+      }
+      const team = optional(c['team'], teamId);
+      const device = optional(c['device'], digestId);
+      const until = optional(c['until'], (v) => typeof v === 'string'
+        && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/.test(v) ? v : null);
+      if (team === null || device === null || until === null) return null;
+      return { kind: 'org-host', org, change: { member, roles: [...roles] as string[], ...(team ? { team } : {}),
+        ...(device ? { device } : {}), ...(until ? { until } : {}) } };
+    }
+    case 'org-root': {
+      const org = orgId(r['org']);
+      const c = record(r['change']);
+      if (!org || !c) return null;
+      switch (c['what']) {
+        case 'admin':
+        case 'member': {
+          const member = digestId(c['member']);
+          return member ? { kind: 'org-root', org, change: { what: c['what'], member } } : null;
+        }
+        case 'threshold': {
+          const threshold = c['threshold'];
+          return typeof threshold === 'number' && Number.isInteger(threshold) && threshold >= 1 && threshold <= 32
+            ? { kind: 'org-root', org, change: { what: 'threshold', threshold } } : null;
+        }
+        case 'recovery':
+        case 'delete':
+          return { kind: 'org-root', org, change: { what: c['what'] } };
+        case 'sign': {
+          const proposal = proposalId(c['proposal']);
+          return proposal ? { kind: 'org-root', org, change: { what: 'sign', proposal } } : null;
+        }
+        default:
+          return null;
+      }
+    }
+    case 'org-recovery': {
+      const org = orgId(r['org']);
+      const code = typed(record(r['change'])?.['code'], 64);
+      return org && code && /^[A-Za-z2-7 -]+$/.test(code) ? { kind: 'org-recovery', org, change: { code } } : null;
     }
     case 'share-settings': {
       const share = shareId(r['share']);
