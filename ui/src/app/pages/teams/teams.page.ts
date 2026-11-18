@@ -887,7 +887,10 @@ export class TeamsPage {
     effect(() => {
       const ended = this.teams.confirmationEnded();
       untracked(() => {
-        if (ended) void this.afterConfirmation(ended);
+        if (!ended) return;
+        // Said once: the store outlives the page, and the next opening of Teams mustn't say it again.
+        this.teams.confirmationEnded.set(null);
+        void this.afterConfirmation(ended);
       });
     });
     inject(DestroyRef).onDestroy(() => this.stopIncomingWatch());

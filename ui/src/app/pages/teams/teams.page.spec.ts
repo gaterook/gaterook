@@ -874,6 +874,25 @@ describe('what a teammate shares with the person', () => {
     expect(el.querySelector('[role="alert"]')).toBeNull();
   });
 
+  it('says once that the share was asked for, not again each time Teams opens', async () => {
+    world.inbox = inbox({ offers: [OFFER], count: 1 });
+    const el = await render();
+    button(el, 'Accept').click();
+    await settle();
+    world.flows['tsi_confirm00001'] = { ...world.flows['tsi_confirm00001'], state: 'confirmed' };
+    world.inbox = inbox();
+    world.received = [receivedShare({ id: 'req_abc123def456', grant: null, state: 'waiting', expiresAt: null })];
+    events.emit('team.sign-in', { id: 'tsi_confirm00001', state: 'confirmed' });
+    await settle();
+    const asked = (): string[] => toasts().filter((t) => t.startsWith('You asked to use'));
+    expect(asked()).toEqual(['You asked to use “Stage analytics” | priya@acme.example approves it on their computer. Until then it waits under Shared with me.']);
+
+    // Teams is opened again, later: the store still lives, and nothing is said twice.
+    fixture.destroy();
+    await render();
+    expect(asked()).toHaveLength(1);
+  });
+
   it('a confirmation that fails is said, and one the person cancels is taken back', async () => {
     world.inbox = inbox({ offers: [OFFER], count: 1 });
     const el = await render();
