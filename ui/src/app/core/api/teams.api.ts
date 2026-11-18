@@ -589,7 +589,8 @@ export interface WindowRequest {
 /**
  * GateRook Teams: the account, companies and groups, and shares (`/api/teams/*`, `/api/orgs/*`). What gives someone
  * access or widens it has no route here: the desktop's main process runs it after the person confirmed it
- * (`DesktopBridge.teamActionResult`).
+ * (`DesktopBridge.teamActionResult`). That includes putting somebody in a team, turning external members on and
+ * binding a domain or tenant.
  */
 @Injectable({ providedIn: 'root' })
 export class TeamsApi {
@@ -643,12 +644,12 @@ export class TeamsApi {
     return this.api.post<Org>(`/api/orgs/${encodeURIComponent(org)}/follow`, { genesis });
   }
 
-  setExternal(org: string, allowExternal: boolean): Promise<Org> {
-    return this.api.patch<Org>(`/api/orgs/${encodeURIComponent(org)}`, { allowExternal });
-  }
-
-  bindSource(org: string): Promise<unknown> {
-    return this.api.post<unknown>(`/api/orgs/${encodeURIComponent(org)}/sources`);
+  /**
+   * Turns external members off: it narrows, so it applies at once. Turning them on, and binding a domain or tenant,
+   * are team actions the person confirms in the desktop app.
+   */
+  externalOff(org: string): Promise<Org> {
+    return this.api.patch<Org>(`/api/orgs/${encodeURIComponent(org)}`, { allowExternal: false });
   }
 
   /** Withdraws an invitation that waits. Inviting is a team action the person confirms in the desktop app. */
@@ -705,11 +706,6 @@ export class TeamsApi {
 
   deleteTeam(org: string, team: string): Promise<void> {
     return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}`);
-  }
-
-  setTeamMember(org: string, team: string, member: string, role: 'admin' | 'member'): Promise<void> {
-    return this.api.put<void>(`/api/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/members/`
-      + encodeURIComponent(member), { role });
   }
 
   removeTeamMember(org: string, team: string, member: string): Promise<void> {

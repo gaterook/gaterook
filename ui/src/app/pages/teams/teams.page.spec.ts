@@ -269,6 +269,11 @@ function configure(): void {
       return Promise.resolve();
     },
     removeMember: (o, who) => (calls.push(`remove ${who}`), Promise.resolve()),
+    externalOff: (o) => {
+      calls.push(`external-off ${o}`);
+      world.orgs = world.orgs.map((x) => (x.id === o ? { ...x, allowExternal: false } : x));
+      return Promise.resolve(world.orgs.find((x) => x.id === o)!);
+    },
     leave: (o) => (calls.push(`leave ${o}`), Promise.resolve()),
     denyJoin: (id) => (calls.push(`deny-join ${id}`), Promise.resolve()),
     shares: () => Promise.resolve(world.shares),
@@ -2011,6 +2016,69 @@ describe('organizations as signed histories', () => {
     await settle();
     expect(calls).toEqual(['deny-join jr_mallory0']);
     expect(actions).toEqual([]);
+  });
+
+  it('turning external members on, binding a domain and putting somebody in a team are confirmed; turning external members off is not', async () => {
+    const team = { id: PLATFORM, org: ACME, name: 'Platform', role: 'member' as const, access: 'admin' as const, members: [{ person: me, role: 'member' as const }] };
+    world.orgs = [org({ allowExternal: false, members: [person(me, 'admin'), person(sam)], memberCount: 2, teams: [team] })];
+    confirm = (a) => {
+      if (a.kind === 'org-widen' && a.change.what === 'external') world.orgs = world.orgs.map((x) => ({ ...x, allowExternal: true }));
+      return Promise.resolve(DONE);
+    };
+    const el = await render();
+    const external = people(el).querySelector<HTMLInputElement>('#tm-external')!;
+    expect(external.disabled).toBe(false);
+    external.checked = true;
+    external.dispatchEvent(new Event('change'));
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-widen', org: ACME, change: { what: 'external' } }]);
+    expect(calls).toEqual([]);
+    expect(people(el).querySelector<HTMLInputElement>('#tm-external')!.checked).toBe(true);
+
+    // Off again narrows: at once, with no prompt.
+    external.checked = false;
+    external.dispatchEvent(new Event('change'));
+    await settle();
+    expect(calls).toEqual([`external-off ${ACME}`]);
+    expect(actions).toHaveLength(1);
+    expect(people(el).querySelector<HTMLInputElement>('#tm-external')!.checked).toBe(false);
+
+    button(people(el), 'Add my account\'s domain').click();
+    await settle();
+    expect(actions[1]).toEqual({ kind: 'org-widen', org: ACME, change: { what: 'source' } });
+    people(el).querySelector<HTMLButtonElement>(`#tm-team-${PLATFORM}-add .gw-menu__item`)!.click();
+    await settle();
+    expect(actions[2]).toEqual({ kind: 'org-widen', org: ACME, change: { what: 'team', team: PLATFORM, member: sam.id } });
+    expect(calls).toEqual([`external-off ${ACME}`]);
+  });
+
+  it('in a browser, letting more people in is unavailable with its reason, and turning external members off stays', async () => {
+    desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false };
+    const team = { id: PLATFORM, org: ACME, name: 'Platform', role: 'member' as const, access: 'admin' as const, members: [{ person: me, role: 'member' as const }] };
+    world.orgs = [org({ allowExternal: false, members: [person(me, 'admin'), person(sam)], memberCount: 2, teams: [team] })];
+    let el = await render();
+    const off = people(el).querySelector<HTMLInputElement>('#tm-external')!;
+    expect(off.disabled).toBe(true);
+    expect(off.getAttribute('aria-describedby')).toBe('tm-external-hint tm-desktop-only');
+    for (const name of ['Add my account\'s domain', 'Add member']) {
+      expect(button(people(el), name).getAttribute('aria-disabled')).toBe('true');
+      expect(button(people(el), name).getAttribute('aria-describedby')).toBe('tm-desktop-only');
+    }
+    button(people(el), 'Add my account\'s domain').click();
+    await settle();
+    expect(calls).toEqual([]);
+
+    fixture.destroy();
+    document.body.innerHTML = '';
+    world.orgs = [org({ allowExternal: true, members: [person(me, 'admin'), person(sam)], memberCount: 2, teams: [team] })];
+    el = await render();
+    const on = people(el).querySelector<HTMLInputElement>('#tm-external')!;
+    expect(on.disabled).toBe(false);
+    expect(on.getAttribute('aria-describedby')).toBe('tm-external-hint');
+    on.checked = false;
+    on.dispatchEvent(new Event('change'));
+    await settle();
+    expect(calls).toEqual([`external-off ${ACME}`]);
   });
 
   it('a request says when approving also makes the person a member, or adds them to the share’s team', async () => {

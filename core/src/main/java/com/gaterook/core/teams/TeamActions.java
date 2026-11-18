@@ -1,9 +1,11 @@
 package com.gaterook.core.teams;
 
 import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.teams.internal.OrgPolicies;
 import com.gaterook.teams.protocol.Addresses;
 import com.gaterook.teams.protocol.B64;
 import com.gaterook.teams.protocol.Hashes;
+import com.gaterook.teams.protocol.Jcs;
 import com.gaterook.teams.protocol.TeamsJson;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -13,6 +15,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -21,14 +24,17 @@ import tools.jackson.databind.node.ObjectNode;
  * an "ask me each time" share, resuming a paused share, loosening how a share runs, sharing more tools; and, in an
  * organization, the operations that give or widen access (docs/teams.md §11): creating it, inviting and admitting
  * people, making someone's computer a host, accepting that role on the computer it names, everything about the
- * admins, and recovering admin access. The desktop's main process asks for the action's description, shows it in
- * the system's verification prompt, and only then runs it.
+ * admins, recovering admin access, and what lets more people in or gives them more: turning external members on,
+ * letting hosts admit colleagues, binding a domain or tenant, loosening a policy, and putting a member in a team. The
+ * desktop's main process asks for the action's description, shows it in the system's verification prompt, and only
+ * then runs it.
  *
  * <p>The description is made here, from what this home verified itself, never from words the page sent. It comes
  * with {@code confirmed}, a digest of everything the description stands for (the share's terms, the requester's
  * device and address, the designation, the tools to add, the operation a proposal carries, the certificate of
- * somebody who asked to join). Running the action takes that digest back and happens only if the same facts still
- * hold, so what the Team Service or the page changed in between is never what runs.
+ * somebody who asked to join, the policy and what it loosens). Running the action takes that digest back and
+ * happens only if the same facts still hold, so what the Team Service or the page changed in between is never what
+ * runs.
  */
 @Service
 public class TeamActions {
@@ -38,7 +44,8 @@ public class TeamActions {
    * ({@code grant}, {@code duration}: {@code 1h}, {@code 8h} or {@code forever}), {@code resume-share}
    * ({@code share}), {@code share-settings} ({@code share} and the settings to change), {@code share-new-tools}
    * ({@code share}), and the organization's: {@code org-create}, {@code org-admit}, {@code org-host},
-   * {@code accept-host}, {@code org-root} and {@code org-recovery} ({@code org}, with {@code change}).
+   * {@code accept-host}, {@code org-root}, {@code org-recovery} and {@code org-widen} ({@code org}, with
+   * {@code change}).
    */
   public record Action(String kind, String share, String request, String org, String approvals, String access,
       String updates, String grant, String duration, OrgChange change) {
@@ -61,12 +68,24 @@ public class TeamActions {
    * <li>{@code org-root}: {@code what} {@code admin} or {@code member} with {@code member}, {@code computer} with
    * {@code device} (one computer leaves the root set), {@code threshold} with {@code threshold}, {@code recovery},
    * {@code delete}, or {@code sign} with {@code proposal};</li>
-   * <li>{@code org-recovery}: {@code code}.</li>
+   * <li>{@code org-recovery}: {@code code};</li>
+   * <li>{@code org-widen}: {@code what} {@code external} (external members on), {@code admission} (hosts admit
+   * colleagues again), {@code source} (the signed-in person's own domain or tenant joins a company's), {@code policy}
+   * with {@code policy} and an optional {@code team} (a looser policy), or {@code team} with {@code team},
+   * {@code member} and an optional {@code role} (somebody put in a team, or made its admin).</li>
    * </ul>
    */
   public record OrgChange(String what, String name, String orgKind, Boolean recovery, List<String> addresses,
       String team, String member, List<String> roles, String device, String until, Integer threshold,
-      String proposal, String code) {}
+      String proposal, String code, String role, JsonNode policy) {
+
+    public OrgChange(String what, String name, String orgKind, Boolean recovery, List<String> addresses,
+        String team, String member, List<String> roles, String device, String until, Integer threshold,
+        String proposal, String code) {
+      this(what, name, orgKind, recovery, addresses, team, member, roles, device, until, threshold, proposal, code,
+          null, null);
+    }
+  }
 
   /**
    * What the person is asked to confirm.
@@ -79,7 +98,7 @@ public class TeamActions {
   /**
    * The description and the facts an action will be run with. {@code facts}: what else the description stands for,
    * which the digest covers; {@code basis}: what this computer verified to describe it (a proposal, a request to
-   * join), which the action then does as it is.
+   * join, a policy), which the action then does as it is.
    */
   private record Prepared(String text, String device, String address, String designation, String certificate,
       List<String> tools, ObjectNode facts, Object basis) {
@@ -92,9 +111,10 @@ public class TeamActions {
 
   private static final Set<String> KINDS = Set.of("approve-request", "open-window", "resume-share",
       "share-settings", "share-new-tools", "org-create", "org-admit", "org-host", "accept-host", "org-root",
-      "org-recovery");
+      "org-recovery", "org-widen");
   private static final Set<String> ORG_KINDS = Set.of("org-create", "org-admit", "org-host", "accept-host",
-      "org-root", "org-recovery");
+      "org-root", "org-recovery", "org-widen");
+  private static final Set<String> WIDENINGS = Set.of("external", "admission", "source", "policy", "team");
   private static final Map<String, Duration> WINDOWS = Map.of("1h", Duration.ofHours(1), "8h", Duration.ofHours(8));
   private static final int LABEL = 80;
   /** Code points that are letters or marks by category and draw nothing. */
@@ -168,6 +188,16 @@ public class TeamActions {
         yield proxies.list(a.org());
       }
       case "org-recovery" -> result(orgs.recover(a.org(), c.code()));
+      case "org-widen" -> {
+        switch (c.what()) {
+          case "external" -> orgs.allowExternal(a.org());
+          case "admission" -> orgs.letHostsAdmit(a.org());
+          case "source" -> orgs.bindSource(a.org(), (Organizations.Source) p.basis());
+          case "policy" -> orgs.putPolicy(a.org(), (Organizations.PolicyChange) p.basis());
+          default -> orgs.putTeamMember(a.org(), (Organizations.TeamChange) p.basis());
+        }
+        yield orgs.get(a.org());
+      }
       default -> switch (c.what()) {
         case "admin", "member" -> result(orgs.setRole(a.org(), c.member(), c.what()));
         case "computer" -> result(orgs.removeRootComputer(a.org(), c.device()));
@@ -371,6 +401,7 @@ public class TeamActions {
       }
       case "org-recovery" -> new Prepared("recover admin access to " + name + " with its recovery code: this "
           + "computer becomes an admin's", null, null, null, null, List.of());
+      case "org-widen" -> prepareWidening(a, org, name);
       default -> {
         boolean several = org.key().threshold() > 1;
         String lead = several ? "propose to " : "";
@@ -414,6 +445,71 @@ public class TeamActions {
           default -> throw ProblemException.unprocessable("Unknown change", "GateRook doesn't know this change.",
               "/change/what");
         };
+      }
+    };
+  }
+
+  /**
+   * What an organization's widening does, in words made from the history this computer verified: who comes in that
+   * didn't before, or what people get. A change that widens nothing is the page's, and is refused here.
+   */
+  private Prepared prepareWidening(Action a, Organizations.Org org, String name) {
+    OrgChange c = a.change();
+    return switch (c.what()) {
+      case "external" -> {
+        if (!"company".equals(org.kind())) {
+          throw ProblemException.conflict("A company's", "Only a company tells its own people from external ones.");
+        }
+        if (org.allowExternal()) {
+          throw ProblemException.conflict("Nothing to change", name + " lets people from outside be invited "
+              + "already.");
+        }
+        yield new Prepared("let people outside the domains of " + name + " be invited to it as external members",
+            null, null, null, null, List.of());
+      }
+      case "admission" -> {
+        if (!"company".equals(org.kind())) {
+          throw ProblemException.conflict("A company's", "Only a company's hosts admit colleagues.");
+        }
+        if ("internal".equals(org.admissionHosts())) {
+          throw ProblemException.conflict("Nothing to change", "The hosts of " + name + " admit colleagues "
+              + "already.");
+        }
+        yield new Prepared("let the hosts of " + name + " admit colleagues of its own domains, who join it when a "
+            + "host approves their request for a share", null, null, null, null, List.of());
+      }
+      case "source" -> {
+        // The signed-in person's own domain or tenant, which the rules let an admin bind from their enrollment.
+        Organizations.Source s = orgs.ownSource(a.org());
+        String what = s.domain() != null ? label(s.domain()) : "the Microsoft tenant " + label(s.tenant());
+        yield new Prepared("bind " + what + " to " + name + ": its people join as the company's own", null, null,
+            null, null, List.of(), TeamsJson.object().put("provider", s.provider()).put("source", s.id()), s);
+      }
+      case "policy" -> {
+        Organizations.PolicyChange p = orgs.policyChange(a.org(), c.team(), c.policy());
+        if (p.loosened().isEmpty()) {
+          throw ProblemException.conflict("Nothing to confirm", "This policy is as strict as the one in force, or "
+              + "stricter: change it without confirming.");
+        }
+        ObjectNode facts = TeamsJson.object().put("team", p.team()).put("version", p.version())
+            .put("policy", B64.encode(Hashes.sha256(Jcs.bytes(p.policy()))));
+        p.loosened().forEach(l -> facts.withArray("loosened").add(l.path()));
+        yield new Prepared("loosen the policy of " + (p.team() == null ? name : "the team " + quoted(p.teamName())
+            + " in " + name) + ": " + OrgPolicies.words(p.loosened()), null, null,
+            null, null, List.of(), facts, p);
+      }
+      default -> {
+        Organizations.TeamChange t = orgs.teamChange(a.org(), c.team(), c.member(), c.role());
+        if (!t.widens()) {
+          throw ProblemException.conflict("Nothing to confirm", "Making a team's admin a member of it is done "
+              + "without confirming.");
+        }
+        String team = "the team " + quoted(t.teamName()) + " in " + name;
+        String who = label(t.address());
+        String text = t.now() != null ? "make " + who + " an admin of " + team + ", who adds people to it"
+            : "add " + who + " to " + team + ("admin".equals(t.role()) ? " as its admin, who adds people to it" : "");
+        yield new Prepared(text, null, t.address(), null, null, List.of(), TeamsJson.object()
+            .put("team", t.team()).put("account", t.account().key()).put("now", t.now()), t);
       }
     };
   }
@@ -495,10 +591,14 @@ public class TeamActions {
       ObjectNode change = facts.putObject("change");
       change.put("what", c.what()).put("name", c.name()).put("orgKind", c.orgKind())
           .put("recovery", c.recovery()).put("team", c.team()).put("member", c.member()).put("device", c.device())
-          .put("until", c.until()).put("threshold", c.threshold()).put("proposal", c.proposal());
+          .put("until", c.until()).put("threshold", c.threshold()).put("proposal", c.proposal())
+          .put("role", c.role());
       // The recovery code is a secret: the digest stands for it without holding it.
       change.put("code", c.code() == null ? null : B64.encode(Hashes.sha256(c.code().getBytes(
           StandardCharsets.UTF_8))));
+      // A policy stands in it by a hash (its canonical form, which is what is set, is among the facts).
+      change.put("policy", c.policy() == null ? null : B64.encode(Hashes.sha256(TeamsJson.MAPPER.writeValueAsBytes(
+          c.policy()))));
       (c.addresses() == null ? List.<String>of() : c.addresses()).forEach(change.putArray("addresses")::add);
       (c.roles() == null ? List.<String>of() : c.roles()).forEach(change.putArray("roles")::add);
     }
@@ -565,6 +665,10 @@ public class TeamActions {
       }
       if (!a.kind().equals("accept-host") && a.change() == null) {
         throw ProblemException.unprocessable("Change needed", "Say what to change.", "/change");
+      }
+      if (a.kind().equals("org-widen") && !WIDENINGS.contains(String.valueOf(a.change().what()))) {
+        throw ProblemException.unprocessable("Unknown change", "GateRook doesn't know this change.",
+            "/change/what");
       }
     }
     if (a.kind().equals("open-window")) {

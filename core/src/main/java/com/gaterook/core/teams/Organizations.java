@@ -2,6 +2,7 @@ package com.gaterook.core.teams;
 
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.OrgLogs;
+import com.gaterook.core.teams.internal.OrgPolicies;
 import com.gaterook.core.teams.internal.TeamAccounts;
 import com.gaterook.core.teams.internal.TeamEvents;
 import com.gaterook.core.teams.internal.TeamPins;
@@ -189,6 +190,25 @@ public class Organizations {
    */
   record Admission(String id, VerifiedIdentity identity, String address, String organization, boolean external,
       String device, ECPublicKey key, String certificate, String listedOtherwise) {}
+
+  /**
+   * A policy as it would be set (docs/teams.md §6): an organization's, or with {@code team} a team's, the version it
+   * would get, and the settings it loosens against the one in force in the verified history.
+   */
+  record PolicyChange(String team, String teamName, ObjectNode policy, int version,
+      List<OrgPolicies.Loosened> loosened) {}
+
+  /**
+   * A member put in a team or given a role in it: the member's account and address, the role, and the role they have
+   * there now ({@code null}: they aren't in the team). It widens unless it takes a team's administration away.
+   */
+  record TeamChange(String team, String teamName, OrgOperation.Account account, String address, String role,
+      String now) {
+
+    boolean widens() {
+      return now == null || "admin".equals(role) && !"admin".equals(now);
+    }
+  }
 
   /** One entry of the organization's history, as this home verified it. */
   public record HistoryEntry(long seq, Instant at, String op, List<String> signedBy, JsonNode fields) {}
@@ -590,42 +610,108 @@ public class Organizations {
     return new Created(get(made.org()), code);
   }
 
-  /** Renames an organization, turns external members on or off, or says whom hosts may admit. */
+  /**
+   * Renames an organization, turns external members off, or keeps admissions to its admins: what the page changes
+   * by itself. A setting that already has the value asked for is left as it is. Turning external members on, and
+   * letting hosts admit colleagues again, widen who comes in: they are confirmed actions ({@link #allowExternal},
+   * {@link #letHostsAdmit}), and are refused here.
+   */
   public Org update(String org, String name, Boolean allowExternal, String admissionHosts) {
+    String id = Teams.segment(org);
     ObjectNode f = TeamsJson.object();
     if (name != null) {
       f.put("name", name(name, "/name"));
     }
-    if (allowExternal != null) {
-      f.put("allowExternal", allowExternal);
+    if (admissionHosts != null && !ADMISSION.contains(admissionHosts)) {
+      throw ProblemException.unprocessable("Unknown setting", "Hosts admit nobody, or colleagues of the company's "
+          + "own domains.", "/admissionHosts");
     }
-    if (admissionHosts != null) {
-      if (!ADMISSION.contains(admissionHosts)) {
-        throw ProblemException.unprocessable("Unknown setting", "Hosts admit nobody, or colleagues of the company's "
-            + "own domains.", "/admissionHosts");
+    if (allowExternal != null || admissionHosts != null) {
+      OrgState s = state(id);
+      if (allowExternal != null && allowExternal != s.allowExternal()) {
+        if (allowExternal) {
+          throw confirmInApp("Letting people outside the company's own domains be invited is confirmed in the "
+              + "GateRook desktop app.", "/allowExternal");
+        }
+        f.put("allowExternal", false);
       }
-      f.putObject("admission").put("hosts", admissionHosts);
+      if (admissionHosts != null && !admissionHosts.equals(s.admissionHosts())) {
+        if (admissionHosts.equals("internal")) {
+          throw confirmInApp("Letting hosts admit colleagues of the company's own domains is confirmed in the "
+              + "GateRook desktop app.", "/admissionHosts");
+        }
+        f.putObject("admission").put("hosts", admissionHosts);
+      }
     }
     if (f.isEmpty()) {
-      return get(org);
+      return get(id);
     }
-    append(org, Op.ORG_UPDATE, f);
-    return get(org);
+    append(id, Op.ORG_UPDATE, f);
+    return get(id);
   }
 
-  /** Binds the signed-in person's own Workspace domain or Entra tenant to a company. */
-  public Source bindSource(String org) {
+  /**
+   * Turns external members on, as a confirmed action: admins may invite addresses outside the company's own domains
+   * and tenants, and admit people from outside them.
+   */
+  void allowExternal(String org) {
+    append(org, Op.ORG_UPDATE, TeamsJson.object().put("allowExternal", true));
+  }
+
+  /**
+   * Lets hosts admit colleagues of the company's own domains and tenants again, as a confirmed action: a host's
+   * computer signs them in when it approves their request for a share.
+   */
+  void letHostsAdmit(String org) {
+    ObjectNode f = TeamsJson.object();
+    f.putObject("admission").put("hosts", "internal");
+    append(org, Op.ORG_UPDATE, f);
+  }
+
+  /**
+   * The source a confirmed action binds to a company: the signed-in person's own Workspace domain or Entra tenant,
+   * which the organization's rules let an admin bind from their own enrollment.
+   *
+   * @throws ProblemException 409 when there is none to bind: a group, a personal account, a source bound already
+   */
+  Source ownSource(String org) {
+    OrgState s = state(org);
     TeamAccounts.Account me = me();
+    if (!s.company()) {
+      throw ProblemException.conflict("A company's", "Only a company is bound to domains and tenants.");
+    }
     if (me.organization() == null) {
       throw ProblemException.conflict("A work account is needed", "Sign in with an account of the domain or tenant "
           + "to bind.");
     }
-    ObjectNode f = TeamsJson.object().put("provider", me.provider());
-    f.put(OrgOperation.sourceMember(me.provider()), me.organization());
-    append(org, Op.SOURCE_ADD, f);
+    if (s.sources().contains(new OrgState.Source(me.provider(), me.organization()))) {
+      throw ProblemException.conflict("Bound already", "Your account's domain or tenant is bound to " + s.name()
+          + " already.");
+    }
     boolean tenant = "tenant".equals(OrgOperation.sourceMember(me.provider()));
     return new Source(me.provider() + ":" + me.organization(), me.provider(), tenant ? null : me.organization(),
         tenant ? me.organization() : null);
+  }
+
+  /**
+   * Binds {@code source} to a company, as a confirmed action: its people count as the company's own from then on.
+   * It is the signed-in person's own domain or tenant ({@link #ownSource}), or nothing is bound.
+   */
+  Source bindSource(String org, Source source) {
+    Source mine = ownSource(org);
+    if (!mine.equals(source)) {
+      throw ProblemException.conflict("Changed meanwhile", "Your account's domain or tenant isn't the one you "
+          + "confirmed. Look at it again, then confirm.");
+    }
+    ObjectNode f = TeamsJson.object().put("provider", source.provider());
+    f.put(OrgOperation.sourceMember(source.provider()), source.tenant() != null ? source.tenant() : source.domain());
+    append(org, Op.SOURCE_ADD, f);
+    return source;
+  }
+
+  /** What the page answers to a change that widens an organization: it is a confirmed action (docs/teams.md §6). */
+  private static ProblemException confirmInApp(String detail, String field) {
+    return ProblemException.unprocessable("Confirm in the desktop app", detail, field);
   }
 
   public void removeSource(String org, String source) {
@@ -1138,15 +1224,53 @@ public class Organizations {
     append(org, Op.TEAM_DELETE, TeamsJson.object().put("team", Teams.segment(team)));
   }
 
-  /** Adds an organization member to a team, or changes their role there. */
+  /**
+   * Changes a team member's role there, as the page may by itself: a team's admin becomes a member of it. Putting
+   * somebody in a team, or making them its admin, gives them what the team is given: a confirmed action
+   * ({@link #putTeamMember}), refused here.
+   */
   public void setTeamMember(String org, String team, String member, String role) {
+    String id = Teams.segment(org);
+    OrgState s = state(id);
+    TeamChange change = teamChange(s, team, member, role);
+    if (change.widens()) {
+      throw confirmInApp(change.now() == null ? "Adding somebody to a team is confirmed in the GateRook desktop app."
+          : "Making somebody a team's admin is confirmed in the GateRook desktop app.", null);
+    }
+    // Signed against the history just checked: should they leave the team meanwhile, the change can't put them back.
+    appendAt(id, s, Op.TEAM_ADD, teamFields(change));
+  }
+
+  /**
+   * What putting {@code member} in {@code team} with {@code role} ({@code member} when {@code null}) changes, by the
+   * history this computer verified now.
+   */
+  TeamChange teamChange(String org, String team, String member, String role) {
+    return teamChange(state(Teams.segment(org)), team, member, role);
+  }
+
+  private static TeamChange teamChange(OrgState s, String team, String member, String role) {
     String r = role == null ? "member" : role;
     if (!TEAM_ROLES.contains(r)) {
       throw ProblemException.unprocessable("Unknown role", "A team member is an admin or a member.", "/role");
     }
-    ObjectNode f = TeamsJson.object().put("team", Teams.segment(team)).put("role", r);
-    f.set("account", member(state(org), member).account().toJson());
-    append(org, Op.TEAM_ADD, f);
+    OrgState.Team t = s.teams().get(Teams.segment(team));
+    if (t == null) {
+      throw ProblemException.notFound("No such team", "The organization has no such team.");
+    }
+    OrgState.Member m = member(s, member);
+    return new TeamChange(t.id(), t.name(), m.account(), m.address(), r, t.members().get(m.account().key()));
+  }
+
+  /** Puts a member in a team, or gives them its admin role, as a confirmed action that described {@code change}. */
+  void putTeamMember(String org, TeamChange change) {
+    append(org, Op.TEAM_ADD, teamFields(change));
+  }
+
+  private static ObjectNode teamFields(TeamChange change) {
+    ObjectNode f = TeamsJson.object().put("team", change.team()).put("role", change.role());
+    f.set("account", change.account().toJson());
+    return f;
   }
 
   public void removeTeamMember(String org, String team, String member) {
@@ -1173,16 +1297,14 @@ public class Organizations {
     return Teams.service(() -> accounts.call("GET", "/v1/orgs/" + Teams.segment(org) + "/policy", null));
   }
 
+  /**
+   * Sets the organization's policy, as the page may by itself: one that keeps every setting as strict as the one in
+   * force, or makes it stricter. A looser one is a confirmed action ({@link #putPolicy}), refused here.
+   */
   public JsonNode setPolicy(String org, JsonNode policy) {
-    if (policy == null || !policy.isObject()) {
-      throw ProblemException.unprocessable("Policy needed", "Send the whole policy.", "/policy");
-    }
-    ObjectNode body = ((ObjectNode) policy).deepCopy();
-    body.remove("version");
-    ObjectNode f = TeamsJson.object().put("version", state(org).policyVersion() + 1);
-    f.set("policy", body);
-    append(org, Op.POLICY_SET, f);
-    return policy(org);
+    String id = Teams.segment(org);
+    putPolicy(id, stricter(policyChange(id, null, policy)));
+    return policy(id);
   }
 
   /** A team's overrides of its organization's policy; only stricter values are accepted. */
@@ -1190,20 +1312,87 @@ public class Organizations {
     return Teams.service(() -> accounts.call("GET", "/v1/teams/" + Teams.segment(team) + "/policy", null));
   }
 
+  /**
+   * Sets a team's overrides of its organization's policy, as the page may by itself: what the team's shares get stays
+   * as strict as before, or gets stricter. A looser one is a confirmed action ({@link #putPolicy}), refused here.
+   */
   public JsonNode setTeamPolicy(String org, String team, JsonNode policy) {
+    String id = Teams.segment(org);
+    putPolicy(id, stricter(policyChange(id, team, policy)));
+    return teamPolicy(team);
+  }
+
+  private static PolicyChange stricter(PolicyChange change) {
+    if (!change.loosened().isEmpty()) {
+      throw confirmInApp("This policy is looser than the one in force: " + OrgPolicies.words(change.loosened())
+          + ". Loosening a policy is confirmed in the GateRook desktop app.", "/policy");
+    }
+    return change;
+  }
+
+  /**
+   * The policy {@code policy} would set, an organization's or with {@code team} a team's overrides, against the one
+   * in force in the history this computer verified now: the version it gets and the settings it loosens.
+   *
+   * @throws ProblemException 422 when it isn't a policy: an object at most {@value OrgText#MAX_POLICY_DEPTH} levels
+   *                          deep, of whole numbers, text, switches and further objects
+   */
+  PolicyChange policyChange(String org, String team, JsonNode policy) {
     if (policy == null || !policy.isObject()) {
       throw ProblemException.unprocessable("Policy needed", "Send the whole policy.", "/policy");
     }
-    OrgState.Team t = state(org).teams().get(Teams.segment(team));
+    ObjectNode body = ((ObjectNode) policy).deepCopy();
+    body.remove("version");
+    try {
+      Jcs.bytes(body);
+    } catch (ProtocolException e) {
+      throw ProblemException.unprocessable("Not a policy", "A policy holds whole numbers, text, true or false, and "
+          + "further settings.", "/policy");
+    }
+    if (deeper(body, OrgText.MAX_POLICY_DEPTH)) {
+      throw ProblemException.unprocessable("Not a policy", "A policy is at most " + OrgText.MAX_POLICY_DEPTH
+          + " levels deep.", "/policy");
+    }
+    OrgState s = state(org);
+    if (team == null) {
+      return new PolicyChange(null, null, body, s.policyVersion() + 1, OrgPolicies.organization(s.policy(), body));
+    }
+    OrgState.Team t = s.teams().get(Teams.segment(team));
     if (t == null) {
       throw ProblemException.notFound("No such team", "The organization has no such team.");
     }
-    ObjectNode body = ((ObjectNode) policy).deepCopy();
-    body.remove("version");
-    ObjectNode f = TeamsJson.object().put("team", t.id()).put("version", t.policyVersion() + 1);
-    f.set("policy", body);
+    return new PolicyChange(t.id(), t.name(), body, t.policyVersion() + 1, OrgPolicies.team(s.policy(), t.policy(),
+        body));
+  }
+
+  /**
+   * Sets a policy as {@code change} describes it, at the version it names: when another policy was set meanwhile,
+   * the rules refuse this one, since it was compared with the one before.
+   */
+  void putPolicy(String org, PolicyChange change) {
+    ObjectNode f = TeamsJson.object();
+    if (change.team() != null) {
+      f.put("team", change.team());
+    }
+    f.put("version", change.version());
+    f.set("policy", change.policy().deepCopy());
     append(org, Op.POLICY_SET, f);
-    return teamPolicy(team);
+  }
+
+  /** Whether {@code node} holds objects or arrays more than {@code levels} deep, itself counted. */
+  private static boolean deeper(JsonNode node, int levels) {
+    if (!node.isContainer()) {
+      return false;
+    }
+    if (levels == 0) {
+      return true;
+    }
+    for (JsonNode child : node) {
+      if (deeper(child, levels - 1)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -1531,6 +1720,18 @@ public class Organizations {
     String id = Teams.segment(org);
     state(id);
     change(() -> logs.append(id, op, fields));
+  }
+
+  /**
+   * As {@link #append}, signed against {@code s}, the history the change was checked with: what the newer history
+   * took from an account since then (a removal from a team) is never given back by it, since the rules refuse an
+   * operation signed before such an entry.
+   */
+  private void appendAt(String org, OrgState s, Op op, ObjectNode fields) {
+    ObjectNode payload = OrgOperation.payload(op, org, s.seq(), clock.instant().truncatedTo(ChronoUnit.SECONDS),
+        fields, random);
+    String jws = OrgOperation.sign(OrgSigner.of(accounts.key()), payload);
+    change(() -> logs.append(org, List.of(jws)));
   }
 
   /** Runs a change, turning the Team Service's refusals and a log that doesn't verify into problems. */

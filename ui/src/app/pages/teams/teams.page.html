@@ -962,7 +962,7 @@
                                 @let rest = outsiders(t, o);
                                 @if (rest.length > 0) {
                                   <div class="gw-menu-host">
-                                    <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="menu" [attr.aria-disabled]="adminOff() ? 'true' : null" [attr.aria-describedby]="adminOff()" [gwMenuTrigger]="addMember"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add member<span class="gw-sr-only"> to {{ t.name }}</span></button>
+                                    <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="menu" [attr.aria-disabled]="confirmOff() || prompting() ? 'true' : null" [attr.aria-describedby]="confirmOff()" [gwMenuTrigger]="addMember"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add member<span class="gw-sr-only"> to {{ t.name }}</span></button>
                                     <div class="gw-menu gw-menu--right" gwMenu #addMember="gwMenu" [id]="'tm-team-' + t.id + '-add'" role="menu" [attr.aria-label]="'Members to add to ' + t.name" hidden>
                                       @for (m of rest; track m.person.id) {
                                         <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="addToTeam(t, m.person.id)"><span class="gw-menu__label">{{ m.person.name || m.person.email }}</span></button>
@@ -996,7 +996,7 @@
                     <p class="gw-card__description">People who sign in with these work domains or Microsoft tenants. Everyone else is marked External wherever they appear.</p>
                   </div>
                   @if (admin()) {
-                    <div class="gw-card__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="adminOff() || busy() ? 'true' : null" [attr.aria-describedby]="adminOff()" (click)="bindSource(o)"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add my account's domain</button></div>
+                    <div class="gw-card__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="confirmOff() || busy() || prompting() ? 'true' : null" [attr.aria-describedby]="confirmOff()" (click)="bindSource(o)"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add my account's domain</button></div>
                   }
                 </header>
                 <div class="gw-card__body gw-stack">
@@ -1009,7 +1009,9 @@
                   }
                   @if (admin()) {
                     <div class="gw-switch">
-                      <input class="gw-switch__input" type="checkbox" role="switch" id="tm-external" [checked]="o.allowExternal" [disabled]="!!adminOff()" [attr.aria-describedby]="ids('tm-external-hint', adminOff())" (change)="setExternal(o, checked($event), $any($event.target))">
+                      <!-- Turning it on lets people from outside in, which the desktop confirms; turning it off is the page's. -->
+                      @let externalLocked = o.allowExternal ? adminOff() : confirmOff();
+                      <input class="gw-switch__input" type="checkbox" role="switch" id="tm-external" [checked]="o.allowExternal" [disabled]="!!externalLocked || prompting()" [attr.aria-describedby]="ids('tm-external-hint', externalLocked)" (change)="setExternal(o, checked($event), $any($event.target))">
                       <span class="gw-switch__control" aria-hidden="true"></span>
                       <label class="gw-switch__label" for="tm-external">Allow external members</label>
                       <p class="gw-switch__hint" id="tm-external-hint">Admins may invite addresses outside these domains. Production endpoints are never shared with them.</p>
