@@ -1,549 +1,1076 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
-import { Router } from '@angular/router';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
 import { EndpointSummary, EndpointsApi, ToolGroup } from '../../core/api/endpoints.api';
 import {
-  JoinRequest,
+  InboxJoin,
+  InboxProxyAsk,
   Org,
   OrgInvitation,
+  OrgMember,
   OrgProxy,
+  OrgTeam,
   ProxyRole,
   RelayedSession,
   Share,
+  ShareGrant,
   ShareRequest,
   TeamDevice,
   TeamsApi,
   WindowRequest,
 } from '../../core/api/teams.api';
-import { DesktopBridge } from '../../core/desktop/desktop-bridge';
-import { EventStream } from '../../core/events/event-stream';
-import { TeamsStore, initials } from '../../core/stores/teams.store';
+import { DesktopBridge, TeamAction } from '../../core/desktop/desktop-bridge';
+import { TeamsStore, initials, providerName } from '../../core/stores/teams.store';
+import { TimeService } from '../../core/time/time.service';
+import { GwCopy } from '../../kit/copy';
+import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
-
-export type TeamsTab = 'orgs' | 'shares' | 'account';
+import { GwMenu, GwMenuTrigger } from '../../kit/menu';
+import { GwTabs } from '../../kit/tabs';
+import { ToastService } from '../../kit/toast.service';
 
 /** Where people ask for more members until organizations can subscribe (docs/teams.md §6). */
 export const SUPPORT = 'support@gaterook.com';
 
-const PROVIDER_LABELS: Readonly<Record<string, string>> = {
-  google: 'Continue with Google',
-  entra: 'Continue with Microsoft',
-  test: 'Continue with the test provider',
-};
+/** What teammates may do with a shared endpoint: its reads, its reads and changes, or tools chosen one by one. */
+export type SharePreset = 'read' | 'all' | 'custom';
 
-/** One tool a share can offer: a connection's tool and the most a teammate's call of it may run in. */
-interface Offerable {
+/** A tool a share can offer: a connection's tool, how it runs on this computer, and how it would for teammates. */
+export interface Offerable {
   readonly connection: string;
   readonly tool: string;
+  /** The tool's own mode on the endpoint: `READ_ONLY`, `APPROVAL` or `BYPASS`. */
   readonly mode: string;
-  selected: boolean;
-  ceiling: string;
+  /** Whether the tool may run in Read only at all (a tool that only changes data can't). */
+  readonly readOnly: boolean;
+  /**
+   * Whether the tool can change data at all: everything but a tool that declares it only reads, where that
+   * declaration is GateRook's own or was confirmed. In Read only such a tool's changes wait for approval; when a
+   * share leaves approvals to the recipient they run.
+   */
+  readonly changes: boolean;
+  /**
+   * How it runs for teammates: `OFF` (not shared), or the most a teammate's call may run in: `READ_ONLY` (reads run,
+   * changes wait for approval), `APPROVAL` (every call waits) or `BYPASS` (nothing waits; never in production).
+   */
+  readonly ceiling: string;
+}
+
+/** How much a mode lets run without a person: Off nothing, Approval nothing unasked, Read only reads, Bypass all. */
+const LOOSENESS: Readonly<Record<string, number>> = { OFF: 0, APPROVAL: 1, READ_ONLY: 2, BYPASS: 3 };
+
+/** Whether a share may give `ceiling` to a tool: never looser than the tool is on this computer. */
+export function ceilingAllowed(row: Offerable, ceiling: string, prod: boolean): boolean {
+  if (ceiling === 'BYPASS' && prod) return false;
+  if (ceiling === 'READ_ONLY' && !row.readOnly) return false;
+  return (LOOSENESS[ceiling] ?? 9) <= (LOOSENESS[row.mode] ?? 0);
+}
+
+/** A question the page asks before something that can't be taken back, or that widens what others can do. */
+interface Confirmation {
+  readonly tone: 'danger' | 'warning';
+  readonly icon: string;
+  readonly title: string;
+  readonly description: string;
+  readonly action: string;
+  readonly run: () => Promise<void>;
+}
+
+const ACCESS_ENDS: readonly { readonly value: string; readonly label: string; readonly days: number }[] = [
+  { value: '7', label: 'In 1 week', days: 7 },
+  { value: '30', label: 'In 1 month', days: 30 },
+  { value: '90', label: 'In 3 months', days: 90 },
+  { value: '365', label: 'In 1 year', days: 365 },
+];
+
+/** Whether `address` looks like an email address: one `@`, something on both sides, a dot in the domain. */
+export function looksLikeAddress(address: string): boolean {
+  return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address);
 }
 
 /**
- * GateRook Teams (docs/teams.md): signing in, the companies and groups the person belongs to and administers (members
- * and roles, invitations up to the organization's member limit, teams, domains, external members, join requests), the
- * endpoints shared from this computer (requests verified here, approvals after the person verifies themself, access
- * windows, pause, revoke), and the account's devices.
+ * The tools a preset offers, each with the ceiling teammates' calls run under: `read` the endpoint's Read only
+ * tools; `all` every tool that is on, where anything that isn't Read only waits for approval; `custom` the rows as
+ * the person set them.
+ */
+export function offer(rows: readonly Offerable[], preset: SharePreset): Offerable[] {
+  if (preset === 'custom') return [...rows];
+  return rows.map((r) => {
+    const reads = r.mode === 'READ_ONLY';
+    return { ...r, ceiling: reads ? 'READ_ONLY' : preset === 'all' ? 'APPROVAL' : 'OFF' };
+  });
+}
+
+/** The addresses in what a person typed or pasted: separated by spaces, commas or semicolons, once each. */
+export function addresses(text: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of text.split(/[\s,;]+/)) {
+    const a = raw.trim().replace(/^<|>$/g, '');
+    const key = a.toLowerCase();
+    if (a.length > 0 && !seen.has(key)) {
+      seen.add(key);
+      out.push(a);
+    }
+  }
+  return out;
+}
+
+/** The part of an address after `@`, lowercased, or `''`. */
+export function domainOf(address: string | null | undefined): string {
+  const at = address ? address.lastIndexOf('@') : -1;
+  return at >= 0 ? address!.slice(at + 1).toLowerCase() : '';
+}
+
+/**
+ * Teams (docs/teams.md): signing in to GateRook Teams, what waits for the person's decision, the endpoints shared
+ * from this computer, the companies and groups the person belongs to and administers, and the account's devices.
+ *
+ * What gives someone access or widens it (approving a request, accepting a proxy role, loosening a share, sharing
+ * more tools) is confirmed in the desktop app: main shows the core's description in the operating system's
+ * verification prompt. The page only names the action. What narrows (deny, pause, revoke, make a share stricter)
+ * happens here directly.
  */
 @Component({
   selector: 'gw-teams-page',
-  imports: [GwIcon],
+  imports: [RouterLink, GwIcon, GwTabs, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwCopy],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page' },
   templateUrl: './teams.page.html',
 })
 export class TeamsPage {
-  /** Route parameter `tab`: `orgs` (default), `shares` or `account`. */
-  readonly tab = input<string | null>(null);
-  /** Route parameter `org`: the organization open on the Organizations tab. */
+  /** Query parameter `org`: the company or group open on the People tab. */
   readonly org = input<string | null>(null);
+  /** Query parameter `share`: an endpoint to share right away (from an endpoint's menu). */
+  readonly share = input<string | null>(null);
 
   protected readonly teams = inject(TeamsStore);
   private readonly api = inject(TeamsApi);
   private readonly endpointsApi = inject(EndpointsApi);
   private readonly desktop = inject(DesktopBridge);
   private readonly router = inject(Router);
-  private readonly events = inject(EventStream);
+  private readonly route = inject(ActivatedRoute);
+  private readonly toasts = inject(ToastService);
+  protected readonly time = inject(TimeService);
 
   protected readonly support = SUPPORT;
-  protected readonly current = computed<TeamsTab>(() => {
-    const t = this.tab();
-    return t === 'shares' || t === 'account' ? t : 'orgs';
-  });
+  protected readonly accessEnds = ACCESS_ENDS;
+  protected readonly providerName = providerName;
 
+  private readonly shareDialog = viewChild<GwDialog>('shareDialog');
+  private readonly inviteDialog = viewChild<GwDialog>('inviteDialog');
+  private readonly orgDialog = viewChild<GwDialog>('orgDialog');
+  private readonly teamDialog = viewChild<GwDialog>('teamDialog');
+  private readonly proxyDialog = viewChild<GwDialog>('proxyDialog');
+  private readonly confirmDialog = viewChild<GwDialog>('confirmDialog');
+
+  // What the page shows.
   protected readonly orgs = signal<Org[]>([]);
-  protected readonly invitations = signal<OrgInvitation[]>([]);
-  protected readonly selected = signal<Org | null>(null);
-  protected readonly joinRequests = signal<JoinRequest[]>([]);
-  protected readonly shares = signal<Share[]>([]);
-  protected readonly requests = signal<Record<string, ShareRequest[]>>({});
-  protected readonly windowRequests = signal<WindowRequest[]>([]);
-  protected readonly devices = signal<TeamDevice[]>([]);
+  protected readonly open = signal<Org | null>(null);
   protected readonly proxies = signal<OrgProxy[]>([]);
+  protected readonly shares = signal<Share[]>([]);
+  protected readonly endpoints = signal<EndpointSummary[]>([]);
+  protected readonly devices = signal<TeamDevice[]>([]);
   protected readonly proxyRoles = signal<ProxyRole[]>([]);
   protected readonly relayed = signal<RelayedSession[]>([]);
-  protected readonly proxyMember = signal('');
-  protected readonly proxyKind = signal<'relay' | 'serve' | 'both'>('relay');
-  protected readonly endpoints = signal<EndpointSummary[]>([]);
-  protected readonly offerable = signal<Offerable[]>([]);
-  protected readonly busy = signal(false);
+  protected readonly loaded = signal(false);
+  protected readonly busy = signal<string | null>(null);
+  /** A confirmation is open in the desktop's prompt: nothing else that gives access starts meanwhile. */
+  protected readonly prompting = signal(false);
   protected readonly problem = signal<string | null>(null);
-  protected readonly notice = signal<string | null>(null);
+  /** Counts the accounts this page has shown: what a request of an earlier one answers is dropped. */
+  private generation = 0;
+  private orgRequest = 0;
+  private toolsRequest = 0;
+  private shareOrgRequest = 0;
 
-  // New organization.
+  // The dialogs' fields.
   protected readonly newOrgName = signal('');
-  protected readonly newOrgKind = signal<'company' | 'group'>('company');
-  // Invitations and teams of the open organization.
-  protected readonly inviteAddresses = signal('');
+  protected readonly newOrgKind = signal<'company' | 'group'>('group');
+  protected readonly inviteText = signal('');
   protected readonly inviteRole = signal<'member' | 'admin'>('member');
   protected readonly newTeamName = signal('');
-  // New share.
-  protected readonly sharing = signal(false);
+  protected readonly proxyMember = signal('');
+  protected readonly proxyKind = signal<'relay' | 'serve' | 'both'>('relay');
+  protected readonly dialogError = signal<string | null>(null);
+  protected readonly confirming = signal<Confirmation | null>(null);
+
+  // Share an endpoint.
+  protected readonly shareEndpoint = signal('');
   protected readonly shareOrg = signal('');
   protected readonly shareTeam = signal('');
-  protected readonly shareEndpoint = signal('');
+  protected readonly sharePeople = signal('');
+  protected readonly sharePreset = signal<SharePreset>('read');
+  protected readonly shareRows = signal<Offerable[]>([]);
+  protected readonly shareApprovals = signal<'host' | 'recipient'>('host');
+  protected readonly shareAsk = signal(false);
+  protected readonly shareAuto = signal(true);
   protected readonly shareTitle = signal('');
-  protected readonly shareMode = signal<'remote' | 'copy'>('remote');
-  protected readonly shareAccess = signal<'anytime' | 'ask'>('anytime');
-  protected readonly shareUpdates = signal<'auto' | 'confirm'>('auto');
-  protected readonly shareInvitees = signal('');
-  protected readonly shareExternal = signal('');
+  protected readonly shareEnds = signal('90');
+  protected readonly shareTried = signal(false);
+  protected readonly toolsLoading = signal(false);
+  protected readonly toolsError = signal<string | null>(null);
+  /** The chosen company or group as the Team Service describes it now: its teams, domains and external rule. */
+  protected readonly shareOrgInfo = signal<Org | null>(null);
+  /** The person's own answer to "may people outside my organization accept"; null: as the addresses suggest. */
+  protected readonly shareOutsideChoice = signal<boolean | null>(null);
 
+  protected readonly myOrgs = computed(() => this.orgs().filter((o) => o.role !== null));
+  protected readonly joinable = computed(() => this.orgs().filter((o) => o.role === null));
   protected readonly admin = computed(() => {
-    const role = this.selected()?.role;
+    const role = this.open()?.role;
     return role === 'owner' || role === 'admin';
   });
   protected readonly atLimit = computed(() => {
-    const o = this.selected();
+    const o = this.open();
     return !!o && o.memberCount >= o.memberLimit;
   });
-  protected readonly limitPercent = computed(() => {
-    const o = this.selected();
-    return o ? Math.min(100, Math.round((o.memberCount / Math.max(1, o.memberLimit)) * 100)) : 0;
-  });
-  protected readonly myOrgs = computed(() => this.orgs().filter((o) => o.role !== null));
-  /** A proxy role an admin asked this person for in the open organization, waiting for them. */
-  protected readonly myDesignation = computed(() => {
-    const me = this.teams.account()?.id;
-    return this.proxies().find((p) => p.account === me && p.state === 'designated') ?? null;
-  });
-  protected readonly joinable = computed(() => this.orgs().filter((o) => o.role === null));
+  protected readonly canConfirm = computed(() => this.desktop.confirmsTeamActions);
+  /** The account whose things the page shows: its id, or null when nobody is signed in. A value, not an object. */
+  private readonly shownAccount = computed(() => (this.teams.signedIn() ? (this.teams.account()?.id ?? '') : null));
+  protected readonly inbox = computed(() => this.teams.inbox());
+  /** Requests the person can approve. */
+  protected readonly approvable = computed(() => (this.inbox()?.requests ?? []).filter((r) => !r.problem));
+  /** Requests that don't verify or weren't invited: they can only be declined, and come last. */
+  protected readonly unapprovable = computed(() => (this.inbox()?.requests ?? []).filter((r) => !!r.problem));
+  protected readonly waitingCount = computed(() => this.teams.waiting());
+  protected readonly liveShares = computed(() => this.shares().filter((s) => s.state !== 'revoked'));
+  protected readonly endedShares = computed(() => this.shares().filter((s) => s.state === 'revoked'));
+
   protected readonly shareEnv = computed(() => this.endpoints().find((e) => e.slug === this.shareEndpoint())?.env ?? null);
+  protected readonly shareProd = computed(() => this.shareEnv() === 'prod');
+  /** The chosen organization: as it was read for this dialog, or as the list has it meanwhile. */
+  protected readonly shareIn = computed(() => {
+    const info = this.shareOrgInfo();
+    return info && info.id === this.shareOrg() ? info : (this.orgs().find((o) => o.id === this.shareOrg()) ?? null);
+  });
+  protected readonly shareTeams = computed(() => this.shareIn()?.teams ?? []);
+  protected readonly offered = computed(() => offer(this.shareRows(), this.sharePreset()));
+  protected readonly offeredCount = computed(() => this.offered().filter((r) => r.ceiling !== 'OFF').length);
+  /** Shared tools that can change data at all, whatever mode they are in. */
+  protected readonly changingCount = computed(() => this.offered().filter((r) => r.ceiling !== 'OFF' && r.changes).length);
+  protected readonly shareAddresses = computed(() => addresses(this.sharePeople()));
+  /**
+   * Whether the person's account has a work domain or tenant of its own. A personal account has none: for it
+   * nobody is inside, so everyone it shares with counts as outside its organization.
+   */
+  protected readonly personal = computed(() => !this.teams.account()?.organization);
+  /**
+   * The invited addresses that look like they are outside the person's own organization: every address for a
+   * personal account, otherwise those on another domain than the person's own. The core decides for real when
+   * someone asks, by what their identity provider says; this only pre-sets the choice below and names who it is
+   * about.
+   */
+  protected readonly outside = computed(() => {
+    const list = this.shareAddresses().filter(looksLikeAddress);
+    if (this.personal()) return list;
+    const mine = domainOf(this.teams.account()?.email);
+    return list.filter((a) => !mine || domainOf(a) !== mine);
+  });
+  /**
+   * Whether people outside the person's own organization may accept this share. Never in production; always for a
+   * personal account (nobody else could accept); otherwise the person's choice, pre-set by the addresses.
+   */
+  protected readonly shareOutside = computed(() => {
+    if (this.shareProd()) return false;
+    if (this.personal()) return true;
+    return this.shareOutsideChoice() ?? this.outside().length > 0;
+  });
+  protected readonly shareErrors = computed(() => {
+    const errors: { endpoint?: string; org?: string; people?: string; tools?: string } = {};
+    if (!this.shareEndpoint()) errors.endpoint = 'Choose the endpoint to share.';
+    else if (this.shareProd() && this.personal()) errors.endpoint = 'Production endpoints are shared only with people of your own work domain or tenant, and you are signed in with a personal account.';
+    if (!this.shareOrg()) errors.org = 'Choose the company or group to share in.';
+    const list = this.shareAddresses();
+    const bad = list.find((a) => !looksLikeAddress(a));
+    const org = this.shareIn();
+    if (list.length === 0) errors.people = 'Enter at least one email address.';
+    else if (bad) errors.people = `“${bad}” isn’t an email address.`;
+    else if (this.shareOutside() && org?.kind === 'company' && !org.allowExternal) {
+      errors.people = `${org.name} doesn’t allow people outside its domains. An admin turns on Allow external members under People, or share with people inside only.`;
+    }
+    if (this.shareEndpoint()) {
+      if (this.toolsLoading()) errors.tools = 'Wait until the endpoint’s tools are loaded.';
+      else if (this.toolsError()) errors.tools = 'The endpoint’s tools didn’t load. Choose the endpoint again.';
+      else if (this.offeredCount() === 0) errors.tools = this.shareRows().length === 0 ? 'This endpoint has no tools that are on.' : 'Choose at least one tool.';
+    }
+    return errors;
+  });
+  protected readonly shareValid = computed(() => Object.keys(this.shareErrors()).length === 0);
 
   constructor() {
     effect(() => {
-      const signedIn = this.teams.signedIn();
-      const tab = this.current();
+      // Another account, or none: nothing of the one before stays on the page, and its late answers are dropped.
+      const account = this.shownAccount();
       untracked(() => {
-        if (signedIn) void this.load(tab);
+        this.generation++;
+        this.orgs.set([]);
+        this.open.set(null);
+        this.proxies.set([]);
+        this.shares.set([]);
+        this.devices.set([]);
+        this.proxyRoles.set([]);
+        this.relayed.set([]);
+        this.loaded.set(false);
+        this.problem.set(null);
+        if (account !== null) void this.load(false);
+      });
+    });
+    effect(() => {
+      // Whenever what waits was read again (every two minutes, and after each decision), who is connected and whose
+      // access is open is read with it: the share cards show the present, not the moment the page was opened.
+      const inbox = this.teams.inbox();
+      untracked(() => {
+        if (inbox && this.loaded()) void this.reloadShares().catch(() => undefined);
       });
     });
     effect(() => {
       const id = this.org();
-      const list = this.orgs();
+      const list = this.myOrgs();
       untracked(() => {
-        const open = id ? list.find((o) => o.id === id) : null;
-        if (open && open.role !== null) void this.open(open.id);
-        else if (!id) this.selected.set(null);
+        const wanted = list.find((o) => o.id === id) ?? list.find((o) => o.id === this.open()?.id) ?? list[0] ?? null;
+        if (wanted && wanted.id !== this.open()?.id) void this.openOrg(wanted.id);
+        else if (!wanted) this.open.set(null);
       });
     });
-    this.events.on('team.window-request', () => void this.loadShares());
-  }
-
-  protected label(provider: string): string {
-    return PROVIDER_LABELS[provider] ?? 'Continue with ' + provider;
-  }
-
-  protected initialsOf(name: string, email: string): string {
-    return initials(name || email);
-  }
-
-  protected go(tab: TeamsTab, org: string | null = null): void {
-    void this.router.navigate(['/teams'], { queryParams: { tab: tab === 'orgs' ? null : tab, org } });
+    effect(() => {
+      const slug = this.share();
+      const ready = this.loaded();
+      untracked(() => {
+        if (slug && ready && this.teams.signedIn()) this.startShare(slug);
+      });
+    });
   }
 
   // ── Loading ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-  private async load(tab: TeamsTab): Promise<void> {
-    if (tab === 'orgs') await this.loadOrgs();
-    else if (tab === 'shares') await Promise.all([this.loadShares(), this.loadOrgs(), this.loadEndpoints()]);
-    else await this.run(async () => {
-      const [devices, roles, relayed] = await Promise.all([this.api.devices(), this.api.proxyRoles(),
-        this.api.relays()]);
-      this.devices.set(devices);
-      this.proxyRoles.set(roles);
-      this.relayed.set(relayed);
-    });
-  }
-
-  private async loadOrgs(): Promise<void> {
-    await this.run(async () => {
-      const [orgs, invitations] = await Promise.all([this.api.orgs(), this.api.invitations()]);
-      this.orgs.set(orgs);
-      this.invitations.set(invitations);
-    });
-  }
-
-  private async open(id: string): Promise<void> {
-    await this.run(async () => {
-      const org = await this.api.org(id);
-      this.selected.set(org);
-      this.joinRequests.set(org.role === 'owner' || org.role === 'admin' ? await this.api.joinRequests(id) : []);
+  /**
+   * Everything the page shows; each part fails by itself. `status`: also who is signed in, so that Reload finds a
+   * session that ended meanwhile (the page then shows the sign-in instead of an error it can't act on).
+   */
+  protected async load(status = true): Promise<void> {
+    const generation = this.generation;
+    this.problem.set(null);
+    if (status) {
+      await this.teams.refresh();
+      if (generation !== this.generation || !this.teams.signedIn()) return;
+    }
+    const failed: string[] = [];
+    const part = async <T>(read: () => Promise<T>, show: (value: T) => void): Promise<void> => {
       try {
-        this.proxies.set(await this.api.proxies(id));
-      } catch {
-        // A Team Service without proxies yet: the section stays empty.
-        this.proxies.set([]);
+        const value = await read();
+        if (generation === this.generation) show(value);
+      } catch (e) {
+        failed.push(text(e));
       }
-    });
+    };
+    await Promise.all([
+      part(() => this.api.orgs(), (v) => this.orgs.set(v)),
+      part(() => this.api.shares(), (v) => this.shares.set(v)),
+      part(() => this.endpointsApi.list(), (v) => this.endpoints.set(v)),
+      part(() => this.api.devices(), (v) => this.devices.set(v)),
+      part(() => this.api.proxyRoles(), (v) => this.proxyRoles.set(v)),
+      part(() => this.api.relays(), (v) => this.relayed.set(v)),
+      this.teams.refreshInbox(true),
+    ]);
+    if (generation !== this.generation) return;
+    if (failed.length > 0) this.problem.set(failed[0]);
+    this.loaded.set(true);
   }
 
-  // ── Proxies ──────────────────────────────────────────────────────────────────────────────────────────────────
-
-  protected async designate(): Promise<void> {
-    const o = this.selected();
-    const account = this.proxyMember();
-    if (!o || !account) return;
-    const kind = this.proxyKind();
-    const roles = kind === 'both' ? ['relay', 'serve'] : [kind];
-    await this.run(async () => {
-      await this.api.designate(o.id, account, roles);
-      this.notice.set('Designated. The member accepts the role on their computer.');
-      await this.open(o.id);
-    });
+  private async openOrg(id: string): Promise<void> {
+    // The organization asked for last is the one shown, whichever answer arrives last.
+    const request = ++this.orgRequest;
+    const generation = this.generation;
+    const current = (): boolean => request === this.orgRequest && generation === this.generation;
+    try {
+      const org = await this.api.org(id);
+      if (!current()) return;
+      this.open.set(org);
+      let proxies: OrgProxy[] = [];
+      try {
+        proxies = await this.api.proxies(id);
+      } catch {
+        // The relays table says so by being empty; the rest of the organization is shown.
+      }
+      if (current()) this.proxies.set(proxies);
+    } catch (e) {
+      if (current()) this.problem.set(text(e));
+    }
   }
 
-  protected async withdrawProxy(account: string): Promise<void> {
-    const o = this.selected();
-    if (!o) return;
-    await this.run(async () => {
-      await this.api.withdrawProxy(o.id, account);
-      await this.open(o.id);
-    });
+  private async reloadOrgs(): Promise<void> {
+    this.orgs.set(await this.api.orgs());
+    const id = this.open()?.id;
+    if (id && this.myOrgs().some((o) => o.id === id)) await this.openOrg(id);
   }
 
-  protected async acceptProxy(): Promise<void> {
-    const o = this.selected();
-    if (!o) return;
-    await this.run(async () => {
-      await this.desktop.acceptProxyRole(o.id, o.name);
-      this.notice.set(`This computer is now a proxy of ${o.name}. Stop any time on the Account tab.`);
-      await this.open(o.id);
-    });
+  private async reloadShares(): Promise<void> {
+    const generation = this.generation;
+    const shares = await this.api.shares();
+    if (generation === this.generation) this.shares.set(shares);
   }
 
-  protected async stopProxy(org: string): Promise<void> {
-    await this.run(async () => {
-      await this.api.stopProxy(org);
-      this.proxyRoles.set(await this.api.proxyRoles());
-      this.relayed.set(await this.api.relays());
-    });
+  // ── Words ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  protected initialsOf(name: string | null, email: string | null): string {
+    return initials(name || email || '');
   }
 
   protected orgName(id: string): string {
-    return this.orgs().find((o) => o.id === id)?.name ?? id;
+    return this.orgs().find((o) => o.id === id)?.name ?? 'an organization';
+  }
+
+  protected teamName(org: string, team: string | null): string | null {
+    return team ? (this.orgs().find((o) => o.id === org)?.teams.find((t) => t.id === team)?.name ?? null) : null;
   }
 
   protected roleWords(roles: readonly string[]): string {
-    return roles.map((r) => r === 'relay' ? 'relay' : 'serving proxy').join(' and ');
+    const relay = roles.includes('relay');
+    const serve = roles.includes('serve');
+    return relay && serve ? 'relay and serve shared endpoints' : serve ? 'serve shared endpoints' : 'relay encrypted sessions';
   }
 
-  private async loadShares(): Promise<void> {
-    await this.run(async () => {
-      const [shares, windows] = await Promise.all([this.api.shares(), this.api.windowRequests()]);
-      this.shares.set(shares);
-      this.windowRequests.set(windows);
+  protected roleLabel(role: string): string {
+    return role === 'owner' ? 'Owner' : role === 'admin' ? 'Admin' : 'Member';
+  }
+
+  protected kindLabel(kind: string): string {
+    return kind === 'company' ? 'Company' : 'Group';
+  }
+
+  protected people(n: number): string {
+    return n === 1 ? '1 person' : `${n} people`;
+  }
+
+  protected shareStatus(s: Share): { tone: string; text: string } {
+    if (s.state === 'revoked') return { tone: 'neutral', text: 'Revoked' };
+    if (Date.parse(s.expiresAt) <= this.time.minute()) return { tone: 'neutral', text: 'Ended' };
+    if (s.state === 'paused') return { tone: 'warning', text: 'Paused' };
+    return { tone: 'success', text: 'Sharing' };
+  }
+
+  protected grantStatus(s: Share, g: ShareGrant): { tone: string; text: string } {
+    if (g.state !== 'live') return { tone: 'neutral', text: 'Revoked' };
+    if (g.sessions > 0) return { tone: 'success', text: 'Connected now' };
+    if (s.access === 'ask') return g.windowOpen ? { tone: 'info', text: g.windowUntil ? `Open until ${this.time.clock(g.windowUntil)}` : 'Open until you close it' } : { tone: 'neutral', text: 'Asks before each use' };
+    return { tone: 'neutral', text: 'Has access' };
+  }
+
+  /** When sharing stops unless the person signs in again: "in 5 h", "tomorrow", or "soon" once it is due. */
+  protected stopsWhen(deadline: string): string {
+    return Date.parse(deadline) > this.time.now() ? this.time.relative(deadline) : 'soon';
+  }
+
+  protected liveGrants(s: Share): ShareGrant[] {
+    return s.grants.filter((g) => g.state === 'live');
+  }
+
+  protected modeLabel(mode: string): string {
+    return mode === 'READ_ONLY' ? 'Read only' : mode === 'APPROVAL' ? 'Approval' : mode === 'BYPASS' ? 'Bypass' : 'Off';
+  }
+
+  protected modeClass(mode: string): string {
+    return mode === 'READ_ONLY' ? 'gw-mode--read' : mode === 'APPROVAL' ? 'gw-mode--approval' : mode === 'BYPASS' ? 'gw-mode--bypass' : 'gw-mode--off';
+  }
+
+  protected memberTeams(o: Org, m: OrgMember): OrgTeam[] {
+    return o.teams.filter((t) => t.members.some((x) => x.person.id === m.person.id));
+  }
+
+  protected outsiders(t: OrgTeam, o: Org): OrgMember[] {
+    return o.members.filter((m) => !t.members.some((x) => x.person.id === m.person.id));
+  }
+
+  protected readonly notWithdrawn = (p: OrgProxy): boolean => p.state !== 'withdrawn';
+
+  protected proxyOf(account: string): OrgProxy | null {
+    return this.proxies().find((p) => p.account === account && p.state !== 'withdrawn') ?? null;
+  }
+
+  // ── Tabs ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Mirrors the selected tab in the URL's fragment, so a link opens it (`/teams#people`). */
+  protected onTab(tab: string): void {
+    void this.router.navigate([], { relativeTo: this.route, fragment: tab.replace(/^teams-tab-/, ''), queryParamsHandling: 'preserve', replaceUrl: true });
+  }
+
+  protected pickOrg(id: string): void {
+    void this.router.navigate([], { relativeTo: this.route, queryParams: { org: id }, queryParamsHandling: 'merge', fragment: 'people', replaceUrl: true });
+  }
+
+  // ── What waits ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  protected approve(r: ShareRequest): Promise<void> {
+    return this.confirmed({ kind: 'approve-request', share: r.share, request: r.id }, async () => {
+      this.toasts.show({ tone: 'success', title: `${r.email ?? 'They'} can use “${r.title}”`, body: 'Their calls run through this computer. Revoke their access at any time under Shared.' });
+      await this.reloadShares();
     });
   }
 
-  private async loadEndpoints(): Promise<void> {
-    await this.run(async () => this.endpoints.set(await this.endpointsApi.list()));
+  /** The person behind a request to use a share now, as the share's own record of them says. */
+  protected windowGrant(w: WindowRequest): ShareGrant | null {
+    return this.shares().find((s) => s.id === w.share)?.grants.find((g) => g.id === w.grant) ?? null;
   }
 
-  // ── Organizations ────────────────────────────────────────────────────────────────────────────────────────────
-
-  protected async createOrg(): Promise<void> {
-    await this.run(async () => {
-      const org = await this.api.createOrg(this.newOrgName().trim(), this.newOrgKind());
-      this.newOrgName.set('');
-      await this.loadOrgs();
-      this.go('orgs', org.id);
+  protected deny(r: ShareRequest): Promise<void> {
+    return this.act('deny', async () => {
+      await this.api.deny(r.id);
+      await this.teams.refreshInbox(true);
     });
   }
 
-  protected async accept(i: OrgInvitation): Promise<void> {
-    await this.run(async () => {
+  /** Opens access for one use of an "ask me each time" share: it gives access, so the desktop confirms it. */
+  protected allow(w: WindowRequest, duration: '1h' | '8h' | 'forever'): Promise<void> {
+    return this.confirmed({ kind: 'open-window', grant: w.grant, duration }, () => this.reloadShares());
+  }
+
+  protected refuse(w: WindowRequest): Promise<void> {
+    return this.act('window', async () => {
+      await this.api.closeWindow(w.grant);
+      await Promise.all([this.reloadShares(), this.teams.refreshInbox(true)]);
+    });
+  }
+
+  protected join(i: OrgInvitation): Promise<void> {
+    return this.act('invitation', async () => {
       const org = await this.api.acceptInvitation(i.id);
-      await this.loadOrgs();
-      this.go('orgs', org.id);
+      await Promise.all([this.reloadOrgs(), this.teams.refreshInbox(true)]);
+      this.toasts.show({ tone: 'success', title: `You joined ${org.name}` });
+      this.pickOrg(org.id);
     });
   }
 
-  protected async decline(i: OrgInvitation): Promise<void> {
-    await this.run(async () => {
+  protected decline(i: OrgInvitation): Promise<void> {
+    return this.act('invitation', async () => {
       await this.api.declineInvitation(i.id);
-      await this.loadOrgs();
+      await this.teams.refreshInbox(true);
     });
   }
 
-  protected async askToJoin(o: Org): Promise<void> {
-    await this.run(async () => {
-      await this.api.askToJoin(o.id);
-      this.notice.set(`You asked to join ${o.name}. Its admins decide.`);
+  protected decideJoin(j: InboxJoin, approve: boolean): Promise<void> {
+    return this.act('join', async () => {
+      await this.api.decide(j.id, approve);
+      await Promise.all([this.reloadOrgs(), this.teams.refreshInbox(true)]);
     });
   }
 
-  protected async invite(): Promise<void> {
-    const o = this.selected();
-    if (!o) return;
-    const addresses = this.inviteAddresses().split(/[\s,;]+/).map((a) => a.trim()).filter((a) => a.length > 0);
-    await this.run(async () => {
-      await this.api.invite(o.id, addresses, this.inviteRole());
-      this.inviteAddresses.set('');
-      this.notice.set(addresses.length === 1 ? `Invited ${addresses[0]}.` : `Invited ${addresses.length} people.`);
-      await this.open(o.id);
+  protected acceptProxy(p: InboxProxyAsk): Promise<void> {
+    return this.confirmed({ kind: 'accept-proxy', org: p.org }, async () => {
+      this.toasts.show({ tone: 'success', title: `This computer is a proxy of ${p.orgName}`, body: 'Stop at any time under Account.' });
+      this.proxyRoles.set(await this.api.proxyRoles());
     });
   }
 
-  protected async setRole(account: string, role: string): Promise<void> {
-    const o = this.selected();
-    if (!o) return;
-    await this.run(async () => {
-      await this.api.setRole(o.id, account, role);
-      await this.open(o.id);
-    });
-  }
-
-  protected async removeMember(account: string): Promise<void> {
-    const o = this.selected();
-    if (!o) return;
-    await this.run(async () => {
-      await this.api.removeMember(o.id, account);
-      await this.open(o.id);
-    });
-  }
-
-  protected async setExternal(allow: boolean): Promise<void> {
-    const o = this.selected();
-    if (!o) return;
-    await this.run(async () => this.selected.set(await this.api.setExternal(o, allow)));
-  }
-
-  protected async bindSource(): Promise<void> {
-    const o = this.selected();
-    if (!o) return;
-    await this.run(async () => {
-      await this.api.bindSource(o.id);
-      await this.open(o.id);
-    });
-  }
-
-  protected async decide(request: JoinRequest, approve: boolean): Promise<void> {
-    const o = this.selected();
-    if (!o) return;
-    await this.run(async () => {
-      await this.api.decide(request.id, approve);
-      await this.open(o.id);
-    });
-  }
-
-  protected async createTeam(): Promise<void> {
-    const o = this.selected();
-    if (!o) return;
-    await this.run(async () => {
-      await this.api.createTeam(o.id, this.newTeamName().trim());
-      this.newTeamName.set('');
-      await this.open(o.id);
-    });
-  }
-
-  protected async deleteTeam(team: string): Promise<void> {
-    const o = this.selected();
-    if (!o) return;
-    await this.run(async () => {
-      await this.api.deleteTeam(o.id, team);
-      await this.open(o.id);
-    });
-  }
-
-  protected async addToTeam(team: string, account: string): Promise<void> {
-    const o = this.selected();
-    if (!o || !account) return;
-    await this.run(async () => {
-      await this.api.setTeamMember(o.id, team, account, 'member');
-      await this.open(o.id);
-    });
-  }
-
-  protected async removeFromTeam(team: string, account: string): Promise<void> {
-    const o = this.selected();
-    if (!o) return;
-    await this.run(async () => {
-      await this.api.removeTeamMember(o.id, team, account);
-      await this.open(o.id);
-    });
-  }
-
-  protected async leave(): Promise<void> {
-    const o = this.selected();
-    if (!o) return;
-    await this.run(async () => {
-      await this.api.leave(o.id);
-      this.go('orgs');
-      await this.loadOrgs();
-    });
-  }
-
-  protected async deleteOrg(): Promise<void> {
-    const o = this.selected();
-    if (!o) return;
-    await this.run(async () => {
-      await this.api.deleteOrg(o.id);
-      this.go('orgs');
-      await this.loadOrgs();
+  protected declineProxy(p: InboxProxyAsk): Promise<void> {
+    const me = this.teams.account()?.id;
+    if (!me) return Promise.resolve();
+    return this.act('proxy', async () => {
+      await this.api.withdrawProxy(p.org, me);
+      await this.teams.refreshInbox(true);
     });
   }
 
   // ── Shares ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-  protected async pickEndpoint(slug: string): Promise<void> {
-    this.shareEndpoint.set(slug);
-    this.offerable.set([]);
-    if (!slug) return;
-    const env = this.endpoints().find((e) => e.slug === slug)?.env;
-    if (env === 'prod') {
-      this.shareMode.set('remote');
-      this.shareAccess.set('ask');
-      this.shareUpdates.set('confirm');
+  /** Opens Share an endpoint, with `slug` chosen when the page was opened for it. */
+  protected startShare(slug: string | null = null, opener?: HTMLElement | null): void {
+    const orgs = this.myOrgs();
+    this.dialogError.set(null);
+    this.shareTried.set(false);
+    this.sharePeople.set('');
+    this.sharePreset.set('read');
+    this.shareApprovals.set('host');
+    this.shareTitle.set('');
+    void this.pickShareOrg(orgs.find((o) => o.id === this.open()?.id)?.id ?? orgs[0]?.id ?? '');
+    const endpoints = this.endpoints();
+    const chosen = endpoints.find((e) => e.slug === slug)?.slug ?? (endpoints.length === 1 ? endpoints[0].slug : '');
+    this.shareRows.set([]);
+    this.shareEndpoint.set('');
+    void this.pickEndpoint(chosen);
+    this.shareDialog()?.open(opener);
+    if (slug) void this.router.navigate([], { relativeTo: this.route, queryParams: { share: null }, queryParamsHandling: 'merge', replaceUrl: true });
+  }
+
+  /**
+   * The company or group to share in: its teams, its domains and whether it lets external people in are read now,
+   * since the list of organizations doesn't carry all of them.
+   */
+  protected async pickShareOrg(id: string): Promise<void> {
+    const request = ++this.shareOrgRequest;
+    this.shareOrg.set(id);
+    this.shareTeam.set('');
+    this.shareOutsideChoice.set(null);
+    this.shareOrgInfo.set(null);
+    if (!id) return;
+    try {
+      const org = await this.api.org(id);
+      if (request === this.shareOrgRequest) this.shareOrgInfo.set(org);
+    } catch {
+      // What the list says about it stands; the core checks the share anyway.
     }
-    await this.run(async () => {
+  }
+
+  protected async pickEndpoint(slug: string): Promise<void> {
+    // The endpoint chosen last is the one whose tools show, whichever answer arrives last.
+    const request = ++this.toolsRequest;
+    this.shareEndpoint.set(slug);
+    this.shareRows.set([]);
+    this.toolsError.set(null);
+    if (!slug) {
+      this.toolsLoading.set(false);
+      return;
+    }
+    const prod = this.endpoints().find((e) => e.slug === slug)?.env === 'prod';
+    // In production the host always approves.
+    if (prod) this.shareApprovals.set('host');
+    this.shareAsk.set(prod);
+    this.shareAuto.set(!prod);
+    this.shareEnds.set(prod ? '30' : '90');
+    this.toolsLoading.set(true);
+    try {
       const groups: ToolGroup[] = await this.endpointsApi.tools(slug);
+      if (request !== this.toolsRequest) return;
       const rows: Offerable[] = [];
       for (const g of groups) {
         if (!g.connection) continue;
         for (const t of g.tools) {
           if (t.mode === 'OFF') continue;
-          rows.push({ connection: g.connection, tool: t.name, mode: t.mode, selected: t.mode === 'READ_ONLY',
-            ceiling: t.mode === 'READ_ONLY' ? 'READ_ONLY' : 'APPROVAL' });
+          // Only reading is taken on trust from GateRook's own tools, or once the person confirmed a declared one.
+          const onlyReads = t.annotations?.readOnlyHint === true && (t.declaredBy === null || t.readOnlyConfirmed);
+          rows.push({ connection: g.connection, tool: t.name, mode: t.mode, readOnly: t.readOnlyAllowed || t.mode === 'READ_ONLY', changes: !onlyReads, ceiling: t.mode === 'READ_ONLY' ? 'READ_ONLY' : 'OFF' });
         }
       }
-      this.offerable.set(rows);
-      if (!this.shareTitle()) this.shareTitle.set(slug);
-    });
+      this.shareRows.set(rows);
+    } catch (e) {
+      if (request === this.toolsRequest) this.toolsError.set(text(e));
+    } finally {
+      if (request === this.toolsRequest) this.toolsLoading.set(false);
+    }
   }
 
-  protected toggleTool(row: Offerable, selected: boolean): void {
-    this.offerable.update((rows) => rows.map((r) => r === row ? { ...r, selected } : r));
+  protected setPreset(preset: SharePreset): void {
+    // Choosing tools one by one starts from what the last preset offered.
+    if (preset === 'custom') this.shareRows.set(this.offered());
+    this.sharePreset.set(preset);
+  }
+
+  /** Whether the share may give `ceiling` to the tool: the picker disables what would be looser than its own mode. */
+  protected allows(row: Offerable, ceiling: string): boolean {
+    return ceilingAllowed(row, ceiling, this.shareProd());
   }
 
   protected setCeiling(row: Offerable, ceiling: string): void {
-    this.offerable.update((rows) => rows.map((r) => r === row ? { ...r, ceiling } : r));
+    this.shareRows.update((rows) => rows.map((r) => (r.connection === row.connection && r.tool === row.tool ? { ...r, ceiling } : r)));
   }
 
-  protected teamsOf(orgId: string): Org['teams'] {
-    return this.orgs().find((o) => o.id === orgId)?.teams ?? [];
-  }
-
-  protected async createShare(): Promise<void> {
-    const internal = this.shareInvitees().split(/[\s,;]+/).filter((a) => a.trim().length > 0)
-      .map((address) => ({ address: address.trim(), external: false }));
-    const external = this.shareExternal().split(/[\s,;]+/).filter((a) => a.trim().length > 0)
-      .map((address) => ({ address: address.trim(), external: true }));
-    const tools = this.offerable().filter((r) => r.selected)
-      .map((r) => ({ connection: r.connection, tool: r.tool, ceiling: r.ceiling }));
-    await this.run(async () => {
+  protected async createShare(event: Event): Promise<void> {
+    event.preventDefault();
+    this.shareTried.set(true);
+    if (!this.shareValid() || this.busy()) return;
+    // One answer for everyone named: whether people outside the person's own organization may accept. The core
+    // sorts each person by what their identity provider says when they ask, and the prompt says who is external.
+    const external = this.shareOutside();
+    const invitees = this.shareAddresses().map((address) => ({ address, external }));
+    const tools = this.offered().filter((r) => r.ceiling !== 'OFF').map((r) => ({ connection: r.connection, tool: r.tool, ceiling: r.ceiling }));
+    const days = ACCESS_ENDS.find((e) => e.value === this.shareEnds())?.days ?? 90;
+    const title = this.shareTitle().trim() || this.shareEndpoint();
+    this.dialogError.set(null);
+    this.busy.set('share');
+    try {
       await this.api.createShare({
-        endpoint: this.shareEndpoint(), org: this.shareOrg(), team: this.shareTeam() || null,
-        title: this.shareTitle().trim(), mode: this.shareMode(), invitees: [...internal, ...external], tools,
-        access: this.shareAccess(), updates: this.shareUpdates(), expiresAt: null,
+        endpoint: this.shareEndpoint(), org: this.shareOrg(), team: this.shareTeam() || null, title, mode: 'remote',
+        invitees, tools, access: this.shareAsk() ? 'ask' : 'anytime', updates: this.shareAuto() && !this.shareProd() ? 'auto' : 'confirm',
+        approvals: this.shareApprovals(), expiresAt: new Date(this.time.now() + days * 86_400_000).toISOString(),
       });
-      this.sharing.set(false);
-      this.shareInvitees.set('');
-      this.shareExternal.set('');
-      this.notice.set('Shared. The people you invited get an email; you approve each request here.');
-      await this.loadShares();
+      this.shareDialog()?.element.close();
+      this.toasts.show({ tone: 'success', title: `“${title}” is shared`, body: `${invitees.length === 1 ? invitees[0].address + ' gets' : 'The people you invited get'} an email. When they ask from their GateRook, you approve them here.` });
+      await this.reloadShares();
+    } catch (e) {
+      this.dialogError.set(text(e));
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
+  /** A switch of a share: towards stricter it changes here; towards looser the person confirms it in the desktop. */
+  protected async setShare(s: Share, setting: 'approvals' | 'access' | 'updates', on: boolean, input: HTMLInputElement): Promise<void> {
+    const value = setting === 'approvals' ? (on ? 'host' : 'recipient') : setting === 'access' ? (on ? 'ask' : 'anytime') : on ? 'auto' : 'confirm';
+    const stricter = value === 'host' || value === 'ask' || value === 'confirm';
+    try {
+      if (stricter) {
+        // The share as the core answers it is what shows, even when reading the list again fails.
+        await this.act('share', async () => this.showShare(await this.api.stricter(s.id, { [setting]: value })));
+      } else {
+        await this.confirmed({ kind: 'share-settings', share: s.id, [setting]: value } as TeamAction, async () => {
+          // It happened: the page says so at once, then reads the share as it is.
+          this.showShare({ ...(this.shares().find((x) => x.id === s.id) ?? s), [setting]: value } as Share);
+          await this.reloadShares();
+        });
+      }
+    } finally {
+      // The switch shows what the share is, whatever became of the change.
+      const now = this.shares().find((x) => x.id === s.id) ?? s;
+      input.checked = setting === 'approvals' ? now.approvals === 'host' : setting === 'access' ? now.access === 'ask' : now.updates === 'auto';
+    }
+  }
+
+  /** Puts one share, as the core just described it, into the list. */
+  private showShare(share: Share): void {
+    this.shares.update((list) => list.map((x) => (x.id === share.id ? share : x)));
+  }
+
+  protected shareNewTools(s: Share): Promise<void> {
+    return this.confirmed({ kind: 'share-new-tools', share: s.id }, async () => {
+      this.toasts.show({ tone: 'success', title: `New tools of “${s.title}” are shared`, body: s.approvals === 'recipient' ? 'They run here as teammates call them, like the rest of this share.' : 'Reads run; anything that changes data waits for approval.' });
+      await this.reloadShares();
     });
   }
 
-  protected async loadRequests(share: Share): Promise<void> {
-    await this.run(async () => {
-      const list = await this.api.requests(share.id);
-      this.requests.update((r) => ({ ...r, [share.id]: list }));
+  protected pause(s: Share): Promise<void> {
+    return this.act('share', async () => {
+      await this.api.pause(s.id);
+      await this.reloadShares();
     });
   }
 
-  protected canApprove(): boolean {
-    return this.desktop.approvesTeamRequests;
+  /** Resuming gives everyone approved before their access back, so the desktop confirms it. */
+  protected resume(s: Share): Promise<void> {
+    return this.confirmed({ kind: 'resume-share', share: s.id }, () => this.reloadShares());
   }
 
-  protected async approve(share: Share, request: ShareRequest): Promise<void> {
-    await this.run(async () => {
-      await this.desktop.approveTeamRequest(share.id, request.id, request.email ?? request.name ?? 'this person',
-        share.title);
-      this.notice.set(`${request.email ?? 'They'} can use “${share.title}” now.`);
-      await Promise.all([this.loadShares(), this.loadRequests(share)]);
+  protected closeAccess(g: ShareGrant): Promise<void> {
+    return this.act('share', async () => {
+      await this.api.closeWindow(g.id);
+      await this.reloadShares();
     });
   }
 
-  protected async deny(share: Share, request: ShareRequest): Promise<void> {
-    await this.run(async () => {
-      await this.api.deny(request.id);
-      await this.loadRequests(share);
+  protected askRevokeShare(s: Share, opener: Event): void {
+    const n = this.liveGrants(s).length;
+    this.ask(opener, {
+      tone: 'danger', icon: 'ban', title: `Stop sharing “${s.title}”?`,
+      description: `${n === 0 ? 'Nobody has access yet, and the people you invited can no longer ask.' : this.people(n) + ' lose access at once: open sessions close and calls waiting for approval are declined.'} This can’t be undone; share the endpoint again to give access back.`,
+      action: `Stop sharing “${s.title}”`,
+      run: async () => {
+        await this.api.revoke(s.id);
+        await Promise.all([this.reloadShares(), this.teams.refreshInbox(true)]);
+        this.toasts.show({ tone: 'success', title: `“${s.title}” is no longer shared` });
+      },
     });
   }
 
-  protected async pause(share: Share, paused: boolean): Promise<void> {
-    await this.run(async () => {
-      await this.api.pause(share.id, paused);
-      await this.loadShares();
+  protected askRevokeGrant(s: Share, g: ShareGrant, opener: Event): void {
+    const who = g.person || g.email || 'this person';
+    this.ask(opener, {
+      tone: 'danger', icon: 'user-x', title: `Revoke ${who}’s access?`,
+      description: `${who} loses access to “${s.title}” at once: an open session closes and calls waiting for approval are declined. They need a new approval to come back.`,
+      action: `Revoke ${who}’s access`,
+      run: async () => {
+        await this.api.revokeGrant(g.id);
+        await this.reloadShares();
+        this.toasts.show({ tone: 'success', title: `${who} no longer has access to “${s.title}”` });
+      },
     });
   }
 
-  protected async revoke(share: Share): Promise<void> {
-    await this.run(async () => {
-      await this.api.revoke(share.id);
-      await this.loadShares();
+  // ── People ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+  protected startOrg(opener?: HTMLElement | null): void {
+    this.dialogError.set(null);
+    this.newOrgName.set('');
+    this.newOrgKind.set(this.teams.account()?.organization ? 'company' : 'group');
+    this.orgDialog()?.open(opener);
+  }
+
+  protected async createOrg(event: Event): Promise<void> {
+    event.preventDefault();
+    const name = this.newOrgName().trim();
+    if (!name || this.busy()) return;
+    await this.inDialog(this.orgDialog(), 'org', async () => {
+      const org = await this.api.createOrg(name, this.newOrgKind());
+      await this.reloadOrgs();
+      this.toasts.show({ tone: 'success', title: `${org.name} is ready`, body: 'Invite people, then share an endpoint with them.' });
+      this.pickOrg(org.id);
     });
   }
 
-  protected async revokeGrant(grant: string): Promise<void> {
-    await this.run(async () => {
-      await this.api.revokeGrant(grant);
-      await this.loadShares();
+  protected askToJoin(o: Org): Promise<void> {
+    return this.act('join', async () => {
+      await this.api.askToJoin(o.id);
+      this.toasts.show({ tone: 'success', title: `You asked to join ${o.name}`, body: 'Its admins decide.' });
     });
   }
 
-  protected async allow(grant: string, duration: '1h' | '8h' | 'forever'): Promise<void> {
-    await this.run(async () => {
-      await this.api.allowWindow(grant, duration);
-      await this.loadShares();
+  protected startInvite(opener?: HTMLElement | null): void {
+    this.dialogError.set(null);
+    this.inviteText.set('');
+    this.inviteRole.set('member');
+    this.inviteDialog()?.open(opener);
+  }
+
+  protected async invite(event: Event): Promise<void> {
+    event.preventDefault();
+    const o = this.open();
+    const list = addresses(this.inviteText());
+    if (!o || list.length === 0 || this.busy()) return;
+    await this.inDialog(this.inviteDialog(), 'invite', async () => {
+      await this.api.invite(o.id, list, this.inviteRole());
+      await this.reloadOrgs();
+      this.toasts.show({ tone: 'success', title: list.length === 1 ? `Invited ${list[0]}` : `Invited ${list.length} people`, body: 'They join from their GateRook after signing in.' });
     });
   }
 
-  protected async closeWindow(grant: string): Promise<void> {
-    await this.run(async () => {
-      await this.api.closeWindow(grant);
-      await this.loadShares();
+  protected async setRole(m: OrgMember, role: string, select: HTMLSelectElement): Promise<void> {
+    const o = this.open();
+    if (!o) return;
+    try {
+      await this.act('member', async () => {
+        await this.api.setRole(o.id, m.person.id, role);
+        await this.reloadOrgs();
+      });
+    } finally {
+      // The select shows the role the member has, whatever became of the change.
+      select.value = this.open()?.members.find((x) => x.person.id === m.person.id)?.role ?? m.role;
+    }
+  }
+
+  protected askRemoveMember(m: OrgMember, opener: Event): void {
+    const o = this.open();
+    if (!o) return;
+    const who = m.person.name || m.person.email;
+    this.ask(opener, {
+      tone: 'danger', icon: 'user-x', title: `Remove ${who} from ${o.name}?`,
+      description: `${who} leaves ${o.name} and its teams. Access you gave them to shared endpoints ends when their GateRook next connects; revoke it under Shared to end it now.`,
+      action: `Remove ${who}`,
+      run: async () => {
+        await this.api.removeMember(o.id, m.person.id);
+        await this.reloadOrgs();
+      },
+    });
+  }
+
+  protected async setExternal(o: Org, allow: boolean, input: HTMLInputElement): Promise<void> {
+    try {
+      await this.act('org', async () => this.open.set(await this.api.setExternal(o, allow)));
+    } finally {
+      // The switch shows what the organization allows, also when the change was refused or never started.
+      input.checked = this.open()?.allowExternal ?? o.allowExternal;
+    }
+  }
+
+  protected bindSource(o: Org): Promise<void> {
+    return this.act('org', async () => {
+      await this.api.bindSource(o.id);
+      await this.reloadOrgs();
+    });
+  }
+
+  protected startTeam(opener?: HTMLElement | null): void {
+    this.dialogError.set(null);
+    this.newTeamName.set('');
+    this.teamDialog()?.open(opener);
+  }
+
+  protected async createTeam(event: Event): Promise<void> {
+    event.preventDefault();
+    const o = this.open();
+    const name = this.newTeamName().trim();
+    if (!o || !name || this.busy()) return;
+    await this.inDialog(this.teamDialog(), 'team', async () => {
+      await this.api.createTeam(o.id, name);
+      await this.reloadOrgs();
+    });
+  }
+
+  protected addToTeam(t: OrgTeam, account: string): Promise<void> {
+    const o = this.open();
+    if (!o || !account) return Promise.resolve();
+    return this.act('team', async () => {
+      await this.api.setTeamMember(o.id, t.id, account, 'member');
+      await this.reloadOrgs();
+    });
+  }
+
+  protected removeFromTeam(t: OrgTeam, account: string): Promise<void> {
+    const o = this.open();
+    if (!o) return Promise.resolve();
+    return this.act('team', async () => {
+      await this.api.removeTeamMember(o.id, t.id, account);
+      await this.reloadOrgs();
+    });
+  }
+
+  protected askDeleteTeam(t: OrgTeam, opener: Event): void {
+    const o = this.open();
+    if (!o) return;
+    this.ask(opener, {
+      tone: 'danger', icon: 'trash-2', title: `Delete team ${t.name}?`,
+      description: `Its ${this.people(t.members.length)} stay in ${o.name}. Shares made for this team stop reaching new people.`,
+      action: `Delete team ${t.name}`,
+      run: async () => {
+        await this.api.deleteTeam(o.id, t.id);
+        await this.reloadOrgs();
+      },
+    });
+  }
+
+  protected startProxy(opener?: HTMLElement | null): void {
+    this.dialogError.set(null);
+    this.proxyMember.set('');
+    this.proxyKind.set('relay');
+    this.proxyDialog()?.open(opener);
+  }
+
+  protected async designate(event: Event): Promise<void> {
+    event.preventDefault();
+    const o = this.open();
+    const account = this.proxyMember();
+    if (!o || !account || this.busy()) return;
+    const kind = this.proxyKind();
+    await this.inDialog(this.proxyDialog(), 'proxy', async () => {
+      await this.api.designate(o.id, account, kind === 'both' ? ['relay', 'serve'] : [kind]);
+      this.proxies.set(await this.api.proxies(o.id));
+      this.toasts.show({ tone: 'success', title: 'Asked', body: 'They accept the role on their own computer.' });
+    });
+  }
+
+  protected withdrawProxy(p: OrgProxy): Promise<void> {
+    const o = this.open();
+    if (!o) return Promise.resolve();
+    return this.act('proxy', async () => {
+      await this.api.withdrawProxy(o.id, p.account);
+      this.proxies.set(await this.api.proxies(o.id));
+    });
+  }
+
+  protected askLeave(o: Org, opener: Event): void {
+    this.ask(opener, {
+      tone: 'danger', icon: 'log-out', title: `Leave ${o.name}?`,
+      description: `You lose what its members shared with you, and what you shared in ${o.name} stops reaching its people. An admin has to invite you again.`,
+      action: `Leave ${o.name}`,
+      run: async () => {
+        await this.api.leave(o.id);
+        await Promise.all([this.reloadOrgs(), this.reloadShares()]);
+      },
+    });
+  }
+
+  protected askDeleteOrg(o: Org, opener: Event): void {
+    this.ask(opener, {
+      tone: 'danger', icon: 'trash-2', title: `Delete ${o.name}?`,
+      description: `${o.name}, its teams and its ${this.people(o.memberCount)} are removed for everyone, and everything shared in it ends. This can’t be undone.`,
+      action: `Delete ${o.name}`,
+      run: async () => {
+        await this.api.deleteOrg(o.id);
+        await Promise.all([this.reloadOrgs(), this.reloadShares()]);
+      },
     });
   }
 
   // ── Account ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-  protected async signOut(removeDevice: boolean): Promise<void> {
-    await this.teams.signOut(removeDevice);
+  protected stopProxy(r: ProxyRole): Promise<void> {
+    return this.act('proxy', async () => {
+      await this.api.stopProxy(r.org);
+      this.proxyRoles.set(await this.api.proxyRoles());
+      this.relayed.set(await this.api.relays());
+    });
   }
 
-  /** Runs an action, showing the core's problem when it fails. */
-  private async run(action: () => Promise<void>): Promise<void> {
-    this.busy.set(true);
+  protected askSignOutEverywhere(opener: Event): void {
+    this.ask(opener, {
+      tone: 'danger', icon: 'monitor-smartphone', title: 'Sign out and remove this computer?',
+      description: 'This computer’s key for GateRook Teams is deleted. Everything shared from here ends, and what others approved for this computer stops working. Signing in again starts fresh.',
+      action: 'Sign out and remove this computer',
+      run: async () => {
+        if (!(await this.teams.signOut(true))) throw new Error(this.teams.error() ?? 'Signing out didn’t work. Try again.');
+      },
+    });
+  }
+
+  // ── Plumbing ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Runs an action of the page, showing the core's problem when it fails. One at a time. */
+  private async act(what: string, action: () => Promise<void>): Promise<void> {
+    if (this.busy()) return;
+    this.busy.set(what);
     this.problem.set(null);
     try {
       await action();
     } catch (e) {
-      this.problem.set(isApiError(e) ? (e.detail || e.title) : e instanceof Error ? e.message : String(e));
+      this.problem.set(text(e));
     } finally {
-      this.busy.set(false);
+      this.busy.set(null);
     }
   }
+
+  /** Runs a dialog's action: its problem shows in the dialog, and the dialog closes when it worked. */
+  private async inDialog(dialog: GwDialog | undefined, what: string, action: () => Promise<void>): Promise<void> {
+    this.busy.set(what);
+    this.dialogError.set(null);
+    try {
+      await action();
+      dialog?.element.close();
+    } catch (e) {
+      // A dialog the person closed meanwhile can't show why it failed: the page does.
+      if (dialog && !dialog.element.open) this.problem.set(text(e));
+      else this.dialogError.set(text(e));
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
+  /**
+   * A team action the person confirms in the desktop's prompt; `then` runs when it happened. Saying no in the prompt
+   * is their answer, not a problem. When it fails, what is shared is read again: an action the core didn't answer
+   * for in time may have happened all the same.
+   */
+  private async confirmed(action: TeamAction, then: () => Promise<void>): Promise<void> {
+    if (this.prompting()) return;
+    this.prompting.set(true);
+    this.problem.set(null);
+    try {
+      if (await this.desktop.teamAction(action)) await then();
+    } catch (e) {
+      this.problem.set(text(e));
+      try {
+        await this.reloadShares();
+      } catch {
+        // The problem above stands; Reload reads everything again.
+      }
+    } finally {
+      this.prompting.set(false);
+      void this.teams.refreshInbox(true);
+    }
+  }
+
+  private ask(opener: Event, confirmation: Confirmation): void {
+    this.dialogError.set(null);
+    this.confirming.set(confirmation);
+    const from = opener.currentTarget instanceof HTMLElement ? opener.currentTarget : null;
+    this.confirmDialog()?.open(from);
+  }
+
+  protected async runConfirmation(): Promise<void> {
+    const c = this.confirming();
+    if (!c || this.busy()) return;
+    await this.inDialog(this.confirmDialog(), 'dialog', c.run);
+  }
+
+  protected value(event: Event): string {
+    return (event.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement).value;
+  }
+
+  protected checked(event: Event): boolean {
+    return (event.target as HTMLInputElement).checked;
+  }
+
+  protected target(event: Event): HTMLElement | null {
+    return event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+  }
+}
+
+function text(e: unknown): string {
+  return isApiError(e) ? (e.detail || e.title) : e instanceof Error ? e.message : String(e);
 }

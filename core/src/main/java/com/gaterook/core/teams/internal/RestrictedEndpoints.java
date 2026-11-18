@@ -4,25 +4,40 @@ import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.endpoints.CoreTools;
 import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
+import com.gaterook.core.policy.PairView;
 import com.gaterook.core.teams.internal.persistence.TeamShareEntity;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.stereotype.Component;
 
 /**
- * The shared endpoint as a teammate's call sees it (docs/teams.md §7): only the share's (connection, tool) pairs, each
- * at most its ceiling (Bypass never in production), only their connections, and of the gateway's own tools only
- * discovery. It is never published, never reachable through the tunnel or OAuth, and it widens nothing: a pair the
- * endpoint turned Off or removed stays out whatever the share says.
+ * The shared endpoint as a teammate's call sees it (docs/teams.md §7): only the pairs the host shares, only their
+ * connections, and of the gateway's own tools only discovery. It is never published, never reachable through the
+ * tunnel or OAuth.
+ *
+ * <p>While the host approves ({@code approvals = host}), each pair runs in the stricter of the endpoint's own mode
+ * and the share's ceiling (Bypass never in production), so the share widens nothing: a pair the endpoint turned Off
+ * or removed stays out, and a pair it holds in Approval stays in Approval. When only the recipient approves
+ * ({@code approvals = recipient}), the host holds no call back: every shared pair runs as it arrives, and the
+ * recipient's GateRook asks its own person first. Policy denials, limits, masking and the audit apply either way.
+ *
+ * <p>The mode a call is decided by is the one in the pair's {@link PairView}, so the view is rebuilt with the
+ * effective mode: the policy engine and the call handler then see the same mode.
  */
 @Component
 public class RestrictedEndpoints {
 
+  /** A restricted snapshot stays the same object while its share row and the endpoint's snapshot stay the same. */
+  private record Cached(EndpointSnapshot source, long shareVersion, EndpointSnapshot restricted) {}
+
   private final EndpointSnapshotService snapshots;
+  private final Map<String, Cached> cache = new ConcurrentHashMap<>();
 
   public RestrictedEndpoints(EndpointSnapshotService snapshots) {
     this.snapshots = snapshots;
@@ -31,36 +46,103 @@ public class RestrictedEndpoints {
   /** The restricted endpoint of {@code share}, or empty when its endpoint is gone or moved to another environment. */
   public Optional<EndpointSnapshot> forShare(TeamShareEntity share) {
     if (share.endpointId() == null) {
+      cache.remove(share.id());
       return Optional.empty();
     }
-    return snapshots.get(share.endpointId()).flatMap(s -> restrict(s, share));
+    Optional<EndpointSnapshot> source = snapshots.get(share.endpointId());
+    if (source.isEmpty()) {
+      cache.remove(share.id());
+      return Optional.empty();
+    }
+    Cached c = cache.get(share.id());
+    if (c != null && c.source() == source.get() && c.shareVersion() == share.version()) {
+      return Optional.of(c.restricted());
+    }
+    Optional<EndpointSnapshot> restricted = restrict(source.get(), share);
+    if (restricted.isPresent()) {
+      cache.put(share.id(), new Cached(source.get(), share.version(), restricted.get()));
+    } else {
+      cache.remove(share.id());
+    }
+    return restricted;
   }
 
-  static Optional<EndpointSnapshot> restrict(EndpointSnapshot s, TeamShareEntity share) {
+  /** Forgets the restricted endpoint of a share that ended. */
+  public void forget(String shareId) {
+    cache.remove(shareId);
+  }
+
+  /**
+   * How much a mode lets run without a person: Off nothing at all, Approval nothing without approval, Read only reads,
+   * Bypass everything (the policy engine's own meaning of the modes, not their declaration order).
+   */
+  static int permissiveness(Mode mode) {
+    return switch (mode) {
+      case OFF -> 0;
+      case APPROVAL -> 1;
+      case READ_ONLY -> 2;
+      case BYPASS -> 3;
+    };
+  }
+
+  /** The stricter of the endpoint's own mode of a pair and the share's ceiling; never Bypass in production. */
+  static Mode effective(Mode pair, Mode ceiling, boolean prod) {
+    Mode cap = prod && ceiling == Mode.BYPASS ? Mode.APPROVAL : ceiling;
+    return permissiveness(pair) <= permissiveness(cap) ? pair : cap;
+  }
+
+  public static Optional<EndpointSnapshot> restrict(EndpointSnapshot s, TeamShareEntity share) {
     if (!s.env().name().toLowerCase(Locale.ROOT).equals(share.env())) {
       return Optional.empty();
     }
     boolean prod = "prod".equals(share.env());
-    List<ShareStore.Pair> offered = ShareStore.pairs(share.pairs());
+    // On a read-only endpoint nothing changes data whoever approves, so the host's own modes stay. In production
+    // the host always approves: a share is refused that setting when it is made or changed, and a row that carries
+    // it anyway gets the host's modes here.
+    boolean recipientApproves = "recipient".equals(share.approvals()) && !s.readOnly() && !prod;
+    // Outside production, a share that follows its endpoint takes in tools and connections added later.
+    boolean follows = "auto".equals(share.updates()) && !prod;
+    List<ShareStore.Pair> decided = ShareStore.pairs(share.pairs());
     List<EndpointSnapshot.Pair> pairs = new ArrayList<>();
     Set<String> connections = new HashSet<>();
     for (EndpointSnapshot.Pair p : s.pairs()) {
-      Optional<ShareStore.Pair> o = offered.stream().filter(x -> x.connectionId().equals(p.config().id())
-          && x.tool().equals(p.tool().name())).findFirst();
-      if (o.isEmpty()) {
+      if (p.mode() == Mode.OFF) {
         continue;
       }
-      Mode ceiling = o.get().ceiling();
-      if (prod && ceiling == Mode.BYPASS) {
-        ceiling = Mode.APPROVAL;
+      Optional<ShareStore.Pair> o = decided.stream().filter(x -> x.connectionId().equals(p.config().id())
+          && x.tool().equals(p.tool().name())).findFirst();
+      Mode ceiling;
+      if (o.isPresent()) {
+        ceiling = o.get().ceiling();
+      } else if (follows) {
+        // New since the host chose: reads run as on the host, anything that changes data waits for approval.
+        ceiling = Mode.READ_ONLY;
+      } else {
+        continue;
       }
-      Mode mode = p.mode().ordinal() <= ceiling.ordinal() ? p.mode() : ceiling;
+      if (ceiling == Mode.OFF) {
+        continue;
+      }
+      Mode mode;
+      if (recipientApproves) {
+        if (p.held() != null) {
+          // A definition the host hasn't reviewed since it changed runs for nobody without the host.
+          continue;
+        }
+        mode = Mode.BYPASS;
+      } else {
+        // A temporary Bypass is the host's decision about its own agents for a short while: for teammates the pair
+        // counts as Approval meanwhile, the strictest mode it could have without it.
+        Mode own = p.bypassUntil() != null ? Mode.APPROVAL : p.mode();
+        mode = effective(own, ceiling, prod);
+        if (mode == Mode.READ_ONLY && mode != p.mode() && !readOnlyHolds(p)) {
+          mode = Mode.APPROVAL;
+        }
+      }
       if (mode == Mode.OFF) {
         continue;
       }
-      pairs.add(mode == p.mode() ? p : new EndpointSnapshot.Pair(p.rowId(), p.rowVersion(), p.toolKey(), p.tool(),
-          p.manifest(), p.config(), mode, p.storedMode(), p.overrides(), p.declaredBy(), p.readOnlyConfirmed(),
-          p.provenanceVersion(), p.template(), p.view(), p.contributions(), null, p.held()));
+      pairs.add(mode == p.mode() && p.bypassUntil() == null ? p : withMode(p, mode));
       connections.add(p.config().id());
     }
     List<EndpointSnapshot.Wired> wired = s.connections().stream()
@@ -70,5 +152,24 @@ public class RestrictedEndpoints {
     return Optional.of(new EndpointSnapshot(s.id(), s.slug(), s.description(), s.env(), s.readOnly(), s.enabled(),
         s.instructions(), s.settings(), false, false, s.riskDismissed(), s.version(), wired, List.copyOf(pairs), core,
         s.blockedReason()));
+  }
+
+  /**
+   * Whether Read only may be given to a pair the endpoint itself holds in Bypass: as when a person sets Read only,
+   * the tool must allow that mode, and annotations declared by a plugin or an MCP server must have been confirmed.
+   */
+  private static boolean readOnlyHolds(EndpointSnapshot.Pair p) {
+    return p.tool().readOnlyModeAllowed() && (p.declaredBy() == null || p.readOnlyConfirmed());
+  }
+
+  /** The pair in a stricter mode: the policy view carries the same mode, and a temporary Bypass doesn't carry over. */
+  private static EndpointSnapshot.Pair withMode(EndpointSnapshot.Pair p, Mode mode) {
+    PairView v = p.view();
+    PairView view = v == null ? null : new PairView(v.endpointId(), v.endpointSlug(), v.endpointEnv(),
+        v.endpointReadOnly(), v.connectionId(), v.connectionName(), v.connectionEnv(), v.manifest(), v.tool(),
+        v.toolKey(), mode, v.endpointLimits(), v.overrides());
+    return new EndpointSnapshot.Pair(p.rowId(), p.rowVersion(), p.toolKey(), p.tool(), p.manifest(), p.config(), mode,
+        p.storedMode(), p.overrides(), p.declaredBy(), p.readOnlyConfirmed(), p.provenanceVersion(), p.template(),
+        view, p.contributions(), null, p.held());
   }
 }

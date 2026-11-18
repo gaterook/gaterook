@@ -8,10 +8,13 @@ import com.gaterook.teams.protocol.ProtocolException;
 import com.gaterook.teams.protocol.TeamsJson;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
@@ -24,15 +27,32 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * One GSP/1 session over a {@link PeerLink} (docs/teams.md §10): the three-message handshake that authenticates both
- * device keys and binds the grant, the rendezvous and the channel's DTLS fingerprints, then JSON messages in sealed
- * frames. The initiator asks ({@link #request}); the responder answers through its handler. Any frame that fails its
- * checks, arrives out of order, or doesn't parse ends the session: nothing is retried inside a session.
+ * device keys and binds the grant, the rendezvous and the channel, then JSON messages in sealed frames. The initiator
+ * asks ({@link #request}); the responder answers through its handler, a few requests at a time. Any frame that fails
+ * its checks, arrives out of order, or doesn't parse ends the session: nothing is retried inside a session.
+ *
+ * <p>The session's lock covers its state and the order of frames it sends. It is never held while the link is closed
+ * or a handler runs, so two sessions that end each other, or a slow call, can't block one another.
  */
 public final class PeerSession implements AutoCloseable {
 
   private static final Logger log = LoggerFactory.getLogger(PeerSession.class);
-  /** Largest message either side accepts: a call's request (1 MiB) or answer, or a catalog. */
-  static final int MAX_MESSAGE = 8 * 1024 * 1024;
+  /** Largest answer an initiator accepts: a call's result, or a catalog. */
+  static final int MAX_ANSWER = 8 * 1024 * 1024;
+  /** Largest request a responder accepts: a call's arguments (1 MiB) and its envelope. */
+  static final int MAX_REQUEST = 1024 * 1024 + 64 * 1024;
+  /** Requests of one session a responder works on at once; more are answered "busy". */
+  static final int CONCURRENT_REQUESTS = 8;
+  /** Messages an initiator keeps while a rekey waits for its acknowledgement; more fail. */
+  static final int HELD_MESSAGES = 64;
+
+  /**
+   * Reads the JSON messages inside frames. Not the protocol's strict reader: a message carries tool arguments and
+   * results, which are ordinary JSON (nested deeper than a statement, with numbers of any size); the frame around it
+   * is already authenticated and bounded in size.
+   */
+  private static final tools.jackson.databind.json.JsonMapper MESSAGES = tools.jackson.databind.json.JsonMapper
+      .builder().build();
 
   /** Answers a request message; {@code grant} is the session's grant. */
   public interface Handler extends BiFunction<String, JsonNode, ObjectNode> {}
@@ -46,12 +66,19 @@ public final class PeerSession implements AutoCloseable {
   private final SecureRandom random;
   private final GspInitiator gspInitiator;
   private final GspResponder gspResponder;
-  private final GspSession.Assembler assembler = new GspSession.Assembler(MAX_MESSAGE);
+  private final GspSession.Assembler assembler;
   private final Map<Long, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<>();
   private final AtomicLong ids = new AtomicLong();
   private final CompletableFuture<Void> opened = new CompletableFuture<>();
+  private final Semaphore working = new Semaphore(CONCURRENT_REQUESTS);
+  /** Messages written while a rekey waited: sealed under the new keys once it is acknowledged. Under the lock. */
+  private final java.util.ArrayDeque<byte[]> held = new java.util.ArrayDeque<>();
+  private final java.util.concurrent.atomic.AtomicBoolean notified = new java.util.concurrent.atomic.AtomicBoolean();
+  private final long createdNanos = System.nanoTime();
+  private volatile long lastActivityNanos = createdNanos;
   private volatile State state;
   private volatile String closedReason;
+  private volatile Runnable onClosed;
   private GspSession session;
 
   private PeerSession(Gsp.Params params, PeerLink link, boolean initiator, Handler handler) {
@@ -62,6 +89,7 @@ public final class PeerSession implements AutoCloseable {
     this.random = params.random();
     this.gspInitiator = initiator ? new GspInitiator(params) : null;
     this.gspResponder = initiator ? null : new GspResponder(params);
+    this.assembler = new GspSession.Assembler(initiator ? MAX_ANSWER : MAX_REQUEST);
     this.state = initiator ? State.HELLO_SENT : State.AWAIT_HELLO;
   }
 
@@ -90,8 +118,36 @@ public final class PeerSession implements AutoCloseable {
     return state == State.OPEN;
   }
 
+  public boolean closed() {
+    return state == State.CLOSED;
+  }
+
   public String closedReason() {
     return closedReason;
+  }
+
+  /** How long ago this session was made, and how long ago a message last crossed it. */
+  public Duration age() {
+    return Duration.ofNanos(System.nanoTime() - createdNanos);
+  }
+
+  public Duration idle() {
+    return Duration.ofNanos(System.nanoTime() - lastActivityNanos);
+  }
+
+  /** Runs {@code action} once when the session ends. */
+  public void onClosed(Runnable action) {
+    this.onClosed = action;
+    if (state == State.CLOSED) {
+      notifyClosed();
+    }
+  }
+
+  private void notifyClosed() {
+    Runnable action = onClosed;
+    if (action != null && notified.compareAndSet(false, true)) {
+      action.run();
+    }
   }
 
   /** Waits until the handshake completed, or fails with why it didn't. */
@@ -136,70 +192,117 @@ public final class PeerSession implements AutoCloseable {
     }
   }
 
-  private synchronized void send(ObjectNode message) {
-    if (state != State.OPEN) {
-      throw new IllegalStateException(closedReason != null ? closedReason : "The peer session isn't open");
+  /** Seals and sends one message; frames of two messages never interleave. */
+  private void send(ObjectNode message) {
+    byte[] bytes = TeamsJson.MAPPER.writeValueAsBytes(message);
+    synchronized (this) {
+      if (state != State.OPEN) {
+        throw new IllegalStateException(closedReason != null ? closedReason : "The peer session isn't open");
+      }
+      if (session.rekeyPending()) {
+        // Nothing is sealed between a rekey and its acknowledgement: the message goes out under the new keys.
+        if (held.size() >= HELD_MESSAGES) {
+          throw new IllegalStateException("Too many messages wait for the session's new keys");
+        }
+        held.add(bytes);
+        return;
+      }
+      sealAndSend(bytes);
     }
-    for (byte[] frame : session.sealMessage(TeamsJson.MAPPER.writeValueAsBytes(message))) {
+  }
+
+  /** Under the lock. */
+  private void sealAndSend(byte[] message) {
+    for (byte[] frame : session.sealMessage(message)) {
       link.send(frame);
     }
+    lastActivityNanos = System.nanoTime();
   }
 
-  private synchronized void receive(byte[] bytes) {
-    try {
-      switch (state) {
-        case HELLO_SENT -> {
-          link.send(gspInitiator.onReply(bytes));
-          session = gspInitiator.session();
-          link.send(session.ready());
-          state = State.OPEN;
-          opened.complete(null);
+  private void receive(byte[] bytes) {
+    String failure = null;
+    List<JsonNode> messages = new ArrayList<>(1);
+    synchronized (this) {
+      try {
+        switch (state) {
+          case HELLO_SENT -> {
+            link.send(gspInitiator.onReply(bytes));
+            session = gspInitiator.session();
+            link.send(session.ready());
+            state = State.OPEN;
+            opened.complete(null);
+          }
+          case AWAIT_HELLO -> {
+            link.send(gspResponder.onHello(bytes));
+            state = State.AWAIT_FINISH;
+          }
+          case AWAIT_FINISH -> {
+            gspResponder.onFinish(bytes);
+            session = gspResponder.session();
+            link.send(session.ready());
+            state = State.OPEN;
+            opened.complete(null);
+          }
+          case OPEN -> failure = frame(session.open(bytes), messages);
+          case CLOSED -> { }
         }
-        case AWAIT_HELLO -> {
-          link.send(gspResponder.onHello(bytes));
-          state = State.AWAIT_FINISH;
-        }
-        case AWAIT_FINISH -> {
-          gspResponder.onFinish(bytes);
-          session = gspResponder.session();
-          link.send(session.ready());
-          state = State.OPEN;
-          opened.complete(null);
-        }
-        case OPEN -> frame(session.open(bytes));
-        case CLOSED -> { }
+        lastActivityNanos = System.nanoTime();
+      } catch (ProtocolException e) {
+        // Whatever a frame trips over, this session ends: nothing is retried inside one.
+        failure = "The peer session failed its checks: " + e.getMessage();
+      } catch (RuntimeException e) {
+        // The reason goes to the other side: an error of this computer's own isn't theirs to read.
+        log.debug("A peer session of grant {} ended on an error of this side", grant, e);
+        failure = "The peer session failed its checks";
       }
-    } catch (ProtocolException | IllegalStateException | IllegalArgumentException | JacksonException e) {
-      close("The peer session failed its checks: " + e.getMessage());
     }
+    if (failure != null) {
+      close(failure);
+      return;
+    }
+    messages.forEach(this::message);
   }
 
-  private void frame(GspSession.Frame frame) {
+  /** Handles one opened frame under the lock; returns why the session must end, or {@code null}. */
+  private String frame(GspSession.Frame frame, List<JsonNode> messages) {
     switch (frame.type()) {
-      case GspSession.READY -> { }
-      case GspSession.PING -> link.send(session.seal(GspSession.PONG, new byte[0]));
-      case GspSession.PONG -> { }
-      case GspSession.CLOSE -> close("The other GateRook closed the session");
+      case GspSession.READY, GspSession.PONG -> { }
+      case GspSession.PING -> {
+        if (!session.rekeyPending()) {
+          link.send(session.seal(GspSession.PONG, new byte[0]));
+        }
+      }
+      case GspSession.CLOSE -> {
+        return "The other GateRook closed the session";
+      }
       case GspSession.REKEY -> link.send(session.acceptRekey(frame.payload(), random));
-      case GspSession.REKEY_ACK -> session.finishRekey(frame.payload());
+      case GspSession.REKEY_ACK -> {
+        session.finishRekey(frame.payload());
+        while (!held.isEmpty()) {
+          sealAndSend(held.poll());
+        }
+      }
       case GspSession.DATA, GspSession.PART -> {
         byte[] message = assembler.accept(frame);
         if (message != null) {
-          message(TeamsJson.MAPPER.readTree(message));
+          JsonNode parsed = MESSAGES.readTree(message);
+          if (!parsed.isObject()) {
+            return "A message that isn't a JSON object arrived";
+          }
+          messages.add(parsed);
         }
       }
-      default -> close("An unknown frame arrived");
+      default -> {
+        return "An unknown frame arrived";
+      }
     }
-    if (initiator && state == State.OPEN && session.needsRekey()) {
+    if (initiator && session.needsRekey()) {
       link.send(session.startRekey(random));
     }
+    return null;
   }
 
   private void message(JsonNode message) {
-    if (!message.isObject()) {
-      close("A message that isn't a JSON object arrived");
-      return;
-    }
     if (initiator) {
       CompletableFuture<JsonNode> waiting = pending.get(message.path("id").asLong(-1));
       if (waiting != null) {
@@ -207,47 +310,73 @@ public final class PeerSession implements AutoCloseable {
       }
       return;
     }
-    // The handler may take as long as a call takes: answer from a thread of its own, in order per session.
+    long id = message.path("id").asLong(0);
+    if (!working.tryAcquire()) {
+      trySend(PeerIngress.error(id, "busy", "Too many requests at once. Wait for the earlier ones to finish."));
+      return;
+    }
+    // A call may take as long as its tool does: it runs on a thread of its own, never under the session's lock.
     Thread.ofVirtual().name("peer-request-" + grant).start(() -> {
-      ObjectNode answer;
       try {
-        answer = handler.apply(grant, message);
-      } catch (RuntimeException e) {
-        log.warn("A teammate's request on grant {} failed: {}", grant, e.toString());
-        answer = PeerIngress.error(message.path("id").asLong(0), "failed", "The request failed on the host.");
-      }
-      try {
-        send(answer);
-      } catch (IllegalStateException e) {
-        // The session closed while the request ran.
+        ObjectNode answer;
+        try {
+          answer = handler.apply(grant, message);
+        } catch (RuntimeException e) {
+          log.warn("A teammate's request on grant {} failed: {}", grant, e.toString());
+          answer = PeerIngress.error(id, "failed", "The request failed on the host.");
+        }
+        trySend(answer);
+      } finally {
+        working.release();
       }
     });
+  }
+
+  private void trySend(ObjectNode answer) {
+    try {
+      send(answer);
+    } catch (RuntimeException e) {
+      // The session closed while the request ran, or the answer couldn't be sealed.
+      if (state != State.CLOSED) {
+        close("An answer couldn't be sent: " + e.getMessage());
+      }
+    }
   }
 
   private void linkClosed(String reason) {
     close(reason == null ? "The connection to the other GateRook closed" : reason);
   }
 
-  /** Ends the session: pending requests fail with {@code reason}, keys are wiped. */
-  public synchronized void close(String reason) {
-    if (state == State.CLOSED) {
-      return;
-    }
-    if (state == State.OPEN) {
-      try {
-        link.send(session.seal(GspSession.CLOSE, new byte[0]));
-      } catch (RuntimeException e) {
-        // Closing anyway.
+  /** Ends the session: pending requests fail with {@code reason}, keys are wiped, then the link is closed. */
+  public void close(String reason) {
+    synchronized (this) {
+      if (state == State.CLOSED) {
+        return;
+      }
+      if (state == State.OPEN) {
+        try {
+          link.send(session.seal(GspSession.CLOSE, new byte[0]));
+        } catch (RuntimeException e) {
+          // Closing anyway.
+        }
+      }
+      state = State.CLOSED;
+      closedReason = reason;
+      held.clear();
+      if (session != null) {
+        session.close();
+      }
+      if (gspInitiator != null) {
+        gspInitiator.close();
+      }
+      if (gspResponder != null) {
+        gspResponder.close();
       }
     }
-    state = State.CLOSED;
-    closedReason = reason;
     opened.completeExceptionally(new IllegalStateException(reason));
     pending.values().forEach(f -> f.completeExceptionally(new IllegalStateException(reason)));
-    if (session != null) {
-      session.close();
-    }
     link.close(reason);
+    notifyClosed();
   }
 
   @Override

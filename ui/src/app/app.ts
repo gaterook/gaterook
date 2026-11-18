@@ -13,6 +13,7 @@ import { ConsentStore } from './core/stores/consent.store';
 import { ConnectionImportsStore } from './core/stores/connection-imports.store';
 import { BANNER_REFRESH_MS, CoreStore } from './core/stores/core.store';
 import { SettingsStore } from './core/stores/settings.store';
+import { TeamsStore } from './core/stores/teams.store';
 import { UpdatesStore } from './core/stores/updates.store';
 import { TimeService } from './core/time/time.service';
 import { ActivationGuard } from './kit/activation-guard';
@@ -73,7 +74,6 @@ const NAV: readonly NavGroup[] = [
     links: [
       { label: 'Endpoints', route: '/endpoints', icon: 'waypoints' },
       { label: 'AI apps', route: '/clients', icon: 'app-window' },
-      { label: 'GateRook Teams', route: '/teams', icon: 'users' },
       { label: 'Policies', route: '/policies', icon: 'shield' },
       { label: 'Playground', route: '/playground', icon: 'flask-conical' },
     ],
@@ -85,6 +85,11 @@ const NAV: readonly NavGroup[] = [
       { label: 'Activity', route: '/activity', icon: 'activity' },
       { label: 'Insights', route: '/insights', icon: 'chart-column' },
     ],
+  },
+  {
+    id: 'gw-nav-enterprise',
+    label: 'Enterprise',
+    links: [{ label: 'Teams', route: '/teams', icon: 'users' }],
   },
   { id: null, label: null, end: true, links: [{ label: 'Settings', route: '/settings', icon: 'settings' }] },
 ];
@@ -151,6 +156,7 @@ export class App {
   protected readonly desktop = inject(DesktopBridge);
   protected readonly history = inject(NavigationHistory);
   protected readonly updates = inject(UpdatesStore);
+  private readonly teams = inject(TeamsStore);
 
   protected readonly nav = NAV;
   protected readonly importTasks = computed(() => this.imports.tasks().map(task => {
@@ -199,6 +205,14 @@ export class App {
   protected readonly showStatus = computed(() => this.frame() !== 'none' && !this.core.running());
 
   protected readonly pending = this.approvals.pendingCount;
+
+  /** What waits for the person behind a nav link: approvals, and decisions about teammates on Teams. */
+  protected waiting(route: string): number {
+    if (route === '/approvals') return this.pending();
+    if (route === '/teams') return this.teams.waiting();
+    return 0;
+  }
+
   protected readonly approvalsLabel = computed(() => {
     const n = this.pending();
     return n > 0 ? `Approvals, ${n} waiting` : 'Approvals';

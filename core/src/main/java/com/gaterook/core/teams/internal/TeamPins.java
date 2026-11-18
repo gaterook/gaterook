@@ -33,17 +33,22 @@ public class TeamPins {
   /**
    * A verified device.
    *
-   * @param newDevice the first time this home saw it: the UI marks a first grant to it <b>New device</b>
+   * @param newDevice       this home has no pin of it yet: the UI marks a first grant to it <b>New device</b>
+   * @param certificateHash the SHA-256 of the certificate that was verified
    */
-  public record Pinned(String deviceId, ECPublicKey key, VerifiedIdentity identity, boolean newDevice) {}
+  public record Pinned(String deviceId, ECPublicKey key, VerifiedIdentity identity, boolean newDevice,
+      String certificateHash) {}
 
   private final TeamPinRepository repository;
   private final RowMac rowMac;
   private final TeamsConfig config;
   private final KeySets keySets;
+  private final TeamWrites writes;
   private final Clock clock;
 
-  public TeamPins(TeamPinRepository repository, RowMac rowMac, TeamsConfig config, KeySets keySets, Clock clock) {
+  public TeamPins(TeamPinRepository repository, RowMac rowMac, TeamsConfig config, KeySets keySets,
+      TeamWrites writes, Clock clock) {
+    this.writes = writes;
     this.repository = repository;
     this.rowMac = rowMac;
     this.config = config;
@@ -57,10 +62,30 @@ public class TeamPins {
    * @throws ProtocolException when the certificate doesn't verify, names a revoked device, or a device pinned for
    *                           another account
    */
-  public synchronized Pinned verify(DeviceCertificates.Certificate certificate,
-      DeviceCertificates.Expectation expected) {
+  public Pinned verify(DeviceCertificates.Certificate certificate, DeviceCertificates.Expectation expected) {
+    return verify(certificate, expected, true);
+  }
+
+  /**
+   * {@link #verify} without pinning: for showing a request before the person decides. Nothing is stored for a
+   * device nobody approved, so a list of requests can't fill this home's table.
+   */
+  public Pinned check(DeviceCertificates.Certificate certificate, DeviceCertificates.Expectation expected) {
+    return verify(certificate, expected, false);
+  }
+
+  private Pinned verify(DeviceCertificates.Certificate certificate, DeviceCertificates.Expectation expected,
+      boolean store) {
+    // The identity provider's keys may have to be fetched: that happens before the monitor, so a provider that
+    // answers slowly holds up this certificate only.
     DeviceCertificates.Verified v = DeviceCertificates.verify(certificate, config.providers(), keySets, expected,
         clock);
+    synchronized (this) {
+      return pin(v, store);
+    }
+  }
+
+  private Pinned pin(DeviceCertificates.Verified v, boolean store) {
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
     Instant iat = v.identity().issuedAt().truncatedTo(ChronoUnit.SECONDS);
     Optional<TeamPinEntity> existing = repository.findById(v.deviceId());
@@ -75,16 +100,17 @@ public class TeamPins {
       if (!pin.accountKey().equals(v.identity().accountKey())) {
         throw new ProtocolException("wrong-account", "This device belongs to another account");
       }
-      if (iat.isAfter(pin.tokenIat())) {
+      if (store && iat.isAfter(pin.tokenIat())) {
         pin.reconfirmed(v.hash(), iat);
         save(pin);
       }
-      return new Pinned(v.deviceId(), v.deviceKey(), v.identity(), false);
+      return new Pinned(v.deviceId(), v.deviceKey(), v.identity(), false, v.hash());
     }
-    TeamPinEntity pin = new TeamPinEntity(v.deviceId(), v.identity().accountKey(),
-        TeamsJson.MAPPER.writeValueAsString(EcKeys.jwk(v.deviceKey())), v.hash(), iat, now);
-    save(pin);
-    return new Pinned(v.deviceId(), v.deviceKey(), v.identity(), true);
+    if (store) {
+      save(new TeamPinEntity(v.deviceId(), v.identity().accountKey(),
+          TeamsJson.MAPPER.writeValueAsString(EcKeys.jwk(v.deviceKey())), v.hash(), iat, now));
+    }
+    return new Pinned(v.deviceId(), v.deviceKey(), v.identity(), true, v.hash());
   }
 
   /** The pinned key of {@code deviceId}, when it is pinned, not revoked and its row verifies. */
@@ -122,9 +148,11 @@ public class TeamPins {
   }
 
   private void save(TeamPinEntity pin) {
-    TeamPinEntity saved = repository.saveAndFlush(pin);
-    saved.mac(rowMac.sign(TABLE, saved.deviceId(), saved.version(), fields(saved)));
-    repository.saveAndFlush(saved);
+    writes.run(() -> {
+      TeamPinEntity saved = repository.saveAndFlush(pin);
+      saved.mac(rowMac.sign(TABLE, saved.deviceId(), saved.version(), fields(saved)));
+      repository.saveAndFlush(saved);
+    });
   }
 
   private ObjectNode fields(TeamPinEntity p) {

@@ -50,9 +50,8 @@ public class McpDispatcher {
   /** RFC 5424 severities as MCP names them, least severe first. */
   static final List<String> LOG_LEVELS = List.of("debug", "info", "notice", "warning", "error", "critical",
       "alert", "emergency");
-  /** What a teammate's GateRook may ask through remote access. */
-  private static final Set<String> PEER_METHODS = Set.of("initialize", "ping", "server/discover", "tools/list",
-      "tools/call");
+  /** What a teammate's GateRook may ask through remote access (the current revision only: McpGateway.handlePeer). */
+  private static final Set<String> PEER_METHODS = Set.of("server/discover", "tools/list", "tools/call");
 
   private static final Set<String> MODERN_METHODS = Set.of("server/discover", "tools/list", "tools/call",
       "resources/list", "resources/templates/list", "resources/read", "prompts/list", "prompts/get",
@@ -141,7 +140,9 @@ public class McpDispatcher {
       return error(env, JsonRpc.METHOD_NOT_FOUND, "Teammates can list and call tools only: " + env.method(), null);
     }
     List<String> revisions = revisions(snapshot);
-    if (!revisions.contains(env.era().revision())) {
+    // Remote access is GateRook speaking to GateRook in the current revision, whichever revisions the endpoint
+    // speaks to its own clients: an endpoint kept on the older one can still be shared.
+    if (caller.kind() != Caller.Kind.TEAM_PEER && !revisions.contains(env.era().revision())) {
       ObjectNode data = JsonNodeFactory.instance.objectNode();
       revisions.forEach(data.putArray("supported")::add);
       data.put("requested", env.version());
@@ -401,8 +402,13 @@ public class McpDispatcher {
   private ObjectNode discover(McpRequest r) {
     ObjectNode out = JsonNodeFactory.instance.objectNode();
     ArrayNode versions = out.putArray("supportedVersions");
-    for (String v : revisions(r.snapshot())) {
-      versions.add(v);
+    if (r.caller().kind() == Caller.Kind.TEAM_PEER) {
+      // Remote access is served in the current revision, whichever the endpoint speaks to its own clients.
+      versions.add(Era.MODERN_VERSION);
+    } else {
+      for (String v : revisions(r.snapshot())) {
+        versions.add(v);
+      }
     }
     out.set("capabilities", capabilities(r.env()));
     out.put("instructions", instructions(r));

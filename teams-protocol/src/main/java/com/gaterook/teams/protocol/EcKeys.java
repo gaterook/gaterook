@@ -81,21 +81,38 @@ public final class EcKeys {
     return B64.encode(Hashes.sha256(members.getBytes(StandardCharsets.UTF_8)));
   }
 
-  /** An ES256 signature in the 64-byte form JWS uses (r and s, 32 bytes each). */
+  /**
+   * An ES256 signature in the 64-byte form JWS uses (r and s, 32 bytes each), with s in the lower half of the curve's
+   * order: of the two signatures every (r, s) stands for, only that one is accepted, so a signed object has one
+   * spelling and its hash can name it.
+   */
   public static byte[] sign(PrivateKey key, byte[] data) {
     try {
       Signature s = Signature.getInstance("SHA256withECDSAinP1363Format");
       s.initSign(key);
       s.update(data);
-      return s.sign();
+      byte[] signature = s.sign();
+      BigInteger order = P256.getOrder();
+      BigInteger value = new BigInteger(1, signature, COORDINATE_BYTES, COORDINATE_BYTES);
+      if (value.compareTo(order.shiftRight(1)) > 0) {
+        System.arraycopy(unsigned(order.subtract(value)), 0, signature, COORDINATE_BYTES, COORDINATE_BYTES);
+      }
+      return signature;
     } catch (GeneralSecurityException e) {
       throw new IllegalStateException("The device key can't sign", e);
     }
   }
 
-  /** Whether {@code signature} is a valid ES256 signature of {@code data} by {@code key}. */
+  /**
+   * Whether {@code signature} is a valid ES256 signature of {@code data} by {@code key}, in the one spelling
+   * {@link #sign} writes (s in the lower half of the order).
+   */
   public static boolean verify(ECPublicKey key, byte[] data, byte[] signature) {
     if (key == null || signature == null || signature.length != 2 * COORDINATE_BYTES) {
+      return false;
+    }
+    if (new BigInteger(1, signature, COORDINATE_BYTES, COORDINATE_BYTES).compareTo(P256.getOrder().shiftRight(1))
+        > 0) {
       return false;
     }
     try {

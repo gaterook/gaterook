@@ -39,9 +39,11 @@ public class PeerIngress {
   /** Calls a minute and calls at once per grant (docs/teams.md §7; team policy may lower them later). */
   static final int CALLS_PER_MINUTE = 60;
   static final int CONCURRENT_CALLS = 4;
+  /** Messages of any kind a minute per grant: listing tools and fetching the catalog cost the host work too. */
+  static final int MESSAGES_PER_MINUTE = 240;
 
   private final ShareStore store;
-  private final RestrictedEndpoints endpoints;
+  private final GrantGate gate;
   private final McpGateway gateway;
   private final Catalogs catalogs;
   private final TeamAccounts accounts;
@@ -49,13 +51,14 @@ public class PeerIngress {
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private final Map<String, Deque<Instant>> recent = new ConcurrentHashMap<>();
+  private final Map<String, Deque<Instant>> messages = new ConcurrentHashMap<>();
   private final Map<String, AtomicInteger> running = new ConcurrentHashMap<>();
   private final Map<String, Instant> windowRequests = new ConcurrentHashMap<>();
 
-  public PeerIngress(ShareStore store, RestrictedEndpoints endpoints, McpGateway gateway, Catalogs catalogs,
+  public PeerIngress(ShareStore store, GrantGate gate, McpGateway gateway, Catalogs catalogs,
       TeamAccounts accounts, EventBus events, Clock clock) {
     this.store = store;
-    this.endpoints = endpoints;
+    this.gate = gate;
     this.gateway = gateway;
     this.catalogs = catalogs;
     this.accounts = accounts;
@@ -63,8 +66,12 @@ public class PeerIngress {
     this.clock = clock;
   }
 
-  /** Grants whose recipient asked the host to open an access window, with when they asked. */
+  /**
+   * Grants whose recipient asked the host to open an access window, with when they asked. A request of a grant that
+   * can no longer act is dropped: there is nothing left to decide.
+   */
   public Map<String, Instant> windowRequests() {
+    windowRequests.keySet().removeIf(grant -> gate.refusal(grant, false).isPresent());
     return Map.copyOf(windowRequests);
   }
 
@@ -96,16 +103,28 @@ public class PeerIngress {
     if (type.equals("rpc") && !message.path("request").isObject()) {
       return error(id, "bad-message", "GateRook doesn't understand this message.");
     }
-    Optional<TeamGrantEntity> grant = store.grant(grantId).filter(g -> "source".equals(g.role())
-        && "remote".equals(g.mode()));
-    if (grant.isEmpty() || !store.usable(grant.get())) {
-      return error(id, "grant-ended", "This share has ended. Ask the person who shared it.");
+    // The limit first: a session that floods costs this home a counter, not rows read for every message.
+    if (!within(messages, grantId, MESSAGES_PER_MINUTE)) {
+      return error(id, "over-limit", "Too many requests. Try again in a minute.");
     }
-    TeamGrantEntity g = grant.get();
-    TeamShareEntity share = store.share(g.shareId()).orElse(null);
-    if (share == null) {
-      return error(id, "grant-ended", "This share has ended. Ask the person who shared it.");
+    boolean call = type.equals("rpc") && "tools/call".equals(message.get("request").path("method").asString(""));
+    // A window request is what a closed window is answered with, so it asks the gate as a listing would.
+    GrantGate.Decision decision = gate.decide(grantId, call);
+    if (!decision.allowed()) {
+      String title = store.grant(grantId).flatMap(x -> store.share(x.shareId())).map(TeamShareEntity::title)
+          .orElse("this share");
+      return switch (decision.refusal()) {
+        case HOST_SIGNED_OUT -> error(id, "host-signed-out", "The host isn't signed in to GateRook Teams right "
+            + "now.");
+        case GRANT_ENDED -> error(id, "grant-ended", "This share has ended. Ask the person who shared it.");
+        case WINDOW_CLOSED -> error(id, "window-closed", "Waiting for the person who shared “" + title + "” to "
+            + "allow access through their GateRook. Try again once access is allowed.");
+        case SHARE_UNAVAILABLE -> error(id, "share-unavailable", "“" + title + "” isn't available right now.");
+      };
     }
+    GrantGate.Open open = decision.open();
+    TeamGrantEntity g = open.grant();
+    TeamShareEntity share = open.share();
     if (type.equals("catalog.get")) {
       return catalog(id, share);
     }
@@ -113,16 +132,7 @@ public class PeerIngress {
       return window(id, g, share);
     }
     ObjectNode request = (ObjectNode) message.get("request");
-    String method = request.path("method").asString("");
-    boolean call = "tools/call".equals(method);
-    if (call && "ask".equals(share.access()) && !windowOpen(g)) {
-      return error(id, "window-closed", "Waiting for the person who shared “" + share.title() + "” to allow "
-          + "access through their GateRook. Try again once access is allowed.");
-    }
-    Optional<EndpointSnapshot> restricted = endpoints.forShare(share);
-    if (restricted.isEmpty()) {
-      return error(id, "share-unavailable", "“" + share.title() + "” isn't available right now.");
-    }
+    Optional<EndpointSnapshot> restricted = Optional.of(open.endpoint());
     if (call && !admit(g.id())) {
       return error(id, "over-limit", "Over the limit the person who shared it set: " + CALLS_PER_MINUTE
           + " calls a minute, " + CONCURRENT_CALLS + " at once.");
@@ -137,7 +147,10 @@ public class PeerIngress {
       return out;
     } finally {
       if (call) {
-        running.get(g.id()).decrementAndGet();
+        AtomicInteger busy = running.get(g.id());
+        if (busy != null) {
+          busy.decrementAndGet();
+        }
       }
     }
   }
@@ -158,7 +171,7 @@ public class PeerIngress {
 
   /** A recipient of an "ask me each time" share asks the host to open access; the host decides in GateRook. */
   private ObjectNode window(long id, TeamGrantEntity g, TeamShareEntity share) {
-    if (!"ask".equals(share.access()) || windowOpen(g)) {
+    if (!"ask".equals(share.access()) || gate.windowOpen(g)) {
       return TeamsJson.object().put("t", "window").put("id", id).put("state", "open");
     }
     if (windowRequests.putIfAbsent(g.id(), clock.instant()) == null) {
@@ -169,26 +182,41 @@ public class PeerIngress {
     return TeamsJson.object().put("t", "window").put("id", id).put("state", "pending");
   }
 
-  private boolean windowOpen(TeamGrantEntity g) {
-    return g.windowOpen() && (g.windowUntil() == null || clock.instant().isBefore(g.windowUntil()));
-  }
-
   /** At most {@link #CALLS_PER_MINUTE} calls in any minute and {@link #CONCURRENT_CALLS} at once, per grant. */
   private boolean admit(String grantId) {
-    Instant now = clock.instant();
-    Deque<Instant> window = recent.computeIfAbsent(grantId, k -> new ArrayDeque<>());
     AtomicInteger busy = running.computeIfAbsent(grantId, k -> new AtomicInteger());
+    Deque<Instant> window = recent.computeIfAbsent(grantId, k -> new ArrayDeque<>());
+    synchronized (window) {
+      if (busy.get() >= CONCURRENT_CALLS || !within(recent, grantId, CALLS_PER_MINUTE)) {
+        return false;
+      }
+      busy.incrementAndGet();
+      return true;
+    }
+  }
+
+  /** Counts one more event of {@code key} when fewer than {@code limit} happened in the last minute. */
+  private boolean within(Map<String, Deque<Instant>> windows, String key, int limit) {
+    Instant now = clock.instant();
+    Deque<Instant> window = windows.computeIfAbsent(key, k -> new ArrayDeque<>());
     synchronized (window) {
       while (!window.isEmpty() && window.peekFirst().isBefore(now.minus(Duration.ofMinutes(1)))) {
         window.pollFirst();
       }
-      if (window.size() >= CALLS_PER_MINUTE || busy.get() >= CONCURRENT_CALLS) {
+      if (window.size() >= limit) {
         return false;
       }
       window.addLast(now);
-      busy.incrementAndGet();
       return true;
     }
+  }
+
+  /** Forgets the counters of a grant that ended. */
+  public void forget(String grantId) {
+    recent.remove(grantId);
+    messages.remove(grantId);
+    running.remove(grantId);
+    windowRequests.remove(grantId);
   }
 
   /** The headers a modern-era client sends with a request, from the request itself. */

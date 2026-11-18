@@ -1,5 +1,6 @@
 package com.gaterook.core.platform;
 
+import com.gaterook.connector.api.ConnectorException;
 import java.util.List;
 
 /**
@@ -39,5 +40,21 @@ public interface PrincipalStatus {
       }
     }
     return !answered;
+  }
+
+  /**
+   * A teammate's call asks its grant once more immediately before a connector touches its resource: the person who
+   * shared may have revoked it, paused the share, closed access or signed out since the call was admitted or
+   * approved, and each of those is promised to stop new calls by the time it returns. Other principals are asked
+   * when a call arrives and when an approved one is about to run.
+   *
+   * @throws ConnectorException when the teammate's grant lets nothing run now
+   */
+  static void requireTeammateStillAllowed(List<PrincipalStatus> statuses, Caller.Kind kind, String principalId)
+      throws ConnectorException {
+    if (kind == Caller.Kind.TEAM_PEER && revoked(statuses, kind, principalId)) {
+      throw ConnectorException.denied("The person who shared this ended, paused or closed access before the call "
+          + "ran. Nothing ran.");
+    }
   }
 }

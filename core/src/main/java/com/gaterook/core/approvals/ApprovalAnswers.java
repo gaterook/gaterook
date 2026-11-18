@@ -1,5 +1,6 @@
 package com.gaterook.core.approvals;
 
+import com.gaterook.core.platform.Caller;
 import com.gaterook.connector.api.ActionPreview;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.connector.api.ToolResult;
@@ -119,7 +120,7 @@ public class ApprovalAnswers {
         yield ToolResult.json(s, "Still waiting for a decision in GateRook (auto-deny at " + time(a.expiresAt())
             + "). Call approval_status again with handle " + a.id() + ".");
       }
-      case "running" -> ToolResult.json(base(a, "running"), "Approved by you" + via(a) + "; " + a.tool()
+      case "running" -> ToolResult.json(base(a, "running"), "Approved by " + by(a) + via(a) + "; " + a.tool()
           + " is running on " + a.connectionName() + " (" + a.env().id() + ") now. Call approval_status again.");
       case "completed" -> completed(a);
       case "rejected" -> refused(a);
@@ -163,14 +164,27 @@ public class ApprovalAnswers {
         + "returned.");
   }
 
+  /**
+   * Who decided, in the words of whoever reads the answer: this home's own agents read "you" (the person at this
+   * computer); a teammate's agent reads that the person who shared the endpoint did.
+   */
+  private static String by(ApprovalView a) {
+    return a.principalKind() == Caller.Kind.TEAM_PEER ? "the person who shared this endpoint" : "you";
+  }
+
+  private static String askFirst(ApprovalView a) {
+    return a.principalKind() == Caller.Kind.TEAM_PEER ? "Ask them before trying again."
+        : "Ask the user before trying again.";
+  }
+
   private ToolResult completed(ApprovalView a) {
     ObjectNode s = base(a, "completed");
-    String head = "Approved by you" + via(a) + " and executed on " + a.connectionName() + " (" + a.env().id() + ")";
+    String head = "Approved by " + by(a) + via(a) + " and executed on " + a.connectionName() + " (" + a.env().id() + ")";
     if (a.result() == null) {
       s.put("resultExpired", true);
       return withTemporaryBypassNotice(ToolResult.json(s, head
           + ". The result is no longer stored (it is kept 60 minutes); see Activity in GateRook."),
-          a.endpointId(), a.toolKey(), a.connectionId());
+          a.endpointId(), a.toolKey(), a.connectionId(), a.principalKind());
     }
     if (a.result().structuredContent() != null) {
       s.set("result", a.result().structuredContent());
@@ -188,12 +202,22 @@ public class ApprovalAnswers {
     content.addAll(rest);
     ToolResult r = new ToolResult(List.copyOf(content), s, false, null, a.result().truncated(),
         a.result().truncatedReason(), List.of(), a.result().maskedCount(), a.result().resultBytes(), null);
-    return withTemporaryBypassNotice(r, a.endpointId(), a.toolKey(), a.connectionId());
+    return withTemporaryBypassNotice(r, a.endpointId(), a.toolKey(), a.connectionId(), a.principalKind());
   }
 
   /** Presentation only: use current scope and expiry without changing the result schema or any approval. */
   public ToolResult withTemporaryBypassNotice(ToolResult result, String endpointId, String toolKey,
       String connectionId) {
+    return withTemporaryBypassNotice(result, endpointId, toolKey, connectionId, null);
+  }
+
+  /**
+   * {@link #withTemporaryBypassNotice(ToolResult, String, String, String)} for a known caller: a teammate reads
+   * nothing about the host's own temporary bypass, which neither applies to them nor is theirs to know.
+   */
+  public ToolResult withTemporaryBypassNotice(ToolResult result, String endpointId, String toolKey,
+      String connectionId, Caller.Kind caller) {
+    if (caller == Caller.Kind.TEAM_PEER) return result;
     if (result.isError() || toolKey == null || connectionId == null) return result;
     return snapshots.get(endpointId).filter(s -> s.enabled() && !s.blocked())
         .flatMap(s -> s.onPairs().stream().filter(p -> toolKey.equals(p.toolKey())
@@ -220,9 +244,9 @@ public class ApprovalAnswers {
       }
     } else if (a.comment() != null) {
       s.put("comment", a.comment());
-      text = "Rejected by you" + via(a) + ": \"" + a.comment() + "\". Not executed. Ask the user before trying again.";
+      text = "Rejected by " + by(a) + via(a) + ": \"" + a.comment() + "\". Not executed. " + askFirst(a);
     } else {
-      text = "Rejected by you" + via(a) + ". Not executed. Ask the user before trying again.";
+      text = "Rejected by " + by(a) + via(a) + ". Not executed. " + askFirst(a);
     }
     return error(s, text);
   }
@@ -231,7 +255,7 @@ public class ApprovalAnswers {
     ObjectNode s = base(a, "failed");
     String error = a.error() == null ? "the call failed" : a.error();
     s.put("error", error);
-    return error(s, "Approved by you" + via(a) + ", but " + a.tool() + " failed on " + a.connectionName() + " ("
+    return error(s, "Approved by " + by(a) + via(a) + ", but " + a.tool() + " failed on " + a.connectionName() + " ("
         + a.env().id() + "): " + error + " Don't repeat it without asking the user: it may have applied in part.");
   }
 

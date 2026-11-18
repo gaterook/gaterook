@@ -9,7 +9,7 @@ import tools.jackson.databind.node.ObjectNode;
  * of, encapsulates to the initiator's ephemeral key, signs {@code reply}, and accepts no application frame before
  * {@code finish} verified.
  */
-public final class GspResponder {
+public final class GspResponder implements AutoCloseable {
 
   private static final Set<String> HELLO = Set.of("proto", "suite", "session", "grant", "purpose", "device", "nonce",
       "dtls", "ek", "cert");
@@ -34,7 +34,7 @@ public final class GspResponder {
     }
     byte[] ss = null;
     try {
-      ObjectNode hello = TeamsJson.parseObject(helloBytes, Gsp.MAX_HANDSHAKE_BYTES, "The hello");
+      ObjectNode hello = TeamsJson.parseCanonical(helloBytes, Gsp.MAX_HANDSHAKE_BYTES, "The hello");
       TeamsJson.onlyMembers(hello, HELLO, "The hello");
       if (!Gsp.PROTO.equals(TeamsJson.text(hello, "proto", 16, "The hello"))) {
         throw new ProtocolException("unsupported", "The other side speaks another protocol version");
@@ -76,6 +76,9 @@ public final class GspResponder {
       return Jcs.bytes(reply);
     } catch (RuntimeException e) {
       state = State.FAILED;
+      if (pending != null) {
+        pending.close();
+      }
       throw e;
     } finally {
       Gsp.wipe(ss);
@@ -88,7 +91,7 @@ public final class GspResponder {
       throw new IllegalStateException("No reply is waiting for a finish");
     }
     try {
-      ObjectNode finish = TeamsJson.parseObject(finishBytes, 1024, "The finish");
+      ObjectNode finish = TeamsJson.parseCanonical(finishBytes, 1024, "The finish");
       TeamsJson.onlyMembers(finish, FINISH, "The finish");
       byte[] sigI = B64.decodeExact(TeamsJson.text(finish, "sig", 128, "The finish"), 64, "The finish signature");
       if (!EcKeys.verify(peer, Gsp.concat(Gsp.LABEL_FINISH, th3), sigI)) {
@@ -108,5 +111,16 @@ public final class GspResponder {
       throw new IllegalStateException("The handshake has not completed");
     }
     return pending;
+  }
+
+  /** Ends a handshake that didn't complete: the traffic keys it had derived are wiped. A completed one is untouched. */
+  @Override
+  public void close() {
+    if (state != State.DONE) {
+      state = State.FAILED;
+      if (pending != null) {
+        pending.close();
+      }
+    }
   }
 }

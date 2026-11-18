@@ -1,0 +1,194 @@
+package com.gaterook.core.teams;
+
+import com.gaterook.core.platform.ProblemException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+/**
+ * What waits for the signed-in person's decision (docs/teams.md §6): teammates asking for a share, teammates asking
+ * to use an "ask me each time" share now, invitations to organizations, people asking to join an organization the
+ * person administers, and admins asking this computer to be a proxy. One answer for the Teams page and for the
+ * sidebar's counter, kept for a few seconds so that a page and a counter asking together read the Team Service once.
+ */
+@Service
+public class TeamInbox {
+
+  /** Someone asking to join an organization the person administers. */
+  public record Join(String id, String org, String orgName, String name, String email, Instant at) {}
+
+  /** An admin asking this computer to be a proxy of an organization. */
+  public record ProxyAsk(String org, String orgName, List<String> roles, String admin, Instant until) {}
+
+  /**
+   * Everything that waits.
+   *
+   * @param requests requests to shares; one with a {@code problem} can only be declined
+   * @param count    how many of them the person can decide on
+   * @param complete {@code false} when a part couldn't be read (the Team Service didn't answer): more may wait
+   */
+  public record Inbox(List<Shares.Request> requests, List<Shares.WindowRequest> windows,
+      List<Organizations.Invitation> invitations, List<Join> joins, List<ProxyAsk> proxies, int count,
+      boolean complete) {}
+
+  private static final Logger log = LoggerFactory.getLogger(TeamInbox.class);
+  private static final Duration KEPT = Duration.ofSeconds(15);
+  private static final Inbox EMPTY = new Inbox(List.of(), List.of(), List.of(), List.of(), List.of(), 0, true);
+
+  private record Kept(String device, Instant at, Inbox inbox) {}
+
+  /** A reading under way: when it started, and its answer once it has one. */
+  private record Reading(Instant startedAt, CompletableFuture<Inbox> answer) {}
+
+  /** How long a request waits for a reading another request started before it answers with what it has. */
+  private static final Duration SHARED_WAIT = Duration.ofSeconds(20);
+
+  private final Teams teams;
+  private final Shares shares;
+  private final Organizations orgs;
+  private final Proxies proxies;
+  private final Clock clock;
+  private volatile Kept kept;
+  private final AtomicReference<Reading> reading = new AtomicReference<>();
+
+  public TeamInbox(Teams teams, Shares shares, Organizations orgs, Proxies proxies, Clock clock) {
+    this.teams = teams;
+    this.shares = shares;
+    this.orgs = orgs;
+    this.proxies = proxies;
+    this.clock = clock;
+  }
+
+  /** Organizations whose join requests and designations one reading looks at: more than anyone administers. */
+  private static final int MAX_ORGS = 20;
+
+  /**
+   * What waits now; {@code fresh} reads the Team Service again whatever was kept. One reading at a time, and no
+   * lock is held while the Team Service is asked: a page and a counter that ask together share one reading, and a
+   * request that wants a fresh answer takes one that started after it asked.
+   */
+  public Inbox inbox(boolean fresh) {
+    Teams.Status status = teams.status();
+    String state = status.account() == null ? "" : status.account().state();
+    if ((!state.equals("signed-in") && !state.equals("revalidation-failed")) || status.device() == null) {
+      kept = null;
+      return EMPTY;
+    }
+    String device = status.device().id();
+    Instant asked = clock.instant();
+    for (int turn = 0; turn < 3; turn++) {
+      Kept k = kept;
+      if (k != null && k.device().equals(device) && (fresh ? !k.at().isBefore(asked)
+          : clock.instant().isBefore(k.at().plus(KEPT)))) {
+        return k.inbox();
+      }
+      Reading mine = new Reading(clock.instant(), new CompletableFuture<>());
+      Reading running = reading.compareAndExchange(null, mine);
+      if (running == null) {
+        try {
+          Inbox inbox = read();
+          kept = new Kept(device, mine.startedAt(), inbox);
+          mine.answer().complete(inbox);
+          return inbox;
+        } catch (RuntimeException e) {
+          mine.answer().completeExceptionally(e);
+          throw e;
+        } finally {
+          reading.compareAndSet(mine, null);
+        }
+      }
+      try {
+        Inbox theirs = running.answer().get(SHARED_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+        if (!fresh || !running.startedAt().isBefore(asked)) {
+          return theirs;
+        }
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        break;
+      } catch (ExecutionException | TimeoutException e) {
+        break;
+      }
+    }
+    // The reading this request waited for took too long or failed: what was read last, marked as possibly incomplete.
+    Kept k = kept;
+    Inbox last = k != null && k.device().equals(device) ? k.inbox() : EMPTY;
+    return new Inbox(last.requests(), last.windows(), last.invitations(), last.joins(), last.proxies(), last.count(),
+        false);
+  }
+
+  private Inbox read() {
+    boolean complete = true;
+    List<Shares.Request> requests = new ArrayList<>();
+    List<Shares.WindowRequest> windows = List.of();
+    List<Organizations.Invitation> invitations = List.of();
+    List<Join> joins = new ArrayList<>();
+    List<ProxyAsk> asks = new ArrayList<>();
+    Instant now = clock.instant();
+    try {
+      windows = shares.windowRequests();
+      for (Shares.Share s : shares.list()) {
+        if (!"active".equals(s.state()) || !now.isBefore(s.expiresAt())) {
+          continue;
+        }
+        try {
+          shares.requests(s.id()).stream().filter(r -> "pending".equals(r.state())).forEach(requests::add);
+        } catch (ProblemException e) {
+          complete = false;
+        }
+      }
+    } catch (RuntimeException e) {
+      complete = false;
+      log.debug("Requests to shares couldn't be read: {}", e.toString());
+    }
+    try {
+      invitations = orgs.invitations();
+    } catch (RuntimeException e) {
+      complete = false;
+    }
+    try {
+      int looked = 0;
+      for (Organizations.Org o : orgs.list()) {
+        if (o.role() == null) {
+          continue;
+        }
+        if (++looked > MAX_ORGS) {
+          complete = false;
+          break;
+        }
+        if (o.role().equals("owner") || o.role().equals("admin")) {
+          try {
+            orgs.joinRequests(o.id()).forEach(j -> joins.add(new Join(j.id(), o.id(), o.name(), j.person().name(),
+                j.person().email(), j.createdAt())));
+          } catch (ProblemException e) {
+            complete = false;
+          }
+        }
+        try {
+          Proxies.Designation d = proxies.designation(o.id());
+          // A request whose sender no identity provider vouches an address for can't be accepted: nothing to decide.
+          if (d.admin() != null) {
+            asks.add(new ProxyAsk(o.id(), o.name(), d.roles(), d.admin(), d.until()));
+          }
+        } catch (ProblemException e) {
+          // Nobody asked this computer to be a proxy there, or the request doesn't verify: nothing to decide.
+        }
+      }
+    } catch (RuntimeException e) {
+      complete = false;
+    }
+    int count = (int) requests.stream().filter(r -> r.problem() == null).count() + windows.size()
+        + invitations.size() + joins.size() + asks.size();
+    return new Inbox(List.copyOf(requests), List.copyOf(windows), List.copyOf(invitations), List.copyOf(joins),
+        List.copyOf(asks), count, complete);
+  }
+}

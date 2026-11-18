@@ -4,32 +4,53 @@ import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
 import com.gaterook.teams.protocol.Gsp;
 import com.gaterook.teams.protocol.ProtocolException;
 import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 /**
  * The peer sessions of this home (docs/teams.md §10). A host answers a session for a grant it holds as source,
- * bound to the grant's recipient device as this home pinned it; revoking a grant closes its sessions at once. The
- * transport (WebRTC through the desktop, or a pipe in tests) hands each session a {@link PeerLink}.
+ * bound to the grant's recipient device as this home pinned it. Sessions are few and short-lived: a grant has a
+ * handful at most, a handshake that doesn't finish in half a minute is dropped, a session ends after a quarter of an
+ * hour without a message or eight hours in all, and every session and relay ends when the grant ends, the person
+ * signs out, or the Team Service ends this home's session. The transport (WebRTC through the desktop, or a pipe in
+ * tests) hands each session a {@link PeerLink}.
  */
 @Component
 public class PeerSessions implements DisposableBean {
+
+  private static final Logger log = LoggerFactory.getLogger(PeerSessions.class);
+  static final int PER_GRANT = 4;
+  static final int TOTAL = 64;
+  static final int RELAYS = 32;
+  static final Duration HANDSHAKE = Duration.ofSeconds(30);
+  static final Duration IDLE = Duration.ofMinutes(15);
+  static final Duration LIFETIME = Duration.ofHours(8);
+  private static final Duration SWEEP = Duration.ofSeconds(20);
 
   private final ShareStore store;
   private final TeamPins pins;
   private final TeamAccounts accounts;
   private final PeerIngress ingress;
-  private final java.time.Clock clock;
+  private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private final Map<String, List<PeerSession>> byGrant = new ConcurrentHashMap<>();
   private final List<PeerRelay> relays = new CopyOnWriteArrayList<>();
+  private volatile java.util.function.Predicate<String> relaysFor = org -> true;
+  private ScheduledExecutorService sweeper;
 
-  public PeerSessions(ShareStore store, TeamPins pins, TeamAccounts accounts, PeerIngress ingress,
-      java.time.Clock clock) {
+  public PeerSessions(ShareStore store, TeamPins pins, TeamAccounts accounts, PeerIngress ingress, Clock clock) {
     this.store = store;
     this.pins = pins;
     this.accounts = accounts;
@@ -38,13 +59,85 @@ public class PeerSessions implements DisposableBean {
   }
 
   /**
+   * Answers a teammate's session for {@code grantId} at rendezvous {@code session}: the grant must be live here, as
+   * source, this home signed in, and the other end must prove the recipient device's pinned key.
+   *
+   * @throws IllegalStateException when this home holds no such usable grant, or has too many sessions already
+   */
+  public PeerSession respond(String session, String grantId, String localDtls, String remoteDtls, PeerLink link) {
+    if (!accounts.active()) {
+      throw new IllegalStateException("This computer isn't signed in to GateRook Teams");
+    }
+    TeamGrantEntity g = store.grant(grantId).filter(x -> "source".equals(x.role()) && "remote".equals(x.mode())
+        && store.usable(x)).orElseThrow(() -> new IllegalStateException("No live grant " + grantId));
+    Gsp.Params params = new Gsp.Params(accounts.key(), null, session, g.id(), Gsp.Purpose.REMOTE,
+        g.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
+            new ProtocolException("unknown-device", "The other device isn't pinned here")), localDtls, remoteDtls,
+        random);
+    PeerSession s = PeerSession.respond(params, link, ingress::handle);
+    // Registered under the map's own lock for the grant, so an ending that takes the grant's sessions away at the
+    // same moment either sees this one or finds the grant ended below.
+    boolean[] full = new boolean[1];
+    byGrant.compute(g.id(), (k, sessions) -> {
+      List<PeerSession> list = sessions == null ? new CopyOnWriteArrayList<>() : sessions;
+      list.removeIf(PeerSession::closed);
+      long all = byGrant.values().stream().mapToLong(List::size).sum();
+      if (list.size() >= PER_GRANT || all >= TOTAL) {
+        full[0] = true;
+        return list.isEmpty() ? null : list;
+      }
+      list.add(s);
+      return list;
+    });
+    if (full[0]) {
+      s.close("Too many sessions are open already");
+      throw new IllegalStateException("Too many sessions are open already");
+    }
+    s.onClosed(() -> byGrant.computeIfPresent(g.id(), (k, sessions) -> {
+      sessions.remove(s);
+      return sessions.isEmpty() ? null : sessions;
+    }));
+    if (!accounts.active() || store.grant(g.id()).filter(store::usable).isEmpty()) {
+      s.close("This share has ended");
+      throw new IllegalStateException("No live grant " + grantId);
+    }
+    startSweeper();
+    return s;
+  }
+
+  /** Closes every session of {@code grantId}: its grant ended, or can't act right now. */
+  public void closeAll(String grantId, String reason) {
+    List<PeerSession> sessions = byGrant.remove(grantId);
+    if (sessions != null) {
+      sessions.forEach(s -> s.close(reason));
+    }
+  }
+
+  /** Who says whether this home still relays for an organization; relays of one it doesn't end at the next sweep. */
+  public void relaysWhile(java.util.function.Predicate<String> relaysFor) {
+    this.relaysFor = relaysFor;
+  }
+
+  /** The live sessions of a grant, for the Remote access page. */
+  public int open(String grantId) {
+    List<PeerSession> sessions = byGrant.get(grantId);
+    return sessions == null ? 0 : (int) sessions.stream().filter(PeerSession::open).count();
+  }
+
+  /**
    * Relays session {@code session} of organization {@code org} between legs {@code a} and {@code b}. The caller
    * checked that this home accepted the relay role for that organization.
+   *
+   * @throws IllegalStateException when this home relays as many sessions as it will
    */
   public PeerRelay startRelay(String session, String org, PeerLink a, PeerLink b) {
     relays.removeIf(r -> !r.open());
+    if (relays.size() >= RELAYS) {
+      throw new IllegalStateException("This computer relays as many sessions as it can");
+    }
     PeerRelay r = PeerRelay.start(session, org, a, b, PeerRelay.BUDGET, clock.instant());
     relays.add(r);
+    startSweeper();
     return r;
   }
 
@@ -59,41 +152,78 @@ public class PeerSessions implements DisposableBean {
   }
 
   /**
-   * Answers a teammate's session for {@code grantId} at rendezvous {@code session}: the grant must be live here, as
-   * source, and the other end must prove the recipient device's pinned key.
-   *
-   * @throws IllegalStateException when this home holds no such usable grant
+   * Signing out, a session the Team Service ended, or a new sign-in (which may be another account, with another
+   * device key) ends everything this home serves and relays: what the new sign-in may serve is opened anew.
    */
-  public PeerSession respond(String session, String grantId, String localDtls, String remoteDtls, PeerLink link) {
-    TeamGrantEntity g = store.grant(grantId).filter(x -> "source".equals(x.role()) && store.usable(x))
-        .orElseThrow(() -> new IllegalStateException("No live grant " + grantId));
-    Gsp.Params params = new Gsp.Params(accounts.key(), null, session, g.id(), Gsp.Purpose.REMOTE,
-        g.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
-            new ProtocolException("unknown-device", "The other device isn't pinned here")), localDtls, remoteDtls,
-        random);
-    PeerSession s = PeerSession.respond(params, link, ingress::handle);
-    byGrant.computeIfAbsent(g.id(), k -> new CopyOnWriteArrayList<>()).add(s);
-    return s;
+  @EventListener
+  public void onTeamSessionChanged(TeamSessionChanged e) {
+    closeEverything(switch (e.kind()) {
+      case SIGNED_OUT -> "The host signed out of GateRook Teams";
+      case ENDED -> "The host's GateRook Teams session ended";
+      case SIGNED_IN -> "The host signed in to GateRook Teams again";
+    });
   }
 
-  /** Closes every session of {@code grantId}: its grant ended. */
-  public void closeAll(String grantId, String reason) {
-    List<PeerSession> sessions = byGrant.remove(grantId);
-    if (sessions != null) {
-      sessions.forEach(s -> s.close(reason));
+  private void closeEverything(String reason) {
+    List.copyOf(byGrant.keySet()).forEach(grant -> closeAll(grant, reason));
+    relays.forEach(r -> r.close(reason));
+  }
+
+  private synchronized void startSweeper() {
+    if (sweeper == null) {
+      sweeper = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().name("peer-sessions").factory());
+      sweeper.scheduleWithFixedDelay(() -> {
+        try {
+          sweep();
+        } catch (RuntimeException e) {
+          log.warn("Peer sessions weren't swept: {}", e.toString());
+        }
+      }, SWEEP.toMillis(), SWEEP.toMillis(), TimeUnit.MILLISECONDS);
     }
   }
 
-  /** The live sessions of a grant, for the Remote access page. */
-  public int open(String grantId) {
-    List<PeerSession> sessions = byGrant.get(grantId);
-    return sessions == null ? 0 : (int) sessions.stream().filter(PeerSession::open).count();
+  /** Ends what outlived its time: unfinished handshakes, idle and old sessions, sessions of ended grants. */
+  void sweep() {
+    boolean active = accounts.active();
+    byGrant.forEach((grantId, sessions) -> {
+      boolean live = active && store.grant(grantId).filter(store::usable).isPresent();
+      for (PeerSession s : sessions) {
+        if (s.closed()) {
+          sessions.remove(s);
+        } else if (!live) {
+          s.close("This share has ended");
+        } else if (!s.open() && s.age().compareTo(HANDSHAKE) > 0) {
+          s.close("The peer session wasn't set up in time");
+        } else if (s.idle().compareTo(IDLE) > 0) {
+          s.close("Closed after " + IDLE.toMinutes() + " minutes without a call");
+        } else if (s.age().compareTo(LIFETIME) > 0) {
+          s.close("Closed after " + LIFETIME.toHours() + " hours; the next call opens a new session");
+        }
+      }
+    });
+    for (String grantId : List.copyOf(byGrant.keySet())) {
+      byGrant.computeIfPresent(grantId, (k, sessions) -> sessions.isEmpty() ? null : sessions);
+    }
+    for (PeerRelay r : relays) {
+      if (!r.open()) {
+        relays.remove(r);
+      } else if (!active) {
+        r.close("The relay signed out of GateRook Teams");
+      } else if (!relaysFor.test(r.org())) {
+        r.close("This computer no longer relays for the organization");
+      } else if (Duration.between(r.since(), clock.instant()).compareTo(LIFETIME) > 0) {
+        r.close("Closed after " + LIFETIME.toHours() + " hours");
+      }
+    }
   }
 
   @Override
-  public void destroy() {
-    byGrant.values().forEach(list -> list.forEach(s -> s.close("GateRook stopped")));
+  public synchronized void destroy() {
+    if (sweeper != null) {
+      sweeper.shutdownNow();
+      sweeper = null;
+    }
+    closeEverything("GateRook stopped");
     byGrant.clear();
-    relays.forEach(r -> r.close("GateRook stopped"));
   }
 }

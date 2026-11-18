@@ -1900,6 +1900,70 @@ table {
 .gw-sidebar__update-message {
   overflow-wrap: anywhere;
 }
+.gw-sidebar__account {
+  flex: none;
+  min-width: 0;
+  border-top: var(--gw-border-width-default) solid var(--gw-color-border-subtle);
+}
+.gw-sidebar__account-button {
+  display: flex;
+  align-items: center;
+  gap: var(--gw-space-2);
+  width: 100%;
+  min-height: var(--gw-size-control-lg);
+  padding: var(--gw-space-2) var(--gw-space-4);
+  font-size: var(--gw-type-ui-size);
+  line-height: var(--gw-type-ui-line);
+  font-weight: var(--gw-type-ui-weight);
+  letter-spacing: var(--gw-type-ui-tracking);
+  color: var(--gw-color-text-primary);
+  text-align: start;
+  text-decoration: none;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  transition: background-color var(--gw-motion-duration-fast) var(--gw-motion-ease-standard);
+}
+.gw-sidebar__account-button:focus {
+  outline: none;
+}
+.gw-sidebar__account-button:focus-visible {
+  outline: var(--gw-focus-width) solid var(--gw-color-border-focus);
+  outline-offset: calc(-1 * var(--gw-focus-width));
+}
+.gw-sidebar__account-button:hover {
+  background: var(--gw-color-bg-hover);
+}
+.gw-sidebar__account-button:active, .gw-sidebar__account-button[aria-expanded=true] {
+  background: var(--gw-color-bg-active);
+}
+.gw-sidebar__account-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+.gw-sidebar__account-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.gw-sidebar__account-detail {
+  font-size: var(--gw-type-caption-size);
+  line-height: var(--gw-type-caption-line);
+  font-weight: var(--gw-type-caption-weight);
+  letter-spacing: var(--gw-type-caption-tracking);
+  color: var(--gw-color-text-muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.gw-sidebar__account-chevron {
+  flex: none;
+  color: var(--gw-color-text-muted);
+}
 
 .gw-nav {
   display: flex;
@@ -2015,6 +2079,8 @@ table {
 .gw-shell[data-collapsed] .gw-sidebar__footer .gw-status__label,
 .gw-shell[data-collapsed] .gw-sidebar__update-label,
 .gw-shell[data-collapsed] .gw-sidebar__update-message,
+.gw-shell[data-collapsed] .gw-sidebar__account-text,
+.gw-shell[data-collapsed] .gw-sidebar__account-chevron,
 .gw-shell[data-collapsed] .gw-sidebar__meta {
   position: absolute;
   width: 1px;
@@ -2124,6 +2190,10 @@ table {
   width: var(--gw-size-control-sm);
   padding-inline: 0;
 }
+.gw-shell[data-collapsed] .gw-sidebar__account-button {
+  justify-content: center;
+  padding-inline: var(--gw-space-2);
+}
 
 @media (max-width: calc(960px - 0.02px)) {
   .gw-shell {
@@ -2139,6 +2209,8 @@ table {
   .gw-shell .gw-sidebar__footer .gw-status__label,
   .gw-shell .gw-sidebar__update-label,
   .gw-shell .gw-sidebar__update-message,
+  .gw-shell .gw-sidebar__account-text,
+  .gw-shell .gw-sidebar__account-chevron,
   .gw-shell .gw-sidebar__meta {
     position: absolute;
     width: 1px;
@@ -2247,6 +2319,10 @@ table {
   .gw-shell .gw-sidebar__update {
     width: var(--gw-size-control-sm);
     padding-inline: 0;
+  }
+  .gw-shell .gw-sidebar__account-button {
+    justify-content: center;
+    padding-inline: var(--gw-space-2);
   }
   .gw-sidebar__toggle {
     display: none;

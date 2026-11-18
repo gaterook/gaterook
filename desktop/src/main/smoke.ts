@@ -251,9 +251,10 @@ async function hardening(host: SmokeHost): Promise<void> {
     page['require'] === 'undefined' && page['process'] === 'undefined' && page['module'] === 'undefined'
       && page['Buffer'] === 'undefined' && page['ipc'] === 'undefined', page);
   expect('window.gwDesktop is the contract and nothing else', JSON.stringify(page['keys']) === JSON.stringify([
-    'acceptProxyRole', 'applyGeneral', 'approveTeamRequest', 'checkForUpdates', 'chooseDatabaseFile', 'choosePrivateKeyFile', 'chooseRepository', 'chooseVaultTokenFile', 'createFullBackup', 'findFreePort', 'installUpdate', 'onCoreState', 'onDeepLink', 'onEvent', 'onUpdateState',
-    'openAiPrompt', 'openClientConfig', 'openExternal', 'openFile', 'openMcpSignIn', 'openMcpb', 'openTeamSignIn', 'platform', 'quit', 'resetApplication', 'restartCore', 'restoreFullBackup', 'revealInFolder',
-    'saveFile', 'setNativeTheme', 'signInToGoogle', 'unlock', 'usePort']), page['keys']);
+    'applyGeneral', 'checkForUpdates', 'chooseDatabaseFile', 'chooseEndpointShare', 'choosePrivateKeyFile', 'chooseRepository', 'chooseVaultTokenFile', 'createEndpointShare', 'createFullBackup', 'discardEndpointShare',
+    'findFreePort', 'importEndpointShare', 'installUpdate', 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onUpdateState', 'openAiPrompt', 'openClientConfig', 'openExternal', 'openFile', 'openMcpSignIn',
+    'openMcpb', 'openTeamSignIn', 'platform', 'previewEndpointShare', 'quit', 'resetApplication', 'restartCore', 'restoreFullBackup', 'revealInFolder', 'saveFile', 'setNativeTheme', 'signInToGoogle', 'teamAction', 'unlock',
+    'usePort', 'windowsStore']), page['keys']);
   expect('a script injected into the DOM is refused (Trusted Types)', /TypeError/.test(String(page['inject'])), page['inject']);
   expect('HTML injected into the DOM is refused (Trusted Types)', page['html'] === 'TypeError', page['html']);
   expect('a direct fetch to the core\'s port is blocked by the CSP', page['direct'] === 'TypeError'

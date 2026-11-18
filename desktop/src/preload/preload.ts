@@ -68,11 +68,14 @@ const gwDesktop = {
   openTeamSignIn(id: string): Promise<void> {
     return ipcRenderer.invoke(IPC.openTeamSignIn, String(id));
   },
-  approveTeamRequest(share: string, request: string, who: string, title: string): Promise<unknown> {
-    return ipcRenderer.invoke(IPC.approveTeamRequest, String(share), String(request), String(who), String(title));
-  },
-  acceptProxyRole(org: string, name: string): Promise<unknown> {
-    return ipcRenderer.invoke(IPC.acceptProxyRole, String(org), String(name));
+  teamAction(action: unknown): Promise<unknown> {
+    // A confirmation follows something the person just did in this window. A page that asks by itself, with nobody
+    // at it, gets no prompt to put in front of them.
+    const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
+    if (activation && !activation.isActive) {
+      return Promise.reject(new Error('Confirm this from the GateRook window.'));
+    }
+    return ipcRenderer.invoke(IPC.teamAction, action);
   },
   openClientConfig(client: string): Promise<void> {
     return ipcRenderer.invoke(IPC.openClientConfig, String(client));

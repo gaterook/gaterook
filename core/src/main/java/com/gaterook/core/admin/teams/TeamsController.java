@@ -1,5 +1,6 @@
 package com.gaterook.core.admin.teams;
 
+import com.gaterook.core.teams.TeamInbox;
 import com.gaterook.core.teams.Teams;
 import java.util.List;
 import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
@@ -10,6 +11,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -20,8 +22,8 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RegisterReflectionForBinding({Teams.Status.class, Teams.Account.class, Teams.ThisDevice.class, Teams.SignIn.class,
-    Teams.Device.class, TeamsController.StartSignIn.class, TeamsController.SignOut.class,
-    TeamsController.AuthorizationPage.class})
+    Teams.Device.class, TeamInbox.Inbox.class, TeamInbox.Join.class, TeamInbox.ProxyAsk.class,
+    TeamsController.StartSignIn.class, TeamsController.SignOut.class, TeamsController.AuthorizationPage.class})
 class TeamsController {
 
   /** {@code account}: {@code same} keeps this computer's key for the account it serves, {@code new} makes one. */
@@ -32,9 +34,17 @@ class TeamsController {
   record AuthorizationPage(String url) {}
 
   private final Teams teams;
+  private final TeamInbox inbox;
 
-  TeamsController(Teams teams) {
+  TeamsController(Teams teams, TeamInbox inbox) {
     this.teams = teams;
+    this.inbox = inbox;
+  }
+
+  /** What waits for the person's decision; {@code fresh} reads the Team Service again. */
+  @GetMapping("/api/teams/inbox")
+  TeamInbox.Inbox inbox(@RequestParam(required = false) boolean fresh) {
+    return inbox.inbox(fresh);
   }
 
   @GetMapping("/api/teams/status")

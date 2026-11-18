@@ -1,5 +1,7 @@
 package com.gaterook.core.teams.internal;
 
+import com.gaterook.core.platform.BuildFlags;
+import com.gaterook.core.platform.CoreBuild;
 import com.gaterook.teams.protocol.IdentityProvider;
 import java.net.URI;
 import java.util.ArrayList;
@@ -59,10 +61,16 @@ public class TeamsConfig {
       @Value("${gateway.teams.test.token:}") String testToken) {
     this.serviceUrl = URI.create(serviceUrl.endsWith("/") ? serviceUrl.substring(0, serviceUrl.length() - 1)
         : serviceUrl);
+    if (!secure(this.serviceUrl)) {
+      throw new IllegalArgumentException("gateway.teams.url must be an https address (http only on this computer): "
+          + this.serviceUrl);
+    }
     this.googleClientId = googleClientId.strip();
-    this.googleClientSecret = googleClientSecret.strip();
+    this.googleClientSecret = googleClientSecret.isBlank() ? CoreBuild.value("teams.google.client-secret")
+        : googleClientSecret.strip();
     this.entraClientId = entraClientId.strip();
-    this.testEnabled = testEnabled;
+    // A release can't be talked into a test identity provider (BuildFlags).
+    this.testEnabled = testEnabled && !BuildFlags.RELEASE;
     this.testIssuer = testIssuer.strip();
     this.testClientId = testClientId.strip();
     this.testKeySet = testKeySet.strip();
@@ -72,6 +80,19 @@ public class TeamsConfig {
 
   public URI serviceUrl() {
     return serviceUrl;
+  }
+
+  /** {@code https}, or plain {@code http} to this computer (a development Team Service). */
+  static boolean secure(URI uri) {
+    String host = uri.getHost();
+    if (host == null || uri.getUserInfo() != null) {
+      return false;
+    }
+    if ("https".equals(uri.getScheme())) {
+      return true;
+    }
+    return "http".equals(uri.getScheme())
+        && (host.equals("127.0.0.1") || host.equals("localhost") || host.equals("[::1]"));
   }
 
   /** The providers whose ID tokens this build accepts, its own and its peers'. */

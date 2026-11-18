@@ -115,7 +115,7 @@ class TeamSignInIT {
   void signsInWithABoundDeviceKeyAndSignsOut() throws Exception {
     try (TestCore core = start("team-sign-in")) {
       Teams teams = core.bean(Teams.class);
-      assertThat(teams.status().providers()).containsExactly("entra", "test");
+      assertThat(teams.status().providers()).as("Google needs the build's client secret").containsExactly("entra", "test");
       assertThat(teams.status().account()).isNull();
 
       Teams.SignIn s = signIn(teams, false);
@@ -366,8 +366,8 @@ class TeamSignInIT {
           .put("version", "1");
       org.putArray("sources").addObject().put("id", "src_1").put("provider", "test").put("domain", "acme.test");
       org.putArray("members").addObject().put("role", "owner").put("external", false).put("state", "active")
-          .set("account", TeamsJson.object().put("id", "ac_test_alice").put("name", "alice")
-              .put("email", "alice@acme.test"));
+          .set("account", TeamsJson.object().put("id", "ac_test_alice").put("accountKey", "test:alice")
+              .put("name", "alice").put("email", "alice@acme.test"));
       org.putArray("teams");
       orgs.put(org.get("id").asString(), org);
       return json(201, org);
@@ -402,7 +402,9 @@ class TeamSignInIT {
       for (JsonNode a : body.get("addresses")) {
         ((ArrayNode) org.get("members")).addObject().put("role", body.get("role").asString()).put("external",
             !a.asString().endsWith("@acme.test")).put("state", "active").set("account", TeamsJson.object()
-                .put("id", "ac_" + a.asString().replaceAll("[^a-z]", "")).put("email", a.asString()));
+                .put("id", "ac_" + a.asString().replaceAll("[^a-z]", ""))
+                .put("accountKey", "test:" + a.asString().substring(0, a.asString().indexOf('@')))
+                .put("email", a.asString()));
       }
       return new MockResponse.Builder().code(201).build();
     }
@@ -412,11 +414,19 @@ class TeamSignInIT {
       JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
       Statements.Statement removal = Statements.verify(body.get("statement").asString(),
           Statements.Type.MEMBER_REMOVAL, id -> deviceKeys.get(id));
-      if (!removal.org().equals(parts[3]) || !removal.payload().get("member").asString().equals(parts[5])) {
-        throw new IllegalStateException("the removal statement names another member");
-      }
-      removals.add(removal.payload().get("member").asString());
+      // As the Team Service checks it: the statement names the member by the identity provider's account key.
       ArrayNode members = (ArrayNode) org.get("members");
+      String key = null;
+      for (JsonNode m : members) {
+        if (m.path("account").path("id").asString("").equals(parts[5])) {
+          key = m.path("account").path("accountKey").asString("");
+        }
+      }
+      if (!removal.org().equals(parts[3]) || key == null
+          || !key.equals(removal.payload().path("account").asString(""))) {
+        throw new IllegalStateException("the removal statement names another account");
+      }
+      removals.add(parts[5]);
       for (int i = members.size() - 1; i >= 0; i--) {
         if (members.get(i).path("account").path("id").asString("").equals(parts[5])) {
           members.remove(i);

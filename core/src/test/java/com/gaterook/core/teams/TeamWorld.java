@@ -50,6 +50,10 @@ import tools.jackson.databind.node.ObjectNode;
  * a sign-in asked for, enrollment that checks the device certificate and the DPoP proof, and the share routes, which
  * record what the core sent and answer with what a test prepared. Problems the fakes find are collected in
  * {@link #problems}.
+ *
+ * <p>The fake checks signed statements as the Team Service does, not as the core happens to write them: a person is
+ * named by the identity provider's account key (never by the service's {@code ac_…} id), a revocation names its
+ * grants or {@code "all"}, a designation says until when it holds, and an acceptance names the device that signs it.
  */
 final class TeamWorld implements AutoCloseable {
 
@@ -67,6 +71,20 @@ final class TeamWorld implements AutoCloseable {
   final List<String> revocations = new CopyOnWriteArrayList<>();
   final Map<String, ObjectNode> proxies = new ConcurrentHashMap<>();
   final Map<String, ObjectNode> enrollCertificates = new ConcurrentHashMap<>();
+  /** The organization's members: the service's account id of each, and the identity provider's key behind it. */
+  final Map<String, String> members = new ConcurrentHashMap<>();
+  /** Account keys of members an admin removed, and devices their owners removed. */
+  final List<String> removedMembers = new CopyOnWriteArrayList<>();
+  final List<String> removedDevices = new CopyOnWriteArrayList<>();
+  /** The signed-in person's role in the organization. */
+  volatile String role = "member";
+  /** The Workspace domain the identity provider reports; {@code null}: a personal account. */
+  volatile String domain = "acme.test";
+  /** While set, the service wants the identity provider to vouch again before it answers anything else. */
+  final java.util.concurrent.atomic.AtomicBoolean revalidationRequired = new java.util.concurrent.atomic.AtomicBoolean();
+  final java.util.concurrent.atomic.AtomicInteger revalidations = new java.util.concurrent.atomic.AtomicInteger();
+  /** The organization's name as the Team Service reports it: nothing vouches for it. */
+  volatile String orgName = "Acme";
   final SecureRandom random = new SecureRandom();
   private final HttpClient browser = HttpClient.newHttpClient();
   private final KeyPair rsa;
@@ -117,6 +135,7 @@ final class TeamWorld implements AutoCloseable {
     codeChallenge = q.get("code_challenge");
     browser.send(HttpRequest.newBuilder(URI.create(q.get("redirect_uri") + "?code=code-" + sub + "&state="
         + URLEncoder.encode(q.get("state"), StandardCharsets.UTF_8))).build(), HttpResponse.BodyHandlers.ofString());
+    members.put("ac_test_" + sub, "test:" + sub);
     return teams.signIn(s.id());
   }
 
@@ -133,15 +152,21 @@ final class TeamWorld implements AutoCloseable {
 
   /** An {@code enroll} certificate of {@code key} for {@code sub}@acme.test, as the Team Service keeps it. */
   void enroll(DeviceKey key, String sub) {
+    enroll(key, sub, "acme.test");
+  }
+
+  /** An {@code enroll} certificate of {@code key} for {@code sub} of Workspace domain {@code hd}. */
+  void enroll(DeviceKey key, String sub, String hd) {
     ObjectNode cic = Cic.create(Cic.Purpose.ENROLL, key.publicKey(), "ch_" + sub + "_challenge0001", Instant.now(),
         random);
     Instant now = Instant.now();
     ObjectNode claims = TeamsJson.object().put("iss", ISSUER).put("aud", CLIENT).put("sub", sub)
-        .put("email", sub + "@acme.test").put("email_verified", true).put("hd", "acme.test").put("name", sub)
+        .put("email", sub + "@" + hd).put("email_verified", true).put("hd", hd).put("name", sub)
         .put("nonce", Cic.nonce(cic)).put("iat", now.getEpochSecond()).put("exp", now.plusSeconds(3600)
             .getEpochSecond());
     enrollCertificates.put(key.id(), DeviceCertificates.create(key, idToken(claims), cic).toJson());
     deviceKeys.put(key.id(), key.publicKey());
+    members.put("ac_test_" + sub, "test:" + sub);
   }
 
   /** A teammate's request to {@code share}, as the Team Service lists it to the source. */
@@ -169,15 +194,26 @@ final class TeamWorld implements AutoCloseable {
     }
     if (r.getTarget().equals("/token") && "POST".equals(r.getMethod())) {
       Map<String, String> form = LoopbackCallback.query(r.getBody().utf8());
-      if (!form.get("code").equals("code-" + subject)
+      Instant now = Instant.now();
+      String hd = domain;
+      ObjectNode claims = TeamsJson.object().put("iss", ISSUER).put("aud", CLIENT).put("sub", subject)
+          .put("email", subject + "@" + (hd == null ? "mail.test" : hd)).put("email_verified", true)
+          .put("name", subject).put("iat", now.getEpochSecond()).put("exp", now.plusSeconds(3600).getEpochSecond());
+      if (hd != null) {
+        claims.put("hd", hd);
+      }
+      if ("refresh_token".equals(form.get("grant_type"))) {
+        // Revalidation: a fresh ID token for the refresh token the sign-in returned.
+        if (!"idp-refresh-1".equals(form.get("refresh_token"))) {
+          return json(400, TeamsJson.object().put("error", "invalid_grant"));
+        }
+        return json(200, TeamsJson.object().put("id_token", idToken(claims)));
+      }
+      if (!("code-" + subject).equals(form.get("code")) || form.get("code_verifier") == null
           || !B64.encode(Hashes.sha256(form.get("code_verifier"))).equals(codeChallenge)) {
         return json(400, TeamsJson.object().put("error", "invalid_grant"));
       }
-      Instant now = Instant.now();
-      ObjectNode claims = TeamsJson.object().put("iss", ISSUER).put("aud", CLIENT).put("sub", subject)
-          .put("email", subject + "@acme.test").put("email_verified", true).put("hd", "acme.test")
-          .put("name", subject).put("nonce", nonce).put("iat", now.getEpochSecond())
-          .put("exp", now.plusSeconds(3600).getEpochSecond());
+      claims.put("nonce", nonce);
       return json(200, TeamsJson.object().put("id_token", idToken(claims)).put("refresh_token", "idp-refresh-1"));
     }
     return new MockResponse.Builder().code(404).build();
@@ -207,8 +243,9 @@ final class TeamWorld implements AutoCloseable {
       ObjectNode answer = TeamsJson.object();
       answer.set("session", tokens());
       answer.set("account", TeamsJson.object().put("id", "ac_" + v.identity().accountKey().replace(":", "_"))
-          .put("provider", "test").put("accountKey", v.identity().accountKey()).put("organization", "acme.test")
-          .put("email", v.identity().email()).put("name", v.identity().name()));
+          .put("provider", "test").put("accountKey", v.identity().accountKey())
+          .put("organization", v.identity().organization()).put("email", v.identity().email())
+          .put("name", v.identity().name()));
       answer.set("device", TeamsJson.object().put("id", v.deviceId()).put("state", "active"));
       return json(201, answer);
     }
@@ -220,6 +257,20 @@ final class TeamWorld implements AutoCloseable {
       return json(401, TeamsJson.object().put("code", "unauthorized").put("title", "Unauthorized"));
     }
     Dpop.Proof proof = Dpop.verify(r.getHeaders().get("DPoP"), method, url, token.substring(5), null, Instant.now());
+    if (method.equals("POST") && target.equals("/v1/auth/revalidations")) {
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      if (body.path("idToken").asString("").isEmpty()) {
+        throw new IllegalStateException("A revalidation carries a fresh ID token");
+      }
+      revalidations.incrementAndGet();
+      revalidationRequired.set(false);
+      return new MockResponse.Builder().code(204).build();
+    }
+    if (revalidationRequired.get() && !target.equals("/v1/auth/sessions/current")) {
+      return json(401, TeamsJson.object().put("code", "revalidation-required").put("title", "Revalidation required")
+          .put("detail", "The identity provider has to vouch for this account again."));
+    }
+    String caller = "test:" + subject;
     if (method.equals("POST") && target.equals("/v1/shares")) {
       JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
       Statements.Statement offer = Statements.verify(body.get("offer").asString(), Statements.Type.OFFER,
@@ -227,8 +278,14 @@ final class TeamWorld implements AutoCloseable {
       offers.put(offer.payload().get("share").asString(), offer.jws());
       return json(201, TeamsJson.object().put("id", offer.payload().get("share").asString()));
     }
-    if (method.equals("GET") && target.matches("/v1/shares/sh_[A-Za-z0-9_-]{22}/requests")) {
-      ArrayNode list = requests.getOrDefault(target.split("/")[3], TeamsJson.MAPPER.createArrayNode());
+    if (method.equals("GET") && target.matches("/v1/shares/sh_[A-Za-z0-9_-]{22}/requests(\\?state=pending)?")) {
+      ArrayNode all = requests.getOrDefault(target.split("[/?]")[3], TeamsJson.MAPPER.createArrayNode());
+      ArrayNode list = TeamsJson.MAPPER.createArrayNode();
+      all.forEach(x -> {
+        if (!target.endsWith("?state=pending") || "pending".equals(x.path("state").asString(""))) {
+          list.add(x);
+        }
+      });
       return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
           .body(list.toString()).build();
     }
@@ -236,7 +293,11 @@ final class TeamWorld implements AutoCloseable {
       JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
       Statements.Statement approval = Statements.verify(body.get("approval").asString(), Statements.Type.APPROVAL,
           id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
-      String grant = "gr_" + B64.encode(Hashes.sha256(approval.id())).substring(0, 22);
+      String grant = approval.payload().get("grant").asString();
+      if (!grant.matches("gr_[A-Za-z0-9_-]{22}") || approvals.containsKey(grant)
+          || !target.contains(approval.payload().get("request").asString())) {
+        throw new IllegalStateException("bad approval");
+      }
       approvals.put(grant, approval.jws());
       return json(201, TeamsJson.object().put("id", grant));
     }
@@ -244,8 +305,89 @@ final class TeamWorld implements AutoCloseable {
       JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
       Statements.Statement revocation = Statements.verify(body.get("revocation").asString(),
           Statements.Type.REVOCATION, id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
-      revocations.add(revocation.payload().path("grant").asString(revocation.payload().get("share").asString()));
+      JsonNode grants = revocation.payload().path("grants");
+      boolean all = grants.isString() && grants.stringValue().equals("all");
+      if (!all && (!grants.isArray() || grants.isEmpty() || grants.size() > 100)) {
+        throw new IllegalStateException("A revocation names 1 to 100 grants or \"all\"");
+      }
+      if (!revocation.payload().path("reason").asString("").matches("[a-z][a-z0-9-]{1,39}")) {
+        throw new IllegalStateException("A revocation gives its reason as a code");
+      }
+      revocations.add(all ? revocation.payload().get("share").asString() : grants.get(0).asString());
       return new MockResponse.Builder().code(204).build();
+    }
+    if (method.equals("DELETE") && target.matches("/v1/orgs/" + ORG + "/members/ac_[A-Za-z0-9_]+")) {
+      String account = target.split("/")[5];
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      if (body.path("statement").isNull()) {
+        if (!members.getOrDefault(account, "").equals(caller)) {
+          throw new IllegalStateException("Removing a member needs a signed member-removal statement");
+        }
+      } else {
+        Statements.Statement removal = Statements.verify(body.get("statement").asString(),
+            Statements.Type.MEMBER_REMOVAL, id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
+        if (!ORG.equals(removal.org()) || !members.containsKey(account)
+            || !members.get(account).equals(removal.payload().path("account").asString(""))) {
+          throw new IllegalStateException("The statement names another account");
+        }
+      }
+      removedMembers.add(members.remove(account));
+      return new MockResponse.Builder().code(204).build();
+    }
+    if (method.equals("POST") && target.matches("/v1/me/devices/[A-Za-z0-9_-]{43}/revocation")) {
+      String device = target.split("/")[4];
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      Statements.Statement revocation = Statements.verify(body.get("statement").asString(),
+          Statements.Type.DEVICE_REVOCATION, id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
+      if (!device.equals(revocation.payload().path("device").asString("")) || !ORG.equals(revocation.org())
+          || !revocation.payload().path("reason").asString("").matches("[a-z][a-z0-9-]{1,39}")) {
+        throw new IllegalStateException("The statement revokes another device, or names no organization of the "
+            + "account");
+      }
+      removedDevices.add(device);
+      return new MockResponse.Builder().code(204).build();
+    }
+    if (method.equals("GET") && target.equals("/v1/orgs")) {
+      ArrayNode list = TeamsJson.MAPPER.createArrayNode();
+      list.addObject().put("id", ORG).put("kind", "company").put("name", orgName).put("role", role)
+          .put("version", "1");
+      return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
+          .body(list.toString()).build();
+    }
+    if (method.equals("GET") && target.equals("/v1/org-invitations")) {
+      return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body("[]").build();
+    }
+    if (method.equals("GET") && target.equals("/v1/orgs/" + ORG)) {
+      ObjectNode org = TeamsJson.object().put("id", ORG).put("kind", "company").put("name", orgName)
+          .put("role", role).put("version", "1");
+      ArrayNode list = org.putArray("members");
+      members.forEach((id, key) -> list.addObject().put("role", "member").put("external", false)
+          .put("state", "active").set("account", TeamsJson.object().put("id", id).put("accountKey", key)
+              .put("provider", "test").put("name", key.substring(5)).put("email", key.substring(5) + "@acme.test")));
+      return json(200, org);
+    }
+    if (method.equals("PUT") && target.matches("/v1/orgs/" + ORG + "/proxies/ac_[A-Za-z0-9_]+")) {
+      String account = target.split("/")[5];
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      Statements.Statement designation = Statements.verify(body.get("designation").asString(),
+          Statements.Type.PROXY_DESIGNATION, id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
+      JsonNode until = designation.payload().get("until");
+      Instant now = Instant.now();
+      if (!members.containsKey(account)
+          || !members.get(account).equals(designation.payload().path("account").asString(""))) {
+        throw new IllegalStateException("The designation names another account");
+      }
+      if (until == null || !until.isIntegralNumber() || !Instant.ofEpochSecond(until.asLong()).isAfter(now)
+          || Instant.ofEpochSecond(until.asLong()).isAfter(now.plus(Duration.ofDays(366)))) {
+        throw new IllegalStateException("A designation ends after now and within a year");
+      }
+      ObjectNode entry = TeamsJson.object().put("state", "designated").put("designation", designation.jws())
+          .put("until", Instant.ofEpochSecond(until.asLong()).toString());
+      entry.set("account", TeamsJson.object().put("id", account).put("accountKey", members.get(account))
+          .put("email", members.get(account).substring(5) + "@acme.test"));
+      entry.set("roles", designation.payload().get("roles").deepCopy());
+      proxies.put(account, entry);
+      return json(200, entry);
     }
     if (method.equals("GET") && target.equals("/v1/orgs/" + ORG + "/proxies")) {
       ArrayNode list = TeamsJson.MAPPER.createArrayNode();
@@ -259,8 +401,16 @@ final class TeamWorld implements AutoCloseable {
       Statements.Statement acceptance = Statements.verify(body.get("acceptance").asString(),
           Statements.Type.PROXY_ACCEPTANCE, id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
       ObjectNode p = proxies.get(account);
-      if (p == null || !acceptance.payload().get("account").asString().equals(account)) {
+      if (p == null) {
         throw new IllegalStateException("no designation for " + account);
+      }
+      Statements.Statement designation = Statements.verify(p.get("designation").asString(),
+          Statements.Type.PROXY_DESIGNATION, deviceKeys::get);
+      if (!caller.equals(members.get(account)) || !caller.equals(acceptance.payload().path("account").asString(""))
+          || !designation.id().equals(acceptance.payload().path("designation").asString(""))
+          || !acceptance.signer().equals(acceptance.payload().path("device").asString(""))) {
+        throw new IllegalStateException("The acceptance names another organization, account, designation or "
+            + "device");
       }
       p.put("state", "active").put("acceptance", acceptance.jws()).put("device", acceptance.signer());
       return json(200, p);

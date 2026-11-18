@@ -1,14 +1,32 @@
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { isApiError } from '../api/api-error';
-import { TeamSignIn, TeamsApi, TeamsStatus } from '../api/teams.api';
+import { TeamInbox, TeamSignIn, TeamsApi, TeamsStatus } from '../api/teams.api';
 import { DesktopBridge } from '../desktop/desktop-bridge';
 import { EventStream } from '../events/event-stream';
 import { CoreStore } from './core.store';
 
 /**
- * GateRook Teams on this computer (docs/teams.md §3): who is signed in, and the sign-in in progress. Signing in opens
- * Google's or Microsoft's page in the person's browser through the desktop; the core's `team.sign-in` event says when
- * it ended. The sidebar's account block and the GateRook Teams page share this store.
+ * How often the store looks again while the person is signed in: at who is signed in (the Team Service can end a
+ * session) and at what waits for them (requests come from others).
+ */
+export const INBOX_REFRESH_MS = 120_000;
+
+const PROVIDER_NAMES: Readonly<Record<string, string>> = {
+  google: 'Google',
+  entra: 'Microsoft',
+  test: 'the test provider',
+};
+
+/** An identity provider's name as buttons and labels write it. */
+export function providerName(provider: string | null | undefined): string {
+  return provider ? (PROVIDER_NAMES[provider] ?? provider) : 'your identity provider';
+}
+
+/**
+ * GateRook Teams on this computer (docs/teams.md §3, §6): who is signed in, the sign-in in progress, and what waits
+ * for the person's decision. Signing in opens Google's or Microsoft's page in the person's browser through the
+ * desktop; the core's `team.sign-in` event says when it ended. The sidebar's account row, the Teams counter and the
+ * Teams page share this store.
  */
 @Injectable({ providedIn: 'root' })
 export class TeamsStore {
@@ -20,33 +38,79 @@ export class TeamsStore {
   readonly status = signal<TeamsStatus | null>(null);
   readonly signIn = signal<TeamSignIn | null>(null);
   readonly error = signal<string | null>(null);
+  /** What waits for the person; null until it was read, and while signed out. */
+  readonly inbox = signal<TeamInbox | null>(null);
 
   readonly account = computed(() => this.status()?.account ?? null);
-  readonly signedIn = computed(() => this.account()?.state === 'signed-in');
+  /**
+   * Whether team features are on for this computer. An account whose identity provider refused to vouch again
+   * (`revalidation-failed`) still shares until its deadline, so its shares and every way to stop them stay in reach.
+   */
+  readonly signedIn = computed(() => {
+    const state = this.account()?.state;
+    return state === 'signed-in' || state === 'revalidation-failed';
+  });
+  /** When the session ends unless the person signs in again; null while nothing is asked of them. */
+  readonly signInAgainBy = computed(() => {
+    const a = this.account();
+    return a?.state === 'revalidation-failed' ? (a.revalidateBy ?? '') : null;
+  });
   readonly providers = computed(() => this.status()?.providers ?? []);
-  /** The address of the account this computer's key serves, offered as "Sign in again as …". */
-  readonly previous = computed(() => this.account() ? null : this.status()?.device?.accountLabel ?? null);
+  /** The address of the account this computer's key serves, offered as "Sign in again as …" while signed out. */
+  readonly previous = computed(() => this.signedIn() ? null : this.status()?.device?.accountLabel ?? null);
+  /** The provider that account signed in with, when this build still offers it. */
+  readonly previousProvider = computed(() => {
+    const provider = this.status()?.device?.provider ?? this.account()?.provider ?? null;
+    return provider && this.providers().includes(provider) ? provider : null;
+  });
   readonly displayName = computed(() => {
     const a = this.account();
     return a ? (a.name || a.email || 'Signed in') : null;
   });
   readonly initials = computed(() => initials(this.displayName() ?? ''));
+  /** How many things wait for the person's decision. */
+  readonly waiting = computed(() => this.inbox()?.count ?? 0);
 
   constructor() {
     this.events.on('team.sign-in', (e) => {
       if (e.id === this.signIn()?.id) void this.follow(e.id);
     });
+    this.events.on('team.window-request', () => void this.refreshInbox(true));
     effect(() => {
       if (this.core.running()) untracked(() => void this.refresh());
     });
+    effect((onCleanup) => {
+      if (!this.signedIn()) {
+        untracked(() => this.inbox.set(null));
+        return;
+      }
+      untracked(() => void this.refreshInbox());
+      // The status too: a session the Team Service ended shows as signed out here, not only after a restart.
+      const timer = setInterval(() => void this.refresh().then(() => this.refreshInbox()), INBOX_REFRESH_MS);
+      onCleanup(() => clearInterval(timer));
+    });
   }
 
-  async refresh(): Promise<void> {
+  /** Reads who is signed in. True when the core answered; a failed read keeps what was known and says why. */
+  async refresh(): Promise<boolean> {
     try {
       this.status.set(await this.api.status());
+      return true;
     } catch (e) {
-      // A core without team features (an older build) answers 404: the account block stays hidden.
+      // A core without team features (an older build) answers 404: the account row stays hidden.
       if (!isApiError(e) || e.status !== 404) this.error.set(message(e));
+      return false;
+    }
+  }
+
+  /** Reads what waits for the person; `fresh` asks the Team Service again right now. */
+  async refreshInbox(fresh = false): Promise<void> {
+    if (!this.signedIn()) return;
+    try {
+      const inbox = await this.api.inbox(fresh);
+      if (this.signedIn()) this.inbox.set(inbox);
+    } catch {
+      // The last answer stays: the next look, or the Teams page, says what is wrong.
     }
   }
 
@@ -63,6 +127,17 @@ export class TeamsStore {
     }
   }
 
+  /** Opens the page of the sign-in in progress again (the person closed the tab). */
+  async reopen(): Promise<void> {
+    const s = this.signIn();
+    if (!s) return;
+    try {
+      await this.desktop.openTeamSignIn(s.id);
+    } catch (e) {
+      this.error.set(message(e));
+    }
+  }
+
   async cancel(): Promise<void> {
     const s = this.signIn();
     this.signIn.set(null);
@@ -75,21 +150,26 @@ export class TeamsStore {
     }
   }
 
-  async signOut(removeDevice = false): Promise<void> {
+  /** Signs out. True when it happened; otherwise `error` says why and the person stays signed in. */
+  async signOut(removeDevice = false): Promise<boolean> {
     this.error.set(null);
+    let done = true;
     try {
       await this.api.signOut(removeDevice);
     } catch (e) {
       this.error.set(message(e));
+      done = false;
     }
     await this.refresh();
+    return done;
   }
 
   private async follow(id: string): Promise<void> {
     try {
       const s = await this.api.signIn(id);
-      this.signIn.set(s.state === 'signed-in' ? null : s);
+      this.signIn.set(s.state === 'waiting' ? s : null);
       if (s.state === 'failed') this.error.set(s.message ?? 'The sign-in failed.');
+      else if (s.state === 'expired') this.error.set('The sign-in took too long. Start it again.');
       await this.refresh();
     } catch (e) {
       this.error.set(message(e));

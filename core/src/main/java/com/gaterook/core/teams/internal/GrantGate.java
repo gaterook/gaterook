@@ -1,0 +1,121 @@
+package com.gaterook.core.teams.internal;
+
+import com.gaterook.core.endpoints.EndpointSnapshot;
+import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
+import com.gaterook.core.teams.internal.persistence.TeamShareEntity;
+import java.time.Clock;
+import java.util.Optional;
+import java.util.concurrent.locks.LockSupport;
+import org.springframework.stereotype.Component;
+
+/**
+ * Whether a teammate's grant lets a call run on this home right now (docs/teams.md §7, §9). One answer for every
+ * place that asks: when a message arrives, when an approved call is about to run, and once more immediately before a
+ * connector touches its resource, so that a call admitted a moment before the host revoked, paused, closed access or
+ * signed out doesn't start afterwards.
+ *
+ * <p>The answer is read from several rows. It allows a call only when no change that takes access away was at work
+ * while those rows were read ({@link GrantChanges}); otherwise it is read again.
+ */
+@Component
+public class GrantGate {
+
+  /** Why a grant lets nothing run. */
+  public enum Refusal { HOST_SIGNED_OUT, GRANT_ENDED, WINDOW_CLOSED, SHARE_UNAVAILABLE }
+
+  /** A grant that may act, with its share and the endpoint as its teammate sees it. */
+  public record Open(TeamGrantEntity grant, TeamShareEntity share, EndpointSnapshot endpoint) {}
+
+  /** The gate's answer: a refusal, or the grant with what a call under it needs. Exactly one of them is set. */
+  public record Decision(Refusal refusal, Open open) {
+
+    public boolean allowed() {
+      return open != null;
+    }
+  }
+
+  /** Readings before an answer is given without the guarantee: endings are rare and short. */
+  private static final int ATTEMPTS = 200;
+  private static final long PAUSE_NANOS = 1_000_000;
+
+  private final ShareStore store;
+  private final TeamAccounts accounts;
+  private final RestrictedEndpoints endpoints;
+  private final GrantChanges changes;
+  private final Clock clock;
+
+  public GrantGate(ShareStore store, TeamAccounts accounts, RestrictedEndpoints endpoints, GrantChanges changes,
+      Clock clock) {
+    this.store = store;
+    this.accounts = accounts;
+    this.endpoints = endpoints;
+    this.changes = changes;
+    this.clock = clock;
+  }
+
+  /**
+   * Whether a call under {@code grantId} may run now. {@code call}: a tool call, which an "ask me each time" share
+   * lets through only while the host opened access; listing tools needs no open window.
+   */
+  public Decision decide(String grantId, boolean call) {
+    if (changes.writingHere()) {
+      // The thread that is ending something reads what it wrote; it doesn't wait for itself.
+      return read(grantId, call);
+    }
+    for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
+      long mark = changes.mark();
+      if (mark < 0) {
+        LockSupport.parkNanos(PAUSE_NANOS);
+        continue;
+      }
+      Decision d = read(grantId, call);
+      // A refusal needs no confirmation: refusing a call that a change made possible meanwhile costs a retry.
+      if (!d.allowed() || changes.mark() == mark) {
+        return d;
+      }
+    }
+    return read(grantId, call);
+  }
+
+  /** Why a call under {@code grantId} may not run now, or empty when it may. */
+  public Optional<Refusal> refusal(String grantId, boolean call) {
+    return Optional.ofNullable(decide(grantId, call).refusal());
+  }
+
+  /** The grant with what a call under it needs, when it may act. */
+  public Optional<Open> open(String grantId, boolean call) {
+    return Optional.ofNullable(decide(grantId, call).open());
+  }
+
+  private Decision read(String grantId, boolean call) {
+    if (!accounts.active()) {
+      return refused(Refusal.HOST_SIGNED_OUT);
+    }
+    Optional<TeamGrantEntity> grant = store.grant(grantId).filter(g -> "source".equals(g.role())
+        && "remote".equals(g.mode()));
+    if (grant.isEmpty() || !store.usable(grant.get())) {
+      return refused(Refusal.GRANT_ENDED);
+    }
+    TeamShareEntity share = store.share(grant.get().shareId()).orElse(null);
+    if (share == null) {
+      return refused(Refusal.GRANT_ENDED);
+    }
+    if (call && "ask".equals(share.access()) && !windowOpen(grant.get())) {
+      return refused(Refusal.WINDOW_CLOSED);
+    }
+    Optional<EndpointSnapshot> endpoint = endpoints.forShare(share);
+    if (endpoint.isEmpty()) {
+      return refused(Refusal.SHARE_UNAVAILABLE);
+    }
+    return new Decision(null, new Open(grant.get(), share, endpoint.get()));
+  }
+
+  private static Decision refused(Refusal refusal) {
+    return new Decision(refusal, null);
+  }
+
+  /** Whether the host opened access for this grant of an "ask me each time" share, and it hasn't run out. */
+  public boolean windowOpen(TeamGrantEntity g) {
+    return g.windowOpen() && (g.windowUntil() == null || clock.instant().isBefore(g.windowUntil()));
+  }
+}

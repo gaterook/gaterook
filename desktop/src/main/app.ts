@@ -27,7 +27,7 @@ import { OsFileKey } from './os-file-key.ts';
 import { chooseDatabaseFile, chooseFile, choosePrivateKeyFile, chooseRepository, chooseVaultTokenFile, openClientConfig, openMcpb, reveal, type FilesOptions } from './files.ts';
 import { databaseKind } from './database-file-picker.ts';
 import { mcpSignInPage, signInEnded } from './mcp-sign-in.ts';
-import { acceptProxyRole, approveTeamRequest, teamSignInUrl } from './team-sign-in.ts';
+import { VerificationGate, runTeamAction, teamSignInUrl } from './team-sign-in.ts';
 import { isTrustedSender } from './ipc-guard.ts';
 import { GoogleSignIn } from './google-sign-in.ts';
 import { resolveLayout, type Layout } from './layout.ts';
@@ -158,6 +158,8 @@ export class Desktop {
   private shutdown: ShutdownSequence | null = null;
   private resetting = false;
   private fullBackupBusy = false;
+  /** A user-verification prompt of a team action is open. */
+  private readonly verification = new VerificationGate((reason) => this.promptUser(reason));
   /** A restore that still validates its backup: a quit request ends it (`beforeQuit`). */
   private restoreValidation: RestoreValidation | null = null;
   private readonly endpointShares: EndpointShares;
@@ -537,10 +539,11 @@ export class Desktop {
   }
 
   /**
-   * The person verifies themself before a team approval (docs/teams.md §6): Touch ID where the Mac has it, otherwise a
-   * dialog of main's own that the page can't answer. Resolves false when they cancel.
+   * The person confirms a team action (docs/teams.md §6): Touch ID where the Mac has it, otherwise a dialog of main's
+   * own that the page can't answer. `reason` is the core's description of the action, completing "GateRook is trying
+   * to …". Resolves false when they cancel. {@link VerificationGate} lets one prompt through at a time.
    */
-  private async verifyUser(reason: string): Promise<boolean> {
+  private async promptUser(reason: string): Promise<boolean> {
     if (process.platform === 'darwin' && systemPreferences.canPromptTouchID()) {
       try {
         await systemPreferences.promptTouchID(reason);
@@ -551,11 +554,11 @@ export class Desktop {
     }
     const options = {
       type: 'question' as const,
-      buttons: ['Approve', 'Cancel'],
+      buttons: ['Confirm', 'Cancel'],
       defaultId: 1,
       cancelId: 1,
       message: 'Confirm in GateRook',
-      detail: `GateRook will ${reason}.`,
+      detail: `GateRook is trying to ${reason}.`,
     };
     const answer = this.window ? await dialog.showMessageBox(this.window.win, options) : await dialog.showMessageBox(options);
     return answer.response === 0;
@@ -800,12 +803,11 @@ export class Desktop {
       await shell.openExternal(await mcpSignInPage(this.supervisor.endpoint(), id));
     });
     handle(IPC.openTeamSignIn, async (id) => {
-      await shell.openExternal(await teamSignInUrl(this.supervisor.endpoint(), id));
+      // Only a development build has a sign-in page on this computer (the test provider).
+      await shell.openExternal(await teamSignInUrl(this.supervisor.endpoint(), id, DEV_BUILD && !app.isPackaged));
     });
-    handle(IPC.approveTeamRequest, (share, request, who, title) =>
-      approveTeamRequest(this.supervisor.endpoint(), (reason) => this.verifyUser(reason), share, request, who, title));
-    handle(IPC.acceptProxyRole, (org, name) =>
-      acceptProxyRole(this.supervisor.endpoint(), (reason) => this.verifyUser(reason), org, name));
+    handle(IPC.teamAction, (action) =>
+      runTeamAction(this.supervisor.endpoint(), (reason) => this.verification.verify(reason), action));
     handle(IPC.openClientConfig, (id) => openClientConfig(files, id));
     handle(IPC.reveal, (kind) => reveal(files, kind));
     handle(IPC.applyGeneral, (raw) => {

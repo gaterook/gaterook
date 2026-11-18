@@ -2,8 +2,10 @@ package com.gaterook.teams.protocol;
 
 import java.security.SecureRandom;
 import java.security.interfaces.ECPublicKey;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Set;
 import java.util.function.Function;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -113,9 +115,35 @@ public final class Statements {
     return new Statement(type, key.id(), payload, jws);
   }
 
+  /** How far in the verifier's future a statement's {@code iat} may lie. */
+  public static final Duration CLOCK_SKEW = Duration.ofMinutes(5);
+
+  /** The members every statement has, besides its own. */
+  private static final Set<String> COMMON = Set.of("v", "id", "type", "iat", "org", "team");
+
+  /**
+   * Verifies a statement of the {@code expected} type whose body has no members but {@code members}, and that was
+   * not issued after {@code now} (five minutes of clock difference aside). Use this for a statement another party
+   * made: nothing its signer didn't mean, and this side doesn't know, rides along.
+   */
+  public static Statement verify(String jws, Type expected, Function<String, ECPublicKey> keyOfDevice,
+      Set<String> members, Instant now) {
+    Statement s = verify(jws, expected, keyOfDevice);
+    for (var member : s.payload().properties()) {
+      if (!COMMON.contains(member.getKey()) && !members.contains(member.getKey())) {
+        throw new ProtocolException("malformed", "The statement has an unexpected member");
+      }
+    }
+    if (s.issuedAt().isAfter(now.plus(CLOCK_SKEW))) {
+      throw new ProtocolException("stale", "The statement was issued in the future");
+    }
+    return s;
+  }
+
   /**
    * Verifies a statement of the {@code expected} type. {@code keyOfDevice} gives the pinned key of a device id, or
-   * throws {@link ProtocolException} for a device this side doesn't trust for that statement.
+   * throws {@link ProtocolException} for a device this side doesn't trust for that statement; the key it gives must
+   * be the one the id names.
    */
   public static Statement verify(String jws, Type expected, Function<String, ECPublicKey> keyOfDevice) {
     Jws.Parsed parsed = Jws.parse(jws, MAX_CHARS);
@@ -123,7 +151,7 @@ public final class Statements {
       throw new ProtocolException("wrong-type", "The statement is not of the expected type");
     }
     ECPublicKey key = keyOfDevice.apply(parsed.kid());
-    if (key == null) {
+    if (key == null || !EcKeys.thumbprint(key).equals(parsed.kid())) {
       throw new ProtocolException("unknown-device", "The statement's signer is not a known device");
     }
     Jws.verify(parsed, key);

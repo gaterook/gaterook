@@ -87,6 +87,7 @@ class CoreController {
       new String[] {"playground", "Playground", "/playground", "try call tool"},
       new String[] {"activity", "Activity", "/activity", "audit log calls traces setup changes"},
       new String[] {"insights", "Insights", "/insights", "charts latency usage"},
+      new String[] {"teams", "Teams", "/teams", "share team company group people members invite access"},
       new String[] {"settings", "Settings", "/settings/general", "preferences port backup audit retention"});
 
   private static final List<String[]> ACTIONS = List.of(

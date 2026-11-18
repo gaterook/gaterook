@@ -6,7 +6,6 @@ import com.gaterook.teams.protocol.TeamsJson;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -113,9 +112,9 @@ public class TeamServiceClient {
     } else {
       b.method(method, HttpRequest.BodyPublishers.noBody());
     }
-    HttpResponse<byte[]> r;
+    TeamHttp.Answer r;
     try {
-      r = http.client().send(b.build(), HttpResponse.BodyHandlers.ofByteArray());
+      r = http.send(b.build(), MAX_BODY);
     } catch (IOException e) {
       throw new Failure(0, "unreachable", "Team Service unreachable", "GateRook couldn't reach "
           + uri.getHost() + ": " + e.getMessage());
@@ -123,27 +122,32 @@ public class TeamServiceClient {
       Thread.currentThread().interrupt();
       throw new Failure(0, "interrupted", "Interrupted", "The request to the Team Service was interrupted.");
     }
-    r.headers().firstValue("DPoP-Nonce").filter(n -> n.length() <= 128).ifPresent(nonce::set);
-    byte[] bytes = r.body() == null ? new byte[0] : r.body();
-    if (bytes.length > MAX_BODY) {
-      throw new Failure(r.statusCode(), "too-large", "Answer too large", "The Team Service's answer is too large.");
+    r.headers().firstValue("DPoP-Nonce").filter(TeamServiceClient::usableNonce).ifPresent(nonce::set);
+    if (r.tooLarge()) {
+      throw new Failure(r.status(), "too-large", "Answer too large", "The Team Service's answer is too large.");
     }
-    if (r.statusCode() == 401 && key != null && retryNonce
+    byte[] bytes = r.body();
+    if (r.status() == 401 && key != null && retryNonce
         && r.headers().firstValue("WWW-Authenticate").orElse("").contains("use_dpop_nonce")
         && !java.util.Objects.equals(used, nonce.get())) {
       return send(method, path, body, key, accessToken, ifMatch, false);
     }
-    if (r.statusCode() / 100 != 2) {
-      throw failure(r.statusCode(), bytes);
+    if (r.status() / 100 != 2) {
+      throw failure(r.status(), bytes);
     }
-    if (r.statusCode() == 204 || bytes.length == 0) {
+    if (r.status() == 204 || bytes.length == 0) {
       return null;
     }
     try {
       return TeamsJson.MAPPER.readTree(bytes);
     } catch (JacksonException e) {
-      throw new Failure(r.statusCode(), "bad-answer", "Unreadable answer", "The Team Service's answer isn't JSON.");
+      throw new Failure(r.status(), "bad-answer", "Unreadable answer", "The Team Service's answer isn't JSON.");
     }
+  }
+
+  /** A nonce is what RFC 9449 allows in a header and a JWT claim: visible ASCII without quotes, at most 128. */
+  private static boolean usableNonce(String n) {
+    return !n.isEmpty() && n.length() <= 128 && n.chars().allMatch(c -> c > 0x20 && c < 0x7f && c != '"' && c != '\\');
   }
 
   private static Failure failure(int status, byte[] bytes) {

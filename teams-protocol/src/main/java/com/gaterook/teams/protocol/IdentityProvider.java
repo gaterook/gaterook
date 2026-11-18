@@ -52,10 +52,13 @@ public sealed interface IdentityProvider permits IdentityProvider.Google, Identi
       Claims.audience(claims, clientId, true);
       String sub = TeamsJson.text(claims, "sub", 255, "The ID token");
       String email = Claims.email(claims, "email");
-      boolean verified = Claims.isTrue(claims.get("email_verified"));
-      String hd = Claims.domain(TeamsJson.optionalText(claims, "hd", 253, "The ID token"));
-      return new VerifiedIdentity(id(), "google:" + sub, hd, email, verified, null,
-          TeamsJson.optionalText(claims, "name", 200, "The ID token"), false, Claims.issuedAt(claims));
+      String hd = Claims.domain(claims, "hd");
+      // Google vouches for the address only inside a Workspace domain or at gmail.com; elsewhere email_verified says
+      // the mailbox answered once, when the account was made.
+      boolean verified = Claims.isTrue(claims.get("email_verified")) && email != null
+          && (hd != null || email.endsWith("@gmail.com"));
+      return new VerifiedIdentity(id(), "google:" + sub, hd, email, verified, null, Claims.name(claims), false,
+          Claims.issuedAt(claims));
     }
   }
 
@@ -99,10 +102,13 @@ public sealed interface IdentityProvider permits IdentityProvider.Google, Identi
         throw new ProtocolException("not-allowed", "Personal Microsoft accounts can't use team features");
       }
       String iss = TeamsJson.text(claims, "iss", 200, "The ID token");
-      String idp = TeamsJson.optionalText(claims, "idp", 200, "The ID token");
+      JsonNode idp = claims.get("idp");
       JsonNode acct = claims.get("acct");
-      boolean guest = (idp != null && !idp.equals(iss)) || (acct != null && acct.isIntegralNumber()
-          && acct.longValue() == 1);
+      // A guest: another issuer signed the person in (idp), or the tenant lists the account as a guest (acct 1).
+      // Anything unexpected in either claim counts as a guest, the stricter reading.
+      boolean guest = (idp != null && !idp.isNull() && !(idp.isString() && idp.stringValue().equals(iss)))
+          || (acct != null && !acct.isNull() && !(acct.isIntegralNumber() && acct.canConvertToLong()
+              && acct.longValue() == 0) && !(acct.isString() && "0".equals(acct.stringValue())));
       String email = Claims.email(claims, "email");
       String upn = Claims.email(claims, "preferred_username");
       // GateRook's registration asks for xms_edov: the email counts as verified only when its domain's owner was
@@ -110,8 +116,8 @@ public sealed interface IdentityProvider permits IdentityProvider.Google, Identi
       // removeUnverifiedEmailClaim guarantees for a multitenant application.
       JsonNode edov = claims.get("xms_edov");
       boolean verified = email != null && (edov == null || Claims.isTrue(edov));
-      return new VerifiedIdentity(id(), "entra:" + tid + ":" + oid, tid, email, verified, upn,
-          TeamsJson.optionalText(claims, "name", 200, "The ID token"), guest, Claims.issuedAt(claims));
+      return new VerifiedIdentity(id(), "entra:" + tid + ":" + oid, tid, email, verified, upn, Claims.name(claims),
+          guest, Claims.issuedAt(claims));
     }
   }
 
@@ -135,10 +141,8 @@ public sealed interface IdentityProvider permits IdentityProvider.Google, Identi
     public VerifiedIdentity identity(ObjectNode claims) {
       Claims.audience(claims, clientId, true);
       String sub = TeamsJson.text(claims, "sub", 255, "The ID token");
-      return new VerifiedIdentity(id, id + ":" + sub,
-          Claims.domain(TeamsJson.optionalText(claims, "hd", 253, "The ID token")), Claims.email(claims, "email"),
-          Claims.isTrue(claims.get("email_verified")), null,
-          TeamsJson.optionalText(claims, "name", 200, "The ID token"), false, Claims.issuedAt(claims));
+      return new VerifiedIdentity(id, id + ":" + sub, Claims.domain(claims, "hd"), Claims.email(claims, "email"),
+          Claims.isTrue(claims.get("email_verified")), null, Claims.name(claims), false, Claims.issuedAt(claims));
     }
   }
 
@@ -174,20 +178,46 @@ public sealed interface IdentityProvider permits IdentityProvider.Google, Identi
           || (value.isString() && "true".equals(value.stringValue())));
     }
 
+    /** A claim that should be an address: {@code null} when it is absent or isn't one. */
     static String email(ObjectNode claims, String name) {
-      String value = TeamsJson.optionalText(claims, name, 320, "The ID token");
-      if (value == null) {
+      JsonNode value = claims.get(name);
+      if (value == null || !value.isString()) {
         return null;
       }
       try {
-        return Addresses.normalize(value);
+        return Addresses.normalize(value.stringValue());
       } catch (ProtocolException e) {
         return null;
       }
     }
 
-    static String domain(String value) {
-      return value == null ? null : value.toLowerCase(Locale.ROOT);
+    /**
+     * The organization's domain claim, lowercased: {@code null} when absent or empty; a value that isn't a host name
+     * refuses the token, since it would decide who counts as internal.
+     */
+    static String domain(ObjectNode claims, String name) {
+      JsonNode value = claims.get(name);
+      if (value == null || value.isNull() || (value.isString() && value.stringValue().isEmpty())) {
+        return null;
+      }
+      String domain = value.isString() ? value.stringValue().toLowerCase(Locale.ROOT) : "";
+      if (domain.length() > 253 || !domain.matches("[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")) {
+        throw new ProtocolException("malformed", "The ID token's organization is not a domain name");
+      }
+      return domain;
+    }
+
+    /** The display name, for showing only: at most 200 characters, {@code null} when absent or empty. */
+    static String name(ObjectNode claims) {
+      JsonNode value = claims.get("name");
+      if (value == null || !value.isString()) {
+        return null;
+      }
+      String name = value.stringValue().strip();
+      if (name.isEmpty()) {
+        return null;
+      }
+      return name.codePointCount(0, name.length()) > 200 ? name.substring(0, name.offsetByCodePoints(0, 200)) : name;
     }
 
     static Instant issuedAt(ObjectNode claims) {

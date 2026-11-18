@@ -85,7 +85,7 @@ The Spring Modulith root is `com.gaterook.core`; `platform` is shared. Connector
 | `tunnel`, `oauth` | Public listener, provider supervision, publication checks, client metadata, consent, and OAuth grants |
 | `notifications` | Desktop events, Slack Socket Mode, Telegram polling, pairing, delivery, and approval eligibility |
 | `insights` | Audit aggregates, latency percentiles, unusual-activity detection, and the most-called tools of searched tool lists |
-| `teams` | Team sign-in with Google Workspace or Microsoft Entra, this home's device key and identity-bound certificates, pins of other devices, and the Team Service client ([teams.md](teams.md)) |
+| `teams` | Team sign-in with Google Workspace or Microsoft Entra, this home's device key and identity-bound certificates, pins of other devices, the Team Service client, organizations and teams, and the host's side of sharing an endpoint with teammates by remote access: offers, verified requests, approvals confirmed in the desktop app, the peer ingress and the endings of a grant ([teams.md](teams.md)) |
 | `admin` | UI REST controllers and DTOs, event stream, errors, health, and demo seed |
 
 Cross-module change events are published inside the transaction that changes state and handled after commit, typically on virtual threads. Readers invalidate snapshots rather than reaching into another module's internal repositories. Master-key changes have explicit ordering: the new in-memory keys must be usable before integrity-dependent listeners run. Startup changes wait until listeners are registered.

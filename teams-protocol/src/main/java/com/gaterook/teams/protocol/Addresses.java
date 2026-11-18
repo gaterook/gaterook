@@ -22,7 +22,8 @@ public final class Addresses {
     }
     for (int i = 0; i < a.length(); i++) {
       char c = a.charAt(i);
-      if (c <= 0x20 || c == 0x7f || Character.isWhitespace(c) || Character.getType(c) == Character.FORMAT) {
+      if (c <= 0x20 || Character.isISOControl(c) || Character.isWhitespace(c) || Character.isSpaceChar(c)
+          || Character.getType(c) == Character.FORMAT) {
         throw new ProtocolException("malformed", "The address holds a space or a control character");
       }
     }
@@ -30,9 +31,15 @@ public final class Addresses {
     if (at <= 0 || at != a.lastIndexOf('@') || at == a.length() - 1 || at > 64) {
       throw new ProtocolException("malformed", "Not an email address");
     }
+    String host = a.substring(at + 1);
+    // The two letters the older and the current rules for international domain names turn into different names
+    // (ß and the final sigma): refused, so one address can't name two domains.
+    if (host.indexOf('\u00DF') >= 0 || host.indexOf('\u03C2') >= 0) {
+      throw new ProtocolException("malformed", "The address's domain is not a valid domain name");
+    }
     String domain;
     try {
-      domain = IDN.toASCII(a.substring(at + 1), IDN.USE_STD3_ASCII_RULES);
+      domain = IDN.toASCII(host, IDN.USE_STD3_ASCII_RULES);
     } catch (IllegalArgumentException e) {
       throw new ProtocolException("malformed", "The address's domain is not a valid domain name");
     }

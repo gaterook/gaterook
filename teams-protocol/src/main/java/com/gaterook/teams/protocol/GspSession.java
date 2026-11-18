@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -16,11 +17,12 @@ import javax.crypto.spec.SecretKeySpec;
  * The frames of an established GSP/1 session (docs/teams.md §10). Each frame is a clear header ({@code type}, a 64-bit
  * {@code seq}, {@code len}) and an AES-256-GCM ciphertext with the header as associated data and the nonce
  * {@code nonce base XOR seq}. Sequence numbers start at 0 in each direction and only go up; a gap, a repeat or a failed
- * tag is a {@link ProtocolException}, after which the caller closes the session. The first frame each way is
- * {@link #READY}, which confirms the keys.
+ * tag is a {@link ProtocolException}, and the session closes itself with it: nothing opens afterwards. The first frame
+ * each way is {@link #READY}, which confirms the keys.
  *
- * <p>Only the initiator starts a rekey (a fresh X-Wing exchange under the current keys), and it sends nothing else
- * until the acknowledgement arrives; both directions then move to new keys with sequence numbers back at 0.
+ * <p>Only the initiator starts a rekey (a fresh X-Wing exchange under the current keys), after 2^20 frames or 60
+ * minutes under one set of keys, and it sends nothing else until the acknowledgement arrives
+ * ({@link #rekeyPending()}); both directions then move to new keys with sequence numbers back at 0.
  *
  * <p>Not thread-safe: the owner serializes sealing and opening.
  */
@@ -42,6 +44,9 @@ public final class GspSession implements AutoCloseable {
   /** Frames under one set of keys before the initiator should rekey. */
   public static final long REKEY_AFTER_FRAMES = 1L << 20;
 
+  /** How long one set of keys is used before the initiator should rekey. */
+  public static final Duration REKEY_AFTER = Duration.ofMinutes(60);
+
   /** A decrypted frame. */
   public record Frame(int type, byte[] payload) {}
 
@@ -56,6 +61,7 @@ public final class GspSession implements AutoCloseable {
   private boolean readySent;
   private boolean readyReceived;
   private XWing.KeyPair rekeying;
+  private long keysSinceNanos;
   private boolean closed;
 
   private GspSession(boolean initiator, byte[] i2r, byte[] r2i, byte[] transcript) {
@@ -65,14 +71,8 @@ public final class GspSession implements AutoCloseable {
   }
 
   static GspSession derive(boolean initiator, byte[] sharedSecret, byte[] th3) {
-    byte[] prk = Hkdf.extract(th3, sharedSecret);
-    try {
-      byte[] i2r = Hkdf.expand(prk, Gsp.concat(Gsp.INFO_I2R, th3), 44);
-      byte[] r2i = Hkdf.expand(prk, Gsp.concat(Gsp.INFO_R2I, th3), 44);
-      return new GspSession(initiator, i2r, r2i, th3);
-    } finally {
-      Gsp.wipe(prk);
-    }
+    return new GspSession(initiator, Hkdf.derive(th3, sharedSecret, Gsp.concat(Gsp.INFO_I2R, th3), 44),
+        Hkdf.derive(th3, sharedSecret, Gsp.concat(Gsp.INFO_R2I, th3), 44), th3);
   }
 
   private void install(byte[] i2r, byte[] r2i) {
@@ -85,6 +85,7 @@ public final class GspSession implements AutoCloseable {
     recvNonce = Arrays.copyOfRange(recv, 32, 44);
     sendSeq = 0;
     recvSeq = 0;
+    keysSinceNanos = System.nanoTime();
     Gsp.wipe(i2r, r2i);
   }
 
@@ -130,11 +131,23 @@ public final class GspSession implements AutoCloseable {
     return frames;
   }
 
-  /** Opens the next frame from the peer. */
+  /**
+   * Opens the next frame from the peer. A frame that fails any check closes the session: its keys are wiped and
+   * nothing opens or seals afterwards.
+   */
   public Frame open(byte[] frame) {
     if (closed) {
       throw new IllegalStateException("The session is closed");
     }
+    try {
+      return opened(frame);
+    } catch (ProtocolException e) {
+      close();
+      throw e;
+    }
+  }
+
+  private Frame opened(byte[] frame) {
     if (frame == null || frame.length < HEADER_BYTES + TAG_BYTES) {
       throw new ProtocolException("malformed", "The frame is too short");
     }
@@ -171,9 +184,22 @@ public final class GspSession implements AutoCloseable {
     return new Frame(type, plaintext);
   }
 
-  /** Whether the initiator should rekey now (docs/teams.md §10): every 2^20 frames, or 60 minutes by its clock. */
+  /**
+   * Whether the initiator should rekey now (docs/teams.md §10): after 2^20 frames or 60 minutes under the current
+   * keys. Never while a rekey already waits for its acknowledgement.
+   */
   public boolean needsRekey() {
-    return initiator && Math.max(sendSeq, recvSeq) >= REKEY_AFTER_FRAMES;
+    return needsRekey(System.nanoTime());
+  }
+
+  boolean needsRekey(long nowNanos) {
+    return initiator && !closed && rekeying == null && readySent && readyReceived
+        && (Math.max(sendSeq, recvSeq) >= REKEY_AFTER_FRAMES || nowNanos - keysSinceNanos >= REKEY_AFTER.toNanos());
+  }
+
+  /** Whether a rekey waits for its acknowledgement: until it arrives, this side seals nothing. */
+  public boolean rekeyPending() {
+    return rekeying != null;
   }
 
   /** The initiator's {@link #REKEY} frame; it then waits for {@link #finishRekey}. */
@@ -184,16 +210,27 @@ public final class GspSession implements AutoCloseable {
     if (!readySent || !readyReceived) {
       throw new IllegalStateException("A rekey needs a confirmed session");
     }
+    if (rekeying != null) {
+      throw new IllegalStateException("A rekey already waits for its acknowledgement");
+    }
     XWing.KeyPair next = XWing.generate(random);
-    byte[] frame = seal(REKEY, next.publicKey());
-    rekeying = next;
-    return frame;
+    try {
+      byte[] frame = seal(REKEY, next.publicKey());
+      rekeying = next;
+      return frame;
+    } catch (RuntimeException e) {
+      next.close();
+      throw e;
+    }
   }
 
   /** The responder's answer to a {@link #REKEY} frame's payload: the acknowledgement, after which it uses new keys. */
   public byte[] acceptRekey(byte[] ephemeralKey, SecureRandom random) {
     if (initiator) {
       throw new IllegalStateException("Only the responder accepts a rekey");
+    }
+    if (closed || !readySent || !readyReceived) {
+      throw new ProtocolException("state", "A rekey arrived before the session was confirmed");
     }
     XWing.Encapsulation enc = XWing.encapsulate(ephemeralKey, random);
     try {
@@ -222,15 +259,15 @@ public final class GspSession implements AutoCloseable {
   }
 
   private void rekeyTo(byte[] sharedSecret, byte[] next) {
-    byte[] prk = Hkdf.extract(next, sharedSecret);
-    try {
-      install(Hkdf.expand(prk, Gsp.concat(Gsp.INFO_I2R, next), 44), Hkdf.expand(prk, Gsp.concat(Gsp.INFO_R2I, next),
-          44));
-      Gsp.wipe(transcript);
-      transcript = next;
-    } finally {
-      Gsp.wipe(prk);
-    }
+    install(Hkdf.derive(next, sharedSecret, Gsp.concat(Gsp.INFO_I2R, next), 44),
+        Hkdf.derive(next, sharedSecret, Gsp.concat(Gsp.INFO_R2I, next), 44));
+    Gsp.wipe(transcript);
+    transcript = next;
+  }
+
+  /** Whether the session is closed: by its owner, or by a frame that failed its checks. */
+  public boolean closed() {
+    return closed;
   }
 
   @Override
@@ -268,18 +305,26 @@ public final class GspSession implements AutoCloseable {
 
     private final int maxBytes;
     private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+    private boolean failed;
 
     public Assembler(int maxBytes) {
       this.maxBytes = maxBytes;
     }
 
-    /** The complete message when {@code frame} ends one, otherwise {@code null}. */
+    /**
+     * The complete message when {@code frame} ends one, otherwise {@code null}. After a message that was too large
+     * the assembler takes nothing more: what follows would be the rest of that message.
+     */
     public byte[] accept(Frame frame) {
+      if (failed) {
+        throw new ProtocolException("too-large", "An earlier message was larger than " + maxBytes + " bytes");
+      }
       if (frame.type() != PART && frame.type() != DATA) {
         throw new ProtocolException("state", "Only message frames are assembled");
       }
       if (buffer.size() + frame.payload().length > maxBytes) {
         buffer.reset();
+        failed = true;
         throw new ProtocolException("too-large", "The message is larger than " + maxBytes + " bytes");
       }
       buffer.writeBytes(frame.payload());

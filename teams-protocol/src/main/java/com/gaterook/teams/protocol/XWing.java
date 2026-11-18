@@ -13,8 +13,11 @@ import org.bouncycastle.pqc.crypto.xwing.XWingPublicKeyParameters;
 
 /**
  * X-Wing, the hybrid of X25519 and ML-KEM-768 (docs/teams.md §10), through BouncyCastle's lightweight API: no JCE
- * provider is registered. Private keys are 32-byte seeds and are cleared when closed. A ciphertext that was altered
- * decapsulates to an unrelated secret (ML-KEM's implicit rejection), so the AEAD built on it fails instead.
+ * provider is registered. Private keys are 32-byte seeds; this class clears its own copy when a key pair is closed
+ * and destroys BouncyCastle's secret holder once the secret is copied out. The copies BouncyCastle keeps inside its
+ * key objects are left to the garbage collector. A ciphertext that was altered decapsulates to an unrelated secret
+ * (ML-KEM's implicit rejection), so the AEAD built on it fails instead; a share that can't be a key at all (an
+ * X25519 point of low order) is refused as malformed.
  */
 public final class XWing {
 
@@ -46,7 +49,11 @@ public final class XWing {
       if (ciphertext == null || ciphertext.length != CIPHERTEXT_BYTES) {
         throw new ProtocolException("malformed", "The key encapsulation has the wrong size");
       }
-      return new XWingKEMExtractor(new XWingPrivateKeyParameters(seed)).extractSecret(ciphertext);
+      try {
+        return new XWingKEMExtractor(new XWingPrivateKeyParameters(seed)).extractSecret(ciphertext);
+      } catch (RuntimeException e) {
+        throw new ProtocolException("malformed", "The key encapsulation can't be opened");
+      }
     }
 
     @Override
@@ -83,11 +90,24 @@ public final class XWing {
     } catch (RuntimeException e) {
       throw new ProtocolException("malformed", "The X-Wing public key can't be read");
     }
-    SecretWithEncapsulation s = new XWingKEMGenerator(random).generateEncapsulated(key);
+    SecretWithEncapsulation s;
+    try {
+      s = new XWingKEMGenerator(random).generateEncapsulated(key);
+    } catch (RuntimeException e) {
+      // BouncyCastle refuses an X25519 share of low order with an IllegalStateException.
+      throw new ProtocolException("malformed", "The X-Wing public key can't be used");
+    }
     byte[] ct = s.getEncapsulation();
+    byte[] secret = s.getSecret();
+    try {
+      s.destroy();
+    } catch (javax.security.auth.DestroyFailedException e) {
+      // The copy handed out above is the one this library clears.
+    }
     if (ct.length != CIPHERTEXT_BYTES) {
+      Arrays.fill(secret, (byte) 0);
       throw new IllegalStateException("Unexpected X-Wing ciphertext size " + ct.length);
     }
-    return new Encapsulation(s.getSecret(), ct);
+    return new Encapsulation(secret, ct);
   }
 }

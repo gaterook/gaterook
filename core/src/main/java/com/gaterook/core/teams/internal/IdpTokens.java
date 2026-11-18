@@ -5,7 +5,6 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -87,10 +86,9 @@ public class IdpTokens {
       return;
     }
     try {
-      http.client().send(HttpRequest.newBuilder(URI.create("https://oauth2.googleapis.com/revoke"))
+      http.send(HttpRequest.newBuilder(URI.create("https://oauth2.googleapis.com/revoke"))
           .timeout(Duration.ofSeconds(10)).header("Content-Type", "application/x-www-form-urlencoded")
-          .POST(HttpRequest.BodyPublishers.ofString(encode(Map.of("token", refreshToken)))).build(),
-          HttpResponse.BodyHandlers.discarding());
+          .POST(HttpRequest.BodyPublishers.ofString(encode(Map.of("token", refreshToken)))).build(), 4096);
     } catch (IOException e) {
       // Best effort: the token is deleted here either way.
     } catch (InterruptedException e) {
@@ -99,18 +97,18 @@ public class IdpTokens {
   }
 
   private Issued post(URI endpoint, Map<String, String> form) {
-    HttpResponse<byte[]> r;
+    TeamHttp.Answer r;
     try {
-      r = http.client().send(HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(20))
+      r = http.send(HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(20))
           .header("Content-Type", "application/x-www-form-urlencoded").header("Accept", "application/json")
-          .POST(HttpRequest.BodyPublishers.ofString(encode(form))).build(), HttpResponse.BodyHandlers.ofByteArray());
+          .POST(HttpRequest.BodyPublishers.ofString(encode(form))).build(), MAX_BODY);
     } catch (IOException e) {
       throw new Refused("unreachable", "GateRook couldn't reach " + endpoint.getHost() + ": " + e.getMessage());
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new Refused("interrupted", "The sign-in was interrupted.");
     }
-    if (r.body() == null || r.body().length > MAX_BODY) {
+    if (r.tooLarge()) {
       throw new Refused("bad-answer", endpoint.getHost() + " sent no usable answer.");
     }
     JsonNode body;
@@ -119,7 +117,7 @@ public class IdpTokens {
     } catch (JacksonException e) {
       throw new Refused("bad-answer", endpoint.getHost() + " sent an answer that isn't JSON.");
     }
-    if (r.statusCode() != 200) {
+    if (r.status() != 200) {
       String error = body.path("error").asString("");
       String description = body.path("error_description").asString("");
       throw new Refused(error, endpoint.getHost() + " refused the sign-in" + (error.isEmpty() ? "" : " (" + error + ")")

@@ -312,7 +312,11 @@ public class ApprovalExecutor implements DisposableBean {
     try (CallTracing.Started span = tracing.child("execute " + a.getTool(), a.getTraceContext(), tags)) {
       outcome = invoker.executeApproved(new ConnectorInvoker.Request(a.getCallId(), cfg, check.call(),
           check.decision().limits(), check.decision().mask(), span.traceId(), span.traceparent(),
-              () -> snapshots.requireAvailable(a.getEndpointId(), cfg.name())),
+              () -> {
+                // The re-check above ran a moment ago; a teammate's grant is asked again right before the resource.
+                PrincipalStatus.requireTeammateStillAllowed(principals, a.getPrincipalKind(), a.getPrincipalId());
+                return snapshots.requireAvailable(a.getEndpointId(), cfg.name());
+              }),
           new ConnectorInvoker.Approval(id, prepared, action.payload()));
       if (!outcome.ok()) {
         span.error(outcome.errorKind().name());

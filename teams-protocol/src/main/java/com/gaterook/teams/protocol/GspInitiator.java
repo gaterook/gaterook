@@ -8,10 +8,10 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * The side that asked for a session (docs/teams.md §10): the source of a Mode C transfer, the recipient of Mode R
  * calls. It sends {@code hello} with an ephemeral X-Wing key, verifies {@code reply}, and answers with {@code finish}.
- * It sends nothing else before the reply verified, and erases its ephemeral key and the shared secret once the traffic
- * keys exist.
+ * It sends nothing else before the reply verified, and clears its copies of the ephemeral key and of the shared secret
+ * once the traffic keys exist, or when it is closed before that.
  */
-public final class GspInitiator {
+public final class GspInitiator implements AutoCloseable {
 
   private static final Set<String> REPLY = Set.of("device", "nonce", "dtls", "ct", "cert", "sig");
 
@@ -59,7 +59,7 @@ public final class GspInitiator {
     }
     byte[] ss = null;
     try {
-      ObjectNode reply = TeamsJson.parseObject(replyBytes, Gsp.MAX_HANDSHAKE_BYTES, "The reply");
+      ObjectNode reply = TeamsJson.parseCanonical(replyBytes, Gsp.MAX_HANDSHAKE_BYTES, "The reply");
       TeamsJson.onlyMembers(reply, REPLY, "The reply");
       String device = TeamsJson.text(reply, "device", 64, "The reply");
       B64.decodeExact(TeamsJson.text(reply, "nonce", 64, "The reply"), 32, "The reply's nonce");
@@ -98,5 +98,16 @@ public final class GspInitiator {
       throw new IllegalStateException("The handshake has not completed");
     }
     return session;
+  }
+
+  /** Ends a handshake that didn't complete: its ephemeral key is cleared. A completed one is untouched. */
+  @Override
+  public void close() {
+    if (ephemeral != null) {
+      ephemeral.close();
+    }
+    if (state != State.DONE) {
+      state = State.FAILED;
+    }
   }
 }
