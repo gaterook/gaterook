@@ -2,50 +2,90 @@ import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { vi } from 'vitest';
+import { ApiError } from '../../core/api/api-error';
 import { EndpointsApi } from '../../core/api/endpoints.api';
-import { CopyPreview, NewShare, Org, OrgProxy, ReceivedShare, Share, ShareOffer, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus } from '../../core/api/teams.api';
-import { DesktopBridge, IncomingAnswer, IncomingConnections, TeamAction } from '../../core/desktop/desktop-bridge';
+import {
+  CopyPreview, FirstContact, NewShare, Org, OrgComputer, OrgHistoryEntry, OrgKey, OrgMember, OrgPerson, OrgProposal, OrgProxy, ProxyRole, ReceivedShare, Share, ShareOffer,
+  TeamDevice, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus,
+} from '../../core/api/teams.api';
+import { DesktopBridge, IncomingAnswer, IncomingConnections, TeamAction, TeamActionResult } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { CoreStore } from '../../core/stores/core.store';
 import { absoluteTime, isoLocal, relativeTime, shortDate } from '../../core/time/time-format';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
-import { INCOMING_WATCH, Offerable, TeamsPage, addresses, ceilingAllowed, domainOf, endedBecause, offer, validPrefix } from './teams.page';
+import { ToastService } from '../../kit/toast.service';
+import {
+  INCOMING_WATCH, Offerable, TeamsPage, addresses, ceilingAllowed, domainOf, endedBecause, groupsToCheck, looksLikeRecoveryCode, offer, recoveryCodeIn, rememberedJoins,
+  validPrefix, writtenRecoveryCode,
+} from './teams.page';
 
 /**
  * The Teams page against a fake core and desktop: what it shows signed out and signed in, that giving access is
- * always the desktop's confirmed action named by ids only, and that making a share stricter never needs it.
+ * always the desktop's confirmed action named by ids only, that making a share stricter never needs it, and that an
+ * organization is shown as its signed history: its key, its admins and their computers, what waits for signatures,
+ * and what this computer may sign.
  */
 
 const NOW = Date.parse('2026-10-22T12:30:00Z');
+const DAY = 86_400_000;
 const SHARE = 'sh_AAAAAAAAAAAAAAAAAAAAAA';
+/** Ids in the shapes the core gives them: an organization, a team, a member's digest and a computer. */
+const ACME = `og${'acme'.padEnd(23, 'a')}`;
+const PARTNER = `og${'partner'.padEnd(23, 'b')}`;
+const PLATFORM = `tm_${'Platform'.padEnd(22, 'A')}`;
+const member = (name: string): string => name.padEnd(43, '0');
+const computer = (name: string): string => `c-${name}`.padEnd(43, '0');
+const MBP = computer('alex-mbp');
+const MAC_MINI = computer('alex-mini');
+const PRIYA_AIR = computer('priya-air');
+const SAM_PAD = computer('sam-pad');
+const CODE = 'AAAQE AYEAU DAOCA JBIFQ YDIOB 4';
 
-const me = { id: 'ac_alex', name: 'Alex Morgan', email: 'alex@acme.example', organization: 'acme.example', provider: 'google' };
+const me: OrgPerson = { id: member('alex'), name: 'Alex Morgan', email: 'alex@acme.example', organization: 'acme.example', provider: 'google' };
+const priya: OrgPerson = { id: member('priya'), name: 'Priya Nair', email: 'priya@acme.example', organization: 'acme.example', provider: 'google' };
+const jonas: OrgPerson = { id: member('jonas'), name: 'Jonas Weber', email: 'jonas@acme.example', organization: 'acme.example', provider: 'google' };
+const sam: OrgPerson = { id: member('sam'), name: 'Sam Lee', email: 'sam@acme.example', organization: 'acme.example', provider: 'google' };
 
 function status(signedIn = true): TeamsStatus {
   return {
     providers: ['google', 'entra'],
-    account: signedIn ? { id: me.id, provider: 'google', email: me.email, name: me.name, organization: 'acme.example', state: 'signed-in', signedInAt: '2026-10-13T08:00:00Z', revalidateBy: null } : null,
-    device: signedIn ? { id: 'dev_alex', accountLabel: me.email, provider: 'google' } : null,
+    account: signedIn ? { id: 'ac_alex', provider: 'google', email: me.email, name: me.name, organization: 'acme.example', state: 'signed-in', signedInAt: '2026-10-13T08:00:00Z', revalidateBy: null } : null,
+    device: signedIn ? { id: MBP, accountLabel: me.email, provider: 'google' } : null,
   };
 }
 
-const priya = { id: 'ac_priya', name: 'Priya Nair', email: 'priya@acme.example', organization: 'acme.example', provider: 'google' };
-const jonas = { id: 'ac_jonas', name: 'Jonas Weber', email: 'jonas@acme.example', organization: 'acme.example', provider: 'google' };
+/** Acme's key as this computer verified it two minutes ago: one admin, who signs from this computer. */
+function key(over: Partial<OrgKey> = {}): OrgKey {
+  return {
+    companyCode: '50750 14280 89027 83828 25284', threshold: 1, recovery: true,
+    admins: [{ device: MBP, member: me.id, address: me.email, thisComputer: true }],
+    verifiedAt: '2026-10-22T12:28:00Z', problem: null, signsHere: true, namedHere: true, ...over,
+  };
+}
+
+function person(p: OrgPerson, role: 'admin' | 'member' = 'member', over: Partial<OrgMember> = {}): OrgMember {
+  return { person: p, role, external: false, state: 'active', access: role === 'admin' ? 'admin' : 'client', hostTeam: null, ...over };
+}
+
+function org(over: Partial<Org> = {}): Org {
+  return {
+    id: ACME, kind: 'company', name: 'Acme', role: 'admin', access: 'admin', allowExternal: true, version: '7',
+    sources: [{ id: 'google:acme.example', provider: 'google', domain: 'acme.example', tenant: null }],
+    members: [person(me, 'admin')], teams: [], memberLimit: 5, memberCount: 1, followed: true, key: key(), invitations: [], admissionHosts: 'none', ...over,
+  };
+}
 
 /** Acme with a team, Platform, whose host Priya accepted; Jonas is a client there; the person is an admin. */
 function rolesWorld(): void {
-  const o = org();
-  world.orgs = [{
-    ...o, access: 'admin', memberCount: 3,
-    members: [...o.members,
-      { person: priya, role: 'member', external: false, state: 'active', access: 'host', hostTeam: 'tm_platform' },
-      { person: jonas, role: 'member', external: false, state: 'active', access: 'client', hostTeam: null }],
-    teams: [{ id: 'tm_platform', org: o.id, name: 'Platform', role: 'member', access: 'admin',
+  world.orgs = [org({
+    memberCount: 3,
+    members: [person(me, 'admin'), person(priya, 'member', { access: 'host', hostTeam: PLATFORM }), person(jonas)],
+    teams: [{ id: PLATFORM, org: ACME, name: 'Platform', role: 'member', access: 'admin',
       members: [{ person: me, role: 'member' }, { person: priya, role: 'member', access: 'host' }, { person: jonas, role: 'member', access: 'client' }] }],
-  }];
-  world.proxies = [{ account: 'ac_priya', name: 'Priya Nair', email: 'priya@acme.example', device: 'dev_priya', roles: ['relay', 'serve'], team: 'tm_platform', state: 'active', online: true, until: null }];
+  })];
+  world.proxies = [{ account: priya.id, name: priya.email, email: priya.email, device: PRIYA_AIR, roles: ['relay', 'serve'], team: PLATFORM, state: 'active', online: true, until: null }];
 }
 
 function choose(root: HTMLElement, selector: string, value: string): void {
@@ -54,24 +94,26 @@ function choose(root: HTMLElement, selector: string, value: string): void {
   select.dispatchEvent(new Event('change'));
 }
 
-function org(): Org {
-  return {
-    id: 'og_acme0000000000000000001', kind: 'company', name: 'Acme', role: 'owner', allowExternal: true, version: '1',
-    sources: [{ id: 's1', provider: 'google', domain: 'acme.example', tenant: null }],
-    members: [{ person: me, role: 'owner', external: false, state: 'active' }], teams: [], memberLimit: 5, memberCount: 1,
-  };
+function type(root: HTMLElement, selector: string, value: string): void {
+  const field = root.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector)!;
+  field.value = value;
+  field.dispatchEvent(new Event('input'));
+}
+
+function submit(dialog: HTMLElement): void {
+  dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
 }
 
 function share(over: Partial<Share> = {}): Share {
   return {
-    id: SHARE, org: 'og_acme0000000000000000001', team: null, endpointId: 'ep_1', endpoint: 'dev', mode: 'remote', env: 'dev', title: 'Dev databases',
+    id: SHARE, org: ACME, team: null, endpointId: 'ep_1', endpoint: 'dev', mode: 'remote', env: 'dev', title: 'Dev databases',
     access: 'anytime', updates: 'confirm', approvals: 'host', state: 'active', expiresAt: '2027-01-10T00:00:00Z', version: 1, grants: [], newTools: [],
     tools: 1, bypass: 0, ...over,
   };
 }
 
 function inbox(over: Partial<TeamInbox> = {}): TeamInbox {
-  return { requests: [], windows: [], invitations: [], joins: [], proxies: [], count: 0, complete: true, ...over };
+  return { requests: [], windows: [], invitations: [], joins: [], proxies: [], proposals: [], count: 0, complete: true, ...over };
 }
 
 const request = {
@@ -116,16 +158,31 @@ const COPY_PREVIEW: CopyPreview = {
   warnings: ['Import enables the new endpoint and complete connections.'],
 };
 
+/** Who runs Partner Co, as somebody invited to it is shown before they join. */
+const CONTACT: FirstContact = {
+  org: PARTNER, kind: 'company', name: 'Partner Co', companyCode: '31904 77215 06638 59120 44873', genesis: 'G'.repeat(43), threshold: 1, recovery: true,
+  admins: [
+    { address: 'jonas@partner.example', organization: 'partner.example', computers: 1, verified: true },
+    { address: 'lena@partner.example', organization: 'partner.example', computers: 2, verified: false },
+  ],
+};
+
 let calls: string[];
 let actions: TeamAction[];
 let created: NewShare[];
 let events: FakeEvents;
-let world: { status: TeamsStatus; shares: Share[]; inbox: TeamInbox; orgs: Org[]; received: ReceivedShare[]; flows: Record<string, TeamSignIn>;
-  incoming: IncomingConnections | null; allow: () => Promise<IncomingAnswer>; proxies: OrgProxy[] };
-let desktop: { teamAction?: (a: TeamAction) => Promise<boolean>; confirmsTeamActions: boolean; openTeamSignIn: (id: string) => Promise<void>;
+let world: {
+  status: TeamsStatus; shares: Share[]; inbox: TeamInbox; orgs: Org[]; received: ReceivedShare[]; flows: Record<string, TeamSignIn>;
+  incoming: IncomingConnections | null; allow: () => Promise<IncomingAnswer>; proxies: OrgProxy[];
+  /** What `GET /api/orgs/{org}` answers for an organization that isn't in the list: one the person was invited to. */
+  invitedTo: Org[];
+  history: OrgHistoryEntry[]; proposals: OrgProposal[]; computers: Record<string, OrgComputer[]>; contact: FirstContact; devices: TeamDevice[]; roles: ProxyRole[];
+};
+let desktop: { teamActionResult?: (a: TeamAction) => Promise<TeamActionResult>; confirmsTeamActions: boolean; openTeamSignIn: (id: string) => Promise<void>;
   incomingConnections: () => Promise<IncomingConnections | null>; allowIncomingConnections: () => Promise<IncomingAnswer> };
-/** What the desktop's prompt answers: true when the action ran, false when the person said no there. */
-let confirm: (a: TeamAction) => Promise<boolean>;
+/** What the desktop answers once the person saw its prompt: the action ran (with the core's answer), or they said no. */
+let confirm: (a: TeamAction) => Promise<TeamActionResult>;
+const DONE: TeamActionResult = { done: true, answer: null };
 let tools: unknown[];
 const now = signal(NOW);
 
@@ -146,9 +203,11 @@ function configure(): void {
   world = {
     status: status(), shares: [share()], inbox: inbox(), orgs: [org()], received: [], flows: {}, incoming: null,
     allow: () => Promise.resolve({ state: 'not-asked', system: 'macos', asked: true, settings: false }), proxies: [],
+    invitedTo: [], history: [], proposals: [], computers: {}, contact: CONTACT, roles: [],
+    devices: [{ id: MBP, name: 'Alex’s MacBook Pro', platform: 'macOS 26', appVersion: '2.1.0', state: 'active', createdAt: null, lastSeenAt: '2026-10-22T12:29:00Z', current: true }],
   };
   events = new FakeEvents();
-  confirm = () => Promise.resolve(true);
+  confirm = () => Promise.resolve(DONE);
   tools = [
     { group: 'dev-db', connection: 'dev-db', env: 'dev', tools: [
       { name: 'sql_query', mode: 'READ_ONLY', readOnlyAllowed: true, annotations: { readOnlyHint: true }, declaredBy: null, readOnlyConfirmed: false },
@@ -159,19 +218,57 @@ function configure(): void {
   ];
   desktop = {
     confirmsTeamActions: true,
-    teamAction: (a) => (actions.push(a), confirm(a)),
+    teamActionResult: (a) => (actions.push(a), confirm(a)),
     openTeamSignIn: (id) => (calls.push(`open ${id}`), Promise.resolve()),
     incomingConnections: () => Promise.resolve(world.incoming),
     allowIncomingConnections: () => (calls.push('allow incoming'), world.allow()),
   };
   const api: Partial<TeamsApi> = {
     status: () => Promise.resolve(world.status),
-    inbox: () => Promise.resolve(world.inbox),
+    // Each reading is a new object, as over HTTP: whoever follows what waits hears of every reading.
+    inbox: () => Promise.resolve({ ...world.inbox }),
     orgs: () => Promise.resolve(world.orgs),
-    org: (id) => Promise.resolve(world.orgs.find((o) => o.id === id)!),
+    org: (id) => {
+      const found = world.orgs.find((o) => o.id === id) ?? world.invitedTo.find((o) => o.id === id);
+      return found ? Promise.resolve(found) : Promise.reject(new ApiError('not-found', 404, { title: 'Not found', detail: 'No such organization.' }));
+    },
     proxies: () => Promise.resolve(world.proxies),
-    designate: (o, account, roles, team) => (calls.push(`designate ${account} ${roles.join(',')} ${team}`), Promise.resolve()),
-    withdrawProxy: (o, account) => (calls.push(`withdraw ${account}`), Promise.resolve()),
+    withdrawProxy: (o, who) => {
+      calls.push(`withdraw ${who}`);
+      world.proxies = world.proxies.filter((p) => p.account !== who);
+      world.orgs = world.orgs.map((x) => ({ ...x, members: x.members.map((m) => (m.person.id === who && m.access === 'host' ? { ...m, access: 'client' as const, hostTeam: null } : m)) }));
+      return Promise.resolve();
+    },
+    history: () => Promise.resolve(world.history),
+    proposals: () => Promise.resolve(world.proposals),
+    withdrawProposal: (o, id) => {
+      calls.push(`withdraw-proposal ${id}`);
+      world.proposals = world.proposals.filter((x) => x.id !== id);
+      return Promise.resolve();
+    },
+    computers: (o, who) => Promise.resolve(world.computers[who] ?? []),
+    firstContact: (id) => (calls.push(`first-contact ${id}`), Promise.resolve(world.contact)),
+    follow: (id, genesis) => {
+      calls.push(`follow ${id} ${genesis}`);
+      world.orgs = world.orgs.map((o) => (o.id === id ? org({ role: o.role, access: o.role === 'admin' ? 'admin' : 'client' }) : o));
+      return Promise.resolve(world.orgs.find((o) => o.id === id)!);
+    },
+    acceptInvitation: (id, o, genesis) => {
+      calls.push(`accept-invitation ${id} ${o} ${genesis}`);
+      world.inbox = inbox({ ...world.inbox, invitations: world.inbox.invitations.filter((i) => i.id !== id), count: Math.max(0, world.inbox.count - 1) });
+      const waiting = org({ id: o, name: world.contact.name, role: null, access: null, followed: false, key: null, members: [], memberCount: 2 });
+      world.invitedTo = [waiting];
+      return Promise.resolve(waiting);
+    },
+    declineInvitation: (id) => (calls.push(`decline-invitation ${id}`), Promise.resolve()),
+    uninvite: (o, id) => {
+      calls.push(`uninvite ${id}`);
+      world.orgs = world.orgs.map((x) => ({ ...x, invitations: x.invitations.filter((w) => w.id !== id), memberCount: x.memberCount - 1 }));
+      return Promise.resolve();
+    },
+    removeMember: (o, who) => (calls.push(`remove ${who}`), Promise.resolve()),
+    leave: (o) => (calls.push(`leave ${o}`), Promise.resolve()),
+    denyJoin: (id) => (calls.push(`deny-join ${id}`), Promise.resolve()),
     shares: () => Promise.resolve(world.shares),
     received: () => Promise.resolve(world.received),
     acceptOffer: (o) => {
@@ -206,8 +303,8 @@ function configure(): void {
     },
     signIn: (id) => Promise.resolve(world.flows[id]),
     cancelSignIn: (id) => (calls.push(`cancel ${id}`), Promise.resolve()),
-    devices: () => Promise.resolve([]),
-    proxyRoles: () => Promise.resolve([]),
+    devices: () => Promise.resolve(world.devices),
+    proxyRoles: () => Promise.resolve(world.roles),
     relays: () => Promise.resolve([]),
     startSignIn: (provider, account) => (calls.push(`sign-in ${provider} ${account}`), Promise.resolve({ id: 'tsi_abc123def456', state: 'waiting', provider, message: null, email: null })),
     deny: (id) => (calls.push(`deny ${id}`), Promise.resolve()),
@@ -222,7 +319,6 @@ function configure(): void {
       return Promise.resolve(world.shares[0]);
     },
     createShare: (s) => (created.push(s), Promise.resolve(share({ title: s.title }))),
-    setRole: (o, account, role) => (calls.push(`role ${account} ${role}`), Promise.reject(new Error('Only an owner changes an admin.'))),
     signOut: (remove) => (calls.push(`sign-out ${remove}`), Promise.reject(new Error('The core is locked.'))),
   };
   const endpoints: Partial<EndpointsApi> = {
@@ -242,6 +338,11 @@ function configure(): void {
     ],
   });
   TestBed.inject(AriaDisabledGuard).install();
+}
+
+/** The toasts on screen, as "title | body". */
+function toasts(): string[] {
+  return TestBed.inject(ToastService).toasts().map((t) => `${t.title ?? ''} | ${t.body ?? ''}`);
 }
 
 let fixture: ComponentFixture<TeamsPage>;
@@ -270,6 +371,8 @@ function button(el: HTMLElement, text: string): HTMLButtonElement {
 
 beforeEach(() => {
   now.set(NOW);
+  // What the page remembers between openings (the invitations the person accepted) starts empty for each test.
+  localStorage.clear();
   configure();
 });
 afterEach(() => (document.body.innerHTML = ''));
@@ -352,7 +455,7 @@ describe('TeamsPage', () => {
 
   it('saying no in the desktop’s prompt is an answer: no problem, no toast, nothing read as shared', async () => {
     world.inbox = inbox({ requests: [request], count: 1 });
-    confirm = () => Promise.resolve(false);
+    confirm = () => Promise.resolve({ done: false, answer: null });
     const el = await render();
     button(el, 'Approve').click();
     await settle();
@@ -389,7 +492,7 @@ describe('TeamsPage', () => {
 
   it('in a browser, where nothing can be confirmed, Approve is unavailable with its reason', async () => {
     world.inbox = inbox({ requests: [request], count: 1 });
-    desktop = { ...desktop, teamAction: undefined, confirmsTeamActions: false, openTeamSignIn: () => Promise.resolve() };
+    desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false, openTeamSignIn: () => Promise.resolve() };
     const el = await render();
     const approve = button(el, 'Approve');
     expect(approve.getAttribute('aria-disabled')).toBe('true');
@@ -474,7 +577,7 @@ describe('TeamsPage', () => {
     await settle();
     expect(created).toHaveLength(1);
     expect(created[0]).toMatchObject({
-      endpoint: 'dev', org: 'og_acme0000000000000000001', team: null, title: 'dev', mode: 'remote', access: 'anytime', updates: 'auto', approvals: 'host',
+      endpoint: 'dev', org: ACME, team: null, title: 'dev', mode: 'remote', access: 'anytime', updates: 'auto', approvals: 'host',
       invitees: [{ address: 'sam@acme.example', external: true }, { address: 'jonas@partner.example', external: true }],
       tools: [{ connection: 'dev-db', tool: 'sql_query', ceiling: 'READ_ONLY' }],
     });
@@ -510,7 +613,7 @@ describe('TeamsPage', () => {
   });
 
   it('a company that lets no external people in: says so before sharing, and shares with people inside', async () => {
-    world.orgs = [{ ...org(), allowExternal: false }];
+    world.orgs = [org({ allowExternal: false })];
     const el = await render();
     const dialog = await sharing(el, 'dev', 'sam@acme.example, jonas@partner.example');
     dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
@@ -526,7 +629,7 @@ describe('TeamsPage', () => {
 
   it('a personal account: everyone it shares with is outside its organization, and production isn’t shared at all', async () => {
     world.status = { ...status(), account: { ...status().account!, organization: null, email: 'pat@gmail.com' } };
-    world.orgs = [{ ...org(), kind: 'group', sources: [] }];
+    world.orgs = [org({ kind: 'group', sources: [] })];
     const el = await render();
     const dialog = await sharing(el, 'dev', 'sam@gmail.com');
     const outside = dialog.querySelector<HTMLInputElement>('#tm-share-outside')!;
@@ -665,16 +768,15 @@ describe('TeamsPage', () => {
   });
 
   it('a control shows what is, also after a change that was refused', async () => {
-    const sam = { id: 'ac_sam', name: 'Sam Lee', email: 'sam@acme.example', organization: 'acme.example', provider: 'google' };
-    world.orgs = [{ ...org(), members: [...org().members, { person: sam, role: 'member', external: false, state: 'active' }], memberCount: 2 }];
+    world.orgs = [org({ members: [person(me, 'admin'), person(sam)], memberCount: 2 })];
+    confirm = () => Promise.reject(new Error('Changed meanwhile: The organization changed while this was being prepared. Look at it again.'));
     const el = await render();
     const role = el.querySelector<HTMLSelectElement>('select[aria-label="Role of Sam Lee"]')!;
     expect(role.value).toBe('client');
-    role.value = 'admin';
-    role.dispatchEvent(new Event('change'));
+    choose(el, 'select[aria-label="Role of Sam Lee"]', 'admin');
     await settle();
-    expect(calls).toEqual(['role ac_sam admin']);
-    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Only an owner changes an admin.');
+    expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'admin', member: sam.id } }]);
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('The organization changed while this was being prepared.');
     expect(el.querySelector<HTMLSelectElement>('select[aria-label="Role of Sam Lee"]')!.value).toBe('client');
   });
 
@@ -990,7 +1092,7 @@ describe('copies', () => {
     const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
     choose(dialog, '#tm-share-endpoint', 'dev');
     await settle();
-    choose(dialog, '#tm-share-team', 'tm_platform');
+    choose(dialog, '#tm-share-team', PLATFORM);
     await settle();
     expect(dialog.querySelector('#tm-share-route')?.textContent).toContain("Priya Nair hosts Platform: their GateRook gets a sealed copy of dev and serves it to the team's clients.");
     expect(dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value).toBe('priya@acme.example');
@@ -999,14 +1101,14 @@ describe('copies', () => {
     expect(dialog.querySelector('#tm-share-ask')).toBeNull();
     dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
     await settle();
-    expect(created[0]).toMatchObject({ endpoint: 'dev', team: 'tm_platform', mode: 'copy', access: 'anytime', invitees: [{ address: 'priya@acme.example' }] });
+    expect(created[0]).toMatchObject({ endpoint: 'dev', team: PLATFORM, mode: 'copy', access: 'anytime', invitees: [{ address: 'priya@acme.example' }] });
 
     // Production: through this computer, whoever hosts the team.
     button(el, 'Share an endpoint').click();
     await settle();
     choose(dialog, '#tm-share-endpoint', 'incident-prod');
     await settle();
-    choose(dialog, '#tm-share-team', 'tm_platform');
+    choose(dialog, '#tm-share-team', PLATFORM);
     await settle();
     expect(dialog.querySelector('#tm-share-route')?.textContent).toContain('Production is shared through this computer only');
     expect(dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value).toBe('priya@acme.example, jonas@acme.example');
@@ -1022,7 +1124,7 @@ describe('copies', () => {
     const people = dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!;
     choose(dialog, '#tm-share-endpoint', 'dev');
     await settle();
-    choose(dialog, '#tm-share-team', 'tm_platform');
+    choose(dialog, '#tm-share-team', PLATFORM);
     await settle();
     expect(people.value).toBe('priya@acme.example');
     choose(dialog, '#tm-share-endpoint', 'incident-prod');
@@ -1057,7 +1159,7 @@ describe('copies', () => {
     const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
     choose(dialog, '#tm-share-endpoint', 'dev');
     await settle();
-    choose(dialog, '#tm-share-team', 'tm_platform');
+    choose(dialog, '#tm-share-team', PLATFORM);
     await settle();
     expect(dialog.querySelector('#tm-share-route')?.textContent).toContain('Its clients use it through this computer while Platform has no host.');
     expect(dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value).toBe('priya@acme.example, jonas@acme.example');
@@ -1065,7 +1167,7 @@ describe('copies', () => {
   });
 
   it('a client shares nothing, and is told who can', async () => {
-    world.orgs = [{ ...org(), role: 'member', access: 'client' }];
+    world.orgs = [org({ role: 'member', access: 'client', members: [person(me), person(priya, 'admin')], key: key({ signsHere: false, admins: [{ device: PRIYA_AIR, member: priya.id, address: priya.email, thisComputer: false }] }) })];
     const el = await render();
     button(el, 'Share an endpoint').click();
     await settle();
@@ -1174,8 +1276,6 @@ describe('incoming connections', () => {
 });
 
 describe('confirming who the person is again', () => {
-  const DAY = 86_400_000;
-
   it('says nothing while the date is more than three days away', async () => {
     world.status = { ...status(), confirmBy: new Date(NOW + 20 * DAY).toISOString() };
     const el = await render();
@@ -1232,33 +1332,1028 @@ describe('confirming who the person is again', () => {
   });
 });
 
-
-describe('roles', () => {
-  it('members are admins, hosts or clients, and a host’s status stands under its select', async () => {
-    rolesWorld();
-    world.proxies = [{ account: 'ac_priya', name: 'Priya Nair', email: 'priya@acme.example', device: 'dev_priya', roles: ['relay', 'serve'], team: 'tm_platform', state: 'designated', online: false, until: null }];
-    const el = await render();
-    const priya = el.querySelector<HTMLSelectElement>('select[aria-label="Role of Priya Nair"]')!;
-    expect(priya.value).toBe('host');
-    expect(el.querySelector(`#${priya.getAttribute('aria-describedby')}`)?.textContent).toContain('Host for Platform · not accepted yet');
-    const jonas = el.querySelector<HTMLSelectElement>('select[aria-label="Role of Jonas Weber"]')!;
-    expect(jonas.value).toBe('client');
-    jonas.value = 'host';
-    jonas.dispatchEvent(new Event('change'));
-    await settle();
-    expect(calls).toContain('designate ac_jonas relay,serve null');
-    expect(el.querySelector('[aria-label="Roles"]')?.textContent).toContain('Uses shared endpoints through a host. Never holds credentials.');
+describe('the recovery code', () => {
+  it('is read from what the core answered, and only when it has a code’s form', () => {
+    expect(recoveryCodeIn({ org: { id: ACME }, recoveryCode: CODE })).toBe(CODE);
+    for (const junk of [null, 'done', {}, { recoveryCode: 42 }, { recoveryCode: 'AAAQE' }, { recoveryCode: `<b>${CODE}</b>` }]) {
+      expect(recoveryCodeIn(junk)).toBeNull();
+    }
   });
 
-  it('a team without a host offers its members as hosts', async () => {
+  it('is written in capitals and groups of five, whatever was typed', () => {
+    expect(writtenRecoveryCode('aaaqe-ayeau daoca jbifq ydiob4')).toBe(CODE);
+    expect(looksLikeRecoveryCode('aaaqe-ayeau daoca jbifq ydiob4')).toBe(true);
+    // Too short, too long, and a digit its alphabet doesn't have.
+    expect(['', 'AAAQE AYEAU', `${CODE}A`, 'AAAQE AYEAU DAOCA JBIFQ YDIO1 4'].some(looksLikeRecoveryCode)).toBe(false);
+  });
+
+  it('asks three of its full groups back, in the code’s order', () => {
+    expect(groupsToCheck(CODE, () => 0)).toEqual([{ n: 1, group: 'AAAQE' }, { n: 2, group: 'AYEAU' }, { n: 3, group: 'DAOCA' }]);
+    expect(groupsToCheck(CODE, () => 0.99).map((g) => g.n)).toEqual([3, 4, 5]);
+    // The last group is one character: it is never asked.
+    for (let i = 0; i < 20; i++) expect(groupsToCheck(CODE).every((g) => g.group.length === 5)).toBe(true);
+  });
+});
+
+describe('organizations as signed histories', () => {
+  const JONAS_PAD = computer('jonas-pad');
+  const JONAS_MINI = computer('jonas-mini');
+  const PROPOSAL_1 = `pr_${'One'.padEnd(22, 'A')}`;
+  const PROPOSAL_2 = `pr_${'Two'.padEnd(22, 'A')}`;
+  const DATA = `tm_${'Data'.padEnd(22, 'A')}`;
+  const alexKey = { provider: 'google', key: 'google:alex' };
+  const samKey = { provider: 'google', key: 'google:sam' };
+  const signer = (p: OrgPerson, device: string, thisComputer = false) => ({ device, member: p.id, address: p.email, thisComputer });
+  const miniOfAlex: TeamDevice = { id: MAC_MINI, name: 'Alex’s Mac mini', platform: 'macOS 26', appVersion: '2.1.0', state: 'active', createdAt: null, lastSeenAt: '2026-10-22T10:31:00Z', current: false };
+  /** Acme's history, newest first as the core answers it: created with a recovery code, Sam invited and let in, a team, its host. */
+  const HISTORY: OrgHistoryEntry[] = [
+    { seq: 5, at: '2026-10-22T09:05:00Z', op: 'host.designate', signedBy: [me.email], fields: { account: samKey, team: DATA, device: { id: SAM_PAD, jwk: {} }, certificate: 'c', roles: ['relay', 'serve'], until: 1_800_000_000 } },
+    { seq: 4, at: '2026-10-20T08:31:00Z', op: 'team.add', signedBy: [me.email], fields: { team: DATA, account: samKey, role: 'member' } },
+    { seq: 3, at: '2026-10-20T08:30:00Z', op: 'team.create', signedBy: [me.email], fields: { team: DATA, name: 'Data' } },
+    { seq: 2, at: '2026-10-16T14:12:00Z', op: 'member.add', signedBy: [me.email], fields: { account: samKey, address: sam.email, external: false, device: { id: SAM_PAD, jwk: {} }, certificate: 'c', invite: 'op-1' } },
+    { seq: 1, at: '2026-10-16T11:02:00Z', op: 'member.invite', signedBy: [me.email], fields: { address: sam.email, external: false, until: 1_800_000_000 } },
+    { seq: 0, at: '2026-10-13T12:00:00Z', op: 'org.create', signedBy: [me.email], fields: {
+      kind: 'company', name: 'Acme', k: 1, sources: [{ provider: 'google', domain: 'acme.example' }], policy: {},
+      roots: [{ id: MBP, jwk: {}, account: alexKey, address: me.email, organization: 'acme.example', certificate: 'c' }, { id: 'recovery:first', jwk: {} }],
+    } },
+  ];
+  const withSam = (): Org => org({ members: [person(me, 'admin'), person(sam)], memberCount: 2 });
+  /** Acme whose admins are the person, on this computer, and Priya: changes to them need both. */
+  const twoNeeded = (): Org => org({
+    members: [person(me, 'admin'), person(priya, 'admin'), person(sam)], memberCount: 3,
+    key: key({ threshold: 2, admins: [signer(me, MBP, true), signer(priya, PRIYA_AIR)] }),
+  });
+  /** Acme as somebody who is no admin sees it on a computer its history names for them, or doesn't. */
+  const asMember = (namedHere = true): Org => org({
+    role: 'member', access: 'client', members: [person(me), person(priya, 'admin')], memberCount: 2,
+    key: key({ signsHere: false, namedHere, admins: [signer(priya, PRIYA_AIR)] }),
+  });
+  const people = (el: HTMLElement): HTMLElement => el.querySelector('#people') as HTMLElement;
+  const waiting = (el: HTMLElement): HTMLElement => el.querySelector('[aria-label="Waiting for you"]') as HTMLElement;
+  const flat = (node: Element | null | undefined): string => (node?.textContent ?? '').replace(/\s+/g, ' ').trim();
+
+  // ── People ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+  it('making someone an admin is a confirmed change to the admins, named by the member’s id', async () => {
+    world.orgs = [withSam()];
+    confirm = () => {
+      world.orgs = [org({ members: [person(me, 'admin'), person(sam, 'admin')], memberCount: 2, key: key({ admins: [signer(me, MBP, true), signer(sam, SAM_PAD)] }) })];
+      return Promise.resolve({ done: true, answer: { state: 'done' } });
+    };
+    const el = await render();
+    choose(el, 'select[aria-label="Role of Sam Lee"]', 'admin');
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'admin', member: sam.id } }]);
+    expect(calls).toEqual([]);
+    expect(el.querySelector<HTMLSelectElement>('select[aria-label="Role of Sam Lee"]')!.value).toBe('admin');
+    expect(toasts()).toEqual(['Sam Lee is an admin of Acme | What they change as an admin is signed on the computer they joined Acme from.']);
+  });
+
+  it('with more than one admin needed, a change to the admins is a proposal, and the role stays as it is', async () => {
+    world.orgs = [twoNeeded()];
+    const el = await render();
+    choose(el, 'select[aria-label="Role of Sam Lee"]', 'admin');
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'admin', member: sam.id } }]);
+    expect(el.querySelector<HTMLSelectElement>('select[aria-label="Role of Sam Lee"]')!.value).toBe('client');
+    expect(toasts()).toEqual(['Your proposal waits for the other admins | Making Sam Lee an admin takes 2 of 2 admins. It waits under People, Company key, for up to 7 days.']);
+  });
+
+  it('a host becomes a client at once, by ending the role: nothing is confirmed', async () => {
+    rolesWorld();
+    const el = await render();
+    const select = 'select[aria-label="Role of Priya Nair"]';
+    expect(el.querySelector<HTMLSelectElement>(select)!.value).toBe('host');
+    choose(el, select, 'client');
+    await settle();
+    expect(calls).toEqual([`withdraw ${priya.id}`]);
+    expect(actions).toEqual([]);
+    expect(el.querySelector<HTMLSelectElement>(select)!.value).toBe('client');
+  });
+
+  it('removes a member by the id the history knows them by, after asking', async () => {
+    world.orgs = [withSam()];
+    const el = await render();
+    button(el.querySelector('[aria-labelledby="tm-members-title"]') as HTMLElement, 'Remove').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-confirm')!;
+    expect(dialog.textContent).toContain('Remove Sam Lee from Acme?');
+    expect(calls).toEqual([]);
+    button(dialog, 'Remove Sam Lee').click();
+    await settle();
+    expect(calls).toEqual([`remove ${sam.id}`]);
+    expect(actions).toEqual([]);
+  });
+
+  it('an invitation that waits is a row under Members: who invited, until when, the team, and Withdraw at once', async () => {
+    rolesWorld();
+    world.orgs = [{ ...world.orgs[0], memberCount: 5, invitations: [
+      { id: 'invite-op-1', address: 'dana@acme.example', external: false, team: PLATFORM, until: '2026-11-04T12:00:00Z', invitedBy: me.email },
+      { id: 'invite-op-2', address: 'eve@elsewhere.example', external: true, team: null, until: '2026-11-05T12:00:00Z', invitedBy: priya.email },
+    ] }];
+    const el = await render();
+    const members = el.querySelector('[aria-labelledby="tm-members-title"]') as HTMLElement;
+    const row = (address: string): HTMLElement => Array.from(members.querySelectorAll<HTMLElement>('tbody tr')).find((r) => r.textContent?.includes(address))!;
+    expect(flat(row('dana@acme.example'))).toContain(`dana@acme.example Invited By you · until ${shortDate('2026-11-04T12:00:00Z', NOW)} Platform Withdraw`);
+    expect(flat(row('eve@elsewhere.example'))).toContain('eve@elsewhere.example Invited External By Priya Nair · until');
+    expect(members.querySelector('#tm-members-limit')?.textContent).toContain('5 of 5, invitations included.');
+    // An invitation holds a place: at the limit nobody else is invited, and the card says why.
+    const invite = button(members, 'Invite people');
+    expect(invite.getAttribute('aria-disabled')).toBe('true');
+    expect(invite.getAttribute('aria-describedby')).toBe('tm-members-limit');
+
+    button(row('dana@acme.example'), 'Withdraw').click();
+    await settle();
+    expect(calls).toEqual(['uninvite invite-op-1']);
+    expect(actions).toEqual([]);
+    expect(members.textContent).not.toContain('dana@acme.example');
+    expect(toasts()).toEqual(['Invitation of dana@acme.example withdrawn | The place is free again: 4 of 5.']);
+    expect(button(members, 'Invite people').getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('inviting is the desktop’s confirmed action, with the addresses and the team', async () => {
+    rolesWorld();
+    const el = await render();
+    button(el.querySelector('[aria-labelledby="tm-members-title"]') as HTMLElement, 'Invite people').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-invite')!;
+    expect(dialog.open).toBe(true);
+    submit(dialog);
+    await settle();
+    expect(dialog.querySelector('#tm-invite-err')?.textContent).toContain('Enter at least one email address.');
+    type(dialog, '#tm-invite-people', 'dana@acme.example, not-an-address');
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(dialog.querySelector('#tm-invite-err')?.textContent).toContain('“not-an-address” isn’t an email address.');
+    expect(actions).toEqual([]);
+
+    type(dialog, '#tm-invite-people', 'dana@acme.example, eve@acme.example');
+    choose(dialog, '#tm-invite-team', PLATFORM);
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['dana@acme.example', 'eve@acme.example'], team: PLATFORM } }]);
+    expect(calls).toEqual([]);
+    expect(dialog.open).toBe(false);
+    expect(toasts()).toEqual(['Invitations sent | They accept in their GateRook after signing in. An admin’s computer then lets them in by itself.']);
+  });
+
+  it('saying no to the prompt leaves the invitation as it was typed', async () => {
+    confirm = () => Promise.resolve({ done: false, answer: null });
+    const el = await render();
+    button(el.querySelector('[aria-labelledby="tm-members-title"]') as HTMLElement, 'Invite people').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-invite')!;
+    type(dialog, '#tm-invite-people', 'dana@acme.example');
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['dana@acme.example'] } }]);
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector<HTMLTextAreaElement>('#tm-invite-people')!.value).toBe('dana@acme.example');
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    expect(toasts()).toEqual([]);
+  });
+
+  // ── The key ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  it('an admin sees the key: the code to copy, the recovery code’s state, and the admins with the computers that sign for them', async () => {
+    world.devices = [...world.devices, miniOfAlex];
+    world.computers = { [priya.id]: [{ id: PRIYA_AIR, name: 'Priya’s MacBook Air', platform: 'macOS 26', lastSeenAt: null, named: true, admittedFrom: true }] };
+    world.history = HISTORY;
+    world.orgs = [org({
+      members: [person(me, 'admin'), person(priya, 'admin')], memberCount: 2,
+      key: key({ admins: [signer(me, MBP, true), signer(me, MAC_MINI), signer(priya, PRIYA_AIR)] }),
+    })];
+    const el = await render();
+    const card = el.querySelector('#company-key') as HTMLElement;
+    expect(card.querySelector('#tm-key-title')?.textContent).toBe('Company key');
+    expect(card.querySelector('#tm-key-code')?.textContent).toBe('50750 14280 89027 83828 25284');
+    expect(card.querySelector('button[aria-label="Copy the company code"]')).not.toBeNull();
+    // Only that a recovery code exists, and since when: the history says when it was made.
+    expect(flat(card.querySelector('.gw-secret'))).toBe(`Created ${shortDate('2026-10-13T12:00:00Z', NOW)} Replace`);
+    expect(button(card, 'Replace').getAttribute('aria-label')).toBe('Replace the recovery code of Acme');
+    const admins = Array.from(card.querySelectorAll('[aria-labelledby="tm-key-admins-cap"] tbody tr')).map(flat);
+    expect(admins).toEqual([
+      'AM Alex Morgan alex@acme.example You Alex’s MacBook Pro This computer, Alex’s Mac mini',
+      'PN Priya Nair priya@acme.example Priya’s MacBook Air',
+    ]);
+    // Three computers sign for two admins, and each signs by itself: the rule counts computers.
+    expect(card.querySelector('#tm-key-need-of')?.textContent).toBe('of 3 admin computers');
+    expect(Array.from(card.querySelectorAll('#tm-key-need option')).map((o) => o.textContent)).toEqual(['1', '2', '3']);
+    expect(card.querySelector('#tm-key-need-hint')?.textContent).toContain('two computers of one admin are two signatures');
+    expect(card.querySelector('#tm-key-proposals-title')).toBeNull();
+  });
+
+  it('a group has a group key and a group code', async () => {
+    world.orgs = [org({ kind: 'group', sources: [] })];
+    const el = await render();
+    const card = el.querySelector('#company-key') as HTMLElement;
+    expect(card.querySelector('#tm-key-title')?.textContent).toBe('Group key');
+    expect(card.querySelector('#tm-key-code-label')?.textContent).toBe('Group code');
+    expect(card.querySelector('button[aria-label="Copy the group code"]')).not.toBeNull();
+  });
+
+  it('one admin has nothing to choose: the number is fixed, and the card says why', async () => {
+    const el = await render();
+    const need = el.querySelector<HTMLSelectElement>('#tm-key-need')!;
+    expect(need.disabled).toBe(true);
+    expect(need.value).toBe('1');
+    expect(el.querySelector('#tm-key-need-of')?.textContent).toBe('of 1 admin');
+    expect(el.querySelector('#tm-key-need-hint')?.textContent).toContain('Acme has one admin.');
+    expect(el.querySelector('#tm-key-suggest')).toBeNull();
+  });
+
+  it('how many admins a change needs is a select; three admins with one needed get a quiet suggestion', async () => {
+    const three = (threshold: number): Org => org({
+      members: [person(me, 'admin'), person(priya, 'admin'), person(sam, 'admin')], memberCount: 3,
+      key: key({ threshold, admins: [signer(me, MBP, true), signer(priya, PRIYA_AIR), signer(sam, SAM_PAD)] }),
+    });
+    world.orgs = [three(1)];
+    // The core's rule: while one admin is enough the change is made, afterwards it is a proposal that waits.
+    confirm = (a) => {
+      if (world.orgs[0].key!.threshold > 1) return Promise.resolve({ done: true, answer: { id: PROPOSAL_1, state: 'open' } });
+      if (a.kind === 'org-root' && a.change.what === 'threshold') world.orgs = [three(a.change.threshold)];
+      return Promise.resolve({ done: true, answer: { state: 'done' } });
+    };
+    const el = await render();
+    const card = el.querySelector('#company-key') as HTMLElement;
+    expect(card.querySelector('#tm-key-need-of')?.textContent).toBe('of 3 admins');
+    expect(flat(card.querySelector('#tm-key-suggest'))).toContain('Consider requiring 2. Acme has 3 admins now. With 1 needed, a single lost or stolen admin computer could change who the admins are.');
+    button(card, 'Require 2').click();
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'threshold', threshold: 2 } }]);
+    expect(card.querySelector<HTMLSelectElement>('#tm-key-need')!.value).toBe('2');
+    expect(card.querySelector('#tm-key-suggest')).toBeNull();
+    expect(toasts()).toEqual(['Changes to admins now need 2 of 3 admins | ']);
+    // With more than one needed, changes wait as proposals: the card has their place, empty for now.
+    expect(card.textContent).toContain('No change to the admins waits.');
+
+    choose(card, '#tm-key-need', '3');
+    await settle();
+    expect(actions[1]).toEqual({ kind: 'org-root', org: ACME, change: { what: 'threshold', threshold: 3 } });
+    // It became a proposal, since two are needed now: the select shows the rule as it still is.
+    expect(card.querySelector<HTMLSelectElement>('#tm-key-need')!.value).toBe('2');
+    expect(toasts().at(-1)).toBe('Your proposal waits for the other admins | Requiring 3 of 3 admins takes 2 of 3 admins. It waits under People, Company key, for up to 7 days.');
+  });
+
+  it('creating a recovery code shows it once after the prompt, then asks three of its groups back', async () => {
+    world.orgs = [org({ key: key({ recovery: false }) })];
+    confirm = () => {
+      world.orgs = [org()];
+      return Promise.resolve({ done: true, answer: { org: { id: ACME }, recoveryCode: CODE } });
+    };
+    const el = await render();
+    const card = el.querySelector('#company-key') as HTMLElement;
+    expect(flat(card)).toContain('None. If every admin computer is lost, nobody can administer Acme again: its shares stop and Acme is removed.');
+    button(card, 'Create').click();
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'recovery' } }]);
+    const shown = el.querySelector<HTMLDialogElement>('#tm-recovery')!;
+    expect(shown.open).toBe(true);
+    expect(shown.querySelector('#tm-recovery-title')?.textContent).toBe('Write down the recovery code');
+    expect(shown.querySelector('#tm-recovery-value')?.textContent).toBe(CODE);
+    // The code can't be shown again: the view has no close button.
+    expect(shown.querySelector('.gw-dialog__close')).toBeNull();
+
+    button(shown, 'I wrote it down').click();
+    await settle();
+    const check = el.querySelector<HTMLDialogElement>('#tm-recovery-check')!;
+    expect(shown.open).toBe(false);
+    expect(check.open).toBe(true);
+    const groups = CODE.split(' ');
+    const fields = Array.from(check.querySelectorAll<HTMLInputElement>('input'));
+    const asked = fields.map((f) => Number(f.id.replace('tm-recovery-g', '')));
+    expect(asked).toHaveLength(3);
+    expect(Array.from(check.querySelectorAll('label')).map((l) => l.textContent)).toEqual(asked.map((n) => `Group ${n}`));
+    // One group is wrong; capitals don't matter for the others.
+    fields.forEach((f, i) => type(check, `#${f.id}`, i === 0 ? 'XXXXX' : groups[asked[i] - 1].toLowerCase()));
+    await settle();
+    submit(check);
+    await settle();
+    expect(check.open).toBe(true);
+    expect(check.querySelector('#tm-recovery-check-error')?.textContent).toBe(`Group ${asked[0]} doesn’t match the code. Look at your note again, or show the code again.`);
+    expect(fields.map((f) => f.getAttribute('aria-invalid'))).toEqual(['true', null, null]);
+
+    type(check, `#tm-recovery-g${asked[0]}`, groups[asked[0] - 1]);
+    await settle();
+    submit(check);
+    await settle();
+    expect(check.open).toBe(false);
+    expect(toasts()).toEqual(['Recovery code checked | Keep your note where only the admins can get it.']);
+    // The page keeps no copy.
+    expect(el.querySelector('#tm-recovery-value')).toBeNull();
+    expect(flat(el.querySelector('#company-key .gw-secret'))).toContain('Created');
+  });
+
+  it('skipping the check says that the code can’t be shown again; before that, the code can be shown again', async () => {
+    confirm = () => Promise.resolve({ done: true, answer: { org: { id: ACME }, recoveryCode: CODE } });
+    const el = await render();
+    button(el.querySelector('#company-key') as HTMLElement, 'Replace').click();
+    await settle();
+    const shown = el.querySelector<HTMLDialogElement>('#tm-recovery')!;
+    const check = el.querySelector<HTMLDialogElement>('#tm-recovery-check')!;
+    expect(shown.querySelector('#tm-recovery-title')?.textContent).toBe('Write down the new recovery code');
+    expect(shown.textContent).toContain('The code that was in use before no longer works.');
+    button(shown, 'I wrote it down').click();
+    await settle();
+    button(check, 'Show the code again').click();
+    await settle();
+    expect([shown.open, check.open]).toEqual([true, false]);
+    expect(shown.querySelector('#tm-recovery-value')?.textContent).toBe(CODE);
+    expect(toasts()).toEqual([]);
+    button(shown, 'Skip the check').click();
+    await settle();
+    expect([shown.open, check.open]).toEqual([false, false]);
+    expect(toasts()).toEqual(['Recovery code not checked | If you didn’t write it down, replace it under People, Company key. It can’t be shown again.']);
+    expect(el.querySelector('#tm-recovery-value')).toBeNull();
+  });
+
+  it('with more than one admin needed, a new recovery code works once the others signed, and the view says so', async () => {
+    world.orgs = [twoNeeded()];
+    confirm = () => Promise.resolve({ done: true, answer: { org: { id: ACME }, recoveryCode: CODE } });
+    const el = await render();
+    button(el.querySelector('#company-key') as HTMLElement, 'Replace').click();
+    await settle();
+    const shown = el.querySelector<HTMLDialogElement>('#tm-recovery')!;
+    expect(flat(shown)).toContain('It works once the other admins signed. Acme needs 2 of 2 admins for this, so it waits as your proposal under People, Company key. Until then the code in use works, and this one doesn\'t.');
+  });
+
+  it('says so when no code came back with the answer: nobody saw it', async () => {
+    const el = await render();
+    button(el.querySelector('#company-key') as HTMLElement, 'Replace').click();
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'recovery' } }]);
+    expect(el.querySelector<HTMLDialogElement>('#tm-recovery')!.open).toBe(false);
+    expect(toasts()).toEqual(['A recovery code was made, but it wasn’t shown | GateRook couldn’t show it here, so nobody has it. Replace it again under People, Company key.']);
+  });
+
+  it('proposals wait in the key’s card: Sign for one the person hasn’t signed, Withdraw for their own', async () => {
+    world.orgs = [twoNeeded()];
+    world.proposals = [
+      { id: PROPOSAL_1, org: ACME, op: 'root.change', payload: { add: [{ id: SAM_PAD, jwk: {}, account: samKey, address: sam.email, certificate: 'c' }], remove: [], k: 2 },
+        signers: [PRIYA_AIR], needed: 2, state: 'open', expiresAt: '2026-10-29T12:00:00Z', signedHere: false },
+      { id: PROPOSAL_2, org: ACME, op: 'root.change', payload: { add: [{ id: 'recovery:new', jwk: {} }], remove: ['recovery:first'], k: 2 },
+        signers: [MBP], needed: 2, state: 'open', expiresAt: '2026-10-29T12:00:00Z', signedHere: true },
+    ];
+    const el = await render();
+    const rows = (): HTMLElement[] => Array.from(el.querySelectorAll<HTMLElement>('[aria-labelledby="tm-key-proposals-cap"] tbody tr'));
+    const ends = shortDate('2026-10-29T12:00:00Z', NOW);
+    expect(rows().map(flat)).toEqual([
+      `Priya Nair proposes to make Sam Lee an admin 1 of 2 · Priya Nair ${ends} Sign the proposal to make Sam Lee an admin`,
+      `You propose to replace the recovery code 1 of 2 · you ${ends} Withdraw your proposal to replace the recovery code`,
+    ]);
+    button(rows()[0], 'Sign').click();
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'sign', proposal: PROPOSAL_1 } }]);
+    expect(toasts()).toEqual(['You signed the proposal | It waits for more admins of Acme under People, Company key.']);
+    button(rows()[1], 'Withdraw').click();
+    await settle();
+    expect(calls).toEqual([`withdraw-proposal ${PROPOSAL_2}`]);
+    expect(rows()).toHaveLength(1);
+  });
+
+  it('somebody who is no admin sees the history, and no key', async () => {
+    world.orgs = [asMember()];
+    world.history = HISTORY;
+    const el = await render();
+    expect(el.querySelector('#company-key')).toBeNull();
+    expect(el.querySelectorAll('#history tbody tr')).toHaveLength(HISTORY.length);
+    expect(people(el).querySelector('select[aria-label^="Role of"]')).toBeNull();
+    expect(Array.from(people(el).querySelectorAll('button')).some((b) => /^(Invite people|Remove|New team|Delete Acme)/.test(flat(b)))).toBe(false);
+  });
+
+  // ── History ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  it('shows the history in words, newest first, with who signed each change', async () => {
+    world.orgs = [withSam()];
+    world.history = HISTORY;
+    const el = await render();
+    expect(Array.from(el.querySelectorAll('#history tbody th')).map(flat)).toEqual([
+      'Alex Morgan made Sam Lee a host for Data Signed by Alex Morgan · verified',
+      'Alex Morgan added Sam Lee to the team Data Signed by Alex Morgan · verified',
+      'Alex Morgan created the team Data Signed by Alex Morgan · verified',
+      'Sam Lee joined Acme, invited by Alex Morgan Signed by Alex Morgan · verified',
+      'Alex Morgan invited sam@acme.example Signed by Alex Morgan · verified',
+      'Alex Morgan created Acme, with a recovery code Signed by Alex Morgan · verified',
+    ]);
+    expect(flat(el.querySelector('#tm-history-status'))).toBe('Checked 2 min ago');
+    expect(el.querySelector('#history .gw-paginator')).toBeNull();
+  });
+
+  it('shows the newest changes and loads older ones on request, back to the organization’s creation', async () => {
+    world.history = [
+      ...Array.from({ length: 20 }, (_, i): OrgHistoryEntry => ({ seq: 20 - i, at: '2026-10-20T08:30:00Z', op: 'team.create', signedBy: [me.email], fields: { team: `tm_${i}`, name: `Team ${20 - i}` } })),
+      HISTORY.at(-1)!,
+    ];
+    const el = await render();
+    const card = el.querySelector('#history') as HTMLElement;
+    expect(card.querySelectorAll('tbody tr')).toHaveLength(15);
+    expect(flat(card.querySelector('tbody th'))).toContain('Alex Morgan created the team Team 20');
+    expect(flat(card.querySelector('.gw-paginator__info'))).toBe(`Older changes go back to ${shortDate('2026-10-13T12:00:00Z', NOW)}, when Alex Morgan created Acme, with a recovery code.`);
+    button(card, 'Load older changes').click();
+    await settle();
+    expect(card.querySelectorAll('tbody tr')).toHaveLength(21);
+    expect(card.querySelector('.gw-paginator')).toBeNull();
+  });
+
+  it('says so when the history didn’t load, and shows the rest of the organization', async () => {
+    (TestBed.inject(TeamsApi) as { history: TeamsApi['history'] }).history = () => Promise.reject(new Error('The history is being read. Try again.'));
+    const el = await render();
+    expect(el.querySelector('#history [role="alert"] .gw-alert__title')?.textContent).toBe('The history didn\'t load.');
+    expect(el.querySelector('#history [role="alert"] .gw-alert__body')?.textContent).toBe('The history is being read. Try again.');
+    expect(el.querySelector('#company-key')).not.toBeNull();
+  });
+
+  // ── What waits ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  it('a change to the admins that waits for the person’s signature has Sign as its primary button, and nothing to decline', async () => {
+    world.orgs = [twoNeeded()];
+    world.inbox = inbox({ proposals: [{ id: PROPOSAL_1, org: ACME, orgName: 'Acme', by: priya.email, words: 'make sam@acme.example an admin', expiresAt: '2026-10-29T12:00:00Z' }], count: 1 });
+    const el = await render();
+    expect(el.querySelector('#tm-waiting-title .gw-counter')?.textContent).toBe('1');
+    expect(flat(waiting(el))).toContain('Priya Nair proposes to make sam@acme.example an admin priya@acme.example · Acme · Changes to admins need 2 of 2 admins.');
+    expect(flat(waiting(el))).toContain(`Ends ${shortDate('2026-10-29T12:00:00Z', NOW)} unless enough admins sign.`);
+    const buttons = Array.from(waiting(el).querySelectorAll('button'));
+    expect(buttons.map((b) => flat(b).split(' ')[0])).toEqual(['Sign']);
+    expect(buttons[0].classList).toContain('gw-btn--primary');
+    buttons[0].click();
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'sign', proposal: PROPOSAL_1 } }]);
+  });
+
+  it('accepting a request to host is the desktop’s confirmed action; declining ends the role that waits', async () => {
+    world.orgs = [asMember()];
+    world.inbox = inbox({ proxies: [{ org: ACME, orgName: 'Acme', roles: ['relay', 'serve'], admin: priya.email, until: null, team: PLATFORM, teamName: 'Platform' }], count: 1 });
+    const el = await render();
+    expect(flat(waiting(el))).toContain('Priya Nair asks you to host for Platform priya@acme.example · A host\'s computer holds the credentials admins give and serves them to Platform\'s clients');
+    expect(flat(waiting(el))).toContain('They chose this computer for it.');
+    button(waiting(el), 'Accept').click();
+    await settle();
+    expect(actions).toEqual([{ kind: 'accept-host', org: ACME }]);
+    expect(toasts()).toEqual(['This computer hosts for Platform | Stop at any time under Account.']);
+    button(waiting(el), 'Decline').click();
+    await settle();
+    expect(calls).toEqual([`withdraw ${me.id}`]);
+  });
+
+  it('letting in somebody who asked to join is confirmed; declining applies at once', async () => {
+    world.inbox = inbox({ joins: [{ id: 'jr_abcdefgh', org: ACME, orgName: 'Acme', name: 'Sam Lee', email: sam.email, at: null }], count: 1 });
+    const el = await render();
+    button(waiting(el), 'Let them join').click();
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-admit', org: ACME, request: 'jr_abcdefgh', change: { what: 'join' } }]);
+    expect(calls).toEqual([]);
+    button(waiting(el), 'Decline').click();
+    await settle();
+    expect(calls).toEqual(['deny-join jr_abcdefgh']);
+  });
+
+  it('a request says when approving also makes the person a member, or adds them to the share’s team', async () => {
+    world.inbox = inbox({ requests: [
+      { ...request, joinsOrg: 'Acme', joinsTeam: 'Platform' },
+      { ...request, id: 'req_team00000001', name: 'Jo Park', email: 'jo@acme.example', joinsOrg: null, joinsTeam: 'Platform' },
+      { ...request, id: 'req_org000000001', name: 'Di Wu', email: 'di@acme.example', joinsOrg: 'Acme', joinsTeam: null },
+      { ...request, id: 'req_none00000001', name: 'Al Roe', email: 'al@acme.example' },
+    ], count: 4 });
+    const el = await render();
+    const rows = Array.from(waiting(el).querySelectorAll('li')).map(flat);
+    expect(rows[0]).toContain('Approving also makes them a member of Acme and adds them to the team Platform.');
+    expect(rows[1]).toContain('Approving also adds them to the team Platform.');
+    expect(rows[2]).toContain('Approving also makes them a member of Acme.');
+    expect(rows[3]).not.toContain('Approving also');
+  });
+
+  // ── First contact ────────────────────────────────────────────────────────────────────────────────────────────
+
+  it('joining shows who runs the organization and its code first, accepts what was shown, then waits for an admin’s computer', async () => {
+    world.inbox = inbox({ invitations: [{ id: 'inv_partner01', org: PARTNER, orgName: 'Partner Co', kind: 'company', role: 'member', invitedBy: 'Jonas Weber', expiresAt: '2026-11-04T12:00:00Z' }], count: 1 });
+    let el = await render();
+    expect(flat(waiting(el))).toContain('Jonas Weber invites you to Partner Co Company · you join as a client.');
+    button(waiting(el), 'Join').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-join')!;
+    expect(dialog.open).toBe(true);
+    // Nothing is accepted, and nothing kept, before the person saw who runs it.
+    expect(calls).toEqual([`first-contact ${PARTNER}`]);
+    expect(dialog.querySelector('#tm-join-title')?.textContent).toBe('Join Partner Co?');
+    expect(Array.from(dialog.querySelectorAll('tbody tr')).map(flat)).toEqual([
+      'JO jonas@partner.example External partner.example By their identity provider',
+      'LE lena@partner.example External partner.example Not confirmed now',
+    ]);
+    expect(dialog.textContent).toContain('it is what Partner Co\'s own history says');
+    expect(dialog.querySelector('#tm-join-code-label')?.textContent).toBe('Company code');
+    expect(dialog.querySelector('#tm-join-code')?.textContent).toBe('31904 77215 06638 59120 44873');
+    button(dialog, 'Join Partner Co').click();
+    await settle();
+    expect(calls).toEqual([`first-contact ${PARTNER}`, `accept-invitation inv_partner01 ${PARTNER} ${'G'.repeat(43)}`]);
+    // Joining gives nothing away: no prompt.
+    expect(actions).toEqual([]);
+    expect(dialog.open).toBe(false);
+    expect(flat(waiting(el))).toContain('Waiting for an admin\'s computer You accepted the invitation to Partner Co. You are in as soon as the GateRook of one of its admins is online: jonas@partner.example or lena@partner.example. Nobody has to decide again.');
+    // Nothing to decide: no counter counts it, and the row has no button.
+    expect(el.querySelector('#tm-waiting-title .gw-counter')).toBeNull();
+    expect(waiting(el).querySelector('button')).toBeNull();
+    expect(rememberedJoins('ac_alex')).toEqual([{ org: PARTNER, name: 'Partner Co', admins: ['jonas@partner.example', 'lena@partner.example'] }]);
+
+    // Opened again, the page still says so: it remembers what the person accepted.
+    fixture.destroy();
+    document.body.innerHTML = '';
+    el = await render();
+    expect(flat(waiting(el))).toContain('You accepted the invitation to Partner Co.');
+
+    // An admin's computer completed the join: the organization is the person's, and nothing waits.
+    world.invitedTo = [];
+    world.orgs = [org(), org({ id: PARTNER, name: 'Partner Co', role: 'member', access: 'client', members: [person(me)], key: key({ signsHere: false, admins: [] }) })];
+    events.emit('team.inbox');
+    await settle();
+    expect(el.querySelector('[aria-label="Waiting for you"]')).toBeNull();
+    expect(rememberedJoins('ac_alex')).toEqual([]);
+    expect(toasts().some((t) => t.startsWith('You are in Partner Co |'))).toBe(true);
+    expect(Array.from(el.querySelectorAll('#tm-org option')).map((o) => o.textContent)).toEqual(['Acme', 'Partner Co']);
+  });
+
+  it('an invitation that was withdrawn after the person accepted it stops waiting', async () => {
+    localStorage.setItem('gw.teams.joining', JSON.stringify({ ac_alex: [{ org: PARTNER, name: 'Partner Co', admins: [] }], ac_other: [{ org: PARTNER, name: 'Partner Co', admins: [] }] }));
+    const el = await render();
+    expect(el.querySelector('[aria-label="Waiting for you"]')).toBeNull();
+    expect(rememberedJoins('ac_alex')).toEqual([]);
+    // Another account's stays for when that account is back.
+    expect(rememberedJoins('ac_other')).toHaveLength(1);
+  });
+
+  it('an organization this computer doesn’t follow yet is checked before it is shown', async () => {
+    world.orgs = [org({ role: 'member', access: null, followed: false, key: null, members: [], memberCount: 2 })];
+    world.contact = { ...CONTACT, org: ACME, name: 'Acme', admins: [{ address: priya.email, organization: 'acme.example', computers: 1, verified: true }] };
+    const el = await render();
+    expect(flat(people(el))).toContain('This computer hasn\'t checked Acme yet Look at who runs it and compare its company code.');
+    expect(people(el).querySelector('[aria-labelledby="tm-members-title"]')).toBeNull();
+    expect(people(el).querySelector('#history')).toBeNull();
+    button(people(el), 'Check Acme').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-join')!;
+    expect(dialog.querySelector('#tm-join-title')?.textContent).toBe('Use Acme on this computer?');
+    // An admin of the person's own work domain isn't marked External.
+    expect(flat(dialog.querySelector('tbody tr'))).toBe('PR priya@acme.example acme.example By their identity provider');
+    button(dialog, 'Use Acme here').click();
+    await settle();
+    expect(calls).toEqual([`first-contact ${ACME}`, `follow ${ACME} ${'G'.repeat(43)}`]);
+    expect(actions).toEqual([]);
+    expect(people(el).querySelector('[aria-labelledby="tm-members-title"]')).not.toBeNull();
+    expect(toasts()).toEqual(['This computer follows Acme | From now on it takes only changes that continue the history you checked.']);
+  });
+
+  it('nothing is shared in an organization this computer hasn’t checked', async () => {
+    world.orgs = [org({ role: 'member', access: null, followed: false, key: null, members: [], memberCount: 2 })];
+    world.shares = [];
+    const el = await render();
+    button(el, 'Share an endpoint').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
+    expect(dialog.querySelector('#tm-share-route')?.textContent).toContain('This computer hasn’t checked Acme yet. Open it under People and compare its company code first.');
+    choose(dialog, '#tm-share-endpoint', 'dev');
+    type(dialog, '#tm-share-people', 'sam@acme.example');
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(created).toEqual([]);
+  });
+
+  // ── Problems with a history ──────────────────────────────────────────────────────────────────────────────────
+
+  it('a history that differs between computers is an alert, stops its shares, and lets nothing be changed from here', async () => {
+    rolesWorld();
+    world.orgs = [{ ...world.orgs[0], key: key({ problem: 'fork' }) }];
+    const el = await render();
+    const alert = el.querySelector('[role="alert"]') as HTMLElement;
+    expect(flat(alert)).toContain('Acme’s history differs between computers Sharing with Acme stopped until this is resolved. This computer keeps the proof: the signed records that disagree. Write to support@gaterook.com.');
+    expect(alert.querySelector('button[aria-label="Copy the support address"]')).not.toBeNull();
+    const card = el.querySelector('#shared article') as HTMLElement;
+    expect(flat(card.querySelector('.gw-status'))).toBe('Stopped');
+    expect(flat(card)).toContain('Acme’s history differs between computers. Nobody can use this share until that is resolved.');
+    // Stopping the share for good still works.
+    expect(button(card, 'Stop sharing').getAttribute('aria-disabled')).toBeNull();
+    // Under People, what changes the organization is unavailable, described by the line that says why.
+    expect(el.querySelector('#tm-people-problem')?.textContent).toBe('Nothing in Acme can be changed from this computer until that is resolved.');
+    for (const name of ['Invite people', 'New team', 'Replace', 'Delete Acme']) {
+      expect(button(people(el), name).getAttribute('aria-disabled')).toBe('true');
+      expect(button(people(el), name).getAttribute('aria-describedby')).toBe('tm-people-problem');
+    }
+    expect(people(el).querySelector<HTMLSelectElement>('select[aria-label="Role of Jonas Weber"]')!.disabled).toBe(true);
+    expect(flat(el.querySelector('#tm-history-status'))).toBe('Differs between computers');
+  });
+
+  it('a change that isn’t valid is told as that; one shown after its deadline like a history that differs', async () => {
+    world.orgs = [org({ key: key({ problem: 'invalid' }) })];
+    let el = await render();
+    expect(flat(el.querySelector('[role="alert"]'))).toContain('Acme’s history has a change that isn’t valid Sharing with Acme stopped until this is resolved. This computer keeps the proof: that change and the signed record of it.');
+    expect(flat(el.querySelector('#shared article'))).toContain('Acme’s history has a change that isn’t valid. Nobody can use this share until that is resolved.');
+    expect(flat(el.querySelector('#tm-history-status'))).toBe('A change isn’t valid');
+    fixture.destroy();
+    document.body.innerHTML = '';
+    world.orgs = [org({ key: key({ problem: 'late' }) })];
+    el = await render();
+    expect(flat(el.querySelector('[role="alert"]'))).toContain('Acme’s history differs between computers');
+  });
+
+  it('a production share holds after 24 hours without a check of its organization’s history; Check now reads it again', async () => {
+    const last = new Date(NOW - 25 * 3_600_000).toISOString();
+    world.orgs = [org({ key: key({ verifiedAt: last }) })];
+    world.shares = [share(), share({ id: 'sh_PPPPPPPPPPPPPPPPPPPPPP', title: 'Incident logs', env: 'prod', endpoint: 'incident-prod' })];
+    const el = await render();
+    const warning = (): HTMLElement | undefined => Array.from(el.querySelectorAll<HTMLElement>('.gw-alert--warning[role="status"]')).find((a) => a.textContent?.includes('history was last checked'));
+    const cards = (): HTMLElement[] => Array.from(el.querySelectorAll<HTMLElement>('#shared article'));
+    expect(flat(warning())).toMatch(/^Acme's history was last checked (yesterday|2 days ago) at 14:30 This computer hasn't reached GateRook's team service since then, so it can't tell who was removed meanwhile\./);
+    expect(flat(warning())).toContain('“Incident logs” is on hold: a production share needs a check within 24 hours.');
+    expect(flat(warning())).toContain(`“Dev databases” keeps running until ${shortDate(Date.parse(last) + 7 * DAY, NOW)}.`);
+    expect(cards().map((c) => flat(c.querySelector('.gw-status')))).toEqual(['Sharing', 'On hold']);
+    expect(flat(cards()[1])).toMatch(/On hold\. Acme's history was last checked (yesterday|2 days ago) at 14:30, and a production share needs a check within 24 hours\./);
+    expect(flat(el.querySelector('#tm-history-status'))).toMatch(/^Last checked (yesterday|2 days ago) at 14:30$/);
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+
+    // Still out of reach: the page says so, and nothing changes.
+    button(warning()!, 'Check now').click();
+    await settle();
+    expect(toasts()).toEqual(['Acme’s history couldn’t be checked | This computer still can’t reach GateRook’s team service. It tries again by itself.']);
+    expect(warning()).toBeDefined();
+
+    // Reached again: the warning goes, and the share goes on by itself.
+    world.orgs = [org()];
+    button(warning()!, 'Check now').click();
+    await settle();
+    expect(warning()).toBeUndefined();
+    expect(cards().map((c) => flat(c.querySelector('.gw-status')))).toEqual(['Sharing', 'Sharing']);
+  });
+
+  it('any other share holds after 7 days without a check', async () => {
+    world.orgs = [org({ key: key({ verifiedAt: new Date(NOW - 8 * DAY).toISOString() }) })];
+    const el = await render();
+    const warning = Array.from(el.querySelectorAll<HTMLElement>('.gw-alert--warning[role="status"]')).find((a) => a.textContent?.includes('history was last checked'));
+    expect(flat(warning)).toContain('“Dev databases” is on hold: a share needs a check within 7 days.');
+    const card = el.querySelector('#shared article') as HTMLElement;
+    expect(flat(card.querySelector('.gw-status'))).toBe('On hold');
+    expect(flat(card)).toContain('and a share needs a check within 7 days.');
+  });
+
+  it('a day without a check holds nothing that isn’t production, and is no warning', async () => {
+    world.orgs = [org({ key: key({ verifiedAt: new Date(NOW - 30 * 3_600_000).toISOString() }) })];
+    const el = await render();
+    expect(Array.from(el.querySelectorAll('.gw-alert--warning[role="status"]')).some((a) => a.textContent?.includes('history was last checked'))).toBe(false);
+    expect(flat(el.querySelector('#shared article .gw-status'))).toBe('Sharing');
+  });
+
+  // ── Hosts, and the computer the history names ────────────────────────────────────────────────────────────────
+
+  it('making someone a host asks which of their computers takes the role: the one they joined from first and chosen', async () => {
+    rolesWorld();
+    world.computers = { [jonas.id]: [
+      { id: JONAS_PAD, name: 'Jonas’s ThinkPad', platform: 'Windows 11', lastSeenAt: '2026-10-22T10:18:00Z', named: true, admittedFrom: true },
+      { id: JONAS_MINI, name: 'Jonas’s Mac mini', platform: 'macOS 26', lastSeenAt: '2026-10-22T08:10:00Z', named: false, admittedFrom: false },
+    ] };
+    confirm = (a) => {
+      if (a.kind === 'org-host') {
+        world.proxies = [...world.proxies, { account: a.change.member, name: jonas.email, email: jonas.email, device: a.change.device ?? null, roles: a.change.roles, team: a.change.team ?? null, state: 'designated', online: false, until: null }];
+      }
+      return Promise.resolve(DONE);
+    };
+    const el = await render();
+    const select = 'select[aria-label="Role of Jonas Weber"]';
+    choose(el, select, 'host');
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-host')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('#tm-host-title')?.textContent).toBe('Make Jonas Weber a host');
+    const radios = (): HTMLInputElement[] => Array.from(dialog.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+    expect(Array.from(dialog.querySelectorAll('.gw-radio__label')).map((l) => l.textContent)).toEqual(['Jonas’s ThinkPad', 'Jonas’s Mac mini']);
+    expect(radios().map((r) => r.checked)).toEqual([true, false]);
+    expect(dialog.querySelector('#tm-host-c0-hint')?.textContent).toBe('The computer Jonas Weber joined Acme from · Windows 11 · last seen 2 h ago');
+    expect(dialog.querySelector('#tm-host-c1-hint')?.textContent).toBe('macOS 26 · last seen 4 h ago');
+    // Leaving the dialog any other way puts the role back.
+    button(dialog, 'Cancel').click();
+    await settle();
+    expect(dialog.open).toBe(false);
+    expect(el.querySelector<HTMLSelectElement>(select)!.value).toBe('client');
+    expect(actions).toEqual([]);
+
+    choose(el, select, 'host');
+    await settle();
+    radios()[1].click();
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-host', org: ACME, change: { member: jonas.id, roles: ['relay', 'serve'], device: JONAS_MINI } }]);
+    expect(dialog.open).toBe(false);
+    const role = el.querySelector<HTMLSelectElement>(select)!;
+    expect(role.value).toBe('host');
+    expect(flat(el.querySelector(`#${role.getAttribute('aria-describedby')}`))).toBe('Host for everyone · not accepted yet');
+    expect(toasts()).toEqual(['Jonas Weber is asked to host for Acme | The request waits on Jonas’s Mac mini. Jonas Weber stays a client until it is accepted there.']);
+  });
+
+  it('a team without a host offers its members; choosing one asks for their computer, for that team', async () => {
     rolesWorld();
     world.proxies = [];
+    world.computers = { [jonas.id]: [{ id: JONAS_PAD, name: 'Jonas’s ThinkPad', platform: 'Windows 11', lastSeenAt: null, named: true, admittedFrom: true }] };
     const el = await render();
-    const row = Array.from(el.querySelectorAll('#tm-teams-cap ~ tbody tr, table tr')).find((r) => r.querySelector('th')?.textContent?.trim() === 'Platform') as HTMLElement;
+    const row = Array.from(el.querySelectorAll('[aria-labelledby="tm-teams-cap"] tbody tr')).find((r) => r.querySelector('th')?.textContent?.trim() === 'Platform') as HTMLElement;
     button(row, 'Choose a host').click();
     await settle();
-    (Array.from(row.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((b) => b.textContent?.includes('Jonas Weber'))!).click();
+    Array.from(row.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((b) => b.textContent?.includes('Jonas Weber'))!.click();
     await settle();
-    expect(calls).toContain('designate ac_jonas relay,serve tm_platform');
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-host')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('#tm-host-title')?.textContent).toBe('Make Jonas Weber the host of Platform');
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-host', org: ACME, change: { member: jonas.id, roles: ['relay', 'serve'], device: JONAS_PAD, team: PLATFORM } }]);
+    expect(toasts()).toEqual(['Jonas Weber is asked to host for Platform | The request waits on Jonas’s ThinkPad. Jonas Weber stays a client until it is accepted there.']);
+  });
+
+  it('says so when a member’s computers can’t be listed, and makes nobody a host', async () => {
+    rolesWorld();
+    (TestBed.inject(TeamsApi) as { computers: TeamsApi['computers'] }).computers = () => Promise.reject(new Error('GateRook’s team service didn’t answer.'));
+    const el = await render();
+    choose(el, 'select[aria-label="Role of Jonas Weber"]', 'host');
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-host')!;
+    expect(dialog.querySelector('[role="alert"] .gw-alert__title')?.textContent).toBe('Their computers can\'t be listed.');
+    expect(dialog.querySelector('[role="alert"] .gw-alert__body')?.textContent).toBe('GateRook’s team service didn’t answer.');
+    expect(button(dialog, 'Make Jonas Weber a host').getAttribute('aria-disabled')).toBe('true');
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([]);
+  });
+
+  it('leaving asks first; from a computer the history doesn’t name for the person it is unavailable, with the reason', async () => {
+    world.orgs = [asMember()];
+    let el = await render();
+    expect(el.querySelector('#tm-leave-elsewhere')).toBeNull();
+    button(people(el), 'Leave Acme').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-confirm')!;
+    expect(dialog.textContent).toContain('Leave Acme?');
+    button(dialog, 'Leave Acme').click();
+    await settle();
+    expect(calls).toEqual([`leave ${ACME}`]);
+
+    fixture.destroy();
+    document.body.innerHTML = '';
+    calls.length = 0;
+    world.orgs = [asMember(false)];
+    el = await render();
+    const leave = button(people(el), 'Leave Acme');
+    expect(leave.getAttribute('aria-disabled')).toBe('true');
+    expect(leave.getAttribute('aria-describedby')).toBe('tm-leave-elsewhere');
+    expect(el.querySelector('#tm-leave-elsewhere')?.textContent).toBe('Leave from the computer Acme\'s history names for you, the one you joined it from, or ask an admin to remove you.');
+    leave.click();
+    await settle();
+    expect(el.querySelector<HTMLDialogElement>('#tm-confirm')!.open).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it('an admin on a computer that signs for nobody can’t change the organization there, and can recover admin access', async () => {
+    world.devices = [...world.devices, miniOfAlex];
+    world.orgs = [org({ members: [person(me, 'admin'), person(sam)], memberCount: 2, key: key({ signsHere: false, namedHere: false, admins: [signer(me, MAC_MINI)] }) })];
+    const el = await render();
+    expect(el.querySelector('#tm-other-computer-reason')?.textContent).toBe('Acme\'s history names your computer Alex’s Mac mini: what you change as an admin is signed there. Make changes on that computer, or bring this one in with Acme\'s recovery code.');
+    for (const name of ['Invite people', 'New team', 'Replace', 'Delete Acme', 'Remove']) {
+      expect(button(people(el), name).getAttribute('aria-disabled')).toBe('true');
+      expect(button(people(el), name).getAttribute('aria-describedby')).toBe('tm-other-computer-reason');
+    }
+    expect(people(el).querySelector<HTMLSelectElement>('select[aria-label="Role of Sam Lee"]')!.disabled).toBe(true);
+    expect(people(el).querySelector<HTMLInputElement>('#tm-external')!.disabled).toBe(true);
+    expect(people(el).querySelector<HTMLSelectElement>('#tm-key-need')!.disabled).toBe(true);
+    // What works on any computer stays: reading, copying, creating another company or group.
+    expect(button(people(el), 'New company or group').getAttribute('aria-disabled')).toBeNull();
+    expect(people(el).querySelector('button[aria-label="Copy the company code"]')?.getAttribute('aria-disabled')).toBeNull();
+    button(people(el), 'Invite people').click();
+    await settle();
+    expect(el.querySelector<HTMLDialogElement>('#tm-invite')!.open).toBe(false);
+
+    button(people(el), 'Recover admin access').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-recover')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('#tm-recover-desc')?.textContent).toBe('Type Acme\'s recovery code. This computer, Alex’s MacBook Pro, then signs what you change as an admin of Acme.');
+    // Typed like a new secret: hidden until the person reveals it.
+    const field = dialog.querySelector<HTMLInputElement>('#tm-recover-code')!;
+    expect(field.type).toBe('password');
+    dialog.querySelector<HTMLButtonElement>('button[aria-label="Show recovery code"]')!.click();
+    expect(field.type).toBe('text');
+    type(dialog, '#tm-recover-code', 'AAAQE AYEAU');
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(dialog.querySelector('#tm-recover-err')?.textContent).toContain('A recovery code has 26 letters and digits, written in groups of five.');
+    expect(actions).toEqual([]);
+    // Capitals, spaces and dashes don't matter.
+    type(dialog, '#tm-recover-code', 'aaaqe-ayeau daoca jbifq ydiob4');
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-recovery', org: ACME, change: { code: CODE } }]);
+    expect(dialog.open).toBe(false);
+    expect(toasts()).toEqual(['Alex’s MacBook Pro signs for you in Acme | Replace the recovery code under People, Company key if someone else may have seen it.']);
+    // The code isn't kept for the next opening.
+    button(people(el), 'Recover admin access').click();
+    await settle();
+    expect(dialog.querySelector<HTMLInputElement>('#tm-recover-code')!.value).toBe('');
+    expect(dialog.querySelector<HTMLInputElement>('#tm-recover-code')!.type).toBe('password');
+  });
+
+  it('a wrong recovery code is said in the dialog, in the core’s words', async () => {
+    world.orgs = [org({ key: key({ signsHere: false, admins: [signer(me, MAC_MINI)] }) })];
+    confirm = () => Promise.reject(new Error('Another code: This isn’t the recovery code of Acme.'));
+    const el = await render();
+    button(people(el), 'Recover admin access').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-recover')!;
+    type(dialog, '#tm-recover-code', CODE);
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('[role="alert"] .gw-alert__title')?.textContent).toBe('Admin access wasn\'t recovered.');
+    expect(dialog.querySelector('[role="alert"] .gw-alert__body')?.textContent).toBe('Another code: This isn’t the recovery code of Acme.');
+  });
+
+  it('without a recovery code, a computer that signs for nobody only says where changes are made', async () => {
+    world.orgs = [org({ key: key({ recovery: false, signsHere: false, admins: [signer(me, MAC_MINI)] }) })];
+    const el = await render();
+    expect(el.querySelector('#tm-other-computer-reason')?.textContent).toBe('Acme\'s history names another computer of yours: what you change as an admin is signed there. Make changes on that computer.');
+    expect(Array.from(people(el).querySelectorAll('button')).some((b) => flat(b).startsWith('Recover admin access'))).toBe(false);
+  });
+
+  it('a host role that names another computer of the person: accepting, declining and stopping are unavailable here, and say where', async () => {
+    world.devices = [...world.devices, miniOfAlex];
+    world.orgs = [asMember(false)];
+    world.proxies = [{ account: me.id, name: me.email, email: me.email, device: MAC_MINI, roles: ['relay', 'serve'], team: null, state: 'designated', online: false, until: null }];
+    const el = await render();
+    expect(flat(waiting(el))).toContain('An admin asks you to host for Acme A host\'s computer holds the credentials admins give and serves them to Acme\'s clients.');
+    const accept = button(waiting(el), 'Accept');
+    expect(accept.getAttribute('aria-disabled')).toBe('true');
+    expect(waiting(el).querySelector(`#${accept.getAttribute('aria-describedby')}`)?.textContent).toBe('They chose your computer Alex’s Mac mini. Accept there: this computer can\'t take the role. Decline there too, or ask an admin of Acme to take the request back.');
+    expect(button(waiting(el), 'Decline').getAttribute('aria-disabled')).toBe('true');
+    // Nothing the person can decide here: no counter counts it.
+    expect(el.querySelector('#tm-waiting-title .gw-counter')).toBeNull();
+    accept.click();
+    button(waiting(el), 'Decline').click();
+    await settle();
+    expect(actions).toEqual([]);
+    expect(calls).toEqual([]);
+
+    // Accepted there: the role shows under Account, with the computer that holds it.
+    world.proxies = [{ ...world.proxies[0], state: 'active' }];
+    events.emit('team.inbox');
+    await settle();
+    expect(el.querySelector('[aria-label="Waiting for you"]')).toBeNull();
+    const roles = el.querySelector('[aria-labelledby="tm-roles-title"]') as HTMLElement;
+    expect(flat(roles.querySelector('#tm-roles-elsewhere'))).toBe('This computer holds no host role. Yours in Acme is on Alex’s Mac mini: stop hosting there, or ask an admin of Acme to end the role.');
+    expect(flat(roles.querySelector('tbody tr'))).toBe('Acme On Alex’s Mac mini Stop hosting for Acme');
+    const stop = button(roles, 'Stop hosting');
+    expect(stop.getAttribute('aria-disabled')).toBe('true');
+    expect(stop.getAttribute('aria-describedby')).toBe('tm-roles-elsewhere');
+  });
+
+  it('from a computer the history names for the person, a role on another computer of theirs is declined or stopped here', async () => {
+    world.devices = [...world.devices, miniOfAlex];
+    world.orgs = [asMember(true)];
+    world.proxies = [{ account: me.id, name: me.email, email: me.email, device: MAC_MINI, roles: ['relay', 'serve'], team: null, state: 'designated', online: false, until: null }];
+    const el = await render();
+    expect(button(waiting(el), 'Accept').getAttribute('aria-disabled')).toBe('true');
+    const decline = button(waiting(el), 'Decline');
+    expect(decline.getAttribute('aria-disabled')).toBeNull();
+    decline.click();
+    await settle();
+    expect(calls).toEqual([`withdraw ${me.id}`]);
+    expect(el.querySelector('[aria-label="Waiting for you"]')).toBeNull();
+  });
+
+  it('a role this computer holds is stopped under Account', async () => {
+    world.orgs = [asMember()];
+    world.roles = [{ org: ACME, roles: ['relay', 'serve'], team: null, state: 'active', until: null }];
+    (TestBed.inject(TeamsApi) as { stopProxy: TeamsApi['stopProxy'] }).stopProxy = (o) => (calls.push(`stop ${o}`), Promise.resolve());
+    const el = await render();
+    const roles = el.querySelector('[aria-labelledby="tm-roles-title"]') as HTMLElement;
+    expect(flat(roles.querySelector('tbody tr'))).toBe('Acme Hosting for everyone Stop hosting for Acme');
+    expect(roles.querySelector('#tm-roles-elsewhere')).toBeNull();
+    button(roles, 'Stop hosting').click();
+    await settle();
+    expect(calls).toEqual([`stop ${ACME}`]);
+  });
+
+  // ── Creating and deleting ────────────────────────────────────────────────────────────────────────────────────
+
+  it('creating a company is confirmed in the desktop, and its recovery code is shown next, once', async () => {
+    world.orgs = [];
+    world.shares = [];
+    confirm = () => {
+      world.orgs = [org()];
+      return Promise.resolve({ done: true, answer: { org: { id: ACME }, recoveryCode: CODE } });
+    };
+    const el = await render();
+    button(el, 'Create a company or group').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-org-new')!;
+    expect(dialog.textContent).toContain('Next, GateRook shows its recovery code, once. Have something to write it down with.');
+    type(dialog, '#tm-org-name', ' Acme ');
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-create', change: { name: 'Acme', orgKind: 'company', recovery: true } }]);
+    expect(calls).toEqual([]);
+    expect(dialog.open).toBe(false);
+    const shown = el.querySelector<HTMLDialogElement>('#tm-recovery')!;
+    expect(shown.open).toBe(true);
+    expect(shown.querySelector('#tm-recovery-label')?.textContent).toBe('Recovery code of Acme');
+    expect(shown.querySelector('#tm-recovery-value')?.textContent).toBe(CODE);
+    expect(el.querySelector('#tm-members-cap')?.textContent).toBe('Members of Acme');
+  });
+
+  it('saying no to the prompt creates nothing and keeps the dialog', async () => {
+    world.orgs = [];
+    world.shares = [];
+    confirm = () => Promise.resolve({ done: false, answer: null });
+    const el = await render();
+    button(el, 'Create a company or group').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-org-new')!;
+    dialog.querySelector<HTMLInputElement>('input[name="tm-org-kind"][value="group"]')!.click();
+    type(dialog, '#tm-org-name', 'Checkout migration');
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-create', change: { name: 'Checkout migration', orgKind: 'group', recovery: true } }]);
+    expect(dialog.open).toBe(true);
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    expect(el.querySelector<HTMLDialogElement>('#tm-recovery')!.open).toBe(false);
+  });
+
+  it('deleting is a change to the admins: asked first, then confirmed in the desktop', async () => {
+    confirm = () => {
+      world.orgs = [];
+      world.shares = [];
+      return Promise.resolve({ done: true, answer: { state: 'done' } });
+    };
+    const el = await render();
+    button(people(el), 'Delete Acme').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-confirm')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.textContent).toContain('Acme, its teams and its 1 person are removed for everyone, and everything shared in it ends. This can’t be undone.');
+    expect(actions).toEqual([]);
+    button(dialog, 'Delete Acme').click();
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'delete' } }]);
+    expect(dialog.open).toBe(false);
+    expect(el.querySelector('#tm-noorg-title')).not.toBeNull();
+    expect(toasts()).toEqual(['Acme is deleted | ']);
+  });
+
+  it('saying no to the prompt leaves the question about deleting open; with more admins needed it is a proposal', async () => {
+    world.orgs = [twoNeeded()];
+    confirm = () => Promise.resolve({ done: false, answer: null });
+    const el = await render();
+    button(people(el), 'Delete Acme').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-confirm')!;
+    expect(dialog.textContent).toContain('Acme needs 2 of 2 admins for this: it becomes a proposal the other admins sign.');
+    button(dialog, 'Propose to delete Acme').click();
+    await settle();
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('[role="alert"]')).toBeNull();
+
+    confirm = () => Promise.resolve({ done: true, answer: { id: PROPOSAL_1, state: 'open' } });
+    button(dialog, 'Propose to delete Acme').click();
+    await settle();
+    expect(dialog.open).toBe(false);
+    expect(toasts()).toEqual(['Your proposal waits for the other admins | Deleting Acme takes 2 of 2 admins. It waits under People, Company key, for up to 7 days.']);
+    expect(el.querySelector('#tm-members-cap')).not.toBeNull();
+  });
+
+  it('in a browser, what the desktop confirms is unavailable where it would be asked, with the reason; what narrows stays', async () => {
+    rolesWorld();
+    desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false };
+    const el = await render();
+    // A role select keeps what narrows: a host can be made a client.
+    const host = people(el).querySelector<HTMLSelectElement>('select[aria-label="Role of Priya Nair"]')!;
+    expect(Array.from(host.options).map((o) => o.disabled)).toEqual([true, false, false]);
+    expect(host.getAttribute('aria-describedby')).toBe('tm-member-1-host tm-desktop-only');
+    const client = people(el).querySelector<HTMLSelectElement>('select[aria-label="Role of Jonas Weber"]')!;
+    expect(Array.from(client.options).map((o) => o.disabled)).toEqual([true, true, false]);
+    expect(client.getAttribute('aria-describedby')).toBe('tm-desktop-only');
+    for (const name of ['Replace', 'Delete Acme']) {
+      expect(button(people(el), name).getAttribute('aria-disabled')).toBe('true');
+      expect(button(people(el), name).getAttribute('aria-describedby')).toBe('tm-desktop-only');
+    }
+    choose(el, 'select[aria-label="Role of Priya Nair"]', 'client');
+    await settle();
+    expect(calls).toEqual([`withdraw ${priya.id}`]);
+
+    button(people(el), 'Invite people').click();
+    await settle();
+    const send = button(el.querySelector('#tm-invite') as HTMLElement, 'Send invitations');
+    expect(send.getAttribute('aria-disabled')).toBe('true');
+    expect(send.getAttribute('aria-describedby')).toBe('tm-desktop-only');
   });
 });

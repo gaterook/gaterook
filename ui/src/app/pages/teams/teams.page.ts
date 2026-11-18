@@ -1,16 +1,24 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, Injector, afterNextRender, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
 import { EndpointSummary, EndpointsApi, ToolGroup } from '../../core/api/endpoints.api';
 import {
   CopyPreview,
+  FirstContact,
+  FirstContactAdmin,
   InboxJoin,
+  InboxProposal,
   InboxProxyAsk,
   Org,
+  OrgComputer,
+  OrgHistoryEntry,
   OrgInvitation,
   OrgMember,
+  OrgPerson,
+  OrgProposal,
   OrgProxy,
   OrgTeam,
+  OrgWaiting,
   ProxyRole,
   ReceivedShare,
   RelayedSession,
@@ -23,18 +31,116 @@ import {
   TeamsApi,
   WindowRequest,
 } from '../../core/api/teams.api';
-import { DesktopBridge, IncomingConnections, TeamAction } from '../../core/desktop/desktop-bridge';
+import { DesktopBridge, IncomingConnections, TeamAction, TeamActionResult } from '../../core/desktop/desktop-bridge';
 import { TeamsStore, initials, providerName } from '../../core/stores/teams.store';
 import { TimeService } from '../../core/time/time.service';
 import { GwCopy } from '../../kit/copy';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
+import { GwReveal } from '../../kit/reveal';
+import { safeStorage } from '../../kit/storage';
 import { GwTabs } from '../../kit/tabs';
-import { ToastService } from '../../kit/toast.service';
+import { ToastOptions, ToastService } from '../../kit/toast.service';
+import { HistoryLine, adminsCounted, historyLines, listed, memberNames, proposalWords } from './org-words';
 
 /** Where people ask for more members until organizations can subscribe (docs/teams.md §6). */
 export const SUPPORT = 'support@gaterook.com';
+
+/**
+ * How long an organization's history may go without a check before a share in it holds (docs/teams.md §7): a
+ * production share, and any other.
+ */
+export const HISTORY_FRESH = { prodMs: 24 * 3_600_000, otherMs: 7 * 86_400_000 };
+
+/** How many changes the History card shows at first, and how many "Load older changes" adds. */
+export const HISTORY_PAGE = 15;
+
+/** What a change to an organization's admins asks for (the `change` of an `org-root` team action). */
+type RootChange = Extract<TeamAction, { kind: 'org-root' }>['change'];
+
+/**
+ * An invitation the person accepted that waits for an admin's computer. The core lists no such thing, so the page
+ * remembers the ones it made, per account, and asks about each when it opens.
+ */
+export interface PendingJoin {
+  readonly org: string;
+  readonly name: string;
+  /** The admins' addresses as the person was shown them: whose GateRook completes the join. */
+  readonly admins: readonly string[];
+}
+
+const JOINING_KEY = 'gw.teams.joining';
+
+function storedJoins(): Record<string, PendingJoin[]> {
+  try {
+    const all: unknown = JSON.parse(safeStorage.get(JOINING_KEY) ?? '{}');
+    if (typeof all !== 'object' || all === null || Array.isArray(all)) return {};
+    const out: Record<string, PendingJoin[]> = {};
+    for (const [account, list] of Object.entries(all)) {
+      if (!Array.isArray(list)) continue;
+      // What storage holds is read like any other outside data: only the members this page wrote, in their shapes.
+      out[account] = list.flatMap((j: unknown): PendingJoin[] => {
+        const r = (typeof j === 'object' && j !== null ? j : {}) as Record<string, unknown>;
+        const org = r['org'];
+        const name = r['name'];
+        if (typeof org !== 'string' || !/^[a-z0-9_-]{1,64}$/i.test(org) || typeof name !== 'string') return [];
+        const admins = Array.isArray(r['admins']) ? r['admins'].filter((a): a is string => typeof a === 'string' && a.length <= 320).slice(0, 8) : [];
+        return [{ org, name: name.slice(0, 200), admins }];
+      }).slice(0, 20);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** The accepted invitations this page remembers for `account`. */
+export function rememberedJoins(account: string): PendingJoin[] {
+  return storedJoins()[account] ?? [];
+}
+
+function rememberJoins(account: string, joins: readonly PendingJoin[]): void {
+  const all = storedJoins();
+  if (joins.length > 0) all[account] = [...joins];
+  else delete all[account];
+  safeStorage.set(JOINING_KEY, JSON.stringify(all));
+}
+
+/**
+ * The recovery code in what the core answered to an action, when the desktop passed the answer on: 26 letters and
+ * digits in groups; or null.
+ */
+export function recoveryCodeIn(answer: unknown): string | null {
+  const code = typeof answer === 'object' && answer !== null ? (answer as Record<string, unknown>)['recoveryCode'] : null;
+  return typeof code === 'string' && looksLikeRecoveryCode(code) ? code.trim() : null;
+}
+
+/** Whether `typed` has the form of a recovery code: 26 letters and digits of its alphabet, spaces and dashes anywhere. */
+export function looksLikeRecoveryCode(typed: string): boolean {
+  return /^[A-Za-z2-7]{26}$/.test(typed.replace(/[\s-]/g, ''));
+}
+
+/** A recovery code as GateRook writes it: capitals, in groups of five. */
+export function writtenRecoveryCode(typed: string): string {
+  return (typed.replace(/[\s-]/g, '').toUpperCase().match(/.{1,5}/g) ?? []).join(' ');
+}
+
+/**
+ * The groups of a recovery code the person types back to show they wrote it down: three of its full groups, picked
+ * anew each time, in the code's order.
+ */
+export function groupsToCheck(code: string, random: () => number = Math.random): { readonly n: number; readonly group: string }[] {
+  const all = writtenRecoveryCode(code).split(' ').map((group, i) => ({ n: i + 1, group }));
+  const full = all.filter((g) => g.group.length === 5);
+  const pool = full.length >= 3 ? full : all;
+  const left = [...pool];
+  const picked: typeof pool = [];
+  while (picked.length < 3 && left.length > 0) {
+    picked.push(...left.splice(Math.min(left.length - 1, Math.floor(random() * left.length)), 1));
+  }
+  return picked.sort((a, b) => a.n - b.n);
+}
 
 /** What teammates may do with a shared endpoint: its reads, its reads and changes, or tools chosen one by one. */
 export type SharePreset = 'read' | 'all' | 'custom';
@@ -77,7 +183,8 @@ interface Confirmation {
   readonly title: string;
   readonly description: string;
   readonly action: string;
-  readonly run: () => Promise<void>;
+  /** Resolving false leaves the question open: the person said no in the desktop's prompt. */
+  readonly run: () => Promise<boolean | void>;
 }
 
 const ACCESS_ENDS: readonly { readonly value: string; readonly label: string; readonly days: number }[] = [
@@ -153,14 +260,18 @@ export function domainOf(address: string | null | undefined): string {
  * Teams (docs/teams.md): signing in to GateRook Teams, what waits for the person's decision, the endpoints shared
  * from this computer, the companies and groups the person belongs to and administers, and the account's devices.
  *
- * What gives someone access or widens it (approving a request, accepting a proxy role, loosening a share, sharing
- * more tools) is confirmed in the desktop app: main shows the core's description in the operating system's
- * verification prompt. The page only names the action. What narrows (deny, pause, revoke, make a share stricter)
- * happens here directly.
+ * What gives someone access or widens it (approving a request, loosening a share, sharing more tools; in an
+ * organization: creating it, inviting and admitting people, making someone a host and accepting that, every change
+ * to the admins, recovering admin access) is confirmed in the desktop app: main shows the core's description in the
+ * operating system's verification prompt. The page only names the action. What narrows (deny, pause, revoke, make a
+ * share stricter, remove a member, withdraw an invitation, leave) happens here directly.
+ *
+ * An organization is its signed history (docs/teams.md §6): the page shows it as this computer verified it, says
+ * when that stopped being possible, and offers what an admin signs only where this computer signs for one.
  */
 @Component({
   selector: 'gw-teams-page',
-  imports: [RouterLink, GwIcon, GwTabs, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwCopy],
+  imports: [RouterLink, GwIcon, GwTabs, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwCopy, GwReveal],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page' },
   templateUrl: './teams.page.html',
@@ -178,6 +289,7 @@ export class TeamsPage {
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
   private readonly toasts = inject(ToastService);
+  private readonly injector = inject(Injector);
   protected readonly time = inject(TimeService);
 
   protected readonly support = SUPPORT;
@@ -191,11 +303,30 @@ export class TeamsPage {
   private readonly confirmDialog = viewChild<GwDialog>('confirmDialog');
   private readonly useDialog = viewChild<GwDialog>('useDialog');
   private readonly copyDialog = viewChild<GwDialog>('copyDialog');
+  private readonly contactDialog = viewChild<GwDialog>('contactDialog');
+  private readonly hostDialog = viewChild<GwDialog>('hostDialog');
+  private readonly recoveryDialog = viewChild<GwDialog>('recoveryDialog');
+  private readonly recoveryCheckDialog = viewChild<GwDialog>('recoveryCheckDialog');
+  private readonly recoverDialog = viewChild<GwDialog>('recoverDialog');
 
   // What the page shows.
   protected readonly orgs = signal<Org[]>([]);
   protected readonly open = signal<Org | null>(null);
-  protected readonly proxies = signal<OrgProxy[]>([]);
+  /** The hosts and relays of the organizations the page read them for, by organization. */
+  private readonly hostsOf = signal<Readonly<Record<string, readonly OrgProxy[]>>>({});
+  protected readonly proxies = computed<readonly OrgProxy[]>(() => this.hostsOf()[this.open()?.id ?? ''] ?? []);
+  /** The open organization's history, newest first, and how much of it shows. */
+  protected readonly history = signal<OrgHistoryEntry[]>([]);
+  /** Whether the core answered for the open organization's history yet. */
+  protected readonly historyRead = signal(false);
+  protected readonly historyFailed = signal<string | null>(null);
+  protected readonly historyShown = signal(HISTORY_PAGE);
+  /** The changes to the open organization's admins that wait for signatures. */
+  protected readonly proposals = signal<OrgProposal[]>([]);
+  /** Names of other people's computers, by id, as the core listed them for an admin. */
+  private readonly computerNames = signal<Readonly<Record<string, string>>>({});
+  /** Invitations the person accepted that wait for an admin's computer. */
+  protected readonly joining = signal<PendingJoin[]>([]);
   protected readonly shares = signal<Share[]>([]);
   /** What this computer asked for and received from teammates. */
   protected readonly received = signal<ReceivedShare[]>([]);
@@ -221,6 +352,10 @@ export class TeamsPage {
   private incomingWatch: ReturnType<typeof setInterval> | null = null;
   /** Counts the accounts this page has shown: what a request of an earlier one answers is dropped. */
   private generation = 0;
+  /** What waits as the page's own load read it: no news for a page that just read everything else as well. */
+  private inboxAtLoad: unknown = null;
+  /** The computers whose names the page already asked the core for, so that a nameless one is asked about once. */
+  private readonly computersAsked = new Set<string>();
   private orgRequest = 0;
   private toolsRequest = 0;
   private shareOrgRequest = 0;
@@ -229,8 +364,41 @@ export class TeamsPage {
   protected readonly newOrgName = signal('');
   protected readonly newOrgKind = signal<'company' | 'group'>('group');
   protected readonly inviteText = signal('');
-  protected readonly inviteRole = signal<'member' | 'admin'>('member');
+  /** The team an invitation names; `''`: the organization alone. */
+  protected readonly inviteTeam = signal('');
+  protected readonly inviteTried = signal(false);
   protected readonly newTeamName = signal('');
+
+  // First contact: who runs an organization, before this computer follows it.
+  protected readonly contact = signal<{ readonly mode: 'join' | 'follow'; readonly org: string; readonly name: string; readonly invitation: string | null } | null>(null);
+  protected readonly contactData = signal<FirstContact | null>(null);
+  protected readonly contactFailed = signal<string | null>(null);
+  private contactRequest = 0;
+
+  // Making someone a host: which of their computers takes the role.
+  protected readonly hosting = signal<{ readonly org: string; readonly member: string; readonly who: string; readonly team: OrgTeam | null } | null>(null);
+  protected readonly hostComputers = signal<OrgComputer[] | null>(null);
+  protected readonly hostFailed = signal<string | null>(null);
+  protected readonly hostDevice = signal('');
+  /** The role select that opened the host dialog: it shows what the member is again once the dialog closed. */
+  private hostFrom: { readonly select: HTMLSelectElement; readonly member: string } | null = null;
+  private computersRequest = 0;
+
+  // The recovery code, shown once, and the check that it was written down.
+  /**
+   * `replaces`: a code was in use before; `proposed`: how many admins the change takes ("2 of 3 admins") when it is
+   * a proposal the others still sign, else null.
+   */
+  protected readonly recovery = signal<{ readonly org: string; readonly name: string; readonly kind: string; readonly code: string; readonly replaces: boolean;
+    readonly proposed: string | null } | null>(null);
+  protected readonly recoveryAsked = signal<{ readonly n: number; readonly group: string }[]>([]);
+  protected readonly recoveryTyped = signal<string[]>([]);
+  /** The asked groups that didn't match after Done, by their number in the code. */
+  protected readonly recoveryWrong = signal<number[]>([]);
+  // Recover admin access: the form exists while the dialog is open, so the code and its reveal toggle start anew.
+  protected readonly recovering = signal(false);
+  protected readonly recoverCode = signal('');
+  protected readonly recoverTried = signal(false);
   protected readonly dialogError = signal<string | null>(null);
   protected readonly confirming = signal<Confirmation | null>(null);
 
@@ -273,18 +441,18 @@ export class TeamsPage {
   protected readonly shareAccess = computed<TeamAccess | null>(() => {
     const o = this.shareIn();
     if (!o) return null;
-    if (o.role === 'admin' || o.role === 'owner') return 'admin';
+    if (o.role === 'admin') return 'admin';
     const team = this.shareTeam();
     if (team) return o.teams.find((t) => t.id === team)?.access ?? o.access ?? null;
-    const me = this.teams.account()?.id;
-    const mine = o.members?.find((m) => m.person.id === me);
+    const me = this.meIn(o);
+    const mine = o.members.find((m) => m.person.id === me);
     return o.access === 'host' && mine?.hostTeam ? 'client' : (o.access ?? null);
   });
   /** The accepted host who serves the chosen team: its own, or one of the whole organization; never the person. */
   protected readonly shareHost = computed<OrgProxy | null>(() => {
     const team = this.shareTeam();
     if (!team) return null;
-    const me = this.teams.account()?.id;
+    const me = this.meIn(this.shareIn());
     const serving = this.shareProxies().filter((p) => p.state === 'active' && p.roles.includes('serve') && p.account !== me);
     return serving.find((p) => p.team === team) ?? serving.find((p) => p.team === null) ?? null;
   });
@@ -299,14 +467,23 @@ export class TeamsPage {
     const team = this.shareTeams().find((t) => t.id === this.shareTeam());
     const host = this.shareHost();
     const endpoint = this.shareEndpoint() || 'the endpoint';
+    const o = this.shareIn();
+    // Nothing is shared in an organization whose history this computer didn't check, or no longer trusts.
+    if (o && !o.followed) {
+      return { refused: true, text: `This computer hasn’t checked ${o.name} yet. Open it under People and compare its ${o.kind === 'company' ? 'company' : 'group'} code first.` };
+    }
+    if (o?.key?.problem) {
+      return { refused: true, text: `${o.name}’s history can’t be trusted on this computer, so nothing is shared in it until that is resolved.` };
+    }
     if (access === 'client') {
       return { refused: true, text: 'Clients use what hosts and admins share. An admin can make you a host under People.' };
     }
+    const hostName = host && o ? this.personName(o, host.account, host.email) : '';
     if (this.shareCopy() && host && team) {
-      return { refused: false, text: `${host.name || host.email} hosts ${team.name}: their GateRook gets a sealed copy of ${endpoint} and serves it to the team's clients.` };
+      return { refused: false, text: `${hostName} hosts ${team.name}: their GateRook gets a sealed copy of ${endpoint} and serves it to the team's clients.` };
     }
     if (access === 'admin' && team && host && this.shareProd()) {
-      return { refused: false, text: `Production is shared through this computer only: ${team.name}'s clients use it here, not through ${host.name || host.email}.` };
+      return { refused: false, text: `Production is shared through this computer only: ${team.name}'s clients use it here, not through ${hostName}.` };
     }
     if (access === 'admin' && team) {
       return { refused: false, text: `Its clients use it through this computer while ${team.name} has no host.` };
@@ -326,16 +503,163 @@ export class TeamsPage {
   protected readonly shareOutsideChoice = signal<boolean | null>(null);
 
   protected readonly myOrgs = computed(() => this.orgs().filter((o) => o.role !== null));
-  protected readonly joinable = computed(() => this.orgs().filter((o) => o.role === null));
-  protected readonly admin = computed(() => {
-    const role = this.open()?.role;
-    return role === 'owner' || role === 'admin';
-  });
+  protected readonly joinable = computed(() => this.orgs().filter((o) => o.role === null && !this.joining().some((j) => j.org === o.id)));
+  protected readonly admin = computed(() => this.open()?.role === 'admin');
   protected readonly atLimit = computed(() => {
     const o = this.open();
-    return !!o && o.memberCount >= o.memberLimit;
+    return !!o && o.memberLimit > 0 && o.memberCount >= o.memberLimit;
   });
   protected readonly canConfirm = computed(() => this.desktop.confirmsTeamActions);
+
+  // ── This person and this computer in an organization ─────────────────────────────────────────────────────────
+
+  /** This computer's id, as the organizations' histories name it. */
+  private readonly thisDevice = computed(() => this.teams.status()?.device?.id ?? null);
+  /** The addresses the account is known by: what an organization's history holds for the person is one of them. */
+  private readonly myAddresses = computed(() => {
+    const status = this.teams.status();
+    return [status?.account?.email, status?.device?.accountLabel].filter((a): a is string => !!a).map((a) => a.toLowerCase());
+  });
+  /** The person's own member id in the open organization. */
+  protected readonly me = computed(() => this.meIn(this.open()));
+  /** This computer's name among the account's devices. */
+  protected readonly thisComputerName = computed(() => this.devices().find((d) => d.current)?.name || 'this computer');
+
+  /**
+   * Why nothing an admin signs can be done in the open organization from here, as the id of the visible text that
+   * says so: its history is no longer trusted, or this computer signs for no admin. Null when it can.
+   */
+  protected readonly adminOff = computed<string | null>(() => {
+    const o = this.open();
+    if (!o?.key) return null;
+    if (o.key.problem) return 'tm-people-problem';
+    return o.role === 'admin' && !o.key.signsHere ? 'tm-other-computer-reason' : null;
+  });
+  /** The same for what the person also confirms in the desktop's prompt: not in a browser tab either. */
+  protected readonly confirmOff = computed<string | null>(() => this.adminOff() ?? (this.canConfirm() ? null : 'tm-desktop-only'));
+  /**
+   * Why the person's own acts (leaving, ending a host role) can't be signed here: the history names another
+   * computer of theirs.
+   */
+  protected readonly ownOff = computed<string | null>(() => {
+    const key = this.open()?.key;
+    if (!key) return null;
+    if (key.problem) return 'tm-people-problem';
+    return key.namedHere ? null : 'tm-leave-elsewhere';
+  });
+
+  // ── The open organization's key and history ──────────────────────────────────────────────────────────────────
+
+  /** The admins with the computers that sign for them. */
+  protected readonly adminRows = computed(() => {
+    const o = this.open();
+    const rows = new Map<string, { readonly member: string; readonly name: string; readonly address: string; readonly me: boolean;
+      readonly computers: { readonly id: string; readonly name: string; readonly here: boolean }[] }>();
+    for (const a of o?.key?.admins ?? []) {
+      const row = rows.get(a.member) ?? { member: a.member, name: this.personName(o!, a.member, a.address), address: a.address, me: a.member === this.me(), computers: [] };
+      row.computers.push({ id: a.device, name: this.computerName(a.device), here: a.thisComputer });
+      rows.set(a.member, row);
+    }
+    return [...rows.values()];
+  });
+  /** "3 admins", or "4 admin computers" once an admin signs from more than one. */
+  protected readonly adminsCount = computed(() => adminsCounted((this.open()?.key?.admins ?? []).map((a) => a.address)));
+  /** The numbers "Changes to admins need" offers: one to the number of computers that sign. */
+  protected readonly thresholds = computed(() => Array.from({ length: this.open()?.key?.admins.length ?? 0 }, (_, i) => i + 1));
+  /** Three admins or more and one signature enough: the card suggests two, quietly. */
+  protected readonly suggestTwo = computed(() => {
+    const key = this.open()?.key;
+    return !!key && key.threshold === 1 && !key.problem && this.adminRows().length >= 3;
+  });
+  /** When the recovery code in use was made, as far as the history shown says. */
+  protected readonly recoveryAt = computed(() => {
+    for (const e of this.history()) {
+      const added = e.op === 'org.create' ? e.fields['roots'] : e.op === 'root.change' ? e.fields['add'] : null;
+      if (Array.isArray(added) && added.some((a) => typeof a === 'object' && a !== null && !('address' in a))) return e.at;
+    }
+    return null;
+  });
+  protected readonly historyLines = computed<HistoryLine[]>(() => {
+    const o = this.open();
+    return o ? historyLines(this.history(), o) : [];
+  });
+  /** The first change: who created the organization and when, for the line under the history. */
+  protected readonly historyStart = computed(() => this.historyLines().at(-1) ?? null);
+  protected readonly proposalRows = computed(() => {
+    const o = this.open();
+    if (!o?.key) return [];
+    const key = o.key;
+    const nameOf = memberNames(o);
+    return this.proposals().filter((p) => p.state === 'open').map((p) => {
+      const signers = p.signers.map((device) => key.admins.find((a) => a.device === device) ?? null);
+      const mine = signers.some((a) => a !== null && a.member === this.me());
+      const first = signers[0];
+      const by = first ? (first.member === this.me() ? 'You' : nameOf(first.address)) : 'An admin';
+      const words = proposalWords(p, o);
+      return {
+        p, words, mine,
+        title: `${by} ${by === 'You' ? 'propose' : 'proposes'} to ${words}`,
+        signed: `${p.signers.length} of ${p.needed} · ${listed(signers.map((a) => (a === null ? 'an admin' : a.member === this.me() ? 'you' : nameOf(a.address))))}`,
+      };
+    });
+  });
+
+  // ── Histories that can't be trusted, or weren't checked for a while ──────────────────────────────────────────
+
+  /** The person's organizations whose history is no longer trusted on this computer. */
+  protected readonly troubled = computed(() => this.myOrgs().filter((o) => !!o.key?.problem));
+  /**
+   * The organizations whose history went without a check for so long that a share holds, or would: 24 hours with
+   * a production share from this computer, 7 days otherwise. Each with what is on hold and what still runs.
+   */
+  protected readonly stale = computed(() => {
+    const now = this.time.minute();
+    const out: { readonly org: Org; readonly at: string | null; readonly held: string; readonly runs: string }[] = [];
+    for (const o of this.myOrgs()) {
+      if (!o.followed || !o.key || o.key.problem) continue;
+      const at = o.key.verifiedAt;
+      const age = at ? now - Date.parse(at) : Number.POSITIVE_INFINITY;
+      const shares = this.liveShares().filter((s) => s.org === o.id && s.state === 'active' && Date.parse(s.expiresAt) > now);
+      const prod = shares.filter((s) => s.env === 'prod');
+      const other = shares.filter((s) => s.env !== 'prod');
+      if (!(age > HISTORY_FRESH.otherMs || (prod.length > 0 && age > HISTORY_FRESH.prodMs))) continue;
+      const quoted = (list: readonly Share[]): string => listed(list.map((s) => `“${s.title}”`));
+      const parts: string[] = [];
+      if (prod.length > 0) parts.push(`${quoted(prod)} ${prod.length === 1 ? 'is' : 'are'} on hold: a production share needs a check within 24 hours.`);
+      if (other.length > 0 && age > HISTORY_FRESH.otherMs) parts.push(`${quoted(other)} ${other.length === 1 ? 'is' : 'are'} on hold: a share needs a check within 7 days.`);
+      const runs = other.length > 0 && at && age <= HISTORY_FRESH.otherMs
+        ? `${quoted(other)} ${other.length === 1 ? 'keeps' : 'keep'} running until ${this.time.date(new Date(Date.parse(at) + HISTORY_FRESH.otherMs).toISOString())}.` : '';
+      out.push({ org: o, at, held: parts.join(' '), runs });
+    }
+    return out;
+  });
+
+  // ── Host roles on other computers of the person ──────────────────────────────────────────────────────────────
+
+  /**
+   * The person's host roles that name another computer of theirs: asked there and not accepted yet, or held there.
+   * Only the computer a role names accepts it, and only a computer the history names for the person ends it.
+   */
+  protected readonly rolesElsewhere = computed(() => {
+    const here = this.thisDevice();
+    const out: { readonly org: Org; readonly role: OrgProxy; readonly team: string | null; readonly computer: string | null; readonly named: boolean }[] = [];
+    if (!here) return out;
+    for (const o of this.myOrgs()) {
+      if (!o.followed || !o.key || o.key.problem) continue;
+      const me = this.meIn(o);
+      for (const role of this.hostsOf()[o.id] ?? []) {
+        if (!me || role.account !== me || role.state === 'ended' || !role.device || role.device === here) continue;
+        const device = role.device;
+        out.push({
+          org: o, role, team: role.team ? (o.teams.find((t) => t.id === role.team)?.name ?? null) : null,
+          computer: this.devices().find((d) => d.id === device)?.name || null, named: o.key.namedHere,
+        });
+      }
+    }
+    return out;
+  });
+  protected readonly hostAsksElsewhere = computed(() => this.rolesElsewhere().filter((r) => r.role.state === 'designated'));
+  protected readonly hostingElsewhere = computed(() => this.rolesElsewhere().filter((r) => r.role.state === 'active'));
   /** The account whose things the page shows: its id, or null when nobody is signed in. A value, not an object. */
   private readonly shownAccount = computed(() => (this.teams.signedIn() ? (this.teams.account()?.id ?? '') : null));
   protected readonly inbox = computed(() => this.teams.inbox());
@@ -431,7 +755,8 @@ export class TeamsPage {
     else if (this.shareRoute().refused) errors.org = this.shareRoute().text;
     const host = this.shareHost();
     if (this.shareCopy() && host && this.shareAddresses().some((a) => a.toLowerCase() !== host.email.toLowerCase())) {
-      errors.people = `The copy goes to ${host.name || host.email} only: the team’s clients use it through their host.`;
+      const o = this.shareIn();
+      errors.people = `The copy goes to ${o ? this.personName(o, host.account, host.email) : host.email} only: the team’s clients use it through their host.`;
     }
     const list = this.shareAddresses();
     const bad = list.find((a) => !looksLikeAddress(a));
@@ -466,7 +791,13 @@ export class TeamsPage {
         this.generation++;
         this.orgs.set([]);
         this.open.set(null);
-        this.proxies.set([]);
+        this.hostsOf.set({});
+        this.history.set([]);
+        this.historyRead.set(false);
+        this.proposals.set([]);
+        this.computerNames.set({});
+        this.computersAsked.clear();
+        this.joining.set(account ? rememberedJoins(account) : []);
         this.shares.set([]);
         this.received.set([]);
         this.devices.set([]);
@@ -478,11 +809,14 @@ export class TeamsPage {
       });
     });
     effect(() => {
-      // Whenever what waits was read again (every two minutes, and after each decision), who is connected and whose
-      // access is open is read with it: the share cards show the present, not the moment the page was opened.
+      // Whenever what waits was read again (every two minutes, after each decision, and when the core says that an
+      // organization's history moved), who is connected, whose access is open and what the organizations are now is
+      // read with it: the page shows the present, not the moment it was opened.
       const inbox = this.teams.inbox();
       untracked(() => {
-        if (inbox && this.loaded()) void this.reloadShares().catch(() => undefined);
+        if (!inbox || !this.loaded() || inbox === this.inboxAtLoad) return;
+        void this.reloadShares().catch(() => undefined);
+        void this.reloadOrgs().catch(() => undefined);
       });
     });
     effect(() => {
@@ -504,8 +838,9 @@ export class TeamsPage {
       const list = this.myOrgs();
       untracked(() => {
         const wanted = list.find((o) => o.id === id) ?? list.find((o) => o.id === this.open()?.id) ?? list[0] ?? null;
-        if (wanted && wanted.id !== this.open()?.id) void this.openOrg(wanted.id);
-        else if (!wanted) this.open.set(null);
+        if (!wanted) this.open.set(null);
+        else if (wanted.id !== this.open()?.id) void this.openOrg(wanted);
+        else this.open.set(wanted);
       });
     });
     effect(() => {
@@ -552,34 +887,127 @@ export class TeamsPage {
     ]);
     if (generation !== this.generation) return;
     if (failed.length > 0) this.problem.set(failed[0]);
+    this.inboxAtLoad = this.teams.inbox();
     this.loaded.set(true);
+    // Reload reads what belongs to the open organization again; the first load opens one through the list.
+    const shown = this.orgs().find((o) => o.id === this.open()?.id && o.role !== null);
+    if (shown) void this.openOrg(shown);
+    void this.afterOrgs(this.orgs());
   }
 
-  private async openOrg(id: string): Promise<void> {
+  /**
+   * Shows organization `o` as the list has it, then reads what belongs to it: its hosts, its history, and for an
+   * admin the changes to the admins that wait. Each part fails by itself; one this computer doesn't follow yet has
+   * nothing verified to show.
+   */
+  private async openOrg(o: Org): Promise<void> {
     // The organization asked for last is the one shown, whichever answer arrives last.
     const request = ++this.orgRequest;
     const generation = this.generation;
     const current = (): boolean => request === this.orgRequest && generation === this.generation;
+    if (this.open()?.id !== o.id) {
+      this.history.set([]);
+      this.historyRead.set(false);
+      this.historyFailed.set(null);
+      this.historyShown.set(HISTORY_PAGE);
+      this.proposals.set([]);
+    }
+    this.open.set(o);
+    if (!o.followed || !o.key) return;
+    const several = o.role === 'admin' && o.key.threshold > 1 && !o.key.problem;
+    await Promise.all([
+      // Hosts show as clients until it can be read; the rest of the organization is shown.
+      o.key.problem ? Promise.resolve() : this.readHosts(o),
+      this.api.history(o.id).then((entries) => {
+        if (!current()) return;
+        this.history.set(entries);
+        this.historyRead.set(true);
+        this.historyFailed.set(null);
+      }, (e: unknown) => {
+        if (current()) this.historyFailed.set(text(e));
+      }),
+      (several ? this.api.proposals(o.id) : Promise.resolve([])).then((list) => {
+        if (current()) this.proposals.set(list);
+      }, () => undefined),
+    ]);
+    if (current()) void this.readAdminComputers(o);
+  }
+
+  private async readHosts(o: Org): Promise<void> {
+    const generation = this.generation;
     try {
-      const org = await this.api.org(id);
-      if (!current()) return;
-      this.open.set(org);
-      let proxies: OrgProxy[] = [];
+      const hosts = await this.api.proxies(o.id);
+      if (generation === this.generation) this.hostsOf.update((all) => ({ ...all, [o.id]: hosts }));
+    } catch {
+      // What was read before stands.
+    }
+  }
+
+  /**
+   * The names of the computers that sign for the other admins: the history holds ids, and the core lists a member's
+   * computers with their names to an admin. Asked once for each admin whose computers have no name here yet.
+   */
+  private async readAdminComputers(o: Org): Promise<void> {
+    if (o.role !== 'admin' || !o.key || o.key.problem) return;
+    const generation = this.generation;
+    const own = new Set(this.devices().map((d) => d.id));
+    const nameless = o.key.admins.filter((a) => !own.has(a.device) && !this.computerNames()[a.device] && !this.computersAsked.has(a.device));
+    nameless.forEach((a) => this.computersAsked.add(a.device));
+    for (const member of new Set(nameless.map((a) => a.member))) {
       try {
-        proxies = await this.api.proxies(id);
+        const computers = await this.api.computers(o.id, member);
+        if (generation !== this.generation) return;
+        this.computerNames.update((names) => ({ ...names, ...Object.fromEntries(computers.filter((c) => c.name).map((c) => [c.id, c.name])) }));
       } catch {
-        // Hosts show as clients until it can be read; the rest of the organization is shown.
+        // The table tells such a computer apart by the start of its id.
       }
-      if (current()) this.proxies.set(proxies);
-    } catch (e) {
-      if (current()) this.problem.set(text(e));
     }
   }
 
   private async reloadOrgs(): Promise<void> {
-    this.orgs.set(await this.api.orgs());
-    const id = this.open()?.id;
-    if (id && this.myOrgs().some((o) => o.id === id)) await this.openOrg(id);
+    const generation = this.generation;
+    const list = await this.api.orgs();
+    if (generation !== this.generation) return;
+    this.orgs.set(list);
+    const shown = list.find((o) => o.id === this.open()?.id && o.role !== null);
+    if (shown) await this.openOrg(shown);
+    void this.afterOrgs(list);
+  }
+
+  /**
+   * What follows a reading of the organizations: the hosts of those that aren't open (a role of the person on
+   * another computer shows wherever it is), and whether the invitations the person accepted were completed.
+   */
+  private async afterOrgs(list: readonly Org[]): Promise<void> {
+    const generation = this.generation;
+    const account = this.shownAccount();
+    await Promise.all(list.filter((o) => o.role !== null && o.followed && !o.key?.problem && o.id !== this.open()?.id).slice(0, 20)
+      .map((o) => this.readHosts(o)));
+    if (!account || generation !== this.generation || this.joining().length === 0) return;
+    const waiting: PendingJoin[] = [];
+    let unlisted = false;
+    for (const j of this.joining()) {
+      const listed = list.find((o) => o.id === j.org) ?? null;
+      let org = listed;
+      try {
+        // An organization the person was only invited to isn't in the list: the core answers for it by its id.
+        org = listed?.role ? listed : await this.api.org(j.org);
+      } catch (e) {
+        // Gone: the invitation was withdrawn or ran out, or the organization was deleted.
+        if (isApiError(e) && (e.status === 404 || e.status === 410)) continue;
+      }
+      if (org?.role) {
+        unlisted ||= !listed?.role;
+        this.toasts.show({ tone: 'success', title: `You are in ${org.name}`, body: 'One of its admins’ computers completed your join. Open it under People.' });
+        continue;
+      }
+      waiting.push(j);
+    }
+    if (generation !== this.generation || waiting.length === this.joining().length) return;
+    this.joining.set(waiting);
+    rememberJoins(account, waiting);
+    // A join that was completed after the list was read: read the list again, so the organization shows.
+    if (unlisted) void this.reloadOrgs().catch(() => undefined);
   }
 
   private async reloadShares(): Promise<void> {
@@ -634,6 +1062,16 @@ export class TeamsPage {
     return this.orgs().find((o) => o.id === id)?.name ?? 'an organization';
   }
 
+  /** The organization `id` as the page read it, or null. */
+  protected orgOf(id: string): Org | null {
+    return this.orgs().find((o) => o.id === id) ?? null;
+  }
+
+  /** Whether the first-contact view holds an admin whose address their identity provider didn't confirm just now. */
+  protected unconfirmedAdmins(d: FirstContact): boolean {
+    return d.admins.some((a) => !a.verified);
+  }
+
   protected roleWords(roles: readonly string[]): string {
     const relay = roles.includes('relay');
     const serve = roles.includes('serve');
@@ -645,10 +1083,111 @@ export class TeamsPage {
    * not yet), or a client, who uses shared endpoints through a host.
    */
   protected accessOf(m: OrgMember): TeamAccess {
-    if (m.role === 'admin' || m.role === 'owner') return 'admin';
+    if (m.role === 'admin') return 'admin';
     const p = this.proxyOf(m.person.id);
     if (p && p.roles.includes('serve')) return 'host';
     return m.access === 'host' ? 'host' : 'client';
+  }
+
+  /**
+   * In a browser tab, where nothing can be confirmed, a role select keeps only what narrows: a host can be made a
+   * client there. Every other choice is confirmed in the desktop app.
+   */
+  protected roleChoiceOff(m: OrgMember, to: TeamAccess): boolean {
+    if (this.canConfirm()) return false;
+    const from = this.accessOf(m);
+    return to !== from && !(from === 'host' && to === 'client');
+  }
+
+  /**
+   * The person's own member id in `o`: the admin this computer signs for, else the member whose address is the
+   * account's. The account itself carries another id, the Team Service's.
+   */
+  protected meIn(o: Org | null | undefined): string | null {
+    if (!o) return null;
+    const here = o.key?.admins.find((a) => a.thisComputer);
+    if (here) return here.member;
+    const mine = this.myAddresses();
+    return o.members.find((m) => mine.includes(m.person.email.toLowerCase()))?.person.id ?? null;
+  }
+
+  /** The name of member `member` of `o` as its member row shows it, else `otherwise` (the address a record holds). */
+  protected personName(o: Org, member: string, otherwise: string): string {
+    const person = o.members.find((m) => m.person.id === member)?.person;
+    return person?.name || person?.email || otherwise;
+  }
+
+  /** A name by the address an organization's history holds: the member's name where the page has that organization. */
+  protected nameIn(org: string, address: string | null | undefined): string | null {
+    if (!address) return null;
+    const o = this.orgs().find((x) => x.id === org);
+    return o ? memberNames(o)(address) : address;
+  }
+
+  /** A computer's name where the page knows it; else what tells it apart, the start of its id. */
+  protected computerName(id: string): string {
+    return this.devices().find((d) => d.id === id)?.name || this.computerNames()[id] || `Computer ${id.slice(0, 8)}…`;
+  }
+
+  /** One of the person's own computers, as a sentence names it. */
+  protected myComputer(id: string): string {
+    const name = this.devices().find((d) => d.id === id)?.name;
+    return name ? `your computer ${name}` : 'another computer of yours';
+  }
+
+  /**
+   * A computer of the person that the open organization's history names for them, when the page can tell: one that
+   * signs for them as an admin, or the one that holds their host role. The one they joined from isn't told to them.
+   */
+  protected readonly namedElsewhere = computed(() => {
+    const o = this.open();
+    const me = this.me();
+    const here = this.thisDevice();
+    if (!o?.key || !me) return null;
+    const id = o.key.admins.find((a) => a.member === me && a.device !== here)?.device
+      ?? this.proxies().find((p) => p.account === me && p.state !== 'ended' && !!p.device && p.device !== here)?.device ?? null;
+    return id ? this.myComputer(id) : null;
+  });
+
+  /** When an organization's history was last checked: "2 h ago", or "yesterday at 13:05" once that was another day. */
+  protected checkedWhen(at: string): string {
+    const relative = this.time.relative(at);
+    return /^(yesterday|\d+ days? ago)$/.test(relative) ? `${relative} at ${this.time.clock(at)}` : relative;
+  }
+
+  /** What the open organization's key and code are called: a group has a group key. */
+  protected kindWord(o: { readonly kind: string }): string {
+    return o.kind === 'company' ? 'Company' : 'Group';
+  }
+
+  /** How the open organization's history stands on this computer, for the status beside History. */
+  protected historyStatus(o: Org): { readonly tone: string; readonly text: string; readonly at: string | null } {
+    const key = o.key;
+    if (key?.problem === 'invalid') return { tone: 'danger', text: 'A change isn’t valid', at: null };
+    if (key?.problem) return { tone: 'danger', text: 'Differs between computers', at: null };
+    const at = key?.verifiedAt ?? null;
+    if (!at) return { tone: 'warning', text: 'Not checked yet', at: null };
+    const old = this.stale().some((x) => x.org.id === o.id) || this.time.minute() - Date.parse(at) > HISTORY_FRESH.prodMs;
+    return old ? { tone: 'warning', text: 'Last checked', at } : { tone: 'success', text: 'Checked', at };
+  }
+
+  /** What a problem with an organization's history is called where it is told. */
+  protected problemTitle(o: Org): string {
+    return o.key?.problem === 'invalid' ? `${o.name}’s history has a change that isn’t valid` : `${o.name}’s history differs between computers`;
+  }
+
+  /**
+   * Why a share from this computer serves nobody right now: its organization's history is no longer trusted, or
+   * went without a check for too long (24 hours for a production share, 7 days for any other).
+   */
+  protected shareHold(s: Share): { readonly kind: 'problem' | 'stale'; readonly org: Org; readonly at: string | null } | null {
+    const org = this.orgs().find((o) => o.id === s.org);
+    if (!org?.key) return null;
+    if (org.key.problem) return { kind: 'problem', org, at: null };
+    if (s.state !== 'active') return null;
+    const at = org.key.verifiedAt;
+    const age = at ? this.time.minute() - Date.parse(at) : Number.POSITIVE_INFINITY;
+    return age > (s.env === 'prod' ? HISTORY_FRESH.prodMs : HISTORY_FRESH.otherMs) ? { kind: 'stale', org, at } : null;
   }
 
   protected accessLabel(a: TeamAccess | null | undefined): string {
@@ -657,7 +1196,7 @@ export class TeamsPage {
 
   /** What the person is to `o`, as a phrase: "an admin", "a host", "a client". */
   protected accessPhrase(o: Org): string {
-    const a: TeamAccess = o.role === 'admin' || o.role === 'owner' ? 'admin' : (o.access ?? 'client');
+    const a: TeamAccess = o.role === 'admin' ? 'admin' : (o.access ?? 'client');
     return a === 'admin' ? 'an admin' : a === 'host' ? 'a host' : 'a client';
   }
 
@@ -686,7 +1225,7 @@ export class TeamsPage {
 
   /** Who hosts team `t`: its own host, or one for the whole organization. */
   protected teamHost(t: OrgTeam): OrgProxy | null {
-    const serving = this.proxies().filter((p) => p.state !== 'withdrawn' && p.roles.includes('serve'));
+    const serving = this.proxies().filter((p) => p.state !== 'ended' && p.roles.includes('serve'));
     return serving.find((p) => p.team === t.id) ?? serving.find((p) => p.team === null && p.state === 'active') ?? null;
   }
 
@@ -715,7 +1254,10 @@ export class TeamsPage {
   protected shareStatus(s: Share): { tone: string; text: string } {
     if (s.state === 'revoked') return { tone: 'neutral', text: 'Revoked' };
     if (Date.parse(s.expiresAt) <= this.time.minute()) return { tone: 'neutral', text: 'Ended' };
+    const hold = this.shareHold(s);
+    if (hold?.kind === 'problem') return { tone: 'danger', text: 'Stopped' };
     if (s.state === 'paused') return { tone: 'warning', text: 'Paused' };
+    if (hold) return { tone: 'warning', text: 'On hold' };
     return { tone: 'success', text: 'Sharing' };
   }
 
@@ -755,10 +1297,32 @@ export class TeamsPage {
     return o.members.filter((m) => !t.members.some((x) => x.person.id === m.person.id));
   }
 
-  protected readonly notWithdrawn = (p: OrgProxy): boolean => p.state !== 'withdrawn';
+  /** The role of member `member` in the open organization that hasn't ended, or null. */
+  protected proxyOf(member: string): OrgProxy | null {
+    return this.proxies().find((p) => p.account === member && p.state !== 'ended') ?? null;
+  }
 
-  protected proxyOf(account: string): OrgProxy | null {
-    return this.proxies().find((p) => p.account === account && p.state !== 'withdrawn') ?? null;
+  /** A host as the open organization's members name them. */
+  protected hostName(p: OrgProxy): string {
+    const o = this.open();
+    return o ? this.personName(o, p.account, p.name || p.email) : p.name || p.email;
+  }
+
+  /** The team an invitation names, in the open organization. */
+  protected invitationTeam(o: Org, w: OrgWaiting): string | null {
+    return w.team ? (o.teams.find((t) => t.id === w.team)?.name ?? 'A team') : null;
+  }
+
+  /** Who invited: "you", or the member's name by the address the invitation records. */
+  protected invitedBy(o: Org, w: OrgWaiting): string {
+    if (!w.invitedBy) return 'an admin';
+    return this.myAddresses().includes(w.invitedBy.toLowerCase()) ? 'you' : memberNames(o)(w.invitedBy);
+  }
+
+  /** Whether an admin of an organization the person looks at for the first time is outside their own organization. */
+  protected externalAdmin(a: FirstContactAdmin): boolean {
+    const mine = this.teams.account()?.organization;
+    return !mine || !a.organization || mine.toLowerCase() !== a.organization.toLowerCase();
   }
 
   // ── Tabs ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -805,15 +1369,6 @@ export class TeamsPage {
     });
   }
 
-  protected join(i: OrgInvitation): Promise<void> {
-    return this.act('invitation', async () => {
-      const org = await this.api.acceptInvitation(i.id);
-      await Promise.all([this.reloadOrgs(), this.teams.refreshInbox(true)]);
-      this.toasts.show({ tone: 'success', title: `You joined ${org.name}` });
-      this.pickOrg(org.id);
-    });
-  }
-
   protected decline(i: OrgInvitation): Promise<void> {
     return this.act('invitation', async () => {
       await this.api.declineInvitation(i.id);
@@ -821,26 +1376,116 @@ export class TeamsPage {
     });
   }
 
-  protected decideJoin(j: InboxJoin, approve: boolean): Promise<void> {
+  /** Lets somebody who asked to join in: it makes them a member, so the desktop confirms it. */
+  protected letJoin(j: InboxJoin): Promise<void> {
+    return this.confirmed({ kind: 'org-admit', org: j.org, request: j.id, change: { what: 'join' } }, async () => {
+      this.toasts.show({ tone: 'success', title: `${j.name || j.email} is a member of ${j.orgName}`, body: 'They are a client until an admin makes them a host or an admin.' });
+      await this.reloadOrgs();
+    });
+  }
+
+  protected declineJoin(j: InboxJoin): Promise<void> {
     return this.act('join', async () => {
-      await this.api.decide(j.id, approve);
+      await this.api.denyJoin(j.id);
+      await this.teams.refreshInbox(true);
+    });
+  }
+
+  /** Signs a change to the admins another admin proposed: the desktop's prompt says the change in the core's words. */
+  protected signProposal(org: string, proposal: string): Promise<void> {
+    return this.confirmed({ kind: 'org-root', org, change: { what: 'sign', proposal } }, async (answer) => {
+      await this.reloadOrgs();
+      // The proposal as the core answered it, or as the open organization lists it now: open while more must sign.
+      const state = answerState(answer) ?? (this.open()?.id === org && this.proposals().some((p) => p.id === proposal && p.state === 'open') ? 'open' : null);
+      const name = this.orgName(org);
+      this.toasts.show(state === 'open'
+        ? { tone: 'success', title: 'You signed the proposal', body: `It waits for more admins of ${name} under People, ${this.keyName(org)}.` }
+        : { tone: 'success', title: 'You signed the proposal', body: `Enough admins signed: the change is in ${name}’s history now.` });
+    });
+  }
+
+  /** This computer becomes a host, or a relay, as the admin named in the organization's history asked. */
+  protected acceptHost(p: InboxProxyAsk): Promise<void> {
+    return this.confirmed({ kind: 'accept-host', org: p.org }, async () => {
+      const serves = p.roles.includes('serve');
+      this.toasts.show({
+        tone: 'success', title: serves ? `This computer hosts for ${p.teamName || p.orgName}` : `This computer passes sessions along for ${p.orgName}`,
+        body: 'Stop at any time under Account.',
+      });
+      this.proxyRoles.set(await this.api.proxyRoles());
+      await this.reloadOrgs();
+    });
+  }
+
+  /** Declines a request to host: the person ends the role that waits for them. */
+  protected declineHost(org: string): Promise<void> {
+    const me = this.meIn(this.orgs().find((o) => o.id === org));
+    return this.act('proxy', async () => {
+      if (!me) throw new Error('GateRook couldn’t tell who you are in this organization. Reload, then decline again.');
+      await this.api.withdrawProxy(org, me);
       await Promise.all([this.reloadOrgs(), this.teams.refreshInbox(true)]);
     });
   }
 
-  protected acceptProxy(p: InboxProxyAsk): Promise<void> {
-    return this.confirmed({ kind: 'accept-proxy', org: p.org }, async () => {
-      this.toasts.show({ tone: 'success', title: `This computer is a proxy of ${p.orgName}`, body: 'Stop at any time under Account.' });
-      this.proxyRoles.set(await this.api.proxyRoles());
+  /** What an organization's key is called in a sentence: "Company key" or "Group key". */
+  private keyName(org: string): string {
+    return `${this.kindWord(this.orgs().find((o) => o.id === org) ?? { kind: 'company' })} key`;
+  }
+
+  // ── First contact ────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Joining shows who runs the organization first: nothing about it is kept here before the person says so. */
+  protected startJoin(i: OrgInvitation, opener?: HTMLElement | null): void {
+    this.openContact({ mode: 'join', org: i.org, name: i.orgName, invitation: i.id }, opener);
+  }
+
+  /** An organization the person belongs to that this computer doesn't follow yet: the same look, then it follows. */
+  protected startFollow(o: Org, opener?: HTMLElement | null): void {
+    this.openContact({ mode: 'follow', org: o.id, name: o.name, invitation: null }, opener);
+  }
+
+  private openContact(contact: { readonly mode: 'join' | 'follow'; readonly org: string; readonly name: string; readonly invitation: string | null }, opener?: HTMLElement | null): void {
+    const request = ++this.contactRequest;
+    this.dialogError.set(null);
+    this.contact.set(contact);
+    this.contactData.set(null);
+    this.contactFailed.set(null);
+    this.contactDialog()?.openAfterRender(opener);
+    this.api.firstContact(contact.org).then((data) => {
+      if (request === this.contactRequest) this.contactData.set(data);
+    }, (e: unknown) => {
+      if (request === this.contactRequest) this.contactFailed.set(text(e));
     });
   }
 
-  protected declineProxy(p: InboxProxyAsk): Promise<void> {
-    const me = this.teams.account()?.id;
-    if (!me) return Promise.resolve();
-    return this.act('proxy', async () => {
-      await this.api.withdrawProxy(p.org, me);
-      await this.teams.refreshInbox(true);
+  /**
+   * Joins or follows the organization the person just looked at: the first entry they were shown is the one this
+   * computer pins. Neither gives anything away, so neither is confirmed in the desktop's prompt.
+   */
+  protected async confirmContact(): Promise<void> {
+    const c = this.contact();
+    const shown = this.contactData();
+    if (!c || !shown || this.busy()) return;
+    await this.inDialog(this.contactDialog(), 'contact', async () => {
+      if (c.mode === 'follow') {
+        const org = await this.api.follow(c.org, shown.genesis);
+        await this.reloadOrgs();
+        this.toasts.show({ tone: 'success', title: `This computer follows ${org.name}`, body: 'From now on it takes only changes that continue the history you checked.' });
+        return;
+      }
+      const org = await this.api.acceptInvitation(c.invitation ?? '', c.org, shown.genesis);
+      const account = this.shownAccount();
+      if (org.role) {
+        this.toasts.show({ tone: 'success', title: `You joined ${org.name}` });
+      } else {
+        // An admin's computer completes the join. The core lists nothing about it meanwhile, so the page remembers.
+        const waiting = [...this.joining().filter((j) => j.org !== c.org), { org: c.org, name: shown.name || c.name, admins: shown.admins.map((a) => a.address).slice(0, 8) }];
+        this.joining.set(waiting);
+        if (account) rememberJoins(account, waiting);
+        this.toasts.show({ tone: 'success', title: `You accepted the invitation to ${shown.name || c.name}`, body: 'You are in as soon as the GateRook of one of its admins is online. Nobody has to decide again.' });
+      }
+      await Promise.all([this.reloadOrgs(), this.teams.refreshInbox(true)]);
+      if (org.role) this.pickOrg(org.id);
     });
   }
 
@@ -1188,7 +1833,7 @@ export class TeamsPage {
     const team = this.shareTeams().find((t) => t.id === this.shareTeam());
     if (!team) return '';
     const host = this.shareHost();
-    const me = this.teams.account()?.id;
+    const me = this.meIn(this.shareIn());
     const people = this.shareCopy() && host ? [host.email]
       : team.members.filter((m) => m.person.id !== me).map((m) => m.person.email);
     return people.filter((a) => !!a).join(', ');
@@ -1372,15 +2017,31 @@ export class TeamsPage {
     this.orgDialog()?.open(opener);
   }
 
+  /**
+   * Creates a company or group: this computer signs its first entry and becomes its admin's, so the desktop confirms
+   * it. Its recovery code is made with it and shown next, once.
+   */
   protected async createOrg(event: Event): Promise<void> {
     event.preventDefault();
     const name = this.newOrgName().trim();
-    if (!name || this.busy()) return;
-    await this.inDialog(this.orgDialog(), 'org', async () => {
-      const org = await this.api.createOrg(name, this.newOrgKind());
+    if (!name) return;
+    const kind = this.newOrgKind();
+    const known = new Set(this.orgs().map((o) => o.id));
+    const opener = this.orgDialog()?.returnTo ?? null;
+    await this.confirmInDialog(this.orgDialog(), 'org', { kind: 'org-create', change: { name, orgKind: kind, recovery: true } }, async (answer) => {
       await this.reloadOrgs();
-      this.toasts.show({ tone: 'success', title: `${org.name} is ready`, body: 'Invite people, then share an endpoint with them.' });
-      this.pickOrg(org.id);
+      const made = this.orgs().find((o) => o.id === createdOrgIn(answer)) ?? this.orgs().find((o) => !known.has(o.id) && o.name === name) ?? null;
+      if (made) this.pickOrg(made.id);
+      const code = recoveryCodeIn(answer);
+      if (code) {
+        this.showRecovery({ org: made?.id ?? '', name, kind, code, replaces: false, proposed: null }, opener);
+      } else {
+        // The code is made with the organization and answered once: without it here, nobody has it.
+        this.toasts.show({
+          tone: 'warning', title: `${name} is ready, but its recovery code wasn’t shown`,
+          body: `GateRook made one and couldn’t show it here. Replace it under People, ${kind === 'company' ? 'Company' : 'Group'} key.`,
+        });
+      }
     });
   }
 
@@ -1394,52 +2055,105 @@ export class TeamsPage {
   protected startInvite(opener?: HTMLElement | null): void {
     this.dialogError.set(null);
     this.inviteText.set('');
-    this.inviteRole.set('member');
+    this.inviteTeam.set('');
+    this.inviteTried.set(false);
     this.inviteDialog()?.open(opener);
   }
 
+  /** What is wrong with the addresses typed into Invite people, or null. */
+  protected readonly inviteError = computed(() => {
+    const list = addresses(this.inviteText());
+    const bad = list.find((a) => !looksLikeAddress(a));
+    if (list.length === 0) return 'Enter at least one email address.';
+    if (bad) return `“${bad}” isn’t an email address.`;
+    return list.length > 50 ? 'Invite up to 50 people at a time.' : null;
+  });
+
+  /** Invites people: an invitation is the admin's whole say about that person, so the desktop confirms it. */
   protected async invite(event: Event): Promise<void> {
     event.preventDefault();
+    this.inviteTried.set(true);
     const o = this.open();
+    if (!o || this.inviteError()) return;
     const list = addresses(this.inviteText());
-    if (!o || list.length === 0 || this.busy()) return;
-    await this.inDialog(this.inviteDialog(), 'invite', async () => {
-      await this.api.invite(o.id, list, this.inviteRole());
+    const team = this.inviteTeam();
+    await this.confirmInDialog(this.inviteDialog(), 'invite', {
+      kind: 'org-admit', org: o.id, change: { what: 'invite', addresses: list, ...(team ? { team } : {}) },
+    }, async () => {
+      this.toasts.show({
+        tone: 'success', title: list.length === 1 ? `Invitation sent to ${list[0]}` : 'Invitations sent',
+        body: 'They accept in their GateRook after signing in. An admin’s computer then lets them in by itself.',
+      });
       await this.reloadOrgs();
-      this.toasts.show({ tone: 'success', title: list.length === 1 ? `Invited ${list[0]}` : `Invited ${list.length} people`, body: 'They join from their GateRook after signing in.' });
+    });
+  }
+
+  /** Withdraws an invitation that waits: it narrows, so it applies at once. */
+  protected withdrawInvitation(w: OrgWaiting): Promise<void> {
+    const o = this.open();
+    if (!o) return Promise.resolve();
+    return this.act('invitation', async () => {
+      await this.api.uninvite(o.id, w.id);
+      await this.reloadOrgs();
+      const now = this.open();
+      this.toasts.show({
+        tone: 'success', title: `Invitation of ${w.address} withdrawn`,
+        body: now && now.memberLimit > 0 ? `The place is free again: ${now.memberCount} of ${now.memberLimit}.` : null,
+      });
     });
   }
 
   /**
-   * Makes a member an admin, a host or a client. A host is asked by a designation they accept on the computer that
-   * should hold the credentials (roles `relay` and `serve`); a client holds no role.
+   * Makes a member an admin, a host or a client. Admin, and ending that, is a change to the admins. A host is one of
+   * the member's computers, chosen in a dialog. A host becomes a client when the role ends, which applies at once.
    */
   protected async setAccess(m: OrgMember, to: string, select: HTMLSelectElement): Promise<void> {
     const o = this.open();
     if (!o) return;
     const from = this.accessOf(m);
+    const who = m.person.name || m.person.email;
+    let asking = false;
     try {
       if (to === from) return;
-      await this.act('member', async () => {
-        const p = this.proxyOf(m.person.id);
-        if (to === 'admin') {
-          await this.api.setRole(o.id, m.person.id, 'admin');
-        } else {
-          if (from === 'admin') await this.api.setRole(o.id, m.person.id, 'member');
-          // A host of the whole organization; a team's host is chosen in that team's row.
-          if (to === 'host' && !(p && p.roles.includes('serve'))) await this.api.designate(o.id, m.person.id, ['relay', 'serve'], null);
-          if (to === 'client' && p) await this.api.withdrawProxy(o.id, m.person.id);
-        }
-        await this.reloadOrgs();
-        if (to === 'host') {
-          this.toasts.show({ tone: 'success', title: `Asked ${m.person.name || m.person.email} to host`, body: 'They accept on the computer that should hold the credentials. Until then they are a client.' });
-        }
-      });
+      if (to === 'admin') {
+        await this.rootChange(o, { what: 'admin', member: m.person.id }, `Making ${who} an admin`, {
+          tone: 'success', title: `${who} is an admin of ${o.name}`,
+          body: `What they change as an admin is signed on the computer they joined ${o.name} from.`,
+        });
+      } else if (from === 'admin') {
+        const became = await this.rootChange(o, { what: 'member', member: m.person.id }, `Ending ${who}’s admin role`, {
+          tone: 'success', title: `${who} is no longer an admin of ${o.name}`,
+        });
+        if (became !== 'done') return;
+        if (to === 'host') asking = this.startHost(m.person, null, select, { select, member: m.person.id });
+        else if (this.proxyOf(m.person.id)?.roles.includes('serve')) await this.endRole(o, m.person.id);
+      } else if (to === 'host') {
+        asking = this.startHost(m.person, null, select, { select, member: m.person.id });
+      } else {
+        await this.endRole(o, m.person.id);
+      }
     } finally {
-      // The select shows what the member is, whatever became of the change.
-      const now = this.open()?.members.find((x) => x.person.id === m.person.id) ?? m;
-      select.value = this.accessOf(now);
+      // The select shows what the member is, whatever became of the change; the host dialog does so when it closes.
+      if (!asking) this.showAccess(m.person.id, select);
     }
+  }
+
+  private showAccess(member: string, select: HTMLSelectElement): void {
+    const now = this.open()?.members.find((x) => x.person.id === member);
+    if (now) select.value = this.accessOf(now);
+  }
+
+  /** Ends a member's host or relay role: it narrows, so it applies at once. */
+  private endRole(o: Org, member: string): Promise<void> {
+    return this.act('proxy', async () => {
+      await this.api.withdrawProxy(o.id, member);
+      await this.reloadOrgs();
+    });
+  }
+
+  protected withdrawRole(p: OrgProxy): Promise<void> {
+    const o = this.open();
+    return o ? this.endRole(o, p.account) : Promise.resolve();
   }
 
   protected askRemoveMember(m: OrgMember, opener: Event): void {
@@ -1448,7 +2162,7 @@ export class TeamsPage {
     const who = m.person.name || m.person.email;
     this.ask(opener, {
       tone: 'danger', icon: 'user-x', title: `Remove ${who} from ${o.name}?`,
-      description: `${who} leaves ${o.name} and its teams. Access you gave them to shared endpoints ends when their GateRook next connects; revoke it under Shared to end it now.`,
+      description: `${who} leaves ${o.name} and its teams. Every host ends what it gave them as soon as it reads the change; revoke it under Shared to end yours now.`,
       action: `Remove ${who}`,
       run: async () => {
         await this.api.removeMember(o.id, m.person.id);
@@ -1459,11 +2173,17 @@ export class TeamsPage {
 
   protected async setExternal(o: Org, allow: boolean, input: HTMLInputElement): Promise<void> {
     try {
-      await this.act('org', async () => this.open.set(await this.api.setExternal(o, allow)));
+      await this.act('org', async () => this.showOrg(await this.api.setExternal(o.id, allow)));
     } finally {
       // The switch shows what the organization allows, also when the change was refused or never started.
       input.checked = this.open()?.allowExternal ?? o.allowExternal;
     }
+  }
+
+  /** Puts one organization, as the core just answered it, into the list and, when it is the open one, on the page. */
+  private showOrg(org: Org): void {
+    this.orgs.update((list) => list.map((o) => (o.id === org.id ? org : o)));
+    if (this.open()?.id === org.id) this.open.set(org);
   }
 
   protected bindSource(o: Org): Promise<void> {
@@ -1490,20 +2210,20 @@ export class TeamsPage {
     });
   }
 
-  protected addToTeam(t: OrgTeam, account: string): Promise<void> {
+  protected addToTeam(t: OrgTeam, member: string): Promise<void> {
     const o = this.open();
-    if (!o || !account) return Promise.resolve();
+    if (!o || !member) return Promise.resolve();
     return this.act('team', async () => {
-      await this.api.setTeamMember(o.id, t.id, account, 'member');
+      await this.api.setTeamMember(o.id, t.id, member, 'member');
       await this.reloadOrgs();
     });
   }
 
-  protected removeFromTeam(t: OrgTeam, account: string): Promise<void> {
+  protected removeFromTeam(t: OrgTeam, member: string): Promise<void> {
     const o = this.open();
     if (!o) return Promise.resolve();
     return this.act('team', async () => {
-      await this.api.removeTeamMember(o.id, t.id, account);
+      await this.api.removeTeamMember(o.id, t.id, member);
       await this.reloadOrgs();
     });
   }
@@ -1513,7 +2233,7 @@ export class TeamsPage {
     if (!o) return;
     this.ask(opener, {
       tone: 'danger', icon: 'trash-2', title: `Delete team ${t.name}?`,
-      description: `Its ${this.people(t.members.length)} stay in ${o.name}. Shares made for this team stop reaching new people.`,
+      description: `Its ${this.people(t.members.length)} stay in ${o.name}. What was shared with this team ends.`,
       action: `Delete team ${t.name}`,
       run: async () => {
         await this.api.deleteTeam(o.id, t.id);
@@ -1522,26 +2242,319 @@ export class TeamsPage {
     });
   }
 
-  /** Asks a member of team `t` to host it: they accept on the computer that should hold the credentials. */
-  protected chooseHost(t: OrgTeam, account: string): Promise<void> {
+  // ── Hosts ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Asks which of a member's computers takes the host role, for the whole organization or for team `team`. The core
+   * lists the member's computers, the one they joined from first: that one is chosen until the admin picks another.
+   * `from` is the role select that asked: it shows what the member is again once the dialog closed. Returns whether
+   * the dialog opened.
+   */
+  protected startHost(person: OrgPerson, team: OrgTeam | null, opener?: HTMLElement | null, from?: { readonly select: HTMLSelectElement; readonly member: string }): boolean {
     const o = this.open();
-    if (!o) return Promise.resolve();
-    return this.act('proxy', async () => {
-      await this.api.designate(o.id, account, ['relay', 'serve'], t.id);
-      this.proxies.set(await this.api.proxies(o.id));
-      const m = t.members.find((x) => x.person.id === account);
-      this.toasts.show({ tone: 'success', title: `Asked ${m?.person.name || m?.person.email || 'them'} to host ${t.name}`, body: 'They accept on the computer that should hold the credentials. Until then the team works through this computer.' });
+    if (!o) return false;
+    const request = ++this.computersRequest;
+    this.dialogError.set(null);
+    this.hosting.set({ org: o.id, member: person.id, who: person.name || person.email, team });
+    this.hostComputers.set(null);
+    this.hostFailed.set(null);
+    this.hostDevice.set('');
+    this.hostFrom = from ?? null;
+    this.hostDialog()?.open(opener);
+    this.api.computers(o.id, person.id).then((list) => {
+      if (request !== this.computersRequest) return;
+      this.hostComputers.set(list);
+      this.hostDevice.set((list.find((c) => c.admittedFrom) ?? list[0])?.id ?? '');
+      // The chosen computer gets the focus once it is on screen, unless the person moved on meanwhile.
+      afterNextRender(() => {
+        const dialog = this.hostDialog()?.element;
+        const active = dialog?.ownerDocument.activeElement;
+        if (dialog?.open && (active === dialog || active === dialog.ownerDocument.body)) {
+          dialog.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.focus();
+        }
+      }, { injector: this.injector });
+    }, (e: unknown) => {
+      if (request === this.computersRequest) this.hostFailed.set(text(e));
+    });
+    return true;
+  }
+
+  /** Makes the chosen computer a host: it will hold what admins give, so the desktop confirms it. */
+  protected async makeHost(event: Event): Promise<void> {
+    event.preventDefault();
+    const h = this.hosting();
+    const device = this.hostDevice();
+    if (!h || !device) return;
+    const computer = this.hostComputers()?.find((c) => c.id === device)?.name || 'the computer you chose';
+    await this.confirmInDialog(this.hostDialog(), 'host', {
+      kind: 'org-host', org: h.org, change: { member: h.member, roles: ['relay', 'serve'], device, ...(h.team ? { team: h.team.id } : {}) },
+    }, async () => {
+      this.toasts.show({
+        tone: 'success', title: `${h.who} is asked to host for ${h.team?.name ?? this.orgName(h.org)}`,
+        body: `The request waits on ${computer}. ${h.who} stays a client until it is accepted there.`,
+      });
+      await this.reloadOrgs();
     });
   }
 
-  protected withdrawProxy(p: OrgProxy): Promise<void> {
-    const o = this.open();
-    if (!o) return Promise.resolve();
-    return this.act('proxy', async () => {
-      await this.api.withdrawProxy(o.id, p.account);
-      this.proxies.set(await this.api.proxies(o.id));
+  /** The host dialog closed, however: the role select that opened it shows what the member is. */
+  protected hostClosed(): void {
+    const from = this.hostFrom;
+    this.hostFrom = null;
+    this.hosting.set(null);
+    if (from) this.showAccess(from.member, from.select);
+  }
+
+  /** What tells a computer in the host dialog apart: where it stands in the history, its platform, when it was seen. */
+  protected computerHint(c: OrgComputer, who: string, org: string): string {
+    const parts = [c.admittedFrom ? `The computer ${who} joined ${org} from` : null, c.platform || null,
+      c.lastSeenAt ? `last seen ${this.time.relative(c.lastSeenAt)}` : null];
+    return parts.filter((x) => !!x).join(' · ');
+  }
+
+  // ── The key: admins, the number of them a change needs, the recovery code, proposals ─────────────────────────
+
+  /** "3 admins", or "4 admin computers", of organization `o`. */
+  protected adminsCountOf(o: Org): string {
+    return adminsCounted((o.key?.admins ?? []).map((a) => a.address));
+  }
+
+  /**
+   * A change to the admins, confirmed in the desktop's prompt: made at once while one admin's signature is enough,
+   * otherwise a proposal that waits for the others in the key's card. `doing` names it for that case ("Making Sam
+   * Lee an admin"); `made` is what the page says when it is done. Resolves what became of it, or null when the
+   * person said no or it failed, which the page says.
+   */
+  private async rootChange(o: Org, change: RootChange, doing: string, made: ToastOptions | null): Promise<'done' | 'proposed' | null> {
+    if (this.prompting()) return null;
+    this.problem.set(null);
+    try {
+      const became = await this.changeAdmins(o, change);
+      if (became === null) return null;
+      await this.reloadOrgs();
+      if (became === 'proposed') this.sayProposed(o, doing);
+      else if (made) this.toasts.show(made);
+      return became;
+    } catch (e) {
+      this.problem.set(text(e));
+      return null;
+    }
+  }
+
+  /** Asks the desktop for a change to the admins. Null: the person said no. Throws what went wrong. */
+  private async changeAdmins(o: Org, change: RootChange): Promise<'done' | 'proposed' | null> {
+    const result = await this.prompt({ kind: 'org-root', org: o.id, change });
+    if (!result.done) return null;
+    // The core answers the proposal that waits. Where the desktop passes no answer on, the rule says it: with more
+    // than one admin needed, a change is a proposal.
+    const state = answerState(result.answer);
+    return state === 'open' || (state === null && (o.key?.threshold ?? 1) > 1) ? 'proposed' : 'done';
+  }
+
+  private sayProposed(o: Org, doing: string): void {
+    this.toasts.show({
+      tone: 'info', title: 'Your proposal waits for the other admins',
+      body: `${doing} takes ${o.key?.threshold ?? 2} of ${this.adminsCountOf(o)}. It waits under People, ${this.kindWord(o)} key, for up to 7 days.`,
     });
   }
+
+  /** Changes how many admins a change to the admins needs. `select` shows the rule as it is afterwards. */
+  protected async setThreshold(o: Org, value: string, select: HTMLSelectElement, focus = false): Promise<void> {
+    const k = Number(value);
+    try {
+      if (!o.key || !Number.isInteger(k) || k === o.key.threshold) return;
+      const became = await this.rootChange(o, { what: 'threshold', threshold: k }, `Requiring ${k} of ${this.adminsCountOf(o)}`, {
+        tone: 'success', title: `Changes to admins now need ${k} of ${this.adminsCountOf(o)}`,
+      });
+      // "Require 2" goes away with what it suggested: the focus goes to the rule it changed.
+      if (became && focus) select.focus();
+    } finally {
+      select.value = String(this.open()?.key?.threshold ?? o.key?.threshold ?? 1);
+    }
+  }
+
+  /**
+   * Makes a recovery code, in the place of the one in use: a change to the admins. The core makes the code as it
+   * signs the change and answers it this once, so the page shows it right after the prompt.
+   */
+  protected async makeRecoveryCode(o: Org, opener?: HTMLElement | null): Promise<void> {
+    if (this.prompting() || !o.key) return;
+    const replaces = o.key.recovery;
+    const proposed = o.key.threshold > 1 ? `${o.key.threshold} of ${this.adminsCountOf(o)}` : null;
+    this.problem.set(null);
+    try {
+      const result = await this.prompt({ kind: 'org-root', org: o.id, change: { what: 'recovery' } });
+      if (!result.done) return;
+      const code = recoveryCodeIn(result.answer);
+      await this.reloadOrgs();
+      if (code) {
+        this.showRecovery({ org: o.id, name: o.name, kind: o.kind, code, replaces, proposed }, opener);
+      } else {
+        // The code is answered once: without it here, nobody has it.
+        this.toasts.show({
+          tone: 'warning', title: 'A recovery code was made, but it wasn’t shown',
+          body: `GateRook couldn’t show it here, so nobody has it. Replace it again under People, ${this.kindWord(o)} key.`,
+        });
+      }
+    } catch (e) {
+      this.problem.set(text(e));
+    }
+  }
+
+  private showRecovery(r: { readonly org: string; readonly name: string; readonly kind: string; readonly code: string; readonly replaces: boolean; readonly proposed: string | null },
+    opener?: HTMLElement | null): void {
+    this.recovery.set(r);
+    this.recoveryDialog()?.openAfterRender(opener);
+  }
+
+  /** "I wrote it down": the code leaves the screen, and three of its groups are asked back, picked anew each time. */
+  protected toRecoveryCheck(): void {
+    const r = this.recovery();
+    const shown = this.recoveryDialog();
+    if (!r || !shown) return;
+    const asked = groupsToCheck(r.code);
+    this.recoveryAsked.set(asked);
+    this.recoveryTyped.set(asked.map(() => ''));
+    this.recoveryWrong.set([]);
+    // The steps hand the first opener on, so the last one returns the focus there.
+    const opener = shown.returnTo;
+    shown.returnTo = null;
+    shown.close('next');
+    this.recoveryCheckDialog()?.openAfterRender(opener);
+  }
+
+  /** "Show the code again": back to the one-time view. */
+  protected showRecoveryAgain(): void {
+    const check = this.recoveryCheckDialog();
+    if (!check) return;
+    const opener = check.returnTo;
+    check.returnTo = null;
+    check.close('next');
+    this.recoveryDialog()?.open(opener);
+  }
+
+  protected typeRecoveryGroup(i: number, value: string): void {
+    this.recoveryTyped.update((typed) => typed.map((v, n) => (n === i ? value : v)));
+  }
+
+  /** Done: every asked group has to match what was shown. One that doesn't is marked and named, and gets the focus. */
+  protected checkRecovery(event: Event): void {
+    event.preventDefault();
+    const typed = this.recoveryTyped();
+    const wrong = this.recoveryAsked().filter((g, i) => (typed[i] ?? '').trim().toUpperCase() !== g.group).map((g) => g.n);
+    this.recoveryWrong.set(wrong);
+    if (wrong.length === 0) {
+      this.recoveryCheckDialog()?.close('checked');
+      return;
+    }
+    this.recoveryCheckDialog()?.element.querySelector<HTMLInputElement>(`#tm-recovery-g${wrong[0]}`)?.focus();
+  }
+
+  /** "Group 2 doesn't match the code.", "Group 2 and group 4 don't match the code." */
+  protected readonly recoveryMismatch = computed(() => {
+    const wrong = this.recoveryWrong();
+    if (wrong.length === 0) return null;
+    const names = wrong.map((n, i) => `${i === 0 ? 'Group' : 'group'} ${n}`);
+    return `${listed(names)} ${wrong.length === 1 ? 'doesn’t' : 'don’t'} match the code. Look at your note again, or show the code again.`;
+  });
+
+  /**
+   * A step of the recovery code's dialogs closed. Handing over to the other step keeps the code; anything else is
+   * its end: checked, or left unchecked (Skip the check, Esc), which the page says, since it can't be shown again.
+   */
+  protected recoveryClosed(value: string): void {
+    if (value === 'next') return;
+    const r = this.recovery();
+    this.recovery.set(null);
+    this.recoveryAsked.set([]);
+    this.recoveryTyped.set([]);
+    this.recoveryWrong.set([]);
+    if (!r) return;
+    if (value === 'checked') {
+      this.toasts.show({ tone: 'success', title: 'Recovery code checked', body: 'Keep your note where only the admins can get it.' });
+    } else {
+      this.toasts.show({
+        tone: 'warning', title: 'Recovery code not checked',
+        body: `If you didn’t write it down, replace it under People, ${this.kindWord(r)} key. It can’t be shown again.`,
+      });
+    }
+  }
+
+  protected startRecover(opener?: HTMLElement | null): void {
+    this.dialogError.set(null);
+    this.recoverCode.set('');
+    this.recoverTried.set(false);
+    this.recovering.set(true);
+    this.recoverDialog()?.openAfterRender(opener);
+  }
+
+  protected recoverClosed(): void {
+    this.recovering.set(false);
+    this.recoverCode.set('');
+  }
+
+  /** What is wrong with the code typed into Recover admin access, before anything is asked of the core. */
+  protected readonly recoverError = computed(() => (looksLikeRecoveryCode(this.recoverCode()) ? null
+    : 'A recovery code has 26 letters and digits, written in groups of five. Check each group against your note.'));
+
+  /** Recovers admin access with the recovery code: this computer becomes one that signs for the person. */
+  protected async recover(event: Event): Promise<void> {
+    event.preventDefault();
+    this.recoverTried.set(true);
+    const o = this.open();
+    if (!o || this.recoverError()) return;
+    const several = (o.key?.threshold ?? 1) > 1;
+    await this.confirmInDialog(this.recoverDialog(), 'recover', { kind: 'org-recovery', org: o.id, change: { code: writtenRecoveryCode(this.recoverCode()) } }, async (answer) => {
+      this.recoverCode.set('');
+      await this.reloadOrgs();
+      const state = answerState(answer);
+      if (state === 'open' || (state === null && several)) {
+        this.sayProposed(o, 'Recovering admin access');
+      } else {
+        const computer = this.thisComputerName();
+        this.toasts.show({
+          tone: 'success', title: `${computer[0].toUpperCase()}${computer.slice(1)} signs for you in ${o.name}`,
+          body: `Replace the recovery code under People, ${this.kindWord(o)} key if someone else may have seen it.`,
+        });
+      }
+    });
+  }
+
+  protected withdrawProposal(o: Org, p: OrgProposal): Promise<void> {
+    return this.act('proposal', async () => {
+      await this.api.withdrawProposal(o.id, p.id);
+      await Promise.all([this.reloadOrgs(), this.teams.refreshInbox(true)]);
+      this.toasts.show({ tone: 'success', title: 'Proposal withdrawn' });
+    });
+  }
+
+  /** Who proposed a change that waits for this person, and what, as the top of the page titles it. */
+  protected proposalTitle(p: InboxProposal): string {
+    return `${this.nameIn(p.org, p.by) ?? 'An admin'} proposes to ${p.words}`;
+  }
+
+  // ── History ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  protected loadOlder(): void {
+    this.historyShown.update((n) => n + HISTORY_PAGE);
+  }
+
+  /** Reads an organization's history from the Team Service now, and says so when that still can't be done. */
+  protected checkNow(o: Org): Promise<void> {
+    return this.act('check', async () => {
+      const before = o.key?.verifiedAt ?? null;
+      const now = await this.api.org(o.id);
+      this.showOrg(now);
+      if (!now.key?.problem && (now.key?.verifiedAt ?? null) === before) {
+        this.toasts.show({
+          tone: 'warning', title: `${o.name}’s history couldn’t be checked`,
+          body: 'This computer still can’t reach GateRook’s team service. It tries again by itself.',
+        });
+      }
+    });
+  }
+
+  // ── Leaving and deleting ─────────────────────────────────────────────────────────────────────────────────────
 
   protected askLeave(o: Org, opener: Event): void {
     this.ask(opener, {
@@ -1555,14 +2568,22 @@ export class TeamsPage {
     });
   }
 
+  /** Deleting is a change to the admins: confirmed in the desktop's prompt, and a proposal when several sign. */
   protected askDeleteOrg(o: Org, opener: Event): void {
+    const several = (o.key?.threshold ?? 1) > 1;
     this.ask(opener, {
       tone: 'danger', icon: 'trash-2', title: `Delete ${o.name}?`,
-      description: `${o.name}, its teams and its ${this.people(o.memberCount)} are removed for everyone, and everything shared in it ends. This can’t be undone.`,
-      action: `Delete ${o.name}`,
+      description: `${o.name}, its teams and its ${this.people(o.members.length)} are removed for everyone, and everything shared in it ends. This can’t be undone.`
+        + (several ? ` ${o.name} needs ${o.key?.threshold} of ${this.adminsCountOf(o)} for this: it becomes a proposal the other admins sign.` : ''),
+      action: several ? `Propose to delete ${o.name}` : `Delete ${o.name}`,
       run: async () => {
-        await this.api.deleteOrg(o.id);
+        const became = await this.changeAdmins(o, { what: 'delete' });
+        // Saying no in the prompt leaves the question as it is.
+        if (became === null) return false;
         await Promise.all([this.reloadOrgs(), this.reloadShares()]);
+        if (became === 'proposed') this.sayProposed(o, `Deleting ${o.name}`);
+        else this.toasts.show({ tone: 'success', title: `${o.name} is deleted` });
+        return true;
       },
     });
   }
@@ -1574,6 +2595,7 @@ export class TeamsPage {
       await this.api.stopProxy(r.org);
       this.proxyRoles.set(await this.api.proxyRoles());
       this.relayed.set(await this.api.relays());
+      await this.reloadOrgs();
     });
   }
 
@@ -1604,13 +2626,15 @@ export class TeamsPage {
     }
   }
 
-  /** Runs a dialog's action: its problem shows in the dialog, and the dialog closes when it worked. */
-  private async inDialog(dialog: GwDialog | undefined, what: string, action: () => Promise<void>): Promise<void> {
+  /**
+   * Runs a dialog's action: its problem shows in the dialog, and the dialog closes when it worked. An action that
+   * resolves false leaves the dialog as it is: the person said no in the desktop's prompt.
+   */
+  private async inDialog(dialog: GwDialog | undefined, what: string, action: () => Promise<boolean | void>): Promise<void> {
     this.busy.set(what);
     this.dialogError.set(null);
     try {
-      await action();
-      dialog?.element.close();
+      if ((await action()) !== false) dialog?.element.close();
     } catch (e) {
       // A dialog the person closed meanwhile can't show why it failed: the page does.
       if (dialog && !dialog.element.open) this.problem.set(text(e));
@@ -1621,26 +2645,58 @@ export class TeamsPage {
   }
 
   /**
-   * A team action the person confirms in the desktop's prompt; `then` runs when it happened. Saying no in the prompt
-   * is their answer, not a problem. When it fails, what is shared is read again: an action the core didn't answer
-   * for in time may have happened all the same.
+   * A dialog whose action the person confirms in the desktop's prompt. When the action ran, the dialog closes and
+   * `then` gets the core's answer; when they said no in the prompt, the dialog stays as it is.
    */
-  private async confirmed(action: TeamAction, then: () => Promise<void>): Promise<void> {
-    if (this.prompting()) return;
-    this.prompting.set(true);
+  private async confirmInDialog(dialog: GwDialog | undefined, what: string, action: TeamAction, then: (answer: unknown) => Promise<void>): Promise<void> {
+    if (this.busy() || this.prompting()) return;
+    this.busy.set(what);
+    this.dialogError.set(null);
     this.problem.set(null);
     try {
-      if (await this.desktop.teamAction(action)) await then();
+      const result = await this.prompt(action);
+      if (!result.done) return;
+      dialog?.element.close();
+      await then(result.answer);
     } catch (e) {
-      this.problem.set(text(e));
-      try {
-        await this.reloadShares();
-      } catch {
-        // The problem above stands; Reload reads everything again.
-      }
+      if (dialog && !dialog.element.open) this.problem.set(text(e));
+      else this.dialogError.set(text(e));
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
+  /**
+   * Asks the desktop to run a team action once the person confirmed it in its prompt. When it fails, what is shared
+   * and the organizations are read again before the failure is told: an action the core didn't answer for in time
+   * may have happened all the same.
+   */
+  private async prompt(action: TeamAction): Promise<TeamActionResult> {
+    if (this.prompting()) throw new Error('Another confirmation is open. Answer it first.');
+    this.prompting.set(true);
+    try {
+      return await this.desktop.teamActionResult(action);
+    } catch (e) {
+      await Promise.allSettled([this.reloadShares(), this.reloadOrgs()]);
+      throw e;
     } finally {
       this.prompting.set(false);
       void this.teams.refreshInbox(true);
+    }
+  }
+
+  /**
+   * A team action the person confirms in the desktop's prompt; `then` runs when it happened, with the core's answer
+   * where the desktop passed one on. Saying no in the prompt is their answer, not a problem.
+   */
+  private async confirmed(action: TeamAction, then: (answer: unknown) => Promise<void>): Promise<void> {
+    if (this.prompting()) return;
+    this.problem.set(null);
+    try {
+      const result = await this.prompt(action);
+      if (result.done) await then(result.answer);
+    } catch (e) {
+      this.problem.set(text(e));
     }
   }
 
@@ -1655,6 +2711,12 @@ export class TeamsPage {
     const c = this.confirming();
     if (!c || this.busy()) return;
     await this.inDialog(this.confirmDialog(), 'dialog', c.run);
+  }
+
+  /** The ids of the visible texts that describe a control, for `aria-describedby`; null when there is none. */
+  protected ids(...parts: (string | null | undefined | false)[]): string | null {
+    const present = parts.filter((part): part is string => !!part);
+    return present.length > 0 ? present.join(' ') : null;
   }
 
   protected value(event: Event): string {
@@ -1672,4 +2734,20 @@ export class TeamsPage {
 
 function text(e: unknown): string {
   return isApiError(e) ? (e.detail || e.title) : e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * The `state` of what the core answered to an action, where the desktop passed the answer on: `open` for a change to
+ * the admins that became a proposal, `done` for one that was made.
+ */
+function answerState(answer: unknown): string | null {
+  const state = typeof answer === 'object' && answer !== null ? (answer as Record<string, unknown>)['state'] : null;
+  return typeof state === 'string' ? state : null;
+}
+
+/** The id of the organization the core answered `org-create` with, where the desktop passed the answer on. */
+function createdOrgIn(answer: unknown): string | null {
+  const org = typeof answer === 'object' && answer !== null ? (answer as Record<string, unknown>)['org'] : null;
+  const id = typeof org === 'object' && org !== null ? (org as Record<string, unknown>)['id'] : null;
+  return typeof id === 'string' ? id : null;
 }

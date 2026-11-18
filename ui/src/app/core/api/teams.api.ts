@@ -52,11 +52,15 @@ export interface TeamDevice {
   readonly current: boolean;
 }
 
+/**
+ * A person as an organization's history knows them (docs/teams.md §6). `id` names them in this app's routes: a
+ * digest of the identity provider's account key, 43 characters. `email` is the address the history holds for them.
+ */
 export interface OrgPerson {
   readonly id: string;
   readonly name: string;
   readonly email: string;
-  readonly organization: string;
+  readonly organization: string | null;
   readonly provider: string;
 }
 
@@ -72,7 +76,6 @@ export interface OrgMember {
   readonly role: string;
   readonly external: boolean;
   readonly state: string;
-  /** Absent from a Team Service that names no roles. */
   readonly access?: TeamAccess | null;
   /** The team a team's host serves; null for anybody else. */
   readonly hostTeam?: string | null;
@@ -88,13 +91,50 @@ export interface OrgTeam {
   readonly members: readonly { readonly person: OrgPerson; readonly role: string; readonly access?: TeamAccess | null }[];
 }
 
+/** A computer an admin signs the organization's changes from. `member`: the admin, as {@link OrgPerson.id}. */
+export interface OrgSigner {
+  readonly device: string;
+  readonly member: string;
+  readonly address: string;
+  readonly thisComputer: boolean;
+}
+
+/** The organization's key (docs/teams.md §11), as this computer verified it. */
+export interface OrgKey {
+  /** Five groups of five digits, the same on every computer: what two people compare. */
+  readonly companyCode: string;
+  /** How many admins' computers a change to the admins needs. */
+  readonly threshold: number;
+  /** Whether a recovery code exists. */
+  readonly recovery: boolean;
+  readonly admins: readonly OrgSigner[];
+  /** The time of the newest checkpoint this computer verified; null before the first. */
+  readonly verifiedAt: Iso | null;
+  /** `fork`, `invalid` or `late` when the history is no longer trusted; null otherwise. */
+  readonly problem: string | null;
+  /** Whether this computer signs for an admin. */
+  readonly signsHere: boolean;
+  /** Whether the history names this computer as the person's own: they leave or end a host role from such a one. */
+  readonly namedHere: boolean;
+}
+
+/** An invitation to an organization that waits for its person. `invitedBy`: the inviter's address, when known. */
+export interface OrgWaiting {
+  readonly id: string;
+  readonly address: string;
+  readonly external: boolean;
+  readonly team: string | null;
+  readonly until: Iso;
+  readonly invitedBy: string | null;
+}
+
 /** A company or a group (docs/teams.md §6). */
 export interface Org {
   readonly id: string;
   /** `company` or `group`. */
   readonly kind: string;
   readonly name: string;
-  /** The person's role; null for a company of their domain they may ask to join. */
+  /** The person's role, `admin` or `member`; null for a company of their domain they may ask to join. */
   readonly role: string | null;
   /** What the person is to it. */
   readonly access?: TeamAccess | null;
@@ -103,11 +143,48 @@ export interface Org {
   readonly sources: readonly { readonly id: string; readonly provider: string; readonly domain: string | null; readonly tenant: string | null }[];
   readonly members: readonly OrgMember[];
   readonly teams: readonly OrgTeam[];
-  /** Members it may have (5 unless support raised it), and members plus pending invitations now. */
+  /** Members it may have (5 unless support raised it), and members plus the invitations that wait now. */
   readonly memberLimit: number;
   readonly memberCount: number;
+  /**
+   * Whether this computer pinned the organization and verified its history. Until then nothing here is verified:
+   * `key` is null, and members, teams and invitations are empty.
+   */
+  readonly followed: boolean;
+  readonly key: OrgKey | null;
+  readonly invitations: readonly OrgWaiting[];
+  /** Whom hosts admit: `none` or `internal`. */
+  readonly admissionHosts?: string | null;
 }
 
+/**
+ * What a person sees of an organization before this computer follows it (docs/teams.md §6): who administers it and
+ * its company code. `genesis` is what following pins: accepting and following name it, so what was shown is what is
+ * followed.
+ */
+export interface FirstContact {
+  readonly org: string;
+  readonly kind: string;
+  readonly name: string;
+  readonly companyCode: string;
+  readonly genesis: string;
+  readonly admins: readonly FirstContactAdmin[];
+  readonly threshold: number;
+  readonly recovery: boolean;
+}
+
+/**
+ * An admin as the organization's first entries name them. `verified`: their identity provider's keys confirmed the
+ * address just now; otherwise it is what the organization's own signers wrote.
+ */
+export interface FirstContactAdmin {
+  readonly address: string;
+  readonly organization: string | null;
+  readonly computers: number;
+  readonly verified: boolean;
+}
+
+/** An invitation of the signed-in person to an organization. */
 export interface OrgInvitation {
   readonly id: string;
   readonly org: string;
@@ -122,6 +199,47 @@ export interface JoinRequest {
   readonly id: string;
   readonly person: OrgPerson;
   readonly createdAt: Iso | null;
+}
+
+/** A change to an organization's admins that waits for more signatures. `signers`: the computers that signed. */
+export interface OrgProposal {
+  readonly id: string;
+  readonly org: string;
+  /** `root.change` or `org.delete`. */
+  readonly op: string;
+  /** The operation the signers sign: for `root.change` its `add`, `remove` and `k`. */
+  readonly payload: Readonly<Record<string, unknown>> | null;
+  readonly signers: readonly string[];
+  readonly needed: number;
+  readonly state: string;
+  readonly expiresAt: Iso | null;
+  /** This computer signed it. */
+  readonly signedHere: boolean;
+}
+
+/**
+ * One entry of an organization's history as this computer verified it: when the Team Service appended it, its
+ * operation (`member.add`, `root.change`, …, docs/teams.md §11), who signed it (the address the history holds for
+ * each signer, or "the recovery code") and the operation's fields.
+ */
+export interface OrgHistoryEntry {
+  readonly seq: number;
+  readonly at: Iso;
+  readonly op: string;
+  readonly signedBy: readonly string[];
+  readonly fields: Readonly<Record<string, unknown>>;
+}
+
+/** A computer of a member, for the admin who chooses which one takes a host role. */
+export interface OrgComputer {
+  readonly id: string;
+  readonly name: string;
+  readonly platform: string;
+  readonly lastSeenAt: Iso | null;
+  /** The history names it for the member already. */
+  readonly named: boolean;
+  /** The one the member joined from. */
+  readonly admittedFrom: boolean;
 }
 
 export interface ShareGrant {
@@ -191,6 +309,10 @@ export interface ShareRequest {
   readonly state: string;
   /** Why it can't be approved, or null. */
   readonly problem: string | null;
+  /** The organization's name when approving also makes this person a member of it. */
+  readonly joinsOrg?: string | null;
+  /** The team's name when approving also adds this person to the share's team. */
+  readonly joinsTeam?: string | null;
 }
 
 export interface NewShare {
@@ -219,17 +341,30 @@ export interface InboxJoin {
   readonly at: Iso | null;
 }
 
-/** An admin asking this computer to be a proxy of an organization. */
+/** An admin asking this computer to be a host (or a relay) of an organization. It names this very computer. */
 export interface InboxProxyAsk {
   readonly org: string;
   readonly orgName: string;
   readonly roles: readonly string[];
-  /** The admin's address, as their identity provider vouches for it. */
+  /** The address the organization's history holds for the admin who asked. */
   readonly admin: string | null;
   readonly until: Iso | null;
   /** The team the host serves; null for the whole organization. */
   readonly team?: string | null;
   readonly teamName?: string | null;
+}
+
+/**
+ * A change to an organization's admins that another admin proposed and this computer can sign: who proposed it (the
+ * address the history holds for them) and what it does, in the core's words.
+ */
+export interface InboxProposal {
+  readonly id: string;
+  readonly org: string;
+  readonly orgName: string;
+  readonly by: string | null;
+  readonly words: string;
+  readonly expiresAt: Iso | null;
 }
 
 /** A share a teammate offers to the signed-in person, as this computer verified it (docs/teams.md §6). */
@@ -366,14 +501,20 @@ export interface TeamInbox {
   readonly offers?: readonly ShareOffer[];
   readonly invitations: readonly OrgInvitation[];
   readonly joins: readonly InboxJoin[];
+  /** Admins asking this computer to be a host. */
   readonly proxies: readonly InboxProxyAsk[];
+  /** Changes to admins that wait for this computer's signature. Absent on older cores. */
+  readonly proposals?: readonly InboxProposal[];
   /** How many of them the person can decide on. */
   readonly count: number;
   /** False when a part couldn't be read (the Team Service didn't answer): more may wait. */
   readonly complete: boolean;
 }
 
-/** A proxy of an organization (docs/teams.md §6): a relay, a serving proxy, or both. */
+/**
+ * A host or relay of an organization (docs/teams.md §6), as its history says. `account`: the member, as
+ * {@link OrgPerson.id}; `device`: the one computer the role is for.
+ */
 export interface OrgProxy {
   readonly account: string;
   readonly name: string;
@@ -382,13 +523,13 @@ export interface OrgProxy {
   /** `relay`, `serve`. */
   readonly roles: readonly string[];
   readonly team: string | null;
-  /** `designated` (waiting for the member), `active` or `withdrawn`. */
+  /** `designated` (it waits for that computer), `active` or `ended`. */
   readonly state: string;
   readonly online: boolean;
   readonly until: Iso | null;
 }
 
-/** A proxy role this computer accepted. */
+/** A host or relay role this computer accepted. `state`: `active` or `stopped`. */
 export interface ProxyRole {
   readonly org: string;
   readonly roles: readonly string[];
@@ -415,7 +556,11 @@ export interface WindowRequest {
   readonly at: Iso;
 }
 
-/** GateRook Teams: the account, companies and groups, and shares (`/api/teams/*`, `/api/orgs/*`). */
+/**
+ * GateRook Teams: the account, companies and groups, and shares (`/api/teams/*`, `/api/orgs/*`). What gives someone
+ * access or widens it has no route here: the desktop's main process runs it after the person confirmed it
+ * (`DesktopBridge.teamActionResult`).
+ */
 @Injectable({ providedIn: 'root' })
 export class TeamsApi {
   private readonly api = inject(ApiClient);
@@ -458,33 +603,37 @@ export class TeamsApi {
     return this.api.get<Org>(`/api/orgs/${encodeURIComponent(id)}`);
   }
 
-  createOrg(name: string, kind: 'company' | 'group'): Promise<Org> {
-    return this.api.post<Org>('/api/orgs', { name, kind });
+  /** Who administers an organization and its company code, before this computer follows it. Nothing is kept. */
+  firstContact(org: string): Promise<FirstContact> {
+    return this.api.get<FirstContact>(`/api/orgs/${encodeURIComponent(org)}/first-contact`);
   }
 
-  setExternal(org: Org, allowExternal: boolean): Promise<Org> {
-    return this.api.patch<Org>(`/api/orgs/${encodeURIComponent(org.id)}`, { allowExternal, version: org.version });
+  /** This computer follows the organization from now on; `genesis` is what the first-contact view showed. */
+  follow(org: string, genesis: string): Promise<Org> {
+    return this.api.post<Org>(`/api/orgs/${encodeURIComponent(org)}/follow`, { genesis });
   }
 
-  deleteOrg(id: string): Promise<void> {
-    return this.api.delete<void>(`/api/orgs/${encodeURIComponent(id)}`);
+  setExternal(org: string, allowExternal: boolean): Promise<Org> {
+    return this.api.patch<Org>(`/api/orgs/${encodeURIComponent(org)}`, { allowExternal });
   }
 
   bindSource(org: string): Promise<unknown> {
     return this.api.post<unknown>(`/api/orgs/${encodeURIComponent(org)}/sources`);
   }
 
-  invite(org: string, addresses: readonly string[], role: 'member' | 'admin'): Promise<void> {
-    return this.api.post<void>(`/api/orgs/${encodeURIComponent(org)}/invitations`, { addresses, role });
+  /** Withdraws an invitation that waits. Inviting is a team action the person confirms in the desktop app. */
+  uninvite(org: string, invitation: string): Promise<void> {
+    return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/invitations/${encodeURIComponent(invitation)}`);
   }
 
-  setRole(org: string, account: string, role: string): Promise<OrgMember> {
-    return this.api.patch<OrgMember>(`/api/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(account)}`,
-      { role });
+  /** Removes a member, named by {@link OrgPerson.id}. */
+  removeMember(org: string, member: string): Promise<void> {
+    return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(member)}`);
   }
 
-  removeMember(org: string, account: string): Promise<void> {
-    return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(account)}`);
+  /** A member's computers, for the admin who chooses which one takes a host role: the one they joined from first. */
+  computers(org: string, member: string): Promise<OrgComputer[]> {
+    return this.api.get<OrgComputer[]>(`/api/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(member)}/computers`);
   }
 
   leave(org: string): Promise<void> {
@@ -499,16 +648,21 @@ export class TeamsApi {
     return this.api.get<JoinRequest[]>(`/api/orgs/${encodeURIComponent(org)}/join-requests`);
   }
 
-  decide(request: string, approve: boolean): Promise<void> {
-    return this.api.post<void>(`/api/org-join-requests/${encodeURIComponent(request)}/decision`, { approve });
+  /** Declines a request to join. Admitting someone is a team action the person confirms in the desktop app. */
+  denyJoin(request: string): Promise<void> {
+    return this.api.post<void>(`/api/org-join-requests/${encodeURIComponent(request)}/decision`, { approve: false });
   }
 
   invitations(): Promise<OrgInvitation[]> {
     return this.api.get<OrgInvitation[]>('/api/org-invitations');
   }
 
-  acceptInvitation(id: string): Promise<Org> {
-    return this.api.post<Org>(`/api/org-invitations/${encodeURIComponent(id)}/acceptance`);
+  /**
+   * Accepts an invitation to `org` after the person looked at who administers it: `genesis` is what the
+   * first-contact view showed. An admin's computer then completes the join.
+   */
+  acceptInvitation(id: string, org: string, genesis: string): Promise<Org> {
+    return this.api.post<Org>(`/api/org-invitations/${encodeURIComponent(id)}/acceptance`, { org, genesis });
   }
 
   declineInvitation(id: string): Promise<void> {
@@ -523,14 +677,28 @@ export class TeamsApi {
     return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}`);
   }
 
-  setTeamMember(org: string, team: string, account: string, role: 'admin' | 'member'): Promise<void> {
+  setTeamMember(org: string, team: string, member: string, role: 'admin' | 'member'): Promise<void> {
     return this.api.put<void>(`/api/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/members/`
-      + encodeURIComponent(account), { role });
+      + encodeURIComponent(member), { role });
   }
 
-  removeTeamMember(org: string, team: string, account: string): Promise<void> {
+  removeTeamMember(org: string, team: string, member: string): Promise<void> {
     return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/members/`
-      + encodeURIComponent(account));
+      + encodeURIComponent(member));
+  }
+
+  /** The organization's history as this computer verified it, newest first. */
+  history(org: string): Promise<OrgHistoryEntry[]> {
+    return this.api.get<OrgHistoryEntry[]>(`/api/orgs/${encodeURIComponent(org)}/history`);
+  }
+
+  /** The changes to the admins that wait for signatures. Signing one is a team action. */
+  proposals(org: string): Promise<OrgProposal[]> {
+    return this.api.get<OrgProposal[]>(`/api/orgs/${encodeURIComponent(org)}/proposals`);
+  }
+
+  withdrawProposal(org: string, proposal: string): Promise<void> {
+    return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/proposals/${encodeURIComponent(proposal)}`);
   }
 
   shares(): Promise<Share[]> {
@@ -633,14 +801,12 @@ export class TeamsApi {
     return this.api.get<OrgProxy[]>(`/api/orgs/${encodeURIComponent(org)}/proxies`);
   }
 
-  /** Asks a member to host (roles `relay` and `serve`) for the organization, or for `team`. */
-  designate(org: string, account: string, roles: readonly string[], team: string | null = null): Promise<void> {
-    return this.api.put<void>(`/api/orgs/${encodeURIComponent(org)}/proxies/${encodeURIComponent(account)}`,
-      { roles, team, until: null });
-  }
-
-  withdrawProxy(org: string, account: string): Promise<void> {
-    return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/proxies/${encodeURIComponent(account)}`);
+  /**
+   * Ends a member's host or relay role: an admin's, or the member's own from a computer the history names for them.
+   * Making someone a host is a team action the person confirms in the desktop app.
+   */
+  withdrawProxy(org: string, member: string): Promise<void> {
+    return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/proxies/${encodeURIComponent(member)}`);
   }
 
   proxyRoles(): Promise<ProxyRole[]> {

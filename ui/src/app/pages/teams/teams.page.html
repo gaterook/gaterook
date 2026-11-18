@@ -123,6 +123,39 @@
     </div>
   }
 
+  @for (o of troubled(); track o.id) {
+    <!-- A history this computer no longer trusts (it forked, holds a change no rule allows, or showed a change long
+         after its deadline): this computer serves and uses nothing of that organization, and says so here and on
+         each of its shares. role="alert": it stops work. -->
+    <div class="gw-alert gw-alert--danger" role="alert">
+      <svg lucideIcon="shield-alert" class="gw-icon gw-alert__icon"></svg>
+      <div class="gw-alert__content">
+        <p class="gw-alert__title">{{ problemTitle(o) }}</p>
+        <p class="gw-alert__body">Sharing with {{ o.name }} stopped until this is resolved. This computer keeps the proof: @if (o.key?.problem === 'invalid') {that change and the signed record of it} @else {the signed records that disagree}. Write to {{ support }}.&ngsp;<button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [gwCopy]="support" aria-label="Copy the support address" title="Copy the support address"><span class="gw-btn__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg></span><span class="gw-btn__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg></span></button></p>
+      </div>
+    </div>
+  }
+
+  @for (x of stale(); track x.org.id) {
+    <!-- A history this computer couldn't check for a while: a production share holds after 24 hours without a
+         check, any other after 7 days, and goes on by itself after the next one. -->
+    <div class="gw-alert gw-alert--warning" role="status">
+      <svg lucideIcon="history" class="gw-icon gw-alert__icon"></svg>
+      <div class="gw-alert__content">
+        @if (x.at; as at) {
+          <p class="gw-alert__title">{{ x.org.name }}'s history was last checked <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at, false)">{{ checkedWhen(at) }}</time></p>
+          <p class="gw-alert__body">This computer hasn't reached GateRook's team service since then, so it can't tell who was removed meanwhile.@if (x.held) {&ngsp;{{ x.held }}}@if (x.runs) {&ngsp;{{ x.runs }}}</p>
+        } @else {
+          <p class="gw-alert__title">{{ x.org.name }}'s history hasn't been checked yet</p>
+          <p class="gw-alert__body">This computer hasn't reached GateRook's team service for it, so it can't tell who is in {{ x.org.name }} now.@if (x.held) {&ngsp;{{ x.held }}}</p>
+        }
+      </div>
+      <div class="gw-alert__actions">
+        <button class="gw-btn gw-btn--sm" type="button" [attr.aria-busy]="busy() === 'check' ? 'true' : null" [attr.aria-disabled]="busy() ? 'true' : null" (click)="checkNow(x.org)">@if (busy() === 'check') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="refresh-cw" class="gw-icon gw-icon--sm"></svg>}Check now<span class="gw-sr-only">: the history of {{ x.org.name }}</span></button>
+      </div>
+    </div>
+  }
+
   @if (confirmDue(); as by) {
     <!-- Reconfirmation (docs/teams.md §4): the hosts of what is shared with this computer want the identity provider
          to vouch for the person again every so often. -->
@@ -183,7 +216,7 @@
   }
 
   <!-- Everything that waits for the person's decision, from every share and organization, in one place. -->
-  @if (box && (waitingCount() > 0 || unapprovable().length > 0 || brokenOffers().length > 0 || !box.complete)) {
+  @if (box && (waitingCount() > 0 || unapprovable().length > 0 || brokenOffers().length > 0 || joining().length > 0 || hostAsksElsewhere().length > 0 || !box.complete)) {
     <section class="gw-section" aria-labelledby="tm-waiting-title">
       <header class="gw-section__header">
         <h2 class="gw-section__title" id="tm-waiting-title">Waiting for you @if (waitingCount() > 0) {<span class="gw-counter gw-counter--attention">{{ waitingCount() }}</span>}</h2>
@@ -196,6 +229,10 @@
             <div class="gw-alert__content">
               <p class="gw-alert__title">{{ r.name || r.email }} asks to use “{{ r.title }}”</p>
               <p class="gw-alert__body">{{ r.email }}@if (r.organization) { · {{ r.organization }}}@if (r.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>}@if (r.newDevice) {&ngsp;<span class="gw-badge gw-badge--info gw-badge--sm">New device</span>}</p>
+              @if (r.joinsOrg || r.joinsTeam) {
+                <!-- Somebody who isn't in the organization, or in the share's team, yet: approving signs them in. -->
+                <p class="gw-alert__body">@if (r.joinsOrg && r.joinsTeam) {Approving also makes them a member of {{ r.joinsOrg }} and adds them to the team {{ r.joinsTeam }}.} @else if (r.joinsOrg) {Approving also makes them a member of {{ r.joinsOrg }}.} @else {Approving also adds them to the team {{ r.joinsTeam }}.}</p>
+              }
               <p class="gw-alert__body gw-text-caption">Security code <code class="gw-code">{{ r.securityCode }}</code>. Their GateRook shows the same digits: compare them if you didn't expect this request.</p>
             </div>
             <div class="gw-alert__actions">
@@ -243,16 +280,47 @@
             </div>
           </li>
         }
+        @for (p of box.proposals ?? []; track p.id) {
+          <!-- A change to the admins that needs this person's signature. Signing is confirmed like Approve. It can't
+               be declined: it ends when enough admins signed, when a signer withdraws it, or after seven days. -->
+          @let its = orgOf(p.org);
+          <li class="gw-alert gw-alert--warning">
+            <svg lucideIcon="key-round" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">{{ proposalTitle(p) }}</p>
+              <p class="gw-alert__body">@if (p.by) {{{ p.by }} · }{{ p.orgName }}@if (its && its.key) { · Changes to admins need {{ its.key.threshold }} of {{ adminsCountOf(its) }}.}</p>
+              @if (p.expiresAt; as ends) {
+                <p class="gw-alert__body gw-text-caption">Ends <time [attr.datetime]="time.iso(ends)" [attr.title]="time.absolute(ends, false)">{{ time.date(ends) }}</time> unless enough admins sign.</p>
+              }
+            </div>
+            <div class="gw-alert__actions">
+              <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="canConfirm() && !prompting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="signProposal(p.org, p.id)"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg>Sign<span class="gw-sr-only"> the proposal to {{ p.words }} in {{ p.orgName }}</span></button>
+            </div>
+          </li>
+        }
         @for (i of box.invitations; track i.id) {
+          <!-- Join shows who runs the organization first: nothing about it is kept here before the person says so.
+               Joining gives nothing away, so it isn't confirmed in a prompt. -->
           <li class="gw-alert gw-alert--warning">
             <svg lucideIcon="user-plus" class="gw-icon gw-alert__icon"></svg>
             <div class="gw-alert__content">
               <p class="gw-alert__title">{{ i.invitedBy || 'Someone' }} invites you to {{ i.orgName }}</p>
-              <p class="gw-alert__body">{{ kindLabel(i.kind) }} · you join as {{ i.role === 'admin' ? 'an admin' : 'a client' }}. Its members can share endpoints with you.</p>
+              <p class="gw-alert__body">{{ kindLabel(i.kind) }} · you join as a client. Its members can share endpoints with you.</p>
             </div>
             <div class="gw-alert__actions">
-              <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="join(i)">Join<span class="gw-sr-only"> {{ i.orgName }}</span></button>
+              <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" aria-haspopup="dialog" [attr.aria-disabled]="busy() ? 'true' : null" (click)="startJoin(i, target($event))">Join<span class="gw-sr-only"> {{ i.orgName }}</span></button>
               <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="decline(i)">Decline<span class="gw-sr-only"> the invitation to {{ i.orgName }}</span></button>
+            </div>
+          </li>
+        }
+        @for (j of joining(); track j.org) {
+          <!-- The person accepted: one of the organization's admins' computers completes the join the next time it
+               is online, without asking anyone again. Nothing to decide, so no counter counts it. -->
+          <li class="gw-alert gw-alert--neutral">
+            <svg lucideIcon="hourglass" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">Waiting for an admin's computer</p>
+              <p class="gw-alert__body">You accepted the invitation to {{ j.name }}. You are in as soon as the GateRook of one of its admins is online@if (j.admins.length > 0) {: {{ j.admins.join(' or ') }}}. Nobody has to decide again.</p>
             </div>
           </li>
         }
@@ -264,26 +332,46 @@
               <p class="gw-alert__body">{{ j.email }}</p>
             </div>
             <div class="gw-alert__actions">
-              <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="decideJoin(j, true)">Let them join<span class="gw-sr-only"> {{ j.orgName }}: {{ j.name || j.email }}</span></button>
-              <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="decideJoin(j, false)">Decline<span class="gw-sr-only"> {{ j.name || j.email }} for {{ j.orgName }}</span></button>
+              <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="canConfirm() && !prompting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="letJoin(j)"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg>Let them join<span class="gw-sr-only"> {{ j.orgName }}: {{ j.name || j.email }}</span></button>
+              <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="declineJoin(j)">Decline<span class="gw-sr-only"> {{ j.name || j.email }} for {{ j.orgName }}</span></button>
             </div>
           </li>
         }
         @for (p of box.proxies; track p.org) {
+          <!-- An admin asks this very computer to host: only the computer a request names can accept it. -->
+          @let asks = nameIn(p.org, p.admin) ?? 'An admin';
           <li class="gw-alert gw-alert--warning">
-            <svg lucideIcon="radio-tower" class="gw-icon gw-alert__icon"></svg>
+            <svg [lucideIcon]="p.roles.includes('serve') ? 'server' : 'radio-tower'" class="gw-icon gw-alert__icon"></svg>
             <div class="gw-alert__content">
               @if (p.roles.includes('serve')) {
-                <p class="gw-alert__title">{{ p.admin || 'An admin' }} asks you to host for {{ p.teamName || p.orgName }}</p>
-                <p class="gw-alert__body">This computer holds the credentials admins give and serves them to the team's clients, and passes teammates' encrypted sessions along. Accept on the computer that should hold them. Stop at any time under Account.</p>
+                <p class="gw-alert__title">{{ asks }} asks you to host for {{ p.teamName || p.orgName }}</p>
+                <p class="gw-alert__body">@if (p.admin) {{{ p.admin }} · }A host's computer holds the credentials admins give and serves them to {{ p.teamName || p.orgName }}'s clients, and passes teammates' encrypted sessions along.</p>
               } @else {
-                <p class="gw-alert__title">{{ p.admin || 'An admin' }} asks this computer to {{ roleWords(p.roles) }} for {{ p.orgName }}</p>
-                <p class="gw-alert__body">Teammates' encrypted sessions pass through this computer and its network when they can't reach each other. It can't read them. Stop at any time under Account.</p>
+                <p class="gw-alert__title">{{ asks }} asks this computer to {{ roleWords(p.roles) }} for {{ p.orgName }}</p>
+                <p class="gw-alert__body">@if (p.admin) {{{ p.admin }} · }Teammates' encrypted sessions pass through this computer and its network when they can't reach each other. It can't read them.</p>
               }
+              <p class="gw-alert__body gw-text-caption">They chose this computer for it. Stop at any time under Account.</p>
             </div>
             <div class="gw-alert__actions">
-              <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="canConfirm() && !prompting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="acceptProxy(p)"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg>Accept<span class="gw-sr-only"> {{ p.roles.includes('serve') ? 'hosting' : 'relaying' }} for {{ p.teamName || p.orgName }}</span></button>
-              <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="declineProxy(p)">Decline<span class="gw-sr-only"> {{ p.roles.includes('serve') ? 'hosting' : 'relaying' }} for {{ p.teamName || p.orgName }}</span></button>
+              <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="canConfirm() && !prompting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="acceptHost(p)"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg>Accept<span class="gw-sr-only"> {{ p.roles.includes('serve') ? 'hosting' : 'relaying' }} for {{ p.teamName || p.orgName }}</span></button>
+              <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="declineHost(p.org)">Decline<span class="gw-sr-only"> {{ p.roles.includes('serve') ? 'hosting' : 'relaying' }} for {{ p.teamName || p.orgName }}</span></button>
+            </div>
+          </li>
+        }
+        @for (r of hostAsksElsewhere(); track r.org.id; let n = $index) {
+          <!-- An admin chose another computer of the person for a host role. The request shows on every computer of
+               theirs; only the chosen one accepts, and only one the history names for them declines. -->
+          @let serves = r.role.roles.includes('serve');
+          <li class="gw-alert gw-alert--warning">
+            <svg lucideIcon="server" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">An admin asks you to {{ serves ? 'host' : 'pass sessions along' }} for {{ r.team ?? r.org.name }}</p>
+              <p class="gw-alert__body">@if (r.team) {{{ r.org.name }} · }@if (serves) {A host's computer holds the credentials admins give and serves them to {{ r.team ?? r.org.name }}'s clients.} @else {Teammates' encrypted sessions pass through that computer when they can't reach each other.}</p>
+              <p class="gw-alert__body gw-text-caption" [id]="'tm-host-elsewhere-' + n">They chose @if (r.computer; as computer) {your computer {{ computer }}} @else {another computer of yours}. Accept there: this computer can't take the role.@if (!r.named) { Decline there too, or ask an admin of {{ r.org.name }} to take the request back.}</p>
+            </div>
+            <div class="gw-alert__actions">
+              <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" aria-disabled="true" [attr.aria-describedby]="'tm-host-elsewhere-' + n"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg>Accept<span class="gw-sr-only"> {{ serves ? 'hosting' : 'relaying' }} for {{ r.team ?? r.org.name }}</span></button>
+              <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [attr.aria-disabled]="!r.named || busy() ? 'true' : null" [attr.aria-describedby]="r.named ? null : 'tm-host-elsewhere-' + n" (click)="declineHost(r.org.id)">Decline<span class="gw-sr-only"> {{ serves ? 'hosting' : 'relaying' }} for {{ r.team ?? r.org.name }}</span></button>
             </div>
           </li>
         }
@@ -357,6 +445,7 @@
             @for (s of liveShares(); track s.id; let n = $index) {
               @let status = shareStatus(s);
               @let grants = liveGrants(s);
+              @let hold = shareHold(s);
               <li>
                 <article class="gw-card" [attr.aria-labelledby]="'tm-share-' + n + '-title'">
                   <header class="gw-card__header">
@@ -375,6 +464,25 @@
                     </div>
                   </header>
                   <div class="gw-card__body gw-stack">
+                    @if (hold?.kind === 'problem') {
+                      <!-- A problem with the history of the organization the share is in stops the share. The alert at
+                           the top of the page says what to do; Stop sharing still works. -->
+                      <div class="gw-alert gw-alert--danger gw-alert--compact">
+                        <svg lucideIcon="shield-alert" class="gw-icon gw-alert__icon"></svg>
+                        <div class="gw-alert__content">
+                          <p class="gw-alert__title">{{ problemTitle(hold.org) }}.</p>
+                          <p class="gw-alert__body">Nobody can use this share until that is resolved.</p>
+                        </div>
+                      </div>
+                    } @else if (hold) {
+                      <div class="gw-alert gw-alert--warning gw-alert--compact">
+                        <svg lucideIcon="history" class="gw-icon gw-alert__icon"></svg>
+                        <div class="gw-alert__content">
+                          <p class="gw-alert__title">On hold.</p>
+                          <p class="gw-alert__body">@if (hold.at; as at) {{{ hold.org.name }}'s history was last checked <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at, false)">{{ checkedWhen(at) }}</time>} @else {{{ hold.org.name }}'s history hasn't been checked yet}, and {{ s.env === 'prod' ? 'a production share needs a check within 24 hours' : 'a share needs a check within 7 days' }}.</p>
+                        </div>
+                      </div>
+                    }
                     @if (s.newTools.length > 0) {
                       <div class="gw-alert gw-alert--warning gw-alert--compact">
                         <svg lucideIcon="wrench" class="gw-icon gw-alert__icon"></svg>
@@ -627,6 +735,7 @@
             </div>
           </section>
         } @else if (open(); as o) {
+          @let key = o.key;
           <div class="gw-toolbar">
             <div class="gw-toolbar__start">
               @if (myOrgs().length > 1) {
@@ -645,133 +754,114 @@
             </div>
           </div>
 
-          <!-- Members -->
-          <section class="gw-card gw-card--flush" aria-labelledby="tm-members-title">
-            <header class="gw-card__header">
-              <div class="gw-card__heading">
-                <h2 class="gw-card__title" id="tm-members-title">Members</h2>
-                <p class="gw-card__description" id="tm-members-limit">{{ o.memberCount }} of {{ o.memberLimit }}, invitations included. For more, write to {{ support }}.&ngsp;<button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [gwCopy]="support" aria-label="Copy the support address" title="Copy the support address"><span class="gw-btn__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg></span><span class="gw-btn__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg></span></button></p>
+          @if (!o.followed || !key) {
+            <!-- This computer doesn't follow the organization yet (the person joined it from another computer, or was
+                 let in a moment ago): nothing about it is verified here. They look at who runs it first. -->
+            <div class="gw-alert gw-alert--neutral">
+              <svg lucideIcon="building-2" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content">
+                <p class="gw-alert__title">This computer hasn't checked {{ o.name }} yet</p>
+                <p class="gw-alert__body">Look at who runs it and compare its {{ kindWord(o).toLowerCase() }} code. After that this computer shows {{ o.name }} and takes only changes that continue the history you checked.</p>
               </div>
-              @if (admin()) {
-                <div class="gw-card__actions">
-                  <button class="gw-btn gw-btn--primary gw-btn--sm" type="button" aria-haspopup="dialog" [attr.aria-disabled]="atLimit() ? 'true' : null" [attr.aria-describedby]="atLimit() ? 'tm-members-limit' : null" (click)="startInvite(target($event))"><svg lucideIcon="user-plus" class="gw-icon gw-icon--sm"></svg>Invite people</button>
-                </div>
-              }
-            </header>
-            <div class="gw-card__body">
-              <div class="gw-table-wrap" role="region" aria-labelledby="tm-members-cap" tabindex="0">
-                <table class="gw-table">
-                  <caption class="gw-sr-only" id="tm-members-cap">Members of {{ o.name }}</caption>
-                  <thead><tr><th scope="col">Person</th><th scope="col">Role</th><th scope="col">Teams</th><th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th></tr></thead>
-                  <tbody>
-                    @for (m of o.members; track m.person.id) {
-                      <tr>
-                        <th scope="row"><span class="gw-avatar gw-avatar--sm" aria-hidden="true">{{ initialsOf(m.person.name, m.person.email) }}</span> {{ m.person.name || m.person.email }}@if (m.person.name) {&ngsp;<span class="gw-fg-muted">{{ m.person.email }}</span>}@if (m.person.id === teams.account()?.id) {&ngsp;<span class="gw-badge gw-badge--sm">You</span>}@if (m.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>}@if (m.state && m.state !== 'active') {&ngsp;<span class="gw-badge gw-badge--outline gw-badge--sm">Invited</span>}</th>
-                        <td>
-                          @let host = hostStatus(o, m);
-                          @if (admin() && m.person.id !== teams.account()?.id) {
-                            <select class="gw-select gw-select--sm" [attr.aria-label]="'Role of ' + (m.person.name || m.person.email)" [attr.aria-describedby]="host ? 'tm-member-' + m.person.id + '-host' : null" (change)="setAccess(m, value($event), $any($event.target))">
-                              <option value="admin" [selected]="accessOf(m) === 'admin'">Admin</option>
-                              <option value="host" [selected]="accessOf(m) === 'host'">Host</option>
-                              <option value="client" [selected]="accessOf(m) === 'client'">Client</option>
-                            </select>
-                          } @else {
-                            {{ accessLabel(accessOf(m)) }}
-                          }
-                          @if (host) {
-                            <span class="gw-status" [class.gw-status--success]="host.tone === 'success'" [class.gw-status--warning]="host.tone === 'warning'" [class.gw-status--neutral]="host.tone === 'neutral'" [id]="'tm-member-' + m.person.id + '-host'"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ host.label }}</span></span>
-                          } @else if (relayOnly(m); as r) {
-                            <span class="gw-status gw-status--neutral"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Relays sessions{{ r.state === 'designated' ? ' · not accepted yet' : '' }}</span></span>
-                            @if (admin()) {&ngsp;<button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="withdrawProxy(r)">Withdraw<span class="gw-sr-only"> relaying of {{ m.person.name || m.person.email }}</span></button>}
-                          }
-                        </td>
-                        <td>@for (t of memberTeams(o, m); track t.id) {<span class="gw-badge gw-badge--outline gw-badge--sm">{{ t.name }}</span>&ngsp;} @empty {<span class="gw-fg-muted">None</span>}</td>
-                        <td class="gw-table__cell--actions">
-                          @if (admin() && m.person.id !== teams.account()?.id) {
-                            <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" aria-haspopup="dialog" (click)="askRemoveMember(m, $event)">Remove<span class="gw-sr-only"> {{ m.person.name || m.person.email }}</span></button>
-                          }
-                        </td>
-                      </tr>
-                    }
-                  </tbody>
-                </table>
+              <div class="gw-alert__actions">
+                <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" aria-haspopup="dialog" [attr.aria-disabled]="busy() ? 'true' : null" (click)="startFollow(o, target($event))">Check {{ o.name }}</button>
               </div>
             </div>
-            <footer class="gw-card__footer">
-              <!-- The three roles. Choosing Host asks the member to accept on the computer
-                   that should hold the credentials; choosing a team's host happens in its Host cell below. -->
-              <dl class="gw-kv gw-kv--dense" aria-label="Roles">
-                <div class="gw-kv__row"><dt class="gw-kv__key">Admin</dt><dd class="gw-kv__value">Manages {{ o.name }}: people, teams and policy. Gives hosts the credentials they serve.</dd></div>
-                <div class="gw-kv__row"><dt class="gw-kv__key">Host</dt><dd class="gw-kv__value">Their GateRook holds what admins give and serves it to their team's clients. Can share their own endpoints, and passes teammates' encrypted sessions along when two of them can't reach each other.</dd></div>
-                <div class="gw-kv__row"><dt class="gw-kv__key">Client</dt><dd class="gw-kv__value">Uses shared endpoints through a host. Never holds credentials.</dd></div>
-              </dl>
-            </footer>
-          </section>
-
-          <!-- Teams of the organization -->
-          <section class="gw-card gw-card--flush" aria-labelledby="tm-teams-title">
-            <header class="gw-card__header">
-              <div class="gw-card__heading">
-                <h2 class="gw-card__title" id="tm-teams-title">Teams</h2>
-                <p class="gw-card__description">A team works through its host: what an admin shares with the team, its host serves to the team's clients.</p>
+          } @else {
+            @if (key.problem) {
+              <!-- The history is no longer trusted here: nothing is signed from this computer until that is resolved.
+                   Every control below that changes the organization is unavailable and described by this line. -->
+              <div class="gw-alert gw-alert--danger gw-alert--compact">
+                <svg lucideIcon="shield-alert" class="gw-icon gw-alert__icon"></svg>
+                <div class="gw-alert__content">
+                  <p class="gw-alert__title">{{ problemTitle(o) }}.</p>
+                  <p class="gw-alert__body" id="tm-people-problem">Nothing in {{ o.name }} can be changed from this computer until that is resolved.</p>
+                </div>
               </div>
-              @if (admin()) {
-                <div class="gw-card__actions"><button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="startTeam(target($event))"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>New team</button></div>
-              }
-            </header>
-            <div class="gw-card__body">
-              @if (o.teams.length > 0) {
-                <div class="gw-table-wrap" role="region" aria-labelledby="tm-teams-cap" tabindex="0">
+            } @else if (admin() && !key.signsHere) {
+              <!-- The history names another computer of the person as the one that signs for them as an admin, so
+                   nothing an admin signs can be done here. Every such control below is unavailable (buttons
+                   aria-disabled, selects and switches natively disabled) and described by this note. The recovery
+                   code brings this computer in. Reading, copying and creating another company or group stay. -->
+              <div class="gw-alert gw-alert--neutral">
+                <svg lucideIcon="monitor" class="gw-icon gw-alert__icon"></svg>
+                <div class="gw-alert__content">
+                  <p class="gw-alert__title">This computer can't change {{ o.name }}</p>
+                  <p class="gw-alert__body" id="tm-other-computer-reason">{{ o.name }}'s history names {{ namedElsewhere() ?? 'another computer of yours' }}: what you change as an admin is signed there. Make changes on that computer@if (key.recovery) {, or bring this one in with {{ o.name }}'s recovery code}.</p>
+                </div>
+                @if (key.recovery) {
+                  <div class="gw-alert__actions">
+                    <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" [attr.aria-disabled]="canConfirm() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="startRecover(target($event))"><svg lucideIcon="user-round-key" class="gw-icon gw-icon--sm"></svg>Recover admin access</button>
+                  </div>
+                }
+              </div>
+            }
+
+            <!-- Members -->
+            <section class="gw-card gw-card--flush" aria-labelledby="tm-members-title">
+              <header class="gw-card__header">
+                <div class="gw-card__heading">
+                  <h2 class="gw-card__title" id="tm-members-title">Members</h2>
+                  <p class="gw-card__description" id="tm-members-limit">@if (o.memberLimit > 0) {{{ o.memberCount }} of {{ o.memberLimit }}, invitations included. For more, write to {{ support }}.} @else {{{ o.memberCount }}, invitations included. Questions go to {{ support }}.}&ngsp;<button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [gwCopy]="support" aria-label="Copy the support address" title="Copy the support address"><span class="gw-btn__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg></span><span class="gw-btn__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg></span></button></p>
+                </div>
+                @if (admin()) {
+                  <div class="gw-card__actions">
+                    <button class="gw-btn gw-btn--primary gw-btn--sm" type="button" aria-haspopup="dialog" [attr.aria-disabled]="atLimit() || adminOff() ? 'true' : null" [attr.aria-describedby]="atLimit() ? 'tm-members-limit' : adminOff()" (click)="startInvite(target($event))"><svg lucideIcon="user-plus" class="gw-icon gw-icon--sm"></svg>Invite people</button>
+                  </div>
+                }
+              </header>
+              <div class="gw-card__body">
+                <div class="gw-table-wrap" role="region" aria-labelledby="tm-members-cap" tabindex="0">
                   <table class="gw-table">
-                    <caption class="gw-sr-only" id="tm-teams-cap">Teams of {{ o.name }}</caption>
-                    <thead><tr><th scope="col">Team</th><th scope="col">Host</th><th scope="col">Members</th><th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th></tr></thead>
+                    <caption class="gw-sr-only" id="tm-members-cap">Members of {{ o.name }}</caption>
+                    <thead><tr><th scope="col">Person</th><th scope="col">Role</th><th scope="col">Teams</th><th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th></tr></thead>
                     <tbody>
-                      @for (t of o.teams; track t.id) {
+                      @for (m of o.members; track m.person.id; let n = $index) {
+                        @let host = hostStatus(o, m);
+                        @let mine = m.person.id === me();
                         <tr>
-                          <th scope="row">{{ t.name }}</th>
+                          <th scope="row"><span class="gw-avatar gw-avatar--sm" aria-hidden="true">{{ initialsOf(m.person.name, m.person.email) }}</span> {{ m.person.name || m.person.email }}@if (m.person.name && m.person.name !== m.person.email) {&ngsp;<span class="gw-fg-muted">{{ m.person.email }}</span>}@if (mine) {&ngsp;<span class="gw-badge gw-badge--sm">You</span>}@if (m.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>}</th>
                           <td>
-                            @let h = teamHost(t);
-                            @if (h) {
-                              @let st = hostState(h, t);
-                              <span class="gw-avatar gw-avatar--sm" aria-hidden="true">{{ initialsOf(h.name, h.email) }}</span> {{ h.name || h.email }}&ngsp;<span class="gw-status" [class.gw-status--success]="st.tone === 'success'" [class.gw-status--warning]="st.tone === 'warning'" [class.gw-status--neutral]="st.tone === 'neutral'"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ st.label }}</span></span>
-                            } @else if (admin() && hostCandidates(t).length > 0) {
-                              <div class="gw-menu-host">
-                                <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="menu" [gwMenuTrigger]="chooseHostMenu">Choose a host<span class="gw-sr-only"> for {{ t.name }}</span></button>
-                                <div class="gw-menu" gwMenu #chooseHostMenu="gwMenu" [id]="'tm-team-' + t.id + '-host'" role="menu" [attr.aria-label]="'Members who could host ' + t.name" hidden>
-                                  @for (m of hostCandidates(t); track m.person.id) {
-                                    <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="chooseHost(t, m.person.id)"><span class="gw-menu__label">{{ m.person.name || m.person.email }}</span></button>
-                                  }
-                                </div>
-                              </div>
-                            } @else {
-                              <span class="gw-fg-muted">No host yet</span>
+                            <div class="gw-stack gw-stack--sm">
+                              @if (admin() && !mine) {
+                                <!-- Admin, or taking it away, is a change to the admins; Host asks which of their computers
+                                     takes the role; a host becomes a client at once. In a browser tab only that last
+                                     choice stays, since the others are confirmed in the desktop app. -->
+                                <select class="gw-select gw-select--sm" [attr.aria-label]="'Role of ' + (m.person.name || m.person.email)" [attr.aria-describedby]="ids(host && 'tm-member-' + n + '-host', adminOff() ?? (canConfirm() ? null : 'tm-desktop-only'))" [disabled]="!!adminOff()" (change)="setAccess(m, value($event), $any($event.target))">
+                                  <option value="admin" [selected]="accessOf(m) === 'admin'" [disabled]="roleChoiceOff(m, 'admin')">Admin</option>
+                                  <option value="host" [selected]="accessOf(m) === 'host'" [disabled]="roleChoiceOff(m, 'host')">Host</option>
+                                  <option value="client" [selected]="accessOf(m) === 'client'" [disabled]="roleChoiceOff(m, 'client')">Client</option>
+                                </select>
+                              } @else {
+                                <span>{{ accessLabel(accessOf(m)) }}</span>
+                              }
+                              @if (host) {
+                                <span class="gw-status" [class.gw-status--success]="host.tone === 'success'" [class.gw-status--warning]="host.tone === 'warning'" [class.gw-status--neutral]="host.tone === 'neutral'" [id]="'tm-member-' + n + '-host'"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ host.label }}</span></span>
+                              } @else if (relayOnly(m); as r) {
+                                <span><span class="gw-status gw-status--neutral"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Relays sessions{{ r.state === 'designated' ? ' · not accepted yet' : '' }}</span></span>@if (admin()) {&ngsp;<button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-disabled]="adminOff() || busy() ? 'true' : null" [attr.aria-describedby]="adminOff()" (click)="withdrawRole(r)">Withdraw<span class="gw-sr-only"> relaying of {{ m.person.name || m.person.email }}</span></button>}</span>
+                              }
+                            </div>
+                          </td>
+                          <td>@for (t of memberTeams(o, m); track t.id) {<span class="gw-badge gw-badge--outline gw-badge--sm">{{ t.name }}</span>&ngsp;} @empty {<span class="gw-fg-muted">None</span>}</td>
+                          <td class="gw-table__cell--actions">
+                            @if (admin() && !mine) {
+                              <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" aria-haspopup="dialog" [attr.aria-disabled]="adminOff() ? 'true' : null" [attr.aria-describedby]="adminOff()" (click)="askRemoveMember(m, $event)">Remove<span class="gw-sr-only"> {{ m.person.name || m.person.email }}</span></button>
                             }
                           </td>
-                          <td>
-                            @if (t.members.length > 0) {
-                              <ul class="gw-tag-list" [attr.aria-label]="'Members of ' + t.name">
-                                @for (m of t.members; track m.person.id) {
-                                  <li class="gw-tag"><span class="gw-tag__label">{{ m.person.name || m.person.email }}</span>@if (admin()) {<button class="gw-tag__remove" type="button" [attr.aria-label]="'Remove ' + (m.person.name || m.person.email) + ' from ' + t.name" (click)="removeFromTeam(t, m.person.id)"><svg lucideIcon="x" class="gw-icon"></svg></button>}</li>
-                                }
-                              </ul>
-                            } @else {
-                              <span class="gw-fg-muted">Nobody yet</span>
-                            }
-                          </td>
+                        </tr>
+                      }
+                      @for (w of o.invitations; track w.id) {
+                        <!-- An invitation that waits: who was invited, by whom and until when, the team it names, and
+                             Withdraw, which applies at once. It holds a place of the member limit until it is answered,
+                             withdrawn or over. -->
+                        @let team = invitationTeam(o, w);
+                        <tr>
+                          <th scope="row"><span class="gw-avatar gw-avatar--sm" aria-hidden="true">{{ initialsOf(null, w.address) }}</span> {{ w.address }}&ngsp;<span class="gw-badge gw-badge--outline gw-badge--sm">Invited</span>@if (w.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>}</th>
+                          <td><span class="gw-fg-muted">By {{ invitedBy(o, w) }} · until <time [attr.datetime]="time.iso(w.until)" [attr.title]="time.absolute(w.until, false)">{{ time.date(w.until) }}</time></span></td>
+                          <td>@if (team) {<span class="gw-badge gw-badge--outline gw-badge--sm">{{ team }}</span>} @else {<span class="gw-fg-muted">None</span>}</td>
                           <td class="gw-table__cell--actions">
                             @if (admin()) {
-                              @let rest = outsiders(t, o);
-                              @if (rest.length > 0) {
-                                <div class="gw-menu-host">
-                                  <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="menu" [gwMenuTrigger]="addMember"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add member<span class="gw-sr-only"> to {{ t.name }}</span></button>
-                                  <div class="gw-menu gw-menu--right" gwMenu #addMember="gwMenu" [id]="'tm-team-' + t.id + '-add'" role="menu" [attr.aria-label]="'Members to add to ' + t.name" hidden>
-                                    @for (m of rest; track m.person.id) {
-                                      <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="addToTeam(t, m.person.id)"><span class="gw-menu__label">{{ m.person.name || m.person.email }}</span></button>
-                                    }
-                                  </div>
-                                </div>
-                              }
-                              <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" aria-haspopup="dialog" (click)="askDeleteTeam(t, $event)">Delete<span class="gw-sr-only"> team {{ t.name }}</span></button>
+                              <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-disabled]="adminOff() || busy() ? 'true' : null" [attr.aria-describedby]="adminOff()" (click)="withdrawInvitation(w)">Withdraw<span class="gw-sr-only"> the invitation of {{ w.address }}</span></button>
                             }
                           </td>
                         </tr>
@@ -779,55 +869,343 @@
                     </tbody>
                   </table>
                 </div>
-              } @else {
-                <div class="gw-empty gw-empty--compact">
-                  <span class="gw-empty__icon"><svg lucideIcon="users" class="gw-icon"></svg></span>
-                  <p class="gw-empty__title">No teams</p>
-                  <p class="gw-empty__text">Without teams, a share goes to the people you name from all of {{ o.name }}.</p>
-                </div>
-              }
-            </div>
-          </section>
+              </div>
+              <footer class="gw-card__footer">
+                <!-- The three roles. Choosing Host asks which of the member's computers takes the role and then asks
+                     the member to accept on that computer; choosing a team's host happens in its Host cell below.
+                     Choosing Admin, or taking it away, is a change to the admins: it needs as many admins as the
+                     key's card says, and waits there as a proposal when that is more than one. -->
+                <dl class="gw-kv gw-kv--dense" aria-label="Roles">
+                  <div class="gw-kv__row"><dt class="gw-kv__key">Admin</dt><dd class="gw-kv__value">Manages {{ o.name }}: people, teams and policy. Gives hosts the credentials they serve.</dd></div>
+                  <div class="gw-kv__row"><dt class="gw-kv__key">Host</dt><dd class="gw-kv__value">Their GateRook holds what admins give and serves it to their team's clients. Can share their own endpoints, and passes teammates' encrypted sessions along when two of them can't reach each other.</dd></div>
+                  <div class="gw-kv__row"><dt class="gw-kv__key">Client</dt><dd class="gw-kv__value">Uses shared endpoints through a host. Never holds credentials.</dd></div>
+                </dl>
+              </footer>
+            </section>
 
-          @if (o.kind === 'company') {
-            <section class="gw-card" aria-labelledby="tm-domains-title">
+            <!-- Teams of the organization -->
+            <section class="gw-card gw-card--flush" aria-labelledby="tm-teams-title">
               <header class="gw-card__header">
                 <div class="gw-card__heading">
-                  <h2 class="gw-card__title" id="tm-domains-title">Who counts as internal</h2>
-                  <p class="gw-card__description">People who sign in with these work domains or Microsoft tenants. Everyone else is marked External wherever they appear.</p>
+                  <h2 class="gw-card__title" id="tm-teams-title">Teams</h2>
+                  <p class="gw-card__description">A team works through its host: what an admin shares with the team, its host serves to the team's clients.</p>
                 </div>
                 @if (admin()) {
-                  <div class="gw-card__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="bindSource(o)"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add my account's domain</button></div>
+                  <div class="gw-card__actions"><button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" [attr.aria-disabled]="adminOff() ? 'true' : null" [attr.aria-describedby]="adminOff()" (click)="startTeam(target($event))"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>New team</button></div>
                 }
               </header>
-              <div class="gw-card__body gw-stack">
-                @if (o.sources.length > 0) {
-                  <ul class="gw-tag-list" aria-label="Work domains and tenants">
-                    @for (src of o.sources; track src.id) {<li class="gw-tag gw-tag--mono"><span class="gw-tag__label">{{ src.domain ?? src.tenant }}</span></li>}
-                  </ul>
+              <div class="gw-card__body">
+                @if (o.teams.length > 0) {
+                  <div class="gw-table-wrap" role="region" aria-labelledby="tm-teams-cap" tabindex="0">
+                    <table class="gw-table">
+                      <caption class="gw-sr-only" id="tm-teams-cap">Teams of {{ o.name }}</caption>
+                      <thead><tr><th scope="col">Team</th><th scope="col">Host</th><th scope="col">Members</th><th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th></tr></thead>
+                      <tbody>
+                        @for (t of o.teams; track t.id) {
+                          <tr>
+                            <th scope="row">{{ t.name }}</th>
+                            <td>
+                              @let h = teamHost(t);
+                              @if (h) {
+                                @let st = hostState(h, t);
+                                <span class="gw-avatar gw-avatar--sm" aria-hidden="true">{{ initialsOf(hostName(h), h.email) }}</span> {{ hostName(h) }}&ngsp;<span class="gw-status" [class.gw-status--success]="st.tone === 'success'" [class.gw-status--warning]="st.tone === 'warning'" [class.gw-status--neutral]="st.tone === 'neutral'"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ st.label }}</span></span>
+                              } @else if (admin() && hostCandidates(t).length > 0) {
+                                <!-- Choosing a member opens the dialog that asks which of their computers hosts the team. -->
+                                <div class="gw-menu-host">
+                                  <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="menu" [attr.aria-disabled]="confirmOff() ? 'true' : null" [attr.aria-describedby]="confirmOff()" [gwMenuTrigger]="chooseHostMenu">Choose a host<span class="gw-sr-only"> for {{ t.name }}</span></button>
+                                  <div class="gw-menu" gwMenu #chooseHostMenu="gwMenu" [id]="'tm-team-' + t.id + '-host'" role="menu" [attr.aria-label]="'Members who could host ' + t.name" hidden>
+                                    @for (m of hostCandidates(t); track m.person.id) {
+                                      <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" (click)="startHost(m.person, t, target($event))"><span class="gw-menu__label">{{ m.person.name || m.person.email }}</span></button>
+                                    }
+                                  </div>
+                                </div>
+                              } @else {
+                                <span class="gw-fg-muted">No host yet</span>
+                              }
+                            </td>
+                            <td>
+                              @if (t.members.length > 0) {
+                                <ul class="gw-tag-list" [attr.aria-label]="'Members of ' + t.name">
+                                  @for (m of t.members; track m.person.id) {
+                                    <li class="gw-tag"><span class="gw-tag__label">{{ m.person.name || m.person.email }}</span>@if (admin()) {<button class="gw-tag__remove" type="button" [attr.aria-label]="'Remove ' + (m.person.name || m.person.email) + ' from ' + t.name" [attr.aria-disabled]="adminOff() ? 'true' : null" [attr.aria-describedby]="adminOff()" (click)="removeFromTeam(t, m.person.id)"><svg lucideIcon="x" class="gw-icon"></svg></button>}</li>
+                                  }
+                                </ul>
+                              } @else {
+                                <span class="gw-fg-muted">Nobody yet</span>
+                              }
+                            </td>
+                            <td class="gw-table__cell--actions">
+                              @if (admin()) {
+                                @let rest = outsiders(t, o);
+                                @if (rest.length > 0) {
+                                  <div class="gw-menu-host">
+                                    <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="menu" [attr.aria-disabled]="adminOff() ? 'true' : null" [attr.aria-describedby]="adminOff()" [gwMenuTrigger]="addMember"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add member<span class="gw-sr-only"> to {{ t.name }}</span></button>
+                                    <div class="gw-menu gw-menu--right" gwMenu #addMember="gwMenu" [id]="'tm-team-' + t.id + '-add'" role="menu" [attr.aria-label]="'Members to add to ' + t.name" hidden>
+                                      @for (m of rest; track m.person.id) {
+                                        <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="addToTeam(t, m.person.id)"><span class="gw-menu__label">{{ m.person.name || m.person.email }}</span></button>
+                                      }
+                                    </div>
+                                  </div>
+                                }
+                                <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" aria-haspopup="dialog" [attr.aria-disabled]="adminOff() ? 'true' : null" [attr.aria-describedby]="adminOff()" (click)="askDeleteTeam(t, $event)">Delete<span class="gw-sr-only"> team {{ t.name }}</span></button>
+                              }
+                            </td>
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  </div>
                 } @else {
-                  <p class="gw-text-small gw-fg-muted">No domain yet: nobody counts as internal.</p>
-                }
-                @if (admin()) {
-                  <div class="gw-switch">
-                    <input class="gw-switch__input" type="checkbox" role="switch" id="tm-external" [checked]="o.allowExternal" aria-describedby="tm-external-hint" (change)="setExternal(o, checked($event), $any($event.target))">
-                    <span class="gw-switch__control" aria-hidden="true"></span>
-                    <label class="gw-switch__label" for="tm-external">Allow external members</label>
-                    <p class="gw-switch__hint" id="tm-external-hint">Admins may invite addresses outside these domains. Production endpoints are never shared with them.</p>
+                  <div class="gw-empty gw-empty--compact">
+                    <span class="gw-empty__icon"><svg lucideIcon="users" class="gw-icon"></svg></span>
+                    <p class="gw-empty__title">No teams</p>
+                    <p class="gw-empty__text">Without teams, a share goes to the people you name from all of {{ o.name }}.</p>
                   </div>
                 }
               </div>
             </section>
-          }
 
-          <div class="gw-toolbar">
-            <div class="gw-toolbar__start">
-              @if (admin()) {
-                <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" (click)="askDeleteOrg(o, $event)"><svg lucideIcon="trash-2" class="gw-icon"></svg> Delete {{ o.name }}</button>
-              }
-              <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" (click)="askLeave(o, $event)"><svg lucideIcon="log-out" class="gw-icon"></svg> Leave {{ o.name }}</button>
+            @if (o.kind === 'company') {
+              <section class="gw-card" aria-labelledby="tm-domains-title">
+                <header class="gw-card__header">
+                  <div class="gw-card__heading">
+                    <h2 class="gw-card__title" id="tm-domains-title">Who counts as internal</h2>
+                    <p class="gw-card__description">People who sign in with these work domains or Microsoft tenants. Everyone else is marked External wherever they appear.</p>
+                  </div>
+                  @if (admin()) {
+                    <div class="gw-card__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="adminOff() || busy() ? 'true' : null" [attr.aria-describedby]="adminOff()" (click)="bindSource(o)"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add my account's domain</button></div>
+                  }
+                </header>
+                <div class="gw-card__body gw-stack">
+                  @if (o.sources.length > 0) {
+                    <ul class="gw-tag-list" aria-label="Work domains and tenants">
+                      @for (src of o.sources; track src.id) {<li class="gw-tag gw-tag--mono"><span class="gw-tag__label">{{ src.domain ?? src.tenant }}</span></li>}
+                    </ul>
+                  } @else {
+                    <p class="gw-text-small gw-fg-muted">No domain yet: nobody counts as internal.</p>
+                  }
+                  @if (admin()) {
+                    <div class="gw-switch">
+                      <input class="gw-switch__input" type="checkbox" role="switch" id="tm-external" [checked]="o.allowExternal" [disabled]="!!adminOff()" [attr.aria-describedby]="ids('tm-external-hint', adminOff())" (change)="setExternal(o, checked($event), $any($event.target))">
+                      <span class="gw-switch__control" aria-hidden="true"></span>
+                      <label class="gw-switch__label" for="tm-external">Allow external members</label>
+                      <p class="gw-switch__hint" id="tm-external-hint">Admins may invite addresses outside these domains. Production endpoints are never shared with them.</p>
+                    </div>
+                  }
+                </div>
+              </section>
+            }
+
+            @if (admin()) {
+              <!-- ───────── The key (admins only) ─────────
+                   Who administers the organization and from which computers. A change to it counts only when the
+                   person who may make it signed it on a computer its history names. The card shows the company code,
+                   the same digits for everyone; the admins with the computers that sign for them; how many of them a
+                   change to the admins takes; the recovery code's state; and the changes to admins that wait for
+                   signatures. Changing the admins, that number or the recovery code is confirmed in the prompt, and
+                   with a number above 1 it becomes a proposal the other admins sign. -->
+              <section class="gw-card" id="company-key" aria-labelledby="tm-key-title">
+                <header class="gw-card__header">
+                  <div class="gw-card__heading">
+                    <h2 class="gw-card__title" id="tm-key-title">{{ kindWord(o) }} key</h2>
+                    <p class="gw-card__description">{{ o.name }}'s admins and the computers they sign with. A change to {{ o.name }} counts only when the person who may make it signed it: GateRook's servers keep the history and can't change {{ o.name }} themselves.</p>
+                  </div>
+                </header>
+                <div class="gw-card__body gw-stack">
+                  <div class="gw-grid gw-grid--2">
+                    <div class="gw-field">
+                      <p class="gw-field__label" id="tm-key-code-label">{{ kindWord(o) }} code</p>
+                      <!-- Digits to read aloud: an inline chip that wraps, never a one-line field that could cut them off. -->
+                      <div role="group" aria-labelledby="tm-key-code-label" aria-describedby="tm-key-code-hint">
+                        <code class="gw-code" id="tm-key-code">{{ key.companyCode }}</code>
+                        <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [gwCopy]="key.companyCode" [attr.aria-label]="'Copy the ' + kindWord(o).toLowerCase() + ' code'" [attr.title]="'Copy the ' + kindWord(o).toLowerCase() + ' code'"><span class="gw-btn__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg></span><span class="gw-btn__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg></span></button>
+                      </div>
+                      <p class="gw-field__hint" id="tm-key-code-hint">The same digits on every computer in {{ o.name }}, and shown to people before they join. Read them to each other to be sure you see the same {{ kindWord(o).toLowerCase() }}.</p>
+                    </div>
+                    <div class="gw-field">
+                      <span class="gw-field__label" id="tm-key-recovery-label">Recovery code</span>
+                      <!-- The code itself is never shown again: only that one exists, and since when. Replace makes a
+                           new one, which is shown once right after the prompt; without one, Create does the same. -->
+                      @if (key.recovery) {
+                        <div class="gw-secret" data-state="stored" role="group" aria-labelledby="tm-key-recovery-label" aria-describedby="tm-key-recovery-hint">
+                          <span class="gw-secret__status"><svg lucideIcon="key-round" class="gw-icon"></svg>Created</span>
+                          @if (recoveryAt(); as at) {
+                            <span class="gw-secret__meta"><time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at, false)">{{ time.date(at) }}</time></span>
+                          }
+                          <span class="gw-secret__actions">
+                            <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="dialog" [attr.aria-label]="'Replace the recovery code of ' + o.name" [attr.aria-disabled]="confirmOff() || prompting() ? 'true' : null" [attr.aria-describedby]="confirmOff()" (click)="makeRecoveryCode(o, target($event))">Replace</button>
+                          </span>
+                        </div>
+                      } @else {
+                        <div class="gw-alert gw-alert--warning gw-alert--compact">
+                          <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+                          <div class="gw-alert__content">
+                            <p class="gw-alert__title">None.</p>
+                            <p class="gw-alert__body">If every admin computer is lost, nobody can administer {{ o.name }} again: its shares stop and {{ o.name }} is removed.</p>
+                          </div>
+                          <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" [attr.aria-disabled]="confirmOff() || prompting() ? 'true' : null" [attr.aria-describedby]="confirmOff()" (click)="makeRecoveryCode(o, target($event))">Create<span class="gw-sr-only"> a recovery code for {{ o.name }}</span></button></div>
+                        </div>
+                      }
+                      <p class="gw-field__hint" id="tm-key-recovery-hint">The way back when every admin computer is lost. GateRook shows it once and keeps no copy: it can be replaced, never shown again.</p>
+                    </div>
+                  </div>
+
+                  <div class="gw-stack gw-stack--sm">
+                    <h3 class="gw-text-h3" id="tm-key-admins-title">Admins</h3>
+                    <div class="gw-table-wrap" role="region" aria-labelledby="tm-key-admins-cap" tabindex="0">
+                      <table class="gw-table">
+                        <caption class="gw-sr-only" id="tm-key-admins-cap">Admins of {{ o.name }} and the computers that sign for them</caption>
+                        <thead><tr><th scope="col">Admin</th><th scope="col">Computers that sign for them</th></tr></thead>
+                        <tbody>
+                          @for (a of adminRows(); track a.member) {
+                            <tr>
+                              <th scope="row"><span class="gw-avatar gw-avatar--sm" aria-hidden="true">{{ initialsOf(a.name, a.address) }}</span> {{ a.name }}@if (a.name !== a.address) {&ngsp;<span class="gw-fg-muted">{{ a.address }}</span>}@if (a.me) {&ngsp;<span class="gw-badge gw-badge--sm">You</span>}</th>
+                              <td class="gw-table__cell--wrap">@for (c of a.computers; track c.id; let last = $last) {{{ c.name }}@if (c.here) {&ngsp;<span class="gw-badge gw-badge--brand gw-badge--sm">This computer</span>}@if (!last) {, }}</td>
+                            </tr>
+                          }
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <!-- How many admins a change to the admins takes: one to the number of computers that sign. With
+                         one, there is nothing to choose: the select is natively disabled and the line says why. -->
+                    <div class="gw-toolbar">
+                      <div class="gw-toolbar__start">
+                        <label class="gw-text-small" for="tm-key-need">Changes to admins need</label>
+                        <select class="gw-select gw-select--sm" id="tm-key-need" #need [disabled]="thresholds().length < 2 || !!confirmOff()" [attr.aria-describedby]="ids('tm-key-need-of', 'tm-key-need-hint', thresholds().length < 2 ? null : confirmOff())" (change)="setThreshold(o, value($event), need)">
+                          @for (k of thresholds(); track k) {<option [value]="k" [selected]="k === key.threshold">{{ k }}</option>}
+                        </select>
+                        <span class="gw-text-small" id="tm-key-need-of">of {{ adminsCount() }}</span>
+                      </div>
+                    </div>
+                    <p class="gw-text-caption gw-fg-muted" id="tm-key-need-hint">@if (thresholds().length < 2) {{{ o.name }} has one admin. With two or more, you choose how many of them a change to the admins takes.} @else {As many admins are needed to change this number, to replace the recovery code and to delete {{ o.name }}.@if (adminRows().length < thresholds().length) { Each computer signs by itself: two computers of one admin are two signatures.}}</p>
+                    @if (suggestTwo()) {
+                      <!-- Three admins or more and 1 needed, the setting an organization starts with: the card suggests
+                           2, quietly. Require 2 does what choosing 2 in the select does. -->
+                      <div class="gw-alert gw-alert--neutral gw-alert--compact" id="tm-key-suggest">
+                        <svg lucideIcon="lightbulb" class="gw-icon gw-alert__icon"></svg>
+                        <div class="gw-alert__content">
+                          <p class="gw-alert__title">Consider requiring 2.</p>
+                          <p class="gw-alert__body">{{ o.name }} has {{ adminRows().length }} admins now. With 1 needed, a single lost or stolen admin computer could change who the admins are.</p>
+                        </div>
+                        <div class="gw-alert__actions"><button class="gw-btn gw-btn--link" type="button" [attr.aria-disabled]="confirmOff() || prompting() ? 'true' : null" [attr.aria-describedby]="confirmOff()" (click)="setThreshold(o, '2', need, true)">Require 2<span class="gw-sr-only"> admins for changes to admins</span></button></div>
+                      </div>
+                    }
+                  </div>
+
+                  @if (key.threshold > 1) {
+                    <!-- The changes to admins that wait. Sign for one the person hasn't signed (it also waits at the top
+                         of the page, where Sign is the primary button), Withdraw for one they signed or made. No
+                         proposal can wait while 1 admin is enough, so the block isn't shown then. -->
+                    <div class="gw-stack gw-stack--sm">
+                      <h3 class="gw-text-h3" id="tm-key-proposals-title">Proposals</h3>
+                      @if (proposalRows().length > 0) {
+                        <div class="gw-table-wrap" role="region" aria-labelledby="tm-key-proposals-cap" tabindex="0">
+                          <table class="gw-table gw-table--dense">
+                            <caption class="gw-sr-only" id="tm-key-proposals-cap">Changes to the admins of {{ o.name }} that wait for signatures</caption>
+                            <thead><tr><th scope="col">Proposal</th><th scope="col">Signed</th><th scope="col">Ends</th><th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th></tr></thead>
+                            <tbody>
+                              @for (row of proposalRows(); track row.p.id) {
+                                <tr>
+                                  <th scope="row" class="gw-table__cell--wrap">{{ row.title }}</th>
+                                  <td>{{ row.signed }}</td>
+                                  <td>@if (row.p.expiresAt; as ends) {<time [attr.datetime]="time.iso(ends)" [attr.title]="time.absolute(ends, false)">{{ time.date(ends) }}</time>}</td>
+                                  <td class="gw-table__cell--actions">
+                                    @if (row.p.signedHere || row.mine) {
+                                      <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="withdrawProposal(o, row.p)">Withdraw<span class="gw-sr-only"> your proposal to {{ row.words }}</span></button>
+                                    } @else {
+                                      <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="confirmOff() || prompting() ? 'true' : null" [attr.aria-describedby]="confirmOff()" (click)="signProposal(o.id, row.p.id)"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg>Sign<span class="gw-sr-only"> the proposal to {{ row.words }}</span></button>
+                                    }
+                                  </td>
+                                </tr>
+                              }
+                            </tbody>
+                          </table>
+                        </div>
+                      } @else {
+                        <p class="gw-text-small gw-fg-muted">No change to the admins waits.</p>
+                      }
+                    </div>
+                  }
+                </div>
+              </section>
+            }
+
+            <!-- ───────── History (every member) ─────────
+                 The organization's changes in words, newest first, each with who signed it. Every line is one this
+                 computer verified. The status in the header says when the history was last checked; with a problem
+                 it turns to a warning or to what is wrong, as the alert at the top of the page does. -->
+            <section class="gw-card" id="history" aria-labelledby="tm-history-title">
+              <header class="gw-card__header">
+                <div class="gw-card__heading">
+                  <h2 class="gw-card__title" id="tm-history-title">History</h2>
+                  <p class="gw-card__description">Every change to {{ o.name }}'s people, teams and roles, newest first, with who signed it. This computer checks each signature itself.</p>
+                </div>
+                <div class="gw-card__actions">
+                  @let verified = historyStatus(o);
+                  <span [class]="'gw-status gw-status--' + verified.tone" id="tm-history-status"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ verified.text }}@if (verified.at; as at) {&ngsp;<time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at, false)">{{ checkedWhen(at) }}</time>}</span></span>
+                </div>
+              </header>
+              <div class="gw-card__body">
+                @if (historyFailed(); as failed) {
+                  <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+                    <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+                    <div class="gw-alert__content"><p class="gw-alert__title">The history didn't load.</p><p class="gw-alert__body">{{ failed }}</p></div>
+                  </div>
+                } @else if (!historyRead()) {
+                  <p class="gw-text-small gw-fg-muted" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> Reading the history</p>
+                } @else if (historyLines().length === 0) {
+                  <p class="gw-text-small gw-fg-muted">This computer holds no change of {{ o.name }} that it verified.</p>
+                } @else {
+                  <div class="gw-stack gw-stack--sm">
+                    <div class="gw-table-wrap" role="region" aria-labelledby="tm-history-cap" tabindex="0">
+                      <table class="gw-table">
+                        <caption class="gw-sr-only" id="tm-history-cap">Changes to {{ o.name }}, newest first</caption>
+                        <thead><tr><th scope="col">Time</th><th scope="col">Change</th></tr></thead>
+                        <tbody>
+                          @for (line of historyLines().slice(0, historyShown()); track line.seq) {
+                            <tr>
+                              <td><time [attr.datetime]="time.iso(line.at)" [attr.title]="time.absolute(line.at, false)">{{ time.date(line.at) }}, {{ time.clock(line.at) }}</time></td>
+                              <th scope="row" class="gw-table__cell--wrap">
+                                <div>{{ line.text }}</div>
+                                <div class="gw-text-caption gw-fg-muted"><svg lucideIcon="shield-check" class="gw-icon gw-icon--xs gw-fg-success"></svg> {{ line.signed }} · verified</div>
+                              </th>
+                            </tr>
+                          }
+                        </tbody>
+                      </table>
+                    </div>
+                    @if (historyLines().length > historyShown()) {
+                      <div class="gw-paginator">
+                        @if (historyStart(); as first) {
+                          <p class="gw-paginator__info">Older changes go back to <time [attr.datetime]="time.iso(first.at)" [attr.title]="time.absolute(first.at, false)">{{ time.date(first.at) }}</time>, when {{ first.text }}.</p>
+                        }
+                        <div class="gw-paginator__controls">
+                          <button class="gw-btn gw-btn--sm" type="button" (click)="loadOlder()"><svg lucideIcon="history" class="gw-icon gw-icon--sm"></svg> Load older changes</button>
+                        </div>
+                      </div>
+                    }
+                  </div>
+                }
+              </div>
+            </section>
+
+            <!-- Delete is an admin's, and needs as many admins as a change to the admins. Anyone else gets Leave in
+                 the same place: the person's own act, signed on a computer the history names for them. On any other
+                 computer Leave is unavailable and described by the visible line under it. -->
+            <div class="gw-toolbar">
+              <div class="gw-toolbar__start">
+                @if (admin()) {
+                  <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" [attr.aria-disabled]="confirmOff() || prompting() ? 'true' : null" [attr.aria-describedby]="confirmOff()" (click)="askDeleteOrg(o, $event)"><svg lucideIcon="trash-2" class="gw-icon"></svg> Delete {{ o.name }}</button>
+                } @else {
+                  <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" [attr.aria-disabled]="ownOff() ? 'true' : null" [attr.aria-describedby]="ownOff()" (click)="askLeave(o, $event)"><svg lucideIcon="log-out" class="gw-icon"></svg> Leave {{ o.name }}</button>
+                }
+              </div>
             </div>
-          </div>
+            @if (!admin() && !key.problem && !key.namedHere) {
+              <p class="gw-text-caption gw-fg-muted" id="tm-leave-elsewhere">@if (namedElsewhere(); as named) {Leave from {{ named }}, which {{ o.name }}'s history names for you, or ask an admin to remove you.} @else {Leave from the computer {{ o.name }}'s history names for you, the one you joined it from, or ask an admin to remove you.}</p>
+            }
+          }
         }
       </div>
     </div>
@@ -924,12 +1302,20 @@
             }
           }
 
-          @if (proxyRoles().length > 0) {
+          @if (proxyRoles().length > 0 || hostingElsewhere().length > 0) {
             <section class="gw-card gw-card--flush" aria-labelledby="tm-roles-title">
               <header class="gw-card__header">
                 <div class="gw-card__heading">
                   <h2 class="gw-card__title" id="tm-roles-title">This computer as a host</h2>
-                  <p class="gw-card__description">It holds what admins give and serves it to the team's clients.@if (relayed().length > 0) { Passing {{ relayed().length === 1 ? '1 session' : relayed().length + ' sessions' }} along now; what passes through stays encrypted end to end.}</p>
+                  @if (proxyRoles().length > 0) {
+                    <p class="gw-card__description">It holds what admins give and serves it to the team's clients.@if (relayed().length > 0) { Passing {{ relayed().length === 1 ? '1 session' : relayed().length + ' sessions' }} along now; what passes through stays encrypted end to end.}</p>
+                  }
+                  @if (hostingElsewhere().length > 0) {
+                    <!-- A role another computer of the person holds is listed too, so they see it. Ending a role is the
+                         person's own act, signed on a computer the history names for them: where this one isn't, Stop
+                         hosting is unavailable and described by this line. -->
+                    <p class="gw-card__description" id="tm-roles-elsewhere">@if (proxyRoles().length === 0) {This computer holds no host role. }@for (r of hostingElsewhere(); track r.org.id) {Yours in {{ r.team ? r.team + ' of ' + r.org.name : r.org.name }} is on {{ r.computer ?? 'another computer of yours' }}@if (r.named) {.} @else {: stop hosting there, or ask an admin of {{ r.org.name }} to end the role.}&ngsp;}</p>
+                  }
                 </div>
               </header>
               <div class="gw-card__body">
@@ -944,6 +1330,13 @@
                           <th scope="row">{{ forWhom }}</th>
                           <td>@if (r.state === 'active') {<span class="gw-status gw-status--success"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">@if (!r.roles.includes('serve')) {Relaying when needed} @else if (r.team) {Hosting {{ forWhom }}} @else {Hosting for everyone}</span></span>} @else {<span class="gw-status gw-status--neutral"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Stopped</span></span>}</td>
                           <td class="gw-table__cell--actions">@if (r.state === 'active') {<button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="stopProxy(r)">Stop {{ r.roles.includes('serve') ? 'hosting' : 'relaying' }}<span class="gw-sr-only"> for {{ forWhom }}</span></button>}</td>
+                        </tr>
+                      }
+                      @for (r of hostingElsewhere(); track r.org.id) {
+                        <tr>
+                          <th scope="row">{{ r.team ?? r.org.name }}</th>
+                          <td><span class="gw-status gw-status--neutral"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">On {{ r.computer ?? 'another computer' }}</span></span></td>
+                          <td class="gw-table__cell--actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="!r.named || busy() ? 'true' : null" [attr.aria-describedby]="r.named ? null : 'tm-roles-elsewhere'" (click)="declineHost(r.org.id)">Stop {{ r.role.roles.includes('serve') ? 'hosting' : 'relaying' }}<span class="gw-sr-only"> for {{ r.team ?? r.org.name }}</span></button></td>
                         </tr>
                       }
                     </tbody>
@@ -1181,7 +1574,9 @@
   </form>
 </dialog>
 
-<!-- ═════════════════════════════ New company or group ═════════════════════════════ -->
+<!-- ═════════════════════════════ New company or group ═════════════════════════════
+     Creating is confirmed in the prompt: this computer becomes the first one that signs for the new organization.
+     Its recovery code is shown next, once. -->
 <dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #orgDialog="gwDialog" id="tm-org-new" aria-labelledby="tm-org-new-title" aria-describedby="tm-org-new-desc">
   <form method="dialog" novalidate (submit)="createOrg($event)">
     <header class="gw-dialog__header">
@@ -1213,6 +1608,7 @@
           <label class="gw-field__label" for="tm-org-name">Name</label>
           <input class="gw-input" id="tm-org-name" type="text" maxlength="80" autocomplete="off" autofocus [value]="newOrgName()" (input)="newOrgName.set(value($event))" [placeholder]="newOrgKind() === 'company' ? 'Acme' : 'Checkout migration'">
         </div>
+        <p class="gw-text-small gw-fg-muted">Next, GateRook shows its recovery code, once. Have something to write it down with.</p>
         @if (dialogError(); as err) {
           <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
             <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
@@ -1223,34 +1619,42 @@
     </div>
     <footer class="gw-dialog__footer">
       <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
-      <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'org' ? 'true' : null" [attr.aria-disabled]="!newOrgName().trim() || busy() ? 'true' : null">@if (busy() === 'org') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Create {{ newOrgKind() === 'company' ? 'company' : 'group' }}</button>
+      <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'org' ? 'true' : null" [attr.aria-disabled]="!newOrgName().trim() || busy() || prompting() || !canConfirm() ? 'true' : null" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'">@if (busy() === 'org') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Create {{ newOrgKind() === 'company' ? 'company' : 'group' }}</button>
     </footer>
   </form>
 </dialog>
 
-<!-- ═════════════════════════════ Invite people ═════════════════════════════ -->
+<!-- ═════════════════════════════ Invite people ═════════════════════════════
+     Inviting is confirmed in the prompt: it is the admin's whole say about this person. When they accept, the
+     GateRook of any admin that is online lets them in without asking again. Until then the invitation is a row
+     under Members. -->
 <dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #inviteDialog="gwDialog" id="tm-invite" aria-labelledby="tm-invite-title" aria-describedby="tm-invite-desc">
   <form method="dialog" novalidate (submit)="invite($event)">
+    @let wrong = inviteTried() ? inviteError() : null;
     <header class="gw-dialog__header">
       <span class="gw-icon-tile"><svg lucideIcon="user-plus" class="gw-icon"></svg></span>
       <h2 class="gw-dialog__title" id="tm-invite-title">Invite people to {{ open()?.name }}</h2>
-      <p class="gw-dialog__description" id="tm-invite-desc">@if (open(); as o) {{{ o.memberLimit - o.memberCount }} more can join. }They get an email and join from their GateRook after signing in.</p>
+      <p class="gw-dialog__description" id="tm-invite-desc">@if (open(); as o) {@if (o.memberLimit > 0) {{{ o.memberLimit - o.memberCount }} more can join. }}They get an email and join from their GateRook after signing in.</p>
       <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
     </header>
     <div class="gw-dialog__body">
       <div class="gw-stack">
         <div class="gw-field">
           <label class="gw-field__label" for="tm-invite-people">Email addresses</label>
-          <textarea class="gw-textarea gw-textarea--wrap" id="tm-invite-people" rows="2" spellcheck="false" autocapitalize="off" autofocus placeholder="name@company.com, another@company.com" [value]="inviteText()" aria-describedby="tm-invite-hint" (input)="inviteText.set(value($event))"></textarea>
-          <p class="gw-field__hint" id="tm-invite-hint">Separated by commas or spaces.@if (open()?.kind === 'company' && !open()?.allowExternal) { Only addresses of your company's domains: external members are off.}</p>
+          <textarea class="gw-textarea gw-textarea--wrap" id="tm-invite-people" rows="2" spellcheck="false" autocapitalize="off" autofocus placeholder="name@company.com, another@company.com" [value]="inviteText()" [attr.aria-invalid]="wrong ? 'true' : null" [attr.aria-describedby]="(wrong ? 'tm-invite-err ' : '') + 'tm-invite-hint'" (input)="inviteText.set(value($event))"></textarea>
+          @if (wrong) {<p class="gw-field__error" id="tm-invite-err"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ wrong }}</p>}
+          <p class="gw-field__hint" id="tm-invite-hint">Separated by commas or spaces. They join as clients.@if (open()?.kind === 'company' && !open()?.allowExternal) { Only addresses of your company's domains: external members are off.}</p>
         </div>
-        <div class="gw-field">
-          <label class="gw-field__label" for="tm-invite-role">They join as</label>
-          <select class="gw-select" id="tm-invite-role" (change)="inviteRole.set($any(value($event)))">
-            <option value="member" [selected]="inviteRole() === 'member'">Member: uses what is shared with them, and shares</option>
-            <option value="admin" [selected]="inviteRole() === 'admin'">Admin: also invites and removes people</option>
-          </select>
-        </div>
+        @if (open()?.teams?.length) {
+          <div class="gw-field">
+            <label class="gw-field__label" for="tm-invite-team">Team <span class="gw-field__optional">Optional</span></label>
+            <select class="gw-select" id="tm-invite-team" aria-describedby="tm-invite-team-hint" (change)="inviteTeam.set(value($event))">
+              <option value="" [selected]="!inviteTeam()">No team</option>
+              @for (t of open()?.teams ?? []; track t.id) {<option [value]="t.id" [selected]="t.id === inviteTeam()">{{ t.name }}</option>}
+            </select>
+            <p class="gw-field__hint" id="tm-invite-team-hint">They are added to this team as they join.</p>
+          </div>
+        }
         @if (dialogError(); as err) {
           <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
             <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
@@ -1261,7 +1665,7 @@
     </div>
     <footer class="gw-dialog__footer">
       <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
-      <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'invite' ? 'true' : null" [attr.aria-disabled]="!inviteText().trim() || busy() ? 'true' : null">@if (busy() === 'invite') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Send invitations</button>
+      <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'invite' ? 'true' : null" [attr.aria-disabled]="busy() || prompting() || !canConfirm() ? 'true' : null" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'">@if (busy() === 'invite') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Send invitations</button>
     </footer>
   </form>
 </dialog>
@@ -1414,6 +1818,274 @@
       <footer class="gw-dialog__footer">
         <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
         <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'copy' ? 'true' : null" [attr.aria-disabled]="busy() || !copyPreview() ? 'true' : null">@if (busy() === 'copy') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Add to GateRook</button>
+      </footer>
+    </form>
+  }
+</dialog>
+
+<!-- ═════════════════════════════ First contact: who runs it, before joining ═════════════════════════════
+     Join in an invitation opens it, and so does an organization of the person that this computer doesn't follow yet.
+     It shows the admins as the organization's own first entries name them, each with the address their identity
+     provider confirms, and the company code its admins see under the key. Nothing about the organization is kept
+     on this computer before the person says so. Neither joining nor following gives anything away, so neither is
+     confirmed in the prompt; Cancel has the initial focus. -->
+<dialog class="gw-dialog gw-dialog--md" gwDialog #contactDialog="gwDialog" id="tm-join" [attr.aria-labelledby]="contact() ? 'tm-join-title' : null" [attr.aria-describedby]="contact() ? 'tm-join-desc' : null" (closed)="contact.set(null)">
+  @if (contact(); as c) {
+    <header class="gw-dialog__header">
+      <span class="gw-icon-tile"><svg lucideIcon="building-2" class="gw-icon"></svg></span>
+      <h2 class="gw-dialog__title" id="tm-join-title">{{ c.mode === 'join' ? 'Join ' + c.name + '?' : 'Use ' + c.name + ' on this computer?' }}</h2>
+      <p class="gw-dialog__description" id="tm-join-desc">@if (c.mode === 'join') {Look at who runs it first. You join as a client: its members can share endpoints with you.} @else {Look at who runs it first. From then on this computer takes only changes that continue the history you see here.}</p>
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+    </header>
+    <div class="gw-dialog__body">
+      <div class="gw-stack">
+        @if (contactData(); as d) {
+          @let name = d.name || c.name;
+          <div class="gw-stack gw-stack--sm">
+            <h3 class="gw-text-h3" id="tm-join-admins-title">Admins of {{ name }}</h3>
+            <div class="gw-table-wrap" role="region" aria-labelledby="tm-join-admins-cap" tabindex="0">
+              <table class="gw-table gw-table--dense">
+                <caption class="gw-sr-only" id="tm-join-admins-cap">Admins of {{ name }} and the addresses their identity providers confirm</caption>
+                <thead><tr><th scope="col">Admin</th><th scope="col">Work domain or tenant</th><th scope="col">Confirmed</th></tr></thead>
+                <tbody>
+                  @for (a of d.admins; track a.address) {
+                    <tr>
+                      <th scope="row"><span class="gw-avatar gw-avatar--sm" aria-hidden="true">{{ initialsOf(null, a.address) }}</span> {{ a.address }}@if (externalAdmin(a)) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>}</th>
+                      <td>@if (a.organization) {<span class="gw-mono">{{ a.organization }}</span>} @else {<span class="gw-fg-muted">None</span>}</td>
+                      <td>@if (a.verified) {<span class="gw-status gw-status--success"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">By their identity provider</span></span>} @else {<span class="gw-status gw-status--warning"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Not confirmed now</span></span>}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+            <p class="gw-text-caption gw-fg-muted">An address is what the admin's identity provider confirms about them, never a name they chose.@if (unconfirmedAdmins(d)) { Where it says Not confirmed now, GateRook couldn't check the address with the identity provider just now: it is what {{ name }}'s own history says.}</p>
+          </div>
+          <div class="gw-field">
+            <p class="gw-field__label" id="tm-join-code-label">{{ kindWord(d) }} code</p>
+            <div role="group" aria-labelledby="tm-join-code-label" aria-describedby="tm-join-code-hint">
+              <code class="gw-code" id="tm-join-code">{{ d.companyCode }}</code>
+              <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [gwCopy]="d.companyCode" [attr.aria-label]="'Copy the ' + kindWord(d).toLowerCase() + ' code'" [attr.title]="'Copy the ' + kindWord(d).toLowerCase() + ' code'"><span class="gw-btn__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg></span><span class="gw-btn__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg></span></button>
+            </div>
+            <p class="gw-field__hint" id="tm-join-code-hint">@if (c.mode === 'join') {If you didn't expect this invitation, ask one of the admins to read their {{ kindWord(d).toLowerCase() }} code to you.} @else {Ask one of the admins to read their {{ kindWord(d).toLowerCase() }} code to you, or look at it on another computer of yours.} They find it under People, {{ kindWord(d) }} key, and the digits must be the same.</p>
+          </div>
+        } @else if (contactFailed(); as failed) {
+          <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+            <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content"><p class="gw-alert__title">GateRook can't show who runs {{ c.name }}.</p><p class="gw-alert__body">{{ failed }}</p></div>
+          </div>
+        } @else {
+          <p class="gw-field__hint" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> Reading who runs {{ c.name }}</p>
+        }
+        @if (dialogError(); as err) {
+          <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+            <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content"><p class="gw-alert__title">That didn't work.</p><p class="gw-alert__body">{{ err }}</p></div>
+          </div>
+        }
+      </div>
+    </div>
+    <footer class="gw-dialog__footer">
+      <button class="gw-btn" type="button" gwDialogClose autofocus>Cancel</button>
+      <button class="gw-btn gw-btn--primary" type="button" [attr.aria-busy]="busy() === 'contact' ? 'true' : null" [attr.aria-disabled]="busy() || !contactData() ? 'true' : null" (click)="confirmContact()">@if (busy() === 'contact') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}{{ c.mode === 'join' ? 'Join ' + c.name : 'Use ' + c.name + ' here' }}</button>
+    </footer>
+  }
+</dialog>
+
+<!-- ═════════════════════════════ Make someone a host: which computer ═════════════════════════════
+     Opens when an admin chooses Host in a member's role, and from Choose a host in a team's Host cell (the title
+     then names the team). It lists the member's computers; the one they joined from stands first and is chosen.
+     What an admin gives this host is sealed for that one computer, and the member accepts on it. Making a host is
+     confirmed in the prompt. Initial focus: the chosen computer, once the list is there. -->
+<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #hostDialog="gwDialog" id="tm-host" [attr.aria-labelledby]="hosting() ? 'tm-host-title' : null" [attr.aria-describedby]="hosting() ? 'tm-host-desc' : null" (closed)="hostClosed()">
+  @if (hosting(); as h) {
+    <form method="dialog" novalidate (submit)="makeHost($event)">
+      <header class="gw-dialog__header">
+        <span class="gw-icon-tile"><svg lucideIcon="server" class="gw-icon"></svg></span>
+        <h2 class="gw-dialog__title" id="tm-host-title">@if (h.team; as t) {Make {{ h.who }} the host of {{ t.name }}} @else {Make {{ h.who }} a host}</h2>
+        <p class="gw-dialog__description" id="tm-host-desc">One of {{ h.who }}'s computers holds what admins give and serves it to {{ h.team?.name ?? orgName(h.org) }}'s clients. {{ h.who }} accepts on that computer.</p>
+        <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+      </header>
+      <div class="gw-dialog__body">
+        <div class="gw-stack">
+          @if (hostComputers(); as computers) {
+            @if (computers.length > 0) {
+              <fieldset class="gw-field">
+                <legend class="gw-field__label">Computer that takes the role</legend>
+                @for (c of computers; track c.id; let n = $index) {
+                  <div class="gw-radio">
+                    <input class="gw-radio__input" type="radio" name="tm-host-computer" [id]="'tm-host-c' + n" [value]="c.id" [checked]="c.id === hostDevice()" [attr.aria-describedby]="'tm-host-c' + n + '-hint'" (change)="hostDevice.set(c.id)">
+                    <span class="gw-radio__control" aria-hidden="true"></span>
+                    <label class="gw-radio__label" [for]="'tm-host-c' + n">{{ c.name || 'Unnamed computer' }}</label>
+                    <p class="gw-radio__hint" [id]="'tm-host-c' + n + '-hint'">{{ computerHint(c, h.who, orgName(h.org)) }}</p>
+                  </div>
+                }
+                <p class="gw-field__hint">What you give this host is sealed for the computer you choose. To move the role to another computer, make {{ h.who }} a host again.</p>
+              </fieldset>
+            } @else {
+              <p class="gw-text-small">GateRook Teams lists no computer of {{ h.who }}. They sign in to GateRook Teams on the computer that should host, then you choose it here.</p>
+            }
+          } @else if (hostFailed(); as failed) {
+            <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+              <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content"><p class="gw-alert__title">Their computers can't be listed.</p><p class="gw-alert__body">{{ failed }}</p></div>
+            </div>
+          } @else {
+            <p class="gw-field__hint" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> Reading {{ h.who }}'s computers</p>
+          }
+          @if (dialogError(); as err) {
+            <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+              <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content"><p class="gw-alert__title">{{ h.who }} wasn't asked to host.</p><p class="gw-alert__body">{{ err }}</p></div>
+            </div>
+          }
+        </div>
+      </div>
+      <footer class="gw-dialog__footer">
+        <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
+        <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'host' ? 'true' : null" [attr.aria-disabled]="busy() || prompting() || !hostDevice() || !canConfirm() ? 'true' : null" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'">@if (busy() === 'host') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}@if (h.team; as t) {Make {{ h.who }} the host of {{ t.name }}} @else {Make {{ h.who }} a host}</button>
+      </footer>
+    </form>
+  }
+</dialog>
+
+<!-- ═════════════════════════════ The recovery code, shown once ═════════════════════════════
+     Opens after a company or group is created, and from Create or Replace in the key's card: the core makes the
+     code as it signs the change, so the person confirms in the prompt first and sees the code right after. The view
+     has no close button and a click outside doesn't close it: the code can't be shown again. "I wrote it down" goes
+     on to the check, where the code is no longer on screen. Skip the check closes at once, which is allowed, and so
+     does Esc: a toast says that the code can't be shown again, only replaced. -->
+<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #recoveryDialog="gwDialog" id="tm-recovery" [attr.aria-labelledby]="recovery() ? 'tm-recovery-title' : null" [attr.aria-describedby]="recovery() ? 'tm-recovery-desc' : null" (closed)="recoveryClosed($event)">
+  @if (recovery(); as r) {
+    <header class="gw-dialog__header">
+      <span class="gw-icon-tile"><svg lucideIcon="key-round" class="gw-icon"></svg></span>
+      <h2 class="gw-dialog__title" id="tm-recovery-title">{{ r.replaces ? 'Write down the new recovery code' : 'Write down the recovery code' }}</h2>
+      <p class="gw-dialog__description" id="tm-recovery-desc">It is the only way back into {{ r.name }} if every admin computer is lost. GateRook shows it once and keeps no copy.</p>
+    </header>
+    <div class="gw-dialog__body">
+      <div class="gw-stack">
+        <div class="gw-field">
+          <p class="gw-field__label" id="tm-recovery-label">Recovery code of {{ r.name }}</p>
+          <div class="gw-copy-field gw-copy-field--secret-once" role="group" aria-labelledby="tm-recovery-label">
+            <code class="gw-copy-field__value" id="tm-recovery-value">{{ r.code }}</code>
+            <button class="gw-btn gw-btn--sm gw-copy-field__button" type="button" [gwCopy]="r.code" aria-describedby="tm-recovery-hint" autofocus>
+              <span class="gw-copy-field__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg> Copy<span class="gw-sr-only"> recovery code</span></span>
+              <span class="gw-copy-field__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg> Copied</span>
+            </button>
+            <p class="gw-copy-field__hint" id="tm-recovery-hint"><svg lucideIcon="triangle-alert" class="gw-icon gw-icon--sm"></svg>Shown once. Write it down or print it, and keep it away from this computer.</p>
+          </div>
+        </div>
+        @if (r.proposed; as needed) {
+          <!-- More than one admin is needed: the change waits as a proposal, and the code counts once they signed. -->
+          <div class="gw-alert gw-alert--neutral gw-alert--compact">
+            <svg lucideIcon="users" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">It works once the other admins signed.</p>
+              <p class="gw-alert__body">{{ r.name }} needs {{ needed }} for this, so it waits as your proposal under People, {{ kindWord(r) }} key. @if (r.replaces) {Until then the code in use works, and this one doesn't.} @else {Until then {{ r.name }} has no recovery code.}</p>
+            </div>
+          </div>
+        } @else if (r.replaces) {
+          <p class="gw-text-small gw-fg-secondary">The code that was in use before no longer works.</p>
+        }
+        <p class="gw-text-small gw-fg-secondary">Whoever in {{ r.name }} types it into GateRook can make changes as an admin from their computer. Keep it where only the admins can get it.</p>
+      </div>
+    </div>
+    <footer class="gw-dialog__footer">
+      <button class="gw-btn gw-btn--ghost" type="button" gwDialogClose>Skip the check</button>
+      <button class="gw-btn gw-btn--primary" type="button" aria-haspopup="dialog" (click)="toRecoveryCheck()">I wrote it down</button>
+    </footer>
+  }
+</dialog>
+
+<!-- The check that it was written down: the person types three of the code's groups back, which GateRook picks
+     anew each time. Capitals don't matter. A group that doesn't match is marked in place after Done, with one line
+     that names it, and focus goes to the first of them. Initial focus: the first field. -->
+<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #recoveryCheckDialog="gwDialog" id="tm-recovery-check" [attr.aria-labelledby]="recovery() ? 'tm-recovery-check-title' : null" [attr.aria-describedby]="recovery() ? 'tm-recovery-check-desc' : null" (closed)="recoveryClosed($event)">
+  @if (recovery(); as r) {
+    <form method="dialog" novalidate (submit)="checkRecovery($event)">
+      <header class="gw-dialog__header">
+        <span class="gw-icon-tile"><svg lucideIcon="list-checks" class="gw-icon"></svg></span>
+        <h2 class="gw-dialog__title" id="tm-recovery-check-title">Check what you wrote down</h2>
+        <p class="gw-dialog__description" id="tm-recovery-check-desc">Type three groups of the recovery code of {{ r.name }} from your note. Capitals don't matter.</p>
+      </header>
+      <div class="gw-dialog__body">
+        <div class="gw-stack">
+          <fieldset class="gw-field">
+            <legend class="gw-field__label">Groups of the code</legend>
+            <div class="gw-grid gw-grid--3">
+              @for (g of recoveryAsked(); track $index; let i = $index) {
+                @let off = recoveryWrong().includes(g.n);
+                <div class="gw-field">
+                  <label class="gw-field__label" [for]="'tm-recovery-g' + g.n">Group {{ g.n }}</label>
+                  <input class="gw-input gw-input--mono" [id]="'tm-recovery-g' + g.n" type="text" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false" [attr.autofocus]="i === 0 ? '' : null" [value]="recoveryTyped()[i] ?? ''" [attr.aria-invalid]="off ? 'true' : null" [attr.aria-describedby]="off ? 'tm-recovery-check-error' : null" (input)="typeRecoveryGroup(i, value($event))">
+                </div>
+              }
+            </div>
+            @if (recoveryMismatch(); as mismatch) {
+              <p class="gw-field__error" id="tm-recovery-check-error"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ mismatch }}</p>
+            }
+          </fieldset>
+          <p class="gw-text-small gw-fg-muted">Can't read your note? <button class="gw-btn gw-btn--link" type="button" aria-haspopup="dialog" (click)="showRecoveryAgain()">Show the code again</button></p>
+        </div>
+      </div>
+      <footer class="gw-dialog__footer">
+        <button class="gw-btn gw-btn--ghost" type="button" gwDialogClose>Skip the check</button>
+        <button class="gw-btn gw-btn--primary" type="submit">Done</button>
+      </footer>
+    </form>
+  }
+</dialog>
+
+<!-- ═════════════════════════════ Recover admin access ═════════════════════════════
+     For an admin whose computers the organization's history names are lost or not at hand. The code is typed like
+     a new secret: hidden, with a reveal toggle while it is typed. With the right code this computer signs for the
+     person from then on; when a change to the admins needs 2 or more, it becomes a proposal the other admins sign,
+     which the dialog says above the buttons. Recovering is confirmed in the prompt. -->
+<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #recoverDialog="gwDialog" id="tm-recover" [attr.aria-labelledby]="recovering() ? 'tm-recover-title' : null" [attr.aria-describedby]="recovering() ? 'tm-recover-desc' : null" (closed)="recoverClosed()">
+  @if (recovering()) {
+    @let name = open()?.name;
+    @let wrong = recoverTried() ? recoverError() : null;
+    <form method="dialog" novalidate (submit)="recover($event)">
+      <header class="gw-dialog__header">
+        <span class="gw-icon-tile"><svg lucideIcon="user-round-key" class="gw-icon"></svg></span>
+        <h2 class="gw-dialog__title" id="tm-recover-title">Recover admin access to {{ name }}</h2>
+        <p class="gw-dialog__description" id="tm-recover-desc">Type {{ name }}'s recovery code. This computer@if (thisComputerName() !== 'this computer') {, {{ thisComputerName() }},} then signs what you change as an admin of {{ name }}.</p>
+        <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+      </header>
+      <div class="gw-dialog__body">
+        <div class="gw-stack">
+          <div class="gw-field">
+            <label class="gw-field__label" for="tm-recover-code">Recovery code</label>
+            <div class="gw-secret" data-state="empty">
+              <div class="gw-input-group">
+                <input class="gw-input gw-input--mono" type="password" id="tm-recover-code" autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus [value]="recoverCode()" [attr.aria-invalid]="wrong ? 'true' : null" [attr.aria-describedby]="(wrong ? 'tm-recover-err ' : '') + 'tm-recover-hint'" (input)="recoverCode.set(value($event))">
+                <button class="gw-input-group__addon" type="button" gwReveal aria-label="Show recovery code" aria-controls="tm-recover-code"><svg lucideIcon="eye" class="gw-icon"></svg><svg lucideIcon="eye-off" class="gw-icon"></svg></button>
+              </div>
+            </div>
+            @if (wrong) {<p class="gw-field__error" id="tm-recover-err"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ wrong }}</p>}
+            <p class="gw-field__hint" id="tm-recover-hint">26 letters and digits, written in groups of five. Capitals, spaces and dashes don't matter.</p>
+          </div>
+          @if (open()?.key; as key) {
+            @if (key.threshold > 1) {
+              <div class="gw-alert gw-alert--neutral gw-alert--compact">
+                <svg lucideIcon="users" class="gw-icon gw-alert__icon"></svg>
+                <div class="gw-alert__content">
+                  <p class="gw-alert__title">{{ name }} needs {{ key.threshold }} of {{ adminsCount() }} for this.</p>
+                  <p class="gw-alert__body">It becomes a proposal the other admins sign.</p>
+                </div>
+              </div>
+            }
+          }
+          @if (dialogError(); as err) {
+            <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+              <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content"><p class="gw-alert__title">Admin access wasn't recovered.</p><p class="gw-alert__body">{{ err }}</p></div>
+            </div>
+          }
+        </div>
+      </div>
+      <footer class="gw-dialog__footer">
+        <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
+        <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'recover' ? 'true' : null" [attr.aria-disabled]="busy() || prompting() ? 'true' : null">@if (busy() === 'recover') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Recover admin access</button>
       </footer>
     </form>
   }

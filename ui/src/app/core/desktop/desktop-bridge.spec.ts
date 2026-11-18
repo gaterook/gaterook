@@ -58,3 +58,48 @@ describe('DesktopBridge: incoming connections', () => {
     await expect(b.allowIncomingConnections()).rejects.toThrow('Choose this from the GateRook window.');
   });
 });
+
+/** What main resolves a confirmed team action with: an outcome, and where it is for the person, the core's answer. */
+describe('DesktopBridge: team actions', () => {
+  const host = window as unknown as { gwDesktop?: unknown };
+  const action = { kind: 'accept-host', org: 'ogaaaaaaaaaaaaaaaaaaaaaaa' } as const;
+  const bridge = (answer: () => Promise<unknown>): DesktopBridge => {
+    host.gwDesktop = { platform: 'darwin', teamAction: answer };
+    TestBed.resetTestingModule();
+    return TestBed.inject(DesktopBridge);
+  };
+
+  afterEach(() => {
+    delete host.gwDesktop;
+  });
+
+  it('in a browser tab confirms nothing, and says where to', async () => {
+    delete host.gwDesktop;
+    TestBed.resetTestingModule();
+    const b = TestBed.inject(DesktopBridge);
+    expect(b.confirmsTeamActions).toBe(false);
+    await expect(b.teamActionResult(action)).rejects.toThrow('Confirm this in the GateRook desktop app.');
+  });
+
+  it('tells an action that ran from one the person said no to', async () => {
+    expect(await bridge(() => Promise.resolve('done')).teamActionResult(action)).toEqual({ done: true, answer: null });
+    expect(await bridge(() => Promise.resolve('cancelled')).teamActionResult(action)).toEqual({ done: false, answer: null });
+    expect(await bridge(() => Promise.resolve({ outcome: 'cancelled' })).teamActionResult(action)).toEqual({ done: false, answer: null });
+    expect(await bridge(() => Promise.resolve('done')).teamAction(action)).toBe(true);
+    expect(await bridge(() => Promise.resolve('cancelled')).teamAction(action)).toBe(false);
+  });
+
+  it('passes the core’s answer on, with its outcome or as it is, and drops nothing unread', async () => {
+    const created = { org: { id: 'ogaaaaaaaaaaaaaaaaaaaaaaa' }, recoveryCode: 'AAAQE AYEAU DAOCA JBIFQ YDIOB 4' };
+    expect(await bridge(() => Promise.resolve({ outcome: 'done', answer: created })).teamActionResult(action)).toEqual({ done: true, answer: created });
+    expect(await bridge(() => Promise.resolve({ outcome: 'done' })).teamActionResult(action)).toEqual({ done: true, answer: null });
+    expect(await bridge(() => Promise.resolve(created)).teamActionResult(action)).toEqual({ done: true, answer: created });
+    expect(await bridge(() => Promise.resolve(undefined)).teamActionResult(action)).toEqual({ done: true, answer: null });
+  });
+
+  it('says in plain words when main refuses, or can’t tell what became of it', async () => {
+    const refused = bridge(() => Promise.reject(new Error("Error invoking remote method 'gw:team-action': Error: Wait a few seconds, then try again.")));
+    await expect(refused.teamActionResult(action)).rejects.toThrow(/^Wait a few seconds, then try again\.$/);
+    await expect(bridge(() => Promise.reject('?')).teamActionResult(action)).rejects.toThrow('GateRook could not do this. Try again.');
+  });
+});

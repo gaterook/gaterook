@@ -162,7 +162,8 @@ export interface GwDesktop {
    * loosening a share, sharing more tools, accepting a proxy role). Main asks the core what the action will do, shows
    * those words in a prompt the page can't answer (Touch ID where the Mac has it, otherwise main's own dialog), and
    * runs it only after the person confirmed. The page names the action by ids; it never words the prompt. Resolves
-   * `'done'`, or `'cancelled'` when the person said no in the prompt.
+   * `'done'`, or `'cancelled'` when the person said no in the prompt; where the core's answer is for the person (a
+   * new recovery code, shown once), main passes it on as `{ outcome: 'done', answer }` ({@link TeamActionResult}).
    */
   teamAction?(action: TeamAction): Promise<unknown>;
   /** What the operating system's firewall says about connections to GateRook ({@link IncomingConnections}). */
@@ -251,6 +252,29 @@ export type TeamAction =
         | { readonly what: 'recovery' | 'delete' }
         | { readonly what: 'sign'; readonly proposal: string } }
   | { readonly kind: 'org-recovery'; readonly org: string; readonly change: { readonly code: string } };
+
+/**
+ * What became of a team action: whether it ran (false: the person said no in the prompt, and nothing ran), and what
+ * the core answered when the desktop passed that on, as data to check member by member; null otherwise.
+ */
+export interface TeamActionResult {
+  readonly done: boolean;
+  readonly answer: unknown;
+}
+
+/**
+ * Reads what main resolved a team action with: `'done'` or `'cancelled'`, or an object that says the outcome and
+ * carries the core's answer (`{ outcome, answer }`). An object without an outcome is the answer itself: nothing
+ * main resolves with is dropped unread, since an answer may hold a code that is shown this once.
+ */
+function teamActionResult(raw: unknown): TeamActionResult {
+  if (raw === 'cancelled') return { done: false, answer: null };
+  if (typeof raw !== 'object' || raw === null) return { done: true, answer: null };
+  const r = raw as Record<string, unknown>;
+  if (r['outcome'] === 'cancelled') return { done: false, answer: null };
+  if (r['outcome'] === 'done') return { done: true, answer: r['answer'] ?? null };
+  return { done: true, answer: raw };
+}
 
 /**
  * What main said when a desktop call failed (an Error over IPC, prefixed by Electron with "Error invoking remote
@@ -397,9 +421,14 @@ export class DesktopBridge {
    * nobody can tell whether it was.
    */
   async teamAction(action: TeamAction): Promise<boolean> {
+    return (await this.teamActionResult(action)).done;
+  }
+
+  /** As {@link teamAction}, with the core's answer to the action when the desktop passed it on. */
+  async teamActionResult(action: TeamAction): Promise<TeamActionResult> {
     if (!this.desktop?.teamAction) throw new Error('Confirm this in the GateRook desktop app.');
     try {
-      return (await this.desktop.teamAction(action)) !== 'cancelled';
+      return teamActionResult(await this.desktop.teamAction(action));
     } catch (e) {
       throw new Error(desktopErrorText(e, 'GateRook could not do this. Try again.'));
     }
