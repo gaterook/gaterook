@@ -248,6 +248,10 @@ public class Organizations {
       if (logs.followed(id).isEmpty()) {
         throw Teams.problem(f);
       }
+      if (f.status() == 404) {
+        // The service doesn't show this person the organization any more: as for a member it lists without a role.
+        served = TeamsJson.object().putNull("role");
+      }
     } catch (IllegalStateException e) {
       throw ProblemException.conflict("Signed out", "Sign in to team features first.");
     }
@@ -322,11 +326,15 @@ public class Organizations {
         waiting.add(new Waiting(i.id(), i.address(), i.external(), i.team(), i.until(), by));
       }
     }
-    boolean member = s.member(me);
+    // A member the Team Service no longer serves as one was removed, or the service says so: either way nothing of
+    // the organization is theirs to use, though the entry that removed them may be one they can't read any more.
+    boolean denied = served != null && served.has("role") && served.get("role").isNull();
+    boolean member = s.member(me) && !denied;
     Key key = new Key(s.companyCode(), s.k(), s.recovery().isPresent(), admins, f.checkpointAt(), f.problem(),
         device != null && s.roots().containsKey(device), device != null && s.devices(me, now).containsKey(device));
     return new Org(id, s.kind(), s.name(), !member ? null : s.admin(me) ? "admin" : "member",
-        s.access(me, now).map(OrgState.Access::wire).orElse(null), s.allowExternal(), String.valueOf(s.seq()),
+        !member ? null : s.access(me, now).map(OrgState.Access::wire).orElse(null), s.allowExternal(),
+        String.valueOf(s.seq()),
         sources, members, teams, limit, s.members().size() + waiting.size(), true, key, waiting,
         s.admissionHosts());
   }

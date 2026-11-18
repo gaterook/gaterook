@@ -463,6 +463,10 @@ final class TeamWorld implements AutoCloseable {
         r.getHeaders().get("Upgrade"))) {
       String device = proof.jkt();
       upgrades.computeIfAbsent(device, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+      if (!target.startsWith("/v1/events?log=1")) {
+        // As the service: an application that doesn't read organizations from their logs is told to update.
+        problems.add("realtime channel without log=1: " + target);
+      }
       if (busyRetryAfter != null) {
         return new MockResponse.Builder().code(503).setHeader("Retry-After", busyRetryAfter)
             .body("{\"code\":\"unavailable\",\"title\":\"Unavailable\"}").build();
