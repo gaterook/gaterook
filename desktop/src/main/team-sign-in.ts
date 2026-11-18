@@ -2,12 +2,12 @@
 // a person confirms to the operating system. The renderer names a sign-in by its id only; main asks its core for that
 // sign-in's page and opens it after checking it goes to Google or Microsoft.
 //
-// What gives someone access to this computer, or widens it (approving a teammate's request, accepting a proxy role,
-// loosening a share, sharing more tools), happens only from here: the renderer names the action by ids, main asks the
-// core what it will do, shows the core's words in the system's verification prompt (Touch ID where the Mac has it,
-// otherwise a dialog of main's own), and runs it only after the person verified themself. The core runs it only if what
-// the words stood for still holds. The renderer can't do any of it: /internal/** needs the launch secret only main
-// holds. Nothing here needs Electron.
+// What gives someone access to this computer, or widens it (approving a teammate's request, opening access for a use,
+// resuming a paused share, loosening a share, sharing more tools, accepting a proxy role), happens only from here: the
+// renderer names the action by ids, main asks the core what it will do, shows the core's words in a prompt the page
+// can't answer (Touch ID where the Mac has it, otherwise a dialog of main's own), and runs it only after the person
+// confirmed. The core runs it only if what the words stood for still holds. The renderer can't do any of it:
+// /internal/** needs the launch secret only main holds. Nothing here needs Electron.
 import { CoreCallError, callCoreOk } from './core-client.ts';
 import type { CoreEndpoint } from './proxy.ts';
 
@@ -20,10 +20,11 @@ export function teamSignInId(id: unknown): string | null {
 const PROVIDER_HOSTS = new Set(['accounts.google.com', 'login.microsoftonline.com']);
 
 /**
- * The page to open, normalized, or null: `https` at Google's or Microsoft's sign-in host, or plain `http` to this
- * computer (a test provider of a development build), without credentials or a fragment, at most 8 KB.
+ * The page to open, normalized, or null: `https` at Google's or Microsoft's sign-in host, without credentials or a
+ * fragment, at most 8 KB. With `allowLoopback` (a development build only), also plain `http` to this computer: the
+ * test provider.
  */
-export function teamSignInPage(raw: unknown): string | null {
+export function teamSignInPage(raw: unknown, allowLoopback = false): string | null {
   if (typeof raw !== 'string' || raw.length > 8192) return null;
   let url: URL;
   try {
@@ -34,19 +35,33 @@ export function teamSignInPage(raw: unknown): string | null {
   if (url.username !== '' || url.password !== '' || url.hash !== '') return null;
   const loopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '[::1]';
   if (url.protocol === 'https:' && PROVIDER_HOSTS.has(url.hostname) && url.port === '') return url.toString();
-  if (url.protocol === 'http:' && loopback) return url.toString();
+  if (allowLoopback && url.protocol === 'http:' && loopback) return url.toString();
   return null;
 }
 
-/** The sign-in page of team sign-in `id`, as the core names it and as this module allows it to be opened. */
-export async function teamSignInUrl(core: CoreEndpoint | null, id: unknown): Promise<string> {
+/**
+ * The sign-in page of team sign-in `id`, as the core names it and as this module allows it to be opened.
+ * `allowLoopback`: a development build, whose test provider runs on this computer.
+ */
+export async function teamSignInUrl(core: CoreEndpoint | null, id: unknown, allowLoopback = false): Promise<string> {
   const signIn = teamSignInId(id);
   if (!signIn) throw new Error('Unknown sign-in');
   if (!core) throw new Error('The core isn’t running. Wait for it to start, then try again.');
-  const { url } = await callCoreOk<{ url?: unknown }>(core, 'GET', `/internal/team-sign-ins/${signIn}/authorization`);
-  const page = teamSignInPage(url);
+  let answer: { url?: unknown } | null;
+  try {
+    answer = await callCoreOk<{ url?: unknown } | null>(core, 'GET', `/internal/team-sign-ins/${signIn}/authorization`);
+  } catch (e) {
+    throw new Error(coreProblem(e, 'GateRook’s core didn’t answer. Try again.'));
+  }
+  const page = teamSignInPage(answer?.url, allowLoopback);
   if (!page) throw new Error('GateRook opens only Google’s or Microsoft’s sign-in page.');
   return page;
+}
+
+/** What the page shows for a failed call to the core: the core's own words, never an error class or a socket's. */
+function coreProblem(e: unknown, unanswered: string): string {
+  if (e instanceof CoreCallError) return e.status === 0 ? unanswered : e.message;
+  return e instanceof Error ? e.message : String(e);
 }
 
 /** A share id (`sh_` and 22 base64url characters) or a request id (`req_` and 12 characters), or null. */
@@ -66,16 +81,67 @@ export function orgId(id: unknown): string | null {
 /** How main asks the person to verify themself; `reason` completes "GateRook is trying to …". True when they did. */
 export type UserVerification = (reason: string) => Promise<boolean>;
 
+/**
+ * One prompt at a time, and a short pause after a refusal. A second request while a prompt is open is refused, so
+ * prompts can't be stacked for the person to answer blindly; right after they said no, the next one is refused too,
+ * so a page can't answer every Cancel with the same prompt again until they give in.
+ */
+export class VerificationGate {
+  private readonly prompt: UserVerification;
+  private readonly now: () => number;
+  private readonly pauseMs: number;
+  private open = false;
+  private refusedUntil = 0;
+
+  constructor(prompt: UserVerification, now: () => number = Date.now, pauseMs = 3000) {
+    this.prompt = prompt;
+    this.now = now;
+    this.pauseMs = pauseMs;
+  }
+
+  async verify(reason: string): Promise<boolean> {
+    if (this.open) throw new Error('Another confirmation is open. Answer it first.');
+    if (this.now() < this.refusedUntil) throw new Error('Wait a few seconds, then try again.');
+    this.open = true;
+    try {
+      const confirmed = await this.prompt(reason);
+      if (!confirmed) this.refusedUntil = this.now() + this.pauseMs;
+      return confirmed;
+    } finally {
+      this.open = false;
+    }
+  }
+}
+
+/** What became of a team action: it ran, or the person said no in the prompt (nothing ran). */
+export type TeamActionOutcome = 'done' | 'cancelled';
+
+/**
+ * How long main waits for the core to describe or run an action. The core asks the Team Service up to three times
+ * for one action, each with its own deadline of half a minute: a shorter wait here would report a failure while the
+ * core goes on and gives the access.
+ */
+export const TEAM_ACTION_TIMEOUT_MS = 120_000;
+
+/** A grant id as the source makes them (`gr_` and 22 base64url characters), or null. */
+export function grantId(id: unknown): string | null {
+  return typeof id === 'string' && /^gr_[A-Za-z0-9_-]{22}$/.test(id) ? id : null;
+}
+
 /** A team action as the core takes it (`TeamActions.Action`): ids and settings, never words. */
 export interface TeamAction {
-  readonly kind: 'approve-request' | 'accept-proxy' | 'share-settings' | 'share-new-tools';
+  readonly kind: 'approve-request' | 'open-window' | 'resume-share' | 'accept-proxy' | 'share-settings' | 'share-new-tools';
   readonly share?: string;
   readonly request?: string;
   readonly org?: string;
   readonly approvals?: string;
   readonly access?: string;
   readonly updates?: string;
+  readonly grant?: string;
+  readonly duration?: string;
 }
+
+const WINDOWS: ReadonlySet<string> = new Set(['1h', '8h', 'forever']);
 
 const SETTINGS: ReadonlyArray<readonly ['approvals' | 'access' | 'updates', ReadonlySet<string>]> = [
   ['approvals', new Set(['host', 'recipient'])],
@@ -92,6 +158,15 @@ export function teamAction(raw: unknown): TeamAction | null {
       const share = shareId(r['share']);
       const request = requestId(r['request']);
       return share && request ? { kind: 'approve-request', share, request } : null;
+    }
+    case 'open-window': {
+      const grant = grantId(r['grant']);
+      const duration = r['duration'];
+      return grant && typeof duration === 'string' && WINDOWS.has(duration) ? { kind: 'open-window', grant, duration } : null;
+    }
+    case 'resume-share': {
+      const share = shareId(r['share']);
+      return share ? { kind: 'resume-share', share } : null;
     }
     case 'accept-proxy': {
       const org = orgId(r['org']);
@@ -131,25 +206,32 @@ export function promptText(raw: unknown): string | null {
 /**
  * Runs team action `raw` after `verify` succeeded on the core's own description of it. The description comes with a
  * digest of what it stands for; the core runs the action only while that still holds, so what the person confirmed is
- * what happens.
+ * what happens. Resolves `'cancelled'` when the person said no in the prompt, and nothing ran.
  */
-export async function runTeamAction(core: CoreEndpoint | null, verify: UserVerification, raw: unknown): Promise<unknown> {
+export async function runTeamAction(core: CoreEndpoint | null, verify: UserVerification, raw: unknown,
+    timeoutMs = TEAM_ACTION_TIMEOUT_MS): Promise<TeamActionOutcome> {
   const action = teamAction(raw);
   if (!action) throw new Error('Unknown action');
   if (!core) throw new Error('The core isn’t running. Wait for it to start, then try again.');
+  let described: { text?: unknown; confirmed?: unknown } | null;
   try {
-    const described = await callCoreOk<{ text?: unknown; confirmed?: unknown }>(core, 'POST',
-      '/internal/teams/actions/description', action);
-    const text = promptText(described?.text);
-    const confirmed = described?.confirmed;
-    if (!text || typeof confirmed !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(confirmed)) {
-      throw new Error('GateRook couldn’t describe this action.');
-    }
-    if (!(await verify(text))) throw new Error('Not confirmed: verification was cancelled.');
-    return await callCoreOk(core, 'POST', '/internal/teams/actions', { action, confirmed });
+    described = await callCoreOk<{ text?: unknown; confirmed?: unknown } | null>(core, 'POST',
+      '/internal/teams/actions/description', action, timeoutMs);
   } catch (e) {
-    // The page shows the core's own words, without the error's class name.
-    if (e instanceof CoreCallError) throw new Error(e.message);
-    throw e;
+    throw new Error(coreProblem(e, 'GateRook’s core didn’t answer. Nothing was changed; try again.'));
   }
+  const text = promptText(described?.text);
+  const confirmed = described?.confirmed;
+  if (!text || typeof confirmed !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(confirmed)) {
+    throw new Error('GateRook couldn’t describe this action.');
+  }
+  if (!(await verify(text))) return 'cancelled';
+  try {
+    await callCoreOk(core, 'POST', '/internal/teams/actions', { action, confirmed }, timeoutMs);
+  } catch (e) {
+    // Without an answer nobody knows whether the core finished: the page says so instead of "it failed".
+    throw new Error(coreProblem(e, 'GateRook can’t tell whether this was done: its core didn’t answer in time. '
+      + 'Look at what is shared before you try again.'));
+  }
+  return 'done';
 }

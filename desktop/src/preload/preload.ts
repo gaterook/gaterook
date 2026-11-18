@@ -69,6 +69,12 @@ const gwDesktop = {
     return ipcRenderer.invoke(IPC.openTeamSignIn, String(id));
   },
   teamAction(action: unknown): Promise<unknown> {
+    // A confirmation follows something the person just did in this window. A page that asks by itself, with nobody
+    // at it, gets no prompt to put in front of them.
+    const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
+    if (activation && !activation.isActive) {
+      return Promise.reject(new Error('Confirm this from the GateRook window.'));
+    }
     return ipcRenderer.invoke(IPC.teamAction, action);
   },
   openClientConfig(client: string): Promise<void> {

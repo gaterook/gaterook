@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test, type TestContext } from 'node:test';
 import type { CoreEndpoint } from '../src/main/proxy.ts';
-import { orgId, promptText, requestId, runTeamAction, shareId, teamAction, teamSignInId, teamSignInPage } from '../src/main/team-sign-in.ts';
+import { VerificationGate, grantId, orgId, promptText, requestId, runTeamAction, shareId, teamAction, teamSignInId, teamSignInPage, teamSignInUrl } from '../src/main/team-sign-in.ts';
 
 test('only sign-in ids the core makes are accepted', () => {
   assert.equal(teamSignInId('tsi_abc123def456'), 'tsi_abc123def456');
@@ -11,11 +11,19 @@ test('only sign-in ids the core makes are accepted', () => {
   assert.equal(teamSignInId(42), null);
 });
 
-test('main opens only Google’s or Microsoft’s sign-in page, or a loopback test provider', () => {
+test('main opens only Google’s or Microsoft’s sign-in page; a development build also its test provider', () => {
   assert.equal(teamSignInPage('https://accounts.google.com/o/oauth2/v2/auth?client_id=x'),
     'https://accounts.google.com/o/oauth2/v2/auth?client_id=x');
   assert.ok(teamSignInPage('https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize?x=1'));
-  assert.equal(teamSignInPage('http://127.0.0.1:4545/authorize?x=1'), 'http://127.0.0.1:4545/authorize?x=1');
+  assert.equal(teamSignInPage('http://127.0.0.1:4545/authorize?x=1'), null, 'a release opens no page on this computer');
+  assert.equal(teamSignInPage('http://127.0.0.1:4545/authorize?x=1', true), 'http://127.0.0.1:4545/authorize?x=1');
+  assert.equal(teamSignInPage('http://localhost:4545/authorize', true), 'http://localhost:4545/authorize');
+  assert.equal(teamSignInPage('http://evil.example/authorize', true), null);
+  assert.equal(teamSignInPage('https://ACCOUNTS.google.com:443/auth'), 'https://accounts.google.com/auth');
+  assert.equal(teamSignInPage('https://accounts.google.com./auth'), null);
+  assert.equal(teamSignInPage('https://accounts.google.com\\@evil.example/auth'),
+    'https://accounts.google.com/@evil.example/auth', 'a backslash starts the path: the host stays Google’s');
+  assert.equal(teamSignInPage('https://evil.example\\@accounts.google.com/auth'), null);
   assert.equal(teamSignInPage('https://accounts.google.com.evil.example/auth'), null);
   assert.equal(teamSignInPage('https://evil.example/auth'), null);
   assert.equal(teamSignInPage('http://accounts.google.com/auth'), null);
@@ -47,6 +55,14 @@ test('a team action keeps only the members its kind has, in the core’s shapes'
     { kind: 'share-settings', share: SHARE, approvals: 'recipient' });
   assert.deepEqual(teamAction({ kind: 'share-new-tools', share: SHARE, tools: ['sql_execute'] }),
     { kind: 'share-new-tools', share: SHARE });
+  const GRANT = 'gr_' + 'C'.repeat(22);
+  assert.equal(grantId(GRANT), GRANT);
+  assert.equal(grantId('gr_short'), null);
+  assert.deepEqual(teamAction({ kind: 'open-window', grant: GRANT, duration: '8h', share: SHARE }),
+    { kind: 'open-window', grant: GRANT, duration: '8h' });
+  assert.equal(teamAction({ kind: 'open-window', grant: GRANT, duration: '30d' }), null);
+  assert.equal(teamAction({ kind: 'open-window', grant: 'gr_../x', duration: '1h' }), null);
+  assert.deepEqual(teamAction({ kind: 'resume-share', share: SHARE, access: 'anytime' }), { kind: 'resume-share', share: SHARE });
   assert.equal(teamAction({ kind: 'share-settings', share: SHARE }), null, 'nothing to change');
   assert.equal(teamAction({ kind: 'share-settings', share: SHARE, approvals: 'everyone' }), null);
   assert.equal(teamAction({ kind: 'share-settings', share: SHARE, access: ['anytime'] }), null);
@@ -70,12 +86,14 @@ test('the prompt shows one plain line of the core’s words', () => {
 });
 
 /** A core that describes and runs team actions, and records what main asked it. */
-async function fakeCore(t: TestContext, answer: { text?: unknown; confirmed?: unknown; refuse?: number } = {}) {
+async function fakeCore(t: TestContext, answer: { text?: unknown; confirmed?: unknown; refuse?: number;
+    refuseRun?: number; stallRun?: boolean; page?: unknown } = {}) {
   const calls: Array<{ path: string; body: unknown }> = [];
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
-    const body: unknown = JSON.parse(Buffer.concat(chunks).toString());
+    const text = Buffer.concat(chunks).toString();
+    const body: unknown = text ? JSON.parse(text) : null;
     calls.push({ path: req.url ?? '', body });
     res.setHeader('X-Gateway-Instance', 'team-test');
     res.setHeader('Content-Type', 'application/json');
@@ -88,14 +106,25 @@ async function fakeCore(t: TestContext, answer: { text?: unknown; confirmed?: un
       res.end(JSON.stringify({ text: 'text' in answer ? answer.text : 'share “Stage” with bob@acme.example',
         confirmed: 'confirmed' in answer ? answer.confirmed : DIGEST }));
     } else if (req.url === '/internal/teams/actions') {
+      if (answer.stallRun) return;
+      if (answer.refuseRun) {
+        res.statusCode = answer.refuseRun;
+        res.end(JSON.stringify({ title: 'Changed meanwhile', detail: 'This changed while you were confirming it.' }));
+        return;
+      }
       res.end(JSON.stringify({ id: 'gr_' + 'B'.repeat(22) }));
+    } else if (req.url?.startsWith('/internal/team-sign-ins/')) {
+      res.end(JSON.stringify('page' in answer ? answer.page : { url: 'https://accounts.google.com/o/oauth2/v2/auth?x=1' }));
     } else {
       res.statusCode = 404;
       res.end('{}');
     }
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  t.after(() => new Promise<void>((resolve) => {
+    server.closeAllConnections();
+    server.close(() => resolve());
+  }));
   const core: CoreEndpoint = { port: (server.address() as { port: number }).port,
     launchSecret: Buffer.alloc(32, 1).toString('base64url'), instanceNonce: 'team-test' };
   return { core, calls };
@@ -109,17 +138,66 @@ test('main shows the core’s description, and runs only what the person confirm
   const result = await runTeamAction(core, async (reason) => { prompts.push(reason); return true; },
     { ...approve, who: 'the page’s words', title: 'never shown' });
   assert.deepEqual(prompts, ['share “Stage” with bob@acme.example']);
-  assert.deepEqual(result, { id: 'gr_' + 'B'.repeat(22) });
+  assert.equal(result, 'done');
   assert.deepEqual(calls, [
     { path: '/internal/teams/actions/description', body: approve },
     { path: '/internal/teams/actions', body: { action: approve, confirmed: DIGEST } },
   ]);
 });
 
-test('nothing runs unless the person verified themself', async (t) => {
+test('nothing runs unless the person confirmed, and saying no is an answer, not an error', async (t) => {
   const { core, calls } = await fakeCore(t);
-  await assert.rejects(runTeamAction(core, async () => false, approve), /verification was cancelled/);
+  assert.equal(await runTeamAction(core, async () => false, approve), 'cancelled');
   assert.deepEqual(calls.map((c) => c.path), ['/internal/teams/actions/description']);
+});
+
+test('one prompt at a time, and none right after the person said no', async () => {
+  let now = 1_000;
+  let release: (confirmed: boolean) => void = () => {};
+  const prompts: string[] = [];
+  const gate = new VerificationGate((reason) => {
+    prompts.push(reason);
+    return new Promise<boolean>((resolve) => { release = resolve; });
+  }, () => now, 3_000);
+  const first = gate.verify('share “Stage” with bob@acme.example');
+  await assert.rejects(gate.verify('share everything'), /Another confirmation is open/);
+  assert.deepEqual(prompts, ['share “Stage” with bob@acme.example'], 'the second request showed nothing');
+  release(false);
+  assert.equal(await first, false);
+  await assert.rejects(gate.verify('share “Stage” with bob@acme.example'), /Wait a few seconds/);
+  assert.equal(prompts.length, 1);
+  now += 3_000;
+  const again = gate.verify('share “Stage” with bob@acme.example');
+  release(true);
+  assert.equal(await again, true);
+  const next = gate.verify('accept');
+  release(true);
+  assert.equal(await next, true, 'no pause after a confirmation');
+});
+
+test('what the core refuses after the prompt is told in its words; no answer is told as unknown, not as failed', async (t) => {
+  const refused = await fakeCore(t, { refuseRun: 409 });
+  await assert.rejects(runTeamAction(refused.core, async () => true, approve),
+    (e: Error) => e.name === 'Error' && e.message === 'Changed meanwhile: This changed while you were confirming it.');
+  const stalled = await fakeCore(t, { stallRun: true });
+  await assert.rejects(runTeamAction(stalled.core, async () => true, approve, 200),
+    (e: Error) => /can’t tell whether this was done/.test(e.message) && !/ECONN|socket|127\.0\.0\.1/.test(e.message));
+  const gone: CoreEndpoint = { ...stalled.core, port: 1 };
+  await assert.rejects(runTeamAction(gone, async () => true, approve, 200),
+    (e: Error) => /didn’t answer\. Nothing was changed/.test(e.message) && !/ECONN|127\.0\.0\.1/.test(e.message));
+});
+
+test('the sign-in page comes from the core and is checked here', async (t) => {
+  const { core } = await fakeCore(t);
+  assert.equal(await teamSignInUrl(core, 'tsi_abc123def456'), 'https://accounts.google.com/o/oauth2/v2/auth?x=1');
+  await assert.rejects(teamSignInUrl(core, 'tsi_../x'), /Unknown sign-in/);
+  await assert.rejects(teamSignInUrl(null, 'tsi_abc123def456'), /core isn’t running/);
+  const local = await fakeCore(t, { page: { url: 'http://127.0.0.1:4545/authorize' } });
+  await assert.rejects(teamSignInUrl(local.core, 'tsi_abc123def456'), /only Google’s or Microsoft’s/);
+  assert.equal(await teamSignInUrl(local.core, 'tsi_abc123def456', true), 'http://127.0.0.1:4545/authorize');
+  const empty = await fakeCore(t, { page: null });
+  await assert.rejects(teamSignInUrl(empty.core, 'tsi_abc123def456'),
+    (e: Error) => e.name === 'Error' && /only Google’s or Microsoft’s/.test(e.message));
 });
 
 test('no prompt for an action main doesn’t know, without a core, or when the core refuses it', async (t) => {
