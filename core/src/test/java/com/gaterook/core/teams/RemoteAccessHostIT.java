@@ -28,6 +28,7 @@ import com.gaterook.testfixtures.FakeConnectors;
 import com.gaterook.testfixtures.TestCore;
 import java.security.interfaces.ECPublicKey;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -557,8 +558,14 @@ class RemoteAccessHostIT {
       // The deadline passed while this computer was off: the service asks for the identity provider's word again,
       // the core gets it and sends the request once more. Nobody signs in again for that.
       world.revalidationRequired.set(true);
+      world.revalidation = Duration.ofHours(3);
       assertThat(orgs.list()).extracting(Organizations.Org::id).containsExactly(world.org);
       assertThat(world.revalidations.get()).isPositive();
+      // The deadline is the one the service answered, not one of the core's own.
+      Instant by = core.bean(com.gaterook.core.teams.internal.TeamAccounts.class).current().orElseThrow()
+          .revalidateBy();
+      assertThat(by).isBetween(Instant.now().plus(Duration.ofHours(3)).minusSeconds(60),
+          Instant.now().plus(Duration.ofHours(3)).plusSeconds(1));
       assertThat(teams.status().account().state()).isEqualTo("signed-in");
 
       // A share of an endpoint is revoked as a whole: the revocation names every grant.

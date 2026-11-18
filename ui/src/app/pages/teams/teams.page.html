@@ -768,6 +768,17 @@
               </div>
             </div>
           } @else {
+            @if (o.unconfirmed) {
+              <!-- The Team Service no longer serves the person as a member, but the history this computer verified still
+                   names them and shows no entry that removed them: nothing changes here on the service's word. -->
+              <div class="gw-alert gw-alert--warning gw-alert--compact" role="status">
+                <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+                <div class="gw-alert__content">
+                  <p class="gw-alert__title">GateRook Teams no longer serves you as a member of {{ o.name }}.</p>
+                  <p class="gw-alert__body" id="tm-people-unconfirmed">{{ o.name }}'s history on this computer doesn't show that you were removed, so nothing changes here until it does. Ask an admin of {{ o.name }}, or write to {{ support }}.</p>
+                </div>
+              </div>
+            }
             @if (key.problem) {
               <!-- The history is no longer trusted here: nothing is signed from this computer until that is resolved.
                    Every control below that changes the organization is unavailable and described by this line. -->

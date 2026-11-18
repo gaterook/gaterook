@@ -61,6 +61,8 @@ final class FakeOrgLogs {
   volatile int rootPage = 50;
   /** The computers that were removed from their accounts: an organization names the ones its root set still holds. */
   final java.util.Set<String> removedDevices = ConcurrentHashMap.newKeySet();
+  /** Members the service stops serving as members, by account key, without any entry saying so: a service that lies. */
+  final java.util.Set<String> hiddenFrom = ConcurrentHashMap.newKeySet();
   /** The time the service puts on entries and checkpoints; {@code null}: now. */
   volatile Instant time;
   /** The time the service puts on the checkpoints it signs; {@code null}: the time of its entries. */
@@ -271,7 +273,8 @@ final class FakeOrgLogs {
     }
     if (method.equals("GET") && target.equals("/v1/orgs")) {
       ArrayNode list = TeamsJson.MAPPER.createArrayNode();
-      orgs.values().stream().filter(o -> o.state.member(account)).forEach(o -> list.add(view(o, account)));
+      orgs.values().stream().filter(o -> o.state.member(account) && !hiddenFrom.contains(account))
+          .forEach(o -> list.add(view(o, account)));
       return TeamWorld.json(200, list);
     }
     if (method.equals("GET") && target.equals("/v1/org-invitations")) {
@@ -291,7 +294,7 @@ final class FakeOrgLogs {
     if (o == null) {
       return problem(404, "not-found", "Not found");
     }
-    boolean member = o.state.member(account);
+    boolean member = o.state.member(account) && !hiddenFrom.contains(account);
     if (method.equals("GET") && (rest.equals("/log/root") || rest.startsWith("/log/root?"))) {
       if (!member && !invited(o, account)) {
         return problem(404, "not-found", "Not found");
@@ -310,6 +313,12 @@ final class FakeOrgLogs {
       if (method.equals("GET") && rest.isEmpty() && invited(o, account)) {
         return TeamWorld.json(200, view(o, account));
       }
+      // As the service: a former member reads the log through the entry that removed them, and nothing after it.
+      Long removed = hiddenFrom.contains(account) ? null : removalOf(o, account);
+      if (method.equals("GET") && rest.startsWith("/log") && !rest.startsWith("/log/root") && removed != null) {
+        long after = rest.contains("after=") ? Long.parseLong(rest.substring(rest.indexOf("after=") + 6)) : -1;
+        return TeamWorld.json(200, logPage(o, after, removed));
+      }
       return problem(404, "not-found", "Not found");
     }
     if (method.equals("GET") && rest.isEmpty()) {
@@ -317,7 +326,7 @@ final class FakeOrgLogs {
     }
     if (method.equals("GET") && rest.startsWith("/log")) {
       long after = rest.contains("after=") ? Long.parseLong(rest.substring(rest.indexOf("after=") + 6)) : -1;
-      return TeamWorld.json(200, logPage(o, after));
+      return TeamWorld.json(200, logPage(o, after, Long.MAX_VALUE));
     }
     if (method.equals("POST") && rest.equals("/log")) {
       List<String> jws = new ArrayList<>();
@@ -476,13 +485,25 @@ final class FakeOrgLogs {
     return upTo == null ? list : list.subList(0, (int) Math.min(list.size(), upTo + 1));
   }
 
-  private ObjectNode logPage(Org o, long after) {
+  /** The entry that removed the account last, when it isn't a member now. */
+  private static Long removalOf(Org o, String account) {
+    for (int i = o.entries.size() - 1; i >= 0; i--) {
+      OrgEntry e = o.entries.get(i);
+      OrgOperation.Parsed op = OrgOperation.parse(e.op().getFirst()).op();
+      if (op.op() == OrgOperation.Op.MEMBER_REMOVE && op.account().key().equals(account)) {
+        return e.seq();
+      }
+    }
+    return null;
+  }
+
+  private ObjectNode logPage(Org o, long after, long upTo) {
     List<OrgEntry> all = shown(o);
     ObjectNode out = TeamsJson.object();
     ArrayNode list = out.putArray("entries");
     OrgEntry reach = null;
     for (OrgEntry e : all) {
-      if (e.seq() > after && list.size() < page) {
+      if (e.seq() > after && e.seq() <= upTo && list.size() < page) {
         list.add(e.toJson());
         reach = e;
       }

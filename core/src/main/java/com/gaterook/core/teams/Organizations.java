@@ -114,11 +114,14 @@ public class Organizations {
    * join, or one they were invited to), and {@code access} what they are to it ({@code admin}, {@code host} or
    * {@code client}). {@code memberLimit} and {@code memberCount} are the Team Service's numbers. {@code followed}:
    * whether this computer pinned the organization and verified its history; until then nothing here is verified,
-   * and {@code key} is {@code null}.
+   * and {@code key} is {@code null}. {@code unconfirmed}: the history this computer verified names the person as a
+   * member, but the Team Service no longer serves them as one, and no entry that removed them could be verified yet;
+   * nothing is changed here on the service's word, and the page says so.
    */
   public record Org(String id, String kind, String name, String role, String access, boolean allowExternal,
       String version, List<Source> sources, List<Member> members, List<Team> teams, int memberLimit,
-      int memberCount, boolean followed, Key key, List<Waiting> invitations, String admissionHosts) {}
+      int memberCount, boolean followed, Key key, List<Waiting> invitations, String admissionHosts,
+      boolean unconfirmed) {}
 
   /** A new organization, with the recovery code that is shown this once ({@code null} when none was asked for). */
   public record Created(Org org, String recoveryCode) {}
@@ -249,7 +252,8 @@ public class Organizations {
         throw Teams.problem(f);
       }
       if (f.status() == 404) {
-        // The service doesn't show this person the organization any more: as for a member it lists without a role.
+        // The service doesn't show this person the organization any more: as one it lists without a role, which the
+        // verified history either confirms or leaves unconfirmed.
         served = TeamsJson.object().putNull("role");
       }
     } catch (IllegalStateException e) {
@@ -271,7 +275,7 @@ public class Organizations {
       return new Org(id, text(served, "kind"), text(served, "name"), role == null || role.isNull() ? null
           : role(role.asString("")), null, false, "", List.of(), List.of(), List.of(), limit,
           served != null && served.path("memberCount").isIntegralNumber() ? served.get("memberCount").asInt() : 0,
-          false, null, List.of(), null);
+          false, null, List.of(), null, false);
     }
     OrgState s = f.state();
     Instant now = clock.instant();
@@ -326,17 +330,18 @@ public class Organizations {
         waiting.add(new Waiting(i.id(), i.address(), i.external(), i.team(), i.until(), by));
       }
     }
-    // A member the Team Service no longer serves as one was removed, or the service says so: either way nothing of
-    // the organization is theirs to use, though the entry that removed them may be one they can't read any more.
-    boolean denied = served != null && served.has("role") && served.get("role").isNull();
-    boolean member = s.member(me) && !denied;
+    // The person's membership is what the verified history says. A service that no longer serves them as a member
+    // without showing the entry that removed them (which a removed member may still read) changes nothing here: the
+    // organization is marked unconfirmed until the history says either way.
+    boolean member = s.member(me);
+    boolean unconfirmed = member && served != null && served.has("role") && served.get("role").isNull();
     Key key = new Key(s.companyCode(), s.k(), s.recovery().isPresent(), admins, f.checkpointAt(), f.problem(),
         device != null && s.roots().containsKey(device), device != null && s.devices(me, now).containsKey(device));
     return new Org(id, s.kind(), s.name(), !member ? null : s.admin(me) ? "admin" : "member",
         !member ? null : s.access(me, now).map(OrgState.Access::wire).orElse(null), s.allowExternal(),
         String.valueOf(s.seq()),
         sources, members, teams, limit, s.members().size() + waiting.size(), true, key, waiting,
-        s.admissionHosts());
+        s.admissionHosts(), unconfirmed);
   }
 
   /** What this home holds of the organization, read again from the service when that was a while ago. */

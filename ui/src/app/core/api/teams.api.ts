@@ -160,6 +160,11 @@ export interface Org {
   readonly invitations: readonly OrgWaiting[];
   /** Whom hosts admit: `none` or `internal`. */
   readonly admissionHosts?: string | null;
+  /**
+   * The history this computer verified names the person as a member, but the Team Service no longer serves them as
+   * one and no entry that removed them could be verified: nothing changes on the service's word. Absent on older cores.
+   */
+  readonly unconfirmed?: boolean;
 }
 
 /**

@@ -1719,6 +1719,18 @@ describe('organizations as signed histories', () => {
     expect(card.querySelector('.gw-alert--warning')).toBeNull();
   });
 
+  it('an organization the Team Service no longer serves the person in, without an entry that removed them, is unconfirmed', async () => {
+    world.orgs = [org({ unconfirmed: true })];
+    const el = await render();
+    expect(el.querySelector('#tm-people-unconfirmed')?.textContent).toBe('Acme\'s history on this computer doesn\'t show that you were removed, so nothing changes here until it does. Ask an admin of Acme, or write to support@gaterook.com.');
+    expect(el.textContent).toContain('GateRook Teams no longer serves you as a member of Acme.');
+    world.orgs = [org()];
+    fixture.destroy();
+    document.body.innerHTML = '';
+    const again = await render();
+    expect(again.querySelector('#tm-people-unconfirmed')).toBeNull();
+  });
+
   it('a group has a group key and a group code', async () => {
     world.orgs = [org({ kind: 'group', sources: [] })];
     const el = await render();

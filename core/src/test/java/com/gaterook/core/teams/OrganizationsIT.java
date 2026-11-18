@@ -225,13 +225,29 @@ class OrganizationsIT {
       assertThat(seen.recovery()).isTrue();
       assertThat(seen.companyCode()).isEqualTo(alices.get(org).key().companyCode());
 
-      // Alice removes Bob. His computer can't read the history any more, so it never sees the entry that removed
-      // him; that the Team Service doesn't serve him as a member is enough for it to say he no longer is one.
+      // A service that stops serving Bob as a member without any entry saying so changes nothing on his computer:
+      // the history it verified still names him, and the organization is marked unconfirmed.
+      world.logs.hiddenFrom.add("test:bob");
+      Organizations.Org hidden = bobs.get(org);
+      assertThat(hidden.role()).isEqualTo("admin");
+      assertThat(hidden.unconfirmed()).isTrue();
+      world.logs.hiddenFrom.clear();
+      assertThat(bobs.get(org).unconfirmed()).isFalse();
+
+      // Alice removes Bob. His computer reads the history through the entry that removed him, and nothing after it,
+      // so it is the verified entry that says he no longer is a member.
       alices.setRole(org, bob, "member");
       alices.removeMember(org, bob);
       assertThat(world.logs.state(org).member("test:bob")).isFalse();
+      alices.invite(org, List.of("dave@acme.test"), null);
+      TestCore.await(() -> second.bean(com.gaterook.core.teams.internal.OrgLogs.class).followed(org)
+          .map(f -> !f.state().member("test:bob")).orElse(false), "Bob's computer verifies his removal");
+      OrgState bobsView = second.bean(com.gaterook.core.teams.internal.OrgLogs.class).followed(org).orElseThrow()
+          .state();
+      assertThat(bobsView.seq()).as("nothing after the removal").isLessThan(world.logs.state(org).seq());
       assertThat(bobs.get(org).role()).isNull();
       assertThat(bobs.get(org).access()).isNull();
+      assertThat(bobs.get(org).unconfirmed()).isFalse();
 
       // Deleting the organization is a root operation too.
       assertThat(alices.delete(org)).isNull();
