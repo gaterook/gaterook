@@ -189,6 +189,34 @@ public class Organizations {
     this.clock = clock;
     // Somebody an admin invited accepted, or asks to join: an admin's computer completes what its admin confirmed.
     events.on("org.admission", data -> admitSoon(data.path("org").asString("")));
+    // And whoever accepted while this computer was away isn't left waiting for the next notice.
+    events.onConnected(this::admitWaiting);
+  }
+
+  /** At sign-in, as when the realtime channel comes back: the invitations that wait for an admin's computer. */
+  @org.springframework.context.event.EventListener
+  void onTeamSessionChanged(com.gaterook.core.teams.internal.TeamSessionChanged e) {
+    if (e.kind() == com.gaterook.core.teams.internal.TeamSessionChanged.Kind.SIGNED_IN) {
+      admitWaiting();
+    }
+  }
+
+  /**
+   * Looks, in every organization where this computer is an admin's and invitations wait, whether somebody accepted
+   * one: a notice of it may have been missed while this computer was off or its channel was down.
+   */
+  private void admitWaiting() {
+    try {
+      String device = deviceId();
+      for (OrgLogs.Followed f : logs.followed()) {
+        if (device != null && f.trusted() && f.state().roots().containsKey(device)
+            && !f.state().invitations().isEmpty()) {
+          admitSoon(f.org());
+        }
+      }
+    } catch (RuntimeException e) {
+      log.debug("The invitations that wait weren't looked at: {}", e.toString());
+    }
   }
 
   // ── Reading ──────────────────────────────────────────────────────────────────────────────────────────────────
