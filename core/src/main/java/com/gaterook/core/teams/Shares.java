@@ -557,9 +557,14 @@ public class Shares {
 
   /**
    * Tells the recipients of {@code share} that its version rose ({@code widens}: it shares more than before): the
-   * Team Service passes it on as {@code share.version}, and a copy's recipients get the new package from here.
+   * Team Service passes it on as {@code share.version}, a recipient with a session open to this computer hears it
+   * over the session, and a copy's recipients get the new package from here.
    */
   void announce(TeamShareEntity share, boolean widens) {
+    if ("remote".equals(share.mode())) {
+      store.grantsOf(share.id()).stream().filter(g -> "source".equals(g.role()) && store.usable(g))
+          .forEach(g -> sessions.catalogChanged(g.id(), share.shareVersion()));
+    }
     try {
       accounts.call("POST", "/v1/shares/" + Teams.segment(share.id()) + "/versions", TeamsJson.object()
           .put("version", share.shareVersion()).put("widens", widens));

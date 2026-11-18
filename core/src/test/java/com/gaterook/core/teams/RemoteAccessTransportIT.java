@@ -99,8 +99,9 @@ class RemoteAccessTransportIT {
         assertThat(c.role()).isEqualTo("host");
       });
 
-      // The host turns a shared tool off: a new version a few seconds later, which the Team Service announces, and
-      // the recipient's open session brings the new catalog at once.
+      // The host turns a shared tool off: a new version a few seconds later. The host says so over the open session
+      // itself (the Team Service's event is held back here), and the recipient fetches the new catalog at once.
+      world.versionEvents = false;
       TeamFixtures.mode(host, "stage-share", "stage-db", "sql_execute", com.gaterook.connector.api.ToolDefinition
           .Mode.OFF);
       TestCore.await(() -> world.versions.stream().anyMatch(v -> v.startsWith(share.id() + ":2:")),

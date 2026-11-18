@@ -80,6 +80,8 @@ final class TeamWorld implements AutoCloseable {
    * from a reconfirmation, as when someone's latest sign-in is as old as what the host already holds.
    */
   volatile boolean signInCertificates = true;
+  /** Whether the service passes a share's new version on as {@code share.version} events. */
+  volatile boolean versionEvents = true;
   /** The policy's reconfirm.days for every environment. */
   volatile int reconfirmDays = 30;
   /** The organization's members: the service's account id of each, and the identity provider's key behind it. */
@@ -700,7 +702,7 @@ final class TeamWorld implements AutoCloseable {
       approvals.forEach((grant, jws) -> {
         ObjectNode p = TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(jws, 16384).payload(), 16384,
             "approval");
-        if (share.equals(p.path("share").asString()) && !endedGrants.containsKey(grant)) {
+        if (versionEvents && share.equals(p.path("share").asString()) && !endedGrants.containsKey(grant)) {
           push(p.path("recipient").path("device").asString(), "share.version", TeamsJson.object().put("share", share)
               .put("version", body.path("version").asLong()).put("mode", p.path("mode").asString())
               .put("widens", body.path("widens").asBoolean()));

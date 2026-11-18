@@ -52,6 +52,8 @@ public class RemoteSessions implements DisposableBean {
   private static final Duration RENEW_RETRY = Duration.ofSeconds(30);
   /** The longest a replaced session is kept for the requests still waiting on it. */
   private static final Duration RETIRING_LIMIT = Duration.ofMinutes(10);
+  /** The shortest time between two catalog fetches a host's notices cause. */
+  private static final Duration NOTICE_EVERY = Duration.ofSeconds(1);
 
   /** One grant's session, and the lock that lets only one caller open it. */
   private static final class Entry {
@@ -80,6 +82,8 @@ public class RemoteSessions implements DisposableBean {
   private final SecureRandom random = new SecureRandom();
   private final Map<String, Entry> byGrant = new ConcurrentHashMap<>();
   private final java.util.Set<String> refreshing = ConcurrentHashMap.newKeySet();
+  /** When a host's notice last made this home fetch a grant's catalog. */
+  private final Map<String, Instant> noticed = new ConcurrentHashMap<>();
   private final List<Consumer<TeamGrantEntity>> catalogListeners = new CopyOnWriteArrayList<>();
   private volatile PeerCarrier carrier;
   private ScheduledExecutorService sweeper;
@@ -176,6 +180,7 @@ public class RemoteSessions implements DisposableBean {
 
   /** Closes the session of a grant, if one is open. */
   public void close(String grantId, String reason) {
+    noticed.remove(grantId);
     Entry e = byGrant.remove(grantId);
     if (e == null) {
       return;
@@ -332,6 +337,7 @@ public class RemoteSessions implements DisposableBean {
           Gsp.Purpose.REMOTE, grant.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
               new ProtocolException("unknown-device", "The host's device isn't pinned here")), channel.localDtls(),
           channel.remoteDtls(), random), channel.link());
+      s.onNotice(notice -> noticed(grant, notice));
     } catch (RuntimeException e) {
       channel.link().close("The peer session couldn't start");
       throw new PeerUnavailable("failed", "The connection to " + who(grant) + "'s GateRook couldn't be secured.", e);
@@ -422,6 +428,27 @@ public class RemoteSessions implements DisposableBean {
       }
       default -> { }
     }
+  }
+
+  /**
+   * The host said over the session that what it shares is at a newer version than the catalog this home holds: the
+   * catalog is fetched again at once, and verified as any other. At most one such fetch a second per grant.
+   */
+  private void noticed(TeamGrantEntity grant, JsonNode notice) {
+    if (!"catalog".equals(notice.path("what").asString("")) || !notice.path("version").canConvertToLong()) {
+      return;
+    }
+    Instant now = clock.instant();
+    Instant last = noticed.get(grant.id());
+    if (last != null && now.isBefore(last.plus(NOTICE_EVERY))) {
+      return;
+    }
+    long held = catalogs.of(grant).map(PeerCatalogs.Catalog::version).orElse(-1L);
+    if (notice.path("version").asLong() <= held) {
+      return;
+    }
+    noticed.put(grant.id(), now);
+    refreshSoon(grant);
   }
 
   /** Fetches the catalog of {@code grant} again, off the caller's thread, one fetch at a time per grant. */

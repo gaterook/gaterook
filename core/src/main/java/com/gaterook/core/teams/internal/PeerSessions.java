@@ -3,6 +3,7 @@ package com.gaterook.core.teams.internal;
 import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
 import com.gaterook.teams.protocol.Gsp;
 import com.gaterook.teams.protocol.ProtocolException;
+import com.gaterook.teams.protocol.TeamsJson;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -112,6 +113,22 @@ public class PeerSessions implements DisposableBean {
   }
 
   /** Closes every session of {@code grantId}: its grant ended, or can't act right now. */
+  /**
+   * Tells the open sessions of {@code grantId} that what its share offers is now at {@code version}: each recipient
+   * fetches the catalog again at once (docs/teams.md §6).
+   */
+  public void catalogChanged(String grantId, long version) {
+    List<PeerSession> sessions = byGrant.get(grantId);
+    if (sessions == null) {
+      return;
+    }
+    for (PeerSession s : sessions) {
+      if (s.open()) {
+        s.notice(TeamsJson.object().put("what", "catalog").put("version", version));
+      }
+    }
+  }
+
   public void closeAll(String grantId, String reason) {
     List<PeerSession> sessions = byGrant.remove(grantId);
     if (sessions != null) {
