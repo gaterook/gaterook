@@ -70,6 +70,19 @@ class EndpointUsage implements ConnectionUsage, ConnectionRemovalParticipant, Co
     this.readTx.setReadOnly(true);
   }
 
+  /** A mode as "Used by" lists it: a teammate's tool shows Forward, never the Bypass it is stored as (§7). */
+  private static String label(EndpointSnapshot snapshot, String connectionId, String tool,
+      com.gaterook.connector.api.ToolDefinition.Mode mode) {
+    if (snapshot != null) {
+      var pair = snapshot.pairs().stream().filter(p -> p.config().id().equals(connectionId)
+          && p.tool().name().equals(tool)).findFirst();
+      if (pair.isPresent() && com.gaterook.core.connectors.PeerEndpoints.tool(pair.get().tool())) {
+        return com.gaterook.core.connectors.PeerEndpoints.label(pair.get().tool(), mode);
+      }
+    }
+    return ToolPairs.label(mode);
+  }
+
   @Override
   public List<UsedBy> usedBy(String connectionId) {
     return readTx.execute(s -> {
@@ -81,14 +94,16 @@ class EndpointUsage implements ConnectionUsage, ConnectionRemovalParticipant, Co
       for (EndpointToolEntity t : tools.findByConnectionId(connectionId)) {
         if (!unlisted(t, byEndpoint.get(t.getEndpoint().getId()))) {
           out.add(new UsedBy(Wiring.toolName(t.getToolKey()), t.getEndpoint().getSlug(),
-              ToolPairs.label(t.getMode())));
+              label(byEndpoint.get(t.getEndpoint().getId()), connectionId, Wiring.toolName(t.getToolKey()),
+                  t.getMode())));
         }
       }
       // Newly available tools have no stored grant until the person chooses a mode. Include the snapshot's Off
       // pairs so they can be configured here, while retaining saved defaults for connections still needing setup.
       for (EndpointSnapshot snapshot : byEndpoint.values()) {
         snapshot.pairs().stream().filter(p -> p.config().id().equals(connectionId) && p.rowId() == null)
-            .forEach(p -> out.add(new UsedBy(p.tool().name(), snapshot.slug(), ToolPairs.label(p.storedMode()))));
+            .forEach(p -> out.add(new UsedBy(p.tool().name(), snapshot.slug(),
+                label(snapshot, connectionId, p.tool().name(), p.storedMode()))));
       }
       out.sort(java.util.Comparator.comparing(UsedBy::endpoint).thenComparing(UsedBy::tool));
       return out;

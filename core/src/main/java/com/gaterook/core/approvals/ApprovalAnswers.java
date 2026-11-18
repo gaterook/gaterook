@@ -189,6 +189,13 @@ public class ApprovalAnswers {
     if (a.result().structuredContent() != null) {
       s.set("result", a.result().structuredContent());
     }
+    // A call that was approved and then failed (refused where it ran, or by its own tool) reads as the error it is.
+    boolean failed = a.result().isError();
+    if (failed) {
+      s.put("error", true);
+      head = "Approved by " + by(a) + via(a) + ", but the call on " + a.connectionName() + " (" + a.env().id()
+          + ") didn't succeed";
+    }
     List<ToolResult.Content> content = new ArrayList<>();
     List<ToolResult.Content> rest = new ArrayList<>(a.result().content());
     String first = rest.isEmpty() || rest.get(0).text() == null ? null : rest.remove(0).text();
@@ -200,7 +207,7 @@ public class ApprovalAnswers {
       content.add(ToolResult.Content.text(head + ". Result:\n" + first));
     }
     content.addAll(rest);
-    ToolResult r = new ToolResult(List.copyOf(content), s, false, null, a.result().truncated(),
+    ToolResult r = new ToolResult(List.copyOf(content), s, failed, null, a.result().truncated(),
         a.result().truncatedReason(), List.of(), a.result().maskedCount(), a.result().resultBytes(), null);
     return withTemporaryBypassNotice(r, a.endpointId(), a.toolKey(), a.connectionId(), a.principalKind());
   }

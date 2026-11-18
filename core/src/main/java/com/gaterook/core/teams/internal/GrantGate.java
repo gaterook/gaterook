@@ -4,6 +4,7 @@ import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
 import com.gaterook.core.teams.internal.persistence.TeamShareEntity;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.locks.LockSupport;
 import org.springframework.stereotype.Component;
@@ -95,12 +96,17 @@ public class GrantGate {
     }
     Optional<TeamGrantEntity> grant = store.grant(grantId).filter(g -> "source".equals(g.role())
         && "remote".equals(g.mode()));
-    if (grant.isEmpty() || !store.usable(grant.get())) {
+    TeamShareEntity share = grant.flatMap(g -> store.share(g.shareId())).orElse(null);
+    if (grant.isEmpty() || share == null) {
       return refused(Refusal.GRANT_ENDED);
     }
-    TeamShareEntity share = store.share(grant.get().shareId()).orElse(null);
-    if (share == null) {
-      return refused(Refusal.GRANT_ENDED);
+    if (!store.usable(grant.get())) {
+      // A paused share ends nothing: the teammate hears it is paused, and the grant stands for when it resumes. Only
+      // a grant that ended, ran out or isn't this device's to serve is answered as ended, which ends it there too.
+      Instant now = clock.instant();
+      boolean paused = "paused".equals(share.state()) && "live".equals(grant.get().state())
+          && now.isBefore(grant.get().expiresAt()) && now.isBefore(share.expiresAt());
+      return refused(paused ? Refusal.SHARE_UNAVAILABLE : Refusal.GRANT_ENDED);
     }
     if (call && "ask".equals(share.access()) && !windowOpen(grant.get())) {
       return refused(Refusal.WINDOW_CLOSED);

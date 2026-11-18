@@ -93,7 +93,11 @@ const appKey = (client: string | null | undefined): string => `app:${client || O
 const appName = (client: string): string => (client === OTHER ? 'Other apps' : client === 'playground' ? 'Playground' : clientName(client));
 
 /** The label the core gives a teammate's calls: the name, else the address, at most 64 characters. */
-const peerLabel = (person: string | null, email: string | null): string => ((person?.trim() ? person : email) ?? 'teammate').slice(0, 64);
+/**
+ * The label a teammate's calls carry in this computer's audit, as the core makes it: the address their identity
+ * provider vouched for, and the name they chose only when there is no address.
+ */
+const peerLabel = (person: string | null, email: string | null): string => ((email?.trim() ? email : person?.trim() ? person : null) ?? 'teammate').slice(0, 64);
 
 const initials = (name: string): string => {
   const parts = name.trim().split(/[\s@._-]+/).filter(Boolean);
@@ -173,8 +177,8 @@ export function mapModel(sources: MapSources): MapModel {
       const name = grant.person?.trim() ? grant.person : (grant.email ?? 'Teammate');
       const label = peerLabel(grant.person, grant.email);
       peers.push({
-        // The label first; the address too, for calls made before the person's name was known.
-        labels: [label, ...(grant.email ? [grant.email.slice(0, 64)] : [])],
+        // Calls are matched by the label alone: a name is no way to tell one teammate from another.
+        labels: [label],
         endpoint: share.endpoint,
         node: {
           key: `peer:${grant.id}`,

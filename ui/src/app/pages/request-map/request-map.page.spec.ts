@@ -124,7 +124,7 @@ describe('RequestMapPage', () => {
         route({ calls: 40, held: 2 }),
         route({ client: 'codex', calls: 10, refused: 1 }),
         route({ client: 'codex', connection: 'dev-vm', calls: 2 }),
-        route({ caller: 'teammate', client: 'teammate', person: 'Priya Nair', calls: 14 }),
+        route({ caller: 'teammate', client: 'teammate', person: 'priya@acme.example', calls: 14 }),
         route({ endpoint: 'incident-prod', connection: 'prod-logs', calls: 6 }),
       ],
     };
@@ -178,7 +178,7 @@ describe('RequestMapPage', () => {
     expect(link()).toBe('/activity?range=1h');
     button(page, 'peer:gr_priya').click();
     await settle();
-    expect(decodeURIComponent(link())).toBe('/activity?q=client:teammate token:"Priya Nair"&range=1h');
+    expect(decodeURIComponent(link())).toBe('/activity?q=client:teammate token:priya@acme.example&range=1h');
     button(page, 'service:dev-db').click();
     await settle();
     expect(decodeURIComponent(link())).toBe('/activity?q=connection:dev-db&range=1h');

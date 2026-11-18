@@ -112,6 +112,11 @@ class PeerEndpointIT {
       assertThat(handle).isEqualTo(waiting.get(0).id());
       approve(host, handle);
       TestCore.await(() -> status(bob, "my-dev", handle).contains("completed"), "the host's approval to run");
+      PlaygroundService.CallResult done = bob.bean(PlaygroundService.class).call("my-dev", "stage_approval_status",
+          TeamsJson.object().put("handle", handle), PlaygroundService.LEGACY);
+      assertThat(done.structured()).as("the host's approval page opens only there: it isn't passed on").isNotNull();
+      assertThat(done.structured().has("approvalUrl")).isFalse();
+      assertThat(done.text()).doesNotContain("127.0.0.1");
       assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 2);
       assertThat(FakeConnectors.EXECUTIONS.get(before + 1).sql()).isEqualTo("delete from t");
 

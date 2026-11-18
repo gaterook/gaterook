@@ -85,8 +85,10 @@ public class PeerConnections implements ConnectionRemovalParticipant {
         throw ProblemException.conflict("Confirm who you are", e.getMessage());
       }
       if (catalogs.of(grant).isEmpty()) {
-        throw ProblemException.conflict("Not reachable", e.getMessage() + " The tools of “" + grant.title()
-            + "” can be added once their GateRook is online.");
+        // Paused or ended at the host is said as such; only a host that can't be reached is waited for.
+        throw "not-served".equals(e.code()) ? ProblemException.conflict("Not served now", e.getMessage())
+            : ProblemException.conflict("Not reachable", e.getMessage() + " The tools of “" + grant.title()
+                + "” can be added once their GateRook is online.");
       }
     }
     if (catalogs.of(grant).isEmpty()) {
@@ -143,9 +145,12 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     TeamGrantEntity row = store.grant(grant.id()).orElse(grant);
     row.connection(created.id());
     store.save(row);
-    // The connection was made before its grant named it: with the link in place its tools are read again.
+    // The connection was made before its grant named it: with the link in place its tools are read again, and its
+    // health is what the share's connector says now (the first check ran before the link and found no share).
     source.forget(created.id());
     stamp(row);
+    connections.getObject().recordHealth(created.id(), com.gaterook.connector.api.HealthResult.State.HEALTHY, 0L,
+        sessions.connected(row.id()) ? null : "Connects to " + RemoteSessions.who(row) + "'s GateRook on the next call");
     return name;
   }
 

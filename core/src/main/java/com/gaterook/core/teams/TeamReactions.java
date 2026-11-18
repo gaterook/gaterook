@@ -246,9 +246,10 @@ class TeamReactions {
   private void shareVersion(JsonNode data) {
     String share = data.path("share").asString("");
     for (TeamGrantEntity g : store.grantsOf(share)) {
-      // One fetch per grant at a time, however often the service announces a version.
-      if ("recipient".equals(g.role()) && "live".equals(g.state()) && remoteSessions.connected(g.id())
-          && refreshing.add(g.id())) {
+      // A share in use is read again whenever its version rises (§6), with or without a session open now; one fetch
+      // per grant at a time, however often the service announces a version.
+      if ("recipient".equals(g.role()) && "live".equals(g.state()) && "remote".equals(g.mode())
+          && (g.connectionId() != null || remoteSessions.connected(g.id())) && refreshing.add(g.id())) {
         Thread.ofVirtual().name("peer-catalog-" + g.id()).start(() -> {
           try {
             remoteSessions.refresh(g.id(), Duration.ofSeconds(20));

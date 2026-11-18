@@ -630,8 +630,9 @@ describe('TeamsPage', () => {
     world.inbox = inbox({ windows: [{ grant: 'gr_CCCCCCCCCCCCCCCCCCCCCC', share: SHARE, title: 'Dev databases', person: 'Priya Nair', at: '2026-10-22T12:28:00Z' }], count: 1 });
     const el = await render();
     const row = Array.from(el.querySelectorAll('li.gw-alert')).find((li) => li.textContent?.includes('wants to use'))!;
-    expect(row.textContent).toContain('Jonas Weber wants to use “Dev databases” now');
-    expect(row.textContent).toContain('jonas@partner.example');
+    // The address the identity provider vouched for names them; the name they chose stands beside it.
+    expect(row.textContent).toContain('jonas@partner.example wants to use “Dev databases” now');
+    expect(row.textContent).toContain('Jonas Weber');
     expect(row.textContent).toContain('External');
     expect(row.textContent).not.toContain('Priya Nair');
     expect(button(row as HTMLElement, '8 hours').textContent).toContain('for jonas@partner.example on Dev databases');

@@ -93,7 +93,10 @@ class CopiesIT {
           .orElseThrow();
       assertThat(ready.mode()).isEqualTo("copy");
       assertThat(ready.copy().leaseUntil()).as("the lease the host signed").isNotNull();
-      assertThat(world.peerSessions.values()).anyMatch(d -> d[0].equals(hostDevice) && d[1].equals(bobDevice));
+      assertThat(world.startedSessions.values()).anyMatch(d -> d[0].equals(hostDevice) && d[1].equals(bobDevice));
+      // The transfer's session ended at the service once the package was through: it holds no open place.
+      TestCore.await(() -> world.peerSessions.values().stream().noneMatch(d -> d[0].equals(hostDevice)),
+          "the transfer session to be told over");
       TestCore.await(() -> host.bean(Shares.class).list().get(0).grants().get(0).delivered(),
           "the host to take the receipt");
       TestCore.await(() -> world.receiptPosters.contains(hostDevice), "the host to pass the receipt on");
