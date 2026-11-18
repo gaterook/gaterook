@@ -74,6 +74,7 @@ public final class OrgOperation {
     SOURCE_REMOVE("source.remove", Set.of("provider", "domain", "tenant")),
     POLICY_SET("policy.set", Set.of("team", "policy", "version")),
     MEMBER_INVITE("member.invite", Set.of("address", "external", "team", "until")),
+    MEMBER_UNINVITE("member.uninvite", Set.of("invite")),
     MEMBER_ADD("member.add", Set.of("account", "address", "external", "device", "certificate", "invite", "request",
         "offer")),
     MEMBER_REMOVE("member.remove", Set.of("account", "reason")),
@@ -407,6 +408,7 @@ public final class OrgOperation {
         }
         until(p, iat, INVITATION_TTL);
       }
+      case MEMBER_UNINVITE -> opId(p, "invite");
       case MEMBER_ADD -> {
         account(p.get("account"));
         address(p, "address");

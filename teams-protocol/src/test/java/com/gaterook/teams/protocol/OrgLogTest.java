@@ -6,6 +6,7 @@ import static com.gaterook.teams.protocol.OrgOperation.Op.HOST_END;
 import static com.gaterook.teams.protocol.OrgOperation.Op.MEMBER_ADD;
 import static com.gaterook.teams.protocol.OrgOperation.Op.MEMBER_INVITE;
 import static com.gaterook.teams.protocol.OrgOperation.Op.MEMBER_REMOVE;
+import static com.gaterook.teams.protocol.OrgOperation.Op.MEMBER_UNINVITE;
 import static com.gaterook.teams.protocol.OrgOperation.Op.ORG_DELETE;
 import static com.gaterook.teams.protocol.OrgOperation.Op.ORG_UPDATE;
 import static com.gaterook.teams.protocol.OrgOperation.Op.POLICY_SET;
@@ -332,6 +333,37 @@ class OrgLogTest {
     assertThat(w.state.access(priya.key(), w.now)).contains(OrgState.Access.CLIENT);
     // The invitation was used; and the very same operation can't be appended again.
     rule(Rule.REPLAYED, add);
+  }
+
+  @Test
+  void anAdminWithdrawsAnInvitationWhileItIsOpen() {
+    w.admit(alex, sam);
+    List<String> inv = w.op(MEMBER_INVITE, w.invite(priya.address(), false, null, Duration.ofDays(7)),
+        alex.signer());
+    w.append(inv);
+    String id = OrgWorld.opId(inv);
+    ObjectNode withdraw = w.fields().put("invite", id);
+    // Only an admin withdraws it, and only an invitation that is open.
+    rule(Rule.SIGNER, w.op(MEMBER_UNINVITE, withdraw, sam.signer()));
+    rule(Rule.PRECONDITION, w.op(MEMBER_UNINVITE, w.fields().put("invite", "AAAAAAAAAAAAAAAAAAAAAA"),
+        alex.signer()));
+    w.append(w.op(MEMBER_UNINVITE, withdraw, alex.signer()));
+    assertThat(w.state.invitations()).isEmpty();
+    // It is gone: it admits nobody, and can't be withdrawn again.
+    rule(Rule.PRECONDITION, w.op(MEMBER_ADD, w.add(priya, "invite", id, false), alex.signer()));
+    rule(Rule.PRECONDITION, w.op(MEMBER_UNINVITE, withdraw, alex.signer()));
+
+    // One that ended, or that was used, is no longer there to withdraw.
+    List<String> brief = w.op(MEMBER_INVITE, w.invite(priya.address(), false, null, Duration.ofHours(2)),
+        alex.signer());
+    w.append(brief);
+    w.later(Duration.ofHours(3));
+    rule(Rule.PRECONDITION, w.op(MEMBER_UNINVITE, w.fields().put("invite", OrgWorld.opId(brief)), alex.signer()));
+    List<String> used = w.op(MEMBER_INVITE, w.invite(priya.address(), false, null, Duration.ofDays(7)),
+        alex.signer());
+    w.append(used);
+    w.append(w.op(MEMBER_ADD, w.add(priya, "invite", OrgWorld.opId(used), false), alex.signer()));
+    rule(Rule.PRECONDITION, w.op(MEMBER_UNINVITE, w.fields().put("invite", OrgWorld.opId(used)), alex.signer()));
   }
 
   @Test

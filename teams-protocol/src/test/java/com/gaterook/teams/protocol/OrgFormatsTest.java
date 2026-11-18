@@ -135,6 +135,9 @@ class OrgFormatsTest {
     ObjectNode tooLong = w.invite("priya@acme.com", false, null, Duration.ofDays(31));
     assertThatThrownBy(() -> w.op(OrgOperation.Op.MEMBER_INVITE, tooLong, alex.signer()))
         .hasMessageContaining("end");
+    ObjectNode noInvite = w.fields().put("invite", "not-an-operation-id");
+    assertThatThrownBy(() -> w.op(OrgOperation.Op.MEMBER_UNINVITE, noInvite, alex.signer()))
+        .hasMessageContaining("operation id");
     ObjectNode twoWays = w.add(alex, "invite", "AAAAAAAAAAAAAAAAAAAAAA", false);
     twoWays.put("request", "jr_0123456789ab");
     assertThatThrownBy(() -> w.op(OrgOperation.Op.MEMBER_ADD, twoWays, alex.signer()))
