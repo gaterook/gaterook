@@ -83,6 +83,11 @@ class OrganizationsIT {
       });
       assertThat(bobs.get(org.id()).followed()).isFalse();
 
+      // Accepting names the first entry he was shown: another one is refused and pins nothing.
+      assertThatThrownBy(() -> bobs.accept(invitation.id(), org.id(), "A".repeat(43)))
+          .isInstanceOf(ProblemException.class).hasMessageContaining("another company code");
+      assertThat(joiner.bean(com.gaterook.core.teams.internal.OrgLogs.class).pinned(org.id())).isFalse();
+
       // He accepts on this computer. Nobody is a member by the service's word: an admin's computer verifies his
       // certificate for the invited address and signs the member.add that names the computer he asked from.
       bobs.accept(invitation.id(), org.id(), seen.genesis());

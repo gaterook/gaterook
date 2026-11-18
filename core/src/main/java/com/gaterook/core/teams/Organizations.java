@@ -494,7 +494,10 @@ public class Organizations {
     if (genesis == null || !genesis.matches("[A-Za-z0-9_-]{43}")) {
       throw ProblemException.unprocessable("Company code needed", "Look at the organization first.", "/genesis");
     }
-    logs.pin(id, genesis);
+    Teams.service(() -> {
+      logs.pin(id, genesis);
+      return null;
+    });
     try {
       logs.sync(id);
     } catch (TeamServiceClient.Failure f) {
@@ -879,7 +882,10 @@ public class Organizations {
     if (genesis == null || !genesis.matches("[A-Za-z0-9_-]{43}")) {
       throw ProblemException.unprocessable("Company code needed", "Look at the organization first.", "/genesis");
     }
-    logs.pin(id, genesis);
+    Teams.service(() -> {
+      logs.pin(id, genesis);
+      return null;
+    });
     Teams.service(() -> accounts.call("POST", "/v1/org-invitations/" + Teams.segment(invitation) + "/acceptance",
         TeamsJson.object()));
     return get(id);
