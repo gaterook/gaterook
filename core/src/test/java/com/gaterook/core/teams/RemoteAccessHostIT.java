@@ -487,6 +487,9 @@ class RemoteAccessHostIT {
       awaitClosed(again);
       assertThat(core.jdbc().queryForObject("select count(*) from approval where principal_id = ? "
           + "and status = 'rejected'", Integer.class, grant.id())).isEqualTo(2);
+      // A pause ends nothing: the gate answers that the share isn't available now, never that the grant ended.
+      assertThat(core.bean(com.gaterook.core.teams.internal.GrantGate.class).refusal(grant.id(), false))
+          .contains(com.gaterook.core.teams.internal.GrantGate.Refusal.SHARE_UNAVAILABLE);
       // The teammate is told what happened: the share was paused, nothing ran (docs/teams.md §7).
       assertThat(core.jdbc().queryForList("select error from approval where principal_id = ? and status = 'rejected'",
           String.class, grant.id())).contains("“Ask first” was paused by the person who shared it. Not executed.");

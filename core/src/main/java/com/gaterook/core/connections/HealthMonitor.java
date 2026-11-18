@@ -143,8 +143,11 @@ public class HealthMonitor implements ApplicationListener<ApplicationReadyEvent>
       healthPermits.acquireUninterruptibly();
       try {
         if (!lock.locked()) {
+          // A teammate's share is linked to its grant right after it is made, and records its health then: a check
+          // before the link would only find no share.
           configs.byId(event.connectionId()).filter(ConnectionConfigs.Stored::verified)
-              .filter(s -> s.enabled() && registry.usable(s.config().type())).ifPresent(this::check);
+              .filter(s -> s.enabled() && registry.usable(s.config().type()))
+              .filter(s -> !com.gaterook.core.connectors.PeerEndpoints.is(s.config().type())).ifPresent(this::check);
         }
       } catch (RuntimeException e) {
         log.debug("Initial health check failed: {}", masker.log(e.toString()));
