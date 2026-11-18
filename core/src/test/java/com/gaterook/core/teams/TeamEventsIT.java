@@ -206,25 +206,107 @@ class TeamEventsIT {
     try (Pair p = Pair.start("events-relay")) {
       // A path that needs no relay is kept for as long as it is used.
       assertThat(p.call("select 1")).isTrue();
-      int direct = p.world.peerSessions.size();
+      int direct = p.world.startedSessions.size();
       assertThat(p.call("select 2")).isTrue();
-      assertThat(p.world.peerSessions).hasSize(direct);
+      assertThat(p.world.startedSessions).hasSize(direct);
 
       // A path through the relay lasts as long as the rendezvous' credentials: here, two seconds.
       p.bob.bean(RemoteSessions.class).close(p.grant, "test");
       p.bobDesktop.relayed = true;
       p.world.peerSessionLife = Duration.ofSeconds(2);
       assertThat(p.call("select 3")).isTrue();
-      assertThat(p.world.peerSessions).hasSize(direct + 1);
+      assertThat(p.world.startedSessions).hasSize(direct + 1);
       assertThat(p.call("select 4")).as("still young: the same session").isTrue();
-      assertThat(p.world.peerSessions).hasSize(direct + 1);
+      assertThat(p.world.startedSessions).hasSize(direct + 1);
       Thread.sleep(1800);
       // Four fifths of its time have passed: the next call opens another session first and goes over that one.
       assertThat(p.call("select 5")).isTrue();
-      assertThat(p.world.peerSessions).hasSize(direct + 2);
+      assertThat(p.world.startedSessions).hasSize(direct + 2);
       TestCore.await(() -> p.hostSessions() == 1, "the replaced session to end");
       assertThat(p.call("select 6")).isTrue();
-      assertThat(p.world.peerSessions).hasSize(direct + 2);
+      assertThat(p.world.startedSessions).hasSize(direct + 2);
+    }
+  }
+
+  @Test
+  void aSessionThatEndsIsToldOverSoThatItsPlaceComesBack() throws Exception {
+    try (Pair p = Pair.start("events-slots")) {
+      // As the service keeps it: an account has only so many open sessions, one here.
+      p.world.openSessionLimit = 1;
+      for (int i = 0; i < 3; i++) {
+        p.bob.bean(RemoteSessions.class).close(p.grant, "test");
+        TestCore.await(() -> p.world.peerSessions.isEmpty(), "the ended session to be told over");
+        assertThat(p.call("select " + i)).as("a call over session " + (i + 1)).isTrue();
+      }
+      assertThat(p.world.refusedPeerSessions.get()).isZero();
+      assertThat(p.world.sessionEnds).anyMatch(e -> e.endsWith(":closed"));
+    }
+  }
+
+  @Test
+  void aShareJustAddedIsListedAsReachable() throws Exception {
+    try (Pair p = Pair.start("events-health")) {
+      TestCore.await(() -> p.bob.bean(com.gaterook.core.connections.ConnectionConfigs.class).byName(p.connection)
+          .map(c -> c.health() != null && c.health().state() == com.gaterook.connector.api.HealthResult.State.HEALTHY)
+          .orElse(false), "the new share's connection to be healthy");
+      Thread.sleep(1000);
+      assertThat(p.bob.bean(com.gaterook.core.connections.ConnectionConfigs.class).byName(p.connection).orElseThrow()
+          .health().state()).as("not set back by its first check").isEqualTo(com.gaterook.connector.api.HealthResult
+              .State.HEALTHY);
+    }
+  }
+
+  @Test
+  void aNewVersionIsFetchedAlsoWithoutAnOpenSession() throws Exception {
+    try (Pair p = Pair.start("events-version")) {
+      p.bob.bean(RemoteSessions.class).close(p.grant, "test");
+      long before = p.bob.bean(com.gaterook.core.teams.internal.PeerCatalogs.class).of(p.bob.bean(
+          com.gaterook.core.teams.internal.ShareStore.class).grant(p.grant).orElseThrow()).orElseThrow().version();
+      // The host turns a shared tool off: its next version reaches Bob before his next call.
+      TeamFixtures.mode(p.host, "stage-share", "stage-db", "sql_execute", com.gaterook.connector.api.ToolDefinition
+          .Mode.OFF);
+      TestCore.await(() -> p.bob.bean(com.gaterook.core.teams.internal.PeerCatalogs.class).of(p.bob.bean(
+          com.gaterook.core.teams.internal.ShareStore.class).grant(p.grant).orElseThrow()).orElseThrow().version()
+          > before, "the new version to be fetched");
+      assertThat(p.call("select 1")).as("the next call runs at once").isTrue();
+    }
+  }
+
+  @Test
+  void aCallThatWaitsForAccessSaysWhyItStopped() throws Exception {
+    try (Pair p = Pair.start("events-window")) {
+      p.host.bean(Shares.class).update(p.share, null, "ask", null);
+      // The host says not now while the call waits: it ends at once, saying so.
+      java.util.concurrent.CompletableFuture<PlaygroundService.CallResult> waiting = java.util.concurrent
+          .CompletableFuture.supplyAsync(() -> p.bob.bean(PlaygroundService.class).call("my-dev", "stage_sql_query",
+              TeamsJson.object().put("host_connection", "stage-db").put("sql", "select 1"), PlaygroundService.LEGACY));
+      TestCore.await(() -> !p.host.bean(Shares.class).windowRequests().isEmpty(), "Bob's request to open access");
+      p.host.bean(Shares.class).closeWindow(p.grant);
+      PlaygroundService.CallResult declined = waiting.get(15, java.util.concurrent.TimeUnit.SECONDS);
+      assertThat(declined.isError()).isTrue();
+      assertThat(declined.text()).contains("said not now");
+      assertThat(p.host.bean(Shares.class).windowRequests()).as("not listed again").isEmpty();
+
+      // Never opened: the call stops before its own time runs out, and says that it waits for the host.
+      // (The "not now" holds two minutes; the test takes it back instead of waiting.)
+      p.host.bean(com.gaterook.core.teams.internal.PeerIngress.class).windowDecided(p.grant);
+      PlaygroundService.CallResult unopened = p.bob.bean(PlaygroundService.class).call("my-dev", "stage_sql_query",
+          TeamsJson.object().put("host_connection", "stage-db").put("sql", "select 2"), PlaygroundService.LEGACY);
+      assertThat(unopened.isError()).isTrue();
+      assertThat(unopened.text()).contains("Waiting for alice@acme.test to allow access").doesNotContain("No answer");
+    }
+  }
+
+  @Test
+  void aPausedShareIsSaidToBePausedNotUnreachable() throws Exception {
+    try (Pair p = Pair.start("events-paused")) {
+      p.bob.bean(RemoteSessions.class).close(p.grant, "test");
+      p.host.bean(Shares.class).pause(p.share);
+      PlaygroundService.CallResult r = p.bob.bean(PlaygroundService.class).call("my-dev", "stage_sql_query",
+          TeamsJson.object().put("host_connection", "stage-db").put("sql", "select 1"), PlaygroundService.LEGACY);
+      assertThat(r.isError()).isTrue();
+      assertThat(r.text()).contains("isn't serving “Stage analytics” right now").doesNotContain("couldn't be reached");
+      assertThat(p.world.sessionEnds).anyMatch(e -> e.endsWith(":not-served"));
     }
   }
 
@@ -232,7 +314,7 @@ class TeamEventsIT {
   void aRefusalForTooManyConnectionsIsNotAskedForAgainAtOnce() throws Exception {
     try (Pair p = Pair.start("events-too-many")) {
       p.bob.bean(RemoteSessions.class).close(p.grant, "test");
-      int made = p.world.peerSessions.size();
+      int made = p.world.startedSessions.size();
       p.world.tooManyPeerSessions = true;
       assertThat(p.call("select 1")).isFalse();
       assertThat(p.world.refusedPeerSessions.get()).isEqualTo(1);
@@ -240,7 +322,7 @@ class TeamEventsIT {
       p.world.tooManyPeerSessions = false;
       assertThat(p.call("select 2")).isFalse();
       assertThat(p.world.refusedPeerSessions.get()).isEqualTo(1);
-      assertThat(p.world.peerSessions).hasSize(made);
+      assertThat(p.world.startedSessions).hasSize(made);
     }
   }
 

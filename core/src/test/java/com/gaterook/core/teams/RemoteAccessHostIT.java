@@ -13,6 +13,7 @@ import com.gaterook.core.endpoints.EndpointTools;
 import com.gaterook.core.platform.Caller;
 import com.gaterook.core.platform.PrincipalStatus;
 import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.teams.internal.PeerIngress;
 import com.gaterook.core.teams.internal.PeerSession;
 import com.gaterook.core.teams.internal.PeerSessions;
 import com.gaterook.core.teams.internal.TeamPrincipals;
@@ -126,7 +127,8 @@ class RemoteAccessHostIT {
       assertThat(audit).isNotEmpty().allSatisfy(row -> {
         assertThat(row.get("principal_kind")).isEqualTo("TEAM_PEER");
         assertThat(row.get("ingress")).isEqualTo("TEAM_PEER");
-        assertThat(row.get("token_label")).as("the verified teammate").isEqualTo("bob");
+        assertThat(row.get("token_label")).as("the address the teammate's identity provider vouched for")
+            .isEqualTo("bob@acme.test");
       });
 
       JsonNode write = rpc(peer, "tools/call", call("stage-db", "sql_execute", "delete from t"));
@@ -390,6 +392,47 @@ class RemoteAccessHostIT {
   }
 
   @Test
+  void aRequestToOpenAccessIsListedOnlyWhileItHasSomethingToDecide() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("remote-window-requests")) {
+      world.signIn(core, "alice");
+      endpoint(core, "ask-share", "ask-db");
+      Shares shares = core.bean(Shares.class);
+      Shares.Share share = shares.create("ask-share", TeamWorld.ORG, null, "Ask first", "remote",
+          List.of(new Shares.Invitee("bob@acme.test", false)), List.of(
+              new Shares.Offered("ask-db", "sql_query", "READ_ONLY")), "ask", "confirm", "host", null);
+      DeviceKey bob = DeviceKey.generate(world.random);
+      world.request(share.id(), bob, "bob", "req_bob000000011");
+      Shares.Grant grant = approve(core, share.id(), "req_bob000000011");
+      String hostDevice = core.bean(Teams.class).status().device().id();
+      PeerSession peer = connect(core, world, grant.id(), bob, hostDevice, world.deviceKeys.get(hostDevice),
+          "ps_session00000000000011");
+
+      // Bob asks; the host's list names him by the address his identity provider vouched for.
+      assertThat(peer.request(TeamsJson.object().put("t", "window.request"), Duration.ofSeconds(5)).path("state")
+          .asString()).isEqualTo("pending");
+      assertThat(shares.windowRequests()).singleElement().satisfies(w -> assertThat(w.person())
+          .isEqualTo("bob@acme.test"));
+
+      // "Not now": the call that keeps asking is told so, and the request isn't listed again.
+      shares.closeWindow(grant.id());
+      awaitClosed(peer);
+      PeerSession again = connect(core, world, grant.id(), bob, hostDevice, world.deviceKeys.get(hostDevice),
+          "ps_session00000000000012");
+      assertThat(again.request(TeamsJson.object().put("t", "window.request"), Duration.ofSeconds(5)).path("state")
+          .asString()).isEqualTo("declined");
+      assertThat(shares.windowRequests()).isEmpty();
+
+      // A request of a share that no longer asks has nothing left to decide.
+      core.bean(PeerIngress.class).windowDecided(grant.id());
+      assertThat(again.request(TeamsJson.object().put("t", "window.request"), Duration.ofSeconds(5)).path("state")
+          .asString()).isEqualTo("pending");
+      assertThat(shares.windowRequests()).hasSize(1);
+      shares.update(share.id(), null, "anytime", null);
+      assertThat(shares.windowRequests()).isEmpty();
+    }
+  }
+
+  @Test
   void givingAccessBackIsConfirmedAndEveryEndingStopsWhatWaits() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore core = world.start("remote-endings")) {
       world.signIn(core, "alice");
@@ -444,6 +487,9 @@ class RemoteAccessHostIT {
       awaitClosed(again);
       assertThat(core.jdbc().queryForObject("select count(*) from approval where principal_id = ? "
           + "and status = 'rejected'", Integer.class, grant.id())).isEqualTo(2);
+      // The teammate is told what happened: the share was paused, nothing ran (docs/teams.md §7).
+      assertThat(core.jdbc().queryForList("select error from approval where principal_id = ? and status = 'rejected'",
+          String.class, grant.id())).contains("“Ask first” was paused by the person who shared it. Not executed.");
       assertThat(principals.revoked(Caller.Kind.TEAM_PEER, grant.id())).isTrue();
       TeamActions.Action resume = new TeamActions.Action("resume-share", share.id(), null, null, null, null, null,
           null, null);

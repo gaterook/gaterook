@@ -104,7 +104,11 @@ public class Shares {
       String problem) {}
 
   /** A teammate waiting for the host to open access through this computer. */
-  public record WindowRequest(String grant, String share, String title, String person, Instant at) {}
+  /**
+   * A teammate asking to use an "ask me each time" share now. {@code person} is the address their identity provider
+   * vouched for when they were approved; {@code name} the name they chose, which stands beside it, never instead.
+   */
+  public record WindowRequest(String grant, String share, String title, String person, String name, Instant at) {}
 
   private static final Set<String> ACCESS = Set.of("anytime", "ask");
   private static final Set<String> UPDATES = Set.of("auto", "confirm");
@@ -629,7 +633,7 @@ public class Shares {
     TeamGrantEntity g = store.grant(grantId).filter(x -> "source".equals(x.role())).orElseThrow(() ->
         ProblemException.notFound("No such grant", "This grant isn't known here."));
     g.window(false, null);
-    ingress.windowDecided(g.id());
+    ingress.windowDeclined(g.id());
     TeamGrantEntity saved = changes.narrowing(() -> store.save(g));
     store.share(g.shareId()).ifPresentOrElse(s -> ends.stop(s, saved, "Access through this computer was closed"),
         () -> sessions.closeAll(g.id(), "Access through this computer was closed"));
@@ -640,8 +644,8 @@ public class Shares {
   public List<WindowRequest> windowRequests() {
     List<WindowRequest> out = new ArrayList<>();
     ingress.windowRequests().forEach((grantId, at) -> store.grant(grantId).ifPresent(g -> out.add(new WindowRequest(
-        g.id(), g.shareId(), g.title(), g.counterpartName() != null ? g.counterpartName() : g.counterpartEmail(),
-        at))));
+        g.id(), g.shareId(), g.title(), g.counterpartEmail() != null ? g.counterpartEmail() : g.counterpartName(),
+        g.counterpartName(), at))));
     out.sort(Comparator.comparing(WindowRequest::at));
     return out;
   }

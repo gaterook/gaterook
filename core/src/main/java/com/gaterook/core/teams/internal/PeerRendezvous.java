@@ -47,8 +47,8 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   private static final int ANSWERING_PER_GRANT = 2;
   /** Signals of the other device taken for one rendezvous: an offer or an answer and its candidates are a handful. */
   private static final int MAX_SIGNALS = 200;
-  /** Declines sent at once; more are left to lapse at the service by themselves. */
-  private static final int DECLINING = 4;
+  /** Declines and session ends that wait to be told to the service; more lapse there by themselves. */
+  private static final int DECLINING = 256;
   private static final int MAX_ICE_SERVERS = 8;
   private static final Pattern RENDEZVOUS = Pattern.compile("ps_[A-Za-z0-9_-]{22}");
   /** How long a rendezvous lasts when the service doesn't say: its TURN credentials' ten minutes. */
@@ -88,6 +88,8 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     final CompletableFuture<Channel> opened = new CompletableFuture<>();
     /** Signals of the other device taken for this rendezvous. */
     final java.util.concurrent.atomic.AtomicInteger signals = new java.util.concurrent.atomic.AtomicInteger();
+    /** Why the other side, or the service, declined it before its channel opened; {@code null} while it didn't. */
+    volatile String declinedBecause;
 
     Pending(String session, String grant, String peerDevice, boolean initiator, boolean host, Instant expiresAt) {
       this.session = session;
@@ -114,7 +116,14 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   private volatile Instant refusedUntil = Instant.EPOCH;
   private final ScheduledExecutorService sweeper = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual()
       .name("peer-rendezvous").factory());
-  private final java.util.concurrent.Semaphore declining = new java.util.concurrent.Semaphore(DECLINING);
+  /**
+   * Where the service is told that a rendezvous is declined or a session is over (docs/teams.md §10): in order, a
+   * bounded number waiting. Each one frees the place the session holds among the open sessions of the account that
+   * started it, so none is dropped while there is room.
+   */
+  private final java.util.concurrent.ExecutorService declines = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0,
+      TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(DECLINING),
+      Thread.ofVirtual().name("peer-decline").factory(), new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
   /**
    * This side's signals for the Team Service, sent in order on a thread of their own: the desktop's reports, frames of
    * every session among them, never wait for the service.
@@ -217,6 +226,12 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       give(p, "timeout");
       throw new PeerUnavailable("host-offline", who + "'s GateRook didn't answer. It may be offline, or closed.");
     } catch (ExecutionException e) {
+      String declined = p.declinedBecause;
+      if (declined != null) {
+        // The service holds the rendezvous as declined already: what the person reads is why.
+        pending.remove(session);
+        throw declinedBy(declined, grant, who);
+      }
       give(p, "failed");
       throw new PeerUnavailable("host-offline", who + "'s GateRook couldn't be reached: "
           + e.getCause().getMessage());
@@ -310,12 +325,29 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     transport.signal(p.session, payload);
   }
 
-  /** The other side, or the service, gave the rendezvous up. */
+  /**
+   * The other side, or the service, gave the rendezvous up. Before a channel opened that declines it; afterwards it
+   * says only that the session is over (reason {@code closed}), which is no refusal: the channel closes by itself.
+   */
   private void declined(JsonNode data) {
     Pending p = pending.get(data.path("id").asString(""));
     if (p != null && !p.opened.isDone()) {
+      String reason = data.path("reason").asString("declined");
+      p.declinedBecause = reason.isEmpty() ? "declined" : reason;
       transport.close(p.session, "The other GateRook declined the connection");
     }
+  }
+
+  /** A rendezvous declined before its channel opened, in words: the reason is a code, never text to show. */
+  private static PeerUnavailable declinedBy(String reason, TeamGrantEntity grant, String who) {
+    return switch (reason) {
+      case "not-served" -> new PeerUnavailable("not-served", who + " isn't serving “" + grant.title() + "” right now: "
+          + "it is paused or ended there, or their GateRook is signed out of GateRook Teams.");
+      case "busy" -> new PeerUnavailable("busy", who + "'s GateRook is busy with other connections. Try again in a "
+          + "moment.");
+      default -> new PeerUnavailable("host-offline", who + "'s GateRook ended the connection before it was set up. "
+          + "Try again in a moment.");
+    };
   }
 
   private DesktopTransport.Listener listener(Pending p) {
@@ -340,6 +372,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
             relayed ? p.expiresAt : null))) {
           open.remove(p.session);
           link.close("Nobody waited for this connection any more");
+          decline(p.session, "closed");
         }
       }
 
@@ -372,20 +405,23 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     decline(p.session, reason);
   }
 
+  /**
+   * Tells the service that a rendezvous is declined, or that its session is over (reason {@code closed}): either
+   * side may, and the service frees the session's place once. More than the queue holds lapse at the service by
+   * themselves when their ten minutes are over.
+   */
   private void decline(String session, String reason) {
-    if (!declining.tryAcquire()) {
-      // Enough are on their way: this one lapses at the service by itself in a few minutes.
-      return;
+    try {
+      declines.execute(() -> {
+        try {
+          accounts.call("POST", "/v1/peer-sessions/" + session + "/decline", TeamsJson.object().put("reason", reason));
+        } catch (RuntimeException e) {
+          // The rendezvous lapses by itself in a few minutes.
+        }
+      });
+    } catch (java.util.concurrent.RejectedExecutionException e) {
+      // Shut down: the rendezvous lapses by itself.
     }
-    Thread.ofVirtual().name("peer-decline").start(() -> {
-      try {
-        accounts.call("POST", "/v1/peer-sessions/" + session + "/decline", TeamsJson.object().put("reason", reason));
-      } catch (RuntimeException e) {
-        // The rendezvous lapses by itself in a few minutes.
-      } finally {
-        declining.release();
-      }
-    });
   }
 
   /** Rendezvous that didn't open in time go; so do the entries of channels that closed. */
@@ -469,12 +505,17 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     sweeper.shutdownNow();
     signalling.shutdownNow();
     answerers.shutdownNow();
+    declines.shutdownNow();
   }
 
-  /** A link whose rendezvous is forgotten when it closes, from either side. */
+  /**
+   * A link whose rendezvous is forgotten when it closes, from either side; the service is told then that the session
+   * is over, once.
+   */
   private final class Watched implements PeerLink {
     private final PeerLink link;
     private final String session;
+    private final java.util.concurrent.atomic.AtomicBoolean over = new java.util.concurrent.atomic.AtomicBoolean();
 
     Watched(PeerLink link, String session) {
       this.link = link;
@@ -496,6 +537,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       link.onClose(reason -> {
         pending.remove(session);
         open.remove(session);
+        ended();
         closed.accept(reason);
       });
     }
@@ -505,6 +547,13 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       pending.remove(session);
       open.remove(session);
       link.close(reason);
+      ended();
+    }
+
+    private void ended() {
+      if (over.compareAndSet(false, true)) {
+        decline(session, "closed");
+      }
     }
   }
 }

@@ -37,7 +37,7 @@ describe('request map view', () => {
     route({ endpoint: 'incident-prod', connection: 'prod-logs', calls: 6, lastAt: '2026-10-22T12:20:00Z' }),
     route({ client: 'codex', calls: 10, refused: 1 }),
     route({ connection: null, calls: 3 }),
-    route({ caller: 'teammate', client: 'teammate', person: 'Priya Nair', calls: 14 }),
+    route({ caller: 'teammate', client: 'teammate', person: 'priya@acme.example', calls: 14 }),
     route({ caller: 'teammate', client: 'teammate', person: 'Dana Kim', calls: 1 }),
     route({ connection: 'old-db', calls: 2 }),
   ];
@@ -110,7 +110,7 @@ describe('request map view', () => {
 
   it('finds the ends of a call event', () => {
     expect(eventRoute(model, { client: 'codex', token: 'codex-laptop', endpoint: 'dev', connection: 'dev-db' })).toEqual({ from: 'app:codex', to: 'service:dev-db' });
-    expect(eventRoute(model, { client: 'teammate', token: 'Priya Nair', endpoint: 'dev', connection: 'dev-vm' })).toEqual({ from: 'peer:gr_priya', to: 'service:dev-vm' });
+    expect(eventRoute(model, { client: 'teammate', token: 'priya@acme.example', endpoint: 'dev', connection: 'dev-vm' })).toEqual({ from: 'peer:gr_priya', to: 'service:dev-vm' });
     expect(eventRoute(model, { client: 'teammate', token: 'priya@acme.example', endpoint: 'dev', connection: null })).toEqual({ from: 'peer:gr_priya', to: null });
     expect(eventRoute(model, { client: 'inspector', token: null, endpoint: 'dev', connection: 'nope' })).toEqual({ from: null, to: null });
   });
@@ -167,7 +167,7 @@ describe('request map view', () => {
     expect(eventRoute(seen, { client: null, token: 'ci-token', endpoint: 'dev', connection: 'dev-db' })).toEqual({ from: 'app:other', to: 'service:dev-db' });
   });
 
-  it('matches a teammate by the label the core gives their calls: the name, else the address, 64 characters at most', () => {
+  it('matches a teammate by the label the core gives their calls: the address, else the name, 64 characters at most', () => {
     const long = `${'n'.repeat(70)}@acme.example`;
     const labelled = mapModel({
       endpoints,
@@ -178,14 +178,20 @@ describe('request map view', () => {
         grants: [
           { id: 'gr_blank', person: '  ', email: 'kim@acme.example', external: false, state: 'live', sessions: 0 },
           { id: 'gr_long', person: null, email: long, external: false, state: 'live', sessions: 0 },
+          { id: 'gr_carol', person: 'Alice Adams', email: 'carol@acme.example', external: false, state: 'live', sessions: 0 },
         ],
       }] as unknown as Share[],
       routes: [
         route({ caller: 'teammate', client: 'teammate', person: 'kim@acme.example', calls: 3 }),
         route({ caller: 'teammate', client: 'teammate', person: long.slice(0, 64), calls: 2 }),
         route({ caller: 'teammate', client: 'teammate', person: null, calls: 1 }),
+        route({ caller: 'teammate', client: 'teammate', person: 'carol@acme.example', calls: 4 }),
+        route({ caller: 'teammate', client: 'teammate', person: 'Alice Adams', calls: 5 }),
       ],
     });
+    // A chosen name is no label: calls carry the address, and a name another teammate took matches nobody's grant.
+    expect(labelled.callers.find((c) => c.key === 'peer:gr_carol')).toMatchObject({ name: 'Alice Adams', label: 'carol@acme.example' });
+    expect(figures(labelled, 'peer:gr_carol').calls).toBe(4);
     expect(labelled.callers.find((c) => c.key === 'peer:gr_blank')).toMatchObject({ name: 'kim@acme.example', label: 'kim@acme.example' });
     expect(figures(labelled, 'peer:gr_blank').calls).toBe(3);
     expect(figures(labelled, 'peer:gr_long').calls).toBe(2);

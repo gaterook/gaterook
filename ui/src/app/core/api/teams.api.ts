@@ -408,7 +408,10 @@ export interface WindowRequest {
   readonly grant: string;
   readonly share: string;
   readonly title: string;
+  /** The address the teammate's identity provider vouched for when they were approved. */
   readonly person: string | null;
+  /** The name they chose: shown beside the address, never instead of it. */
+  readonly name?: string | null;
   readonly at: Iso;
 }
 

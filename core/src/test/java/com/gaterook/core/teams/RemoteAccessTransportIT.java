@@ -53,9 +53,9 @@ class RemoteAccessTransportIT {
       // rendezvous at the Team Service set up and the two transports carried.
       TeamFixtures.emptyEndpoint(bob, "my-dev");
       ReceivedShares.Added added = received.use(grant.id(), "my-dev", null);
-      assertThat(world.peerSessions).as("a rendezvous was made").isNotEmpty();
-      String rendezvous = world.peerSessions.keySet().iterator().next();
-      assertThat(world.peerSessions.get(rendezvous)).containsExactly(bobDevice, hostDevice);
+      assertThat(world.startedSessions).as("a rendezvous was made").isNotEmpty();
+      String rendezvous = world.startedSessions.keySet().iterator().next();
+      assertThat(world.startedSessions.get(rendezvous)).containsExactly(bobDevice, hostDevice);
       assertThat(bobDesktop.iceServers.get(rendezvous).toString()).as("only the Team Service's own servers")
           .contains("stun:").contains("turn:").contains("turn-credential").doesNotContain("elsewhere.example");
       assertThat(hostDesktop.iceServers).containsKey(rendezvous);
@@ -73,7 +73,8 @@ class RemoteAccessTransportIT {
       assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 1);
       assertThat(FakeConnectors.EXECUTIONS.get(before).sql()).isEqualTo("select 'needle-in-the-call'");
       assertThat(host.jdbc().queryForObject("select count(*) from tool_call where principal_kind = 'TEAM_PEER' and "
-          + "tool_name = 'sql_query' and token_label = 'bob'", Integer.class)).as("attributed to the teammate")
+          + "tool_name = 'sql_query' and token_label = 'bob@acme.test'", Integer.class))
+          .as("attributed to the teammate by the address their identity provider vouched for")
           .isPositive();
       assertThat(air.frames).as("the session ran over the transports").hasSizeGreaterThan(4);
       for (byte[] frame : air.frames) {

@@ -49,6 +49,16 @@ public interface EndpointRemovalParticipant {
   }
 
   /**
+   * {@link #onPrincipalRevoked} in the words of the ending: a teammate's grant ended, or its share was paused or its
+   * access closed (docs/teams.md §7), and what the teammate still waits for is rejected saying so ({@code message}, a
+   * sentence without its full stop).
+   */
+  default Removal onPrincipalStopped(String endpointId, String slug, String principalId, String label,
+      String message) {
+    return onPrincipalRevoked(endpointId, slug, principalId, label, message);
+  }
+
+  /**
    * Access to the endpoint this module still holds ("1 OAuth grant"), empty when none. An endpoint without connections
    * takes the env of the first one it gets, and must not cross the prod line holding access made under the other
    * side's rules: the core refuses that connection while anything is listed here (ARCHITECTURE.md §9 "Stricter production rules").
