@@ -1,5 +1,5 @@
 /**
- * The gateway scene of the Request map (ARCHITECTURE.md §8.4 "request map"; kit gw-scene): a small projection of a
+ * The gateway scene of the Request map (ARCHITECTURE.md §8.6 "Request map"; the kit's gw-scene): a small projection of a
  * world drawn as SVG. The gateway stands at the origin on the computer it runs on and is two units tall; the camera
  * looks along -z from in front of it, level, from above the gateway's height, so verticals stay vertical. Callers
  * stand in a row in front of the computer, destinations on two walls behind it, and every one of them has one fibre

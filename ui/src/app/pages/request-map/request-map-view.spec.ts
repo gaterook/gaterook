@@ -1,7 +1,7 @@
 import { ClientsView } from '../../core/api/clients.api';
 import { EndpointDetail } from '../../core/api/endpoints.api';
 import { RouteCalls } from '../../core/api/request-map.api';
-import { Share } from '../../core/api/teams.api';
+import { ReceivedShare, Share } from '../../core/api/teams.api';
 import { chosenKeys, eventRoute, figures, mapModel, routeRows, scoped, summary, weights } from './request-map-view';
 
 /** What the map shows for what the core tells: nodes, routes between them, and the figures drawn from them. */
@@ -41,7 +41,7 @@ describe('request map view', () => {
     route({ caller: 'teammate', client: 'teammate', person: 'Dana Kim', calls: 1 }),
     route({ connection: 'old-db', calls: 2 }),
   ];
-  const model = mapModel({ endpoints, clients, shares, routes });
+  const model = mapModel({ endpoints, clients, shares, received: [], routes });
 
   it('lists each connection once, with the endpoints it serves, busiest first', () => {
     expect(model.services.map((s) => s.name)).toEqual(['dev-db', 'prod-logs', 'dev-vm', 'old-db']);
@@ -105,7 +105,7 @@ describe('request map view', () => {
 
   it('says the map in one sentence', () => {
     expect(summary(model, 'hour', 2)).toBe('In the last hour, 2 AI apps and 2 teammates sent 80 requests through this computer to 4 services. 2 requests wait for you.');
-    expect(summary(mapModel({ endpoints, clients, shares: [], routes: [] }), 'day', 0)).toBe('No requests passed this computer in the last 24 hours. Nothing waits for you.');
+    expect(summary(mapModel({ endpoints, clients, shares: [], received: [], routes: [] }), 'day', 0)).toBe('No requests passed this computer in the last 24 hours. Nothing waits for you.');
   });
 
   it('finds the ends of a call event', () => {
@@ -115,12 +115,46 @@ describe('request map view', () => {
     expect(eventRoute(model, { client: 'inspector', token: null, endpoint: 'dev', connection: 'nope' })).toEqual({ from: null, to: null });
   });
 
+  it('puts what teammates share with this computer on the other wall, by the connection that brings it', () => {
+    const received = [
+      { id: 'gr_1', grant: 'gr_1', title: 'Staging services', host: 'priya@acme.example', hostName: 'Priya Nair', external: false, state: 'added', connection: 'priya-staging', endpoints: ['dev'], connected: true },
+      { id: 'gr_2', grant: 'gr_2', title: 'Data warehouse', host: 'sam@acme.example', hostName: null, external: true, state: 'ready', connection: null, endpoints: [], connected: false },
+      { id: 'rq_3', grant: null, title: 'Waiting', host: 'kim@acme.example', hostName: 'Kim', external: false, state: 'waiting', connection: null, endpoints: [], connected: false },
+    ] as unknown as ReceivedShare[];
+    const withPeer = [
+      endpoint('dev', [{ name: 'dev-db', type: 'postgres', typeName: 'PostgreSQL' }, { name: 'priya-staging', type: 'peer-endpoint', typeName: 'Shared by a teammate' }, { name: 'old-peer', type: 'peer-endpoint', typeName: 'Shared by a teammate' }]),
+    ];
+    const shared = mapModel({
+      endpoints: withPeer,
+      clients,
+      shares: [],
+      received,
+      routes: [route({ connection: 'priya-staging', calls: 7 }), route({ client: 'codex', connection: 'dev-db', calls: 2 })],
+    });
+    // A share's connection is no service of this computer.
+    expect(shared.services.map((s) => s.name)).toEqual(['dev-db']);
+    expect(shared.remotes.map((r) => r.key)).toEqual(['remote:priya-staging', 'remote:gr_2', 'remote:old-peer']);
+    expect(shared.remotes[0]).toMatchObject({ kind: 'remote', name: 'Staging services', person: 'Priya Nair', initials: 'PN', live: true, off: false, endpoints: ['dev'] });
+    // Approved and in no endpoint yet: a closed way, named by the address when there is no name.
+    expect(shared.remotes[1]).toMatchObject({ name: 'Data warehouse', person: 'sam@acme.example', external: true, off: true });
+    // A share's connection the list doesn't know still stands, by its name.
+    expect(shared.remotes[2]).toMatchObject({ name: 'old-peer', title: 'Shared by a teammate', endpoints: ['dev'] });
+    expect(shared.routes.find((r) => r.calls === 7)?.to).toBe('remote:priya-staging');
+    expect(figures(shared, 'remote:priya-staging').calls).toBe(7);
+    expect(weights(shared).get('remote:priya-staging')).toBe(3);
+    expect(summary(shared, 'hour', 0)).toBe('In the last hour, 2 AI apps sent 9 requests through this computer to 1 service and 3 endpoints teammates share. Nothing waits for you.');
+    expect(scoped(shared, 'dev').remotes.map((r) => r.key)).toEqual(['remote:priya-staging', 'remote:old-peer']);
+    expect(scoped(shared, 'incident-prod').remotes).toEqual([]);
+    expect(eventRoute(shared, { client: 'claude-desktop', token: null, endpoint: 'dev', connection: 'priya-staging' })).toEqual({ from: 'app:claude-desktop', to: 'remote:priya-staging' });
+  });
+
   it('tells an app that is set up from one known only by its requests, and keeps callers without a client as one', () => {
     expect(model.callers[0]).toMatchObject({ key: 'app:claude-desktop', linked: true, endpoints: ['dev', 'incident-prod'] });
     const seen = mapModel({
       endpoints,
       clients,
       shares: [],
+      received: [],
       routes: [route({ client: 'codex', calls: 2 }), route({ client: 'codex', endpoint: 'incident-prod', connection: 'prod-logs', calls: 1 }), route({ client: null, calls: 5 }), route({ client: null, connection: 'dev-vm', calls: 1 })],
     });
     const codex = seen.callers.find((c) => c.key === 'app:codex');
@@ -138,6 +172,7 @@ describe('request map view', () => {
     const labelled = mapModel({
       endpoints,
       clients,
+      received: [],
       shares: [{
         id: 'sh_2', endpoint: 'dev', mode: 'remote', title: 'Dev', state: 'active',
         grants: [

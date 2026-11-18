@@ -1,7 +1,7 @@
 import { ClientsView } from '../../core/api/clients.api';
 import { EndpointDetail } from '../../core/api/endpoints.api';
 import { RouteCalls } from '../../core/api/request-map.api';
-import { Share } from '../../core/api/teams.api';
+import { ReceivedShare, Share } from '../../core/api/teams.api';
 import { clientName } from '../../kit/elements/shared/client-mark';
 import { connectorMark } from '../../kit/elements/shared/connector-categories';
 import { connectorIcon } from '../../kit/elements/shared/connector-icons';
@@ -46,6 +46,9 @@ export interface MapNode {
   readonly share?: string;
   /** A teammate: the label their calls carry in the audit, for Activity. */
   readonly label?: string;
+  /** An endpoint a teammate shares with this computer: the connection that brings its tools, and who shares it. */
+  readonly connection?: string;
+  readonly person?: string;
   /** A teammate with a session open right now. */
   readonly live?: boolean;
   /** The way is closed: a paused or ended share, a connection turned off. */
@@ -76,13 +79,18 @@ export interface MapSources {
   readonly endpoints: readonly EndpointDetail[];
   readonly clients: ClientsView | null;
   readonly shares: readonly Share[];
+  /** What teammates share with this computer. */
+  readonly received: readonly ReceivedShare[];
   readonly routes: readonly RouteCalls[];
 }
+
+/** The connection type that brings a teammate's shared tools into an endpoint here. */
+const PEER = 'peer-endpoint';
 
 /** Callers whose credential names no client stand as one app. */
 const OTHER = 'other';
 const appKey = (client: string | null | undefined): string => `app:${client || OTHER}`;
-const appName = (client: string): string => (client === OTHER ? 'Other apps' : clientName(client));
+const appName = (client: string): string => (client === OTHER ? 'Other apps' : client === 'playground' ? 'Playground' : clientName(client));
 
 /** The label the core gives a teammate's calls: the name, else the address, at most 64 characters. */
 const peerLabel = (person: string | null, email: string | null): string => ((person?.trim() ? person : email) ?? 'teammate').slice(0, 64);
@@ -95,8 +103,38 @@ const initials = (name: string): string => {
 /** Every caller and destination with the routes between them, whatever period the routes are of. */
 export function mapModel(sources: MapSources): MapModel {
   const services = new Map<string, MapNode>();
+  // What teammates share with this computer stands on the other wall, by the connection that brings it.
+  const remotes = new Map<string, MapNode>();
+  for (const share of sources.received) {
+    if (share.state !== 'added' && share.state !== 'ready') continue;
+    const person = share.hostName?.trim() ? share.hostName : (share.host ?? 'A teammate');
+    const key = `remote:${share.connection ?? share.id}`;
+    remotes.set(share.connection ?? key, {
+      key,
+      kind: 'remote',
+      name: share.title,
+      title: `Shared by ${person}`,
+      person,
+      initials: initials(person),
+      email: share.host,
+      external: share.external,
+      connection: share.connection ?? undefined,
+      endpoints: [...share.endpoints],
+      live: share.connected,
+      // Approved and in no endpoint yet: no request can take that way.
+      off: share.state !== 'added',
+    });
+  }
   for (const detail of sources.endpoints) {
     for (const wired of detail.connections) {
+      if (wired.type === PEER) {
+        // A share's connection that the list of shares doesn't know (an older core, say) still stands, by its name.
+        const known = remotes.get(wired.name);
+        remotes.set(wired.name, known
+          ? { ...known, endpoints: [...new Set([...known.endpoints, detail.endpoint.slug])] }
+          : { key: `remote:${wired.name}`, kind: 'remote', name: wired.name, title: 'Shared by a teammate', person: 'a teammate', initials: '?', connection: wired.name, endpoints: [detail.endpoint.slug], off: wired.enabled === false });
+        continue;
+      }
       const known = services.get(wired.name);
       services.set(wired.name, {
         key: `service:${wired.name}`,
@@ -182,7 +220,10 @@ export function mapModel(sources: MapSources): MapModel {
       }
     }
     let to: string | null = null;
-    if (row.connection) {
+    const remote = row.connection ? remotes.get(row.connection) : undefined;
+    if (remote) {
+      to = remote.key;
+    } else if (row.connection) {
       to = `service:${row.connection}`;
       // A connection that was removed since still has its calls.
       if (!services.has(row.connection)) {
@@ -199,7 +240,7 @@ export function mapModel(sources: MapSources): MapModel {
     // AI apps stand first, then teammates: the scene leaves a gap where the group changes.
     callers: [...all.filter((node) => node.kind === 'app').sort(busiest), ...all.filter((node) => node.kind === 'peer').sort(busiest)],
     services: [...services.values()].sort(busiest),
-    remotes: [],
+    remotes: [...remotes.values()].sort(busiest),
     routes,
     endpoints: sources.endpoints.map((detail) => detail.endpoint.slug),
   };
@@ -215,7 +256,7 @@ export function scoped(model: MapModel, endpoint: string | null): MapModel {
     routes,
     services: model.services.filter((node) => node.endpoints.includes(endpoint)),
     callers: model.callers.filter((node) => node.endpoints.includes(endpoint) || used.has(node.key)),
-    remotes: [],
+    remotes: model.remotes.filter((node) => node.endpoints.includes(endpoint)),
   };
 }
 
@@ -295,7 +336,8 @@ export function summary(model: MapModel, period: PeriodKey, waiting: number): st
   const peers = asked('peer');
   const all = figures(model, null).calls;
   const who = [apps ? plural(apps, 'AI app') : '', peers ? plural(peers, 'teammate') : ''].filter(Boolean).join(' and ');
-  const sent = all === 0 ? `No requests passed this computer in ${words}.` : `In ${words}, ${who || 'callers'} sent ${plural(all, 'request')} through this computer to ${plural(model.services.length, 'service')}.`;
+  const where = [plural(model.services.length, 'service'), model.remotes.length ? `${plural(model.remotes.length, 'endpoint')} teammates share` : ''].filter(Boolean).join(' and ');
+  const sent = all === 0 ? `No requests passed this computer in ${words}.` : `In ${words}, ${who || 'callers'} sent ${plural(all, 'request')} through this computer to ${where}.`;
   return `${sent} ${waiting ? `${plural(waiting, 'request')} ${waiting === 1 ? 'waits' : 'wait'} for you.` : 'Nothing waits for you.'}`;
 }
 
@@ -309,6 +351,6 @@ export function eventRoute(model: MapModel, call: { readonly client: string | nu
   } else {
     from = callers.find((node) => node.key === appKey(call.client));
   }
-  const to = call.connection ? model.services.find((node) => node.name === call.connection) : undefined;
+  const to = call.connection ? (model.remotes.find((node) => node.connection === call.connection) ?? model.services.find((node) => node.name === call.connection)) : undefined;
   return { from: from?.key ?? null, to: to?.key ?? null };
 }

@@ -43,7 +43,7 @@
         }
       </select>
     </div>
-    <div class="gw-toolbar__end">
+    <div class="gw-toolbar__end" [hidden]="narrow()">
       <fieldset class="gw-segmented gw-segmented--sm">
         <legend class="gw-sr-only">View</legend>
         <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="rm-view" value="map" [checked]="view() === 'map'" (change)="view.set('map')"><span class="gw-segmented__label"><svg lucideIcon="network" class="gw-icon gw-icon--sm"></svg> Map</span></label>
@@ -62,7 +62,7 @@
       </div>
     </div>
   } @else {
-    <section class="gw-stack" id="rm-map-section" aria-labelledby="rm-map-title" [hidden]="view() === 'table'">
+    <section class="gw-stack" id="rm-map-section" aria-labelledby="rm-map-title" [hidden]="shown() === 'table'">
       <h2 class="gw-sr-only" id="rm-map-title">Map</h2>
       <p class="gw-sr-only" id="rm-summary">{{ summary() }}</p>
 
@@ -82,6 +82,9 @@
               @for (tile of tiles(); track tile.node.key) {
                 <path class="gw-scene__fibre" [attr.d]="tile.place.fibre" [attr.data-node]="tile.node.key" [attr.data-weight]="weight(tile.node.key)" [attr.data-state]="tile.node.off ? 'off' : null" [attr.data-active]="active(tile.node.key)" [attr.data-muted]="muted(tile.node.key)" />
               }
+              @for (tile of remoteTiles(); track tile.node.key) {
+                <path class="gw-scene__fibre" [attr.d]="tile.place.fibre" [attr.data-node]="tile.node.key" [attr.data-weight]="weight(tile.node.key)" [attr.data-state]="tile.node.off ? 'off' : null" [attr.data-active]="active(tile.node.key)" [attr.data-muted]="muted(tile.node.key)" />
+              }
             </g>
             <g class="gw-scene__tiles">
               @for (tile of tiles(); track tile.node.key) {
@@ -90,6 +93,11 @@
                   @if (tile.node.mark; as mark) {
                     <image [attr.href]="mark" x="22" y="22" width="56" height="56" preserveAspectRatio="xMidYMid meet" />
                   }
+                </g>
+              }
+              @for (tile of remoteTiles(); track tile.node.key) {
+                <g class="gw-scene__tile" [attr.transform]="tile.place.matrix" [attr.data-node]="tile.node.key" [attr.data-active]="active(tile.node.key)" [attr.data-muted]="muted(tile.node.key)" [attr.data-flash]="flashed().has(tile.node.key) ? 'true' : null">
+                  <rect class="gw-scene__plate" width="100" height="100" rx="20" />
                 </g>
               }
             </g>
@@ -115,6 +123,9 @@
           @if (tiles().length) {
             <p class="gw-scene__caption" [style.--gw-scene-x]="scene().captions.services.x" [style.--gw-scene-y]="scene().captions.services.y">Services on this computer</p>
           }
+          @if (remoteTiles().length) {
+            <p class="gw-scene__caption" id="rm-caption-remotes" [style.--gw-scene-x]="scene().captions.remotes.x" [style.--gw-scene-y]="scene().captions.remotes.y">Shared with you</p>
+          }
           @if (captions().apps; as at) {
             <p class="gw-scene__caption gw-scene__caption--under" [style.--gw-scene-x]="at.x" [style.--gw-scene-y]="at.y">Your AI apps</p>
           }
@@ -130,13 +141,21 @@
             }
           </div>
 
-          <ul class="gw-scene__nodes" id="rm-nodes" aria-label="AI apps, teammates and services on the map">
+          <ul class="gw-scene__nodes" id="rm-nodes" aria-label="AI apps, teammates, services and shared endpoints on the map">
             @for (tile of tiles(); track tile.node.key) {
               <li class="gw-scene__node gw-scene__node--tile" [attr.data-named]="scene().named.services" [style.--gw-scene-x]="tile.place.x" [style.--gw-scene-y]="tile.place.y" [style.--gw-scene-w]="tile.place.width" [style.--gw-scene-h]="tile.place.height">
                 <button class="gw-scene__hit" type="button" [attr.data-rm-node]="tile.node.key" [attr.aria-pressed]="chosen() === tile.node.key" [attr.aria-label]="tile.node.name + ', ' + tile.node.title + '. ' + figure(tile.node.key) + '.'" (click)="choose(tile.node.key)">
                   @if (!tile.node.mark) {
                     <svg [lucideIcon]="tile.node.icon ?? 'plug'" class="gw-icon"></svg>
                   }
+                </button>
+                <span class="gw-scene__name" aria-hidden="true">{{ tile.node.name }}</span>
+              </li>
+            }
+            @for (tile of remoteTiles(); track tile.node.key) {
+              <li class="gw-scene__node gw-scene__node--tile" [attr.data-named]="scene().named.remotes" [style.--gw-scene-x]="tile.place.x" [style.--gw-scene-y]="tile.place.y" [style.--gw-scene-w]="tile.place.width" [style.--gw-scene-h]="tile.place.height">
+                <button class="gw-scene__hit" type="button" [attr.data-rm-node]="tile.node.key" [attr.aria-pressed]="chosen() === tile.node.key" [attr.aria-label]="tile.node.name + ', shared by ' + tile.node.person + (tile.node.live ? ', connected now' : '') + '. ' + figure(tile.node.key) + '.'" (click)="choose(tile.node.key)">
+                  <span class="gw-avatar gw-avatar--sm" aria-hidden="true">{{ tile.node.initials }}</span>
                 </button>
                 <span class="gw-scene__name" aria-hidden="true">{{ tile.node.name }}</span>
               </li>
@@ -190,6 +209,7 @@
               @switch (node.kind) {
                 @case ('app') { {{ node.linked ? 'AI app on this computer' + (node.endpoints.length ? ', connected to ' + node.endpoints.join(', ') : '') : 'Known by its requests' + (node.endpoints.length ? ' through ' + node.endpoints.join(', ') : '') + '; not set up from AI apps' }}. }
                 @case ('peer') { {{ node.email ?? 'Teammate' }}{{ node.external ? ', external' : '' }}. {{ node.share ? 'Uses “' + node.share + '”' + (node.endpoints.length ? ' (endpoint ' + node.endpoints[0] + ')' : '') + ' through this computer. ' : '' }}{{ node.live ? 'Connected now.' : 'Not connected.' }} }
+                @case ('remote') { Shared with you by {{ node.person }}{{ node.email && node.email !== node.person ? ' (' + node.email + ')' : '' }}{{ node.external ? ', external' : '' }}. {{ node.off ? 'Not in an endpoint yet. ' : 'In ' + node.endpoints.join(', ') + '. ' }}Your requests run on their computer, and its credentials never come here. {{ node.live ? 'Connected now.' : 'Not connected.' }} }
                 @default { {{ node.title }} on this computer{{ node.endpoints.length ? ', in ' + node.endpoints.join(', ') : '' }}. }
               }
             </p>
@@ -198,7 +218,7 @@
             <p class="gw-card__description" id="rm-detail-description">GateRook runs here. Every request passes it: access is checked here, and credentials stay here.</p>
           } @else {
             <h2 class="gw-card__title" id="rm-detail-title">Everything through this computer</h2>
-            <p class="gw-card__description" id="rm-detail-description">Choose an AI app, a teammate or a service on the map to see its requests.</p>
+            <p class="gw-card__description" id="rm-detail-description">{{ shown() === 'table' ? 'The requests of the period, by route below.' : 'Choose an AI app, a teammate, a service or a shared endpoint on the map to see its requests.' }}</p>
           }
         </div>
         @if (chosen()) {
@@ -212,17 +232,19 @@
           <div class="gw-kv__row"><dt class="gw-kv__key">Refused</dt><dd class="gw-kv__value gw-tabular">{{ detail().figures.refused.toLocaleString('en-US') }}</dd></div>
           <div class="gw-kv__row"><dt class="gw-kv__key">Failed</dt><dd class="gw-kv__value gw-tabular">{{ detail().figures.failed.toLocaleString('en-US') }}</dd></div>
         </dl>
-        @if (detail().top.length) {
+        @if (shown() === 'table' && !chosenNode()) {
+          <!-- The table below lists every route: the busiest five would only repeat its first rows. -->
+        } @else if (detail().top.length) {
           <div class="gw-table-wrap" id="rm-detail-table">
             <table class="gw-table gw-table--dense">
               <caption class="gw-sr-only">Busiest routes of the selection</caption>
-              <thead><tr><th scope="col">{{ chosenNode() ? (chosenNode()?.kind === 'service' ? 'Asked by' : 'Reaches') : 'Route' }}</th><th scope="col">Requests</th></tr></thead>
+              <thead><tr><th scope="col">{{ chosenNode() ? (chosenNode()?.kind === 'service' || chosenNode()?.kind === 'remote' ? 'Asked by' : 'Reaches') : 'Route' }}</th><th scope="col">Requests</th></tr></thead>
               <tbody>
                 @for (row of detail().top; track $index) {
                   <tr>
                     <th scope="row">
                       @if (chosenNode(); as node) {
-                        {{ node.kind === 'service' ? row.from.name : (row.to?.name ?? 'GateRook tools') }}
+                        {{ node.kind === 'service' || node.kind === 'remote' ? row.from.name : (row.to?.name ?? 'GateRook tools') }}
                       } @else {
                         {{ row.from.name }} → {{ row.to?.name ?? 'GateRook tools' }}
                       }
@@ -240,7 +262,10 @@
           <div class="gw-toolbar__start">
             <a class="gw-btn gw-btn--sm" routerLink="/activity" [queryParams]="{ q: activityQuery(chosenNode()), range: activityRange() }"><svg lucideIcon="history" class="gw-icon gw-icon--sm"></svg> See these requests in Activity</a>
             @if (chosenNode()?.kind === 'peer') {
-              <a class="gw-btn gw-btn--sm" routerLink="/teams"><svg lucideIcon="users" class="gw-icon gw-icon--sm"></svg> Open the share in Teams</a>
+              <a class="gw-btn gw-btn--sm" routerLink="/teams" fragment="shared"><svg lucideIcon="users" class="gw-icon gw-icon--sm"></svg> Open the share in Teams</a>
+            }
+            @if (chosenNode()?.kind === 'remote') {
+              <a class="gw-btn gw-btn--sm" routerLink="/teams" fragment="received"><svg lucideIcon="users" class="gw-icon gw-icon--sm"></svg> Open in Shared with me</a>
             }
             @if (chosenNode()?.kind === 'service' && !chosenNode()?.off) {
               <a class="gw-btn gw-btn--sm" [routerLink]="['/connections', chosenNode()?.name]"><svg lucideIcon="database" class="gw-icon gw-icon--sm"></svg> Open the connection</a>
@@ -253,7 +278,7 @@
       </div>
     </section>
 
-    <section [class.gw-sr-only]="view() !== 'table'" id="rm-table-wrap" aria-labelledby="rm-table-title">
+    <section [class.gw-sr-only]="shown() !== 'table'" id="rm-table-wrap" aria-labelledby="rm-table-title">
       <h2 class="gw-text-h3" id="rm-table-title">Routes</h2>
       <div class="gw-table-wrap" role="region" aria-labelledby="rm-table-title" tabindex="0">
         <table class="gw-table">
@@ -263,7 +288,7 @@
             @for (row of rows(); track $index) {
               <tr>
                 <th scope="row">{{ row.from.name }}<span class="gw-fg-muted"> · {{ row.from.kind === 'peer' ? 'teammate' : 'AI app' }}</span></th>
-                <td>@if (row.to; as to) {{{ to.name }}<span class="gw-fg-muted"> · {{ to.title }}</span>} @else {GateRook tools}</td>
+                <td>@if (row.to; as to) {{{ to.name }}<span class="gw-fg-muted"> · {{ to.kind === 'remote' ? 'on ' + to.person + '’s computer' : to.title }}</span>} @else {GateRook tools}</td>
                 <td><code class="gw-code">{{ row.endpoint }}</code></td>
                 <td class="gw-tabular">{{ row.calls.toLocaleString('en-US') }}</td>
                 <td class="gw-tabular">{{ row.held }}</td>

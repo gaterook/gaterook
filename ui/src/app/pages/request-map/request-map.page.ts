@@ -14,11 +14,13 @@ export const PULSE_SECONDS = 0.9;
 export const FLASH_MS = 280;
 /** Lights in the picture at once: a burst beyond it is counted in the figures, not drawn. */
 export const MOST_PULSES = 12;
+/** Below the kit's md breakpoint the picture has no room: the routes are a table. */
+export const NARROW = '(max-width: 959.98px)';
 
 type Outcome = 'allowed' | 'waiting' | 'refused';
 
 /**
- * Request map (ARCHITECTURE.md §8.4 "request map"; kit pages/request-map.html): who sends requests through the
+ * Request map (ARCHITECTURE.md §8.6 "Request map"; the kit's Request map page): who sends requests through the
  * gateway on this computer and what they reach, as one picture, the kit's gateway scene. Callers stand in front of
  * the gateway (this computer's AI apps, then teammates who use an endpoint by remote access), services on the wall
  * behind it. A fibre is a way requests can take, thicker the more it was used in the chosen period; a light on it is
@@ -44,6 +46,9 @@ export class RequestMapPage {
   protected readonly periods = PERIODS;
   protected readonly endpoint = signal<string | null>(null);
   protected readonly view = signal<'map' | 'table'>('map');
+  /** Too narrow for the picture: the table stands in for it whatever was chosen. */
+  protected readonly narrow = signal(false);
+  protected readonly shown = computed<'map' | 'table'>(() => (this.narrow() ? 'table' : this.view()));
   protected readonly chosen = signal<string | null>(null);
   protected readonly paused = signal(false);
   protected readonly reduced = signal(false);
@@ -59,7 +64,7 @@ export class RequestMapPage {
       remotes: model.remotes,
     });
   });
-  protected readonly empty = computed(() => this.data.loaded() && !this.data.error() && this.data.model().services.length === 0);
+  protected readonly empty = computed(() => this.data.loaded() && !this.data.error() && this.data.model().services.length === 0 && this.data.model().remotes.length === 0);
   protected readonly weights = computed(() => weights(this.model()));
   private readonly keys = computed(() => chosenKeys(this.model(), this.chosen()));
   protected readonly waiting = computed(() => this.approvals.pendingCount());
@@ -73,6 +78,11 @@ export class RequestMapPage {
     const model = this.model();
     const scene = this.scene();
     return scene.services.map((place, index) => ({ place, node: model.services[index] }));
+  });
+  /** The endpoints teammates share with this computer, on the other wall. */
+  protected readonly remoteTiles = computed(() => {
+    const model = this.model();
+    return this.scene().remotes.map((place, index) => ({ place, node: model.remotes[index] }));
   });
   protected readonly callers = computed(() => {
     const model = this.model();
@@ -110,8 +120,13 @@ export class RequestMapPage {
     this.reduced.set(preference?.matches ?? false);
     const changed = (): void => this.reduced.set(preference?.matches ?? false);
     preference?.addEventListener?.('change', changed);
+    const width = this.win?.matchMedia?.(NARROW);
+    this.narrow.set(width?.matches ?? false);
+    const resized = (): void => this.narrow.set(width?.matches ?? false);
+    width?.addEventListener?.('change', resized);
     inject(DestroyRef).onDestroy(() => {
       preference?.removeEventListener?.('change', changed);
+      width?.removeEventListener?.('change', resized);
       for (const timer of this.timers) clearTimeout(timer);
     });
     // One light for one request, as the core reports it.
@@ -170,7 +185,7 @@ export class RequestMapPage {
       return node.endpoints.length === 1 ? `endpoint:${value(node.endpoints[0])}` : null;
     }
     if (node.kind === 'peer') return `client:teammate token:${value(node.label ?? node.name)}`;
-    return `connection:${value(node.name)}`;
+    return `connection:${value(node.connection ?? node.name)}`;
   }
 
   protected width(place: SceneTile | ScenePlace): number | null {
@@ -191,7 +206,7 @@ export class RequestMapPage {
   }
 
   private async pulse(from: string | null, to: string | null, outcome: Outcome): Promise<void> {
-    const still = this.paused() || this.reduced() || this.view() === 'table' || (this.win?.document.hidden ?? false);
+    const still = this.paused() || this.reduced() || this.shown() === 'table' || (this.win?.document.hidden ?? false);
     if (still || this.pulses >= MOST_PULSES) {
       // No light: the request still marks where it arrived.
       if (outcome === 'allowed' && to && !this.paused()) this.flash(to);

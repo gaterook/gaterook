@@ -2,7 +2,7 @@ import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core'
 import { ClientsApi, ClientsView } from '../../core/api/clients.api';
 import { EndpointDetail, EndpointsApi } from '../../core/api/endpoints.api';
 import { RequestMapApi, RouteCalls } from '../../core/api/request-map.api';
-import { Share, TeamsApi } from '../../core/api/teams.api';
+import { ReceivedShare, Share, TeamsApi } from '../../core/api/teams.api';
 import { EventStream } from '../../core/events/event-stream';
 import { GatewayEvents } from '../../core/events/gateway-events';
 import { TeamsStore } from '../../core/stores/teams.store';
@@ -17,7 +17,7 @@ export const REFRESH_MS = 20_000;
 export type CallEvent = GatewayEvents['audit.call'];
 
 /**
- * What the Request map shows and how it stays current (ARCHITECTURE.md §8.4 "request map"): endpoints with their
+ * What the Request map shows and how it stays current (ARCHITECTURE.md §8.6 "Request map"): endpoints with their
  * connections, this computer's AI apps, the shares teammates use, and the calls of the chosen period by route. Every
  * part fails on its own: the map draws what loaded. Every call event is handed to the page as it arrives, and the
  * period's figures follow a moment later.
@@ -33,7 +33,7 @@ export class RequestMapData {
   private readonly time = inject(TimeService);
 
   private readonly periodSignal = signal<PeriodKey>('hour');
-  private readonly sourcesSignal = signal<MapSources>({ endpoints: [], clients: null, shares: [], routes: [] });
+  private readonly sourcesSignal = signal<MapSources>({ endpoints: [], clients: null, shares: [], received: [], routes: [] });
   private readonly loadedSignal = signal(false);
   private readonly errorSignal = signal(false);
 
@@ -62,6 +62,8 @@ export class RequestMapData {
         this.schedule();
       }),
       this.events.on('team.window-request', () => void this.loadShares()),
+      this.events.on('team.received', () => void this.loadShares()),
+      this.events.on('team.inbox', () => void this.loadShares()),
     );
     this.interval = setInterval(() => void this.refresh(), REFRESH_MS);
     return this.load();
@@ -114,8 +116,13 @@ export class RequestMapData {
     if (clients) this.patch({ clients });
   }
 
-  /** Shares exist only for a signed-in account; without one the map shows this computer's own apps and services. */
+  /**
+   * What this computer shares (only for a signed-in account) and what teammates share with it. What it received is
+   * kept here and read whatever the account: its connections are in endpoints, signed in or not.
+   */
   private async loadShares(): Promise<void> {
+    const received: ReceivedShare[] | null = await this.teamsApi.received().catch(() => null);
+    if (received) this.patch({ received });
     if (!this.teams.signedIn()) {
       this.patch({ shares: [] });
       return;

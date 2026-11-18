@@ -11,7 +11,7 @@ import { TeamsStore } from '../../core/stores/teams.store';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import { CallEvent } from './request-map.data';
-import { FLASH_MS, PULSE_SECONDS, RequestMapPage } from './request-map.page';
+import { FLASH_MS, NARROW, PULSE_SECONDS, RequestMapPage } from './request-map.page';
 
 /**
  * The Request map against a fake core: it draws what the core tells, shows a real call as one light and only then,
@@ -38,7 +38,7 @@ const call = (c: Partial<CallEvent>): CallEvent => ({ id: 1, callId: 'c1', at: '
 
 let events: FakeEvents;
 let asked: string[];
-let world: { routes: RouteCalls[]; signedIn: boolean; waiting: number; services: boolean; fail: boolean };
+let world: { routes: RouteCalls[]; signedIn: boolean; waiting: number; services: boolean; fail: boolean; received: boolean };
 
 function configure(): void {
   events = new FakeEvents();
@@ -48,7 +48,8 @@ function configure(): void {
     get: (slug) => Promise.resolve({
       endpoint: { slug },
       connections: !world.services ? [] : slug === 'dev'
-        ? [{ name: 'dev-db', type: 'postgres', typeName: 'PostgreSQL', enabled: true }, { name: 'dev-vm', type: 'ssh', typeName: 'SSH', enabled: true }]
+        ? [{ name: 'dev-db', type: 'postgres', typeName: 'PostgreSQL', enabled: true }, { name: 'dev-vm', type: 'ssh', typeName: 'SSH', enabled: true },
+            ...(world.received ? [{ name: 'priya-staging', type: 'peer-endpoint', typeName: 'Shared by a teammate', enabled: true }] : [])]
         : [{ name: 'prod-logs', type: 'gcp-logging', typeName: 'GCP logs', enabled: true }],
     } as never),
   };
@@ -64,6 +65,9 @@ function configure(): void {
       { id: 'gr_jonas', person: 'Jonas Weber', email: 'jonas@partner.example', external: true, state: 'live', sessions: 0 },
     ] }] as never),
   };
+  (teams as { received: TeamsApi['received'] }).received = () => Promise.resolve((world.received
+    ? [{ id: 'gr_in', grant: 'gr_in', title: 'Staging services', host: 'priya@acme.example', hostName: 'Priya Nair', external: false, state: 'added', connection: 'priya-staging', endpoints: ['dev'], connected: true }]
+    : []) as never);
   const map: Partial<RequestMapApi> = {
     routes: (from, to) => (asked.push(`${from} ${to}`), Promise.resolve({ from, to, routes: world.routes })),
   };
@@ -107,10 +111,15 @@ const fibre = (page: HTMLElement, key: string): SVGPathElement | null => page.qu
 const button = (page: HTMLElement, key: string): HTMLButtonElement => page.querySelector(`[data-rm-node="${key}"]`) as HTMLButtonElement;
 const pulses = (page: HTMLElement): SVGElement[] => [...page.querySelectorAll<SVGElement>('.gw-scene__pulses .gw-scene__pulse')];
 
+/** The answers of `matchMedia`, by query. */
+function media(matches: (query: string) => boolean): void {
+  Object.defineProperty(window, 'matchMedia', { configurable: true, value: (query: string) => ({ matches: matches(query), addEventListener() {}, removeEventListener() {} }) });
+}
+
 describe('RequestMapPage', () => {
   beforeEach(() => {
     world = {
-      signedIn: true, waiting: 1, services: true, fail: false,
+      signedIn: true, waiting: 1, services: true, fail: false, received: false,
       routes: [
         route({ calls: 40, held: 2 }),
         route({ client: 'codex', calls: 10, refused: 1 }),
@@ -191,6 +200,45 @@ describe('RequestMapPage', () => {
     expect(text(page.querySelector('#rm-detail-description'))).toBe('AI app on this computer, connected to dev.');
   });
 
+  it('shows what teammates share with this computer on the other wall, and where its requests go', async () => {
+    world.received = true;
+    world.routes.push(route({ client: 'claude-desktop', connection: 'priya-staging', calls: 9 }));
+    const page = await render();
+    // The share's connection is no service of this computer: it stands on the other wall.
+    expect([...page.querySelectorAll('.gw-scene__node--tile .gw-scene__name')].map(text)).toEqual(['dev-db', 'prod-logs', 'dev-vm', 'Staging services']);
+    expect(text(page.querySelector('#rm-caption-remotes'))).toBe('Shared with you');
+    // 9 requests against the busiest node's 64: the lightest used weight.
+    expect(fibre(page, 'remote:priya-staging')?.dataset['weight']).toBe('1');
+    expect(button(page, 'remote:priya-staging').getAttribute('aria-label')).toBe('Staging services, shared by Priya Nair, connected now. 9 requests in the last hour.');
+    button(page, 'remote:priya-staging').click();
+    await settle();
+    expect(text(page.querySelector('#rm-detail-description'))).toBe('Shared with you by Priya Nair (priya@acme.example). In dev. Your requests run on their computer, and its credentials never come here. Connected now.');
+    expect([...page.querySelectorAll('#rm-detail-table tbody tr')].map(text)).toEqual(['Claude Desktop 9']);
+    expect(decodeURIComponent((page.querySelector('#rm-detail a[href^="/activity"]') as HTMLAnchorElement).getAttribute('href') ?? '')).toBe('/activity?q=connection:priya-staging&range=1h');
+    expect((page.querySelector('#rm-detail a[href^="/teams"]') as HTMLAnchorElement).getAttribute('href')).toBe('/teams#received');
+    const rows = [...page.querySelectorAll('#rm-table-rows tr')].map((row) => [...row.children].map(text));
+    expect(rows.find((cells) => cells[1].startsWith('Staging services'))).toEqual(['Claude Desktop · AI app', 'Staging services · on Priya Nair’s computer', 'dev', '9', '0', '0', '0']);
+    // A request that goes there lights the way to the other wall.
+    events.emit('audit.call', call({ client: 'claude-desktop', connection: 'priya-staging' }));
+    await settle();
+    expect(pulses(page).length).toBe(1);
+  });
+
+  it('shows the routes as a table where the picture has no room', async () => {
+    media((query) => query === NARROW);
+    const page = await render();
+    expect((page.querySelector('#rm-map-section') as HTMLElement).hidden).toBe(true);
+    expect(page.querySelector('#rm-table-wrap')?.classList.contains('gw-sr-only')).toBe(false);
+    // No choice of view: the picture can't be shown.
+    expect((page.querySelector('input[name="rm-view"]')?.closest('.gw-toolbar__end') as HTMLElement).hidden).toBe(true);
+    expect(text(page.querySelector('#rm-detail-description'))).toBe('The requests of the period, by route below.');
+    expect(page.querySelector('#rm-detail-table')).toBeNull();
+    // A request still counts; it draws no light where nothing is drawn.
+    events.emit('audit.call', call({}));
+    await settle();
+    expect(pulses(page).length).toBe(0);
+  });
+
   it('gives the same routes as a table', async () => {
     const page = await render();
     expect(page.querySelector('#rm-table-wrap')?.classList.contains('gw-sr-only')).toBe(true);
@@ -249,7 +297,7 @@ describe('RequestMapPage', () => {
   });
 
   it('moves nothing under reduced motion or while paused: an arriving request marks its tile', async () => {
-    Object.defineProperty(window, 'matchMedia', { configurable: true, value: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) });
+    media((query) => query.includes('reduced-motion'));
     const page = await render();
     expect(page.querySelector('#rm-pause')).toBeNull();
     expect(text(page.querySelector('#rm-motion'))).toBe('Motion is reduced: requests mark where they arrive.');
