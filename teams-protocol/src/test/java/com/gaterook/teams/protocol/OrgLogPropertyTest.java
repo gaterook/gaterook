@@ -26,8 +26,8 @@ import tools.jackson.databind.node.ObjectNode;
 class OrgLogPropertyTest {
 
   private static final Op[] OPS = {Op.ROOT_CHANGE, Op.ORG_UPDATE, Op.SOURCE_ADD, Op.SOURCE_REMOVE, Op.POLICY_SET,
-      Op.MEMBER_INVITE, Op.MEMBER_ADD, Op.MEMBER_REMOVE, Op.TEAM_CREATE, Op.TEAM_UPDATE, Op.TEAM_DELETE, Op.TEAM_ADD,
-      Op.TEAM_REMOVE, Op.HOST_DESIGNATE, Op.HOST_ACCEPT, Op.HOST_END};
+      Op.MEMBER_INVITE, Op.MEMBER_UNINVITE, Op.MEMBER_ADD, Op.MEMBER_REMOVE, Op.TEAM_CREATE, Op.TEAM_UPDATE,
+      Op.TEAM_DELETE, Op.TEAM_ADD, Op.TEAM_REMOVE, Op.HOST_DESIGNATE, Op.HOST_ACCEPT, Op.HOST_END};
   private static final String[] TEAMS = {"tm_platform_01", "tm_data_team_02", "tm_mobile_t_03"};
   private static final String[] DOMAINS = {"acme.com", "acme.io", "other.com"};
 
@@ -286,6 +286,9 @@ class OrgLogPropertyTest {
       }
       case MEMBER_INVITE -> f = w.invite(target.address(), r.nextInt(4) == 0, r.nextBoolean() ? team : null,
           Duration.ofHours(1 + r.nextInt(24 * 10)));
+      case MEMBER_UNINVITE -> f.put("invite", s.invitations().isEmpty() || r.nextInt(5) == 0
+          ? "CCCCCCCCCCCCCCCCCCCCCC"
+          : new ArrayList<>(s.invitations().keySet()).get(r.nextInt(s.invitations().size())));
       case MEMBER_ADD -> {
         int way = r.nextInt(3);
         boolean external = r.nextInt(5) == 0;
