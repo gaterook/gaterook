@@ -27,8 +27,9 @@ public class TeamInbox {
   /** Someone asking to join an organization the person administers. */
   public record Join(String id, String org, String orgName, String name, String email, Instant at) {}
 
-  /** An admin asking this computer to be a proxy of an organization. */
-  public record ProxyAsk(String org, String orgName, List<String> roles, String admin, Instant until) {}
+  /** An admin's request that this computer host (or relay) for an organization or one of its teams. */
+  public record ProxyAsk(String org, String orgName, List<String> roles, String admin, Instant until, String team,
+      String teamName) {}
 
   /**
    * Everything that waits.
@@ -182,7 +183,7 @@ public class TeamInbox {
           complete = false;
           break;
         }
-        if (o.role().equals("owner") || o.role().equals("admin")) {
+        if (o.role().equals("admin")) {
           try {
             orgs.joinRequests(o.id()).forEach(j -> joins.add(new Join(j.id(), o.id(), o.name(), j.person().name(),
                 j.person().email(), j.createdAt())));
@@ -194,7 +195,9 @@ public class TeamInbox {
           Proxies.Designation d = proxies.designation(o.id());
           // A request whose sender no identity provider vouches an address for can't be accepted: nothing to decide.
           if (d.admin() != null) {
-            asks.add(new ProxyAsk(o.id(), o.name(), d.roles(), d.admin(), d.until()));
+            String teamName = d.team() == null ? null : o.teams().stream().filter(t -> d.team().equals(t.id()))
+                .map(Organizations.Team::name).findFirst().orElse(null);
+            asks.add(new ProxyAsk(o.id(), o.name(), d.roles(), d.admin(), d.until(), d.team(), teamName));
           }
         } catch (ProblemException e) {
           // Nobody asked this computer to be a proxy there, or the request doesn't verify: nothing to decide.

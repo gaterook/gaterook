@@ -72,6 +72,7 @@ public class CopyTransfers implements DisposableBean {
   private final ReceivedGrants grants;
   private final TrustedTime time;
   private final Reconfirmations reconfirmations;
+  private final Hosts hosts;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private volatile Carrier carrier;
@@ -96,7 +97,9 @@ public class CopyTransfers implements DisposableBean {
   private static final Duration SWEEP_EVERY = Duration.ofSeconds(15);
 
   public CopyTransfers(TeamAccounts accounts, ShareStore store, TeamPins pins, CopyPackages packages,
-      CopyStore copies, ReceivedGrants grants, TrustedTime time, Reconfirmations reconfirmations, Clock clock) {
+      CopyStore copies, ReceivedGrants grants, TrustedTime time, Reconfirmations reconfirmations, Hosts hosts,
+      Clock clock) {
+    this.hosts = hosts;
     this.reconfirmations = reconfirmations;
     this.accounts = accounts;
     this.store = store;
@@ -177,6 +180,13 @@ public class CopyTransfers implements DisposableBean {
     // A recipient who has to confirm who they are again gets no package, and so no rotated credential (§4): it goes
     // out once a newer confirmation verifies.
     if (!reconfirmations.current(g, true)) {
+      return;
+    }
+    // Credentials go only to a host of the share's team or organization (§6), as this home verifies it now. One who
+    // isn't one is tried again in half an hour; while the service can't be read, sooner.
+    Hosts.Verdict host = hosts.ofGrant(g, true);
+    if (host != Hosts.Verdict.HOST) {
+      retryLater(g.id(), host == Hosts.Verdict.NOT_HOST ? LONGEST_RETRY : null);
       return;
     }
     PeerSession session = null;

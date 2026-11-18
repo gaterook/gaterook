@@ -60,12 +60,22 @@ export interface OrgPerson {
   readonly provider: string;
 }
 
+/**
+ * What someone is to an organization or team (docs/teams.md §6): an admin, a host (an accepted designation to serve),
+ * or a client, who uses shared endpoints through a host.
+ */
+export type TeamAccess = 'admin' | 'host' | 'client';
+
 export interface OrgMember {
   readonly person: OrgPerson;
-  /** `owner`, `admin` or `member`. */
+  /** `admin` or `member`. */
   readonly role: string;
   readonly external: boolean;
   readonly state: string;
+  /** Absent from a Team Service that names no roles. */
+  readonly access?: TeamAccess | null;
+  /** The team a team's host serves; null for anybody else. */
+  readonly hostTeam?: string | null;
 }
 
 export interface OrgTeam {
@@ -73,7 +83,9 @@ export interface OrgTeam {
   readonly org: string;
   readonly name: string;
   readonly role: string | null;
-  readonly members: readonly { readonly person: OrgPerson; readonly role: string }[];
+  /** What the person is to this team. */
+  readonly access?: TeamAccess | null;
+  readonly members: readonly { readonly person: OrgPerson; readonly role: string; readonly access?: TeamAccess | null }[];
 }
 
 /** A company or a group (docs/teams.md §6). */
@@ -84,6 +96,8 @@ export interface Org {
   readonly name: string;
   /** The person's role; null for a company of their domain they may ask to join. */
   readonly role: string | null;
+  /** What the person is to it. */
+  readonly access?: TeamAccess | null;
   readonly allowExternal: boolean;
   readonly version: string;
   readonly sources: readonly { readonly id: string; readonly provider: string; readonly domain: string | null; readonly tenant: string | null }[];
@@ -213,6 +227,9 @@ export interface InboxProxyAsk {
   /** The admin's address, as their identity provider vouches for it. */
   readonly admin: string | null;
   readonly until: Iso | null;
+  /** The team the host serves; null for the whole organization. */
+  readonly team?: string | null;
+  readonly teamName?: string | null;
 }
 
 /** A share a teammate offers to the signed-in person, as this computer verified it (docs/teams.md §6). */
@@ -613,9 +630,10 @@ export class TeamsApi {
     return this.api.get<OrgProxy[]>(`/api/orgs/${encodeURIComponent(org)}/proxies`);
   }
 
-  designate(org: string, account: string, roles: readonly string[]): Promise<void> {
+  /** Asks a member to host (roles `relay` and `serve`) for the organization, or for `team`. */
+  designate(org: string, account: string, roles: readonly string[], team: string | null = null): Promise<void> {
     return this.api.put<void>(`/api/orgs/${encodeURIComponent(org)}/proxies/${encodeURIComponent(account)}`,
-      { roles, team: null, until: null });
+      { roles, team, until: null });
   }
 
   withdrawProxy(org: string, account: string): Promise<void> {

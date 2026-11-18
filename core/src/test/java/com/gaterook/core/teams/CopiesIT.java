@@ -77,6 +77,8 @@ class CopiesIT {
         assertThat(o.problem()).isNull();
       });
       String request = TeamFixtures.accept(world, bob, "bob");
+      // A copy goes only to a host (docs/teams.md §6): Bob's computer accepted the role.
+      TeamFixtures.host(world, host, bob, "bob");
       Shares.Grant grant = TeamFixtures.approve(host, share.id(), request);
       ObjectNode approval = TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(world.approvals
           .get(grant.id()), 16384).payload(), 16384, "approval");
@@ -155,9 +157,11 @@ class CopiesIT {
       assertThatThrownBy(() -> bob.bean(EndpointService.class).create("dev-reads", null,
           EndpointService.StartFrom.READ_ONLY_DEV, List.of(connection), null, "test"))
           .as("a preset never takes a teammate's copy").isInstanceOf(ProblemException.class);
+      // A host serves its copy on by remote access only (HostingIT); a copy never travels on as a copy.
       assertThatThrownBy(() -> bob.bean(Shares.class).create("alice-stage", TeamWorld.ORG, null, "Onwards",
-          "remote", List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(connection,
-              "sql_query", "READ_ONLY")), null, null, null, null)).isInstanceOf(ProblemException.class);
+          "copy", List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(connection,
+              "sql_query", "READ_ONLY")), null, "confirm", null, null)).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("Only its host shares it on");
       assertThatThrownBy(() -> TeamFixtures.mode(bob, "alice-stage", connection, "sql_execute", Mode.BYPASS))
           .isInstanceOf(ProblemException.class);
       TeamFixtures.mode(bob, "alice-stage", connection, "sql_query", Mode.APPROVAL);
@@ -211,6 +215,8 @@ class CopiesIT {
       TestCore.await(() -> host.bean(TeamEvents.class).connected() && bob.bean(TeamEvents.class).connected(),
           "both realtime channels");
       String request = TeamFixtures.accept(world, bob, "bob");
+      // A copy goes only to a host (docs/teams.md §6): Bob's computer accepted the role.
+      TeamFixtures.host(world, host, bob, "bob");
       Shares.Grant grant = TeamFixtures.approve(host, share.id(), request);
       ReceivedShares received = bob.bean(ReceivedShares.class);
       TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id())
@@ -281,6 +287,8 @@ class CopiesIT {
       TestCore.await(() -> host.bean(TeamEvents.class).connected() && bob.bean(TeamEvents.class).connected(),
           "both realtime channels");
       String request = TeamFixtures.accept(world, bob, "bob");
+      // A copy goes only to a host (docs/teams.md §6): Bob's computer accepted the role.
+      TeamFixtures.host(world, host, bob, "bob");
       Shares.Grant grant = TeamFixtures.approve(host, share.id(), request);
       ReceivedShares received = bob.bean(ReceivedShares.class);
       TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id())

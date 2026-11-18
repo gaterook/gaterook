@@ -7,10 +7,12 @@ import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.Catalogs;
 import com.gaterook.core.teams.internal.CopyLeases;
 import com.gaterook.core.teams.internal.CopyPackages;
+import com.gaterook.core.teams.internal.CopyStore;
 import com.gaterook.core.teams.internal.CopyTransfers;
 import com.gaterook.core.teams.internal.CopyVersions;
 import com.gaterook.core.teams.internal.GrantChanges;
 import com.gaterook.core.teams.internal.GrantEnds;
+import com.gaterook.core.teams.internal.Hosts;
 import com.gaterook.core.teams.internal.PeerIngress;
 import com.gaterook.core.teams.internal.PeerSessions;
 import com.gaterook.core.teams.internal.RestrictedEndpoints;
@@ -111,6 +113,8 @@ public class Shares {
   private static final Duration MAX_SHARE = Duration.ofDays(365);
   private static final Duration MAX_PROD_SHARE = Duration.ofDays(90);
   private static final int MAX_INVITEES = 50;
+  private static final String COPY_APPROVALS = "This endpoint holds a copy an admin gave this computer: its calls "
+      + "that need approval wait for you, as its modes and ceilings say.";
   private static final String PROD_APPROVALS = "On a production endpoint, calls that need approval always wait for "
       + "you: approvals can't be left to the recipient.";
   /** What an access request says (docs/teams.md §11); a request with anything else is refused. */
@@ -131,13 +135,22 @@ public class Shares {
   private final CopyTransfers transfers;
   private final CopyPackages packages;
   private final CopyVersions versions;
+  private final CopyStore copies;
+  private final Hosts hosts;
+  private final Proxies proxies;
+  private final Organizations orgs;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
 
   public Shares(ShareStore store, TeamAccounts accounts, TeamPins pins, Catalogs catalogs, PeerSessions sessions,
       PeerIngress ingress, GrantEnds ends, Revocations revocations, GrantChanges changes,
       EndpointSnapshotService snapshots, CopyLeases leases, CopyTransfers transfers, CopyPackages packages,
-      CopyVersions versions, Clock clock) {
+      CopyVersions versions, CopyStore copies, Hosts hosts, Proxies proxies, Organizations orgs,
+      RestrictedEndpoints restricted, Clock clock) {
+    this.orgs = orgs;
+    this.copies = copies;
+    this.hosts = hosts;
+    this.proxies = proxies;
     this.leases = leases;
     this.transfers = transfers;
     this.packages = packages;
@@ -154,6 +167,7 @@ public class Shares {
     this.ends = ends;
     this.snapshots = snapshots;
     this.clock = clock;
+    restricted.servingCopies(this::servesCopy);
   }
 
   /**
@@ -210,13 +224,16 @@ public class Shares {
       throw ProblemException.unprocessable("Remote access in production", "Production endpoints are shared by "
           + "remote access only: a copy would put production credentials on a teammate's computer.", "/mode");
     }
+    mayOffer(org, team == null || team.isBlank() ? null : team, copy);
     if (copy && "ask".equals(access)) {
       throw ProblemException.unprocessable("Nothing to open", "A copy runs on the teammate's computer, so there is "
           + "no access to open before each use.", "/access");
     }
-    if (endpoint.holdsCopies()) {
-      throw ProblemException.unprocessable("Shared with you", endpoint.slug() + " holds a copy a teammate shared "
-          + "with you. It is yours to use, not to pass on.", "/endpoint");
+    // A host serves what an admin gave it to the team it hosts, by remote access: the copy's credentials stay on this
+    // computer (docs/teams.md §6). Nothing else passes a copy on.
+    if (endpoint.holdsCopies() && (copy || !hosting(endpoint, org, team == null || team.isBlank() ? null : team))) {
+      throw ProblemException.unprocessable("Shared with you", endpoint.slug() + " holds a copy an admin gave this "
+          + "computer. Only its host shares it on, by remote access, with the team the copy is for.", "/endpoint");
     }
     String a = copy ? "anytime" : access == null ? (prod ? "ask" : "anytime") : access;
     String u = updates == null ? (prod ? "confirm" : "auto") : updates;
@@ -234,6 +251,12 @@ public class Shares {
     }
     if (prod && who.equals("recipient")) {
       throw ProblemException.unprocessable("You approve in production", PROD_APPROVALS, "/approvals");
+    }
+    if (who.equals("recipient") && endpoint.holdsCopies()) {
+      throw ProblemException.unprocessable("You approve here", COPY_APPROVALS, "/approvals");
+    }
+    if (endpoint.holdsCopies()) {
+      servedTo(org, team == null || team.isBlank() ? null : team, invitees);
     }
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
     Duration longest = prod ? MAX_PROD_SHARE : MAX_SHARE;
@@ -287,7 +310,13 @@ public class Shares {
   /** One request, for the question the desktop asks before an approval. */
   public Request request(String share, String requestId) {
     TeamShareEntity s = share(share);
-    return request(s, find(s, requestId));
+    return request(s, find(s, requestId), false);
+  }
+
+  /** {@link #request} as the approval prompt shows it: who hosts is read from the Team Service now. */
+  public Request requestToApprove(String share, String requestId) {
+    TeamShareEntity s = share(share);
+    return request(s, find(s, requestId), true);
   }
 
   /**
@@ -312,7 +341,8 @@ public class Shares {
     // Checked before anything is pinned: the request must still be the one the person confirmed.
     Verified shown;
     try {
-      shown = verify(s, r, false);
+      // Who hosts is read afresh: a member may have accepted the role a moment ago.
+      shown = verify(s, r, false, true);
     } catch (ProtocolException | IllegalArgumentException e) {
       throw ProblemException.conflict("Can't approve", "This request doesn't verify: " + e.getMessage());
     }
@@ -485,6 +515,10 @@ public class Shares {
       if (prod && approvals.equals("recipient")) {
         throw ProblemException.unprocessable("You approve in production", PROD_APPROVALS, "/approvals");
       }
+      if (approvals.equals("recipient") && s.endpointId() != null && snapshots.get(s.endpointId())
+          .filter(EndpointSnapshot::holdsCopies).isPresent()) {
+        throw ProblemException.unprocessable("You approve here", COPY_APPROVALS, "/approvals");
+      }
       s.approvals(approvals);
     }
     if (access != null) {
@@ -635,9 +669,13 @@ public class Shares {
   }
 
   private Request request(TeamShareEntity s, JsonNode r) {
+    return request(s, r, false);
+  }
+
+  private Request request(TeamShareEntity s, JsonNode r, boolean freshHosts) {
     String id = r.path("id").asString("");
     try {
-      Verified v = verify(s, r, false);
+      Verified v = verify(s, r, false, freshHosts);
       VerifiedIdentity who = v.identity();
       return new Request(id, s.id(), s.title(), who.name(), v.address(), who.organization(), who.provider(),
           v.external(), v.newDevice(), v.device(), SecurityCode.of(accounts.key().id(), v.device()),
@@ -659,6 +697,11 @@ public class Shares {
    * {@code pin}, the requester's device is pinned (an approval is about to name it).
    */
   private Verified verify(TeamShareEntity s, JsonNode r, boolean pin) {
+    return verify(s, r, pin, pin);
+  }
+
+  /** {@link #verify(TeamShareEntity, JsonNode, boolean)}; {@code freshHosts}: who hosts is read from the service now. */
+  private Verified verify(TeamShareEntity s, JsonNode r, boolean pin, boolean freshHosts) {
     String requestId = r.path("id").asString("");
     if (!r.path("certificate").isObject()) {
       throw new ProtocolException("malformed", "The request has no device certificate");
@@ -689,9 +732,122 @@ public class Shares {
           : address + " wasn't invited to this share.";
     } else if (relation == VerifiedIdentity.Relation.EXTERNAL && s.env().equals("prod")) {
       problem = "Production endpoints aren't shared with people outside your organization.";
+    } else if ("copy".equals(s.mode())) {
+      // A copy goes only to a host of the share's team or organization, on the computer that accepted the role.
+      Hosts.Verdict host = hosts.verdict(s.orgId(), s.teamId(), who.accountKey(), pinned.deviceId(), pinned.key(),
+          freshHosts);
+      if (host == Hosts.Verdict.UNKNOWN) {
+        problem = "Whether " + address + " hosts " + scope(s) + " couldn't be read from GateRook Teams. Try again in "
+            + "a moment.";
+      } else if (host == Hosts.Verdict.NOT_HOST) {
+        problem = "A copy goes only to a host, and " + address + " doesn't host " + scope(s) + " on the computer "
+            + "that asks. An admin makes them its host under People; once they accept on that computer, this "
+            + "request can be approved.";
+      }
     }
     return new Verified(who, pinned.deviceId(), address, pinned.certificateHash(),
         relation != VerifiedIdentity.Relation.INTERNAL, pinned.newDevice(), problem);
+  }
+
+  /**
+   * The organization's roles (docs/teams.md §6): only an admin offers a copy, and only an admin or a host of the
+   * share's team (or of the whole organization, for a share of the whole organization) offers anything. The Team
+   * Service applies the same rules; this says it in the person's words first. A service that names no role decides.
+   */
+  private void mayOffer(String org, String team, boolean copy) {
+    Organizations.Org o;
+    try {
+      o = orgs.get(org);
+    } catch (ProblemException e) {
+      return;
+    }
+    String me = accounts.current().map(TeamAccounts.Account::accountId).orElse("");
+    String access = o.access();
+    String hostTeam = o.members().stream().filter(m -> me.equals(m.person().id())).findFirst()
+        .map(Organizations.Member::hostTeam).orElse(null);
+    if (team != null) {
+      access = o.teams().stream().filter(t -> team.equals(t.id())).findFirst().map(Organizations.Team::access)
+          .orElse(access);
+    } else if ("host".equals(access) && hostTeam != null) {
+      // A team's host serves that team: what is shared with the whole organization needs an admin or its host.
+      access = "client";
+    }
+    if (access == null || "admin".equals(access)) {
+      return;
+    }
+    if (copy) {
+      throw ProblemException.conflict("Only an admin gives a copy", "A copy puts credentials on a host's computer, "
+          + "so only an admin of " + o.name() + " offers one. Share it by remote access instead.");
+    }
+    if (!"host".equals(access)) {
+      throw ProblemException.conflict("Only a host shares here", "Clients use what hosts and admins share. An admin "
+          + "of " + o.name() + " can make you a host " + (team == null ? "of the organization" : "of the team")
+          + " under Teams, People.");
+    }
+  }
+
+  private static String scope(TeamShareEntity s) {
+    return s.teamId() == null ? "the organization" : "the share's team";
+  }
+
+  /**
+   * Whether this computer hosts what {@code endpoint} holds for {@code team} of {@code org} ({@code null}: the whole
+   * organization): every copy on it is a live grant of that organization, for that team or for the whole
+   * organization, and this computer accepted the serve role there.
+   */
+  private boolean hosting(EndpointSnapshot endpoint, String org, String team) {
+    List<TeamGrantEntity> held = copies.all().stream().filter(c -> endpoint.id().equals(c.endpointId()))
+        .map(c -> store.grant(c.grantId()).orElse(null)).toList();
+    if (held.isEmpty()) {
+      return false;
+    }
+    for (TeamGrantEntity g : held) {
+      if (!given(g, org, team)) {
+        return false;
+      }
+    }
+    return proxies.hosts(org, team);
+  }
+
+  /** Whether {@code g} is a live copy this home received for organization {@code org} and {@code team}. */
+  private boolean given(TeamGrantEntity g, String org, String team) {
+    if (g == null || !"recipient".equals(g.role()) || !"copy".equals(g.mode()) || !store.usable(g)
+        || !org.equals(g.orgId())) {
+      return false;
+    }
+    String given = CopyLeases.team(g);
+    return given == null || given.equals(team);
+  }
+
+  /**
+   * The host's rule, asked for each call and catalog (docs/teams.md §6): the copy behind connection {@code config} is
+   * served on for {@code share} while its grant is live, was given for the share's organization and team, and this
+   * computer hosts them.
+   */
+  private boolean servesCopy(TeamShareEntity share, com.gaterook.connector.api.ConnectionConfig config) {
+    String grantId = com.gaterook.core.connectors.TeamCopies.grant(config);
+    TeamGrantEntity g = grantId == null ? null : store.grant(grantId).orElse(null);
+    return "remote".equals(share.mode()) && given(g, share.orgId(), share.teamId())
+        && proxies.hosts(share.orgId(), share.teamId());
+  }
+
+  /**
+   * A copy a host serves on goes to people already in the team (or the organization) it was given for: accepting a
+   * team's share makes someone a member, and who joins isn't the host's to decide.
+   */
+  private void servedTo(String org, String team, List<Invitee> invitees) {
+    Organizations.Org o = orgs.get(org);
+    List<String> members = team == null
+        ? o.members().stream().map(m -> m.person().email()).toList()
+        : o.teams().stream().filter(t -> team.equals(t.id())).flatMap(t -> t.members().stream())
+            .map(m -> m.person().email()).toList();
+    for (Invitee i : invitees == null ? List.<Invitee>of() : invitees) {
+      if (i == null || members.stream().noneMatch(m -> Addresses.same(m, i.address()))) {
+        throw ProblemException.unprocessable("Not in the team", (i == null ? "Someone" : i.address()) + " isn't a "
+            + "member of " + (team == null ? o.name() : "the team") + ". A host serves its copy to the people it "
+            + "was given for; an admin adds others first.", "/invitees");
+      }
+    }
   }
 
   /** Whether this home's own signed offer invites {@code address}, as external when {@code external}. */
@@ -799,7 +955,7 @@ public class Shares {
     int tools = offered.size();
     int bypass = (int) offered.stream().filter(x -> x.ceiling() == Mode.BYPASS).count();
     Optional<EndpointSnapshot> restricted = endpoint == null ? Optional.empty()
-        : RestrictedEndpoints.restrict(endpoint, s);
+        : RestrictedEndpoints.restrict(endpoint, s, this::servesCopy);
     if (restricted.isPresent()) {
       tools = restricted.get().pairs().size();
       bypass = (int) restricted.get().pairs().stream().filter(p -> p.mode() == Mode.BYPASS).count();

@@ -31,25 +31,34 @@ public class Organizations {
   /** A person as the Team Service lists them. */
   public record Person(String id, String name, String email, String organization, String provider) {}
 
-  /** A member of an organization. {@code role}: {@code owner}, {@code admin} or {@code member}. */
-  public record Member(Person person, String role, boolean external, String state) {}
+  /**
+   * A member of an organization. {@code role}: {@code admin} or {@code member}. {@code access}: what they are to the
+   * organization (docs/teams.md §6): {@code admin}, {@code host} (an accepted {@code serve} designation) or
+   * {@code client}, and {@code hostTeam} the team a host serves ({@code null} for one who hosts for everyone).
+   */
+  public record Member(Person person, String role, boolean external, String state, String access, String hostTeam) {}
 
   /** A Workspace domain or Entra tenant bound to a company. */
   public record Source(String id, String provider, String domain, String tenant) {}
 
-  /** A member of a team. {@code role}: {@code admin} or {@code member}. */
-  public record TeamMember(Person person, String role) {}
+  /** A member of a team. {@code role}: {@code admin} or {@code member}; {@code access} as the team sees them. */
+  public record TeamMember(Person person, String role, String access) {}
 
-  /** A team of an organization. {@code role}: the person's role in it, or {@code null}. */
-  public record Team(String id, String org, String name, String role, List<TeamMember> members) {}
+  /**
+   * A team of an organization. {@code role}: the person's role in it, or {@code null}; {@code access}: what the person
+   * is to the team ({@code admin}, {@code host} or {@code client}).
+   */
+  public record Team(String id, String org, String name, String role, String access, List<TeamMember> members) {}
 
   /**
    * A company or a group. {@code role} is the person's ({@code null}: a company of their domain they may ask to
-   * join); {@code version} is what a change must name. {@code memberLimit}: how many members it may have (5 by
-   * default; support raises it); {@code memberCount} counts members and pending invitations.
+   * join), and {@code access} what they are to it ({@code admin}, {@code host} or {@code client}); {@code version}
+   * is what a change must name. {@code memberLimit}: how many members it may have (5 by default; support raises it);
+   * {@code memberCount} counts members and pending invitations.
    */
-  public record Org(String id, String kind, String name, String role, boolean allowExternal, String version,
-      List<Source> sources, List<Member> members, List<Team> teams, int memberLimit, int memberCount) {}
+  public record Org(String id, String kind, String name, String role, String access, boolean allowExternal,
+      String version, List<Source> sources, List<Member> members, List<Team> teams, int memberLimit,
+      int memberCount) {}
 
   /** Members an organization may have unless support raised its limit (docs/teams.md §6). */
   public static final int DEFAULT_MEMBER_LIMIT = 5;
@@ -75,7 +84,8 @@ public class Organizations {
   public record AuditPage(List<AuditEvent> items, String next) {}
 
   private static final Set<String> KINDS = Set.of("company", "group");
-  private static final Set<String> ORG_ROLES = Set.of("owner", "admin", "member");
+  private static final Set<String> ORG_ROLES = Set.of("admin", "member");
+  private static final Set<String> ACCESS = Set.of("admin", "host", "client");
   private static final Set<String> TEAM_ROLES = Set.of("admin", "member");
   private static final int MAX_INVITES = 50;
 
@@ -169,9 +179,13 @@ public class Organizations {
     Teams.service(() -> accounts.call("POST", "/v1/orgs/" + Teams.segment(org) + "/invitations", body));
   }
 
+  /**
+   * Makes a member an admin ({@code admin}) or not ({@code member}). Whether a member is a host is their designation
+   * ({@link Proxies}), not this role.
+   */
   public Member setRole(String org, String account, String role) {
     if (role == null || !ORG_ROLES.contains(role)) {
-      throw ProblemException.unprocessable("Unknown role", "A member is an owner, an admin or a member.", "/role");
+      throw ProblemException.unprocessable("Unknown role", "A member is an admin or not.", "/role");
     }
     return member(Teams.service(() -> accounts.call("PATCH", "/v1/orgs/" + Teams.segment(org) + "/members/"
         + Teams.segment(account), TeamsJson.object().put("role", role))));
@@ -332,9 +346,8 @@ public class Organizations {
     }
     JsonNode role = o.get("role");
     return new Org(text(o, "id"), text(o, "kind"), text(o, "name"), role == null || role.isNull() ? null
-        : role.asString(""), o.path("allowExternal").asBoolean(false), o.path("version").asString(""),
-        each(o.get("sources"), Organizations::source), each(o.get("members"), m -> new Member(
-            person(m.path("account")), text(m, "role"), m.path("external").asBoolean(false), text(m, "state"))),
+        : role(role.asString("")), access(o), o.path("allowExternal").asBoolean(false), o.path("version").asString(""),
+        each(o.get("sources"), Organizations::source), each(o.get("members"), Organizations::member),
         each(o.get("teams"), Organizations::team),
         o.path("memberLimit").isIntegralNumber() ? o.get("memberLimit").asInt() : DEFAULT_MEMBER_LIMIT,
         o.path("memberCount").isIntegralNumber() ? o.get("memberCount").asInt() : o.path("members").size());
@@ -346,8 +359,8 @@ public class Organizations {
     }
     JsonNode role = t.get("role");
     return new Team(text(t, "id"), text(t, "org"), text(t, "name"), role == null || role.isNull() ? null
-        : role.asString(""), each(t.get("members"), m -> new TeamMember(person(m.path("account")),
-            text(m, "role"))));
+        : role(role.asString("")), access(t), each(t.get("members"), m -> new TeamMember(person(m.path("account")),
+            role(text(m, "role")), access(m))));
   }
 
   private static Source source(JsonNode s) {
@@ -361,8 +374,20 @@ public class Organizations {
     if (m == null || !m.isObject()) {
       throw ProblemException.conflict("Team Service", "The Team Service sent no member.");
     }
-    return new Member(person(m.path("account")), text(m, "role"), m.path("external").asBoolean(false),
-        text(m, "state"));
+    String hostTeam = text(m, "hostTeam");
+    return new Member(person(m.path("account")), role(text(m, "role")), m.path("external").asBoolean(false),
+        text(m, "state"), access(m), hostTeam.isEmpty() ? null : hostTeam);
+  }
+
+  /** An organization's one admin role: an {@code owner} the Team Service still names is an admin. */
+  static String role(String role) {
+    return "owner".equals(role) ? "admin" : role;
+  }
+
+  /** What the Team Service says someone is: {@code admin}, {@code host} or {@code client}; {@code null} if unknown. */
+  static String access(JsonNode node) {
+    String a = node == null ? "" : node.path("access").asString("");
+    return ACCESS.contains(a) ? a : null;
   }
 
   static Person person(JsonNode a) {

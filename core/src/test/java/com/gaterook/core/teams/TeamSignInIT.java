@@ -190,7 +190,7 @@ class TeamSignInIT {
       signIn(teams, false);
       Organizations.Org acme = orgs.create("Acme", "company");
       assertThat(acme.kind()).isEqualTo("company");
-      assertThat(acme.role()).isEqualTo("owner");
+      assertThat(acme.role()).as("an organization's creator is its admin").isEqualTo("admin");
       assertThat(acme.sources()).extracting(Organizations.Source::domain).containsExactly("acme.test");
       assertThatThrownBy(() -> orgs.create("Acme", "club")).isInstanceOf(ProblemException.class);
 

@@ -1,5 +1,6 @@
 package com.gaterook.core.teams.internal;
 
+import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.endpoints.CoreTools;
@@ -15,6 +16,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiPredicate;
 import org.springframework.stereotype.Component;
 
 /**
@@ -36,14 +38,25 @@ import org.springframework.stereotype.Component;
 @Component
 public class RestrictedEndpoints {
 
-  /** A restricted snapshot stays the same object while its share row and the endpoint's snapshot stay the same. */
+  /**
+   * A restricted snapshot stays the same object while its share row and the endpoint's snapshot stay the same. One
+   * that serves a copy on is never kept: the host role it rests on may end at any moment, and each call asks again.
+   */
   private record Cached(EndpointSnapshot source, long shareVersion, EndpointSnapshot restricted) {}
 
   private final EndpointSnapshotService snapshots;
   private final Map<String, Cached> cache = new ConcurrentHashMap<>();
+  /** Whether a copy this home received is served on for a share: the host's rule (docs/teams.md §6). */
+  private volatile BiPredicate<TeamShareEntity, ConnectionConfig> servesCopy = (s, c) -> false;
 
   public RestrictedEndpoints(EndpointSnapshotService snapshots) {
     this.snapshots = snapshots;
+  }
+
+  /** Who decides whether a copy this home received is served on for a share: the host's rule. */
+  public void servingCopies(BiPredicate<TeamShareEntity, ConnectionConfig> rule) {
+    this.servesCopy = rule;
+    cache.clear();
   }
 
   /** The restricted endpoint of {@code share}, or empty when its endpoint is gone or moved to another environment. */
@@ -61,8 +74,9 @@ public class RestrictedEndpoints {
     if (c != null && c.source() == source.get() && c.shareVersion() == share.version()) {
       return Optional.of(c.restricted());
     }
-    Optional<EndpointSnapshot> restricted = restrict(source.get(), share);
-    if (restricted.isPresent()) {
+    Optional<EndpointSnapshot> restricted = restrict(source.get(), share, servesCopy);
+    // An endpoint that holds a copy is served on only while its host role stands: its view is never kept.
+    if (restricted.isPresent() && !source.get().holdsCopies()) {
       cache.put(share.id(), new Cached(source.get(), share.version(), restricted.get()));
     } else {
       cache.remove(share.id());
@@ -101,8 +115,9 @@ public class RestrictedEndpoints {
    * GateRook asks its own person for what they hold in Approval.
    */
   public static boolean recipientApproves(TeamShareEntity share, EndpointSnapshot endpoint) {
+    // A copy an admin gave this computer runs under its own modes and ceilings: who approves isn't the teammate.
     return "recipient".equals(share.approvals()) && !"copy".equals(share.mode()) && !endpoint.readOnly()
-        && !"prod".equals(share.env());
+        && !"prod".equals(share.env()) && !endpoint.holdsCopies();
   }
 
   /**
@@ -132,7 +147,13 @@ public class RestrictedEndpoints {
     return names;
   }
 
+  /** {@link #restrict(EndpointSnapshot, TeamShareEntity, BiPredicate)} that serves no copy on. */
   public static Optional<EndpointSnapshot> restrict(EndpointSnapshot s, TeamShareEntity share) {
+    return restrict(s, share, (x, c) -> false);
+  }
+
+  public static Optional<EndpointSnapshot> restrict(EndpointSnapshot s, TeamShareEntity share,
+      BiPredicate<TeamShareEntity, ConnectionConfig> servesCopy) {
     if (!s.env().name().toLowerCase(Locale.ROOT).equals(share.env())) {
       return Optional.empty();
     }
@@ -144,15 +165,17 @@ public class RestrictedEndpoints {
     // Outside production, a share that follows its endpoint takes in tools and connections added later.
     boolean follows = "auto".equals(share.updates()) && !prod;
     List<ShareStore.Pair> decided = ShareStore.pairs(share.pairs());
+    Map<String, Boolean> served = new java.util.HashMap<>();
     List<EndpointSnapshot.Pair> pairs = new ArrayList<>();
     Set<String> connections = new HashSet<>();
     for (EndpointSnapshot.Pair p : s.pairs()) {
       if (p.mode() == Mode.OFF) {
         continue;
       }
-      if (PeerEndpoints.is(p.config().type()) || com.gaterook.core.connectors.TeamCopies.is(p.config())) {
+      if (PeerEndpoints.is(p.config().type()) || com.gaterook.core.connectors.TeamCopies.is(p.config())
+          && !served.computeIfAbsent(p.config().id(), id -> servesCopy.test(share, p.config()))) {
         // Grants don't chain: what a teammate shared with this home, by remote access or as a copy, is never served
-        // to another teammate.
+        // to another teammate; but for a copy its host serves to the team it was given for (§6).
         continue;
       }
       Optional<ShareStore.Pair> o = decided.stream().filter(x -> x.connectionId().equals(p.config().id())

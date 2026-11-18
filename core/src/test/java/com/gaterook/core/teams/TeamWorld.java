@@ -91,6 +91,8 @@ final class TeamWorld implements AutoCloseable {
   final List<String> removedDevices = new CopyOnWriteArrayList<>();
   /** The signed-in person's role in the organization. */
   volatile String role = "member";
+  /** What each account (by the identity provider's key) is to the organization, as the service says it. */
+  final Map<String, String> access = new ConcurrentHashMap<>();
   /** The Workspace domain the identity provider reports; {@code null}: a personal account. */
   volatile String domain = "acme.test";
   /** While set, the service wants the identity provider to vouch again before it answers anything else. */
@@ -219,6 +221,11 @@ final class TeamWorld implements AutoCloseable {
       socket.send(event.toString());
     }
   }
+  /** As the service tells the organization's members when a proxy designation changes. */
+  private void proxyChanged() {
+    deviceKeys.keySet().forEach(d -> push(d, "proxy.changed", TeamsJson.object().put("org", ORG)));
+  }
+
   /** Another connection of {@code device} took its realtime channel: the service closes this one with 4001. */
   void takeOver(String device) {
     okhttp3.WebSocket socket = sockets.get(device);
@@ -807,10 +814,18 @@ final class TeamWorld implements AutoCloseable {
     if (method.equals("GET") && target.equals("/v1/orgs/" + ORG)) {
       ObjectNode org = TeamsJson.object().put("id", ORG).put("kind", "company").put("name", orgName)
           .put("role", role).put("version", "1");
+      if (access.containsKey(caller)) {
+        org.put("access", access.get(caller));
+      }
       ArrayNode list = org.putArray("members");
-      members.forEach((id, key) -> list.addObject().put("role", "member").put("external", false)
-          .put("state", "active").set("account", TeamsJson.object().put("id", id).put("accountKey", key)
-              .put("provider", "test").put("name", key.substring(5)).put("email", key.substring(5) + "@acme.test")));
+      members.forEach((id, key) -> {
+        ObjectNode m = list.addObject().put("role", "member").put("external", false).put("state", "active");
+        if (access.containsKey(key)) {
+          m.put("access", access.get(key)).putNull("hostTeam");
+        }
+        m.set("account", TeamsJson.object().put("id", id).put("accountKey", key).put("provider", "test")
+            .put("name", key.substring(5)).put("email", key.substring(5) + "@acme.test"));
+      });
       return json(200, org);
     }
     if (method.equals("PUT") && target.matches("/v1/orgs/" + ORG + "/proxies/ac_[A-Za-z0-9_]+")) {
@@ -834,6 +849,7 @@ final class TeamWorld implements AutoCloseable {
           .put("email", members.get(account).substring(5) + "@acme.test"));
       entry.set("roles", designation.payload().get("roles").deepCopy());
       proxies.put(account, entry);
+      proxyChanged();
       return json(200, entry);
     }
     if (method.equals("GET") && target.equals("/v1/orgs/" + ORG + "/proxies")) {
@@ -860,6 +876,7 @@ final class TeamWorld implements AutoCloseable {
             + "device");
       }
       p.put("state", "active").put("acceptance", acceptance.jws()).put("device", acceptance.signer());
+      proxyChanged();
       return json(200, p);
     }
     if (method.equals("DELETE") && target.matches("/v1/orgs/" + ORG + "/proxies/ac_[A-Za-z0-9_]+")) {
@@ -867,6 +884,7 @@ final class TeamWorld implements AutoCloseable {
       if (p != null) {
         p.put("state", "withdrawn");
       }
+      proxyChanged();
       return new MockResponse.Builder().code(204).build();
     }
     if (method.equals("GET") && target.matches("/v1/devices/[A-Za-z0-9_-]{8,64}/certificates")) {
