@@ -122,6 +122,9 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   private final java.util.concurrent.ExecutorService signalling = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0,
       TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(1024),
       Thread.ofVirtual().name("peer-signals").factory(), new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+  /** Where an opened channel is answered with its session: one virtual thread each, never the transport's. */
+  private final java.util.concurrent.ExecutorService answerers = Executors.newThreadPerTaskExecutor(
+      Thread.ofVirtual().name("peer-answer").factory());
 
   private final CopyTransfers transfers;
 
@@ -262,7 +265,9 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     if (pending.putIfAbsent(session, p) != null) {
       return;
     }
-    p.opened.whenComplete((channel, failure) -> {
+    // Answered off the transport's thread: a session's start may read the Team Service (§4), and every channel of
+    // this computer waits on that thread. The link keeps what arrives until the session listens.
+    p.opened.whenCompleteAsync((channel, failure) -> {
       if (channel == null) {
         return;
       }
@@ -278,7 +283,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
         channel.link().close("This share can't be served right now");
         pending.remove(session);
       }
-    });
+    }, answerers);
     try {
       transport.open(session, false, iceServers(data.path("iceServers")), "relay-only".equals(data.path("transport")
           .asString("")), listener(p));
@@ -463,6 +468,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   public void destroy() {
     sweeper.shutdownNow();
     signalling.shutdownNow();
+    answerers.shutdownNow();
   }
 
   /** A link whose rendezvous is forgotten when it closes, from either side. */

@@ -85,6 +85,7 @@ public class RemoteSessions implements DisposableBean {
   /** When a host's notice last made this home fetch a grant's catalog. */
   private final Map<String, Instant> noticed = new ConcurrentHashMap<>();
   private final List<Consumer<TeamGrantEntity>> catalogListeners = new CopyOnWriteArrayList<>();
+  private final List<Runnable> reconfirmationListeners = new CopyOnWriteArrayList<>();
   private volatile PeerCarrier carrier;
   private ScheduledExecutorService sweeper;
 
@@ -106,6 +107,11 @@ public class RemoteSessions implements DisposableBean {
   /** Who hears that the catalog of a grant changed (the connection that brings its tools). */
   public void onCatalogChanged(Consumer<TeamGrantEntity> listener) {
     catalogListeners.add(listener);
+  }
+
+  /** Who hears that a host asked this person to confirm who they are again. */
+  public void onReconfirmationAsked(Runnable listener) {
+    reconfirmationListeners.add(listener);
   }
 
   /** Whether a session to the host of {@code grantId} is open now. */
@@ -416,8 +422,11 @@ public class RemoteSessions implements DisposableBean {
       }
       case "host-signed-out" -> throw new PeerUnavailable("host-signed-out", who(grant) + "'s GateRook is signed "
           + "out of GateRook Teams right now.");
-      case "reconfirm-needed" -> throw new PeerUnavailable("confirm-identity", who(grant) + " asks you to confirm "
-          + "who you are again: in GateRook, open Teams and choose Confirm who I am.");
+      case "reconfirm-needed" -> {
+        reconfirmationListeners.forEach(Runnable::run);
+        throw new PeerUnavailable("confirm-identity", who(grant) + " asks you to confirm who you are again: in "
+            + "GateRook, open Teams and choose Confirm who I am.");
+      }
       case "share-unavailable" -> throw new PeerUnavailable("not-served", who(grant) + " paused “" + grant.title()
           + "”, or its endpoint isn't available right now.");
       case "terms-changed" -> {

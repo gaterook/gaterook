@@ -7,14 +7,19 @@ import com.gaterook.teams.protocol.DeviceCertificates;
 import com.gaterook.teams.protocol.ProtocolException;
 import com.gaterook.teams.protocol.Statements;
 import com.gaterook.teams.protocol.TeamsJson;
+import com.gaterook.teams.protocol.VerifiedIdentity;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,14 +29,15 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * Reconfirmation (docs/teams.md §4): the people a share serves confirm who they are with their identity provider
- * every so often (the policy's {@code reconfirm.days}, 30 by default and 7 for production), so someone who left the
- * company loses access when their identity provider stops vouching for them.
+ * every so often (the policy's {@code reconfirm.days}: 30 by default and 7 for production, a policy may only ask more
+ * often), so someone who left the company loses access when their identity provider stops vouching for them.
  *
  * <p>On the host, a recipient's latest confirmation is the pin of their device: the certificate it was pinned with, or
- * a later {@code reconfirm} certificate of the same device and account that verified against the identity provider's
- * keys (read from the Team Service when the pin is too old, and kept on the pin). A recipient whose confirmation is
- * too old is served nothing, and a copy's lease isn't renewed, until a newer one verifies. On the recipient, the
- * person confirms in the browser like a sign-in; the certificate goes to the Team Service, where the hosts read it.
+ * a later certificate of that device and account (an acceptance the host approved, a sign-in or a reconfirmation)
+ * that verified against the identity provider's keys and still vouches for the address the grant was approved for. A
+ * recipient whose confirmation is too old is served nothing: no call, no catalog, no copy's package and no new lease,
+ * until a newer one verifies. On the recipient, the person confirms in the browser like a sign-in; the certificate
+ * goes to the Team Service, where the hosts read it.
  */
 @Component
 public class Reconfirmations implements DisposableBean {
@@ -39,11 +45,14 @@ public class Reconfirmations implements DisposableBean {
   private static final Logger log = LoggerFactory.getLogger(Reconfirmations.class);
   public static final int DAYS = 30;
   public static final int PROD_DAYS = 7;
-  /** How long a verdict about one device holds before the pin is read again. */
+  /** How long a verdict about one device and one period holds before the pin is read again. */
   private static final Duration VERDICT = Duration.ofMinutes(1);
-  /** How often the Team Service is asked for one device's latest confirmation. */
+  /** How often the Team Service is asked for one device's latest confirmation, unless a session starts. */
   private static final Duration ASK_EVERY = Duration.ofMinutes(5);
   private static final Duration POLICY = Duration.ofHours(1);
+  /** After a policy read that failed, how soon it is tried again; what was known holds meanwhile. */
+  private static final Duration POLICY_RETRY = Duration.ofMinutes(1);
+  private static final Duration OWN = Duration.ofMinutes(10);
 
   private record Verdict(boolean current, Instant until) {}
 
@@ -59,13 +68,19 @@ public class Reconfirmations implements DisposableBean {
   private final ReceivedGrants grants;
   private final RemoteSessions sessions;
   private final Clock clock;
-  private volatile Own own;
+  /** Verdicts by device and period: a device may hold grants of different periods. */
   private final Map<String, Verdict> verdicts = new ConcurrentHashMap<>();
   private final Map<String, Instant> asked = new ConcurrentHashMap<>();
+  /** Devices whose confirmations are being read off a caller's thread. */
+  private final Set<String> askingFor = ConcurrentHashMap.newKeySet();
   private final Map<String, Days> policies = new ConcurrentHashMap<>();
-  private final java.util.Set<String> readingPolicy = ConcurrentHashMap.newKeySet();
-  /** Whether this device's own due date is being worked out. */
-  private final java.util.concurrent.atomic.AtomicBoolean workingOut = new java.util.concurrent.atomic.AtomicBoolean();
+  private final Set<String> readingPolicy = ConcurrentHashMap.newKeySet();
+  private volatile Own own;
+  /** Rises whenever this device confirmed again: a due date worked out before that is not kept. */
+  private final AtomicLong generation = new AtomicLong();
+  private final AtomicBoolean workingOut = new AtomicBoolean();
+  /** When a host last answered that this person has to confirm who they are, since their latest confirmation. */
+  private volatile Instant hostAsked;
   private final ExecutorService asking = Executors.newSingleThreadExecutor(Thread.ofVirtual()
       .name("reconfirmations").factory());
 
@@ -78,14 +93,15 @@ public class Reconfirmations implements DisposableBean {
     this.grants = grants;
     this.sessions = sessions;
     this.clock = clock;
+    sessions.onReconfirmationAsked(this::askedByHost);
   }
 
   // ── The host ───────────────────────────────────────────────────────────────────────────────────────────────
 
   /**
-   * Whether the recipient of {@code grant}, which this home serves, confirmed who they are recently enough. With
-   * {@code mayAsk}, a pin that is too old is checked against the Team Service's latest certificate at once (the
-   * caller may wait for it); without, that happens off the caller's thread and this answer stands meanwhile.
+   * Whether the recipient of {@code grant}, which this home serves, confirmed who they are recently enough for its
+   * period. With {@code mayAsk}, a pin that is too old is checked against the Team Service's latest certificates at
+   * once (the caller waits for it); without, that happens off the caller's thread and this answer stands meanwhile.
    */
   public boolean current(TeamGrantEntity grant, boolean mayAsk) {
     return current(grant, mayAsk, false);
@@ -93,7 +109,8 @@ public class Reconfirmations implements DisposableBean {
 
   /**
    * {@link #current} at the start of a recipient's session: the Team Service is asked whatever was asked before, since
-   * a recipient who was refused and confirmed who they are comes back with a session.
+   * a recipient who was refused and confirmed who they are comes back with a new session. The caller waits for the
+   * network: it runs off the transport's threads.
    */
   public boolean atSessionStart(TeamGrantEntity grant) {
     return current(grant, true, true);
@@ -101,25 +118,23 @@ public class Reconfirmations implements DisposableBean {
 
   private boolean current(TeamGrantEntity grant, boolean mayAsk, boolean force) {
     String device = grant.counterpartDevice();
-    Verdict known = verdicts.get(device);
+    int days = days(grant.orgId(), CopyLeases.team(grant), grant.env(), mayAsk);
+    String key = device + "/" + days;
     Instant now = clock.instant();
+    Verdict known = verdicts.get(key);
     if (known != null && now.isBefore(known.until()) && (known.current() || !mayAsk)) {
       return known.current();
     }
-    int days = days(grant.orgId(), CopyLeases.team(grant), grant.env(), mayAsk);
     boolean current = fresh(device, days, now);
     if (!current) {
       if (mayAsk) {
         ask(grant, days, force);
         current = fresh(device, days, now);
       } else {
-        asking.execute(() -> {
-          ask(grant, days, false);
-          verdicts.remove(device);
-        });
+        askSoon(grant, days);
       }
     }
-    verdicts.put(device, new Verdict(current, now.plus(VERDICT)));
+    verdicts.put(key, new Verdict(current, now.plus(VERDICT)));
     return current;
   }
 
@@ -127,9 +142,29 @@ public class Reconfirmations implements DisposableBean {
     return pins.confirmedAt(device).filter(at -> at.isAfter(now.minus(Duration.ofDays(days)))).isPresent();
   }
 
+  /** Reads a device's confirmations off the caller's thread: one read at a time per device, at most every 5 min. */
+  private void askSoon(TeamGrantEntity grant, int days) {
+    String device = grant.counterpartDevice();
+    Instant last = asked.get(device);
+    if (last != null && clock.instant().isBefore(last.plus(ASK_EVERY)) || !askingFor.add(device)) {
+      return;
+    }
+    try {
+      asking.execute(() -> {
+        try {
+          ask(grant, days, false);
+        } finally {
+          askingFor.remove(device);
+        }
+      });
+    } catch (RejectedExecutionException e) {
+      askingFor.remove(device);
+    }
+  }
+
   /**
    * The device's latest confirmations at the Team Service, its latest sign-in and its latest reconfirmation, each
-   * verified against the identity provider's keys and kept on its pin when it is later than what the pin holds.
+   * verified against the identity provider's keys; the pin moves on to a later one of the same device and account.
    */
   private void ask(TeamGrantEntity grant, int days, boolean force) {
     String device = grant.counterpartDevice();
@@ -140,7 +175,7 @@ public class Reconfirmations implements DisposableBean {
     }
     asked.put(device, now);
     if (pins.key(device).isEmpty()) {
-      // Only a device this home pinned moves on: what the service says never pins one.
+      // Only a device this home pinned moves on: a removed one is asked about no more.
       return;
     }
     JsonNode answer;
@@ -151,29 +186,32 @@ public class Reconfirmations implements DisposableBean {
       return;
     }
     // A sign-in proves who holds the device whenever it was; a reconfirmation is only good for its period.
-    take(device, answer == null ? null : answer.path("enroll"), DeviceCertificates.Expectation.of(
+    take(grant, answer == null ? null : answer.path("enroll"), DeviceCertificates.Expectation.of(
         Cic.Purpose.ENROLL));
-    take(device, answer == null ? null : answer.path("reconfirm"), DeviceCertificates.Expectation.reconfirmed(
+    take(grant, answer == null ? null : answer.path("reconfirm"), DeviceCertificates.Expectation.reconfirmed(
         Duration.ofDays(days)));
-    verdicts.remove(device);
+    clear(device);
   }
 
-  private void take(String device, JsonNode json, DeviceCertificates.Expectation expected) {
+  private void take(TeamGrantEntity grant, JsonNode json, DeviceCertificates.Expectation expected) {
     if (json == null || !json.isObject()) {
       return;
     }
     try {
-      // The pin keeps the account it was made for: a certificate of another account is refused there, and a later
-      // one of the same device moves its time on.
-      TeamPins.Pinned pinned = pins.verify(DeviceCertificates.Certificate.fromJson(json), expected);
-      if (!pinned.deviceId().equals(device)) {
-        log.warn("A confirmation read for device {} is another device's", device);
-      }
+      // Only the pin of this very device and account moves, and only to a certificate that still vouches for the
+      // address the grant was approved for; nothing the service sends pins a device.
+      pins.moveOn(DeviceCertificates.Certificate.fromJson(json), expected, grant.counterpartDevice(),
+          identity -> vouches(identity, grant));
     } catch (ProtocolException e) {
-      log.info("A confirmation of device {} doesn't count: {}", device, e.getMessage());
+      log.info("A confirmation of device {} doesn't count: {}", grant.counterpartDevice(), e.getMessage());
     } catch (RuntimeException e) {
-      log.debug("A confirmation of device {} wasn't read: {}", device, e.toString());
+      log.debug("A confirmation of device {} wasn't read: {}", grant.counterpartDevice(), e.toString());
     }
+  }
+
+  private static boolean vouches(VerifiedIdentity identity, TeamGrantEntity grant) {
+    String address = grant.counterpartEmail();
+    return address == null || identity.vouchesFor(address);
   }
 
   /** How many days one confirmation lasts in {@code env} of organization {@code org} (and {@code team}). */
@@ -183,7 +221,8 @@ public class Reconfirmations implements DisposableBean {
 
   /**
    * {@link #days(String, String, String)}; without {@code mayWait}, a policy that has to be read again is read off
-   * the caller's thread, and what was known (or the default) holds meanwhile.
+   * the caller's thread, and what was known (or the default) holds meanwhile. A policy may ask more often than the
+   * default, never less often; a read that fails keeps what was known and is tried again a minute later.
    */
   private int days(String org, String team, String env, boolean mayWait) {
     String key = org + "/" + team + "/" + env;
@@ -203,55 +242,56 @@ public class Reconfirmations implements DisposableBean {
               readingPolicy.remove(key);
             }
           });
-        } catch (RuntimeException e) {
+        } catch (RejectedExecutionException e) {
           readingPolicy.remove(key);
         }
       }
       return known != null ? known.days() : fallback;
     }
-    int days = fallback;
     try {
       JsonNode policy = team == null ? accounts.call("GET", "/v1/orgs/" + org + "/policy", null)
           : accounts.call("GET", "/v1/teams/" + team + "/policy", null).path("effective");
       JsonNode value = policy == null ? null : policy.path("reconfirm").path("days").path(env);
-      if (value != null && value.isInt() && value.asInt() >= 1) {
-        days = value.asInt();
-      }
+      int days = value != null && value.isInt() && value.asInt() >= 1 ? Math.min(value.asInt(), fallback) : fallback;
+      policies.put(key, new Days(days, now.plus(POLICY)));
+      return days;
     } catch (RuntimeException e) {
-      // The default holds while the policy can't be read.
+      int days = known != null ? known.days() : fallback;
+      policies.put(key, new Days(days, now.plus(POLICY_RETRY)));
+      return days;
     }
-    policies.put(key, new Days(days, now.plus(POLICY)));
-    return days;
   }
 
-  /** A grant ended or a device was refused: what was said about it is read again. */
+  /** What was said about a device is read again the next time it is checked. */
   public void forget(String device) {
-    verdicts.remove(device);
+    clear(device);
     asked.remove(device);
+  }
+
+  private void clear(String device) {
+    verdicts.keySet().removeIf(k -> k.startsWith(device + "/"));
   }
 
   // ── The recipient ──────────────────────────────────────────────────────────────────────────────────────────
 
   /**
-   * When this device last confirmed who its person is: its sign-in's certificate or its latest reconfirmation, as the
-   * Team Service keeps them for its counterparts, or a later acceptance of a share; {@code null} when unknown.
+   * The times this device's person last confirmed who they are as hosts can see them: the sign-in's certificate and
+   * the latest reconfirmation the Team Service keeps for its counterparts.
+   *
+   * @throws RuntimeException when the Team Service can't be read
    */
-  public Instant ownConfirmedAt(Instant latestAcceptance) {
-    Instant at = latestAcceptance;
-    try {
-      String device = accounts.key().id();
-      JsonNode answer = accounts.call("GET", "/v1/devices/" + device + "/certificates", null);
-      for (String kind : new String[] {"enroll", "reconfirm"}) {
-        JsonNode c = answer == null ? null : answer.path(kind);
-        if (c != null && c.isObject()) {
-          Instant iat = issuedAt(c);
-          if (iat != null && (at == null || iat.isAfter(at))) {
-            at = iat;
-          }
+  private Instant certified() {
+    String device = accounts.key().id();
+    JsonNode answer = accounts.call("GET", "/v1/devices/" + device + "/certificates", null);
+    Instant at = null;
+    for (String kind : new String[] {"enroll", "reconfirm"}) {
+      JsonNode c = answer == null ? null : answer.path(kind);
+      if (c != null && c.isObject()) {
+        Instant iat = issuedAt(c);
+        if (iat != null && (at == null || iat.isAfter(at))) {
+          at = iat;
         }
       }
-    } catch (RuntimeException e) {
-      log.debug("This device's certificates weren't read: {}", e.toString());
     }
     return at;
   }
@@ -272,11 +312,6 @@ public class Reconfirmations implements DisposableBean {
     }
   }
 
-  /** The purpose of a confirmation that makes a new reconfirmation certificate. */
-  public static Cic.Purpose purpose() {
-    return Cic.Purpose.RECONFIRM;
-  }
-
   /**
    * Sends this device's reconfirmation certificate to the Team Service, where hosts read it. The sessions to hosts are
    * renewed: a host reads a newer confirmation when a session starts.
@@ -284,15 +319,24 @@ public class Reconfirmations implements DisposableBean {
   public void send(DeviceCertificates.Certificate certificate) {
     accounts.call("POST", "/v1/me/devices/" + accounts.key().id() + "/certificates",
         TeamsJson.object().set("certificate", certificate.toJson()));
+    generation.incrementAndGet();
+    hostAsked = null;
     own = null;
     sessions.renewAll();
   }
 
+  /** A host answered that this person has to confirm who they are: the Teams page asks them at once. */
+  private void askedByHost() {
+    hostAsked = clock.instant();
+  }
+
   /**
    * By when the signed-in person has to confirm who they are again so that what teammates share with this computer
-   * keeps working: their latest confirmation plus the shortest period of the shares they hold; {@code null} while they
-   * hold none, nobody is signed in, or it isn't known yet. It is worked out off the caller's thread (it asks the Team
-   * Service), again every ten minutes and whenever the shares held change; until then the last answer stands.
+   * keeps working: for each share they hold, their latest confirmation that share's host can see (the acceptance it
+   * approved, a sign-in or a reconfirmation) plus that share's period, the earliest of them; now when a host already
+   * asked. {@code null} while they hold none, nobody is signed in, or it isn't known yet. It is worked out off the
+   * caller's thread (it asks the Team Service), again every ten minutes and whenever the shares held change; until
+   * then the last answer stands.
    */
   public Instant ownDue() {
     Instant now = clock.instant();
@@ -310,19 +354,25 @@ public class Reconfirmations implements DisposableBean {
       Own known = own;
       if ((known == null || !known.grants().equals(held) || !now.isBefore(known.until()))
           && workingOut.compareAndSet(false, true)) {
+        long started = generation.get();
         try {
           asking.execute(() -> {
             try {
-              own = workOut(device, live, held, known);
+              Own worked = workOut(device, live, held, known);
+              if (generation.get() == started) {
+                own = worked;
+              }
             } finally {
               workingOut.set(false);
             }
           });
-        } catch (RuntimeException e) {
+        } catch (RejectedExecutionException e) {
           workingOut.set(false);
         }
       }
-      return known == null ? null : known.due();
+      Instant due = known == null ? null : known.due();
+      Instant asked = hostAsked;
+      return asked != null && (due == null || asked.isBefore(due)) ? asked : due;
     } catch (RuntimeException e) {
       log.debug("When this person confirms again wasn't worked out: {}", e.toString());
       return null;
@@ -332,11 +382,26 @@ public class Reconfirmations implements DisposableBean {
   private Own workOut(String device, List<TeamGrantEntity> live, String held, Own known) {
     Instant now = clock.instant();
     try {
-      int days = live.stream().mapToInt(g -> days(g.orgId(), grants.team(g), g.env())).min().orElse(DAYS);
-      Instant accepted = requests.requests().stream().filter(r -> device.equals(r.deviceId()))
-          .map(TeamRequestEntity::createdAt).max(Instant::compareTo).orElse(null);
-      Instant at = ownConfirmedAt(accepted);
-      return new Own(held, at == null ? null : at.plus(Duration.ofDays(days)), now.plus(Duration.ofMinutes(10)));
+      Instant certified = certified();
+      Map<String, Instant> accepted = requests.requests().stream().filter(r -> device.equals(r.deviceId()))
+          .collect(Collectors.toMap(TeamRequestEntity::id, TeamRequestEntity::createdAt, (a, b) -> a.isAfter(b) ? a
+              : b));
+      Instant due = null;
+      for (TeamGrantEntity g : live) {
+        // The host of this grant saw the acceptance it approved, and every sign-in and reconfirmation.
+        Instant seen = accepted.get(g.requestId());
+        if (certified != null && (seen == null || certified.isAfter(seen))) {
+          seen = certified;
+        }
+        if (seen == null) {
+          continue;
+        }
+        Instant by = seen.plus(Duration.ofDays(days(g.orgId(), grants.team(g), g.env())));
+        if (due == null || by.isBefore(due)) {
+          due = by;
+        }
+      }
+      return new Own(held, due, now.plus(OWN));
     } catch (RuntimeException e) {
       log.debug("When this person confirms again wasn't worked out: {}", e.toString());
       return new Own(held, known == null ? null : known.due(), now.plus(Duration.ofMinutes(1)));

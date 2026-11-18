@@ -935,6 +935,10 @@ export class TeamsPage {
   /** Confirms who the person is again, in the browser like a sign-in. */
   protected async reconfirm(): Promise<void> {
     if (this.busy()) return;
+    if (this.teams.confirmation()) {
+      this.toasts.show({ tone: 'warning', title: 'A confirmation is open', body: 'Finish or cancel the confirmation that waits in your browser first.' });
+      return;
+    }
     this.busy.set('reconfirm');
     try {
       const flow = await this.api.reconfirm();

@@ -71,6 +71,7 @@ public class CopyTransfers implements DisposableBean {
   private final CopyStore copies;
   private final ReceivedGrants grants;
   private final TrustedTime time;
+  private final Reconfirmations reconfirmations;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private volatile Carrier carrier;
@@ -95,7 +96,8 @@ public class CopyTransfers implements DisposableBean {
   private static final Duration SWEEP_EVERY = Duration.ofSeconds(15);
 
   public CopyTransfers(TeamAccounts accounts, ShareStore store, TeamPins pins, CopyPackages packages,
-      CopyStore copies, ReceivedGrants grants, TrustedTime time, Clock clock) {
+      CopyStore copies, ReceivedGrants grants, TrustedTime time, Reconfirmations reconfirmations, Clock clock) {
+    this.reconfirmations = reconfirmations;
     this.accounts = accounts;
     this.store = store;
     this.pins = pins;
@@ -172,6 +174,11 @@ public class CopyTransfers implements DisposableBean {
     if (g == null || share == null || c == null || !accounts.active() || !undelivered(g)) {
       return;
     }
+    // A recipient who has to confirm who they are again gets no package, and so no rotated credential (§4): it goes
+    // out once a newer confirmation verifies.
+    if (!reconfirmations.current(g, true)) {
+      return;
+    }
     PeerSession session = null;
     CopyPackages.Built built = null;
     try {
@@ -239,6 +246,9 @@ public class CopyTransfers implements DisposableBean {
   private void stillServed(TeamGrantEntity g) {
     if (store.grant(g.id()).filter(store::usable).isEmpty() || !accounts.active()) {
       throw new IllegalStateException("The grant ended while its package was sent");
+    }
+    if (!reconfirmations.current(g, false)) {
+      throw new IllegalStateException("The recipient has to confirm who they are again");
     }
   }
 
