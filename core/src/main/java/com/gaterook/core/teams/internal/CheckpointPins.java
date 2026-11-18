@@ -31,8 +31,11 @@ public class CheckpointPins {
 
   private static final Logger log = LoggerFactory.getLogger(CheckpointPins.class);
 
-  /** The thumbprints of the checkpoint keys of the service this build is made for. */
-  public static final String PINNED = "";
+  /**
+   * The thumbprints of the checkpoint keys of the service this build is made for: the key the Team Service at
+   * https://teams.gaterook.com signs with since 2026-11-18.
+   */
+  public static final String PINNED = "rJyaEHAgR62D2Zq7XAXOh-LseoXko6xIzNZ06AfNlOw";
 
   static final String LISTING = "/.well-known/gaterook-teams-keys";
   private static final int MAX_BYTES = 64 * 1024;
