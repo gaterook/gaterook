@@ -2117,7 +2117,7 @@ describe('organizations as signed histories', () => {
     expect(flat(el.querySelector('#tm-history-status'))).toBe('Differs between computers');
   });
 
-  it('a change that isn’t valid is told as that; one shown after its deadline like a history that differs', async () => {
+  it('a change that isn’t valid is told as that, and so is one that came in long after it was made', async () => {
     world.orgs = [org({ key: key({ problem: 'invalid' }) })];
     let el = await render();
     expect(flat(el.querySelector('[role="alert"]'))).toContain('Acme’s history has a change that isn’t valid Sharing with Acme stopped until this is resolved. This computer keeps the proof: that change and the signed record of it.');
@@ -2127,7 +2127,7 @@ describe('organizations as signed histories', () => {
     document.body.innerHTML = '';
     world.orgs = [org({ key: key({ problem: 'late' }) })];
     el = await render();
-    expect(flat(el.querySelector('[role="alert"]'))).toContain('Acme’s history differs between computers');
+    expect(flat(el.querySelector('[role="alert"]'))).toContain('Acme’s history has a change that came in long after it was made Sharing with Acme stopped until this is resolved. This computer keeps the proof: that change and the signed record of it.');
   });
 
   it('a production share holds after 24 hours without a check of its organization’s history; Check now reads it again', async () => {

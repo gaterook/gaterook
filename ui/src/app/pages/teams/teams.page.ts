@@ -1226,7 +1226,12 @@ export class TeamsPage {
 
   /** What a problem with an organization's history is called where it is told. */
   protected problemTitle(o: Org): string {
-    return o.key?.problem === 'invalid' ? `${o.name}’s history has a change that isn’t valid` : `${o.name}’s history differs between computers`;
+    switch (o.key?.problem) {
+      case 'invalid': return `${o.name}’s history has a change that isn’t valid`;
+      // An entry this computer saw long after the change it holds had expired: it was put in under an earlier time.
+      case 'late': return `${o.name}’s history has a change that came in long after it was made`;
+      default: return `${o.name}’s history differs between computers`;
+    }
   }
 
   /**

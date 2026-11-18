@@ -131,7 +131,7 @@
       <svg lucideIcon="shield-alert" class="gw-icon gw-alert__icon"></svg>
       <div class="gw-alert__content">
         <p class="gw-alert__title">{{ problemTitle(o) }}</p>
-        <p class="gw-alert__body">Sharing with {{ o.name }} stopped until this is resolved. This computer keeps the proof: @if (o.key?.problem === 'invalid') {that change and the signed record of it} @else {the signed records that disagree}. Write to {{ support }}.&ngsp;<button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [gwCopy]="support" aria-label="Copy the support address" title="Copy the support address"><span class="gw-btn__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg></span><span class="gw-btn__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg></span></button></p>
+        <p class="gw-alert__body">Sharing with {{ o.name }} stopped until this is resolved. This computer keeps the proof: @if (o.key?.problem === 'invalid' || o.key?.problem === 'late') {that change and the signed record of it} @else {the signed records that disagree}. Write to {{ support }}.&ngsp;<button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [gwCopy]="support" aria-label="Copy the support address" title="Copy the support address"><span class="gw-btn__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg></span><span class="gw-btn__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg></span></button></p>
       </div>
     </div>
   }
