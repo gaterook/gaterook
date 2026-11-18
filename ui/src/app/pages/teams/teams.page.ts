@@ -3,6 +3,7 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
 import { EndpointSummary, EndpointsApi, ToolGroup } from '../../core/api/endpoints.api';
 import {
+  AddedShare,
   CopyPreview,
   InboxJoin,
   InboxProxyAsk,
@@ -113,6 +114,20 @@ export function endedBecause(r: Pick<ReceivedShare, 'state' | 'reason' | 'host'>
 /** Whether `address` looks like an email address: one `@`, something on both sides, a dot in the domain. */
 export function looksLikeAddress(address: string): boolean {
   return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address);
+}
+
+/** Connection types whose database is a file on this computer: a copy run on another computer finds nothing there. */
+const FILE_TYPES: ReadonlySet<string> = new Set(['sqlite', 'duckdb', 'access']);
+
+/**
+ * What adding a received share to an endpoint brought, counted as the host's prompt counts it: the share's tools, and
+ * the shared endpoint's own beside them (`3 tools of “bob-shop” and its endpoint’s own are in carol-shop`).
+ */
+export function addedTitle(added: Pick<AddedShare, 'tools' | 'endpointTools' | 'endpoint'>, title: string): string {
+  const own = Math.min(added.endpointTools ?? 0, added.tools);
+  const shared = added.tools - own;
+  const count = shared === 1 ? '1 tool' : `${shared} tools`;
+  return `${count} of “${title}”${own > 0 ? ' and its endpoint’s own' : ''} ${shared === 1 && own === 0 ? 'is' : 'are'} in ${added.endpoint}`;
 }
 
 /**
@@ -335,6 +350,8 @@ export class TeamsPage {
   protected readonly shareEnds = signal('90');
   protected readonly shareTried = signal(false);
   protected readonly toolsLoading = signal(false);
+  /** The chosen endpoint's connections when every one is a database file on this computer, which a copy can't take. */
+  protected readonly shareFiles = signal<readonly string[] | null>(null);
   protected readonly toolsError = signal<string | null>(null);
   /** The chosen company or group as the Team Service describes it now: its teams, domains and external rule. */
   protected readonly shareOrgInfo = signal<Org | null>(null);
@@ -528,7 +545,7 @@ export class TeamsPage {
       const slug = this.share();
       const ready = this.loaded();
       untracked(() => {
-        if (slug && ready && this.teams.signedIn()) this.startShare(slug);
+        if (slug && ready && this.teams.signedIn()) void this.startShare(slug);
       });
     });
   }
@@ -791,8 +808,11 @@ export class TeamsPage {
   // ── What waits ───────────────────────────────────────────────────────────────────────────────────────────────
 
   protected approve(r: ShareRequest): Promise<void> {
+    const copy = this.shares().find((s) => s.id === r.share)?.mode === 'copy';
     return this.confirmed({ kind: 'approve-request', share: r.share, request: r.id }, async () => {
-      this.toasts.show({ tone: 'success', title: `${r.email ?? 'They'} can use “${r.title}”`, body: 'Their calls run through this computer. Revoke their access at any time under Shared.' });
+      this.toasts.show({ tone: 'success', title: `${r.email ?? 'They'} can use “${r.title}”`, body: copy
+        ? 'A sealed copy goes to their GateRook and runs there. Revoking their access under Shared deletes it there.'
+        : 'Their calls run through this computer. Revoke their access at any time under Shared.' });
       await this.reloadShares();
     });
   }
@@ -847,7 +867,9 @@ export class TeamsPage {
   protected acceptProxy(p: InboxProxyAsk): Promise<void> {
     return this.confirmed({ kind: 'accept-proxy', org: p.org }, async () => {
       this.toasts.show({ tone: 'success', title: `This computer is a proxy of ${p.orgName}`, body: 'Stop at any time under Account.' });
-      this.proxyRoles.set(await this.api.proxyRoles());
+      // People says "accepted" at once: the organization's hosts are read again with the roles.
+      const [roles] = await Promise.all([this.api.proxyRoles(), this.reloadOrgs()]);
+      this.proxyRoles.set(roles);
     });
   }
 
@@ -953,11 +975,9 @@ export class TeamsPage {
     const prefix = r.connection ? null : this.usePrefix().trim() || null;
     await this.inDialog(this.useDialog(), 'use', async () => {
       const added = await this.api.useReceived(r.id, endpoint, prefix);
-      const count = added.tools === 1 ? '1 tool' : `${added.tools} tools`;
-      const warning = added.warnings?.[0];
       this.toasts.show({
-        tone: warning ? 'warning' : 'success', title: `${count} of “${r.title}” ${added.tools === 1 ? 'is' : 'are'} in ${added.endpoint}`,
-        body: warning ? warning : added.skipped.length > 0 ? `${added.skipped.length === 1 ? '1 tool' : added.skipped.length + ' tools'} couldn’t be offered here: ${added.skipped[0]}` : `Calls run on ${this.hostOf(r)}’s computer, under their rules.`,
+        tone: added.warnings?.[0] ? 'warning' : 'success', title: addedTitle(added, r.title),
+        body: added.warnings?.[0] ? added.warnings[0] : added.skipped.length > 0 ? `${added.skipped.length === 1 ? '1 tool' : added.skipped.length + ' tools'} couldn’t be offered here: ${added.skipped[0]}` : `Calls run on ${this.hostOf(r)}’s computer, under their rules.`,
       });
       await this.reloadReceived();
     });
@@ -1139,8 +1159,16 @@ export class TeamsPage {
 
   // ── Shares ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-  /** Opens Share an endpoint, with `slug` chosen when the page was opened for it. */
-  protected startShare(slug: string | null = null, opener?: HTMLElement | null): void {
+  /**
+   * Opens Share an endpoint, with `slug` chosen when the page was opened for it. The endpoints are read again first:
+   * one made since the page loaded (a copy just added) is offered too.
+   */
+  protected async startShare(slug: string | null = null, opener?: HTMLElement | null): Promise<void> {
+    try {
+      this.endpoints.set(await this.endpointsApi.list());
+    } catch {
+      // The list the page has stands.
+    }
     const orgs = this.myOrgs();
     this.dialogError.set(null);
     this.shareTried.set(false);
@@ -1205,8 +1233,10 @@ export class TeamsPage {
     if (!team) return '';
     const host = this.shareHost();
     const me = this.teams.account()?.id;
+    // A host shares a copy's endpoint with its team's clients, not back to the person the copy came from.
+    const source = this.received().find((r) => r.mode === 'copy' && r.copy?.endpoint === this.shareEndpoint())?.host ?? null;
     const people = this.shareCopy() && host ? [host.email]
-      : team.members.filter((m) => m.person.id !== me).map((m) => m.person.email);
+      : team.members.filter((m) => m.person.id !== me && (!source || m.person.email !== source)).map((m) => m.person.email);
     return people.filter((a) => !!a).join(', ');
   });
 
@@ -1215,7 +1245,9 @@ export class TeamsPage {
     const request = ++this.toolsRequest;
     this.shareEndpoint.set(slug);
     this.shareRows.set([]);
+    this.shareFiles.set(null);
     this.toolsError.set(null);
+    if (slug) void this.readFiles(slug, request);
     if (!slug) {
       this.toolsLoading.set(false);
       return;
@@ -1245,6 +1277,17 @@ export class TeamsPage {
       if (request === this.toolsRequest) this.toolsError.set(text(e));
     } finally {
       if (request === this.toolsRequest) this.toolsLoading.set(false);
+    }
+  }
+
+  /** Whether every connection of `slug` is a database file on this computer; a failed read warns of nothing. */
+  private async readFiles(slug: string, request: number): Promise<void> {
+    try {
+      const d = await this.endpointsApi.get(slug);
+      const files = d.connections.filter((c) => FILE_TYPES.has(c.type));
+      if (request === this.toolsRequest) this.shareFiles.set(files.length > 0 && files.length === d.connections.length ? files.map((c) => c.name) : null);
+    } catch {
+      // Nothing to warn of: the share works the same.
     }
   }
 

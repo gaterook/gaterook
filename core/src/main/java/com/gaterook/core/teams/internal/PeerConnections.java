@@ -34,8 +34,12 @@ public class PeerConnections implements ConnectionRemovalParticipant {
   private static final Logger log = LoggerFactory.getLogger(PeerConnections.class);
   private static final Duration FETCH = Duration.ofSeconds(30);
 
-  /** What adding a share to an endpoint did. */
-  public record Added(String connection, String endpoint, int tools, List<String> skipped, List<String> warnings) {}
+  /**
+   * What adding a share to an endpoint did: its connection, how many tools it brought, of which {@code endpointTools}
+   * are the shared endpoint's own ({@code list_connections}, {@code approval_status}, …), what it left out.
+   */
+  public record Added(String connection, String endpoint, int tools, int endpointTools, List<String> skipped,
+      List<String> warnings) {}
 
   private final ObjectProvider<ConnectionService> connections;
   private final ObjectProvider<ConnectionConfigs> configs;
@@ -117,7 +121,13 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     List<String> skipped = all.byName(name).flatMap(c -> source.connector(c.config()))
         .map(PeerEndpointConnector::rejected).orElse(List.of());
     grants.changed();
-    return new Added(name, slug, preview.tools().size(), skipped, List.copyOf(preview.warnings()));
+    // The shared endpoint's own tools come with the share's: counted apart, as the host's prompt names them.
+    String toolPrefix = all.byName(name).map(c -> c.config().config().path("toolPrefix").asString(""))
+        .orElse("");
+    int own = (int) preview.tools().stream().map(EndpointConnections.PreviewTool::tool)
+        .filter(t -> t.startsWith(toolPrefix) && com.gaterook.core.endpoints.CoreTools.FOR_TEAM_PEERS.contains(
+            t.substring(toolPrefix.length()))).count();
+    return new Added(name, slug, preview.tools().size(), own, skipped, List.copyOf(preview.warnings()));
   }
 
   /** The grant's connection, made now: its settings name the grant, its tools come under {@code prefix}. */

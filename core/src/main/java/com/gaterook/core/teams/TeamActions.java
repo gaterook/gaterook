@@ -227,8 +227,11 @@ public class TeamActions {
       }
       return t.toString();
     }
+    // The endpoint's own tools (listing its connections, asking about an approval) travel with the share's: named
+    // here as the recipient's GateRook names them when it adds the share.
     t.append(s.tools()).append(s.tools() == 1 ? " tool" : " tools").append(" of endpoint ")
-        .append(s.endpoint() == null ? "(deleted)" : label(s.endpoint())).append(" (").append(s.env()).append(")");
+        .append(s.endpoint() == null ? "(deleted)" : label(s.endpoint())).append(" (").append(s.env())
+        .append(") and the endpoint's own tools");
     if ("recipient".equals(s.approvals())) {
       t.append(", all without your approval");
     } else if (s.bypass() > 0) {

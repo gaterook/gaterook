@@ -58,6 +58,9 @@ class PeerEndpointIT {
       ReceivedShares.Added added = received.use(grant, "my-dev", null);
       assertThat(added.connection()).isEqualTo("alice-stage-analytics");
       assertThat(added.skipped()).isEmpty();
+      // The shared endpoint's own tools come along, counted apart, as the host's prompt names them.
+      assertThat(added.endpointTools()).as("list_connections, describe_connection, approval_status").isPositive()
+          .isLessThan(added.tools());
       assertThat(bob.jdbc().queryForObject("select count(*) from secret", Integer.class))
           .as("a share's connection holds no secret").isZero();
       Map<String, Object> config = bob.jdbc().queryForMap("select type, env from connection where name = ?",
