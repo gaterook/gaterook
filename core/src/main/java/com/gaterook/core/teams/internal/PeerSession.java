@@ -46,6 +46,14 @@ public final class PeerSession implements AutoCloseable {
   /** Messages an initiator keeps while a rekey waits for its acknowledgement; more fail. */
   static final int HELD_MESSAGES = 64;
 
+  /**
+   * Reads the JSON messages inside frames. Not the protocol's strict reader: a message carries tool arguments and
+   * results, which are ordinary JSON (nested deeper than a statement, with numbers of any size); the frame around it
+   * is already authenticated and bounded in size.
+   */
+  private static final tools.jackson.databind.json.JsonMapper MESSAGES = tools.jackson.databind.json.JsonMapper
+      .builder().build();
+
   /** Answers a request message; {@code grant} is the session's grant. */
   public interface Handler extends BiFunction<String, JsonNode, ObjectNode> {}
 
@@ -239,8 +247,13 @@ public final class PeerSession implements AutoCloseable {
           case CLOSED -> { }
         }
         lastActivityNanos = System.nanoTime();
-      } catch (ProtocolException | IllegalStateException | IllegalArgumentException | JacksonException e) {
+      } catch (ProtocolException e) {
+        // Whatever a frame trips over, this session ends: nothing is retried inside one.
         failure = "The peer session failed its checks: " + e.getMessage();
+      } catch (RuntimeException e) {
+        // The reason goes to the other side: an error of this computer's own isn't theirs to read.
+        log.debug("A peer session of grant {} ended on an error of this side", grant, e);
+        failure = "The peer session failed its checks";
       }
     }
     if (failure != null) {
@@ -272,7 +285,7 @@ public final class PeerSession implements AutoCloseable {
       case GspSession.DATA, GspSession.PART -> {
         byte[] message = assembler.accept(frame);
         if (message != null) {
-          JsonNode parsed = TeamsJson.MAPPER.readTree(message);
+          JsonNode parsed = MESSAGES.readTree(message);
           if (!parsed.isObject()) {
             return "A message that isn't a JSON object arrived";
           }

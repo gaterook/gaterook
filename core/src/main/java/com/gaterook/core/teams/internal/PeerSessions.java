@@ -47,6 +47,7 @@ public class PeerSessions implements DisposableBean {
   private final SecureRandom random = new SecureRandom();
   private final Map<String, List<PeerSession>> byGrant = new ConcurrentHashMap<>();
   private final List<PeerRelay> relays = new CopyOnWriteArrayList<>();
+  private volatile java.util.function.Predicate<String> relaysFor = org -> true;
   private ScheduledExecutorService sweeper;
 
   public PeerSessions(ShareStore store, TeamPins pins, TeamAccounts accounts, PeerIngress ingress, Clock clock) {
@@ -69,29 +70,52 @@ public class PeerSessions implements DisposableBean {
     }
     TeamGrantEntity g = store.grant(grantId).filter(x -> "source".equals(x.role()) && "remote".equals(x.mode())
         && store.usable(x)).orElseThrow(() -> new IllegalStateException("No live grant " + grantId));
-    List<PeerSession> ofGrant = byGrant.computeIfAbsent(g.id(), k -> new CopyOnWriteArrayList<>());
-    ofGrant.removeIf(PeerSession::closed);
-    long all = byGrant.values().stream().mapToLong(List::size).sum();
-    if (ofGrant.size() >= PER_GRANT || all >= TOTAL) {
-      throw new IllegalStateException("Too many sessions are open already");
-    }
     Gsp.Params params = new Gsp.Params(accounts.key(), null, session, g.id(), Gsp.Purpose.REMOTE,
         g.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
             new ProtocolException("unknown-device", "The other device isn't pinned here")), localDtls, remoteDtls,
         random);
     PeerSession s = PeerSession.respond(params, link, ingress::handle);
-    ofGrant.add(s);
-    s.onClosed(() -> ofGrant.remove(s));
+    // Registered under the map's own lock for the grant, so an ending that takes the grant's sessions away at the
+    // same moment either sees this one or finds the grant ended below.
+    boolean[] full = new boolean[1];
+    byGrant.compute(g.id(), (k, sessions) -> {
+      List<PeerSession> list = sessions == null ? new CopyOnWriteArrayList<>() : sessions;
+      list.removeIf(PeerSession::closed);
+      long all = byGrant.values().stream().mapToLong(List::size).sum();
+      if (list.size() >= PER_GRANT || all >= TOTAL) {
+        full[0] = true;
+        return list.isEmpty() ? null : list;
+      }
+      list.add(s);
+      return list;
+    });
+    if (full[0]) {
+      s.close("Too many sessions are open already");
+      throw new IllegalStateException("Too many sessions are open already");
+    }
+    s.onClosed(() -> byGrant.computeIfPresent(g.id(), (k, sessions) -> {
+      sessions.remove(s);
+      return sessions.isEmpty() ? null : sessions;
+    }));
+    if (!accounts.active() || store.grant(g.id()).filter(store::usable).isEmpty()) {
+      s.close("This share has ended");
+      throw new IllegalStateException("No live grant " + grantId);
+    }
     startSweeper();
     return s;
   }
 
-  /** Closes every session of {@code grantId}: its grant ended. */
+  /** Closes every session of {@code grantId}: its grant ended, or can't act right now. */
   public void closeAll(String grantId, String reason) {
     List<PeerSession> sessions = byGrant.remove(grantId);
     if (sessions != null) {
       sessions.forEach(s -> s.close(reason));
     }
+  }
+
+  /** Who says whether this home still relays for an organization; relays of one it doesn't end at the next sweep. */
+  public void relaysWhile(java.util.function.Predicate<String> relaysFor) {
+    this.relaysFor = relaysFor;
   }
 
   /** The live sessions of a grant, for the Remote access page. */
@@ -127,15 +151,17 @@ public class PeerSessions implements DisposableBean {
     relays.stream().filter(r -> r.org().equals(org)).forEach(r -> r.close(reason));
   }
 
-  /** Signing out, or a session the Team Service ended, ends everything this home serves and relays. */
+  /**
+   * Signing out, a session the Team Service ended, or a new sign-in (which may be another account, with another
+   * device key) ends everything this home serves and relays: what the new sign-in may serve is opened anew.
+   */
   @EventListener
   public void onTeamSessionChanged(TeamSessionChanged e) {
-    if (e.kind() == TeamSessionChanged.Kind.SIGNED_IN) {
-      return;
-    }
-    String reason = e.kind() == TeamSessionChanged.Kind.SIGNED_OUT ? "The host signed out of GateRook Teams"
-        : "The host's GateRook Teams session ended";
-    closeEverything(reason);
+    closeEverything(switch (e.kind()) {
+      case SIGNED_OUT -> "The host signed out of GateRook Teams";
+      case ENDED -> "The host's GateRook Teams session ended";
+      case SIGNED_IN -> "The host signed in to GateRook Teams again";
+    });
   }
 
   private void closeEverything(String reason) {
@@ -175,12 +201,16 @@ public class PeerSessions implements DisposableBean {
         }
       }
     });
-    byGrant.values().removeIf(List::isEmpty);
+    for (String grantId : List.copyOf(byGrant.keySet())) {
+      byGrant.computeIfPresent(grantId, (k, sessions) -> sessions.isEmpty() ? null : sessions);
+    }
     for (PeerRelay r : relays) {
       if (!r.open()) {
         relays.remove(r);
       } else if (!active) {
         r.close("The relay signed out of GateRook Teams");
+      } else if (!relaysFor.test(r.org())) {
+        r.close("This computer no longer relays for the organization");
       } else if (Duration.between(r.since(), clock.instant()).compareTo(LIFETIME) > 0) {
         r.close("Closed after " + LIFETIME.toHours() + " hours");
       }

@@ -43,7 +43,7 @@ public class PeerIngress {
   static final int MESSAGES_PER_MINUTE = 240;
 
   private final ShareStore store;
-  private final RestrictedEndpoints endpoints;
+  private final GrantGate gate;
   private final McpGateway gateway;
   private final Catalogs catalogs;
   private final TeamAccounts accounts;
@@ -55,10 +55,10 @@ public class PeerIngress {
   private final Map<String, AtomicInteger> running = new ConcurrentHashMap<>();
   private final Map<String, Instant> windowRequests = new ConcurrentHashMap<>();
 
-  public PeerIngress(ShareStore store, RestrictedEndpoints endpoints, McpGateway gateway, Catalogs catalogs,
+  public PeerIngress(ShareStore store, GrantGate gate, McpGateway gateway, Catalogs catalogs,
       TeamAccounts accounts, EventBus events, Clock clock) {
     this.store = store;
-    this.endpoints = endpoints;
+    this.gate = gate;
     this.gateway = gateway;
     this.catalogs = catalogs;
     this.accounts = accounts;
@@ -66,8 +66,12 @@ public class PeerIngress {
     this.clock = clock;
   }
 
-  /** Grants whose recipient asked the host to open an access window, with when they asked. */
+  /**
+   * Grants whose recipient asked the host to open an access window, with when they asked. A request of a grant that
+   * can no longer act is dropped: there is nothing left to decide.
+   */
   public Map<String, Instant> windowRequests() {
+    windowRequests.keySet().removeIf(grant -> gate.refusal(grant, false).isPresent());
     return Map.copyOf(windowRequests);
   }
 
@@ -99,22 +103,28 @@ public class PeerIngress {
     if (type.equals("rpc") && !message.path("request").isObject()) {
       return error(id, "bad-message", "GateRook doesn't understand this message.");
     }
-    if (!accounts.active()) {
-      return error(id, "host-signed-out", "The host isn't signed in to GateRook Teams right now.");
-    }
-    Optional<TeamGrantEntity> grant = store.grant(grantId).filter(g -> "source".equals(g.role())
-        && "remote".equals(g.mode()));
-    if (grant.isEmpty() || !store.usable(grant.get())) {
-      return error(id, "grant-ended", "This share has ended. Ask the person who shared it.");
-    }
-    TeamGrantEntity g = grant.get();
-    if (!within(messages, g.id(), MESSAGES_PER_MINUTE)) {
+    // The limit first: a session that floods costs this home a counter, not rows read for every message.
+    if (!within(messages, grantId, MESSAGES_PER_MINUTE)) {
       return error(id, "over-limit", "Too many requests. Try again in a minute.");
     }
-    TeamShareEntity share = store.share(g.shareId()).orElse(null);
-    if (share == null) {
-      return error(id, "grant-ended", "This share has ended. Ask the person who shared it.");
+    boolean call = type.equals("rpc") && "tools/call".equals(message.get("request").path("method").asString(""));
+    // A window request is what a closed window is answered with, so it asks the gate as a listing would.
+    GrantGate.Decision decision = gate.decide(grantId, call);
+    if (!decision.allowed()) {
+      String title = store.grant(grantId).flatMap(x -> store.share(x.shareId())).map(TeamShareEntity::title)
+          .orElse("this share");
+      return switch (decision.refusal()) {
+        case HOST_SIGNED_OUT -> error(id, "host-signed-out", "The host isn't signed in to GateRook Teams right "
+            + "now.");
+        case GRANT_ENDED -> error(id, "grant-ended", "This share has ended. Ask the person who shared it.");
+        case WINDOW_CLOSED -> error(id, "window-closed", "Waiting for the person who shared “" + title + "” to "
+            + "allow access through their GateRook. Try again once access is allowed.");
+        case SHARE_UNAVAILABLE -> error(id, "share-unavailable", "“" + title + "” isn't available right now.");
+      };
     }
+    GrantGate.Open open = decision.open();
+    TeamGrantEntity g = open.grant();
+    TeamShareEntity share = open.share();
     if (type.equals("catalog.get")) {
       return catalog(id, share);
     }
@@ -122,16 +132,7 @@ public class PeerIngress {
       return window(id, g, share);
     }
     ObjectNode request = (ObjectNode) message.get("request");
-    String method = request.path("method").asString("");
-    boolean call = "tools/call".equals(method);
-    if (call && "ask".equals(share.access()) && !windowOpen(g)) {
-      return error(id, "window-closed", "Waiting for the person who shared “" + share.title() + "” to allow "
-          + "access through their GateRook. Try again once access is allowed.");
-    }
-    Optional<EndpointSnapshot> restricted = endpoints.forShare(share);
-    if (restricted.isEmpty()) {
-      return error(id, "share-unavailable", "“" + share.title() + "” isn't available right now.");
-    }
+    Optional<EndpointSnapshot> restricted = Optional.of(open.endpoint());
     if (call && !admit(g.id())) {
       return error(id, "over-limit", "Over the limit the person who shared it set: " + CALLS_PER_MINUTE
           + " calls a minute, " + CONCURRENT_CALLS + " at once.");
@@ -170,7 +171,7 @@ public class PeerIngress {
 
   /** A recipient of an "ask me each time" share asks the host to open access; the host decides in GateRook. */
   private ObjectNode window(long id, TeamGrantEntity g, TeamShareEntity share) {
-    if (!"ask".equals(share.access()) || windowOpen(g)) {
+    if (!"ask".equals(share.access()) || gate.windowOpen(g)) {
       return TeamsJson.object().put("t", "window").put("id", id).put("state", "open");
     }
     if (windowRequests.putIfAbsent(g.id(), clock.instant()) == null) {
@@ -179,10 +180,6 @@ public class PeerIngress {
               : g.counterpartName()));
     }
     return TeamsJson.object().put("t", "window").put("id", id).put("state", "pending");
-  }
-
-  private boolean windowOpen(TeamGrantEntity g) {
-    return g.windowOpen() && (g.windowUntil() == null || clock.instant().isBefore(g.windowUntil()));
   }
 
   /** At most {@link #CALLS_PER_MINUTE} calls in any minute and {@link #CONCURRENT_CALLS} at once, per grant. */

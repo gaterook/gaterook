@@ -141,6 +141,17 @@ class RemoteAccessHostIT {
       assertThat(peer.request(legacy, Duration.ofSeconds(10)).path("response").has("error"))
           .as("teammates speak the current revision only").isTrue();
 
+      // An endpoint its own clients reach in the older revision only is still shared: the teammate's GateRook and
+      // the host speak the current one between themselves.
+      EndpointService endpoints = core.bean(EndpointService.class);
+      endpoints.updateSettings("stage-share", new EndpointService.SettingsUpdate(null, null, null, null,
+          TestCore.json("{\"revisions\":[\"2025-11-25\"],\"approvalDelivery\":\"auto\"}"), null, null),
+          endpoints.get("stage-share").version(), "test");
+      assertThat(peer.request(TeamsJson.object().put("t", "catalog.get"), Duration.ofSeconds(10)).path("t")
+          .asString()).as("the catalog of an endpoint on the older revision").isEqualTo("catalog");
+      assertThat(rpc(peer, "tools/call", call("stage-db", "sql_query", "select 3")).path("response").path("result")
+          .path("isError").asBoolean(true)).isFalse();
+
       PrincipalStatus principals = core.bean(TeamPrincipals.class);
       assertThat(principals.revoked(Caller.Kind.TEAM_PEER, grant.id())).isFalse();
       shares.revokeGrant(grant.id());
@@ -232,8 +243,9 @@ class RemoteAccessHostIT {
       DeviceKey bob = DeviceKey.generate(world.random);
       world.request(share.id(), bob, "bob", "req_bob000000004");
       assertThat(core.bean(TeamActions.class).describe(new TeamActions.Action("approve-request", share.id(),
-          "req_bob000000004", null, null, null, null)).text()).isEqualTo("share “Open” with bob@acme.test, and run "
-              + "their calls without your approval");
+          "req_bob000000004", null, null, null, null, null, null)).text()).isEqualTo("share “Open” with "
+              + "bob@acme.test: 1 tool of endpoint open-share (dev), all without your approval; they connect at any "
+              + "time; tools added later are shared automatically");
       Shares.Grant grant = approve(core, share.id(), "req_bob000000004");
       String hostDevice = core.bean(Teams.class).status().device().id();
       PeerSession peer = connect(core, world, grant.id(), bob, hostDevice, world.deviceKeys.get(hostDevice),
@@ -274,9 +286,11 @@ class RemoteAccessHostIT {
       DeviceKey bob = DeviceKey.generate(world.random);
       world.request(share.id(), bob, "bob", "req_swap00000001");
       TeamActions.Action approve = new TeamActions.Action("approve-request", share.id(), "req_swap00000001", null,
-          null, null, null);
+          null, null, null, null, null);
       TeamActions.Described shown = actions.describe(approve);
-      assertThat(shown.text()).isEqualTo("share “Confirmed” with bob@acme.test");
+      assertThat(shown.text()).as("the words stand for the share's terms, not only its title")
+          .isEqualTo("share “Confirmed” with bob@acme.test: 1 tool of endpoint conf-share (dev); they connect at "
+              + "any time");
       assertThatThrownBy(() -> actions.run(approve, null)).isInstanceOf(ProblemException.class)
           .hasMessageContaining("changed while");
       assertThatThrownBy(() -> actions.run(approve, "AAAA")).isInstanceOf(ProblemException.class);
@@ -314,7 +328,7 @@ class RemoteAccessHostIT {
       core.bean(EndpointConnections.class).add("conf-share", "conf-db-2", null);
       assertThat(rpc(peer, "tools/call", call("conf-db-2", "sql_query", "select 3")).toString())
           .as("not shared yet").doesNotContain("\"isError\":false");
-      TeamActions.Action more = new TeamActions.Action("share-new-tools", share.id(), null, null, null, null, null);
+      TeamActions.Action more = new TeamActions.Action("share-new-tools", share.id(), null, null, null, null, null, null, null);
       TeamActions.Described tools = actions.describe(more);
       assertThat(tools.text()).startsWith("share ").contains(" more tools of “Confirmed” with 1 person: ")
           .contains(" on conf-db-2");
@@ -337,17 +351,200 @@ class RemoteAccessHostIT {
 
       // Loosening a share is confirmed too; a confirmation is good for the change it described only.
       TeamActions.Action loosen = new TeamActions.Action("share-settings", share.id(), null, null, "recipient",
-          "ask", null);
+          "ask", null, null, null);
       TeamActions.Described settings = actions.describe(loosen);
       assertThat(settings.text()).isEqualTo("change “Confirmed”: teammates' calls run on this computer without "
           + "your approval; people ask you before each use");
       assertThatThrownBy(() -> actions.run(new TeamActions.Action("share-settings", share.id(), null, null,
-          "recipient", null, "auto"), settings.confirmed())).isInstanceOf(ProblemException.class);
+          "recipient", null, "auto", null, null), settings.confirmed())).isInstanceOf(ProblemException.class);
       Shares.Share changed = (Shares.Share) actions.run(loosen, settings.confirmed());
       assertThat(changed.approvals()).isEqualTo("recipient");
       assertThat(changed.access()).isEqualTo("ask");
       assertThatThrownBy(() -> actions.run(loosen, settings.confirmed())).as("nothing left to change")
           .isInstanceOf(ProblemException.class).hasMessageContaining("already has these settings");
+      assertThat(world.problems).isEmpty();
+    }
+  }
+
+  @Test
+  void givingAccessBackIsConfirmedAndEveryEndingStopsWhatWaits() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("remote-endings")) {
+      world.signIn(core, "alice");
+      endpoint(core, "ask-share", "ask-db");
+      Shares shares = core.bean(Shares.class);
+      TeamActions actions = core.bean(TeamActions.class);
+      PrincipalStatus principals = core.bean(TeamPrincipals.class);
+      Shares.Share share = shares.create("ask-share", TeamWorld.ORG, null, "Ask first", "remote",
+          List.of(new Shares.Invitee("bob@acme.test", false)), List.of(
+              new Shares.Offered("ask-db", "sql_query", "READ_ONLY"),
+              new Shares.Offered("ask-db", "sql_execute", "READ_ONLY")), "ask", "confirm", "host", null);
+      DeviceKey bob = DeviceKey.generate(world.random);
+      world.request(share.id(), bob, "bob", "req_bob000000005");
+      Shares.Grant grant = approve(core, share.id(), "req_bob000000005");
+      String hostDevice = core.bean(Teams.class).status().device().id();
+      PeerSession peer = connect(core, world, grant.id(), bob, hostDevice, world.deviceKeys.get(hostDevice),
+          "ps_session00000000000008");
+
+      // Ask me each time: nothing is called before the host opens access, and opening it is a confirmed action.
+      assertThat(rpc(peer, "tools/call", call("ask-db", "sql_query", "select 1")).path("code").asString())
+          .isEqualTo("window-closed");
+      assertThat(principals.revoked(Caller.Kind.TEAM_PEER, grant.id())).as("no call may run while access is closed")
+          .isTrue();
+      TeamActions.Action open = new TeamActions.Action("open-window", null, null, null, null, null, null, grant.id(),
+          "1h");
+      TeamActions.Described shown = actions.describe(open);
+      assertThat(shown.text()).isEqualTo("let bob@acme.test use “Ask first” through this computer for 1 hour");
+      assertThatThrownBy(() -> actions.run(new TeamActions.Action("open-window", null, null, null, null, null, null,
+          grant.id(), "forever"), shown.confirmed())).as("confirmed for an hour, not for good")
+          .isInstanceOf(ProblemException.class);
+      actions.run(open, shown.confirmed());
+      assertThat(principals.revoked(Caller.Kind.TEAM_PEER, grant.id())).isFalse();
+      JsonNode read = rpc(peer, "tools/call", call("ask-db", "sql_query", "select 1"));
+      assertThat(read.path("response").path("result").path("isError").asBoolean(true)).as(read.toString()).isFalse();
+
+      // A change waits for the host; closing access rejects it and the session, so a later approval starts nothing.
+      assertThat(rpc(peer, "tools/call", call("ask-db", "sql_execute", "delete from asked")).toString())
+          .contains("pending");
+      shares.closeWindow(grant.id());
+      assertThat(core.jdbc().queryForObject("select count(*) from approval where principal_id = ? "
+          + "and status = 'rejected'", Integer.class, grant.id())).isEqualTo(1);
+      awaitClosed(peer);
+      assertThat(principals.revoked(Caller.Kind.TEAM_PEER, grant.id())).isTrue();
+
+      // Pausing is the page's; resuming gives access back, so it is confirmed, with the share's terms.
+      actions.run(open, actions.describe(open).confirmed());
+      PeerSession again = connect(core, world, grant.id(), bob, hostDevice, world.deviceKeys.get(hostDevice),
+          "ps_session00000000000009");
+      assertThat(rpc(again, "tools/call", call("ask-db", "sql_execute", "delete from paused")).toString())
+          .contains("pending");
+      shares.pause(share.id());
+      awaitClosed(again);
+      assertThat(core.jdbc().queryForObject("select count(*) from approval where principal_id = ? "
+          + "and status = 'rejected'", Integer.class, grant.id())).isEqualTo(2);
+      assertThat(principals.revoked(Caller.Kind.TEAM_PEER, grant.id())).isTrue();
+      TeamActions.Action resume = new TeamActions.Action("resume-share", share.id(), null, null, null, null, null,
+          null, null);
+      assertThat(actions.describe(resume).text()).isEqualTo("resume “Ask first” for 1 person: 2 tools of endpoint "
+          + "ask-share (dev); they ask before each use");
+      actions.run(resume, actions.describe(resume).confirmed());
+      assertThat(principals.revoked(Caller.Kind.TEAM_PEER, grant.id())).isFalse();
+      assertThatThrownBy(() -> actions.describe(resume)).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("isn't paused");
+
+      // Deleting the endpoint ends its share, in a row that still verifies, and the Team Service is told.
+      core.bean(EndpointService.class).delete("ask-share", "ask-share", "test");
+      Shares.Share ended = shares.list().stream().filter(x -> x.id().equals(share.id())).findFirst().orElseThrow();
+      assertThat(ended.state()).isEqualTo("revoked");
+      assertThat(ended.endpoint()).isNull();
+      assertThat(ended.grants()).allSatisfy(g -> assertThat(g.state()).isEqualTo("revoked"));
+      long deadline = System.currentTimeMillis() + 5000;
+      while (!world.revocations.contains(share.id()) && System.currentTimeMillis() < deadline) {
+        Thread.sleep(20);
+      }
+      assertThat(world.revocations).contains(share.id());
+
+      // In production the host always approves: leaving approvals to the recipient is refused there.
+      core.connection("live-db", "pgfake", Env.PROD, "db.test");
+      EndpointService endpoints = core.bean(EndpointService.class);
+      endpoints.create("live-share", null, EndpointService.StartFrom.EMPTY, null);
+      core.bean(EndpointConnections.class).add("live-share", "live-db", null);
+      assertThatThrownBy(() -> shares.create("live-share", TeamWorld.ORG, null, "Live", "remote",
+          List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("live-db", "sql_query",
+              "READ_ONLY")), "ask", "confirm", "recipient", null)).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("production");
+      Shares.Share live = shares.create("live-share", TeamWorld.ORG, null, "Live", "remote",
+          List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("live-db", "sql_query",
+              "READ_ONLY")), "ask", "confirm", "host", null);
+      assertThatThrownBy(() -> shares.update(live.id(), "recipient", null, null))
+          .isInstanceOf(ProblemException.class).hasMessageContaining("production");
+      assertThat(world.problems).isEmpty();
+    }
+  }
+
+  @Test
+  void whatTheTeamServiceIsToldIsWhatItChecks() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("remote-contract")) {
+      world.signIn(core, "alice");
+      endpoint(core, "gone-share", "gone-db");
+      Shares shares = core.bean(Shares.class);
+      Organizations orgs = core.bean(Organizations.class);
+      Teams teams = core.bean(Teams.class);
+
+      // An admin removes a member: the signed statement names them by the identity provider's key, which their
+      // own computer and their peers can check, never by the Team Service's id for them.
+      world.members.put("ac_test_bob", "test:bob");
+      orgs.removeMember(TeamWorld.ORG, "ac_test_bob");
+      assertThat(world.removedMembers).containsExactly("test:bob");
+      assertThatThrownBy(() -> orgs.removeMember(TeamWorld.ORG, "ac_test_bob")).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("isn't a member");
+
+      // The deadline passed while this computer was off: the service asks for the identity provider's word again,
+      // the core gets it and sends the request once more. Nobody signs in again for that.
+      world.revalidationRequired.set(true);
+      assertThat(orgs.list()).extracting(Organizations.Org::id).containsExactly(TeamWorld.ORG);
+      assertThat(world.revalidations.get()).isEqualTo(1);
+      assertThat(teams.status().account().state()).isEqualTo("signed-in");
+
+      // A share of an endpoint is revoked as a whole: the revocation names every grant.
+      Shares.Share first = shares.create("gone-share", TeamWorld.ORG, null, "Going", "remote",
+          List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("gone-db", "sql_query",
+              "READ_ONLY")), "anytime", "confirm", "host", null);
+      shares.revoke(first.id());
+      assertThat(world.revocations).containsExactly(first.id());
+
+      // Sign out and remove this computer: what it still shares ends while it can still sign, and the service
+      // hears that the device is gone. Afterwards the key is deleted and nothing here could say either.
+      Shares.Share second = shares.create("gone-share", TeamWorld.ORG, null, "Going too", "remote",
+          List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("gone-db", "sql_query",
+              "READ_ONLY")), "anytime", "confirm", "host", null);
+      DeviceKey bob = DeviceKey.generate(world.random);
+      world.request(second.id(), bob, "bob", "req_bob000000007");
+      Shares.Grant grant = approve(core, second.id(), "req_bob000000007");
+      String device = teams.status().device().id();
+      teams.signOut(true);
+      assertThat(world.revocations).containsExactly(first.id(), second.id());
+      assertThat(world.removedDevices).containsExactly(device);
+      assertThat(teams.status().device()).as("the key is gone").isNull();
+      assertThat(core.jdbc().queryForObject("select state from team_share where id = ?", String.class,
+          second.id())).isEqualTo("revoked");
+      assertThat(core.jdbc().queryForObject("select state from team_grant where id = ?", String.class, grant.id()))
+          .isEqualTo("revoked");
+      assertThat(world.problems).isEmpty();
+    }
+  }
+
+  @Test
+  void productionIsSharedOnlyFromAWorkAccount() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("remote-personal")) {
+      // A personal account has no work domain or tenant: nobody is inside its organization, and production is
+      // shared with nobody else, so such a share could never be used.
+      world.domain = null;
+      world.signIn(core, "pat");
+      assertThat(core.bean(Teams.class).status().account().organization()).isNull();
+      core.connection("live-db", "pgfake", Env.PROD, "db.test");
+      EndpointService endpoints = core.bean(EndpointService.class);
+      endpoints.create("live-share", null, EndpointService.StartFrom.EMPTY, null);
+      core.bean(EndpointConnections.class).add("live-share", "live-db", null);
+      Shares shares = core.bean(Shares.class);
+      assertThatThrownBy(() -> shares.create("live-share", TeamWorld.ORG, null, "Live", "remote",
+          List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("live-db", "sql_query",
+              "READ_ONLY")), "ask", "confirm", "host", null)).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("personal account");
+      assertThat(world.offers).isEmpty();
+
+      // Outside production it shares, and everyone it shares with counts as outside its organization.
+      endpoint(core, "dev-share", "dev-db");
+      Shares.Share share = shares.create("dev-share", TeamWorld.ORG, null, "Dev", "remote",
+          List.of(new Shares.Invitee("bob@acme.test", true)), List.of(new Shares.Offered("dev-db", "sql_query",
+              "READ_ONLY")), "anytime", "confirm", "host", null);
+      DeviceKey bob = DeviceKey.generate(world.random);
+      world.request(share.id(), bob, "bob", "req_bob000000008");
+      Shares.Request request = shares.request(share.id(), "req_bob000000008");
+      assertThat(request.external()).isTrue();
+      assertThat(request.problem()).isNull();
+      assertThat(core.bean(TeamActions.class).describe(new TeamActions.Action("approve-request", share.id(),
+          "req_bob000000008", null, null, null, null, null, null)).text()).startsWith("share “Dev” with "
+              + "bob@acme.test, who is outside your organization: ");
       assertThat(world.problems).isEmpty();
     }
   }

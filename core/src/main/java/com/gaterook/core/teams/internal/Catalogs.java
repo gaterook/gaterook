@@ -10,6 +10,8 @@ import com.gaterook.teams.protocol.B64;
 import com.gaterook.teams.protocol.Hashes;
 import com.gaterook.teams.protocol.TeamsJson;
 import java.util.Optional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -24,6 +26,10 @@ public class Catalogs {
 
   /** A catalog: its bytes and their hash. */
   public record Catalog(byte[] body, String hash, long version) {}
+
+  private static final Logger log = LoggerFactory.getLogger(Catalogs.class);
+  /** Pages of {@code tools/list} a catalog takes: far more tools than an endpoint publishes. */
+  private static final int MAX_PAGES = 100;
 
   private final RestrictedEndpoints endpoints;
   private final McpGateway gateway;
@@ -42,7 +48,12 @@ public class Catalogs {
     Caller caller = new Caller(Caller.Kind.TEAM_PEER, share.id(), "catalog", "teammate", Ingress.TEAM_PEER, "peer");
     tools.jackson.databind.node.ArrayNode tools = TeamsJson.MAPPER.createArrayNode();
     String cursor = null;
-    for (int page = 0; page < 50; page++) {
+    for (int page = 0; ; page++) {
+      if (page == MAX_PAGES) {
+        // A catalog is whole or absent: a list cut short would be signed as if it were everything.
+        log.warn("Share {} lists more tools than a catalog holds; it isn't served", share.id());
+        return Optional.empty();
+      }
       ObjectNode list = TeamsJson.object().put("jsonrpc", "2.0").put("id", page + 1).put("method", "tools/list");
       ObjectNode params = list.putObject("params");
       if (cursor != null) {

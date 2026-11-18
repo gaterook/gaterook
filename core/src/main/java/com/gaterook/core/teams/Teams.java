@@ -1,6 +1,7 @@
 package com.gaterook.core.teams;
 
 import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.teams.internal.DeviceRemoval;
 import com.gaterook.core.teams.internal.TeamAccounts;
 import com.gaterook.core.teams.internal.TeamDevices;
 import com.gaterook.core.teams.internal.TeamServiceClient;
@@ -47,12 +48,15 @@ public class Teams {
   private final TeamAccounts accounts;
   private final TeamDevices devices;
   private final TeamSignIns signIns;
+  private final DeviceRemoval removal;
 
-  public Teams(TeamsConfig config, TeamAccounts accounts, TeamDevices devices, TeamSignIns signIns) {
+  public Teams(TeamsConfig config, TeamAccounts accounts, TeamDevices devices, TeamSignIns signIns,
+      DeviceRemoval removal) {
     this.config = config;
     this.accounts = accounts;
     this.devices = devices;
     this.signIns = signIns;
+    this.removal = removal;
   }
 
   @EventListener(ApplicationReadyEvent.class)
@@ -86,8 +90,15 @@ public class Teams {
     signIns.cancel(id);
   }
 
-  /** Signs out; {@code removeDevice} also deletes this home's device key. */
+  /**
+   * Signs out; {@code removeDevice} also deletes this home's device key. Before the key goes, everything shared
+   * from this computer ends and the Team Service is told that the computer is no device of the account any more:
+   * afterwards nothing here could sign either.
+   */
   public void signOut(boolean removeDevice) {
+    if (removeDevice) {
+      removal.beforeTheKeyGoes();
+    }
     accounts.signOut(removeDevice);
   }
 
@@ -135,8 +146,16 @@ public class Teams {
   static ProblemException problem(TeamServiceClient.Failure f) {
     String title = f.title().isEmpty() ? "Team Service" : f.title();
     if (f.code().equals("member-limit")) {
-      return ProblemException.conflict("Member limit reached", "An organization has up to "
-          + Organizations.DEFAULT_MEMBER_LIMIT + " members. Contact " + Organizations.SUPPORT + " to add more.");
+      return ProblemException.conflict("Member limit reached", "This organization has as many members as it may "
+          + "have (" + Organizations.DEFAULT_MEMBER_LIMIT + " unless support raised it). Contact "
+          + Organizations.SUPPORT + " to add more.");
+    }
+    if (f.code().equals("not-admitted")) {
+      // The organization's own rule about who may be invited, in words the person can act on.
+      return ProblemException.unprocessable("Not allowed in this organization", f.getMessage().contains("external")
+          ? "This company doesn't allow people outside its domains. An admin can turn on Allow external members "
+              + "under Teams, People."
+          : f.getMessage(), null);
     }
     return switch (f.status()) {
       case 0 -> ProblemException.conflict("Team Service unreachable", f.getMessage());

@@ -36,7 +36,11 @@ public class TeamDevices {
   private final SecureRandom random = new SecureRandom();
   private Stored cached;
 
-  public TeamDevices(TeamDeviceRepository repository, TeamSeal seal, RowMac rowMac, Clock clock) {
+  private final TeamWrites writes;
+
+  public TeamDevices(TeamDeviceRepository repository, TeamSeal seal, RowMac rowMac, TeamWrites writes,
+      Clock clock) {
+    this.writes = writes;
     this.repository = repository;
     this.seal = seal;
     this.rowMac = rowMac;
@@ -87,16 +91,20 @@ public class TeamDevices {
   public synchronized void bind(DeviceKey key, String accountKey, String accountLabel) {
     Instant now = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
     byte[] sealed = seal.seal(place(key.id()), key.privateEncoded());
-    TeamDeviceEntity row = repository.findById(TeamDeviceEntity.ID).orElse(null);
-    if (row == null) {
-      row = new TeamDeviceEntity(key.id(), key.publicEncoded(), sealed, now);
-    } else if (!row.deviceId().equals(key.id())) {
-      row.replace(key.id(), key.publicEncoded(), sealed, now);
-    }
-    row.account(accountKey, accountLabel);
-    row = repository.saveAndFlush(row);
-    row.mac(rowMac.sign(TABLE, String.valueOf(row.id()), row.version(), fields(row)));
-    repository.saveAndFlush(row);
+    writes.run(() -> {
+      TeamDeviceEntity row = repository.findById(TeamDeviceEntity.ID).orElse(null);
+      // A row changed outside GateRook is never signed again as it is: the key and the account replace it whole.
+      if (row == null) {
+        row = new TeamDeviceEntity(key.id(), key.publicEncoded(), sealed, now);
+      } else if (!row.deviceId().equals(key.id()) || !rowMac.verify(TABLE, String.valueOf(row.id()), row.version(),
+          fields(row), row.mac())) {
+        row.replace(key.id(), key.publicEncoded(), sealed, now);
+      }
+      row.account(accountKey, accountLabel);
+      row = repository.saveAndFlush(row);
+      row.mac(rowMac.sign(TABLE, String.valueOf(row.id()), row.version(), fields(row)));
+      repository.saveAndFlush(row);
+    });
     cached = new Stored(key, accountKey, accountLabel);
   }
 

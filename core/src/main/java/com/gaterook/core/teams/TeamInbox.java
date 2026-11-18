@@ -6,6 +6,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -42,12 +47,19 @@ public class TeamInbox {
 
   private record Kept(String device, Instant at, Inbox inbox) {}
 
+  /** A reading under way: when it started, and its answer once it has one. */
+  private record Reading(Instant startedAt, CompletableFuture<Inbox> answer) {}
+
+  /** How long a request waits for a reading another request started before it answers with what it has. */
+  private static final Duration SHARED_WAIT = Duration.ofSeconds(20);
+
   private final Teams teams;
   private final Shares shares;
   private final Organizations orgs;
   private final Proxies proxies;
   private final Clock clock;
   private volatile Kept kept;
+  private final AtomicReference<Reading> reading = new AtomicReference<>();
 
   public TeamInbox(Teams teams, Shares shares, Organizations orgs, Proxies proxies, Clock clock) {
     this.teams = teams;
@@ -57,22 +69,61 @@ public class TeamInbox {
     this.clock = clock;
   }
 
-  /** What waits now; {@code fresh} reads the Team Service again whatever was kept. */
+  /** Organizations whose join requests and designations one reading looks at: more than anyone administers. */
+  private static final int MAX_ORGS = 20;
+
+  /**
+   * What waits now; {@code fresh} reads the Team Service again whatever was kept. One reading at a time, and no
+   * lock is held while the Team Service is asked: a page and a counter that ask together share one reading, and a
+   * request that wants a fresh answer takes one that started after it asked.
+   */
   public Inbox inbox(boolean fresh) {
     Teams.Status status = teams.status();
-    if (status.account() == null || !"signed-in".equals(status.account().state()) || status.device() == null) {
+    String state = status.account() == null ? "" : status.account().state();
+    if ((!state.equals("signed-in") && !state.equals("revalidation-failed")) || status.device() == null) {
       kept = null;
       return EMPTY;
     }
     String device = status.device().id();
-    Kept k = kept;
-    Instant now = clock.instant();
-    if (!fresh && k != null && k.device().equals(device) && now.isBefore(k.at().plus(KEPT))) {
-      return k.inbox();
+    Instant asked = clock.instant();
+    for (int turn = 0; turn < 3; turn++) {
+      Kept k = kept;
+      if (k != null && k.device().equals(device) && (fresh ? !k.at().isBefore(asked)
+          : clock.instant().isBefore(k.at().plus(KEPT)))) {
+        return k.inbox();
+      }
+      Reading mine = new Reading(clock.instant(), new CompletableFuture<>());
+      Reading running = reading.compareAndExchange(null, mine);
+      if (running == null) {
+        try {
+          Inbox inbox = read();
+          kept = new Kept(device, mine.startedAt(), inbox);
+          mine.answer().complete(inbox);
+          return inbox;
+        } catch (RuntimeException e) {
+          mine.answer().completeExceptionally(e);
+          throw e;
+        } finally {
+          reading.compareAndSet(mine, null);
+        }
+      }
+      try {
+        Inbox theirs = running.answer().get(SHARED_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+        if (!fresh || !running.startedAt().isBefore(asked)) {
+          return theirs;
+        }
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        break;
+      } catch (ExecutionException | TimeoutException e) {
+        break;
+      }
     }
-    Inbox inbox = read();
-    kept = new Kept(device, now, inbox);
-    return inbox;
+    // The reading this request waited for took too long or failed: what was read last, marked as possibly incomplete.
+    Kept k = kept;
+    Inbox last = k != null && k.device().equals(device) ? k.inbox() : EMPTY;
+    return new Inbox(last.requests(), last.windows(), last.invitations(), last.joins(), last.proxies(), last.count(),
+        false);
   }
 
   private Inbox read() {
@@ -105,9 +156,14 @@ public class TeamInbox {
       complete = false;
     }
     try {
+      int looked = 0;
       for (Organizations.Org o : orgs.list()) {
         if (o.role() == null) {
           continue;
+        }
+        if (++looked > MAX_ORGS) {
+          complete = false;
+          break;
         }
         if (o.role().equals("owner") || o.role().equals("admin")) {
           try {
@@ -119,7 +175,10 @@ public class TeamInbox {
         }
         try {
           Proxies.Designation d = proxies.designation(o.id());
-          asks.add(new ProxyAsk(o.id(), o.name(), d.roles(), d.admin(), d.until()));
+          // A request whose sender no identity provider vouches an address for can't be accepted: nothing to decide.
+          if (d.admin() != null) {
+            asks.add(new ProxyAsk(o.id(), o.name(), d.roles(), d.admin(), d.until()));
+          }
         } catch (ProblemException e) {
           // Nobody asked this computer to be a proxy there, or the request doesn't verify: nothing to decide.
         }

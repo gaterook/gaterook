@@ -11,7 +11,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -40,21 +42,30 @@ public class ShareStore {
   private final TeamShareRepository shares;
   private final TeamGrantRepository grants;
   private final RowMac rowMac;
+  private final TeamWrites writes;
+  private final TeamDevices devices;
   private final Clock clock;
+  /** The device that signed each share's offer: an offer never changes, so its signer is read once. */
+  private final Map<String, String> offeredBy = new ConcurrentHashMap<>();
 
-  public ShareStore(TeamShareRepository shares, TeamGrantRepository grants, RowMac rowMac, Clock clock) {
+  public ShareStore(TeamShareRepository shares, TeamGrantRepository grants, RowMac rowMac, TeamWrites writes,
+      TeamDevices devices, Clock clock) {
     this.shares = shares;
     this.grants = grants;
     this.rowMac = rowMac;
+    this.writes = writes;
+    this.devices = devices;
     this.clock = clock;
   }
 
   // ── Shares ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-  public synchronized TeamShareEntity save(TeamShareEntity row) {
-    TeamShareEntity saved = shares.saveAndFlush(row);
-    saved.mac(rowMac.sign(SHARES, saved.id(), saved.version(), fields(saved)));
-    return shares.saveAndFlush(saved);
+  public TeamShareEntity save(TeamShareEntity row) {
+    return writes.write(() -> {
+      TeamShareEntity saved = shares.saveAndFlush(row);
+      saved.mac(rowMac.sign(SHARES, saved.id(), saved.version(), fields(saved)));
+      return shares.saveAndFlush(saved);
+    });
   }
 
   public Optional<TeamShareEntity> share(String id) {
@@ -71,10 +82,12 @@ public class ShareStore {
 
   // ── Grants ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-  public synchronized TeamGrantEntity save(TeamGrantEntity row) {
-    TeamGrantEntity saved = grants.saveAndFlush(row);
-    saved.mac(rowMac.sign(GRANTS, saved.id(), saved.version(), fields(saved)));
-    return grants.saveAndFlush(saved);
+  public TeamGrantEntity save(TeamGrantEntity row) {
+    return writes.write(() -> {
+      TeamGrantEntity saved = grants.saveAndFlush(row);
+      saved.mac(rowMac.sign(GRANTS, saved.id(), saved.version(), fields(saved)));
+      return grants.saveAndFlush(saved);
+    });
   }
 
   public Optional<TeamGrantEntity> grant(String id) {
@@ -90,8 +103,9 @@ public class ShareStore {
   }
 
   /**
-   * Whether a grant lets its counterpart act now: live, not expired, and its share (on the source's side) active
-   * and not expired.
+   * Whether a grant lets its counterpart act now: live, not expired, and its share (on the source's side) active,
+   * not expired, and offered by the device key this home has now. A share of another account that signed in here
+   * before serves nobody, whether or not it was ended yet.
    */
   public boolean usable(TeamGrantEntity g) {
     Instant now = clock.instant();
@@ -99,9 +113,26 @@ public class ShareStore {
       return false;
     }
     if ("source".equals(g.role())) {
-      return share(g.shareId()).filter(s -> "active".equals(s.state()) && now.isBefore(s.expiresAt())).isPresent();
+      String device = devices.stored().map(d -> d.key().id()).orElse(null);
+      return device != null && share(g.shareId()).filter(s -> "active".equals(s.state())
+          && now.isBefore(s.expiresAt()) && device.equals(offeredBy(s))).isPresent();
     }
     return true;
+  }
+
+  /** The id of the device whose key signed the share's offer, or {@code null} when the offer can't be read. */
+  public String offeredBy(TeamShareEntity s) {
+    String known = offeredBy.get(s.id());
+    if (known != null) {
+      return known;
+    }
+    try {
+      String signer = com.gaterook.teams.protocol.Jws.parse(s.offerJws(), 16 * 1024).kid();
+      offeredBy.put(s.id(), signer);
+      return signer;
+    } catch (RuntimeException e) {
+      return null;
+    }
   }
 
   /**
@@ -114,13 +145,7 @@ public class ShareStore {
       if ("revoked".equals(s.state())) {
         continue;
       }
-      String signer;
-      try {
-        signer = com.gaterook.teams.protocol.Jws.parse(s.offerJws(), 16 * 1024).kid();
-      } catch (RuntimeException e) {
-        signer = null;
-      }
-      if (!deviceId.equals(signer)) {
+      if (!deviceId.equals(offeredBy(s))) {
         out.add(s);
       }
     }

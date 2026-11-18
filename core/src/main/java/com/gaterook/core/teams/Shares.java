@@ -5,12 +5,16 @@ import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.Catalogs;
+import com.gaterook.core.teams.internal.GrantChanges;
 import com.gaterook.core.teams.internal.GrantEnds;
 import com.gaterook.core.teams.internal.PeerIngress;
 import com.gaterook.core.teams.internal.PeerSessions;
+import com.gaterook.core.teams.internal.RestrictedEndpoints;
+import com.gaterook.core.teams.internal.Revocations;
 import com.gaterook.core.teams.internal.ShareStore;
 import com.gaterook.core.teams.internal.TeamAccounts;
 import com.gaterook.core.teams.internal.TeamPins;
+import com.gaterook.core.teams.internal.TeamServiceClient;
 import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
 import com.gaterook.core.teams.internal.persistence.TeamShareEntity;
 import com.gaterook.teams.protocol.Addresses;
@@ -69,10 +73,12 @@ public class Shares {
    * @param approvals {@code host}: this home's modes hold teammates' calls for its approval; {@code recipient}:
    *                  this home runs what arrives and only the recipient's GateRook asks its person
    * @param newTools  tools on the endpoint that the share doesn't offer yet, as {@code tool on connection}
+   * @param tools     how many tools the share offers
+   * @param bypass    how many of them have the ceiling Bypass (their calls run without anyone's approval)
    */
   public record Share(String id, String org, String team, String endpointId, String endpoint, String mode, String env,
       String title, String access, String updates, String approvals, String state, Instant expiresAt, long version,
-      List<Grant> grants, List<String> newTools) {}
+      List<Grant> grants, List<String> newTools, int tools, int bypass) {}
 
   /**
    * A request to a share, as this home verified it.
@@ -95,6 +101,8 @@ public class Shares {
   private static final Duration MAX_SHARE = Duration.ofDays(365);
   private static final Duration MAX_PROD_SHARE = Duration.ofDays(90);
   private static final int MAX_INVITEES = 50;
+  private static final String PROD_APPROVALS = "On a production endpoint, calls that need approval always wait for "
+      + "you: approvals can't be left to the recipient.";
   /** What an access request says (docs/teams.md §11); a request with anything else is refused. */
   private static final Set<String> REQUEST_MEMBERS = Set.of("share", "request", "address", "invitation", "account",
       "device", "certificate");
@@ -106,12 +114,17 @@ public class Shares {
   private final PeerSessions sessions;
   private final PeerIngress ingress;
   private final GrantEnds ends;
+  private final Revocations revocations;
+  private final GrantChanges changes;
   private final EndpointSnapshotService snapshots;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
 
   public Shares(ShareStore store, TeamAccounts accounts, TeamPins pins, Catalogs catalogs, PeerSessions sessions,
-      PeerIngress ingress, GrantEnds ends, EndpointSnapshotService snapshots, Clock clock) {
+      PeerIngress ingress, GrantEnds ends, Revocations revocations, GrantChanges changes,
+      EndpointSnapshotService snapshots, Clock clock) {
+    this.revocations = revocations;
+    this.changes = changes;
     this.store = store;
     this.accounts = accounts;
     this.pins = pins;
@@ -133,6 +146,16 @@ public class Shares {
   public Share create(String endpointSlug, String org, String team, String title, String mode,
       List<Invitee> invitees, List<Offered> offered, String access, String updates, String approvals,
       Instant expiresAt) {
+    if (!accounts.active()) {
+      throw ProblemException.conflict("Signed out", "Sign in to GateRook Teams first.");
+    }
+    if (org == null || !TeamsJson.isId(org)) {
+      throw ProblemException.unprocessable("Company or group needed", "Choose the company or group to share in.",
+          "/org");
+    }
+    if (team != null && !team.isBlank() && !TeamsJson.isId(team)) {
+      throw ProblemException.unprocessable("Unknown team", "Choose a team of that company or group.", "/team");
+    }
     EndpointSnapshot endpoint = snapshots.bySlug(endpointSlug == null ? "" : endpointSlug).orElseThrow(() ->
         ProblemException.unprocessable("No such endpoint", "Choose an endpoint to share.", "/endpoint"));
     if (endpoint.blocked()) {
@@ -141,6 +164,12 @@ public class Shares {
     }
     String env = endpoint.env().name().toLowerCase(Locale.ROOT);
     boolean prod = env.equals("prod");
+    if (prod && accounts.current().map(TeamAccounts.Account::organization).orElse(null) == null) {
+      // Production is shared only with people of the host's own work domain or tenant, and this account has none:
+      // nobody's request could ever be approved.
+      throw ProblemException.unprocessable("Work account needed", "Production endpoints are shared only with "
+          + "people of your own work domain or tenant. You are signed in with a personal account.", "/endpoint");
+    }
     String t = title == null ? "" : title.strip();
     if (t.isEmpty() || t.length() > 80) {
       throw ProblemException.unprocessable("Title needed", "Give the share a title of at most 80 characters.",
@@ -166,6 +195,9 @@ public class Shares {
     if (!APPROVALS.contains(who)) {
       throw ProblemException.unprocessable("Unknown setting", "Choose who approves teammates' calls.", "/approvals");
     }
+    if (prod && who.equals("recipient")) {
+      throw ProblemException.unprocessable("You approve in production", PROD_APPROVALS, "/approvals");
+    }
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
     Duration longest = prod ? MAX_PROD_SHARE : MAX_SHARE;
     Instant until = expiresAt == null ? now.plus(longest) : expiresAt.truncatedTo(ChronoUnit.SECONDS);
@@ -179,8 +211,13 @@ public class Shares {
     ObjectNode body = TeamsJson.object().put("share", id).put("mode", "remote").put("env", env).put("title", t)
         .put("access", a).put("updates", u).put("approvals", who).put("expiresAt", until.getEpochSecond());
     body.set("invitees", list);
-    Statements.Statement offer = Statements.sign(accounts.key(), Statements.Type.OFFER, Teams.segment(org),
-        team == null || team.isBlank() ? null : Teams.segment(team), body, now, random);
+    Statements.Statement offer;
+    try {
+      offer = Statements.sign(accounts.key(), Statements.Type.OFFER, org, team == null || team.isBlank() ? null
+          : team, body, now, random);
+    } catch (IllegalArgumentException e) {
+      throw ProblemException.unprocessable("Too many people", "Share with fewer people at once.", "/invitees");
+    }
     Teams.service(() -> accounts.call("POST", "/v1/shares", TeamsJson.object().put("offer", offer.jws())));
     TeamShareEntity row = new TeamShareEntity(id, org, team == null || team.isBlank() ? null : team, endpoint.id(),
         "remote", env, t, a, u, ShareStore.pairs(pairs), offer.jws(), until, now);
@@ -272,11 +309,21 @@ public class Shares {
         s.title(), who.accountKey(), v.device(), who.name(), v.address(), v.external(), requestId, approval.jws(),
         catalogHash, s.shareVersion(), s.expiresAt(), now));
     try {
-      Teams.service(() -> accounts.call("POST", "/v1/requests/" + Teams.segment(requestId) + "/approval",
-          TeamsJson.object().put("approval", approval.jws())));
+      accounts.call("POST", "/v1/requests/" + Teams.segment(requestId) + "/approval",
+          TeamsJson.object().put("approval", approval.jws()));
+    } catch (TeamServiceClient.Failure f) {
+      // Unanswered, the service may or may not have it: the grant ends here either way, and the service is told so
+      // in case it has.
+      ends.end(s, row, "The approval wasn't taken by the Team Service");
+      revocations.tell(s, row.id(), "source-revoked");
+      throw ProblemException.conflict("Not approved", f.status() == 0
+          ? "GateRook's team service didn't answer, so nothing was shared. Ask " + v.address() + " to request "
+              + "access again, then approve the new request."
+          : "GateRook's team service refused the approval (" + clip(f.getMessage()) + "), so nothing was shared.");
     } catch (RuntimeException e) {
-      ends.end(s, row, "The approval didn't reach the Team Service");
-      throw e;
+      ends.end(s, row, "The approval wasn't sent");
+      throw ProblemException.conflict("Not approved", "The approval couldn't be sent, so nothing was shared. Sign "
+          + "in to GateRook Teams again, then approve the request.");
     }
     return grant(row);
   }
@@ -291,7 +338,7 @@ public class Shares {
   public void revoke(String share) {
     TeamShareEntity s = share(share);
     ends.end(s, "“" + s.title() + "” was revoked");
-    tell(s, null, "source-revoked");
+    revocations.tell(s, null, "source-revoked");
   }
 
   /** Revokes one grant of a share: it ends here at once, then the Team Service is told. */
@@ -300,21 +347,36 @@ public class Shares {
         ProblemException.notFound("No such grant", "This grant isn't known here."));
     TeamShareEntity s = share(g.shareId());
     ends.end(s, g, "Access to “" + s.title() + "” was revoked");
-    tell(s, g.id(), "source-revoked");
+    revocations.tell(s, g.id(), "source-revoked");
   }
 
-  /** Pauses a share (calls are refused until it resumes) or resumes it. */
-  public Share pause(String share, boolean paused) {
+  /**
+   * Pauses a share: calls are refused until it resumes, open sessions close, and what its teammates still wait to
+   * have approved is rejected.
+   */
+  public Share pause(String share) {
     TeamShareEntity s = share(share);
     if ("revoked".equals(s.state())) {
       throw ProblemException.conflict("Revoked", "This share was revoked.");
     }
-    s.state(paused ? "paused" : "active");
-    TeamShareEntity saved = store.save(s);
-    if (paused) {
-      store.grantsOf(s.id()).forEach(g -> sessions.closeAll(g.id(), "Paused by the person who shared it"));
-    }
+    s.state("paused");
+    TeamShareEntity saved = changes.narrowing(() -> store.save(s));
+    store.grantsOf(s.id()).stream().filter(g -> "source".equals(g.role()) && "live".equals(g.state()))
+        .forEach(g -> ends.stop(saved, g, "“" + s.title() + "” was paused by the person who shared it"));
     return view(saved);
+  }
+
+  /**
+   * Resumes a paused share: everyone approved before can call again. The desktop asks for the person's user
+   * verification first, since it gives access back.
+   */
+  public Share resume(String share) {
+    TeamShareEntity s = share(share);
+    if (!"paused".equals(s.state())) {
+      throw ProblemException.conflict("Not paused", "“" + s.title() + "” isn't paused.");
+    }
+    s.state("active");
+    return view(store.save(s));
   }
 
   /**
@@ -333,6 +395,9 @@ public class Shares {
         throw ProblemException.unprocessable("Unknown setting", "Choose who approves teammates' calls.",
             "/approvals");
       }
+      if (prod && approvals.equals("recipient")) {
+        throw ProblemException.unprocessable("You approve in production", PROD_APPROVALS, "/approvals");
+      }
       s.approvals(approvals);
     }
     if (access != null) {
@@ -349,7 +414,8 @@ public class Shares {
       }
       s.updates(updates);
     }
-    return view(store.save(s));
+    // A stricter setting takes access away at once (people ask before each use again), so the gate sees it whole.
+    return view(changes.narrowing(() -> store.save(s)));
   }
 
   /**
@@ -406,8 +472,9 @@ public class Shares {
         ProblemException.notFound("No such grant", "This grant isn't known here."));
     g.window(false, null);
     ingress.windowDecided(g.id());
-    TeamGrantEntity saved = store.save(g);
-    sessions.closeAll(g.id(), "Access through this computer was closed");
+    TeamGrantEntity saved = changes.narrowing(() -> store.save(g));
+    store.share(g.shareId()).ifPresentOrElse(s -> ends.stop(s, saved, "Access through this computer was closed"),
+        () -> sessions.closeAll(g.id(), "Access through this computer was closed"));
     return grant(saved);
   }
 
@@ -427,8 +494,9 @@ public class Shares {
       boolean external, boolean newDevice, String problem) {}
 
   private List<JsonNode> fetchRequests(TeamShareEntity s) {
-    JsonNode list = Teams.service(() -> accounts.call("GET", "/v1/shares/" + Teams.segment(s.id()) + "/requests",
-        null));
+    // Only requests that still wait: decided ones need nothing from this home, and their certificates add up.
+    JsonNode list = Teams.service(() -> accounts.call("GET", "/v1/shares/" + Teams.segment(s.id())
+        + "/requests?state=pending", null));
     List<JsonNode> out = new ArrayList<>();
     if (list != null && list.isArray()) {
       list.forEach(out::add);
@@ -492,7 +560,8 @@ public class Shares {
       problem = "The identity provider doesn't vouch for " + address + " as this person's address.";
     } else if (!invited(s, address, relation == VerifiedIdentity.Relation.EXTERNAL)) {
       problem = relation == VerifiedIdentity.Relation.EXTERNAL
-          ? address + " is outside your organization, and this share didn't invite them as external."
+          ? address + " is outside your organization, and this share invites only people inside it. Share it "
+              + "again and let people outside your organization accept."
           : address + " wasn't invited to this share.";
     } else if (relation == VerifiedIdentity.Relation.EXTERNAL && s.env().equals("prod")) {
       problem = "Production endpoints aren't shared with people outside your organization.";
@@ -571,28 +640,14 @@ public class Shares {
       }
       out.add(new ShareStore.Pair(p.get().config().id(), o.tool(), ceiling));
     }
+    // Only what was on is a decision: a tool that was Off on the endpoint, and is turned on later, is new then.
     for (EndpointSnapshot.Pair p : endpoint.pairs()) {
-      if (out.stream().noneMatch(x -> x.connectionId().equals(p.config().id())
+      if (p.on() && out.stream().noneMatch(x -> x.connectionId().equals(p.config().id())
           && x.tool().equals(p.tool().name()))) {
         out.add(new ShareStore.Pair(p.config().id(), p.tool().name(), Mode.OFF));
       }
     }
     return out;
-  }
-
-  /** Tells the Team Service about a revocation this home already enforces; it hears again on a later try. */
-  private void tell(TeamShareEntity s, String grantId, String reason) {
-    ObjectNode body = TeamsJson.object().put("share", s.id()).put("reason", reason);
-    if (grantId != null) {
-      body.putArray("grants").add(grantId);
-    }
-    try {
-      Statements.Statement revocation = Statements.sign(accounts.key(), Statements.Type.REVOCATION, s.orgId(),
-          s.teamId(), body, clock.instant(), random);
-      accounts.call("POST", "/v1/revocations", TeamsJson.object().put("revocation", revocation.jws()));
-    } catch (RuntimeException e) {
-      // This home refuses the grant already; a recipient that is offline learns it at its next connection attempt.
-    }
   }
 
   private TeamShareEntity share(String id) {
@@ -612,9 +667,22 @@ public class Shares {
         }
       }
     }
+    // What a teammate can call now, tools that joined by themselves included; for a share whose endpoint is gone
+    // or moved, what the host chose.
+    List<ShareStore.Pair> offered = ShareStore.pairs(s.pairs()).stream().filter(x -> x.ceiling() != Mode.OFF)
+        .toList();
+    int tools = offered.size();
+    int bypass = (int) offered.stream().filter(x -> x.ceiling() == Mode.BYPASS).count();
+    Optional<EndpointSnapshot> restricted = endpoint == null ? Optional.empty()
+        : RestrictedEndpoints.restrict(endpoint, s);
+    if (restricted.isPresent()) {
+      tools = restricted.get().pairs().size();
+      bypass = (int) restricted.get().pairs().stream().filter(p -> p.mode() == Mode.BYPASS).count();
+    }
     return new Share(s.id(), s.orgId(), s.teamId(), s.endpointId(), endpoint == null ? null : endpoint.slug(),
         s.mode(), s.env(), s.title(), s.access(), s.updates(), s.approvals(), s.state(), s.expiresAt(),
-        s.shareVersion(), store.grantsOf(s.id()).stream().map(this::grant).toList(), List.copyOf(added));
+        s.shareVersion(), store.grantsOf(s.id()).stream().map(this::grant).toList(), List.copyOf(added),
+        tools, bypass);
   }
 
   private Grant grant(TeamGrantEntity g) {

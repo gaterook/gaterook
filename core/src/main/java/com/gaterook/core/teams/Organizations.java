@@ -64,8 +64,12 @@ public class Organizations {
   /** A request to join a company, for its admins. */
   public record JoinRequest(String id, Person person, Instant createdAt) {}
 
-  /** One line of an organization's audit log. */
-  public record AuditEvent(String id, String type, Instant at, String actor, String summary) {}
+  /**
+   * One line of an organization's audit log: what happened, when, who did it (an account id and the device), what
+   * it was about, the team it concerned and the event's own details.
+   */
+  public record AuditEvent(String id, String type, Instant at, String actor, String device, String target,
+      String team, JsonNode data) {}
 
   /** A page of the audit log. */
   public record AuditPage(List<AuditEvent> items, String next) {}
@@ -154,11 +158,11 @@ public class Organizations {
       throw ProblemException.unprocessable("Unknown role", "Invite people as members or admins.", "/role");
     }
     Org o = get(org);
-    if (o.memberCount() + list.size() > o.memberLimit()) {
-      int left = Math.max(0, o.memberLimit() - o.memberCount());
+    // Only the plain case is refused here: no room at all. Otherwise the Team Service counts, since it knows which
+    // of these addresses are members or invited already.
+    if (o.memberCount() >= o.memberLimit()) {
       throw ProblemException.conflict("Member limit reached", o.name() + " can have up to " + o.memberLimit()
-          + " members" + (left == 0 ? "" : "; " + left + " more can be invited") + ". Contact " + SUPPORT
-          + " to add more.");
+          + " members. Contact " + SUPPORT + " to add more.");
     }
     ObjectNode body = TeamsJson.object().put("role", r);
     body.set("addresses", list);
@@ -178,14 +182,33 @@ public class Organizations {
    * grants in the organization end.
    */
   public void removeMember(String org, String account) {
-    Org o = get(org);
-    Member m = o.members().stream().filter(x -> x.person().id().equals(account)).findFirst().orElseThrow(() ->
-        ProblemException.notFound("Not a member", "That person isn't a member of " + o.name() + "."));
-    ObjectNode body = TeamsJson.object().put("member", m.person().id());
-    Statements.Statement statement = Statements.sign(accounts.key(), Statements.Type.MEMBER_REMOVAL, o.id(), null,
-        body, clock.instant(), random);
+    // The statement names the person by the identity provider's key, which their own device and their peers can
+    // check; the Team Service's account id is only its own name for them.
+    ObjectNode body = TeamsJson.object().put("account", memberKey(org, account));
+    Statements.Statement statement = Statements.sign(accounts.key(), Statements.Type.MEMBER_REMOVAL,
+        Teams.segment(org), null, body, clock.instant(), random);
     Teams.service(() -> accounts.call("DELETE", "/v1/orgs/" + Teams.segment(org) + "/members/"
         + Teams.segment(account), TeamsJson.object().put("statement", statement.jws())));
+  }
+
+  /**
+   * The identity provider's key of member {@code account} of {@code org} (docs/teams.md §3), as the Team Service
+   * lists it. Statements name a person by this key, never by the service's account id.
+   *
+   * @throws ProblemException 404 when the organization has no such member
+   */
+  public String memberKey(String org, String account) {
+    JsonNode o = Teams.service(() -> accounts.call("GET", "/v1/orgs/" + Teams.segment(org), null));
+    if (o != null && o.path("members").isArray()) {
+      for (JsonNode m : o.get("members")) {
+        JsonNode a = m.path("account");
+        String key = a.path("accountKey").asString("");
+        if (account != null && account.equals(a.path("id").asString("")) && !key.isEmpty() && key.length() <= 320) {
+          return key;
+        }
+      }
+    }
+    throw ProblemException.notFound("Not a member", "That person isn't a member of this organization.");
   }
 
   /** The signed-in person leaves an organization. */
@@ -295,7 +318,8 @@ public class Organizations {
     JsonNode page = Teams.service(() -> accounts.call("GET", "/v1/orgs/" + Teams.segment(org) + "/audit" + query,
         null));
     List<AuditEvent> items = each(page == null ? null : page.get("items"), e -> new AuditEvent(text(e, "id"),
-        text(e, "type"), time(e, "at"), text(e.path("actor"), "name"), text(e, "summary")));
+        text(e, "type"), time(e, "createdAt"), text(e.path("actor"), "account"), text(e.path("actor"), "device"),
+        text(e, "target"), text(e, "team"), e.path("data").isObject() ? e.get("data") : null));
     String next = page == null ? "" : text(page, "next");
     return new AuditPage(items, next.isEmpty() ? null : next);
   }
@@ -317,6 +341,9 @@ public class Organizations {
   }
 
   static Team team(JsonNode t) {
+    if (t == null || !t.isObject()) {
+      throw ProblemException.conflict("Team Service", "The Team Service sent no team.");
+    }
     JsonNode role = t.get("role");
     return new Team(text(t, "id"), text(t, "org"), text(t, "name"), role == null || role.isNull() ? null
         : role.asString(""), each(t.get("members"), m -> new TeamMember(person(m.path("account")),
@@ -331,6 +358,9 @@ public class Organizations {
   }
 
   private static Member member(JsonNode m) {
+    if (m == null || !m.isObject()) {
+      throw ProblemException.conflict("Team Service", "The Team Service sent no member.");
+    }
     return new Member(person(m.path("account")), text(m, "role"), m.path("external").asBoolean(false),
         text(m, "state"));
   }

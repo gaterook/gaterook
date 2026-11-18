@@ -43,9 +43,12 @@ public class TeamPins {
   private final RowMac rowMac;
   private final TeamsConfig config;
   private final KeySets keySets;
+  private final TeamWrites writes;
   private final Clock clock;
 
-  public TeamPins(TeamPinRepository repository, RowMac rowMac, TeamsConfig config, KeySets keySets, Clock clock) {
+  public TeamPins(TeamPinRepository repository, RowMac rowMac, TeamsConfig config, KeySets keySets,
+      TeamWrites writes, Clock clock) {
+    this.writes = writes;
     this.repository = repository;
     this.rowMac = rowMac;
     this.config = config;
@@ -71,10 +74,18 @@ public class TeamPins {
     return verify(certificate, expected, false);
   }
 
-  private synchronized Pinned verify(DeviceCertificates.Certificate certificate,
-      DeviceCertificates.Expectation expected, boolean store) {
+  private Pinned verify(DeviceCertificates.Certificate certificate, DeviceCertificates.Expectation expected,
+      boolean store) {
+    // The identity provider's keys may have to be fetched: that happens before the monitor, so a provider that
+    // answers slowly holds up this certificate only.
     DeviceCertificates.Verified v = DeviceCertificates.verify(certificate, config.providers(), keySets, expected,
         clock);
+    synchronized (this) {
+      return pin(v, store);
+    }
+  }
+
+  private Pinned pin(DeviceCertificates.Verified v, boolean store) {
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
     Instant iat = v.identity().issuedAt().truncatedTo(ChronoUnit.SECONDS);
     Optional<TeamPinEntity> existing = repository.findById(v.deviceId());
@@ -137,9 +148,11 @@ public class TeamPins {
   }
 
   private void save(TeamPinEntity pin) {
-    TeamPinEntity saved = repository.saveAndFlush(pin);
-    saved.mac(rowMac.sign(TABLE, saved.deviceId(), saved.version(), fields(saved)));
-    repository.saveAndFlush(saved);
+    writes.run(() -> {
+      TeamPinEntity saved = repository.saveAndFlush(pin);
+      saved.mac(rowMac.sign(TABLE, saved.deviceId(), saved.version(), fields(saved)));
+      repository.saveAndFlush(saved);
+    });
   }
 
   private ObjectNode fields(TeamPinEntity p) {

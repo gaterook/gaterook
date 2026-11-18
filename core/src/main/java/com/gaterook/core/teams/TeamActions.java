@@ -5,31 +5,38 @@ import com.gaterook.teams.protocol.B64;
 import com.gaterook.teams.protocol.Hashes;
 import com.gaterook.teams.protocol.TeamsJson;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The team actions a person confirms to the operating system before they happen (docs/teams.md §6): approving a
- * teammate's request, accepting a proxy role, changing how a share runs, and sharing more tools. The desktop's main
- * process asks for the action's description, shows it in the system's verification prompt, and only then runs it.
+ * The team actions a person confirms to the operating system before they happen (docs/teams.md §6): everything that
+ * gives someone access to this computer or widens it. Approving a teammate's request, opening access for one use of
+ * an "ask me each time" share, resuming a paused share, loosening how a share runs, sharing more tools, and
+ * accepting a proxy role. The desktop's main process asks for the action's description, shows it in the system's
+ * verification prompt, and only then runs it.
  *
  * <p>The description is made here, from what this home verified itself, never from words the page sent. It comes
- * with {@code confirmed}, a digest of everything the description stands for (the requester's device and address, the
- * designation's id, the tools to add). Running the action takes that digest back and happens only if the same facts
- * still hold, so what the Team Service or the page changed in between is never what runs.
+ * with {@code confirmed}, a digest of everything the description stands for (the share's terms, the requester's
+ * device and address, the designation, the tools to add). Running the action takes that digest back and happens only
+ * if the same facts still hold, so what the Team Service or the page changed in between is never what runs.
  */
 @Service
 public class TeamActions {
 
   /**
-   * One action. {@code kind}: {@code approve-request} ({@code share}, {@code request}), {@code accept-proxy}
-   * ({@code org}), {@code share-settings} ({@code share} and the settings to change), {@code share-new-tools}
-   * ({@code share}).
+   * One action. {@code kind}: {@code approve-request} ({@code share}, {@code request}), {@code open-window}
+   * ({@code grant}, {@code duration}: {@code 1h}, {@code 8h} or {@code forever}), {@code resume-share}
+   * ({@code share}), {@code share-settings} ({@code share} and the settings to change), {@code share-new-tools}
+   * ({@code share}), {@code accept-proxy} ({@code org}).
    */
   public record Action(String kind, String share, String request, String org, String approvals, String access,
-      String updates) {}
+      String updates, String grant, String duration) {}
 
   /**
    * What the person is asked to confirm.
@@ -40,17 +47,26 @@ public class TeamActions {
   public record Described(String text, String confirmed) {}
 
   /** The description and the facts an action will be run with. */
-  private record Prepared(String text, String device, String address, String designation, List<String> tools) {}
+  private record Prepared(String text, String device, String address, String designation, String certificate,
+      List<String> tools) {}
 
-  private static final Set<String> KINDS = Set.of("approve-request", "accept-proxy", "share-settings",
-      "share-new-tools");
+  private static final Set<String> KINDS = Set.of("approve-request", "open-window", "resume-share",
+      "share-settings", "share-new-tools", "accept-proxy");
+  private static final Map<String, Duration> WINDOWS = Map.of("1h", Duration.ofHours(1), "8h", Duration.ofHours(8));
   private static final int LABEL = 80;
+  /** Code points that are letters or marks by category and draw nothing. */
+  private static final String BLANK = "\u034F\u115F\u1160\u17B4\u17B5\u2800\u3164\uFFA0";
+  /** Double quotation marks and what looks like them. */
+  private static final String QUOTES = "\"\u00AB\u00BB\u201C\u201D\u201E\u201F\u2033\u2036\u275D\u275E\u301D"
+      + "\u301E\u301F\uFF02";
 
+  private final Teams teams;
   private final Shares shares;
   private final Proxies proxies;
   private final Organizations orgs;
 
-  public TeamActions(Shares shares, Proxies proxies, Organizations orgs) {
+  public TeamActions(Teams teams, Shares shares, Proxies proxies, Organizations orgs) {
+    this.teams = teams;
     this.shares = shares;
     this.proxies = proxies;
     this.orgs = orgs;
@@ -80,9 +96,11 @@ public class TeamActions {
     }
     return switch (a.kind()) {
       case "approve-request" -> shares.approve(a.share(), a.request(), p.device(), p.address());
-      case "accept-proxy" -> proxies.accept(a.org(), p.designation());
+      case "open-window" -> shares.allowWindow(a.grant(), WINDOWS.get(a.duration()));
+      case "resume-share" -> shares.resume(a.share());
       case "share-settings" -> shares.update(a.share(), a.approvals(), a.access(), a.updates());
-      default -> shares.shareNewTools(a.share(), p.tools());
+      case "share-new-tools" -> shares.shareNewTools(a.share(), p.tools());
+      default -> proxies.accept(a.org(), p.designation(), p.certificate());
     };
   }
 
@@ -96,22 +114,36 @@ public class TeamActions {
         }
         Shares.Share s = share(a.share());
         yield new Prepared("share " + quoted(s.title()) + " with " + label(r.email())
-            + (r.external() ? ", who is outside your organization" : "")
-            + ("recipient".equals(s.approvals()) ? ", and run their calls without your approval" : ""),
-            r.device(), r.email(), null, List.of());
+            + (r.external() ? ", who is outside your organization" : "") + ": " + terms(s),
+            r.device(), r.email(), null, null, List.of());
       }
-      case "accept-proxy" -> {
-        Proxies.Designation d = proxies.designation(a.org());
-        boolean relay = d.roles().contains("relay");
-        boolean serve = d.roles().contains("serve");
-        yield new Prepared("let " + quoted(orgs.get(a.org()).name()) + " use this computer "
-            + (relay && serve ? "to relay encrypted sessions and serve shared endpoints"
-                : serve ? "to serve shared endpoints" : "to relay encrypted sessions")
-            + (d.admin() == null ? "" : ", as " + label(d.admin()) + " asked"), null, null, d.id(), List.of());
+      case "open-window" -> {
+        Shares.Share s = shareOfGrant(a.grant());
+        Shares.Grant g = s.grants().stream().filter(x -> x.id().equals(a.grant())).findFirst().orElseThrow();
+        if (!"live".equals(g.state())) {
+          throw ProblemException.conflict("No access to open", "This person's access to " + quoted(s.title())
+              + " has ended.");
+        }
+        String who = g.email() != null ? g.email() : g.person();
+        yield new Prepared("let " + label(who) + " use " + quoted(s.title()) + " through this computer "
+            + switch (a.duration()) {
+              case "1h" -> "for 1 hour";
+              case "8h" -> "for 8 hours";
+              default -> "until you close access";
+            }, null, who, null, null, List.of());
+      }
+      case "resume-share" -> {
+        Shares.Share s = share(a.share());
+        if (!"paused".equals(s.state())) {
+          throw ProblemException.conflict("Not paused", quoted(s.title()) + " isn't paused.");
+        }
+        long people = live(s);
+        yield new Prepared("resume " + quoted(s.title()) + (people == 0 ? "" : " for " + people
+            + (people == 1 ? " person" : " people")) + ": " + terms(s), null, null, null, null, List.of());
       }
       case "share-settings" -> {
         Shares.Share s = share(a.share());
-        List<String> changes = new java.util.ArrayList<>();
+        List<String> changes = new ArrayList<>();
         if (a.approvals() != null && !a.approvals().equals(s.approvals())) {
           changes.add("recipient".equals(a.approvals()) ? "teammates' calls run on this computer without your "
               + "approval" : "you approve teammates' calls again");
@@ -128,23 +160,67 @@ public class TeamActions {
           throw ProblemException.conflict("Nothing to change", quoted(s.title()) + " already has these settings.");
         }
         yield new Prepared("change " + quoted(s.title()) + ": " + String.join("; ", changes), null, null, null,
-            List.of());
+            null, List.of());
       }
-      default -> {
+      case "share-new-tools" -> {
         Shares.Share s = share(a.share());
         List<String> added = s.newTools();
         if (added.isEmpty()) {
           throw ProblemException.conflict("Nothing new", quoted(s.title()) + " already shares every tool that is "
               + "on.");
         }
-        long people = s.grants().stream().filter(g -> "live".equals(g.state())).count();
+        long people = live(s);
         yield new Prepared("share " + added.size() + (added.size() == 1 ? " more tool" : " more tools") + " of "
             + quoted(s.title()) + (people == 0 ? "" : " with " + people + (people == 1 ? " person" : " people"))
             + ": " + String.join(", ", added.subList(0, Math.min(3, added.size()))
                 .stream().map(TeamActions::label).toList()) + (added.size() > 3 ? " and others" : ""),
-            null, null, null, added);
+            null, null, null, null, added);
+      }
+      default -> {
+        Proxies.Designation d = proxies.designation(a.org());
+        Organizations.Org org = orgs.get(a.org());
+        // Who asks is the one thing this computer can check by itself: the organization's name and who administers
+        // it are the Team Service's word. So the prompt names the person their identity provider vouches for, and
+        // a request from someone it vouches for no address of isn't shown at all.
+        if (d.admin() == null) {
+          throw ProblemException.conflict("Can't verify", "This request comes from an account whose address its "
+              + "identity provider doesn't vouch for.");
+        }
+        String mine = teams.status().account() == null ? null : teams.status().account().organization();
+        boolean outside = mine != null && !Objects.equals(mine, d.adminOrganization());
+        boolean relay = d.roles().contains("relay");
+        boolean serve = d.roles().contains("serve");
+        yield new Prepared("let " + quoted(org.name()) + " use this computer "
+            + (relay && serve ? "to relay encrypted sessions and serve shared endpoints"
+                : serve ? "to serve shared endpoints" : "to relay encrypted sessions")
+            + ", as " + label(d.admin()) + " asked" + (outside ? ", who is outside your organization" : ""),
+            null, null, d.hash(), d.certificate(), List.of());
       }
     };
+  }
+
+  /**
+   * A share's terms as the prompt says them: how many tools of which endpoint, how many run without approval, when
+   * people connect, and whether tools added later join.
+   */
+  private static String terms(Shares.Share s) {
+    StringBuilder t = new StringBuilder();
+    t.append(s.tools()).append(s.tools() == 1 ? " tool" : " tools").append(" of endpoint ")
+        .append(s.endpoint() == null ? "(deleted)" : label(s.endpoint())).append(" (").append(s.env()).append(")");
+    if ("recipient".equals(s.approvals())) {
+      t.append(", all without your approval");
+    } else if (s.bypass() > 0) {
+      t.append(", ").append(s.bypass()).append(" without approval");
+    }
+    t.append("anytime".equals(s.access()) ? "; they connect at any time" : "; they ask before each use");
+    if ("auto".equals(s.updates())) {
+      t.append("; tools added later are shared automatically");
+    }
+    return t.toString();
+  }
+
+  private static long live(Shares.Share s) {
+    return s.grants().stream().filter(g -> "live".equals(g.state())).count();
   }
 
   /** A digest of the action and of everything its description stands for. */
@@ -152,8 +228,8 @@ public class TeamActions {
     ObjectNode facts = TeamsJson.object();
     facts.put("kind", a.kind()).put("share", a.share()).put("request", a.request()).put("org", a.org())
         .put("approvals", a.approvals()).put("access", a.access()).put("updates", a.updates())
-        .put("text", p.text()).put("device", p.device()).put("address", p.address())
-        .put("designation", p.designation());
+        .put("grant", a.grant()).put("duration", a.duration()).put("text", p.text()).put("device", p.device())
+        .put("address", p.address()).put("designation", p.designation()).put("certificate", p.certificate());
     p.tools().forEach(facts.putArray("tools")::add);
     return B64.encode(Hashes.sha256(TeamsJson.MAPPER.writeValueAsBytes(facts)));
   }
@@ -161,6 +237,11 @@ public class TeamActions {
   private Shares.Share share(String id) {
     return shares.list().stream().filter(s -> s.id().equals(id)).findFirst().orElseThrow(() ->
         ProblemException.notFound("No such share", "This share isn't offered from this computer."));
+  }
+
+  private Shares.Share shareOfGrant(String grant) {
+    return shares.list().stream().filter(s -> s.grants().stream().anyMatch(g -> g.id().equals(grant))).findFirst()
+        .orElseThrow(() -> ProblemException.notFound("No such grant", "This grant isn't known here."));
   }
 
   private static String quoted(String name) {
@@ -184,7 +265,10 @@ public class TeamActions {
       if (hidden) {
         return;
       }
-      out.appendCodePoint(Character.isWhitespace(c) || c == '“' || c == '”' ? ' ' : c);
+      // Letters that draw nothing count as space, and whatever could pass for the quotes around a name is dropped
+      // from it: a name can't end its own quotation and add words of its own.
+      out.appendCodePoint(Character.isWhitespace(c) || Character.isSpaceChar(c) || BLANK.indexOf(c) >= 0
+          || QUOTES.indexOf(c) >= 0 ? ' ' : c);
     });
     String t = out.toString().strip().replaceAll(" {2,}", " ");
     if (t.isEmpty()) {
@@ -197,7 +281,7 @@ public class TeamActions {
     if (a == null || a.kind() == null || !KINDS.contains(a.kind())) {
       throw ProblemException.unprocessable("Unknown action", "GateRook doesn't know this action.", "/kind");
     }
-    boolean needsShare = !a.kind().equals("accept-proxy");
+    boolean needsShare = !a.kind().equals("accept-proxy") && !a.kind().equals("open-window");
     if (needsShare && (a.share() == null || a.share().isBlank())) {
       throw ProblemException.unprocessable("Share needed", "Name the share.", "/share");
     }
@@ -206,6 +290,15 @@ public class TeamActions {
     }
     if (a.kind().equals("accept-proxy") && (a.org() == null || a.org().isBlank())) {
       throw ProblemException.unprocessable("Organization needed", "Name the organization.", "/org");
+    }
+    if (a.kind().equals("open-window")) {
+      if (a.grant() == null || a.grant().isBlank()) {
+        throw ProblemException.unprocessable("Grant needed", "Name whose access to open.", "/grant");
+      }
+      if (a.duration() == null || (!a.duration().equals("forever") && !WINDOWS.containsKey(a.duration()))) {
+        throw ProblemException.unprocessable("How long", "Allow access for 1 hour, 8 hours or until you close it.",
+            "/duration");
+      }
     }
   }
 }

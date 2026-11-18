@@ -9,6 +9,7 @@ import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
 import com.gaterook.core.teams.internal.persistence.TeamShareEntity;
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -16,6 +17,8 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -37,13 +40,14 @@ public class GrantEnds {
   private final ObjectProvider<EndpointRemovalParticipant> participants;
   private final ApplicationEventPublisher publisher;
   private final TeamAccounts accounts;
+  private final GrantChanges changes;
   private final TransactionTemplate writeTx;
   private final Clock clock;
 
   public GrantEnds(ShareStore store, PeerSessions sessions, PeerIngress ingress, RestrictedEndpoints endpoints,
       EndpointSnapshotService snapshots, ObjectProvider<EndpointRemovalParticipant> participants,
-      ApplicationEventPublisher publisher, TeamAccounts accounts, PlatformTransactionManager transactions,
-      Clock clock) {
+      ApplicationEventPublisher publisher, TeamAccounts accounts, GrantChanges changes,
+      PlatformTransactionManager transactions, Clock clock) {
     this.store = store;
     this.sessions = sessions;
     this.ingress = ingress;
@@ -52,6 +56,7 @@ public class GrantEnds {
     this.participants = participants;
     this.publisher = publisher;
     this.accounts = accounts;
+    this.changes = changes;
     this.writeTx = new TransactionTemplate(transactions);
     this.clock = clock;
   }
@@ -62,7 +67,7 @@ public class GrantEnds {
         .orElse(null);
     String who = grant.counterpartName() != null && !grant.counterpartName().isBlank() ? grant.counterpartName()
         : grant.counterpartEmail() == null ? "a teammate" : grant.counterpartEmail();
-    Integer rejected = writeTx.execute(tx -> {
+    Integer rejected = changes.narrowing(() -> writeTx.execute(tx -> {
       int n = 0;
       TeamGrantEntity g = store.grant(grant.id()).orElse(grant);
       if (!"revoked".equals(g.state())) {
@@ -77,21 +82,99 @@ public class GrantEnds {
       }
       publisher.publishEvent(new PrincipalRevoked(Caller.Kind.TEAM_PEER, grant.id(), share.endpointId(), slug));
       return n;
+    }));
+    afterCommit(() -> {
+      sessions.closeAll(grant.id(), "“" + share.title() + "” is no longer shared with you");
+      ingress.forget(grant.id());
     });
-    sessions.closeAll(grant.id(), "“" + share.title() + "” is no longer shared with you");
-    ingress.forget(grant.id());
     return rejected == null ? 0 : rejected;
   }
 
-  /** Ends a whole share: no teammate is served under it any more. */
-  public void end(TeamShareEntity share, String reason) {
+  /**
+   * Runs {@code closing} once what was written is committed: at once, or, inside a caller's transaction (deleting
+   * the shared endpoint), after it commits. A session closes over its link, which must not hold the one writer
+   * connection, and a session closed before the ending is visible could come back in between.
+   */
+  private static void afterCommit(Runnable closing) {
+    if (TransactionSynchronizationManager.isActualTransactionActive()
+        && TransactionSynchronizationManager.isSynchronizationActive()) {
+      TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+        @Override
+        public void afterCommit() {
+          try {
+            closing.run();
+          } catch (RuntimeException e) {
+            log.warn("Sessions of an ended grant weren't closed: {}", e.toString());
+          }
+        }
+      });
+    } else {
+      closing.run();
+    }
+  }
+
+  /** Ends a whole share: no teammate is served under it any more. Returns how many waiting approvals ended. */
+  public int end(TeamShareEntity share, String reason) {
     if (!"revoked".equals(share.state())) {
       share.state("revoked");
-      store.save(share);
+      changes.narrowing(() -> store.save(share));
     }
     endpoints.forget(share.id());
-    store.grantsOf(share.id()).stream().filter(g -> "source".equals(g.role()))
-        .forEach(g -> end(share, g, reason));
+    int rejected = 0;
+    for (TeamGrantEntity g : store.grantsOf(share.id())) {
+      if ("source".equals(g.role())) {
+        rejected += end(share, g, reason);
+      }
+    }
+    return rejected;
+  }
+
+  /**
+   * Rejects what the teammate of {@code grant} still waits to have approved, without ending the grant: the host
+   * paused the share, closed access, or signed out, so those calls can't run now and a later approval must not
+   * start them. Its sessions close too.
+   */
+  public int stop(TeamShareEntity share, TeamGrantEntity grant, String reason) {
+    String slug = share.endpointId() == null ? null : snapshots.get(share.endpointId()).map(EndpointSnapshot::slug)
+        .orElse(null);
+    String who = grant.counterpartName() != null && !grant.counterpartName().isBlank() ? grant.counterpartName()
+        : grant.counterpartEmail() == null ? "a teammate" : grant.counterpartEmail();
+    Integer rejected = share.endpointId() == null ? Integer.valueOf(0) : writeTx.execute(tx -> {
+      int n = 0;
+      for (EndpointRemovalParticipant p : participants.orderedStream().toList()) {
+        n += p.onPrincipalRevoked(share.endpointId(), slug == null ? "" : slug, grant.id(), who, reason)
+            .rejectedApprovals();
+      }
+      return n;
+    });
+    afterCommit(() -> sessions.closeAll(grant.id(), reason));
+    return rejected == null ? 0 : rejected;
+  }
+
+  /** {@link #stop} for every live grant of every share this home offers. */
+  private void stopAll(String reason) {
+    List<TeamShareEntity> offered;
+    try {
+      offered = store.shares();
+    } catch (RuntimeException e) {
+      // The gate refuses every call of a host that isn't signed in; what waits is rejected when it is decided.
+      log.warn("Waiting requests of teammates weren't rejected: {}", e.toString());
+      return;
+    }
+    for (TeamShareEntity share : offered) {
+      if ("revoked".equals(share.state())) {
+        continue;
+      }
+      for (TeamGrantEntity grant : store.grantsOf(share.id())) {
+        if ("source".equals(grant.role()) && "live".equals(grant.state())) {
+          try {
+            stop(share, grant, reason);
+          } catch (RuntimeException e) {
+            log.warn("Waiting requests of grant {} weren't rejected: {}", grant.id(), e.toString());
+          }
+        }
+      }
+    }
   }
 
   /**
@@ -101,16 +184,35 @@ public class GrantEnds {
   @EventListener
   public void onTeamSessionChanged(TeamSessionChanged e) {
     if (e.kind() != TeamSessionChanged.Kind.SIGNED_IN) {
+      // Signed out, or the Team Service ended the session: nothing a teammate asked for runs until the host is
+      // back, so what waits for approval is rejected now instead of running at a later approval.
+      stopAll(e.kind() == TeamSessionChanged.Kind.SIGNED_OUT ? "The host signed out of GateRook Teams"
+          : "The host's GateRook Teams session ended");
       return;
     }
+    String device;
     try {
-      String device = accounts.key().id();
-      for (TeamShareEntity s : store.foreignShares(device)) {
-        log.info("Share {} was offered by another device key of this home; it ends", s.id());
-        end(s, "The host signed in with another account");
-      }
+      device = accounts.key().id();
     } catch (RuntimeException ex) {
       log.warn("Shares of an earlier sign-in weren't ended: {}", ex.toString());
+      return;
+    }
+    // Each share by itself: one that can't be ended (it stays unusable either way, see ShareStore.usable) doesn't
+    // keep the others.
+    List<TeamShareEntity> foreign;
+    try {
+      foreign = store.foreignShares(device);
+    } catch (RuntimeException ex) {
+      log.warn("Shares of an earlier sign-in weren't ended: {}", ex.toString());
+      return;
+    }
+    for (TeamShareEntity s : foreign) {
+      try {
+        log.info("Share {} was offered by another device key of this home; it ends", s.id());
+        end(s, "The host signed in with another account");
+      } catch (RuntimeException ex) {
+        log.warn("Share {} of an earlier sign-in wasn't ended: {}", s.id(), ex.toString());
+      }
     }
   }
 }

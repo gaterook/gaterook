@@ -91,13 +91,15 @@ public class RestrictedEndpoints {
     return permissiveness(pair) <= permissiveness(cap) ? pair : cap;
   }
 
-  static Optional<EndpointSnapshot> restrict(EndpointSnapshot s, TeamShareEntity share) {
+  public static Optional<EndpointSnapshot> restrict(EndpointSnapshot s, TeamShareEntity share) {
     if (!s.env().name().toLowerCase(Locale.ROOT).equals(share.env())) {
       return Optional.empty();
     }
     boolean prod = "prod".equals(share.env());
-    // On a read-only endpoint nothing changes data whoever approves, so the host's own modes stay.
-    boolean recipientApproves = "recipient".equals(share.approvals()) && !s.readOnly();
+    // On a read-only endpoint nothing changes data whoever approves, so the host's own modes stay. In production
+    // the host always approves: a share is refused that setting when it is made or changed, and a row that carries
+    // it anyway gets the host's modes here.
+    boolean recipientApproves = "recipient".equals(share.approvals()) && !s.readOnly() && !prod;
     // Outside production, a share that follows its endpoint takes in tools and connections added later.
     boolean follows = "auto".equals(share.updates()) && !prod;
     List<ShareStore.Pair> decided = ShareStore.pairs(share.pairs());

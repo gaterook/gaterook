@@ -71,6 +71,8 @@ public class TeamSignIns implements DisposableBean {
   private final Supplier<DeviceFacts> facts;
   private final SecureRandom random = new SecureRandom();
   private final Map<String, Flow> flows = new ConcurrentHashMap<>();
+  /** Held while a finished sign-in becomes this home's account, and while a new sign-in supersedes earlier ones. */
+  private final Object signingIn = new Object();
 
   public TeamSignIns(TeamsConfig config, TeamDevices devices, TeamAccounts accounts, TeamServiceClient client,
       IdpTokens idp, KeySets keySets, EventBus events, Clock clock, TeamDeviceFacts facts) {
@@ -91,7 +93,11 @@ public class TeamSignIns implements DisposableBean {
    */
   public View start(String provider, boolean sameAccount) {
     sweep();
-    // One sign-in at a time: an earlier one that still waits gives up its listener.
+    // One sign-in at a time: an earlier one that still waits gives up its listener, and one whose browser already
+    // came back no longer signs anyone in. Otherwise two could finish, and the one started first could win.
+    synchronized (signingIn) {
+      flows.values().forEach(f -> f.superseded = true);
+    }
     flows.values().forEach(f -> f.end("cancelled", "Another sign-in was started."));
     TeamsConfig.Endpoints endpoints = config.endpoints(provider).orElseThrow(() -> ProblemException.unprocessable(
         "Not offered", "This GateRook build doesn't sign in with " + provider + ".", "/provider"));
@@ -217,6 +223,10 @@ public class TeamSignIns implements DisposableBean {
     LoopbackCallback callback;
     URI authorizationUrl;
     volatile String phase = "waiting";
+    /** The browser's callback is finishing the sign-in outside the monitor. */
+    private boolean finishing;
+    /** A later sign-in was started: this one signs nobody in any more. */
+    private volatile boolean superseded;
     volatile String message;
     volatile String email;
 
@@ -238,7 +248,7 @@ public class TeamSignIns implements DisposableBean {
     }
 
     synchronized void end(String phase, String message) {
-      if (this.phase.equals("waiting")) {
+      if (this.phase.equals("waiting") && !finishing) {
         this.phase = phase;
         this.message = message;
         if (callback != null) {
@@ -248,41 +258,57 @@ public class TeamSignIns implements DisposableBean {
       }
     }
 
-    synchronized LoopbackCallback.Page handle(Map<String, String> query) {
-      if (!phase.equals("waiting")) {
-        return new LoopbackCallback.Page(400, "Sign-in over", "This sign-in has ended already. Go back to GateRook.",
-            true);
+    /**
+     * The browser came back. The flow's monitor is held only to decide that this callback is the one that finishes
+     * the sign-in; the exchanges with the identity provider and the Team Service run outside it, so a server that
+     * stalls blocks neither this flow's view nor a later sign-in.
+     */
+    LoopbackCallback.Page handle(Map<String, String> query) {
+      String code;
+      synchronized (this) {
+        if (!phase.equals("waiting") || finishing) {
+          return new LoopbackCallback.Page(400, "Sign-in over", "This sign-in has ended already. Go back to "
+              + "GateRook.", true);
+        }
+        String got = query.getOrDefault("state", "");
+        if (!MessageDigest.isEqual(got.getBytes(StandardCharsets.UTF_8), state.getBytes(StandardCharsets.UTF_8))) {
+          return new LoopbackCallback.Page(400, "Not this sign-in", "This isn't the sign-in GateRook is waiting "
+              + "for. Go back to GateRook and try again.", false);
+        }
+        if (query.containsKey("error")) {
+          String error = query.get("error");
+          fail(error.equals("access_denied") ? "You didn't allow GateRook to sign you in." : "The sign-in was "
+              + "refused (" + clip(error) + ").");
+          return failedPage();
+        }
+        code = query.get("code");
+        if (code == null || code.isEmpty()) {
+          fail("The browser came back without a sign-in.");
+          return failedPage();
+        }
+        // From here this callback owns the flow: a second callback, a cancel or the expiry no longer end it.
+        finishing = true;
       }
-      String got = query.getOrDefault("state", "");
-      if (!MessageDigest.isEqual(got.getBytes(StandardCharsets.UTF_8), state.getBytes(StandardCharsets.UTF_8))) {
-        return new LoopbackCallback.Page(400, "Not this sign-in", "This isn't the sign-in GateRook is waiting for. "
-            + "Go back to GateRook and try again.", false);
-      }
-      if (query.containsKey("error")) {
-        String error = query.get("error");
-        fail(error.equals("access_denied") ? "You didn't allow GateRook to sign you in." : "The sign-in was refused ("
-            + clip(error) + ").");
-        return failedPage();
-      }
-      String code = query.get("code");
-      if (code == null || code.isEmpty()) {
-        fail("The browser came back without a sign-in.");
-        return failedPage();
-      }
+      String failure = null;
       try {
         finish(code);
+      } catch (IdpTokens.Refused | TeamServiceClient.Failure | ProtocolException | ProblemException e) {
+        failure = e.getMessage();
+      } catch (RuntimeException e) {
+        log.warn("Team sign-in failed", e);
+        failure = "GateRook couldn't finish the sign-in: " + e.getMessage();
+      }
+      synchronized (this) {
+        finishing = false;
+        if (failure != null) {
+          fail(failure);
+          return failedPage();
+        }
         phase = "signed-in";
         message = null;
         publish(this);
         return new LoopbackCallback.Page(200, "Signed in to GateRook", "You can close this tab and go back to "
             + "GateRook.", true);
-      } catch (IdpTokens.Refused | TeamServiceClient.Failure | ProtocolException | ProblemException e) {
-        fail(e.getMessage());
-        return failedPage();
-      } catch (RuntimeException e) {
-        log.warn("Team sign-in failed", e);
-        fail("GateRook couldn't finish the sign-in: " + e.getMessage());
-        return failedPage();
       }
     }
 
@@ -314,8 +340,14 @@ public class TeamSignIns implements DisposableBean {
             + "account id.");
       }
       TeamAccounts.Tokens tokens = TeamAccounts.Tokens.parse(answer.get("session"));
-      devices.bind(key, identity.accountKey(), email);
-      accounts.signedIn(identity, accountId, key.id(), issued.refreshToken(), tokens);
+      synchronized (signingIn) {
+        if (superseded) {
+          throw ProblemException.conflict("Another sign-in started", "Another sign-in was started meanwhile, so "
+              + "this one signed nobody in.");
+        }
+        devices.bind(key, identity.accountKey(), email);
+        accounts.signedIn(identity, accountId, key.id(), issued.refreshToken(), tokens);
+      }
     }
 
     private void fail(String text) {

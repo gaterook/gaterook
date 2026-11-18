@@ -26,6 +26,7 @@ import com.gaterook.core.invocation.ToolGuard;
 import com.gaterook.core.mcp.McpGateway;
 import com.gaterook.core.platform.Caller;
 import com.gaterook.core.platform.Ids;
+import com.gaterook.core.platform.PrincipalStatus;
 import com.gaterook.core.platform.SchemaValidator;
 import com.gaterook.core.policy.Decision;
 import com.gaterook.core.policy.PolicyEngine;
@@ -75,13 +76,15 @@ public class ToolCallHandler {
   private final InFlight inFlight;
   private final ConnectionImportTools connectionImports;
   private final ToolFinder finder;
+  private final List<PrincipalStatus> principals;
 
   public ToolCallHandler(ToolCatalog catalogs, SchemaValidator validator, ConnectorRegistry registry,
       PolicyEngine engine, ToolGuard guard, AuditWriter audit, ConnectorInvoker invoker,
       ApprovalService approvals, ApprovalAnswers answers, ApprovalStatusTool statusTool, ApprovalDelivery delivery,
       RequestStateCodec states, CoreToolsHandler coreTools, Calls calls, ApprovalCards approvalCards,
       EndpointSnapshotService snapshots, InFlight inFlight, ConnectionImportTools connectionImports,
-      ToolFinder finder) {
+      ToolFinder finder, List<PrincipalStatus> principals) {
+    this.principals = List.copyOf(principals);
     this.catalogs = catalogs;
     this.validator = validator;
     this.registry = registry;
@@ -275,7 +278,7 @@ public class ToolCallHandler {
       r.span().error(outcome.errorKind().name());
     }
     ToolResult result = answers.withTemporaryBypassNotice(outcome.result(), r.snapshot().id(),
-        auditCall.toolKey(), request.cfg().id());
+        auditCall.toolKey(), request.cfg().id(), r.caller().kind());
     return ResultWriter.callToolResult(r.env(), result, request.callId(), r.span().traceId(), extraMeta);
   }
 
@@ -373,7 +376,8 @@ public class ToolCallHandler {
       completed(auditCall, new ConnectorInvoker.Outcome(unchanged, null, null, 0, 0, why.length(), null, why, false), 0,
           AuditWriter.Verdict.ALLOWED, null);
       // "Unchanged" is no output of the tool: a tool with an outputSchema can only say it as an error.
-      unchanged = answers.withTemporaryBypassNotice(unchanged, r.snapshot().id(), pair.toolKey(), cfg.id());
+      unchanged = answers.withTemporaryBypassNotice(unchanged, r.snapshot().id(), pair.toolKey(), cfg.id(),
+          r.caller().kind());
       return ResultWriter.callToolResult(env, outputSchema == null ? unchanged : ApprovalAnswers.asError(unchanged),
           call.callId(), r.span().traceId(), null);
     }
@@ -422,8 +426,11 @@ public class ToolCallHandler {
       Decision decision, Classification classification) {
     return new ConnectorInvoker.Request(call.callId(), pair.config(), call, decision.limits(),
         decision.mask(), r.span().traceId(), r.span().traceparent(),
-        () -> snapshots.requireAvailable(r.snapshot().id(), pair.connectionName())
-            && (pair.bypassUntil() == null || temporaryBypassStillAllowed(r, pair, decision, classification)));
+        () -> {
+          PrincipalStatus.requireTeammateStillAllowed(principals, r.caller().kind(), r.caller().principalId());
+          return snapshots.requireAvailable(r.snapshot().id(), pair.connectionName())
+              && (pair.bypassUntil() == null || temporaryBypassStillAllowed(r, pair, decision, classification));
+        });
   }
 
   private boolean temporaryBypassStillAllowed(McpRequest r, EndpointSnapshot.Pair original, Decision decision,

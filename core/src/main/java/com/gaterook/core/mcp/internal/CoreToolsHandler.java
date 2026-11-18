@@ -18,6 +18,7 @@ import com.gaterook.core.invocation.ToolGuard;
 import com.gaterook.core.platform.Ids;
 import com.gaterook.core.platform.MaskPolicy;
 import com.gaterook.core.platform.Masker;
+import com.gaterook.core.platform.PrincipalStatus;
 import com.gaterook.core.platform.Taint;
 import com.gaterook.core.policy.PolicyEngine;
 import com.gaterook.core.policy.PolicyService;
@@ -54,9 +55,12 @@ public class CoreToolsHandler {
   private final Masker masker;
   private final Calls calls;
   private final EndpointSnapshotService snapshots;
+  private final List<PrincipalStatus> principals;
 
   public CoreToolsHandler(PolicyEngine engine, PolicyService policies, ToolGuard guard, AuditWriter audit,
-      ConnectorInvoker invoker, Masker masker, Calls calls, EndpointSnapshotService snapshots) {
+      ConnectorInvoker invoker, Masker masker, Calls calls, EndpointSnapshotService snapshots,
+      List<PrincipalStatus> principals) {
+    this.principals = List.copyOf(principals);
     this.engine = engine;
     this.policies = policies;
     this.guard = guard;
@@ -212,7 +216,11 @@ public class CoreToolsHandler {
         JsonNodeFactory.instance.objectNode(), null);
     return invoker.describe(new ConnectorInvoker.Request(callId, w.config(), call, limits,
         engine.maskPolicy(read.view(), w.config()), r.span().traceId(), r.span().traceparent(),
-        () -> snapshots.requireAvailable(s.id(), w.config().name())), object);
+        () -> {
+          // Describing a connection reads its resource, so a teammate's grant is asked here as for any call.
+          PrincipalStatus.requireTeammateStillAllowed(principals, r.caller().kind(), r.caller().principalId());
+          return snapshots.requireAvailable(s.id(), w.config().name());
+        }), object);
   }
 
   /**

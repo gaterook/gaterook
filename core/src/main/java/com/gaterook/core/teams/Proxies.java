@@ -46,30 +46,45 @@ public class Proxies {
   /**
    * The designation waiting for the signed-in person in an organization, as this home verified it.
    *
-   * @param id    the designation statement's id
-   * @param admin the address the identity provider vouches for of the admin whose device signed it, or their name
+   * @param hash              the SHA-256 of the signed designation: what an acceptance is bound to
+   * @param admin             the address the identity provider vouches for of the person whose device signed it;
+   *                          {@code null} when it vouches for none
+   * @param adminOrganization that person's own Workspace domain or Entra tenant, or {@code null}
+   * @param certificate       the SHA-256 of the admin's device certificate as it verified: an acceptance pins the
+   *                          device with exactly that certificate
    */
-  public record Designation(String id, String org, List<String> roles, String team, Instant until, String admin) {}
+  public record Designation(String hash, String org, List<String> roles, String team, Instant until, String admin,
+      String adminOrganization, String certificate) {}
 
-  /** A designation that verified, and who signed it. */
-  private record Waiting(Statements.Statement statement, VerifiedIdentity admin) {}
+  /** A designation that verified, who signed it, and the certificate that says so. */
+  private record Waiting(Statements.Statement statement, VerifiedIdentity admin,
+      DeviceCertificates.Certificate enroll, String certificate) {}
 
   /** A session this home relays right now. */
   public record Relayed(String session, String org, long bytes, Instant since) {}
 
   static final String TABLE = "team_proxy";
   private static final Set<String> ROLES = Set.of("relay", "serve");
+  private static final java.time.Duration ADMIN_CERTIFICATE_AGE = java.time.Duration.ofDays(365);
+  /** How long a role holds when the admin names no end, and the longest it may: the admin renews it. */
+  private static final java.time.Duration ROLE_LASTS = java.time.Duration.ofDays(365);
 
   private final TeamAccounts accounts;
   private final TeamPins pins;
   private final TeamProxyRepository repository;
   private final RowMac rowMac;
   private final PeerSessions sessions;
+  private final com.gaterook.core.teams.internal.TeamWrites writes;
+  private final Organizations orgs;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
 
   public Proxies(TeamAccounts accounts, TeamPins pins, TeamProxyRepository repository, RowMac rowMac,
-      PeerSessions sessions, Clock clock) {
+      PeerSessions sessions, com.gaterook.core.teams.internal.TeamWrites writes, Organizations orgs, Clock clock) {
+    this.writes = writes;
+    this.orgs = orgs;
+    // A relayed session lasts only while its role does: the sessions' sweeper asks here.
+    sessions.relaysWhile(this::relays);
     this.accounts = accounts;
     this.pins = pins;
     this.repository = repository;
@@ -101,15 +116,27 @@ public class Proxies {
       throw ProblemException.unprocessable("Relay or serve", "A proxy relays sessions, serves shares, or both.",
           "/roles");
     }
+    if (!accounts.active()) {
+      throw ProblemException.conflict("Signed out", "Sign in to GateRook Teams first.");
+    }
+    if (org == null || !TeamsJson.isId(org) || (team != null && !TeamsJson.isId(team))) {
+      throw ProblemException.notFound("Not found", "There is no such organization or team.");
+    }
+    Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+    Instant ends = until == null ? now.plus(ROLE_LASTS) : until.truncatedTo(ChronoUnit.SECONDS);
+    if (!ends.isAfter(now) || ends.isAfter(now.plus(ROLE_LASTS))) {
+      throw ProblemException.unprocessable("Until when", "A proxy role ends after now and within a year.",
+          "/until");
+    }
     ArrayNode r = TeamsJson.MAPPER.createArrayNode();
     roles.stream().distinct().sorted().forEach(r::add);
-    ObjectNode body = TeamsJson.object().put("account", Teams.segment(account));
+    // The statement names the member by the identity provider's key: their own computer compares it with the
+    // account it signed in as, which the Team Service's id for them can't prove.
+    ObjectNode body = TeamsJson.object().put("account", orgs.memberKey(org, account));
     body.set("roles", r);
-    if (until != null) {
-      body.put("until", until.getEpochSecond());
-    }
+    body.put("until", ends.getEpochSecond());
     Statements.Statement designation = Statements.sign(accounts.key(), Statements.Type.PROXY_DESIGNATION,
-        Teams.segment(org), team == null ? null : Teams.segment(team), body, clock.instant(), random);
+        Teams.segment(org), team == null ? null : Teams.segment(team), body, now, random);
     Teams.service(() -> accounts.call("PUT", "/v1/orgs/" + Teams.segment(org) + "/proxies/" + Teams.segment(account),
         TeamsJson.object().put("designation", designation.jws())));
   }
@@ -131,20 +158,28 @@ public class Proxies {
    * @throws ProblemException when there is none, or it doesn't verify
    */
   public Designation designation(String org) {
-    Waiting w = waiting(org, false);
+    Waiting w = waiting(org);
     Statements.Statement d = w.statement();
     List<String> roles = new ArrayList<>();
     d.payload().path("roles").forEach(r -> roles.add(r.asString("")));
     Instant until = d.payload().has("until") ? Instant.ofEpochSecond(d.payload().get("until").asLong()) : null;
     VerifiedIdentity admin = w.admin();
-    String who = admin.email() != null && admin.emailVerified() ? admin.email()
-        : admin.username() != null ? admin.username() : admin.name();
-    return new Designation(d.id(), org, List.copyOf(roles), d.team(), until, who);
+    // Only an address the identity provider vouches for is shown: a display name is whatever its owner typed.
+    String who = admin.email() != null && admin.vouchesFor(admin.email()) ? admin.email()
+        : admin.username() != null && admin.vouchesFor(admin.username()) ? admin.username() : null;
+    return new Designation(hash(d.jws()), org, List.copyOf(roles), d.team(), until, who, admin.ownOrganization(),
+        w.certificate());
   }
 
-  private Waiting waiting(String org, boolean pin) {
-    String me = accounts.current().map(TeamAccounts.Account::accountId).orElseThrow(() ->
+  private static String hash(String jws) {
+    return com.gaterook.teams.protocol.B64.encode(com.gaterook.teams.protocol.Hashes.sha256(jws));
+  }
+
+  /** The designation waiting for the signed-in person, checked; nothing is pinned. */
+  private Waiting waiting(String org) {
+    TeamAccounts.Account account = accounts.current().orElseThrow(() ->
         ProblemException.conflict("Signed out", "Sign in to GateRook Teams first."));
+    String me = account.accountId();
     JsonNode list = Teams.service(() -> accounts.call("GET", "/v1/orgs/" + Teams.segment(org) + "/proxies", null));
     JsonNode mine = null;
     if (list != null && list.isArray()) {
@@ -161,7 +196,7 @@ public class Proxies {
     }
     Waiting waiting;
     try {
-      waiting = verifyDesignation(mine.get("designation").asString(), org, me, pin);
+      waiting = verifyDesignation(mine.get("designation").asString(), org, account.accountKey());
     } catch (ProtocolException e) {
       throw ProblemException.conflict("Can't verify", "The designation doesn't verify: " + e.getMessage());
     }
@@ -178,24 +213,39 @@ public class Proxies {
    * device and statement, pins that device, signs its acceptance, and keeps the role. The desktop asks for the
    * person's user verification before it calls this.
    *
-   * @param designationId the designation the person was shown ({@link Designation#id})
-   * @throws ProblemException 409 when another designation waits now
+   * @param designationHash the designation the person was shown ({@link Designation#hash}): the acceptance is for
+   *                        exactly those signed bytes, whatever else carries the same id
+   * @param certificateHash the admin's device certificate the person was shown the address of
+   *                        ({@link Designation#certificate}): exactly that certificate is pinned
+   * @throws ProblemException 409 when another designation waits now, or the admin's device answers with another
+   *                          certificate
    */
-  public Role accept(String org, String designationId) {
-    if (designationId == null || !designationId.equals(waiting(org, false).statement().id())) {
+  public Role accept(String org, String designationHash, String certificateHash) {
+    // Read once: what is compared with what the person confirmed is what gets pinned and accepted.
+    Waiting w = waiting(org);
+    Statements.Statement designation = w.statement();
+    if (designationHash == null || !designationHash.equals(hash(designation.jws())) || certificateHash == null
+        || !certificateHash.equals(w.certificate())) {
       throw ProblemException.conflict("Changed meanwhile", "The request to be a proxy changed while you were "
           + "confirming it. Look at it again, then accept.");
     }
-    Statements.Statement designation = waiting(org, true).statement();
-    if (!designationId.equals(designation.id())) {
-      throw ProblemException.conflict("Changed meanwhile", "The request to be a proxy changed while you were "
-          + "confirming it. Look at it again, then accept.");
+    try {
+      TeamPins.Pinned pinned = pins.verify(w.enroll(), expectedAdmin());
+      if (!certificateHash.equals(pinned.certificateHash()) || !pinned.deviceId().equals(designation.signer())) {
+        throw new ProtocolException("changed", "The admin's device certificate changed");
+      }
+    } catch (ProtocolException e) {
+      throw ProblemException.conflict("Can't verify", "The admin's device doesn't verify: " + e.getMessage());
     }
-    String me = accounts.current().map(TeamAccounts.Account::accountId).orElseThrow();
+    TeamAccounts.Account account = accounts.current().orElseThrow(() ->
+        ProblemException.conflict("Signed out", "Sign in to GateRook Teams first."));
+    String me = account.accountId();
     List<String> roles = new ArrayList<>();
     designation.payload().path("roles").forEach(r -> roles.add(r.asString("")));
-    ObjectNode body = TeamsJson.object().put("account", me).put("designation", designation.id());
-    body.set("roles", designation.payload().get("roles").deepCopy());
+    // The acceptance names the designation, the person by the identity provider's key, and the one computer that
+    // takes the role: the device that signs it.
+    ObjectNode body = TeamsJson.object().put("account", account.accountKey())
+        .put("designation", designation.id()).put("device", accounts.key().id());
     Statements.Statement acceptance = Statements.sign(accounts.key(), Statements.Type.PROXY_ACCEPTANCE, org,
         designation.team(), body, clock.instant(), random);
     Teams.service(() -> accounts.call("POST", "/v1/orgs/" + Teams.segment(org) + "/proxies/" + Teams.segment(me)
@@ -214,9 +264,19 @@ public class Proxies {
     return role(row);
   }
 
-  /** The roles this home accepted. */
+  /** The roles this home accepted with the device key it has now; another account's roles aren't this one's. */
   public List<Role> roles() {
-    return repository.findAll().stream().filter(this::verified).map(this::role).toList();
+    String device = accounts.current().isPresent() ? deviceId() : null;
+    return repository.findAll().stream().filter(this::verified)
+        .filter(r -> device != null && device.equals(signer(r.acceptanceJws()))).map(this::role).toList();
+  }
+
+  private String deviceId() {
+    try {
+      return accounts.key().id();
+    } catch (RuntimeException e) {
+      return null;
+    }
   }
 
   /** Whether this home relays sessions for {@code org} right now. */
@@ -257,7 +317,8 @@ public class Proxies {
   }
 
   private void stopLocally(String org) {
-    repository.findById(org).ifPresent(r -> {
+    // Only a row this home wrote is stopped and signed again: one changed outside is left as it is, unused.
+    repository.findById(org).filter(this::verified).ifPresent(r -> {
       r.stop();
       save(r);
     });
@@ -284,8 +345,16 @@ public class Proxies {
     }
   }
 
-  /** The designation's signer is a device whose enroll certificate verifies against its identity provider. */
-  private Waiting verifyDesignation(String jws, String org, String me, boolean pin) {
+  /** An admin's device certificate is good for a designation for a year: see {@link #ADMIN_CERTIFICATE_AGE}. */
+  private static DeviceCertificates.Expectation expectedAdmin() {
+    return new DeviceCertificates.Expectation(Cic.Purpose.ENROLL, null, ADMIN_CERTIFICATE_AGE);
+  }
+
+  /**
+   * The designation's signer is a device whose enroll certificate verifies against its identity provider, and the
+   * designation names the account this home is signed in as ({@code myKey}, the identity provider's key).
+   */
+  private Waiting verifyDesignation(String jws, String org, String myKey) {
     String signer = com.gaterook.teams.protocol.Jws.parse(jws, Statements.MAX_CHARS).kid();
     JsonNode certificates = Teams.service(() -> accounts.call("GET", "/v1/devices/" + Teams.segment(signer)
         + "/certificates", null));
@@ -293,16 +362,22 @@ public class Proxies {
       throw new ProtocolException("malformed", "The admin's device has no certificate");
     }
     DeviceCertificates.Certificate enroll = DeviceCertificates.Certificate.fromJson(certificates.get("enroll"));
-    DeviceCertificates.Expectation expected = DeviceCertificates.Expectation.of(Cic.Purpose.ENROLL);
-    TeamPins.Pinned admin = pin ? pins.verify(enroll, expected) : pins.check(enroll, expected);
+    // An admin's device certificate is good for a designation for a year: an account its provider closed long ago
+    // doesn't keep handing out roles.
+    TeamPins.Pinned admin = pins.check(enroll, expectedAdmin());
     if (!admin.deviceId().equals(signer)) {
       throw new ProtocolException("wrong-signer", "The certificate is another device's");
     }
     Statements.Statement s = Statements.verify(jws, Statements.Type.PROXY_DESIGNATION,
-        device -> device.equals(admin.deviceId()) ? admin.key() : null, Set.of("account", "roles", "until"),
+        device -> device.equals(admin.deviceId()) ? admin.key() : null, Set.of("account", "roles", "until", "device"),
         clock.instant());
-    if (!org.equals(s.org()) || !me.equals(s.payload().path("account").asString(""))) {
+    if (!org.equals(s.org()) || myKey == null || !myKey.equals(s.payload().path("account").asString(""))) {
       throw new ProtocolException("wrong-context", "The designation is for another organization or person");
+    }
+    // An admin may name one computer of the person: then only that one takes the role.
+    JsonNode named = s.payload().get("device");
+    if (named != null && !(named.isString() && named.stringValue().equals(accounts.key().id()))) {
+      throw new ProtocolException("wrong-context", "The designation is for another computer of this account");
     }
     if (!s.payload().path("roles").isArray() || s.payload().path("roles").isEmpty()) {
       throw new ProtocolException("malformed", "The designation names no role");
@@ -312,13 +387,15 @@ public class Proxies {
         throw new ProtocolException("malformed", "The designation names an unknown role");
       }
     }
-    return new Waiting(s, admin.identity());
+    return new Waiting(s, admin.identity(), enroll, admin.certificateHash());
   }
 
   private void save(TeamProxyEntity row) {
-    TeamProxyEntity saved = repository.saveAndFlush(row);
-    saved.mac(rowMac.sign(TABLE, saved.orgId(), saved.version(), fields(saved)));
-    repository.saveAndFlush(saved);
+    writes.run(() -> {
+      TeamProxyEntity saved = repository.saveAndFlush(row);
+      saved.mac(rowMac.sign(TABLE, saved.orgId(), saved.version(), fields(saved)));
+      repository.saveAndFlush(saved);
+    });
   }
 
   private boolean verified(TeamProxyEntity r) {

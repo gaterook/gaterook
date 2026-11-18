@@ -9,6 +9,11 @@ import java.util.function.Consumer;
  */
 public interface PeerLink {
 
+  /**
+   * Hands a message to the link, which queues it and returns: a session calls this while it holds its own lock, so
+   * that frames leave in the order they were sealed. An implementation therefore never blocks here for the other
+   * side, and never calls back into the session (its receiver, {@code close}) before it returns.
+   */
   void send(byte[] message);
 
   /** Where the link delivers what arrives, in order, one message per call. */
