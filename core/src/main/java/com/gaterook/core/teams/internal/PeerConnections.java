@@ -65,6 +65,7 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     this.sessions = sessions;
     this.source = source;
     grants.connectionNames(g -> configs.getObject().byId(g.connectionId()).map(ConnectionConfigs.Stored::name));
+    grants.onEnding(this::departing);
     grants.onEnded(this::ended);
     grants.onApproved(this::fetchSoon);
     sessions.onCatalogChanged(this::catalogChanged);
@@ -194,9 +195,18 @@ public class PeerConnections implements ConnectionRemovalParticipant {
   }
 
   /**
-   * A received grant ended: its connection leaves every endpoint and goes, with the catalog. An agent that calls one
-   * of its tools after that is told that the share ended, and who ended it.
+   * A received grant is about to end: its connection's tools are noted as taken away while they are still published,
+   * so an agent that calls one after that is told that the share ended, and who ended it.
    */
+  private void departing(TeamGrantEntity grant, String reason) {
+    if (grant.connectionId() == null) {
+      return;
+    }
+    configs.getObject().byId(grant.connectionId()).ifPresent(stored -> departed.getObject().leaving(stored.id(),
+        stored.name(), ReceivedGrants.ending(grant, reason)));
+  }
+
+  /** A received grant ended: its connection leaves every endpoint and goes, with the catalog. */
   private void ended(TeamGrantEntity grant) {
     catalogs.forget(grant.id());
     if (grant.connectionId() == null) {
@@ -205,8 +215,6 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     Optional<ConnectionConfigs.Stored> c = configs.getObject().byId(grant.connectionId());
     removing.put(grant.id(), Boolean.TRUE);
     try {
-      c.ifPresent(stored -> departed.getObject().leaving(stored.id(), stored.name(), ReceivedGrants.ending(
-          store.grant(grant.id()).orElse(grant))));
       c.ifPresent(stored -> connections.getObject().delete(stored.name(), stored.name(), "“" + grant.title()
           + "” is no longer shared with you"));
     } catch (RuntimeException e) {

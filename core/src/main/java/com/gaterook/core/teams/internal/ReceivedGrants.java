@@ -48,6 +48,7 @@ public class ReceivedGrants {
   private final Map<String, Read> read = new ConcurrentHashMap<>();
   private final List<Consumer<String>> onApproved = new CopyOnWriteArrayList<>();
   private final List<Consumer<TeamGrantEntity>> onEnded = new CopyOnWriteArrayList<>();
+  private final List<java.util.function.BiConsumer<TeamGrantEntity, String>> onEnding = new CopyOnWriteArrayList<>();
   /** The signed statement that is ending a grant, while those who hear of the ending act on it. */
   private final Map<String, String> endingBy = new ConcurrentHashMap<>();
   private volatile java.util.function.Function<TeamGrantEntity, Optional<String>> connectionNames = g ->
@@ -79,6 +80,15 @@ public class ReceivedGrants {
     TeamGrantEntity g = store.grant(grant.id()).orElse(grant);
     boolean live = "live".equals(g.state());
     if (live) {
+      // Heard while the grant still serves: what its tools were is noted before anything stops offering them.
+      for (java.util.function.BiConsumer<TeamGrantEntity, String> l : onEnding) {
+        try {
+          l.accept(g, reason);
+        } catch (RuntimeException e) {
+          org.slf4j.LoggerFactory.getLogger(ReceivedGrants.class).warn("The end of grant {} wasn't prepared for: {}",
+              g.id(), e.toString());
+        }
+      }
       g.revoked(clock.instant().truncatedTo(ChronoUnit.SECONDS), reason);
       g = store.save(g);
     }
@@ -109,25 +119,30 @@ public class ReceivedGrants {
   }
 
   /**
-   * Why a received grant has ended, as a teammate's agent reads it: what ended and who ended it, in the words the
-   * Teams page gives the reason ({@code “Stage data” ended: alice@example.com stopped sharing it with you}), a sentence
-   * without its full stop.
+   * Why a received grant has ended, as a teammate's agent reads it: what ended and who ended it, in the words of the
+   * host's endings ({@code “Stage data” was revoked by alice@example.com}), a sentence without its full stop.
    */
   public static String ending(TeamGrantEntity g) {
+    return ending(g, g.endReason());
+  }
+
+  /** {@link #ending(TeamGrantEntity)} for a grant that is about to end for {@code reason}. */
+  public static String ending(TeamGrantEntity g, String reason) {
     String who = g.counterpartEmail() != null && !g.counterpartEmail().isBlank() ? g.counterpartEmail()
         : g.counterpartName() != null && !g.counterpartName().isBlank() ? g.counterpartName()
             : "the person who shared it";
-    String why = switch (g.endReason() == null ? "" : g.endReason()) {
-      case "source-revoked" -> who + " stopped sharing it with you";
-      case "expired" -> "the time " + who + " shared it for ran out";
-      case "removed-here" -> "it was removed in GateRook on this computer";
-      case "device-removed" -> who + " removed the computer it was shared from";
-      case "this-device-removed" -> "this computer was removed from GateRook Teams";
-      case "another-account" -> "another account signed in to GateRook Teams on this computer";
-      case "lease-lapsed" -> who + "'s GateRook didn't renew its lease in time";
-      default -> who + " no longer shares it with you";
+    String share = "“" + g.title() + "”";
+    return switch (reason == null ? "" : reason) {
+      case "source-revoked" -> share + " was revoked by " + who;
+      case "expired" -> share + ", shared by " + who + ", expired";
+      case "removed-here" -> share + " was removed by the person at this computer";
+      case "device-removed" -> share + " ended because " + who + " removed the computer it was shared from";
+      case "this-device-removed" -> share + " ended because this computer was removed from GateRook Teams";
+      case "another-account" -> share + " ended because another account signed in to GateRook Teams on this "
+          + "computer";
+      case "lease-lapsed" -> share + " ended because " + who + "'s GateRook didn't renew its lease in time";
+      default -> share + " was ended by " + who;
     };
-    return "“" + g.title() + "” ended: " + why;
   }
 
   /** Tells the Teams page that what this computer asked for or received changed. */
@@ -201,6 +216,14 @@ public class ReceivedGrants {
 
   public void onEnded(Consumer<TeamGrantEntity> listener) {
     onEnded.add(listener);
+  }
+
+  /**
+   * Who hears that a live received grant is about to end, with the reason's code, while it still serves: before its
+   * state changes, so that nothing has stopped offering its tools yet.
+   */
+  public void onEnding(java.util.function.BiConsumer<TeamGrantEntity, String> listener) {
+    onEnding.add(listener);
   }
 
   private Read read(TeamGrantEntity g) {

@@ -264,11 +264,16 @@ public class ToolCallHandler {
 
   /**
    * Why {@code tool}, or {@code connection}, left the endpoint when a share's ending took it away
-   * ({@link DepartedTools}); never for a teammate, whose view of this endpoint is the share's.
+   * ({@link DepartedTools}). A teammate, whose view of this endpoint is its share's, hears it only of a tool its share
+   * offered, such as one of a copy this computer serves.
    */
   Optional<String> departed(McpRequest r, String tool, String connection) {
-    if (r.caller().kind() == Caller.Kind.TEAM_PEER || r.snapshot().id() == null) {
+    if (r.snapshot().id() == null) {
       return Optional.empty();
+    }
+    if (r.caller().kind() == Caller.Kind.TEAM_PEER) {
+      return tool != null && PrincipalStatus.offered(principals, r.caller().kind(), r.caller().principalId(), tool)
+          ? departed.tool(r.snapshot().id(), tool) : Optional.empty();
     }
     return tool != null ? departed.tool(r.snapshot().id(), tool)
         : connection == null ? Optional.empty() : departed.connection(r.snapshot().id(), connection);

@@ -120,6 +120,7 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     this.snapshots = snapshots;
     this.tx = new TransactionTemplate(transactions);
     this.clock = clock;
+    grants.onEnding(this::departing);
     grants.onEnded(this::wipe);
     // Off the threads that hear of them: a package's receipt, and the realtime channel's events, never wait for a
     // copy that is being added or updated meanwhile.
@@ -535,6 +536,18 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     }
   }
 
+  /**
+   * The grant is about to end: its copy's tools are noted as taken away, before the grant's end stops this home from
+   * serving them, so an agent that calls one hears why (a teammate's too, served through a share of the copy).
+   */
+  private void departing(TeamGrantEntity grant, String reason) {
+    if (!"copy".equals(grant.mode()) || !"recipient".equals(grant.role())) {
+      return;
+    }
+    String why = ReceivedGrants.ending(grant, reason);
+    own(grant.id()).forEach(c -> departed.getObject().leaving(c.id(), c.name(), why));
+  }
+
   /** The grant ended here: its copy goes whole, and the source's device is told with a signed receipt. */
   private void wipe(TeamGrantEntity grant) {
     if (!"copy".equals(grant.mode()) || !"recipient".equals(grant.role())) {
@@ -546,9 +559,6 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
       String reason = "The copy of “" + grant.title() + "” ended";
       Optional<TeamCopyEntity> row = copies.copy(grant.id());
       List<ConnectionConfigs.Stored> own = own(grant.id());
-      // An endpoint that keeps other connections tells an agent why the copy's tools left it.
-      String why = ReceivedGrants.ending(store.grant(grant.id()).orElse(grant));
-      own.forEach(c -> departed.getObject().leaving(c.id(), c.name(), why));
       tx.executeWithoutResult(status -> {
         for (ConnectionConfigs.Stored c : own) {
           connections.getObject().removeTeamCopy(c.name(), reason);

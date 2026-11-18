@@ -320,8 +320,8 @@ class PeerEndpointIT {
       PlaygroundService.CallResult after = call(bob, "my-dev", "stage_sql_query", "stage-db", "select 2");
       assertThat(after.isError()).isTrue();
       assertThat(after.text()).as("taken away, not a name that never existed")
-          .isEqualTo("stage_sql_query left this endpoint when “Stage analytics” ended: alice@acme.test stopped "
-              + "sharing it with you. Nothing ran.");
+          .isEqualTo("stage_sql_query left this endpoint: “Stage analytics” was revoked by alice@acme.test. "
+              + "Not executed.");
       assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
       // A name the endpoint never published is still unknown.
       assertThat(call(bob, "my-dev", "stage_sql_nothing", "stage-db", "select 3").text()).contains("Unknown tool");

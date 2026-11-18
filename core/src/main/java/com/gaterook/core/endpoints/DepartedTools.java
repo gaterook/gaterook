@@ -22,7 +22,8 @@ import org.springframework.stereotype.Component;
  * its connection, hears why as an error, where it would otherwise hear of an unknown tool or connection: a tool that
  * was taken away reads differently from one that never existed.
  *
- * <p>Kept in memory, for a week at most, and only while the endpoint doesn't publish that tool or connection again.
+ * <p>Kept in memory, for a week at most, and only until another connection of the endpoint publishes that tool or
+ * takes that name: the connection that is leaving may still publish its tools for a moment after it is noted.
  */
 @Component
 public class DepartedTools {
@@ -33,8 +34,8 @@ public class DepartedTools {
 
   private record Key(String endpointId, String name) {}
 
-  /** Why it left, and when: {@code seq} orders it against the catalog changes that may bring the name back. */
-  private record Departure(String why, Instant at, long seq) {}
+  /** Which connection left, why and when; {@code seq} orders the notes for the bound on how many are kept. */
+  private record Departure(String connectionId, String why, Instant at, long seq) {}
 
   private final EndpointConnectionRepository wiring;
   private final EndpointSnapshotService snapshots;
@@ -62,7 +63,7 @@ public class DepartedTools {
       Instant now = clock.instant();
       for (String slug : wiring.findEndpointSlugsByConnectionId(connectionId)) {
         snapshots.bySlug(slug).ifPresent(snapshot -> {
-          Departure d = new Departure(why, now, seq.incrementAndGet());
+          Departure d = new Departure(connectionId, why, now, seq.incrementAndGet());
           for (ToolCatalog.PublishedTool t : catalogs.forEndpoint(snapshot).tools()) {
             // Only the tools no other connection of the endpoint publishes leave with it.
             if (!t.core() && !t.pairs().isEmpty()
@@ -82,26 +83,25 @@ public class DepartedTools {
 
   /** Why tool {@code tool} isn't on endpoint {@code endpointId} any more, when it was taken away, for its agent. */
   public Optional<String> tool(String endpointId, String tool) {
-    return find(tools, new Key(endpointId, tool)).map(d -> tool + " left this endpoint when " + d.why()
-        + ". Nothing ran.");
+    return find(tools, new Key(endpointId, tool)).map(d -> tool + " left this endpoint: " + d.why()
+        + ". Not executed.");
   }
 
   /** Why connection {@code connection} isn't on endpoint {@code endpointId} any more, when it was taken away. */
   public Optional<String> connection(String endpointId, String connection) {
     return find(connections, new Key(endpointId, connection)).map(d -> "Connection " + connection
-        + " left this endpoint when " + d.why() + ". Nothing ran.");
+        + " left this endpoint: " + d.why() + ". Not executed.");
   }
 
   /**
-   * An endpoint's catalog may have changed: what it publishes again is no longer taken away. Read on a thread of its
-   * own, after the change committed; a note made after this change is left to the next one.
+   * An endpoint's catalog may have changed: a tool or connection name that another connection brings back is no
+   * longer taken away. Read on a thread of its own, after the change committed.
    */
   @EventListener
   public void onCatalogInvalidated(EndpointCatalogInvalidated e) {
     if (tools.isEmpty() && connections.isEmpty()) {
       return;
     }
-    long upTo = seq.incrementAndGet();
     Set<String> endpoints = new HashSet<>();
     tools.keySet().forEach(k -> endpoints.add(k.endpointId()));
     connections.keySet().forEach(k -> endpoints.add(k.endpointId()));
@@ -111,24 +111,25 @@ public class DepartedTools {
     if (endpoints.isEmpty()) {
       return;
     }
-    Thread.ofVirtual().name("departed-tools").start(() -> endpoints.forEach(id -> recheck(id, upTo)));
+    Thread.ofVirtual().name("departed-tools").start(() -> endpoints.forEach(this::recheck));
   }
 
-  private void recheck(String endpointId, long upTo) {
+  private void recheck(String endpointId) {
     try {
       Optional<EndpointSnapshot> snapshot = snapshots.get(endpointId);
       if (snapshot.isEmpty()) {
         // The endpoint is gone: nobody calls it any more.
-        tools.entrySet().removeIf(en -> en.getKey().endpointId().equals(endpointId) && en.getValue().seq() < upTo);
-        connections.entrySet().removeIf(en -> en.getKey().endpointId().equals(endpointId)
-            && en.getValue().seq() < upTo);
+        tools.keySet().removeIf(k -> k.endpointId().equals(endpointId));
+        connections.keySet().removeIf(k -> k.endpointId().equals(endpointId));
         return;
       }
       ToolCatalog.Catalog catalog = catalogs.forEndpoint(snapshot.get());
-      tools.entrySet().removeIf(en -> en.getKey().endpointId().equals(endpointId) && en.getValue().seq() < upTo
-          && catalog.tool(en.getKey().name()).isPresent());
-      connections.entrySet().removeIf(en -> en.getKey().endpointId().equals(endpointId) && en.getValue().seq() < upTo
-          && snapshot.get().connection(en.getKey().name()).isPresent());
+      tools.entrySet().removeIf(en -> en.getKey().endpointId().equals(endpointId) && catalog.tool(en.getKey().name())
+          .filter(t -> t.pairs().stream().anyMatch(p -> !en.getValue().connectionId().equals(p.config().id())))
+          .isPresent());
+      connections.entrySet().removeIf(en -> en.getKey().endpointId().equals(endpointId) && snapshot.get()
+          .connection(en.getKey().name()).filter(w -> !en.getValue().connectionId().equals(w.config().id()))
+          .isPresent());
     } catch (RuntimeException ex) {
       log.debug("What left endpoint {} wasn't checked again: {}", endpointId, ex.toString());
     }
