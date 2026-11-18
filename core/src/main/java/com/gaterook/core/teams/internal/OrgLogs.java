@@ -1,0 +1,697 @@
+package com.gaterook.core.teams.internal;
+
+import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.platform.RowMac;
+import com.gaterook.core.teams.internal.persistence.TeamOrgEntity;
+import com.gaterook.core.teams.internal.persistence.TeamOrgEntryEntity;
+import com.gaterook.core.teams.internal.persistence.TeamOrgEntryRepository;
+import com.gaterook.core.teams.internal.persistence.TeamOrgRepository;
+import com.gaterook.teams.protocol.Jcs;
+import com.gaterook.teams.protocol.OrgCheckpoint;
+import com.gaterook.teams.protocol.OrgEntry;
+import com.gaterook.teams.protocol.OrgIds;
+import com.gaterook.teams.protocol.OrgLog;
+import com.gaterook.teams.protocol.OrgOperation;
+import com.gaterook.teams.protocol.OrgSigner;
+import com.gaterook.teams.protocol.OrgState;
+import com.gaterook.teams.protocol.ProtocolException;
+import com.gaterook.teams.protocol.TeamsJson;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * The organizations this home follows, each as the log this home verified by itself (docs/teams.md §6, §11). The
+ * Team Service keeps an organization's log and signs a checkpoint of every head it shows; this home replays the
+ * entries with the protocol library, which takes nothing but the log, and keeps the entries, the state they give,
+ * the genesis it pinned at first contact and the newest checkpoint, each row under a row MAC and all of one head in
+ * one transaction. Who belongs to an organization, who administers it and who hosts in it is read from here, never
+ * from what the service answers.
+ *
+ * <p>An organization stops being trusted when its log forked (the service showed two histories of one position), an
+ * entry broke a rule, or an entry was shown long after its operation expired. What shows it is kept as proof, and
+ * the state stays the one before.
+ */
+@Service
+public class OrgLogs {
+
+  private static final Logger log = LoggerFactory.getLogger(OrgLogs.class);
+
+  /** A verified log moved, or stopped being trusted. Published after the transaction that stored it. */
+  public record Changed(String org, OrgState before, OrgState after, List<OrgLog.Applied> applied, String problem) {
+
+    public Changed {
+      applied = List.copyOf(applied);
+    }
+  }
+
+  /**
+   * An organization as this home holds it.
+   *
+   * @param state        the state at the last entry this home verified
+   * @param checkpointAt the time the newest checkpoint of that head states, or {@code null}
+   * @param problem      {@code fork}, {@code invalid} or {@code late} when the log is no longer trusted, else
+   *                     {@code null}
+   */
+  public record Followed(String org, OrgState state, Instant pinnedAt, Instant checkpointAt, String problem,
+      Instant problemAt) {
+
+    public boolean trusted() {
+      return problem == null;
+    }
+  }
+
+  /** The head of an organization as this home verified it: what two peers compare. */
+  public record Head(String org, long seq, String hash) {}
+
+  static final String TABLE = "team_org";
+  static final String ENTRY_TABLE = "team_org_entry";
+  /** How long after a sync this home counts as online and synced, for the late-entry alarm. */
+  private static final Duration SYNCED = Duration.ofMinutes(20);
+  private static final int MAX_PAGES = 400;
+
+  private final TeamAccounts accounts;
+  private final CheckpointPins pins;
+  private final TeamOrgRepository orgs;
+  private final TeamOrgEntryRepository entries;
+  private final RowMac rowMac;
+  private final TeamWrites writes;
+  private final ApplicationEventPublisher publisher;
+  private final Clock clock;
+  private final SecureRandom random = new SecureRandom();
+  private final Map<String, ReentrantLock> locks = new ConcurrentHashMap<>();
+  private final Map<String, OrgState> states = new ConcurrentHashMap<>();
+  private final Map<String, Instant> syncedAt = new ConcurrentHashMap<>();
+
+  public OrgLogs(TeamAccounts accounts, CheckpointPins pins, TeamOrgRepository orgs, TeamOrgEntryRepository entries,
+      RowMac rowMac, TeamWrites writes, ApplicationEventPublisher publisher, Clock clock) {
+    this.accounts = accounts;
+    this.pins = pins;
+    this.orgs = orgs;
+    this.entries = entries;
+    this.rowMac = rowMac;
+    this.writes = writes;
+    this.publisher = publisher;
+    this.clock = clock;
+  }
+
+  // ── Reading what this home holds ─────────────────────────────────────────────────────────────────────────────
+
+  /** The organizations this home follows whose rows verify. */
+  public List<Followed> followed() {
+    List<Followed> out = new ArrayList<>();
+    for (TeamOrgEntity row : orgs.findAll()) {
+      load(row).ifPresent(state -> out.add(view(row, state)));
+    }
+    return out;
+  }
+
+  /** The organization as this home holds it; empty when it follows no such organization, or its rows don't verify. */
+  public Optional<Followed> followed(String org) {
+    return orgs.findById(org).flatMap(row -> load(row).map(state -> view(row, state)));
+  }
+
+  /**
+   * The verified state of an organization this home trusts: nothing here asks the Team Service. Empty when this home
+   * doesn't follow the organization, or its log forked, broke a rule or was edited outside GateRook.
+   */
+  public Optional<OrgState> trusted(String org) {
+    return followed(org).filter(Followed::trusted).map(Followed::state);
+  }
+
+  /**
+   * Whether this home trusts the organization's log and verified it up to a checkpoint the Team Service signed
+   * within {@code within}: what a host asks before it serves (docs/teams.md §7).
+   */
+  public boolean fresh(String org, Duration within) {
+    Followed f = followed(org).orElse(null);
+    return f != null && f.trusted() && f.checkpointAt() != null
+        && !f.checkpointAt().isBefore(clock.instant().minus(within));
+  }
+
+  /** The head this home verified, for a peer to compare. */
+  public Optional<Head> head(String org) {
+    return followed(org).map(f -> new Head(org, f.state().seq(), f.state().head()));
+  }
+
+  /** The hash of the entry at {@code seq} as this home verified it, or empty. */
+  public Optional<String> hashAt(String org, long seq) {
+    return entries.findById(TeamOrgEntryEntity.id(org, seq)).filter(this::verified).map(TeamOrgEntryEntity::hash);
+  }
+
+  /** The entries this home verified, in order. */
+  public List<OrgEntry> entries(String org) {
+    List<OrgEntry> out = new ArrayList<>();
+    for (TeamOrgEntryEntity e : entries.findByOrgIdOrderBySeq(org)) {
+      if (!verified(e)) {
+        return List.of();
+      }
+      out.add(entry(e));
+    }
+    return out;
+  }
+
+  /** The newest checkpoint this home verified, as it was signed; empty when it holds none. */
+  public Optional<String> checkpoint(String org) {
+    return orgs.findById(org).filter(this::verified).map(TeamOrgEntity::checkpoint);
+  }
+
+  /** What shows that the organization's log is no longer trusted, as it was kept; empty when nothing is wrong. */
+  public Optional<String> proof(String org) {
+    return orgs.findById(org).filter(this::verified).filter(r -> r.problem() != null).map(TeamOrgEntity::proof);
+  }
+
+  // ── First contact ────────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * The root entries of an organization as the Team Service shows them to its members and to the people it invited,
+   * replayed here: who administers it. Nothing is stored and nothing is trusted yet: the person compares the company
+   * code, and then {@link #follow} pins the genesis.
+   *
+   * @return the state the genesis gives and the certificates the root entries name, by their hash
+   */
+  public FirstContact firstContact(String org) {
+    JsonNode page = accounts.call("GET", "/v1/orgs/" + org + "/log/root", null);
+    List<OrgEntry> root = parse(page);
+    if (root.isEmpty() || root.getFirst().seq() != 0) {
+      throw new ProtocolException("malformed", "The organization's root entries don't start with its genesis");
+    }
+    OrgLog.Step genesis = OrgLog.apply(null, root.getFirst());
+    if (!genesis.state().id().equals(org)) {
+      throw new ProtocolException("wrong-org", "The genesis is another organization's");
+    }
+    checkpoint(page, org);
+    Map<String, JsonNode> certificates = new java.util.LinkedHashMap<>();
+    if (page.path("certificates").isObject()) {
+      page.get("certificates").properties().forEach(c -> certificates.put(c.getKey(), c.getValue()));
+    }
+    return new FirstContact(genesis.state(), root, certificates);
+  }
+
+  /** What a first contact read: the genesis state, the root entries and the certificates they name. */
+  public record FirstContact(OrgState genesis, List<OrgEntry> root, Map<String, JsonNode> certificates) {}
+
+  /**
+   * Pins {@code genesis}, the hash of entry 0 the person looked at, and reads the organization's log from its
+   * start. A log that starts with another genesis is refused: it is another organization under the same name.
+   */
+  public Followed follow(String org, String genesis) {
+    ReentrantLock lock = lock(org);
+    lock.lock();
+    try {
+      TeamOrgEntity row = orgs.findById(org).orElse(null);
+      if (row != null && !row.genesis().equals(genesis)) {
+        throw ProblemException.conflict("Another company", "This computer already follows this organization with "
+            + "another company code. Nothing was changed.");
+      }
+      if (row == null) {
+        row = new TeamOrgEntity(org, genesis, clock.instant().truncatedTo(ChronoUnit.SECONDS));
+      }
+      return read(row);
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  // ── Syncing ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Reads the entries after the last one this home verified, replays them and stores what applied. A log that
+   * forked or broke a rule is marked, with the proof, and answered as it is.
+   *
+   * @throws ProblemException            404 when this home doesn't follow the organization
+   * @throws TeamServiceClient.Failure   when the Team Service can't be asked
+   */
+  public Followed sync(String org) {
+    ReentrantLock lock = lock(org);
+    lock.lock();
+    try {
+      TeamOrgEntity row = orgs.findById(org).filter(this::verified).orElseThrow(() ->
+          ProblemException.notFound("Not followed", "This computer doesn't follow that organization yet."));
+      return read(row);
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /** Syncs every organization this home follows, leaving the ones it can't reach as they are. */
+  public void syncAll() {
+    if (!accounts.active()) {
+      return;
+    }
+    for (TeamOrgEntity row : orgs.findAll()) {
+      try {
+        sync(row.orgId());
+      } catch (RuntimeException e) {
+        log.debug("The log of {} wasn't read: {}", row.orgId(), e.toString());
+      }
+    }
+  }
+
+  private Followed read(TeamOrgEntity row) {
+    String org = row.orgId();
+    OrgState before = row.seq() < 0 ? null : load(row).orElseThrow(() ->
+        ProblemException.conflict("Can't verify", "What this computer kept of the organization was changed outside "
+            + "GateRook."));
+    if (row.problem() != null) {
+      return view(row, before);
+    }
+    boolean wasSynced = syncedAt.getOrDefault(org, Instant.EPOCH).isAfter(clock.instant().minus(SYNCED));
+    OrgState state = before;
+    List<OrgLog.Applied> applied = new ArrayList<>();
+    List<OrgEntry> fresh = new ArrayList<>();
+    OrgCheckpoint.Checkpoint checkpoint = null;
+    String problem = null;
+    ObjectNode proof = null;
+    for (int pageNo = 0; pageNo < MAX_PAGES && problem == null; pageNo++) {
+      long after = state == null ? -1 : state.seq();
+      JsonNode page = accounts.call("GET", "/v1/orgs/" + org + "/log?after=" + after, null);
+      List<OrgEntry> list = parse(page);
+      OrgCheckpoint.Checkpoint c = checkpoint(page, org);
+      if (list.isEmpty()) {
+        if (state == null) {
+          throw new ProtocolException("malformed", "The organization has no log");
+        }
+        if (c.seq() == state.seq() && !c.hash().equals(state.head())) {
+          problem = "fork";
+          proof = forkProof(row, c, List.of());
+        } else if (c.seq() < state.seq() && hashAt(org, c.seq()).filter(h -> !h.equals(c.hash())).isPresent()) {
+          problem = "fork";
+          proof = forkProof(row, c, List.of());
+        } else if (c.covers(state)) {
+          checkpoint = c;
+        }
+        break;
+      }
+      OrgEntry first = list.getFirst();
+      if (state != null && (first.seq() != state.seq() + 1 || !state.head().equals(first.prev()))) {
+        // The service's history no longer continues the one it showed this home before.
+        problem = "fork";
+        proof = forkProof(row, c, list);
+        break;
+      }
+      if (state == null && !first.hash().equals(row.genesis())) {
+        throw ProblemException.conflict("Another company", "The Team Service shows another start of this "
+            + "organization than the company code you checked. Nothing was stored.");
+      }
+      OrgLog.Result result = OrgLog.extend(state, list);
+      state = result.state();
+      applied.addAll(result.applied());
+      fresh.addAll(list.subList(0, result.applied().size()));
+      if (!result.valid()) {
+        problem = "invalid";
+        proof = TeamsJson.object();
+        proof.put("seq", result.refusal().seq());
+        proof.put("rule", result.refusal().rule().wire());
+        proof.put("message", result.refusal().message());
+        proof.set("entry", list.get(result.applied().size()).toJson());
+        break;
+      }
+      OrgEntry last = list.getLast();
+      if (!c.states(org, last)) {
+        problem = "invalid";
+        proof = TeamsJson.object();
+        proof.put("seq", last.seq());
+        proof.put("rule", "checkpoint");
+        proof.put("message", "The checkpoint doesn't state the entry the page reaches");
+        proof.put("checkpoint", c.jws());
+        proof.set("entry", last.toJson());
+        break;
+      }
+      checkpoint = c;
+      if (page.path("head").path("seq").asLong(last.seq()) <= last.seq()) {
+        break;
+      }
+    }
+    Instant now = clock.instant();
+    if (problem == null && wasSynced) {
+      // This home was online and synced: an entry it sees only now, long after its operation expired, was appended
+      // outside the operation's validity under an earlier time.
+      for (OrgLog.Applied a : applied) {
+        if (OrgLog.late(a, now)) {
+          problem = "late";
+          proof = TeamsJson.object();
+          proof.put("seq", a.entry().seq());
+          proof.put("seenAt", OrgEntry.formatTime(now.truncatedTo(ChronoUnit.SECONDS)));
+          proof.set("entry", a.entry().toJson());
+          break;
+        }
+      }
+    }
+    if (state == null) {
+      throw new ProtocolException("malformed", "The organization's log has no entry that applies");
+    }
+    store(row, state, fresh, checkpoint, problem, proof, now);
+    if (problem == null) {
+      syncedAt.put(org, now);
+    }
+    Followed out = view(orgs.findById(org).orElse(row), state);
+    if (!applied.isEmpty() || problem != null) {
+      publisher.publishEvent(new Changed(org, before, state, applied, problem));
+    }
+    return out;
+  }
+
+  /** The two histories: this home's newest checkpoint, the service's other one, and the entries that came with it. */
+  private static ObjectNode forkProof(TeamOrgEntity row, OrgCheckpoint.Checkpoint theirs, List<OrgEntry> with) {
+    ObjectNode proof = TeamsJson.object();
+    proof.put("ours", row.checkpoint());
+    proof.put("oursSeq", row.seq());
+    proof.put("oursHash", row.head());
+    proof.put("theirs", theirs.jws());
+    ArrayNode list = proof.putArray("entries");
+    with.forEach(e -> list.add(e.toJson()));
+    return proof;
+  }
+
+  /**
+   * A peer showed its head of an organization this home follows (docs/teams.md §10). An older head here is read
+   * again; two hashes at one position are a fork, kept with both sides' checkpoints.
+   *
+   * @param theirCheckpoint the peer's checkpoint of its head, or {@code null}
+   * @return whether the two sides hold one history as far as the older one reaches
+   */
+  public boolean compare(Head theirs, String theirCheckpoint) {
+    Followed mine = followed(theirs.org()).orElse(null);
+    if (mine == null) {
+      return false;
+    }
+    if (mine.state().seq() < theirs.seq()) {
+      try {
+        mine = sync(theirs.org());
+      } catch (RuntimeException e) {
+        log.debug("The log of {} wasn't read after a peer showed a newer head: {}", theirs.org(), e.toString());
+      }
+    }
+    if (mine.state().seq() < theirs.seq()) {
+      // The peer is ahead and the service gives this home nothing newer: nothing to compare yet.
+      return mine.trusted();
+    }
+    String here = mine.state().seq() == theirs.seq() ? mine.state().head()
+        : hashAt(theirs.org(), theirs.seq()).orElse(null);
+    if (here != null && here.equals(theirs.hash())) {
+      return mine.trusted();
+    }
+    ReentrantLock lock = lock(theirs.org());
+    lock.lock();
+    try {
+      TeamOrgEntity row = orgs.findById(theirs.org()).filter(this::verified).orElse(null);
+      if (row != null && row.problem() == null) {
+        ObjectNode proof = TeamsJson.object();
+        proof.put("ours", row.checkpoint());
+        proof.put("oursSeq", row.seq());
+        proof.put("oursHash", row.head());
+        proof.put("peerSeq", theirs.seq());
+        proof.put("peerHash", theirs.hash());
+        proof.put("theirs", theirCheckpoint);
+        OrgState state = load(row).orElse(null);
+        store(row, state, List.of(), null, "fork", proof, clock.instant());
+        publisher.publishEvent(new Changed(theirs.org(), state, state, List.of(), "fork"));
+      }
+    } finally {
+      lock.unlock();
+    }
+    return false;
+  }
+
+  // ── Signing and appending ────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Creates an organization: this device signs the genesis, the Team Service takes it as entry 0, and this home pins
+   * and stores what it made itself.
+   *
+   * @param fields the fields of {@code org.create}
+   */
+  public Followed create(ObjectNode fields) {
+    Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+    ObjectNode payload = OrgOperation.payload(OrgOperation.Op.ORG_CREATE, null, -1, now, fields, random);
+    String genesis = OrgOperation.sign(OrgSigner.of(accounts.key()), payload);
+    String org = OrgIds.orgId(Jcs.bytes(payload));
+    JsonNode answer = accounts.call("POST", "/v1/orgs", TeamsJson.object().put("genesis", genesis));
+    OrgEntry entry = OrgEntry.fromJson(answer.path("entry"));
+    if (entry.seq() != 0 || !entry.op().equals(List.of(genesis))) {
+      throw new ProtocolException("malformed", "The Team Service answered another genesis");
+    }
+    ReentrantLock lock = lock(org);
+    lock.lock();
+    try {
+      TeamOrgEntity row = orgs.findById(org).orElseGet(() -> new TeamOrgEntity(org, entry.hash(), now));
+      return read(row);
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /** One JWS of {@code op} by this device, against the head this home verified. */
+  public String sign(String org, OrgOperation.Op op, ObjectNode fields) {
+    return sign(org, op, fields, OrgSigner.of(accounts.key()));
+  }
+
+  /** As {@link #sign(String, OrgOperation.Op, ObjectNode)}, by another signer: the organization's recovery key. */
+  public String sign(String org, OrgOperation.Op op, ObjectNode fields, OrgSigner signer) {
+    OrgState state = usable(org);
+    ObjectNode payload = OrgOperation.payload(op, org, state.seq(), clock.instant().truncatedTo(ChronoUnit.SECONDS),
+        fields, random);
+    return OrgOperation.sign(signer, payload);
+  }
+
+  /**
+   * Signs {@code op} with this device at the head this home verified and appends it. The operation is replayed here
+   * first, so one the rules refuse is never sent; then the log is read again, and the entry that carries the
+   * operation is answered as this home verified it.
+   *
+   * @throws ProblemException          409 when the rules refuse it here, with the rule's message
+   * @throws TeamServiceClient.Failure when the Team Service refuses it
+   */
+  public OrgLog.Applied append(String org, OrgOperation.Op op, ObjectNode fields) {
+    return append(org, List.of(sign(org, op, fields)));
+  }
+
+  /** Appends an operation that carries every signature it needs. */
+  public OrgLog.Applied append(String org, List<String> jws) {
+    ReentrantLock lock = lock(org);
+    lock.lock();
+    try {
+      OrgState state = usable(org);
+      OrgOperation.Parsed parsed = OrgOperation.parse(jws.getFirst()).op();
+      Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+      Instant at = now.isBefore(state.headAt()) ? state.headAt() : now;
+      try {
+        OrgLog.apply(state, new OrgEntry(state.seq() + 1, state.head(), at, jws));
+      } catch (OrgLog.Refused refused) {
+        // The service may be ahead of this home: read once, and say what the rules say against the newest state.
+        OrgState newer = sync(org).state();
+        if (newer.seq() == state.seq()) {
+          throw refusal(refused.refusal());
+        }
+        throw ProblemException.conflict("Changed meanwhile", "The organization changed while this was being "
+            + "prepared. Look at it again.");
+      }
+      ObjectNode body = TeamsJson.object();
+      ArrayNode list = body.putArray("op");
+      jws.forEach(list::add);
+      accounts.call("POST", "/v1/orgs/" + org + "/log", body);
+      TeamOrgEntity row = orgs.findById(org).filter(this::verified).orElseThrow();
+      long from = row.seq();
+      Followed after = read(row);
+      for (TeamOrgEntryEntity e : entries.findByOrgIdAndSeqGreaterThanOrderBySeq(org, from)) {
+        OrgEntry entry = entry(e);
+        if (OrgOperation.parse(entry.op().getFirst()).op().id().equals(parsed.id())) {
+          return new OrgLog.Applied(entry, parsed, List.of());
+        }
+      }
+      if (after.problem() != null) {
+        throw ProblemException.conflict("History can't be trusted", "The organization's history stopped verifying "
+            + "on this computer. Nothing more is changed from here until that is resolved.");
+      }
+      throw ProblemException.conflict("Not confirmed", "The Team Service took the change, but this computer "
+          + "hasn't seen it in the organization's history yet. Look again in a moment.");
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /** What a refusal of the rules says to the person. */
+  public static ProblemException refusal(OrgLog.Refusal r) {
+    return switch (r.rule()) {
+      case SIGNER -> ProblemException.conflict("Not from this computer", r.message() + ".");
+      case EXPIRED -> ProblemException.conflict("Too late", "The change wasn't sent in time. Try again.");
+      default -> ProblemException.conflict("Can't be done", r.message() + ".");
+    };
+  }
+
+  private OrgState usable(String org) {
+    Followed f = followed(org).orElseThrow(() -> ProblemException.notFound("Not followed",
+        "This computer doesn't follow that organization yet."));
+    if (!f.trusted()) {
+      throw ProblemException.conflict("History can't be trusted", "The organization's history doesn't verify on "
+          + "this computer. Nothing is changed from here until that is resolved.");
+    }
+    return f.state();
+  }
+
+  // ── Forgetting ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Stops following an organization: everything this home kept of it goes. */
+  public void forget(String org) {
+    ReentrantLock lock = lock(org);
+    lock.lock();
+    try {
+      writes.run(() -> {
+        entries.deleteByOrgId(org);
+        orgs.deleteById(org);
+      });
+      states.remove(org);
+      syncedAt.remove(org);
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  // ── Storage ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  private void store(TeamOrgEntity row, OrgState state, List<OrgEntry> fresh, OrgCheckpoint.Checkpoint checkpoint,
+      String problem, ObjectNode proof, Instant now) {
+    Instant seen = now.truncatedTo(ChronoUnit.SECONDS);
+    writes.run(() -> {
+      for (OrgEntry e : fresh) {
+        TeamOrgEntryEntity saved = entries.saveAndFlush(new TeamOrgEntryEntity(row.orgId(), e.seq(), e.hash(),
+            Jcs.text(e.toJson()), seen));
+        saved.mac(rowMac.sign(ENTRY_TABLE, saved.id(), saved.version(), fields(saved)));
+        entries.saveAndFlush(saved);
+      }
+      row.head(state.seq(), state.head(), Jcs.text(state.toJson()));
+      if (checkpoint != null) {
+        row.checkpoint(checkpoint.jws(), checkpoint.at());
+      }
+      if (problem != null) {
+        row.problem(problem, proof == null ? null : Jcs.text(proof), seen);
+      }
+      TeamOrgEntity saved = orgs.saveAndFlush(row);
+      saved.mac(rowMac.sign(TABLE, saved.orgId(), saved.version(), fields(saved)));
+      orgs.saveAndFlush(saved);
+    });
+    states.put(row.orgId(), state);
+  }
+
+  /**
+   * The state at the row's head: the one kept in memory, or a replay of the stored entries, which must reach the
+   * head the row names. Empty when a row was changed outside GateRook.
+   */
+  private Optional<OrgState> load(TeamOrgEntity row) {
+    if (!verified(row) || row.seq() < 0) {
+      return Optional.empty();
+    }
+    OrgState cached = states.get(row.orgId());
+    if (cached != null && cached.seq() == row.seq() && cached.head().equals(row.head())) {
+      return Optional.of(cached);
+    }
+    List<OrgEntry> stored = entries(row.orgId());
+    if (stored.isEmpty() || !stored.getFirst().hash().equals(row.genesis())) {
+      return Optional.empty();
+    }
+    OrgLog.Result replay = OrgLog.replay(stored);
+    OrgState state = replay.state();
+    if (!replay.valid() || state == null || state.seq() != row.seq() || !state.head().equals(row.head())) {
+      return Optional.empty();
+    }
+    states.put(row.orgId(), state);
+    return Optional.of(state);
+  }
+
+  private Followed view(TeamOrgEntity row, OrgState state) {
+    return new Followed(row.orgId(), state, row.pinnedAt(), row.checkpointAt(), row.problem(), row.problemAt());
+  }
+
+  private boolean verified(TeamOrgEntity r) {
+    return rowMac.verify(TABLE, r.orgId(), r.version(), fields(r), r.mac());
+  }
+
+  private boolean verified(TeamOrgEntryEntity e) {
+    return rowMac.verify(ENTRY_TABLE, e.id(), e.version(), fields(e), e.mac());
+  }
+
+  private ObjectNode fields(TeamOrgEntity r) {
+    ObjectNode f = rowMac.fields();
+    f.put("genesis", r.genesis());
+    f.put("pinnedAt", r.pinnedAt().getEpochSecond());
+    f.put("seq", r.seq());
+    f.put("head", r.head());
+    f.put("state", digest(r.state()));
+    f.put("checkpoint", r.checkpoint());
+    f.put("checkpointAt", r.checkpointAt() == null ? null : r.checkpointAt().getEpochSecond());
+    f.put("problem", r.problem());
+    f.put("proof", r.proof() == null ? null : digest(r.proof()));
+    f.put("problemAt", r.problemAt() == null ? null : r.problemAt().getEpochSecond());
+    return f;
+  }
+
+  private ObjectNode fields(TeamOrgEntryEntity e) {
+    ObjectNode f = rowMac.fields();
+    f.put("orgId", e.orgId());
+    f.put("seq", e.seq());
+    f.put("hash", e.hash());
+    f.put("entry", digest(e.entry()));
+    f.put("seenAt", e.seenAt().getEpochSecond());
+    return f;
+  }
+
+  private static String digest(String text) {
+    return com.gaterook.teams.protocol.B64.encode(com.gaterook.teams.protocol.Hashes.sha256(
+        text.getBytes(StandardCharsets.UTF_8)));
+  }
+
+  private static OrgEntry entry(TeamOrgEntryEntity e) {
+    return OrgEntry.fromJson(TeamsJson.parseObject(e.entry().getBytes(StandardCharsets.UTF_8), 2 * 1024 * 1024,
+        "A stored entry"));
+  }
+
+  // ── What the service sends ───────────────────────────────────────────────────────────────────────────────────
+
+  private static List<OrgEntry> parse(JsonNode page) {
+    List<OrgEntry> out = new ArrayList<>();
+    if (page == null || !page.path("entries").isArray()) {
+      throw new ProtocolException("malformed", "The Team Service sent no entries");
+    }
+    for (JsonNode e : page.get("entries")) {
+      out.add(OrgEntry.fromJson(e));
+    }
+    return out;
+  }
+
+  /** The checkpoint that came with a page, verified with a key this build pins. */
+  private OrgCheckpoint.Checkpoint checkpoint(JsonNode page, String org) {
+    String jws = page.path("checkpoint").asString("");
+    String kid;
+    try {
+      kid = com.gaterook.teams.protocol.Jws.parse(jws, OrgCheckpoint.MAX_CHARS).kid();
+    } catch (RuntimeException e) {
+      throw new ProtocolException("malformed", "The Team Service sent no checkpoint");
+    }
+    OrgCheckpoint.Checkpoint c = OrgCheckpoint.verify(jws, pins.keysFor(kid));
+    if (!org.equals(c.org())) {
+      throw new ProtocolException("wrong-org", "The checkpoint is another organization's");
+    }
+    return c;
+  }
+
+  private ReentrantLock lock(String org) {
+    return locks.computeIfAbsent(org, o -> new ReentrantLock());
+  }
+}

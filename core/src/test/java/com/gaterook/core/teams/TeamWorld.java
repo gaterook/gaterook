@@ -139,6 +139,16 @@ final class TeamWorld implements AutoCloseable {
   final List<String> receiptPosters = new CopyOnWriteArrayList<>();
   /** Version announcements: {@code share:version:widens}. */
   final List<String> versions = new CopyOnWriteArrayList<>();
+  /** The organizations the service keeps as logs (docs/teams.md §11). */
+  final FakeOrgLogs logs = new FakeOrgLogs(this);
+  /** How many members an organization may have. */
+  volatile int memberLimit = 5;
+  /** The hashes of the accept certificates each device posted with its requests. */
+  final Map<String, List<String>> acceptCertificateHashes = new ConcurrentHashMap<>();
+  /** Organization invitations their people declined, by the id of the operation that invited them. */
+  final List<String> declinedInvitations = new CopyOnWriteArrayList<>();
+  /** The names of devices, where a test gave one. */
+  final Map<String, String> deviceNames = new ConcurrentHashMap<>();
   private final java.util.concurrent.atomic.AtomicLong eventIds = new java.util.concurrent.atomic.AtomicLong();
   private final java.util.concurrent.atomic.AtomicInteger rendezvousIds = new java.util.concurrent.atomic.AtomicInteger();
   private final java.util.concurrent.atomic.AtomicInteger invitationIds = new java.util.concurrent.atomic.AtomicInteger();
@@ -179,7 +189,7 @@ final class TeamWorld implements AutoCloseable {
     return TestCore.start(name, "--gateway.teams.url=" + service.url("/"), "--gateway.teams.test.enabled=true",
         "--gateway.teams.test.issuer=" + ISSUER, "--gateway.teams.test.client-id=" + CLIENT,
         "--gateway.teams.test.key-set=" + idp.url("/jwks"), "--gateway.teams.test.authorize=" + idp.url("/authorize"),
-        "--gateway.teams.test.token=" + idp.url("/token"));
+        "--gateway.teams.test.token=" + idp.url("/token"), "--gateway.teams.checkpoint-keys=" + logs.pin());
   }
 
   /** Signs {@code core} in as {@code sub}@acme.test, the browser's part included. */
@@ -284,6 +294,13 @@ final class TeamWorld implements AutoCloseable {
     enrollCertificates.put(key.id(), DeviceCertificates.create(key, idToken(claims), cic).toJson());
     deviceKeys.put(key.id(), key.publicKey());
     members.put("ac_test_" + sub, "test:" + sub);
+    accountOfDevice.put(key.id(), "test:" + sub);
+    addressOfAccount.put("test:" + sub, sub + "@" + hd);
+  }
+
+  /** The hash of the enrollment certificate the service holds for a device. */
+  String enrollHash(String device) {
+    return DeviceCertificates.Certificate.fromJson(enrollCertificates.get(device)).hash();
   }
 
   /** A teammate's request to {@code share}, as the Team Service lists it to the source. */
@@ -340,6 +357,9 @@ final class TeamWorld implements AutoCloseable {
     URI url = URI.create(r.getUrl().toString());
     String target = r.getTarget();
     String method = r.getMethod();
+    if (method.equals("GET") && target.equals("/.well-known/gaterook-teams-keys")) {
+      return logs.keys();
+    }
     if (method.equals("POST") && target.equals("/v1/auth/challenges")) {
       byte[] c = new byte[32];
       random.nextBytes(c);
@@ -496,6 +516,11 @@ final class TeamWorld implements AutoCloseable {
     }
     // Who calls is the account of the device whose key signed the proof, as at the Team Service.
     String caller = accountOfDevice.getOrDefault(proof.jkt(), "test:" + subject);
+    MockResponse logged = logs.handle(method, target, r.getBody() == null ? new byte[0] : r.getBody().toByteArray(),
+        proof.jkt(), caller);
+    if (logged != null) {
+      return logged;
+    }
     if (method.equals("POST") && target.equals("/v1/shares")) {
       JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
       Statements.Statement offer = Statements.verify(body.get("offer").asString(), Statements.Type.OFFER,
@@ -805,6 +830,7 @@ final class TeamWorld implements AutoCloseable {
       ArrayNode list = TeamsJson.MAPPER.createArrayNode();
       list.addObject().put("id", ORG).put("kind", "company").put("name", orgName).put("role", role)
           .put("version", "1");
+      logs.orgs.values().stream().filter(o -> o.state.member(caller)).forEach(o -> list.add(logs.view(o, caller)));
       return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
           .body(list.toString()).build();
     }
