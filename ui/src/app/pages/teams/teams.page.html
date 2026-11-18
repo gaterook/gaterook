@@ -216,7 +216,7 @@
   }
 
   <!-- Everything that waits for the person's decision, from every share and organization, in one place. -->
-  @if (box && (waitingCount() > 0 || unapprovable().length > 0 || brokenOffers().length > 0 || joining().length > 0 || hostAsksElsewhere().length > 0 || !box.complete)) {
+  @if (box && (waitingCount() > 0 || unapprovable().length > 0 || inadmissible().length > 0 || brokenOffers().length > 0 || joining().length > 0 || hostAsksElsewhere().length > 0 || !box.complete)) {
     <section class="gw-section" aria-labelledby="tm-waiting-title">
       <header class="gw-section__header">
         <h2 class="gw-section__title" id="tm-waiting-title">Waiting for you @if (waitingCount() > 0) {<span class="gw-counter gw-counter--attention">{{ waitingCount() }}</span>}</h2>
@@ -324,7 +324,9 @@
             </div>
           </li>
         }
-        @for (j of box.joins; track j.id) {
+        @for (j of admissible(); track j.id) {
+          <!-- Named as the certificate of the computer they asked from names them: the address their identity
+               provider vouches for, which is the one the prompt names and the history will hold. -->
           <li class="gw-alert gw-alert--warning">
             <svg lucideIcon="user-plus" class="gw-icon gw-alert__icon"></svg>
             <div class="gw-alert__content">
@@ -383,6 +385,16 @@
               <p class="gw-alert__body">{{ r.problem }}</p>
             </div>
             <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="deny(r)">Decline<span class="gw-sr-only"> the request for {{ r.title }}</span></button></div>
+          </li>
+        }
+        @for (j of inadmissible(); track j.id) {
+          <li class="gw-alert gw-alert--danger">
+            <svg lucideIcon="user-x" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">A request to join {{ j.orgName }} can't be admitted</p>
+              <p class="gw-alert__body">{{ j.email }} · {{ j.problem }}</p>
+            </div>
+            <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="declineJoin(j)">Decline<span class="gw-sr-only"> the request of {{ j.email }} to join {{ j.orgName }}</span></button></div>
           </li>
         }
         @for (o of brokenOffers(); track o.invitation) {

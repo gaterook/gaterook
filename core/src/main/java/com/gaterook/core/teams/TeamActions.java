@@ -26,8 +26,9 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>The description is made here, from what this home verified itself, never from words the page sent. It comes
  * with {@code confirmed}, a digest of everything the description stands for (the share's terms, the requester's
- * device and address, the designation, the tools to add). Running the action takes that digest back and happens only
- * if the same facts still hold, so what the Team Service or the page changed in between is never what runs.
+ * device and address, the designation, the tools to add, the operation a proposal carries, the certificate of
+ * somebody who asked to join). Running the action takes that digest back and happens only if the same facts still
+ * hold, so what the Team Service or the page changed in between is never what runs.
  */
 @Service
 public class TeamActions {
@@ -75,9 +76,19 @@ public class TeamActions {
    */
   public record Described(String text, String confirmed) {}
 
-  /** The description and the facts an action will be run with. */
+  /**
+   * The description and the facts an action will be run with. {@code facts}: what else the description stands for,
+   * which the digest covers; {@code basis}: what this computer verified to describe it (a proposal, a request to
+   * join), which the action then does as it is.
+   */
   private record Prepared(String text, String device, String address, String designation, String certificate,
-      List<String> tools) {}
+      List<String> tools, ObjectNode facts, Object basis) {
+
+    Prepared(String text, String device, String address, String designation, String certificate,
+        List<String> tools) {
+      this(text, device, address, designation, certificate, tools, null, null);
+    }
+  }
 
   private static final Set<String> KINDS = Set.of("approve-request", "open-window", "resume-share",
       "share-settings", "share-new-tools", "org-create", "org-admit", "org-host", "accept-host", "org-root",
@@ -133,12 +144,12 @@ public class TeamActions {
       case "share-settings" -> shares.update(a.share(), a.approvals(), a.access(), a.updates());
       case "share-new-tools" -> shares.shareNewTools(a.share(), p.tools());
       case "accept-host" -> proxies.accept(a.org(), p.designation());
-      default -> runOrg(a);
+      default -> runOrg(a, p);
     };
   }
 
   /** Runs an organization's action; what it found when it described it is what it does now, or nothing. */
-  private Object runOrg(Action a) {
+  private Object runOrg(Action a, Prepared p) {
     OrgChange c = a.change();
     return switch (a.kind()) {
       case "org-create" -> orgs.create(c.name(), c.orgKind(), Boolean.TRUE.equals(c.recovery()));
@@ -146,7 +157,7 @@ public class TeamActions {
         if ("device".equals(c.what())) {
           orgs.replaceComputer(a.org(), c.member(), c.device());
         } else if ("join".equals(c.what())) {
-          orgs.admit(a.org(), a.request());
+          orgs.admit(a.org(), (Organizations.Admission) p.basis());
         } else {
           orgs.invite(a.org(), c.addresses(), c.team());
         }
@@ -163,7 +174,7 @@ public class TeamActions {
         case "threshold" -> result(orgs.setThreshold(a.org(), c.threshold()));
         case "recovery" -> orgs.replaceRecovery(a.org());
         case "delete" -> result(orgs.delete(a.org()));
-        default -> orgs.signProposal(a.org(), c.proposal());
+        default -> orgs.signProposal(a.org(), (Organizations.Checked) p.basis());
       };
     };
   }
@@ -321,11 +332,15 @@ public class TeamActions {
               List.of());
         }
         if ("join".equals(c.what())) {
-          Organizations.JoinRequest r = orgs.joinRequests(a.org()).stream().filter(j -> j.id().equals(a.request()))
-              .findFirst().orElseThrow(() -> ProblemException.notFound("Nothing to admit", "Nobody waits under "
-                  + "that request."));
-          yield new Prepared("let " + label(r.person().email()) + " join " + name, null, r.person().email(),
-              null, null, List.of());
+          // The person as the certificate that the admission will name says, never as the Team Service lists the
+          // request: the address their identity provider vouches for, their organization, whether that makes them
+          // external, and the computer they asked from.
+          Organizations.Admission r = orgs.admission(a.org(), a.request());
+          ObjectNode facts = TeamsJson.object().put("account", r.identity().accountKey())
+              .put("organization", r.organization()).put("external", r.external());
+          yield new Prepared("let " + label(r.address()) + " join " + name + (r.external() ? " as an external "
+              + "member, from outside its own domains" : ""), r.device(), r.address(), null, r.certificate(),
+              List.of(), facts, r);
         }
         // The addresses as they will be signed: what the prompt shows is what the invitations say.
         List<String> who = c.addresses() == null ? List.of() : c.addresses().stream().map(TeamActions::address)
@@ -388,13 +403,13 @@ public class TeamActions {
           case "delete" -> new Prepared(lead + "delete " + name + " with its teams, and end everything shared in "
               + "it", null, null, null, null, List.of());
           case "sign" -> {
-            Organizations.Proposal p = orgs.proposals(a.org()).stream().filter(x -> x.id().equals(c.proposal()))
-                .findFirst().orElseThrow(() -> ProblemException.notFound("No such proposal", "The proposal is no "
-                    + "longer open."));
-            // The digest covers the very operation this computer will sign: its canonical form.
-            String operation = B64.encode(Hashes.sha256(com.gaterook.teams.protocol.Jcs.bytes(p.payload())));
-            yield new Prepared("sign a change of " + name + " that another admin proposed: " + Organizations.words(org, p),
-                null, null, operation, null, List.of());
+            // What this computer would sign: the operation the proposal's signatures carry, verified against the
+            // history and replayed with them, never how the Team Service lists it. The digest covers the
+            // operation's id, the hash of its very payload.
+            Organizations.Checked p = orgs.proposal(a.org(), c.proposal());
+            yield new Prepared("sign a change of " + name + " that another admin proposed: "
+                + Organizations.words(org, p.proposal()), null, null, null, null, List.of(),
+                TeamsJson.object().put("operation", p.op().id()), p);
           }
           default -> throw ProblemException.unprocessable("Unknown change", "GateRook doesn't know this change.",
               "/change/what");
@@ -472,6 +487,9 @@ public class TeamActions {
         .put("grant", a.grant()).put("duration", a.duration()).put("text", p.text()).put("device", p.device())
         .put("address", p.address()).put("designation", p.designation()).put("certificate", p.certificate());
     p.tools().forEach(facts.putArray("tools")::add);
+    if (p.facts() != null) {
+      facts.set("facts", p.facts());
+    }
     OrgChange c = a.change();
     if (c != null) {
       ObjectNode change = facts.putObject("change");

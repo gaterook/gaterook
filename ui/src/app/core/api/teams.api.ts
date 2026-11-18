@@ -205,13 +205,22 @@ export interface OrgInvitation {
   readonly expiresAt: Iso | null;
 }
 
+/**
+ * A request to join a company, the person as the certificate of the computer they asked from says. `problem`: why it
+ * can't be admitted (that certificate doesn't verify, or the Team Service lists it under another account); such a
+ * request can only be declined.
+ */
 export interface JoinRequest {
   readonly id: string;
   readonly person: OrgPerson;
   readonly createdAt: Iso | null;
+  readonly problem?: string | null;
 }
 
-/** A change to an organization's admins that waits for more signatures. `signers`: the computers that signed. */
+/**
+ * A change to an organization's admins that waits for more signatures, as this computer verified it: `op` and
+ * `payload` are what its signatures carry, `signers` the computers that signed.
+ */
 export interface OrgProposal {
   readonly id: string;
   readonly org: string;
@@ -341,14 +350,18 @@ export interface NewShare {
   readonly expiresAt: Iso | null;
 }
 
-/** Someone asking to join an organization the person administers. */
+/**
+ * Someone asking to join an organization the person administers, as the certificate of the computer they asked from
+ * says: `email` is the address it vouches for. `problem`: why the request can't be admitted; it can only be declined.
+ */
 export interface InboxJoin {
   readonly id: string;
   readonly org: string;
   readonly orgName: string;
-  readonly name: string;
+  readonly name: string | null;
   readonly email: string;
   readonly at: Iso | null;
+  readonly problem?: string | null;
 }
 
 /** An admin asking this computer to be a host (or a relay) of an organization. It names this very computer. */

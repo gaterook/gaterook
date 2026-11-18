@@ -1995,6 +1995,24 @@ describe('organizations as signed histories', () => {
     expect(calls).toEqual(['deny-join jr_abcdefgh']);
   });
 
+  it('a request to join that can’t be admitted says why and can only be declined; it isn’t counted', async () => {
+    world.inbox = inbox({ joins: [
+      { id: 'jr_abcdefgh', org: ACME, orgName: 'Acme', name: 'Sam Lee', email: sam.email, at: null, problem: null },
+      { id: 'jr_mallory0', org: ACME, orgName: 'Acme', name: null, email: 'mallory@acme.example', at: null,
+        problem: 'GateRook Teams lists this request under another account than the one mallory@acme.example signed in with on the computer that asked. Ask them to ask again.' },
+    ], count: 1 });
+    const el = await render();
+    const items = Array.from(waiting(el).querySelectorAll('li')).map((li) => flat(li.querySelector('.gw-alert__title')));
+    expect(items).toEqual(['Sam Lee asks to join Acme', 'A request to join Acme can\'t be admitted']);
+    const strange = Array.from(waiting(el).querySelectorAll('li')).find((li) => flat(li).includes('can\'t be admitted'))!;
+    expect(flat(strange.querySelector('.gw-alert__body'))).toBe('mallory@acme.example · GateRook Teams lists this request under another account than the one mallory@acme.example signed in with on the computer that asked. Ask them to ask again.');
+    expect(Array.from(strange.querySelectorAll('button')).map((b) => flat(b).split(' ')[0])).toEqual(['Decline']);
+    button(strange, 'Decline').click();
+    await settle();
+    expect(calls).toEqual(['deny-join jr_mallory0']);
+    expect(actions).toEqual([]);
+  });
+
   it('a request says when approving also makes the person a member, or adds them to the share’s team', async () => {
     world.inbox = inbox({ requests: [
       { ...request, joinsOrg: 'Acme', joinsTeam: 'Platform' },

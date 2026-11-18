@@ -720,6 +720,10 @@ export class TeamsPage {
   protected readonly approvable = computed(() => (this.inbox()?.requests ?? []).filter((r) => !r.problem));
   /** Requests that don't verify or weren't invited: they can only be declined, and come last. */
   protected readonly unapprovable = computed(() => (this.inbox()?.requests ?? []).filter((r) => !!r.problem));
+  /** People asking to join whom an admin can let in, as their computer's certificate names them. */
+  protected readonly admissible = computed(() => (this.inbox()?.joins ?? []).filter((j) => !j.problem));
+  /** Requests to join that can't be admitted (the certificate doesn't verify, or is listed for someone else). */
+  protected readonly inadmissible = computed(() => (this.inbox()?.joins ?? []).filter((j) => !!j.problem));
   protected readonly waitingCount = computed(() => this.teams.waiting());
   protected readonly liveShares = computed(() => this.shares().filter((s) => s.state !== 'revoked'));
   protected readonly endedShares = computed(() => this.shares().filter((s) => s.state === 'revoked'));

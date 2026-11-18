@@ -12,12 +12,16 @@ import com.gaterook.teams.protocol.Cic;
 import com.gaterook.teams.protocol.DeviceCertificates;
 import com.gaterook.teams.protocol.EcKeys;
 import com.gaterook.teams.protocol.Hashes;
+import com.gaterook.teams.protocol.Jcs;
 import com.gaterook.teams.protocol.OrgEntry;
+import com.gaterook.teams.protocol.OrgLog;
 import com.gaterook.teams.protocol.OrgOperation;
 import com.gaterook.teams.protocol.OrgOperation.Op;
 import com.gaterook.teams.protocol.OrgRecovery;
 import com.gaterook.teams.protocol.OrgRoots;
+import com.gaterook.teams.protocol.OrgSigner;
 import com.gaterook.teams.protocol.OrgState;
+import com.gaterook.teams.protocol.OrgText;
 import com.gaterook.teams.protocol.ProtocolException;
 import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.teams.protocol.VerifiedIdentity;
@@ -30,7 +34,9 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -151,12 +157,38 @@ public class Organizations {
   public record Invitation(String id, String org, String orgName, String kind, String role, String invitedBy,
       Instant expiresAt) {}
 
-  /** A request to join a company, for its admins. */
-  public record JoinRequest(String id, Person person, Instant createdAt) {}
+  /**
+   * A request to join a company, for its admins: the person as the certificate of the computer they asked from says,
+   * verified with their identity provider's keys. {@code problem}: why it can't be admitted (the certificate doesn't
+   * verify, or the Team Service lists it under another account than the certificate's); such a request can only be
+   * declined.
+   */
+  public record JoinRequest(String id, Person person, Instant createdAt, String problem) {}
 
-  /** A root operation that waits for more signatures. */
+  /**
+   * A root operation that waits for more signatures, as this computer verified it: {@code op} and {@code payload}
+   * are the operation its signatures carry, {@code signers} the computers of the root set that signed it.
+   */
   public record Proposal(String id, String org, String op, JsonNode payload, List<String> signers, int needed,
       String state, Instant expiresAt, boolean signedHere) {}
+
+  /**
+   * A proposal as this computer verified it (docs/teams.md §11): the operation its first signature carries, which a
+   * computer of the root set signed, and every signature collected so far, each over that very operation by another
+   * computer of the root set. {@code listedOtherwise}: how the Team Service's listing of it disagrees with its
+   * signatures, or {@code null}; a proposal listed otherwise is never signed here.
+   */
+  record Checked(Proposal proposal, OrgOperation.Parsed op, List<String> signatures, String listedOtherwise) {}
+
+  /**
+   * Somebody who waits to be admitted, as the certificate of the computer they asked from says, verified with their
+   * identity provider's keys: their account, the address it vouches for, the Workspace domain or Entra tenant it
+   * names, whether that makes them external to the company, and that computer. This is what the {@code member.add}
+   * names. {@code listedOtherwise}: why the Team Service's listing of the request disagrees with the certificate, or
+   * {@code null}; nobody is admitted on a request listed otherwise.
+   */
+  record Admission(String id, VerifiedIdentity identity, String address, String organization, boolean external,
+      String device, ECPublicKey key, String certificate, String listedOtherwise) {}
 
   /** One entry of the organization's history, as this home verified it. */
   public record HistoryEntry(long seq, Instant at, String op, List<String> signedBy, JsonNode fields) {}
@@ -858,16 +890,39 @@ public class Organizations {
         TeamsJson.object()));
   }
 
+  /**
+   * The requests to join a company, each person as the certificate of the computer they asked from says: the address
+   * and organization an admission would name. The Team Service's display name is shown only for a request it lists
+   * under that very account; one whose certificate doesn't verify, or that it lists under another account, carries
+   * the reason it can't be admitted.
+   */
   public List<JoinRequest> joinRequests(String org) {
     String id = Teams.segment(org);
+    OrgLogs.Followed f = read(id);
+    OrgState s = f != null && f.trusted() ? f.state() : null;
     List<JoinRequest> out = new ArrayList<>();
     for (JsonNode a : admissions(id)) {
-      if ("request".equals(text(a, "kind"))) {
-        String key = text(a.path("account"), "accountKey");
-        out.add(new JoinRequest(text(a, "id"), new Person(memberId(key), text(a.path("account"), "name"),
-            text(a.path("account"), "email"), text(a.path("account"), "organization"),
-            text(a.path("account"), "provider")), time(a, "at")));
+      if (!"request".equals(text(a, "kind"))) {
+        continue;
       }
+      JsonNode listed = a.path("account");
+      Person person;
+      String problem;
+      try {
+        if (s == null) {
+          throw ProblemException.conflict("Check the company code first", "This computer hasn't verified the "
+              + "history of this organization.");
+        }
+        Admission who = admission(s, a, null);
+        problem = who.listedOtherwise();
+        person = new Person(memberId(who.identity().accountKey()), problem == null ? text(listed, "name") : null,
+            who.address(), who.organization(), who.identity().provider());
+      } catch (ProblemException e) {
+        problem = e.getMessage();
+        person = new Person(memberId(text(listed, "accountKey")), text(listed, "name"), text(listed, "email"),
+            text(listed, "organization"), text(listed, "provider"));
+      }
+      out.add(new JoinRequest(text(a, "id"), person, time(a, "at"), problem));
     }
     return out;
   }
@@ -922,19 +977,30 @@ public class Organizations {
   }
 
   /**
-   * Admits somebody who asked to join ({@code kind} {@code request}), as a confirmed action: this admin's device
-   * verifies the certificate of the computer they asked from and signs the {@code member.add} that names it.
+   * Somebody who asked to join ({@code kind} {@code request}), as the certificate of the computer they asked from
+   * says: what a confirmed action describes, and then admits.
+   *
+   * @throws ProblemException 404 when nobody waits under that request, 409 when the certificate doesn't verify
    */
-  public void admit(String org, String request) {
+  Admission admission(String org, String request) {
     String id = Teams.segment(org);
     OrgState s = state(id);
     for (JsonNode a : admissions(id)) {
       if ("request".equals(text(a, "kind")) && text(a, "id").equals(request)) {
-        admit(id, s, a, "request", request, null);
-        return;
+        return admission(s, a, null);
       }
     }
     throw ProblemException.notFound("Nothing to admit", "Nobody waits under that request.");
+  }
+
+  /**
+   * Admits somebody who asked to join, as a confirmed action: this admin's device signs the {@code member.add} that
+   * names them as {@code who} describes them, their certificate's account, address, organization and computer. A
+   * request the Team Service lists under another account than the certificate's admits nobody.
+   */
+  void admit(String org, Admission who) {
+    String id = Teams.segment(org);
+    admit(id, state(id), who, "request", who.id(), null);
   }
 
   /**
@@ -962,7 +1028,7 @@ public class Organizations {
         continue;
       }
       try {
-        admit(id, s, a, "invite", invitation.id(), invitation);
+        admit(id, s, admission(s, a, invitation), "invite", invitation.id(), invitation);
         admitted++;
       } catch (RuntimeException e) {
         log.info("An accepted invitation to {} wasn't completed: {}", id, e.getMessage());
@@ -987,12 +1053,12 @@ public class Organizations {
   }
 
   /**
-   * Signs the {@code member.add} of one admission: the certificate of the computer the person asked from verifies
-   * with their identity provider's keys, is that computer's, and vouches for the address; for an invitation, the
-   * invited address, and an internal invitation admits only somebody of the company's own domain or tenant.
+   * One admission as the certificate of the computer the person asked from says: it verifies with their identity
+   * provider's keys, is that computer's, and vouches for the address, which for an invitation is the invited one.
+   * Whether they are the company's own is what the certificate says against the company's sources. The Team
+   * Service's listing names the account it holds the request for: one that isn't the certificate's is noted.
    */
-  private void admit(String org, OrgState s, JsonNode admission, String way, String id,
-      OrgState.Invitation invitation) {
+  private Admission admission(OrgState s, JsonNode admission, OrgState.Invitation invitation) {
     String device = text(admission, "device");
     TeamPins.Pinned who;
     try {
@@ -1011,27 +1077,42 @@ public class Organizations {
     if (address == null || !identity.vouchesFor(address)) {
       throw ProblemException.conflict("Can't verify", "Their identity provider doesn't vouch for that address.");
     }
-    // Whether somebody is the company's own is what their certificate says against the company's sources, and the
-    // admission carries the organization the certificate names so that every reader of the history checks it.
-    String organization = identity.ownOrganization() == null ? null
-        : com.gaterook.teams.protocol.OrgText.lowerAscii(identity.ownOrganization());
+    // The admission carries the organization the certificate names, so that every reader of the history checks it.
+    String organization = identity.ownOrganization() == null ? null : OrgText.lowerAscii(identity.ownOrganization());
     boolean internal = s.company() && organization != null && s.sources().contains(
         new OrgState.Source(identity.provider(), organization));
-    boolean external = s.company() && !internal;
-    if (external && invitation != null && !invitation.external()) {
-      throw ProblemException.conflict("Outside the company", address + " isn't of the company's own domains. "
+    String normalized = Addresses.normalize(address);
+    String listed = text(admission.path("account"), "accountKey");
+    String otherwise = listed.equals(identity.accountKey()) ? null : "GateRook Teams lists this request under "
+        + "another account than the one " + normalized + " signed in with on the computer that asked. Ask them to "
+        + "ask again.";
+    return new Admission(text(admission, "id"), identity, normalized, organization, s.company() && !internal,
+        who.deviceId(), who.key(), who.certificateHash(), otherwise);
+  }
+
+  /**
+   * Signs the {@code member.add} of one admission as {@code who} describes it. An internal invitation admits only
+   * somebody of the company's own domain or tenant, and somebody external only a company that admits external
+   * members.
+   */
+  private void admit(String org, OrgState s, Admission who, String way, String id, OrgState.Invitation invitation) {
+    if (who.listedOtherwise() != null) {
+      throw ProblemException.conflict("Can't verify", who.listedOtherwise());
+    }
+    if (who.external() && invitation != null && !invitation.external()) {
+      throw ProblemException.conflict("Outside the company", who.address() + " isn't of the company's own domains. "
           + "Invite them as an external member.");
     }
-    if (external && !s.allowExternal()) {
-      throw ProblemException.conflict("Outside the company", address + " isn't of the company's own domains, and "
-          + s.name() + " admits no external members.");
+    if (who.external() && !s.allowExternal()) {
+      throw ProblemException.conflict("Outside the company", who.address() + " isn't of the company's own domains, "
+          + "and " + s.name() + " admits no external members.");
     }
-    ObjectNode f = TeamsJson.object().put("address", Addresses.normalize(address)).put("external", external)
-        .put("certificate", who.certificateHash()).put(way, id);
-    if (organization != null) {
-      f.put("organization", organization);
+    ObjectNode f = TeamsJson.object().put("address", who.address()).put("external", who.external())
+        .put("certificate", who.certificate()).put(way, id);
+    if (who.organization() != null) {
+      f.put("organization", who.organization());
     }
-    f.set("account", OrgOperation.account(identity.provider(), identity.accountKey()));
+    f.set("account", OrgOperation.account(who.identity().provider(), who.identity().accountKey()));
     f.set("device", OrgOperation.device(who.key()));
     append(org, Op.MEMBER_ADD, f);
   }
@@ -1200,11 +1281,156 @@ public class Organizations {
     }
   }
 
-  /** The root operations that wait for signatures, for admins. */
+  /**
+   * The root operations that wait for signatures, for admins, each as this computer verified it ({@link Checked}):
+   * one whose signatures don't verify against the history, or that the Team Service lists otherwise than they say,
+   * is left out.
+   */
   public List<Proposal> proposals(String org) {
+    String id = Teams.segment(org);
+    OrgLogs.Followed f = read(id);
+    if (f == null || !f.trusted()) {
+      return List.of();
+    }
     String device = deviceId();
-    return each(Teams.service(() -> accounts.call("GET", "/v1/orgs/" + Teams.segment(org) + "/proposals", null)),
-        p -> proposal(p, device));
+    List<Proposal> out = new ArrayList<>();
+    for (JsonNode p : each(Teams.service(() -> accounts.call("GET", "/v1/orgs/" + id + "/proposals", null)),
+        n -> n)) {
+      try {
+        Checked c = check(f.state(), id, p, device);
+        if (c.listedOtherwise() == null) {
+          out.add(c.proposal());
+        } else {
+          log.info("A proposal of {} is listed otherwise than its signatures say: {}", id, c.listedOtherwise());
+        }
+      } catch (ProblemException e) {
+        log.info("A proposal of {} doesn't verify: {}", id, e.getMessage());
+      }
+    }
+    return out;
+  }
+
+  /**
+   * A proposal this computer may sign, as it verified it now ({@link Checked}): what a confirmed action describes,
+   * and then signs. The operation, with the signatures it has and this computer's, applies to the newest history
+   * this computer can read as the entry that carries it, or would once the rest of the admins it needs signed.
+   *
+   * @throws ProblemException 404 when the proposal is no longer open, 409 when it doesn't verify, this computer signed
+   *                          it already, or it wouldn't apply
+   */
+  Checked proposal(String org, String proposal) {
+    String id = Teams.segment(org);
+    OrgState s = state(id);
+    Checked c = check(s, id, find(id, proposal), deviceId());
+    if (c.proposal().signedHere()) {
+      throw ProblemException.conflict("Signed already", "This computer signed this proposal already.");
+    }
+    dryRun(s, c.op(), with(c.signatures(), OrgOperation.sign(OrgSigner.of(accounts.key()), c.op().payload())));
+    return c;
+  }
+
+  /**
+   * Verifies a proposal the Team Service lists against the history this computer verified: its first signature is
+   * of a root operation of this organization, by a computer the root set names, and verifies with the key the
+   * history holds for it; every other one is over the very same operation, by another computer of the root set, and
+   * verifies the same way. What the proposal is, is what these signatures say; how the service lists it besides
+   * ({@code payload}, {@code op}, {@code opId}, {@code signers}) is only compared with that.
+   */
+  private static Checked check(OrgState s, String org, JsonNode p, String device) {
+    JsonNode list = p.path("signatures");
+    if (!list.isArray() || list.isEmpty() || list.size() > OrgEntry.MAX_SIGNATURES) {
+      throw ProblemException.conflict("Can't verify", "The proposal carries no operation this version reads.");
+    }
+    List<OrgOperation.Signed> signed = new ArrayList<>();
+    for (JsonNode jws : list) {
+      try {
+        signed.add(OrgOperation.parse(jws.isString() ? jws.stringValue() : ""));
+      } catch (ProtocolException e) {
+        throw ProblemException.conflict("Can't verify", "The proposal carries no operation this version reads.");
+      }
+    }
+    OrgOperation.Parsed op = signed.getFirst().op();
+    if (!op.op().root() || !org.equals(op.org())) {
+      throw ProblemException.conflict("Can't verify", "The proposal is no change of this organization's admins.");
+    }
+    List<String> signers = new ArrayList<>();
+    List<String> signatures = new ArrayList<>();
+    Set<String> seen = new HashSet<>();
+    for (OrgOperation.Signed x : signed) {
+      OrgState.Signer root = s.roots().get(x.signer());
+      boolean first = signers.isEmpty();
+      if (root == null || !x.verifies(root.key()) || !seen.add(x.signer())
+          || !Arrays.equals(x.op().bytes(), op.bytes())) {
+        throw ProblemException.conflict("Can't verify", first ? "The proposal isn't signed by an admin of "
+            + s.name() + "." : "A signature of the proposal isn't an admin's of the very same change.");
+      }
+      signers.add(x.signer());
+      signatures.add(x.jws());
+    }
+    List<String> listedSigners = new ArrayList<>();
+    p.path("signers").forEach(x -> listedSigners.add(x.asString("")));
+    String otherwise = null;
+    if (!text(p, "opId").equals(op.id())) {
+      otherwise = "its operation's id";
+    } else if (!text(p, "op").equals(op.op().wire())) {
+      otherwise = "its operation";
+    } else if (!canonical(p.get("payload"), op.bytes())) {
+      otherwise = "what its operation changes";
+    } else if (!listedSigners.equals(signers)) {
+      otherwise = "who signed it";
+    }
+    Proposal view = new Proposal(text(p, "id"), org, op.op().wire(), op.payload().deepCopy(), List.copyOf(signers),
+        s.k(), text(p, "state"), op.expiresAt(), device != null && signers.contains(device));
+    return new Checked(view, op, List.copyOf(signatures), otherwise);
+  }
+
+  /** Whether {@code listed} is the very payload {@code bytes}, in its canonical form. */
+  private static boolean canonical(JsonNode listed, byte[] bytes) {
+    try {
+      return listed != null && listed.isObject() && Arrays.equals(Jcs.bytes(listed), bytes);
+    } catch (ProtocolException e) {
+      return false;
+    }
+  }
+
+  /**
+   * Replays the operation, carried by {@code signatures}, against {@code s} as the entry the Team Service would
+   * append next (docs/teams.md §11), and refuses when it wouldn't apply. While the signatures are fewer than the
+   * organization asks for, every other rule is checked against a copy of the state whose threshold they meet; the
+   * threshold is then chosen so that a change of it alone still counts as a change, which is checked against the
+   * threshold in force.
+   */
+  private void dryRun(OrgState s, OrgOperation.Parsed op, List<String> signatures) {
+    OrgState against = s;
+    int n = signatures.size();
+    if (n < s.k()) {
+      boolean thresholdOnly = op.op() == Op.ROOT_CHANGE && op.get("add").isEmpty() && op.get("remove").isEmpty();
+      int k = op.op() == Op.ROOT_CHANGE ? op.get("k").intValue() : 0;
+      if (thresholdOnly && k == s.k()) {
+        throw ProblemException.conflict("Can't be done", "The change changes nothing.");
+      }
+      ObjectNode copy = s.toJson();
+      copy.put("k", thresholdOnly && k == n ? n - 1 : n);
+      try {
+        against = OrgState.fromJson(copy);
+      } catch (ProtocolException e) {
+        throw ProblemException.conflict("Can't verify", "The proposal couldn't be checked against the organization's "
+            + "history.");
+      }
+    }
+    Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+    try {
+      OrgLog.apply(against, new OrgEntry(s.seq() + 1, s.head(), now.isBefore(s.headAt()) ? s.headAt() : now,
+          signatures));
+    } catch (OrgLog.Refused r) {
+      throw OrgLogs.refusal(r.refusal());
+    }
+  }
+
+  private static List<String> with(List<String> list, String one) {
+    List<String> out = new ArrayList<>(list);
+    out.add(one);
+    return out;
   }
 
   /**
@@ -1247,31 +1473,28 @@ public class Organizations {
         .orElse(null);
   }
 
-  /**
-   * Adds this device's signature to a proposal, as a confirmed action. The operation is the one the proposal
-   * carries: this device signs the very same payload, after it replayed it here.
-   */
+  /** Signs a proposal the Team Service lists now, as {@link #signProposal(String, Checked)} does. */
   public Proposal signProposal(String org, String proposal) {
+    return signProposal(org, proposal(org, proposal));
+  }
+
+  /**
+   * Adds this device's signature to a proposal, as a confirmed action that described {@code c}: this device signs
+   * the operation its signatures carry, as this computer verified it, once its replay with them and this signature
+   * applies to the newest history this computer can read. A proposal the Team Service lists otherwise than its
+   * signatures say is signed by nobody here.
+   */
+  Proposal signProposal(String org, Checked c) {
     String id = Teams.segment(org);
+    if (c.listedOtherwise() != null) {
+      throw ProblemException.conflict("Can't verify", "GateRook Teams lists this proposal otherwise than its "
+          + "signatures say (" + c.listedOtherwise() + "). Nothing was signed.");
+    }
     OrgState s = state(id);
-    JsonNode p = find(id, proposal);
-    String first = p.path("signatures").path(0).asString("");
-    OrgOperation.Signed signed;
-    try {
-      signed = OrgOperation.parse(first);
-    } catch (ProtocolException e) {
-      throw ProblemException.conflict("Can't verify", "The proposal carries no operation this version reads.");
-    }
-    if (!signed.op().op().root() || !id.equals(signed.op().org())) {
-      throw ProblemException.conflict("Can't verify", "The proposal is no change of this organization's admins.");
-    }
-    OrgState.Signer proposer = s.roots().get(signed.signer());
-    if (proposer == null || !signed.verifies(proposer.key())) {
-      throw ProblemException.conflict("Can't verify", "The proposal isn't signed by an admin of " + s.name() + ".");
-    }
-    String mine = OrgOperation.sign(com.gaterook.teams.protocol.OrgSigner.of(accounts.key()), signed.op().payload());
+    String mine = OrgOperation.sign(OrgSigner.of(accounts.key()), c.op().payload());
+    dryRun(s, c.op(), with(c.signatures(), mine));
     JsonNode after = Teams.service(() -> accounts.call("POST", "/v1/orgs/" + id + "/proposals/"
-        + Teams.segment(proposal) + "/signatures", TeamsJson.object().put("op", mine)));
+        + Teams.segment(c.proposal().id()) + "/signatures", TeamsJson.object().put("op", mine)));
     readAfter(id);
     return proposal(after, deviceId());
   }
