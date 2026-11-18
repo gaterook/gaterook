@@ -112,7 +112,6 @@ public class PeerSessions implements DisposableBean {
     return s;
   }
 
-  /** Closes every session of {@code grantId}: its grant ended, or can't act right now. */
   /**
    * Tells the open sessions of {@code grantId} that what its share offers is now at {@code version}: each recipient
    * fetches the catalog again at once (docs/teams.md §6).
@@ -129,6 +128,7 @@ public class PeerSessions implements DisposableBean {
     }
   }
 
+  /** Closes every session of {@code grantId}: its grant ended, or can't act right now. */
   public void closeAll(String grantId, String reason) {
     List<PeerSession> sessions = byGrant.remove(grantId);
     if (sessions != null) {
