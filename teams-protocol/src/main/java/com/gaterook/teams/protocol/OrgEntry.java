@@ -31,6 +31,9 @@ public record OrgEntry(long seq, String prev, Instant at, List<String> op) {
   /** The largest entry, in canonical JSON. */
   public static final int MAX_BYTES = MAX_SIGNATURES * (OrgOperation.MAX_CHARS + 8) + 512;
 
+  /** The last second a time of four-digit years names: 9999-12-31T23:59:59Z. */
+  private static final long LAST_SECOND = 253_402_300_799L;
+
   private static final Set<String> MEMBERS = Set.of("seq", "prev", "at", "op");
   private static final Set<String> GENESIS_MEMBERS = Set.of("seq", "at", "op");
   private static final Pattern TIME = Pattern.compile("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z");
@@ -44,6 +47,10 @@ public record OrgEntry(long seq, String prev, Instant at, List<String> op) {
     }
     if (at == null || at.getNano() != 0) {
       throw new IllegalArgumentException("An entry's time is a whole second");
+    }
+    if (at.getEpochSecond() < 0 || at.getEpochSecond() > LAST_SECOND) {
+      // What an entry is made with can be written and read back: a time has one spelling, of four-digit years.
+      throw new IllegalArgumentException("An entry's time is between 1970 and 9999");
     }
     if (op == null || op.isEmpty() || op.size() > MAX_SIGNATURES) {
       throw new IllegalArgumentException("An entry carries one to " + MAX_SIGNATURES + " signatures");

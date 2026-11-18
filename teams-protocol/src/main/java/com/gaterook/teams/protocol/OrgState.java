@@ -20,8 +20,13 @@ import tools.jackson.databind.node.ObjectNode;
  * roles, clients from the rest. A state is immutable; {@link OrgLog} makes the next one from it and an entry.
  *
  * <p>The state also holds every key that may sign the next operation ({@link #attested}): the root signers, the device
- * each member was admitted from, and the computer of each host designation. A device id is attested for one account
- * at a time.
+ * each member was admitted from or that took its place, and the computer of each host designation until the
+ * designation's end. A device id is attested for one account at a time, and one key is one signer.
+ *
+ * <p>Beside what the organization is, the state keeps what the order of entries needs: the operations that may still
+ * be appended a second time (those whose end hasn't passed), the position of the last change of the root set, and
+ * for each account the position of the last entry that took something from it, so that nothing signed before a
+ * removal undoes it.
  */
 public final class OrgState {
 
@@ -46,12 +51,19 @@ public final class OrgState {
   public record Source(String provider, String value) {}
 
   /**
-   * A member: the account, the address, the device they were admitted from with its key, and the certificate of that
-   * device the admitting signer verified; whether they are external; and how and when they were admitted
+   * A member: the account, the address, the Workspace domain or Entra tenant their certificate named ({@code null}
+   * for none), the device they were admitted from (or the one an admin put in its place) with its key, and the
+   * certificate of that device the signer verified; whether they are external; and how and when they were admitted
    * ({@code create}, {@code invite}, {@code request} or {@code offer}, by the operation {@code by}).
    */
-  public record Member(OrgOperation.Account account, String address, boolean external, String device,
-      ECPublicKey key, String certificate, String how, String by, Instant since) {}
+  public record Member(OrgOperation.Account account, String address, boolean external, String organization,
+      String device, ECPublicKey key, String certificate, String how, String by, Instant since) {
+
+    /** The same member on another computer: what {@code member.device} leaves. */
+    Member on(String device, ECPublicKey key, String certificate) {
+      return new Member(account, address, external, organization, device, key, certificate, how, by, since);
+    }
+  }
 
   /** A team: its name, policy and members by account key, each {@code member} or {@code admin}. */
   public record Team(String id, String name, ObjectNode policy, int policyVersion, Map<String, String> members) {
@@ -87,6 +99,11 @@ public final class OrgState {
     /** The device that holds the role: the designated one, once it accepted; {@code null} before. */
     public String holder() {
       return accepted() ? device : null;
+    }
+
+    /** Whether the designation hasn't ended at {@code now}: until then it attests its computer. */
+    public boolean stands(Instant now) {
+      return now.isBefore(until);
     }
 
     /** Whether the role was accepted and hasn't ended at {@code now}. */
@@ -155,7 +172,9 @@ public final class OrgState {
   private final Set<String> teamIds;
   private final Map<String, HostRole> hosts;
   private final Map<String, Invitation> invitations;
-  private final Set<String> applied;
+  private final Map<String, Long> applied;
+  private final Map<String, Long> taken;
+  private final long rootChangedAt;
   private final long seq;
   private final String head;
   private final Instant headAt;
@@ -179,7 +198,9 @@ public final class OrgState {
     this.teamIds = Collections.unmodifiableSet(new LinkedHashSet<>(b.teamIds));
     this.hosts = Collections.unmodifiableMap(new LinkedHashMap<>(b.hosts));
     this.invitations = Collections.unmodifiableMap(new LinkedHashMap<>(b.invitations));
-    this.applied = Collections.unmodifiableSet(new LinkedHashSet<>(b.applied));
+    this.applied = Collections.unmodifiableMap(new LinkedHashMap<>(b.applied));
+    this.taken = Collections.unmodifiableMap(new LinkedHashMap<>(b.taken));
+    this.rootChangedAt = b.rootChangedAt;
     this.seq = b.seq;
     this.head = b.head;
     this.headAt = b.headAt;
@@ -261,9 +282,27 @@ public final class OrgState {
     return invitations;
   }
 
-  /** Whether an operation with this id was applied. */
+  /**
+   * Whether an operation with this id was applied and could still be appended again. An operation whose end is
+   * before the head's time is forgotten: no later entry can carry it, since time never goes back.
+   */
   public boolean applied(String opId) {
-    return applied.contains(opId);
+    return applied.containsKey(opId);
+  }
+
+  /**
+   * The position of the last entry that took something from the account (its removal from the organization, from a
+   * team or from the root set, the end or replacement of its host designation, the replacement of its computer), or
+   * -1. An operation that gives the account something applies only when it was signed at or after that position.
+   */
+  public long takenAt(String accountKey) {
+    Long at = taken.get(accountKey);
+    return at == null ? -1 : at;
+  }
+
+  /** The position of the last entry that changed the root set: a root operation signed before it doesn't apply. */
+  public long rootChangedAt() {
+    return rootChangedAt;
   }
 
   /** Whether a team with this id was ever made. */
@@ -369,11 +408,12 @@ public final class OrgState {
   }
 
   /**
-   * The device the log attests under this id, with the account it signs for (docs/teams.md §6): a device of the root
-   * set, the device a member was admitted from, or the computer of an account's host designation while the
-   * designation stands. Nothing else signs an operation, and nothing outside the log adds to it.
+   * The device the log attests under this id at {@code at}, with the account it signs for (docs/teams.md §11): a
+   * device of the root set, the device a member was admitted from or that an admin put in its place, or the computer
+   * of an account's host designation until the designation's end. Nothing else signs an operation, and nothing
+   * outside the log adds to it.
    */
-  public Optional<Attested> attested(String deviceId) {
+  public Optional<Attested> attested(String deviceId, Instant at) {
     Signer root = roots.get(deviceId);
     if (root != null && !root.recovery()) {
       return Optional.of(new Attested(deviceId, root.account().key(), root.key()));
@@ -384,7 +424,7 @@ public final class OrgState {
       }
     }
     for (HostRole r : hosts.values()) {
-      if (r.device().equals(deviceId)) {
+      if (r.device().equals(deviceId) && r.stands(at)) {
         return Optional.of(new Attested(deviceId, r.account(), r.key()));
       }
     }
@@ -392,10 +432,11 @@ public final class OrgState {
   }
 
   /**
-   * The devices the log attests for the account, by device id: the one it was admitted from, its devices in the root
-   * set, and the computer of its host designation. A member's own operations are signed by one of them.
+   * The devices the log attests for the account at {@code at}, by device id: the one it was admitted from, its
+   * devices in the root set, and the computer of its host designation until the designation's end. A member's own
+   * operations are signed by one of them.
    */
-  public Map<String, ECPublicKey> devices(String accountKey) {
+  public Map<String, ECPublicKey> devices(String accountKey, Instant at) {
     Map<String, ECPublicKey> out = new LinkedHashMap<>();
     Member m = members.get(accountKey);
     if (m != null) {
@@ -405,10 +446,15 @@ public final class OrgState {
       out.putIfAbsent(s.id(), s.key());
     }
     HostRole r = hosts.get(accountKey);
-    if (r != null) {
+    if (r != null && r.stands(at)) {
       out.putIfAbsent(r.device(), r.key());
     }
     return Collections.unmodifiableMap(out);
+  }
+
+  /** Whether {@code thumbprint} is the thumbprint of a key in the root set, a device's or the recovery key's. */
+  public boolean rootKey(String thumbprint) {
+    return roots.values().stream().anyMatch(s -> EcKeys.thumbprint(s.key()).equals(thumbprint));
   }
 
   /**
@@ -436,6 +482,7 @@ public final class OrgState {
       e.set("account", x.account().toJson());
       e.put("address", x.address());
       e.put("external", x.external());
+      e.put("organization", x.organization());
       e.set("device", OrgOperation.device(x.key()));
       e.put("certificate", x.certificate());
       e.put("how", x.how());
@@ -480,8 +527,11 @@ public final class OrgState {
       e.put("by", x.by());
       e.put("at", OrgEntry.formatTime(x.at()));
     });
-    ArrayNode ops = o.putArray("applied");
-    applied.forEach(ops::add);
+    ObjectNode ops = o.putObject("applied");
+    applied.forEach(ops::put);
+    ObjectNode took = o.putObject("taken");
+    taken.forEach(took::put);
+    o.put("rootChangedAt", rootChangedAt);
     o.put("seq", seq);
     o.put("head", head);
     o.put("headAt", OrgEntry.formatTime(headAt));
@@ -528,7 +578,9 @@ public final class OrgState {
     final Set<String> teamIds = new LinkedHashSet<>();
     final Map<String, HostRole> hosts = new LinkedHashMap<>();
     final Map<String, Invitation> invitations = new LinkedHashMap<>();
-    final Set<String> applied = new LinkedHashSet<>();
+    final Map<String, Long> applied = new LinkedHashMap<>();
+    final Map<String, Long> taken = new LinkedHashMap<>();
+    long rootChangedAt;
     long seq = -1;
     String head;
     Instant headAt;
@@ -554,7 +606,9 @@ public final class OrgState {
       teamIds.addAll(s.teamIds);
       hosts.putAll(s.hosts);
       invitations.putAll(s.invitations);
-      applied.addAll(s.applied);
+      applied.putAll(s.applied);
+      taken.putAll(s.taken);
+      rootChangedAt = s.rootChangedAt;
       seq = s.seq;
       head = s.head;
       headAt = s.headAt;

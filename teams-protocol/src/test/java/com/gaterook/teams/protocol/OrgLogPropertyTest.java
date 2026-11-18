@@ -26,7 +26,8 @@ import tools.jackson.databind.node.ObjectNode;
 class OrgLogPropertyTest {
 
   private static final Op[] OPS = {Op.ROOT_CHANGE, Op.ORG_UPDATE, Op.SOURCE_ADD, Op.SOURCE_REMOVE, Op.POLICY_SET,
-      Op.MEMBER_INVITE, Op.MEMBER_UNINVITE, Op.MEMBER_ADD, Op.MEMBER_REMOVE, Op.TEAM_CREATE, Op.TEAM_UPDATE,
+      Op.MEMBER_INVITE, Op.MEMBER_UNINVITE, Op.MEMBER_ADD, Op.MEMBER_REMOVE, Op.MEMBER_DEVICE, Op.TEAM_CREATE,
+      Op.TEAM_UPDATE,
       Op.TEAM_DELETE, Op.TEAM_ADD, Op.TEAM_REMOVE, Op.HOST_DESIGNATE, Op.HOST_ACCEPT, Op.HOST_END};
   private static final String[] TEAMS = {"tm_platform_01", "tm_data_team_02", "tm_mobile_t_03"};
   private static final String[] DOMAINS = {"acme.com", "acme.io", "other.com"};
@@ -64,8 +65,26 @@ class OrgLogPropertyTest {
     OrgSigner recovery = OrgRecovery.signer(OrgRecovery.newCode(w.random));
     signers.put(recovery.id(), recovery);
     w.append(w.genesis(people.getFirst(), "company", recovery));
-    List<OrgState> states = new ArrayList<>(List.of(w.state));
     int applied = 1;
+    List<OrgState> states = new ArrayList<>(List.of(w.state));
+    if (seed % 2 == 0) {
+      // Every other history starts as a company that took somebody of another domain in and made them an admin:
+      // the only way to a second source, which random steps seldom find by themselves.
+      OrgWorld.Person creator = people.getFirst();
+      OrgWorld.Person other = people.get(1);
+      List<String> invitation = w.op(Op.MEMBER_INVITE, w.invite(other.address(), true, null, Duration.ofDays(7)),
+          creator.signer());
+      for (List<String> jws : List.of(
+          w.op(Op.ORG_UPDATE, w.fields().put("allowExternal", true), creator.signer()), invitation)) {
+        w.append(jws);
+        states.add(w.state);
+      }
+      w.append(w.op(Op.MEMBER_ADD, w.add(other, "invite", OrgWorld.opId(invitation), true), creator.signer()));
+      states.add(w.state);
+      w.append(w.op(Op.ROOT_CHANGE, w.rootChange(List.of(other.rootEntry(0)), List.of(), 1), creator.signer()));
+      states.add(w.state);
+      applied += 4;
+    }
 
     for (int step = 0; step < steps && !w.state.deleted(); step++) {
       w.later(r.nextInt(10) == 0 ? Duration.ofDays(1 + r.nextInt(5)) : Duration.ofMinutes(r.nextInt(90)));
@@ -116,9 +135,9 @@ class OrgLogPropertyTest {
         assertThat(applied.op().op().root()).as("a recovery key signs root operations only").isTrue();
         continue;
       }
-      assertThat(before.attested(by.id())).as("a signer is a key the log named").isPresent();
-      assertThat(before.attested(by.id()).orElseThrow().account()).isEqualTo(by.account());
-      assertThat(before.devices(by.account())).containsKey(by.id());
+      assertThat(before.attested(by.id(), before.headAt())).as("a signer is a key the log named").isPresent();
+      assertThat(before.attested(by.id(), before.headAt()).orElseThrow().account()).isEqualTo(by.account());
+      assertThat(before.devices(by.account(), before.headAt())).containsKey(by.id());
     }
   }
 
@@ -180,11 +199,11 @@ class OrgLogPropertyTest {
       }
     }
     named.forEach((device, account) -> {
-      assertThat(s.attested(device)).map(OrgState.Attested::account).contains(account);
-      assertThat(s.devices(account)).containsKey(device);
+      assertThat(s.attested(device, s.headAt())).map(OrgState.Attested::account).contains(account);
+      assertThat(s.devices(account, s.headAt())).containsKey(device);
     });
     for (String account : s.members().keySet()) {
-      assertThat(named.keySet()).containsAll(s.devices(account).keySet());
+      assertThat(named.keySet()).containsAll(s.devices(account, s.headAt()).keySet());
     }
     for (OrgState.Invitation inv : s.invitations().values()) {
       assertThat(inv.until()).as("an open invitation hasn't ended").isAfter(s.headAt());
@@ -193,6 +212,15 @@ class OrgLogPropertyTest {
     for (OrgEntry e : w.entries) {
       assertThat(ids.add(OrgOperation.parse(e.op().getFirst()).op().id())).as("an operation applies once").isTrue();
     }
+  }
+
+  /**
+   * Whether a member.add calls the person external: as their certificate has it against the company's sources, and
+   * now and then the other way, which never applies.
+   */
+  private static boolean external(Random r, OrgState s, OrgWorld.Person p, boolean sensible) {
+    boolean own = s.sources().contains(new OrgState.Source("google", p.organization()));
+    return sensible || r.nextInt(5) != 0 ? !own : own;
   }
 
   /** The last entry with one byte of one of its JWS changed never applies after the state before it. */
@@ -284,24 +312,24 @@ class OrgLogPropertyTest {
         f.putObject("policy").put("sharing", r.nextBoolean());
         f.put("version", r.nextInt(5) == 0 ? current + 2 : current + 1);
       }
-      case MEMBER_INVITE -> f = w.invite(target.address(), r.nextInt(4) == 0, r.nextBoolean() ? team : null,
-          Duration.ofHours(1 + r.nextInt(24 * 10)));
+      case MEMBER_INVITE -> f = w.invite(target.address(), r.nextInt(6) == 0
+          ? r.nextBoolean() : !s.sources().contains(new OrgState.Source("google", target.organization())),
+          r.nextBoolean() ? team : null, Duration.ofHours(1 + r.nextInt(24 * 10)));
       case MEMBER_UNINVITE -> f.put("invite", s.invitations().isEmpty() || r.nextInt(5) == 0
-          ? "CCCCCCCCCCCCCCCCCCCCCC"
+          ? "C".repeat(43)
           : new ArrayList<>(s.invitations().keySet()).get(r.nextInt(s.invitations().size())));
       case MEMBER_ADD -> {
         int way = r.nextInt(3);
-        boolean external = r.nextInt(5) == 0;
         if (way == 0 || sensible && !s.invitations().isEmpty()) {
           OrgState.Invitation open = s.invitations().isEmpty() ? null
               : new ArrayList<>(s.invitations().values()).get(r.nextInt(s.invitations().size()));
           OrgWorld.Person invited = open == null ? target : people.stream()
               .filter(p -> p.address().equals(open.address())).findFirst().orElse(target);
-          f = w.add(invited, r.nextInt(2), "invite", open == null ? "AAAAAAAAAAAAAAAAAAAAAA" : open.id(),
-              open != null && sensible ? open.external() : external);
+          f = w.add(invited, r.nextInt(2), "invite", open == null ? "A".repeat(43) : open.id(),
+              external(r, s, invited, sensible));
         } else {
           f = w.add(target, r.nextInt(2), way == 1 ? "request" : "offer",
-              way == 1 ? "jr_0123456789ab" : "sh_0123456789abcdefgh", external);
+              way == 1 ? "jr_0123456789ab" : "sh_0123456789abcdefgh", external(r, s, target, sensible));
         }
         // Sometimes from a computer that may be somebody else's by the log.
         if (r.nextInt(8) == 0) {
@@ -309,6 +337,13 @@ class OrgLogPropertyTest {
         }
       }
       case MEMBER_REMOVE -> f = w.remove(target, r.nextBoolean() ? "left" : "removed");
+      case MEMBER_DEVICE -> {
+        f = w.computer(target, r.nextInt(2));
+        // Sometimes a computer that may be somebody else's by the log.
+        if (r.nextInt(8) == 0) {
+          f.set("device", people.get(r.nextInt(people.size())).deviceEntry(r.nextInt(2)));
+        }
+      }
       case TEAM_CREATE, TEAM_UPDATE -> f = w.team(team, "Team " + r.nextInt(100));
       case TEAM_DELETE -> f = w.team(team, null);
       case TEAM_ADD -> f = w.teamMember(team, target, r.nextInt(3) == 0 ? "admin" : "member");

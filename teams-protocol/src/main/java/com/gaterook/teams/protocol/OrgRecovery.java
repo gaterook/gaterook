@@ -144,7 +144,8 @@ public final class OrgRecovery {
       }
       s.append(c);
     }
-    byte[] bits = Base32.decode(s.toString().toUpperCase(Locale.ROOT), CODE_BYTES);
+    // Only ASCII letters change case here: a letter that merely maps to one of the alphabet's is no letter of it.
+    byte[] bits = Base32.decode(OrgText.upperAscii(s.toString()), CODE_BYTES);
     if (bits == null) {
       throw new ProtocolException("malformed", "Not a recovery code");
     }

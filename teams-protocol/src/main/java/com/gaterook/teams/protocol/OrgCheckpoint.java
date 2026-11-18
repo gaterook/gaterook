@@ -15,8 +15,11 @@ import tools.jackson.databind.node.ObjectNode;
  * Checkpoints (docs/teams.md §6): the Team Service's signed statement of the head of an organization's log, a compact
  * JWS with {@code typ} {@value #TYP} by its checkpoint key, whose payload is {@code {"v":1,"type":"org-checkpoint",
  * "org","seq","hash","at"}}. The checkpoint keys are published at {@code /.well-known/gaterook-teams-keys} and pinned in
- * the application's build; a GateRook verifies a checkpoint against its pins only. Two verified checkpoints of one
- * organization for one position with different hashes prove that the service forked the log.
+ * the application's build; a GateRook verifies a checkpoint against its pins only. A checkpoint is always of the log's
+ * head at the moment it was signed: an answer that stops before the head carries the head's checkpoint all the same,
+ * and the service never signs an earlier position after a later one. Two verified checkpoints of one organization
+ * for one position with different hashes prove that the service forked the log, and two where the one signed later
+ * names the earlier position prove that it withheld entries.
  */
 public final class OrgCheckpoint {
 
@@ -97,6 +100,15 @@ public final class OrgCheckpoint {
   /** Whether two verified checkpoints prove a fork: one organization, one position, two hashes. */
   public static boolean fork(Checkpoint a, Checkpoint b) {
     return a.org().equals(b.org()) && a.seq() == b.seq() && !a.hash().equals(b.hash());
+  }
+
+  /**
+   * Whether two verified checkpoints prove that the service withheld entries: a checkpoint is of the log's head at
+   * the moment it is signed, so one that was signed later never names an earlier position than one signed before.
+   */
+  public static boolean withheld(Checkpoint a, Checkpoint b) {
+    return a.org().equals(b.org())
+        && (a.at().isAfter(b.at()) && a.seq() < b.seq() || b.at().isAfter(a.at()) && b.seq() < a.seq());
   }
 
   /**

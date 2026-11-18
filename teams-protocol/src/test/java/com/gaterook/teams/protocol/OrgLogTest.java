@@ -76,9 +76,9 @@ class OrgLogTest {
     assertThat(s.access(priya.key(), w.now)).isEmpty();
     // The creator was admitted from the device that signed, so the log names it as theirs.
     assertThat(s.members().get(alex.key()).device()).isEqualTo(alex.device().id());
-    assertThat(s.devices(alex.key())).containsOnlyKeys(alex.device().id());
-    assertThat(s.attested(alex.device().id())).map(OrgState.Attested::account).contains(alex.key());
-    assertThat(s.attested(alex.devices().get(1).id())).isEmpty();
+    assertThat(s.devices(alex.key(), s.headAt())).containsOnlyKeys(alex.device().id());
+    assertThat(s.attested(alex.device().id(), s.headAt())).map(OrgState.Attested::account).contains(alex.key());
+    assertThat(s.attested(alex.devices().get(1).id(), s.headAt())).isEmpty();
   }
 
   @Test
@@ -117,7 +117,7 @@ class OrgLogTest {
 
   private static ObjectNode genesisFields(ObjectNode payload) {
     ObjectNode f = payload.deepCopy();
-    for (String common : new String[] {"v", "type", "id", "op", "iat", "exp"}) {
+    for (String common : new String[] {"v", "type", "nonce", "op", "iat", "exp"}) {
       f.remove(common);
     }
     return f;
@@ -214,14 +214,14 @@ class OrgLogTest {
     w.admit(alex, priya);
     // Priya was admitted from her first computer and administers from her second.
     makeAdmin(priya, 1, 1, alex.signer());
-    assertThat(w.state.devices(priya.key())).containsOnlyKeys(priya.device().id(), priya.devices().get(1).id());
+    assertThat(w.state.devices(priya.key(), w.state.headAt())).containsOnlyKeys(priya.device().id(), priya.devices().get(1).id());
     w.append(w.op(TEAM_CREATE, w.team("tm_platform_01", "Platform"), priya.signer(1)));
     // The computer she was admitted from is hers, but not an admin's.
     rule(Rule.SIGNER, w.op(TEAM_CREATE, w.team("tm_platform_02", "Data"), priya.signer(0)));
 
     w.append(w.op(ROOT_CHANGE, w.rootChange(List.of(), List.of(priya.devices().get(1).id()), 1), alex.signer()));
-    assertThat(w.state.devices(priya.key())).containsOnlyKeys(priya.device().id());
-    assertThat(w.state.attested(priya.devices().get(1).id())).isEmpty();
+    assertThat(w.state.devices(priya.key(), w.state.headAt())).containsOnlyKeys(priya.device().id());
+    assertThat(w.state.attested(priya.devices().get(1).id(), w.state.headAt())).isEmpty();
     w.append(w.op(TEAM_ADD, w.teamMember("tm_platform_01", priya, "member"), alex.signer()));
     rule(Rule.SIGNER, w.op(TEAM_REMOVE, w.teamMember("tm_platform_01", priya, null), priya.signer(1)));
     w.append(w.op(TEAM_REMOVE, w.teamMember("tm_platform_01", priya, null), priya.signer(0)));
@@ -283,8 +283,13 @@ class OrgLogTest {
     rule(Rule.PRECONDITION, w.op(SOURCE_ADD, source("acme.com"), alex.signer()));
     rule(Rule.PRECONDITION, w.op(SOURCE_REMOVE, source("acme.com"), alex.signer()));
 
+    // Beth's certificate is of another domain: she joins as an external member, which the company must allow, and
+    // as an admin binds the domain her own certificate names.
     OrgWorld.Person beth = w.person("beth", "acme.io");
-    w.admit(alex, beth);
+    rule(Rule.PRECONDITION, w.op(MEMBER_INVITE, w.invite(beth.address(), true, null, Duration.ofDays(7)),
+        alex.signer()));
+    w.append(w.op(ORG_UPDATE, w.fields().put("allowExternal", true), alex.signer()));
+    w.admit(alex, beth, true);
     makeAdmin(beth, 0, 1, alex.signer());
     w.append(w.op(SOURCE_ADD, source("acme.io"), beth.signer()));
     assertThat(w.state.sources()).hasSize(2);
@@ -345,7 +350,7 @@ class OrgLogTest {
     ObjectNode withdraw = w.fields().put("invite", id);
     // Only an admin withdraws it, and only an invitation that is open.
     rule(Rule.SIGNER, w.op(MEMBER_UNINVITE, withdraw, sam.signer()));
-    rule(Rule.PRECONDITION, w.op(MEMBER_UNINVITE, w.fields().put("invite", "AAAAAAAAAAAAAAAAAAAAAA"),
+    rule(Rule.PRECONDITION, w.op(MEMBER_UNINVITE, w.fields().put("invite", "A".repeat(43)),
         alex.signer()));
     w.append(w.op(MEMBER_UNINVITE, withdraw, alex.signer()));
     assertThat(w.state.invitations()).isEmpty();
@@ -455,9 +460,9 @@ class OrgLogTest {
     assertThat(w.state.teams().get("tm_platform_01").members()).isEmpty();
     assertThat(w.state.hosts()).isEmpty();
     // Nothing of theirs is named any more: neither the computer they were admitted from nor the designated one.
-    assertThat(w.state.devices(priya.key())).isEmpty();
-    assertThat(w.state.attested(priya.device().id())).isEmpty();
-    assertThat(w.state.attested(priya.devices().get(1).id())).isEmpty();
+    assertThat(w.state.devices(priya.key(), w.state.headAt())).isEmpty();
+    assertThat(w.state.attested(priya.device().id(), w.state.headAt())).isEmpty();
+    assertThat(w.state.attested(priya.devices().get(1).id(), w.state.headAt())).isEmpty();
     // The member.add the service kept can't be appended again, whatever its base.
     rule(Rule.REPLAYED, add);
   }
@@ -522,7 +527,7 @@ class OrgLogTest {
     assertThat(waiting.certificate()).isEqualTo(priya.certificate());
     assertThat(waiting.holder()).isNull();
     // The designation names the computer, so the log names it as hers from now on.
-    assertThat(w.state.attested(hostComputer.id())).map(OrgState.Attested::account).contains(priya.key());
+    assertThat(w.state.attested(hostComputer.id(), w.state.headAt())).map(OrgState.Attested::account).contains(priya.key());
 
     // Only the computer the designation names accepts it: not another of hers, though the log names that one too.
     rule(Rule.SIGNER, w.op(HOST_ACCEPT, w.accept(designation, hostComputer.id()), priya.signer(0)));
@@ -550,7 +555,7 @@ class OrgLogTest {
     rule(Rule.SIGNER, w.op(HOST_END, w.account(priya), sam.signer()));
     w.append(w.op(HOST_END, w.account(priya), priya.signer(1)));
     assertThat(w.state.hosts()).isEmpty();
-    assertThat(w.state.attested(hostComputer.id())).as("the designation no longer stands").isEmpty();
+    assertThat(w.state.attested(hostComputer.id(), w.state.headAt())).as("the designation no longer stands").isEmpty();
     rule(Rule.PRECONDITION, w.op(HOST_END, w.account(priya), alex.signer()));
   }
 
@@ -629,7 +634,7 @@ class OrgLogTest {
     w.admit(alex, sam);
     w.append(w.op(TEAM_CREATE, w.team("tm_platform_01", "Platform"), alex.signer()));
     w.append(w.op(TEAM_ADD, w.teamMember("tm_platform_01", priya, "member"), alex.signer()));
-    assertThat(w.state.devices(priya.key())).containsOnlyKeys(priya.device().id());
+    assertThat(w.state.devices(priya.key(), w.state.headAt())).containsOnlyKeys(priya.device().id());
 
     // Her other computer signs nothing for her: leaving a team, ending a role, leaving the organization.
     rule(Rule.SIGNER, w.op(TEAM_REMOVE, w.teamMember("tm_platform_01", priya, null), priya.signer(1)));
@@ -640,7 +645,7 @@ class OrgLogTest {
 
     // A designation names her second computer: while it stands, that computer signs for her too.
     w.append(w.op(HOST_DESIGNATE, w.designate(priya, null, 1, Duration.ofDays(30), "serve"), alex.signer()));
-    assertThat(w.state.devices(priya.key())).containsOnlyKeys(priya.device().id(), priya.devices().get(1).id());
+    assertThat(w.state.devices(priya.key(), w.state.headAt())).containsOnlyKeys(priya.device().id(), priya.devices().get(1).id());
     w.append(w.op(TEAM_REMOVE, w.teamMember("tm_platform_01", priya, null), priya.signer(1)));
     w.append(w.op(HOST_END, w.account(priya), priya.signer(0)));
     rule(Rule.SIGNER, w.op(MEMBER_REMOVE, w.remove(priya, "left"), priya.signer(1)));
@@ -689,7 +694,7 @@ class OrgLogTest {
     // Once the log stops naming it for Priya, the computer can be named for Sam.
     w.append(w.op(HOST_END, w.account(priya), alex.signer()));
     w.append(w.op(ROOT_CHANGE, w.rootChange(List.of(root), List.of(), 1), alex.signer()));
-    assertThat(w.state.attested(priya.devices().get(1).id())).map(OrgState.Attested::account).contains(sam.key());
+    assertThat(w.state.attested(priya.devices().get(1).id(), w.state.headAt())).map(OrgState.Attested::account).contains(sam.key());
   }
 
   @Test
