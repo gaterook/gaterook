@@ -232,4 +232,45 @@ class OrgLogsIT {
       assertThat(proof.get("oursHash").stringValue()).isEqualTo(before.head());
     }
   }
+
+  @Test
+  void aServiceThatGoesBackToAnEarlierHeadIsNoLongerTrusted() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("org-logs-back")) {
+      world.joinOnSignIn = false;
+      world.signIn(core, "alice");
+      OrgLogs logs = core.bean(OrgLogs.class);
+      String org = logs.create(genesis(world, core, "alice", "Acme")).org();
+      logs.append(org, Op.TEAM_CREATE, team("tm_" + "a".repeat(22), "Platform"));
+      logs.append(org, Op.TEAM_CREATE, team("tm_" + "b".repeat(22), "Data"));
+      OrgState before = logs.trusted(org).orElseThrow();
+      String ours = logs.checkpoint(org).orElseThrow();
+      Map<String, java.security.interfaces.ECPublicKey> pins =
+          Map.of(world.logs.pin(), world.logs.checkpointKey.publicKey());
+
+      // The service shows the log without its last entry. A checkpoint of that earlier head with an earlier date
+      // is an old answer, and proves nothing.
+      world.logs.withheld.put(org, before.seq() - 1);
+      world.logs.checkpointTime = java.time.Instant.now().minusSeconds(3600);
+      OrgLogs.Followed stale = logs.sync(org);
+      assertThat(stale.problem()).isNull();
+      assertThat(stale.state()).isEqualTo(before);
+      assertThat(logs.checkpoint(org)).as("the checkpoint of its own head stays").contains(ours);
+
+      // Signed after the checkpoint this home holds of the later head, it is proof: a checkpoint is of the head
+      // when it is signed, so the service went back, or keeps entries from somebody.
+      world.logs.checkpointTime = java.time.Instant.now().plusSeconds(120);
+      OrgLogs.Followed after = logs.sync(org);
+      assertThat(after.problem()).isEqualTo("fork");
+      assertThat(after.state()).as("this home keeps what it verified").isEqualTo(before);
+      assertThat(logs.trusted(org)).isEmpty();
+      JsonNode proof = TestCore.json(logs.proof(org).orElseThrow());
+      assertThat(proof.get("kind").stringValue()).isEqualTo("withheld");
+      OrgCheckpoint.Checkpoint kept = OrgCheckpoint.verify(proof.get("ours").stringValue(), pins);
+      OrgCheckpoint.Checkpoint theirs = OrgCheckpoint.verify(proof.get("theirs").stringValue(), pins);
+      assertThat(kept.covers(before)).isTrue();
+      assertThat(theirs.seq()).isEqualTo(before.seq() - 1);
+      assertThat(OrgCheckpoint.withheld(kept, theirs)).isTrue();
+      assertThat(OrgCheckpoint.fork(kept, theirs)).isFalse();
+    }
+  }
 }

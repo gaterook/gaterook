@@ -169,6 +169,15 @@ class PeerHeadsIT {
       assertThat(asked(shows)).isEqualTo("served");
       shows.close("Done");
 
+      // A checkpoint of an earlier position, as an older GateRook holds it, is no reproach: it was signed before.
+      String earlier = logs.hashAt(s.org(), state.seq() - 1).orElseThrow();
+      PeerSession behind = connect(core, world, s, new Gsp.Head(s.org(), state.seq() - 1, earlier,
+          OrgCheckpoint.sign(OrgSigner.of(world.logs.checkpointKey), s.org(), state.seq() - 1, earlier,
+              Instant.now().minusSeconds(3600))));
+      assertThat(asked(behind)).isEqualTo("served");
+      behind.close("Done");
+      assertThat(logs.trusted(s.org())).isPresent();
+
       // The service's own checkpoint of the other entry is proof: it signed two histories of one position. The host
       // keeps both checkpoints and serves nothing of the organization until that is resolved.
       String theirs = world.logs.checkpoint(s.org(), state.seq(), other);
@@ -187,6 +196,33 @@ class PeerHeadsIT {
       assertThat(core.bean(Organizations.class).get(s.org()).key().problem()).isEqualTo("fork");
       assertThat(core.jdbc().queryForObject("select state from team_grant where id = ?", String.class, s.grant()))
           .as("a history that can't be trusted ends nothing").isEqualTo("live");
+    }
+  }
+
+  @Test
+  void aTeammateWhoWasShownAnEarlierHeadLaterProvesThatTheServiceWithholdsEntries() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("heads-withheld")) {
+      Shared s = shared(world, core, "req_bob000000034");
+      OrgLogs logs = core.bean(OrgLogs.class);
+      OrgState state = logs.sync(s.org()).state();
+      world.silent = true;
+      String ours = logs.checkpoint(s.org()).orElseThrow();
+      // Bob's GateRook was told, two minutes after the host's checkpoint of the head, that the head is the entry
+      // before: the service keeps the last entry from Bob. The two checkpoints prove it, whoever holds them.
+      String earlier = logs.hashAt(s.org(), state.seq() - 1).orElseThrow();
+      String theirs = OrgCheckpoint.sign(OrgSigner.of(world.logs.checkpointKey), s.org(), state.seq() - 1, earlier,
+          Instant.now().plusSeconds(120));
+      PeerSession peer = connect(core, world, s, new Gsp.Head(s.org(), state.seq() - 1, earlier, theirs));
+      assertThat(asked(peer)).isIn("org-unverified", "closed");
+      TestCore.await(() -> logs.followed(s.org()).filter(f -> "fork".equals(f.problem())).isPresent(),
+          "the proof to be kept");
+      JsonNode proof = TestCore.json(logs.proof(s.org()).orElseThrow());
+      assertThat(proof.get("kind").stringValue()).isEqualTo("withheld");
+      assertThat(proof.get("ours").stringValue()).isEqualTo(ours);
+      assertThat(proof.get("theirs").stringValue()).isEqualTo(theirs);
+      assertThat(OrgCheckpoint.withheld(OrgCheckpoint.verify(ours, pins(world)), OrgCheckpoint.verify(theirs,
+          pins(world)))).isTrue();
+      assertThat(logs.followed(s.org()).orElseThrow().state()).as("the host keeps what it verified").isEqualTo(state);
     }
   }
 
