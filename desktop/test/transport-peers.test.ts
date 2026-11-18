@@ -118,6 +118,20 @@ class FakeConnection implements RtcConnectionLike {
     return Promise.resolve();
   }
 
+  /** Statistics as the browser gives them: the transport names the pair in use, the pair its two candidates. */
+  getStats(): Promise<{ forEach(callback: (stat: Record<string, unknown>) => void): void }> {
+    if (this.net.silentStats) return Promise.reject(new Error('no statistics'));
+    const stats: Record<string, unknown>[] = [
+      { id: 'T1', type: 'transport', selectedCandidatePairId: 'P1' },
+      { id: 'P0', type: 'candidate-pair', state: 'failed', nominated: false, localCandidateId: 'L0', remoteCandidateId: 'R1' },
+      { id: 'P1', type: 'candidate-pair', state: 'succeeded', nominated: true, localCandidateId: 'L1', remoteCandidateId: 'R1' },
+      { id: 'L0', type: 'local-candidate', candidateType: 'relay' },
+      { id: 'L1', type: 'local-candidate', candidateType: this.net.localType },
+      { id: 'R1', type: 'remote-candidate', candidateType: this.net.remoteType },
+    ];
+    return Promise.resolve({ forEach: (callback) => stats.forEach(callback) });
+  }
+
   close(): void {
     this.connectionState = 'closed';
     this.channel?.close();
@@ -125,6 +139,10 @@ class FakeConnection implements RtcConnectionLike {
 }
 
 class FakeNet {
+  /** The candidates of the pair in use, as the stack's statistics name them. */
+  localType = 'host';
+  remoteType = 'srflx';
+  silentStats = false;
   readonly connections = new Map<string, FakeConnection>();
   /** Stacks that can't show the other end's certificate, nor their own certificate's fingerprints. */
   bare = false;
@@ -240,6 +258,27 @@ describe('the transport renderer\'s connections', () => {
     assert.equal(p.reportsA.length, before);
     assert.equal(p.a.size(), 0);
     assert.equal(p.b.size(), 0);
+  });
+
+  it('says whether the path in use goes through a relay, and assumes so when the stack doesn\'t say', async () => {
+    const direct = new Pair();
+    direct.open('ps_direct');
+    assert.equal((await direct.opened('ps_direct')).a.relayed, false);
+
+    const far = new Pair();
+    far.net.remoteType = 'relay';
+    far.open('ps_far');
+    assert.equal((await far.opened('ps_far')).a.relayed, true, 'the other end\'s relay runs out just the same');
+
+    const near = new Pair();
+    near.net.localType = 'relay';
+    near.open('ps_near');
+    assert.equal((await near.opened('ps_near')).b.relayed, true);
+
+    const silent = new Pair();
+    silent.net.silentStats = true;
+    silent.open('ps_silent');
+    assert.equal((await silent.opened('ps_silent')).a.relayed, true);
   });
 
   it('uses only relayed paths when told to', async () => {

@@ -358,7 +358,8 @@ export class PeerTransportPump {
         const local = r['localDtls'];
         const remote = r['remoteDtls'];
         if (typeof local === 'string' && typeof remote === 'string' && FINGERPRINT.test(local) && FINGERPRINT.test(remote)) {
-          this.enqueue({ t: 'open', session, localDtls: local, remoteDtls: remote }, 0);
+          // Anything but a plain "no" counts as relayed: the core then replaces the session before the relay stops.
+          this.enqueue({ t: 'open', session, localDtls: local, remoteDtls: remote, relayed: r['relayed'] !== false }, 0);
         }
         break;
       }

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.gaterook.core.platform.EventBus;
 import com.gaterook.core.playground.PlaygroundService;
+import com.gaterook.core.teams.internal.RemoteSessions;
 import com.gaterook.core.teams.internal.TeamAccounts;
 import com.gaterook.core.teams.internal.TeamEvents;
 import com.gaterook.teams.protocol.DeviceKey;
@@ -197,6 +198,49 @@ class TeamEventsIT {
       int before = FakeConnectors.EXECUTIONS.size();
       p.call("select 2");
       assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
+    }
+  }
+
+  @Test
+  void aSessionThroughTheRelayIsReplacedBeforeTheRelayStops() throws Exception {
+    try (Pair p = Pair.start("events-relay")) {
+      // A path that needs no relay is kept for as long as it is used.
+      assertThat(p.call("select 1")).isTrue();
+      int direct = p.world.peerSessions.size();
+      assertThat(p.call("select 2")).isTrue();
+      assertThat(p.world.peerSessions).hasSize(direct);
+
+      // A path through the relay lasts as long as the rendezvous' credentials: here, two seconds.
+      p.bob.bean(RemoteSessions.class).close(p.grant, "test");
+      p.bobDesktop.relayed = true;
+      p.world.peerSessionLife = Duration.ofSeconds(2);
+      assertThat(p.call("select 3")).isTrue();
+      assertThat(p.world.peerSessions).hasSize(direct + 1);
+      assertThat(p.call("select 4")).as("still young: the same session").isTrue();
+      assertThat(p.world.peerSessions).hasSize(direct + 1);
+      Thread.sleep(1800);
+      // Four fifths of its time have passed: the next call opens another session first and goes over that one.
+      assertThat(p.call("select 5")).isTrue();
+      assertThat(p.world.peerSessions).hasSize(direct + 2);
+      TestCore.await(() -> p.hostSessions() == 1, "the replaced session to end");
+      assertThat(p.call("select 6")).isTrue();
+      assertThat(p.world.peerSessions).hasSize(direct + 2);
+    }
+  }
+
+  @Test
+  void aRefusalForTooManyConnectionsIsNotAskedForAgainAtOnce() throws Exception {
+    try (Pair p = Pair.start("events-too-many")) {
+      p.bob.bean(RemoteSessions.class).close(p.grant, "test");
+      int made = p.world.peerSessions.size();
+      p.world.tooManyPeerSessions = true;
+      assertThat(p.call("select 1")).isFalse();
+      assertThat(p.world.refusedPeerSessions.get()).isEqualTo(1);
+      // The service would take one again, but it said "too many" a moment ago: it isn't asked for a while.
+      p.world.tooManyPeerSessions = false;
+      assertThat(p.call("select 2")).isFalse();
+      assertThat(p.world.refusedPeerSessions.get()).isEqualTo(1);
+      assertThat(p.world.peerSessions).hasSize(made);
     }
   }
 

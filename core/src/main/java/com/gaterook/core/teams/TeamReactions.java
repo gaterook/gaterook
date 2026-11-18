@@ -50,7 +50,8 @@ class TeamReactions {
   static final String INBOX = "team.inbox";
   private static final Set<String> REVOCATION_MEMBERS = Set.of("share", "reason", "grants");
   private static final Set<String> DEVICE_REVOCATION_MEMBERS = Set.of("device", "reason");
-  private static final int MAX_CATCH_UP = 10;
+  /** Pages of revocations read at one connection: enough for years of them, and an end for a list that never ends. */
+  private static final int MAX_CATCH_UP = 100;
 
   private final TeamEvents events;
   private final ReceivedShares received;

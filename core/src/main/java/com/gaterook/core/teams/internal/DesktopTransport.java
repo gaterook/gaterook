@@ -50,8 +50,12 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
     /** A signal of this side (SDP or an ICE candidate) for the other device of the rendezvous. */
     void signal(ObjectNode payload);
 
-    /** The data channel is open; the fingerprints are those of both ends as this side's stack saw them. */
-    void open(String localDtls, String remoteDtls, PeerLink link);
+    /**
+     * The data channel is open; the fingerprints are those of both ends as this side's stack saw them.
+     *
+     * @param relayed whether its path goes through a TURN relay, whose credentials run out (or the stack didn't say)
+     */
+    void open(String localDtls, String remoteDtls, boolean relayed, PeerLink link);
 
     /** The channel closed before it opened, or couldn't be opened. */
     void failed(String reason);
@@ -187,7 +191,9 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
         }
         c.listener.signal(payload);
       }
-      case "open" -> c.opened(message.path("localDtls").asString(""), message.path("remoteDtls").asString(""));
+      // Anything but a plain "no" counts as relayed: such a session is replaced before the relay stops.
+      case "open" -> c.opened(message.path("localDtls").asString(""), message.path("remoteDtls").asString(""),
+          !message.path("relayed").isBoolean() || message.path("relayed").booleanValue());
       case "frame" -> {
         byte[] data;
         try {
@@ -306,12 +312,12 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
       }
     }
 
-    void opened(String localDtls, String remoteDtls) {
+    void opened(String localDtls, String remoteDtls, boolean relayed) {
       if (done || open) {
         return;
       }
       open = true;
-      listener.open(localDtls, remoteDtls, this);
+      listener.open(localDtls, remoteDtls, relayed, this);
     }
 
     void frame(byte[] data) {

@@ -113,9 +113,9 @@ public class TeamServiceClient {
     java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
     headers.put("Authorization", "DPoP " + accessToken);
     headers.put("DPoP", Dpop.create(key, "GET", http, accessToken, used, clock.instant(), random));
+    java.util.concurrent.CompletableFuture<java.net.http.WebSocket> opening = http().webSocket(ws, headers, listener);
     try {
-      return http().webSocket(ws, headers, listener).get(TIMEOUT.toMillis(),
-          java.util.concurrent.TimeUnit.MILLISECONDS);
+      return opening.get(TIMEOUT.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
     } catch (java.util.concurrent.ExecutionException e) {
       if (e.getCause() instanceof java.net.http.WebSocketHandshakeException refused) {
         java.net.http.HttpResponse<?> r = refused.getResponse();
@@ -132,12 +132,23 @@ public class TeamServiceClient {
       throw new Failure(0, "unreachable", "Team Service unreachable", "GateRook couldn't reach " + http.getHost()
           + ": " + (e.getCause() == null ? e.getMessage() : e.getCause().getMessage()));
     } catch (java.util.concurrent.TimeoutException e) {
+      abandon(opening);
       throw new Failure(0, "unreachable", "Team Service unreachable", "GateRook couldn't reach " + http.getHost()
           + " in time.");
     } catch (InterruptedException e) {
+      abandon(opening);
       Thread.currentThread().interrupt();
       throw new Failure(0, "interrupted", "Interrupted", "The connection to the Team Service was interrupted.");
     }
+  }
+
+  /**
+   * A connection nobody waits for any more: should it still come up, it is closed at once. The service keeps one
+   * realtime channel per device, so a late one would push the current one out.
+   */
+  private static void abandon(java.util.concurrent.CompletableFuture<java.net.http.WebSocket> opening) {
+    opening.thenAccept(java.net.http.WebSocket::abort);
+    opening.cancel(true);
   }
 
   private TeamHttp http() {

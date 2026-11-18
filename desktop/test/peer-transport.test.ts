@@ -166,14 +166,14 @@ describe('main\'s peer transport pump', () => {
     const page = pages.last().events;
     page.report({ t: 'signal', session: 'ps_one', payload: { kind: 'offer', sdp: 'v=0\r\n' } });
     page.report({ t: 'signal', session: 'ps_one', payload: { kind: 'candidate', candidate: 'candidate:1 1 udp 1 a.local 9 typ host', mid: '0', index: 0 } });
-    page.report({ t: 'open', session: 'ps_one', localDtls: PRINT_A, remoteDtls: PRINT_B });
+    page.report({ t: 'open', session: 'ps_one', localDtls: PRINT_A, remoteDtls: PRINT_B, relayed: false });
     for (let i = 0; i < 100; i++) page.report({ t: 'frame', session: 'ps_one', data: new Uint8Array(Buffer.from(`frame ${i}`)) });
     await waitFor('the reports', () => core.messages().length === 103);
     assert.ok(core.reports.every((r) => r.instance === core.runs[0]));
     assert.ok(core.reports.length < 103, 'what waited went together');
     const got = core.messages();
     assert.deepEqual(got.slice(0, 3).map((m) => m['t']), ['signal', 'signal', 'open']);
-    assert.deepEqual(got[2], { t: 'open', session: 'ps_one', localDtls: PRINT_A, remoteDtls: PRINT_B });
+    assert.deepEqual(got[2], { t: 'open', session: 'ps_one', localDtls: PRINT_A, remoteDtls: PRINT_B, relayed: false });
     assert.deepEqual(got.slice(3).map((m) => Buffer.from(String(m['data']), 'base64').toString()),
       Array.from({ length: 100 }, (_, i) => `frame ${i}`));
 
@@ -209,6 +209,10 @@ describe('main\'s peer transport pump', () => {
     page.report({ t: 'signal', session: 'ps_one', payload: { kind: 'offer', sdp: 'v=0\r\n', extra: 'x' }, instance: 'forged' });
     await waitFor('the report', () => core.messages().length === 1);
     assert.deepEqual(core.messages()[0], { t: 'signal', session: 'ps_one', payload: { kind: 'offer', sdp: 'v=0\r\n' } });
+    // Whether the path is relayed: only a plain "no" counts as direct.
+    page.report({ t: 'open', session: 'ps_one', localDtls: PRINT_A, remoteDtls: PRINT_B, relayed: 'no' });
+    await waitFor('the report', () => core.messages().length === 2);
+    assert.deepEqual(core.messages()[1], { t: 'open', session: 'ps_one', localDtls: PRINT_A, remoteDtls: PRINT_B, relayed: true });
   });
 
   it('starts a new run when the core refuses a report: the old connections go on both sides', async () => {

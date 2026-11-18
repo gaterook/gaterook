@@ -894,6 +894,8 @@ async function transportScenario(host: SmokeHost): Promise<void> {
   const ob = opened(b)!;
   const print = /^sha-256 [0-9A-F]{2}(:[0-9A-F]{2}){31}$/;
   expect('two transport pages connect over WebRTC', true);
+  expect('a path between two pages of one computer is no relayed one', oa['relayed'] === false && ob['relayed'] === false,
+    { a: oa['relayed'], b: ob['relayed'] });
   expect('each end says its own DTLS certificate and the one it saw, and they match crosswise',
     print.test(String(oa['localDtls'])) && print.test(String(ob['localDtls'])) && oa['localDtls'] === ob['remoteDtls']
     && ob['localDtls'] === oa['remoteDtls'] && oa['localDtls'] !== ob['localDtls'], { a: oa, b: ob });

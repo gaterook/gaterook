@@ -31,6 +31,10 @@ import tools.jackson.databind.node.ObjectNode;
  * home pinned when its person accepted the share. Every session starts by fetching the host's signed catalog, so a
  * call is never sent under terms the host has since changed, and it is fetched again while the session lives.
  *
+ * <p>A session whose path runs through the TURN relay lasts only as long as the relay's short-lived credentials. It
+ * is replaced before they run out: the next call opens a new session first, and the old one ends when its last
+ * request is answered. A path that needs no relay is kept.
+ *
  * <p>An answer that says the grant ended comes over the authenticated session, from the host's own device: it ends
  * the grant here. What the Team Service says about a grant ends nothing.
  */
@@ -44,12 +48,26 @@ public class RemoteSessions implements DisposableBean {
   /** A catalog older than this is fetched again before the next call of a live session. */
   static final Duration CATALOG_AGE = Duration.ofMinutes(10);
   private static final Duration SWEEP = Duration.ofSeconds(30);
+  /** After a replacement that didn't come up, how long until the next call tries again. */
+  private static final Duration RENEW_RETRY = Duration.ofSeconds(30);
+  /** The longest a replaced session is kept for the requests still waiting on it. */
+  private static final Duration RETIRING_LIMIT = Duration.ofMinutes(10);
 
   /** One grant's session, and the lock that lets only one caller open it. */
   private static final class Entry {
     final ReentrantLock opening = new ReentrantLock();
     volatile PeerSession session;
+    /** When the session is replaced by a new one: before its relayed path stops. {@code null}: it needs no relay. */
+    volatile Instant renewAt;
+    /** Sessions that were replaced: each ends when its last request is answered, or at {@code Retiring#until}. */
+    final List<Retiring> retiring = new CopyOnWriteArrayList<>();
   }
+
+  /** A replaced session that still has requests to answer, and the moment its path stops anyway. */
+  private record Retiring(PeerSession session, Instant until) {}
+
+  /** A session that was opened, and when its path stops carrying anything ({@code null}: no relay on it). */
+  private record Carried(PeerSession session, Instant renewBy) {}
 
   /** A session to use; {@code changed}: it was opened just now and brought another catalog than this home held. */
   private record Opened(PeerSession session, boolean fresh, boolean changed) {}
@@ -140,10 +158,17 @@ public class RemoteSessions implements DisposableBean {
   /** Closes the session of a grant, if one is open. */
   public void close(String grantId, String reason) {
     Entry e = byGrant.remove(grantId);
-    PeerSession s = e == null ? null : e.session;
+    if (e == null) {
+      return;
+    }
+    PeerSession s = e.session;
     if (s != null) {
       s.close(reason);
     }
+    for (Retiring r : e.retiring) {
+      r.session().close(reason);
+    }
+    e.retiring.clear();
   }
 
   /** Signing in, signing out or a session the Team Service ended: sessions made under the old sign-in end. */
@@ -172,7 +197,7 @@ public class RemoteSessions implements DisposableBean {
   private Opened session(TeamGrantEntity grant, Duration timeout) {
     Entry e = byGrant.computeIfAbsent(grant.id(), k -> new Entry());
     PeerSession open = e.session;
-    if (open != null && open.open()) {
+    if (open != null && open.open() && !due(e)) {
       refreshIfOld(grant, open);
       return new Opened(open, false, false);
     }
@@ -189,30 +214,77 @@ public class RemoteSessions implements DisposableBean {
     }
     try {
       open = e.session;
-      if (open != null && open.open()) {
-        return new Opened(open, false, false);
+      // An open session that is due is replaced: its path runs through the relay, whose credentials run out.
+      PeerSession old = open != null && open.open() ? open : null;
+      if (old != null && !due(e)) {
+        return new Opened(old, false, false);
       }
-      PeerSession s = open(grant, wait);
+      Instant started = clock.instant();
+      Carried carried;
+      try {
+        carried = open(grant, wait);
+      } catch (PeerUnavailable ex) {
+        if (old != null && old.open()) {
+          // No replacement right now: the old path carries on while it can, and a later call tries again.
+          e.renewAt = clock.instant().plus(RENEW_RETRY);
+          log.debug("The session of grant {} wasn't replaced yet: {}", grant.id(), ex.getMessage());
+          return new Opened(old, false, false);
+        }
+        throw ex;
+      }
+      PeerSession s = carried.session();
+      boolean changed;
+      try {
+        // Before anything else: what the host shares now, and who approves its calls.
+        changed = fetch(grant, s, wait);
+      } catch (RuntimeException ex) {
+        s.close("The catalog couldn't be fetched");
+        if (old != null && old.open() && !(ex instanceof PeerUnavailable u && u.code().equals("grant-ended"))) {
+          e.renewAt = clock.instant().plus(RENEW_RETRY);
+          return new Opened(old, false, false);
+        }
+        throw ex;
+      }
       e.session = s;
+      e.renewAt = carried.renewBy() == null ? null : renewAt(started, carried.renewBy());
       s.onClosed(() -> {
         if (e.session == s) {
           e.session = null;
         }
       });
-      startSweeper();
-      try {
-        // Before anything else: what the host shares now, and who approves its calls.
-        return new Opened(s, true, fetch(grant, s, wait));
-      } catch (RuntimeException ex) {
-        s.close("The catalog couldn't be fetched");
-        throw ex;
+      if (old != null) {
+        retire(e, old, carried.renewBy());
       }
+      startSweeper();
+      return new Opened(s, true, changed);
     } finally {
       e.opening.unlock();
     }
   }
 
-  private PeerSession open(TeamGrantEntity grant, Duration timeout) {
+  /** Whether the session of {@code e} should be replaced now. */
+  private boolean due(Entry e) {
+    Instant at = e.renewAt;
+    return at != null && !clock.instant().isBefore(at);
+  }
+
+  /** Four fifths of the way from a session's start to the end of its relay's credentials. */
+  static Instant renewAt(Instant started, Instant renewBy) {
+    Duration life = Duration.between(started, renewBy);
+    return life.isNegative() ? started : started.plus(life.multipliedBy(4).dividedBy(5));
+  }
+
+  /** A replaced session ends once nothing waits on it; until then the sweeper watches it. */
+  private void retire(Entry e, PeerSession old, Instant newPathEnds) {
+    if (old.inFlight() == 0) {
+      old.close("Replaced by a new session");
+      return;
+    }
+    // Its own relay stopped earlier than the new one's will: by then nothing can be answered over it.
+    e.retiring.add(new Retiring(old, newPathEnds == null ? clock.instant().plus(RETIRING_LIMIT) : newPathEnds));
+  }
+
+  private Carried open(TeamGrantEntity grant, Duration timeout) {
     PeerCarrier c = carrier;
     if (c == null) {
       throw new PeerUnavailable("no-transport", "Reaching " + who(grant) + "'s GateRook takes the GateRook desktop "
@@ -237,7 +309,7 @@ public class RemoteSessions implements DisposableBean {
       throw new PeerUnavailable("host-offline", who(grant) + "'s GateRook didn't accept the connection: "
           + e.getMessage());
     }
-    return s;
+    return new Carried(s, channel.renewBy());
   }
 
   /** Asks the host for its catalog over {@code s} and takes it when it verifies. */
@@ -341,7 +413,16 @@ public class RemoteSessions implements DisposableBean {
 
   /** Ends what outlived its time: idle and old sessions, sessions of grants that can't be used any more. */
   void sweep() {
+    Instant now = clock.instant();
     byGrant.forEach((grantId, e) -> {
+      for (Retiring r : e.retiring) {
+        if (r.session().closed()) {
+          e.retiring.remove(r);
+        } else if (r.session().inFlight() == 0 || !now.isBefore(r.until())) {
+          r.session().close("Replaced by a new session");
+          e.retiring.remove(r);
+        }
+      }
       PeerSession s = e.session;
       if (s == null) {
         return;

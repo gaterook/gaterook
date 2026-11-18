@@ -56,6 +56,8 @@ export interface RtcConnectionLike {
   setLocalDescription(description: { type: 'offer' | 'answer'; sdp: string }): Promise<void>;
   setRemoteDescription(description: { type: 'offer' | 'answer'; sdp: string }): Promise<void>;
   addIceCandidate(candidate: { candidate: string; sdpMid?: string; sdpMLineIndex?: number }): Promise<void>;
+  /** The stack's statistics: the candidate pair in use says whether the path goes through a relay. */
+  getStats?(): Promise<{ forEach(callback: (stat: Record<string, unknown>) => void): void }>;
   close(): void;
 }
 
@@ -268,9 +270,10 @@ export class TransportPeers {
     const local = certificateFingerprint(peer.certificate) ?? sdpFingerprint(peer.localSdp);
     const remote = await this.remoteFingerprint(peer.pc) ?? sdpFingerprint(peer.remoteSdp);
     if (!local || !remote) throw new Error('the channel\'s certificates can\'t be read');
+    const relayed = await isRelayed(peer.pc);
     if (peer.done) return;
     peer.opened = true;
-    this.say(peer, { t: 'open', session: peer.session, localDtls: local, remoteDtls: remote });
+    this.say(peer, { t: 'open', session: peer.session, localDtls: local, remoteDtls: remote, relayed });
     for (const data of peer.early.splice(0)) this.say(peer, { t: 'frame', session: peer.session, data });
   }
 
@@ -382,6 +385,29 @@ async function addCandidate(pc: RtcConnectionLike, c: Extract<SignalPayload, { k
       ...(c.index === undefined ? {} : { sdpMLineIndex: c.index }) });
   } catch {
     // A candidate this stack can't use: another one may do.
+  }
+}
+
+/**
+ * Whether the path in use goes through a TURN relay at either end. A relayed path stops when the relay's short-lived
+ * credentials run out, so the core replaces such a session in time; a stack that doesn't say counts as relayed.
+ */
+async function isRelayed(pc: RtcConnectionLike): Promise<boolean> {
+  if (!pc.getStats) return true;
+  try {
+    const stats: Record<string, unknown>[] = [];
+    (await pc.getStats()).forEach((stat) => stats.push(stat));
+    const byId = new Map(stats.map((s) => [String(s['id']), s]));
+    const transport = stats.find((s) => s['type'] === 'transport' && typeof s['selectedCandidatePairId'] === 'string');
+    const pair = transport ? byId.get(String(transport['selectedCandidatePairId']))
+      : stats.find((s) => s['type'] === 'candidate-pair' && s['state'] === 'succeeded' && s['nominated'] === true);
+    if (!pair) return true;
+    const local = byId.get(String(pair['localCandidateId']));
+    const remote = byId.get(String(pair['remoteCandidateId']));
+    if (!local || !remote) return true;
+    return local['candidateType'] === 'relay' || remote['candidateType'] === 'relay';
+  } catch {
+    return true;
   }
 }
 

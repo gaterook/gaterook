@@ -59,6 +59,8 @@ final class FakeDesktop implements AutoCloseable {
   private volatile boolean closed;
   /** While set, the fake drops frames instead of carrying them: a link that broke. */
   volatile boolean broken;
+  /** What the fake says about the path of the channels it opens: through the relay, or not. */
+  volatile boolean relayed;
 
   FakeDesktop(TestCore core, Air air, char fingerprintByte) {
     int port = ((WebServerApplicationContext) core.context()).getWebServer().getPort();
@@ -118,7 +120,7 @@ final class FakeDesktop implements AutoCloseable {
               TeamsJson.object().put("kind", "answer").put("sdp", "v=0 a=fingerprint:" + fingerprint)));
         }
         report(TeamsJson.object().put("t", "open").put("session", session).put("localDtls", fingerprint)
-            .put("remoteDtls", theirs));
+            .put("remoteDtls", theirs).put("relayed", relayed));
       }
       case "frame" -> {
         byte[] data = Base64.getDecoder().decode(c.path("data").asString(""));

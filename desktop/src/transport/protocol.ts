@@ -48,7 +48,12 @@ export type TransportReport =
   /** The renderer listens: commands may come. */
   | { readonly t: 'ready' }
   | { readonly t: 'signal'; readonly session: string; readonly payload: SignalPayload }
-  | { readonly t: 'open'; readonly session: string; readonly localDtls: string; readonly remoteDtls: string }
+  /**
+   * The channel is open. `relayed`: its path goes through a TURN relay at one end or the other, whose credentials
+   * run out; true as well when the stack doesn't say which path it took.
+   */
+  | { readonly t: 'open'; readonly session: string; readonly localDtls: string; readonly remoteDtls: string;
+      readonly relayed: boolean }
   | { readonly t: 'frame'; readonly session: string; readonly data: Uint8Array }
   | { readonly t: 'closed'; readonly session: string; readonly reason: string }
   /** A probe ended; `candidates` is how many addresses of this computer it found. */

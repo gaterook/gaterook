@@ -103,6 +103,11 @@ final class TeamWorld implements AutoCloseable {
   final Map<String, List<ObjectNode>> pushed = new ConcurrentHashMap<>();
   /** Rendezvous the service made: the initiator's and the responder's device. */
   final Map<String, String[]> peerSessions = new ConcurrentHashMap<>();
+  /** How long a rendezvous, and with it its TURN credentials, lasts. */
+  volatile Duration peerSessionLife = Duration.ofMinutes(10);
+  /** While set, the service takes no rendezvous: the account has too many open. */
+  volatile boolean tooManyPeerSessions;
+  final java.util.concurrent.atomic.AtomicInteger refusedPeerSessions = new java.util.concurrent.atomic.AtomicInteger();
   /** Signals the service relayed, as text: what a Team Service gets to see of a session. */
   final List<String> relayedSignals = new CopyOnWriteArrayList<>();
   /** While set, the service pushes nothing: a device that is offline, or a service that withholds. */
@@ -386,10 +391,14 @@ final class TeamWorld implements AutoCloseable {
         return json(410, TeamsJson.object().put("code", "gone").put("title", "Gone")
             .put("detail", "The grant is no longer live"));
       }
+      if (tooManyPeerSessions) {
+        refusedPeerSessions.incrementAndGet();
+        return json(429, TeamsJson.object().put("code", "rate-limited").put("title", "Too many requests"));
+      }
       String responder = originOfShare.get(p.path("share").asString());
       String id = String.format("ps_%022d", rendezvousIds.incrementAndGet());
       peerSessions.put(id, new String[] {proof.jkt(), responder});
-      String expires = Instant.now().plus(Duration.ofMinutes(10)).toString();
+      String expires = Instant.now().plus(peerSessionLife).toString();
       ArrayNode ice = TeamsJson.MAPPER.createArrayNode();
       ice.addObject().putArray("urls").add("stun:" + url.getHost() + ":3478");
       ObjectNode turn = ice.addObject().put("username", Instant.now().plusSeconds(600).getEpochSecond() + ":" + id)

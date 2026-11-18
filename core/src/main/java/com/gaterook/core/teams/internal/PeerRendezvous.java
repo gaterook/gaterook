@@ -2,7 +2,9 @@ package com.gaterook.core.teams.internal;
 
 import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
 import com.gaterook.teams.protocol.TeamsJson;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -43,6 +45,10 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   private static final int ANSWERING = 8;
   private static final int MAX_ICE_SERVERS = 8;
   private static final Pattern RENDEZVOUS = Pattern.compile("ps_[A-Za-z0-9_-]{22}");
+  /** How long a rendezvous lasts when the service doesn't say: its TURN credentials' ten minutes. */
+  private static final Duration RENDEZVOUS_LIFE = Duration.ofMinutes(10);
+  /** How long no rendezvous is asked for after the service said there were too many. */
+  private static final Duration REFUSED_PAUSE = Duration.ofSeconds(60);
   /** {@code stun:}, {@code turn:} or {@code turns:} with a host name or IPv4 address, a port and a transport. */
   private static final Pattern ICE_URL = Pattern.compile(
       "(stun|turn|turns):([A-Za-z0-9.-]{1,253})(:[0-9]{1,5})?(\\?transport=(udp|tcp))?");
@@ -53,14 +59,17 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     final String grant;
     final String peerDevice;
     final boolean initiator;
+    /** When the rendezvous, and with it its TURN credentials, runs out. */
+    final Instant expiresAt;
     final long startedNanos = System.nanoTime();
     final CompletableFuture<Channel> opened = new CompletableFuture<>();
 
-    Pending(String session, String grant, String peerDevice, boolean initiator) {
+    Pending(String session, String grant, String peerDevice, boolean initiator, Instant expiresAt) {
       this.session = session;
       this.grant = grant;
       this.peerDevice = peerDevice;
       this.initiator = initiator;
+      this.expiresAt = expiresAt;
     }
   }
 
@@ -72,11 +81,16 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   private final ShareStore store;
   private final TeamsConfig config;
   private final Map<String, Pending> pending = new ConcurrentHashMap<>();
+  private final Clock clock;
+  /** Until when the Team Service takes no rendezvous of this account: it said so (too many at once). */
+  private volatile Instant refusedUntil = Instant.EPOCH;
   private final ScheduledExecutorService sweeper = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual()
       .name("peer-rendezvous").factory());
 
   public PeerRendezvous(TeamAccounts accounts, TeamEvents events, DesktopTransport transport,
-      PeerSessions hostSessions, GrantGate gate, ShareStore store, TeamsConfig config, RemoteSessions remote) {
+      PeerSessions hostSessions, GrantGate gate, ShareStore store, TeamsConfig config, RemoteSessions remote,
+      Clock clock) {
+    this.clock = clock;
     this.accounts = accounts;
     this.events = events;
     this.transport = transport;
@@ -99,11 +113,19 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       throw new PeerUnavailable("no-transport", "Reaching " + who + "'s GateRook takes the GateRook desktop app on "
           + "this computer.");
     }
+    if (clock.instant().isBefore(refusedUntil)) {
+      // Asking again would only be refused again, and count against the account once more.
+      throw new PeerUnavailable("team-service", "Too many connections were asked for in a short time. Try again in "
+          + "a few minutes.");
+    }
     JsonNode view;
     try {
       view = accounts.call("POST", "/v1/peer-sessions", TeamsJson.object().put("grant", grant.id())
           .put("purpose", "remote"));
     } catch (TeamServiceClient.Failure f) {
+      if (f.status() == 429) {
+        refusedUntil = clock.instant().plus(REFUSED_PAUSE);
+      }
       throw unavailable(f, grant, who);
     } catch (RuntimeException e) {
       throw new PeerUnavailable("signed-out", "Sign in to GateRook Teams to use what teammates share with you.");
@@ -115,7 +137,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       throw new PeerUnavailable("team-service", "GateRook's team service answered with a rendezvous this computer "
           + "can't use.");
     }
-    Pending p = new Pending(session, grant.id(), grant.counterpartDevice(), true);
+    Pending p = new Pending(session, grant.id(), grant.counterpartDevice(), true, expiry(view));
     pending.put(session, p);
     try {
       transport.open(session, true, iceServers(view.path("iceServers")), "relay-only".equals(view.path("transport")
@@ -166,7 +188,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       decline(session, "busy");
       return;
     }
-    Pending p = new Pending(session, grantId, peer, false);
+    Pending p = new Pending(session, grantId, peer, false, expiry(data));
     pending.put(session, p);
     p.opened.whenComplete((channel, failure) -> {
       if (channel == null) {
@@ -220,9 +242,11 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       }
 
       @Override
-      public void open(String localDtls, String remoteDtls, PeerLink link) {
-        // The session that runs over the link takes its closing from here on.
-        if (!p.opened.complete(new Channel(p.session, new Watched(link, p.session), localDtls, remoteDtls))) {
+      public void open(String localDtls, String remoteDtls, boolean relayed, PeerLink link) {
+        // The session that runs over the link takes its closing from here on. A path through the relay lasts as
+        // long as the rendezvous' credentials: whoever uses the channel replaces it before then.
+        if (!p.opened.complete(new Channel(p.session, new Watched(link, p.session), localDtls, remoteDtls,
+            relayed ? p.expiresAt : null))) {
           link.close("Nobody waited for this connection any more");
         }
       }
@@ -233,6 +257,20 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
         p.opened.completeExceptionally(new IllegalStateException(reason));
       }
     };
+  }
+
+  /** When a rendezvous runs out, as the service says it; a time it doesn't say, or one out of range, is ten minutes. */
+  private Instant expiry(JsonNode view) {
+    Instant now = clock.instant();
+    try {
+      Instant at = Instant.parse(view.path("expiresAt").asString(""));
+      if (at.isAfter(now) && at.isBefore(now.plus(Duration.ofHours(24)))) {
+        return at;
+      }
+    } catch (java.time.format.DateTimeParseException e) {
+      // Not a time: the default below.
+    }
+    return now.plus(RENDEZVOUS_LIFE);
   }
 
   /** Gives up a rendezvous whose channel didn't open: the transport closes it, and the service is told. */

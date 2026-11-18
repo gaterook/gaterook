@@ -144,6 +144,11 @@ public final class PeerSession implements AutoCloseable {
     return Duration.ofNanos(System.nanoTime() - lastActivityNanos);
   }
 
+  /** How many requests of this side wait for their answers. */
+  public int inFlight() {
+    return pending.size();
+  }
+
   /** Runs {@code action} once when the session ends. */
   public void onClosed(Runnable action) {
     this.onClosed = action;

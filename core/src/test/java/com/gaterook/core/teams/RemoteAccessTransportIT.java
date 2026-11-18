@@ -95,8 +95,9 @@ class RemoteAccessTransportIT {
       host.bean(Shares.class).revokeGrant(grant.id());
       TestCore.await(() -> "revoked".equals(received.list().get(0).state()), "the revocation to arrive");
       assertThat(received.list().get(0).reason()).isEqualTo("source-revoked");
-      assertThat(bob.jdbc().queryForObject("select count(*) from connection where type = 'peer-endpoint'",
-          Integer.class)).as("the share's connection is gone").isZero();
+      // The grant ends first; its connection and its catalog follow in the same step.
+      TestCore.await(() -> bob.jdbc().queryForObject("select count(*) from connection where type = 'peer-endpoint'",
+          Integer.class) == 0, "the share's connection to go");
       assertThat(bob.jdbc().queryForObject("select count(*) from team_catalog", Integer.class)).isZero();
       PlaygroundService.CallResult after = bob.bean(PlaygroundService.class).call("my-dev", "stage_sql_query",
           TeamsJson.object().put("host_connection", "stage-db").put("sql", "select 2"), PlaygroundService.LEGACY);

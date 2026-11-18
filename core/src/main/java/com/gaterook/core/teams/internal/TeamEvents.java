@@ -64,6 +64,8 @@ public class TeamEvents implements DisposableBean {
   private final Object sending = new Object();
   private volatile WebSocket socket;
   private volatile boolean running;
+  /** Which loop may hold the channel: one that was stopped never comes back, whatever it was waiting for. */
+  private volatile int generation;
   private volatile long lastEventId;
   private volatile long lastHeard;
   private Thread loop;
@@ -128,11 +130,13 @@ public class TeamEvents implements DisposableBean {
       return;
     }
     running = true;
-    loop = Thread.ofVirtual().name("team-events").start(this::run);
+    int mine = ++generation;
+    loop = Thread.ofVirtual().name("team-events").start(() -> run(mine));
   }
 
   public synchronized void stop() {
     running = false;
+    generation++;
     WebSocket ws = socket;
     socket = null;
     if (ws != null) {
@@ -152,29 +156,48 @@ public class TeamEvents implements DisposableBean {
 
   // ── Internals ──────────────────────────────────────────────────────────────────────────────────────────────
 
-  private void run() {
+  /** Whether loop {@code mine} is still the one that holds the channel. */
+  private boolean current(int mine) {
+    return running && generation == mine;
+  }
+
+  private void run(int mine) {
     long pause = FIRST_PAUSE;
-    while (running && !Thread.currentThread().isInterrupted()) {
+    while (current(mine) && !Thread.currentThread().isInterrupted()) {
       CompletableFuture<Void> closed = new CompletableFuture<>();
+      WebSocket own = null;
       try {
         if (!accounts.active()) {
           // Nobody to connect as: a sign-in starts the channel again.
-          running = false;
+          synchronized (this) {
+            if (current(mine)) {
+              running = false;
+            }
+          }
           return;
         }
         long after = lastEventId;
         WebSocket ws = accounts.socket("/v1/events" + (after > 0 ? "?after=" + after : ""), new Listener(closed));
+        own = ws;
+        if (!current(mine)) {
+          // Stopped while connecting: the service keeps one channel per device, and this one isn't it any more.
+          ws.abort();
+          return;
+        }
         socket = ws;
         lastHeard = System.currentTimeMillis();
         pause = FIRST_PAUSE;
         dispatch.execute(() -> connectedListeners.forEach(TeamEvents::quietly));
-        awaitClosed(ws, closed);
+        awaitClosed(mine, ws, closed);
       } catch (TeamServiceClient.Failure f) {
         log.debug("The Team Service's realtime channel isn't up: {}", f.getMessage());
       } catch (RuntimeException e) {
         log.debug("The Team Service's realtime channel failed: {}", e.toString());
       } finally {
-        socket = null;
+        // Only this loop's own socket: a loop that started meanwhile (a new sign-in) keeps the one it opened.
+        if (own != null && socket == own) {
+          socket = null;
+        }
       }
       try {
         Thread.sleep(pause + ThreadLocalRandom.current().nextLong(pause / 2 + 1));
@@ -186,8 +209,8 @@ public class TeamEvents implements DisposableBean {
   }
 
   /** Waits until the socket closes; one that says nothing for two minutes (no event, no ping) is given up. */
-  private void awaitClosed(WebSocket ws, CompletableFuture<Void> closed) {
-    while (running) {
+  private void awaitClosed(int mine, WebSocket ws, CompletableFuture<Void> closed) {
+    while (current(mine)) {
       try {
         closed.get(30, TimeUnit.SECONDS);
         return;
