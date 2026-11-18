@@ -3,7 +3,6 @@ package com.gaterook.teams.protocol;
 import java.security.interfaces.ECPublicKey;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -14,25 +13,29 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Replaying an organization's log (docs/teams.md §6): a pure, deterministic function from the entries and what the
- * verifier knows besides them (the devices outside the root set, how far a checkpoint it verified covers the log, and
- * optionally when it sees new entries) to the organization's state, or to a refusal that names the entry and the rule
- * it broke. The Team Service and every GateRook run the same code, the service before it appends and every GateRook
- * when it syncs.
+ * Replaying an organization's log (docs/teams.md §6): a pure, deterministic function from the entries alone to the
+ * organization's state, or to a refusal that names the entry and the rule it broke. The Team Service and every
+ * GateRook run the same code, the service before it appends and every GateRook when it syncs, and they get the same
+ * answer for the same entries at any time: nothing outside the log is consulted, no certificate, no identity
+ * provider's key, no checkpoint, no revocation and no clock.
  *
  * <p>An entry applies only when all of these hold, against the state before it: its position and previous hash
  * follow the head, and its time doesn't go back; every JWS has the form of an operation, all over one payload, by
- * distinct signers whose keys verify them and who together satisfy the operation's rule; the operation names this
- * organization and its id was never applied; it was appended while it was valid ({@code iat} less five minutes to
- * {@code exp}); its {@code base} isn't ahead of the head; and the operation's preconditions hold. An entry that breaks a
- * rule makes the log invalid from that position: the state stays the one before it.
+ * distinct signers whose keys the log names ({@link OrgState#attested}), which verify them and who together satisfy
+ * the operation's rule; the operation names this organization and its id was never applied; it was appended while it
+ * was valid ({@code iat} less five minutes to {@code exp}); its {@code base} isn't ahead of the head; and the
+ * operation's preconditions hold. An entry that breaks a rule makes the log invalid from that position: the state
+ * stays the one before it.
+ *
+ * <p>{@link #late} is a separate check with the verifier's own clock. It raises an alarm and decides nothing about
+ * what the entries mean.
  */
 public final class OrgLog {
 
   /** How far before its {@code iat} an operation may be appended (clock difference). */
   public static final Duration CLOCK_SKEW = Duration.ofMinutes(5);
 
-  /** How late after its {@code exp} a synced, online verifier may first see an entry. */
+  /** How long after its operation's {@code exp} a synced, online GateRook may see an entry for the first time. */
   public static final Duration LATE = Duration.ofMinutes(10);
 
   /** Why an entry doesn't apply. */
@@ -43,23 +46,18 @@ public final class OrgLog {
     MALFORMED("malformed"),
     /** A JWS doesn't verify, the JWS are over different payloads, or a signer signed twice. */
     SIGNATURE("bad-signature"),
-    /** The signers don't satisfy the operation's rule. */
+    /** The signers don't satisfy the operation's rule, or the log doesn't name the key of one of them. */
     SIGNER("signer-not-allowed"),
     /** The operation names another organization. */
     ORG("wrong-org"),
     /** An operation with its id was applied before. */
     REPLAYED("replayed"),
-    /** It was appended outside the operation's validity, or seen too late. */
+    /** It was appended outside the operation's validity. */
     EXPIRED("expired"),
     /** Its base is ahead of the head. */
     STALE("stale"),
     /** A precondition of the operation doesn't hold. */
-    PRECONDITION("precondition-failed"),
-    /**
-     * This verifier can't decide yet: a signer's key or binding to its account isn't known to it. Not proof that the
-     * log is invalid; the state stays the one before, and the verifier may try again once it knows more.
-     */
-    UNVERIFIABLE("unverifiable");
+    PRECONDITION("precondition-failed");
 
     private final String wire;
 
@@ -97,61 +95,23 @@ public final class OrgLog {
   }
 
   /**
-   * A device outside the root set as this verifier knows it: its key, the account its certificates bind it to, the
-   * hashes of the certificates of it this verifier holds, whether that binding verified now (a certificate that
-   * verifies with the identity provider's keys, or a pin), and when its own device revocation took effect.
-   *
-   * @param id           the device id, which must be {@code key}'s thumbprint
-   * @param key          the device's key, from its certificates
-   * @param account      the account key its certificates name, or {@code null} when unknown
-   * @param certificates the hashes of the certificates this verifier holds for the device
-   * @param verified     whether the binding to {@code account} verified now
-   * @param revokedAt    when the device's own revocation took effect, or {@code null}; the device signs nothing
-   *                     in an entry appended after the second of that moment
+   * A signer of an entry that applied: its id, and the account the log names for its key ({@code null} for the
+   * recovery key, which is nobody's).
    */
-  public record Device(String id, ECPublicKey key, String account, Set<String> certificates, boolean verified,
-      Instant revokedAt) {
+  public record SignedBy(String id, String account) {}
 
-    public Device {
-      certificates = certificates == null ? Set.of() : Set.copyOf(certificates);
-    }
-  }
+  /** An entry that applied: its operation and the signers that made it. */
+  public record Applied(OrgEntry entry, OrgOperation.Parsed op, List<SignedBy> by) {
 
-  /** What this verifier knows of devices besides the log. */
-  @FunctionalInterface
-  public interface Devices {
-
-    /** Knows no device: only root signers can be verified. */
-    Devices NONE = id -> null;
-
-    /** The device with this id, or {@code null} when this verifier doesn't know it. */
-    Device device(String id);
-  }
-
-  /**
-   * The verifier's inputs besides the entries.
-   *
-   * @param devices        the devices outside the root set
-   * @param coveredThrough the highest position a checkpoint this verifier verified covers, or {@code -1}; an entry
-   *                       up to it that is a member's own operation is accepted when the certificate of its signer
-   *                       can no longer be verified (providers retire their keys)
-   * @param seenAt         when this verifier, online and synced, sees the entries for the first time; an entry seen
-   *                       later than ten minutes after its operation's {@code exp} is refused. {@code null} skips the
-   *                       check (a first replay, or a verifier that was offline)
-   */
-  public record Context(Devices devices, long coveredThrough, Instant seenAt) {
-
-    public Context {
-      devices = devices == null ? Devices.NONE : devices;
+    public Applied {
+      by = List.copyOf(by);
     }
 
-    public static Context of(Devices devices, long coveredThrough) {
-      return new Context(devices, coveredThrough, null);
+    /** The ids of the signers. */
+    public List<String> signers() {
+      return by.stream().map(SignedBy::id).toList();
     }
   }
-
-  /** An entry that applied: its operation and the ids of the signers that made it. */
-  public record Applied(OrgEntry entry, OrgOperation.Parsed op, List<String> signers) {}
 
   /** The state after applying one entry, and what applied. */
   public record Step(OrgState state, Applied applied) {}
@@ -174,17 +134,17 @@ public final class OrgLog {
   private OrgLog() {}
 
   /** Replays a log from its genesis. */
-  public static Result replay(List<OrgEntry> entries, Context ctx) {
-    return extend(null, entries, ctx);
+  public static Result replay(List<OrgEntry> entries) {
+    return extend(null, entries);
   }
 
   /** Applies {@code entries} after {@code state} ({@code null}: from the genesis), stopping at the first refusal. */
-  public static Result extend(OrgState state, List<OrgEntry> entries, Context ctx) {
+  public static Result extend(OrgState state, List<OrgEntry> entries) {
     List<Applied> applied = new ArrayList<>(entries.size());
     OrgState s = state;
     for (OrgEntry e : entries) {
       try {
-        Step step = apply(s, e, ctx);
+        Step step = apply(s, e);
         s = step.state();
         applied.add(step.applied());
       } catch (Refused r) {
@@ -199,14 +159,24 @@ public final class OrgLog {
    *
    * @throws Refused when it doesn't apply
    */
-  public static Step apply(OrgState before, OrgEntry entry, Context ctx) {
-    return new Applier(before, entry, ctx).apply();
+  public static Step apply(OrgState before, OrgEntry entry) {
+    return new Applier(before, entry).apply();
+  }
+
+  /**
+   * The late-entry alarm: whether a GateRook that is online and synced, and sees this entry for the first time at
+   * {@code seenAt} by its own clock, was shown it later than ten minutes after its operation expired. The service
+   * then appended an operation outside its validity under an earlier time, which is handled like a fork. The alarm
+   * changes nothing about what the entries mean: no verifier's clock decides that.
+   */
+  public static boolean late(Applied applied, Instant seenAt) {
+    return seenAt.isAfter(applied.op().expiresAt().plus(LATE));
   }
 
   // --- One entry -----------------------------------------------------------------------------------------------
 
-  /** A signer of the entry being applied, as this verifier resolved it. */
-  private record Signer(String id, ECPublicKey key, Kind kind, String account, Device device) {
+  /** A signer of the entry being applied, with the key and the account the log names for it. */
+  private record Signer(String id, ECPublicKey key, Kind kind, String account) {
 
     enum Kind { ROOT_DEVICE, RECOVERY, DEVICE }
 
@@ -219,15 +189,13 @@ public final class OrgLog {
 
     private final OrgState before;
     private final OrgEntry entry;
-    private final Context ctx;
     private final Instant at;
     private OrgOperation.Parsed op;
     private List<Signer> signers;
 
-    Applier(OrgState before, OrgEntry entry, Context ctx) {
+    Applier(OrgState before, OrgEntry entry) {
       this.before = before;
       this.entry = entry;
-      this.ctx = ctx == null ? Context.of(Devices.NONE, -1) : ctx;
       this.at = entry.at();
     }
 
@@ -253,9 +221,6 @@ public final class OrgLog {
       if (t < op.iat() - CLOCK_SKEW.toSeconds() || t > op.exp()) {
         throw refuse(Rule.EXPIRED, "The operation was appended outside its validity");
       }
-      if (ctx.seenAt() != null && ctx.seenAt().isAfter(op.expiresAt().plus(LATE))) {
-        throw refuse(Rule.EXPIRED, "The entry was first seen long after its operation expired");
-      }
       if (before != null && op.base() > entry.seq() - 1) {
         throw refuse(Rule.STALE, "The operation's base is ahead of the head");
       }
@@ -266,7 +231,8 @@ public final class OrgLog {
       b.seq = entry.seq();
       b.head = entry.hash();
       b.headAt = at;
-      return new Step(b.build(), new Applied(entry, op, signers.stream().map(Signer::id).toList()));
+      return new Step(b.build(), new Applied(entry, op,
+          signers.stream().map(x -> new SignedBy(x.id(), x.account())).toList()));
     }
 
     private void chain() {
@@ -309,38 +275,30 @@ public final class OrgLog {
       return out;
     }
 
-    /** Finds each signer's key, verifies its signature, and notes what kind of signer it is. */
+    /**
+     * Finds each signer's key in the log and verifies its signature: a root signer, or a device the log attests for
+     * an account. A key the log doesn't name signs nothing.
+     */
     private List<Signer> resolve(List<OrgOperation.Signed> signed) {
       List<Signer> out = new ArrayList<>(signed.size());
       Map<String, OrgState.Signer> roots = before == null ? genesisRoots() : before.roots();
       for (OrgOperation.Signed s : signed) {
         OrgState.Signer root = roots.get(s.signer());
-        Device device = OrgOperation.isDeviceId(s.signer()) ? ctx.devices().device(s.signer()) : null;
-        if (device != null && !device.id().equals(s.signer())) {
-          device = null;
-        }
         Signer signer;
         if (root != null) {
           signer = new Signer(root.id(), root.key(), root.recovery() ? Signer.Kind.RECOVERY : Signer.Kind.ROOT_DEVICE,
-              root.recovery() ? null : root.account().key(), device);
+              root.recovery() ? null : root.account().key());
         } else if (before == null) {
           throw refuse(Rule.SIGNER, "A device in the root set the genesis names signs it");
-        } else if (OrgRecovery.isSignerId(s.signer())) {
-          throw refuse(Rule.SIGNER, "A recovery key signs only as a root signer");
         } else {
-          if (device == null || device.key() == null || !EcKeys.thumbprint(device.key()).equals(s.signer())) {
-            throw refuse(Rule.UNVERIFIABLE, "The key of the device that signed is unknown here");
+          OrgState.Attested device = before.attested(s.signer()).orElse(null);
+          if (device == null) {
+            throw refuse(Rule.SIGNER, "The log doesn't name the key that signed");
           }
-          signer = new Signer(s.signer(), device.key(), Signer.Kind.DEVICE, device.account(), device);
+          signer = new Signer(device.device(), device.key(), Signer.Kind.DEVICE, device.account());
         }
         if (!s.verifies(signer.key())) {
           throw refuse(Rule.SIGNATURE, "A signature of the entry doesn't verify");
-        }
-        // Entries carry whole seconds, so an entry of the very second of a revocation still counts: whoever appends
-        // knows which came first, and refuses a device that is revoked at that moment.
-        if (device != null && device.revokedAt() != null
-            && at.isAfter(device.revokedAt().truncatedTo(ChronoUnit.SECONDS))) {
-          throw refuse(Rule.SIGNER, "The device that signed was revoked");
         }
         out.add(signer);
       }
@@ -408,8 +366,8 @@ public final class OrgLog {
             if (s.kind() != Signer.Kind.ROOT_DEVICE) {
               throw refuse(Rule.SIGNER, "An admin removes a member");
             }
-          } else if (!owns(s, account, true)) {
-            throw refuse(Rule.SIGNER, "A member leaves from a device of their own");
+          } else if (!own(s, account)) {
+            throw refuse(Rule.SIGNER, "A member leaves from a computer the log names as theirs");
           }
         }
         case TEAM_ADD -> {
@@ -429,25 +387,18 @@ public final class OrgLog {
           if (s.kind() == Signer.Kind.ROOT_DEVICE) {
             return;
           }
-          String team = op.text("team");
-          String target = op.account().key();
-          // A device whose account this verifier doesn't know can only be the member's own, if the log attests it.
-          boolean self = s.account() == null || target.equals(s.account());
-          if (!(self ? owns(s, target, true) : teamAdmin(s, team))) {
+          if (!own(s, op.account().key()) && !teamAdmin(s, op.text("team"))) {
             throw refuse(Rule.SIGNER, "An admin, the team's admin or the member removes someone from a team");
           }
         }
         case HOST_ACCEPT -> {
           Signer s = single();
-          if (!s.id().equals(op.text("device"))) {
-            throw refuse(Rule.SIGNER, "The accepting device signs its acceptance");
-          }
           OrgState.HostRole role = designation(op.text("designation"));
           if (role == null) {
             throw refuse(Rule.PRECONDITION, "The designation isn't the account's current one");
           }
-          if (!owns(s, role.account(), true)) {
-            throw refuse(Rule.SIGNER, "A device of the designated member accepts");
+          if (!s.id().equals(role.device())) {
+            throw refuse(Rule.SIGNER, "The computer the designation names accepts it");
           }
         }
         case HOST_END -> {
@@ -455,7 +406,7 @@ public final class OrgLog {
           if (s.kind() == Signer.Kind.ROOT_DEVICE) {
             return;
           }
-          if (!owns(s, op.account().key(), true)) {
+          if (!own(s, op.account().key())) {
             throw refuse(Rule.SIGNER, "An admin or the host ends a host role");
           }
         }
@@ -478,54 +429,24 @@ public final class OrgLog {
       return s;
     }
 
-    /** Whether a device signer is a verified admin of {@code team}. */
+    /** Whether the signer is a device the log attests for {@code account}: the member's own. */
+    private static boolean own(Signer s, String account) {
+      return s.kind() != Signer.Kind.RECOVERY && account.equals(s.account());
+    }
+
+    /** Whether the signer is a device the log attests for an admin of {@code team}. */
     private boolean teamAdmin(Signer s, String team) {
-      if (s.kind() != Signer.Kind.DEVICE || s.account() == null || !"admin".equals(before.teamRole(team, s.account()))) {
-        return false;
-      }
-      return owns(s, s.account(), false);
+      return s.kind() != Signer.Kind.RECOVERY && s.account() != null
+          && "admin".equals(before.teamRole(team, s.account()));
     }
 
     /**
-     * Whether {@code s} is a device of {@code account} (docs/teams.md §6): a root device of the account; or a device
-     * whose binding verified now (its certificate with the provider's keys, or a pin); or one the log attests, by a
-     * certificate an admitting signer verified or by holding the account's host role. When none of these holds and the
-     * operation is the member's own and a verified checkpoint covers the entry, the checkpoint vouches for it: the only
-     * place where the log leans on the service, and one that decides no access.
-     *
-     * @throws Refused {@link Rule#UNVERIFIABLE} when nothing here can decide
+     * A device id is attested for one account at a time, so that a signature is always one account's: naming, for
+     * {@code account}, a device the log attests for another one doesn't apply.
      */
-    private boolean owns(Signer s, String account, boolean own) {
-      if (s.kind() == Signer.Kind.RECOVERY) {
-        return false;
-      }
-      if (s.kind() == Signer.Kind.ROOT_DEVICE) {
-        return account.equals(s.account());
-      }
-      Device d = s.device();
-      if (d.account() != null && !d.account().equals(account)) {
-        return false;
-      }
-      if (d.verified() && d.account() != null) {
-        return true;
-      }
-      OrgState.Member member = before.members().get(account);
-      if (member != null && d.certificates().contains(member.certificate())) {
-        return true;
-      }
-      for (OrgState.Signer root : before.rootDevices(account)) {
-        if (d.certificates().contains(root.certificate())) {
-          return true;
-        }
-      }
-      OrgState.HostRole role = before.hosts().get(account);
-      if (role != null && s.id().equals(role.holder())) {
-        return true;
-      }
-      if (own && entry.seq() <= ctx.coveredThrough()) {
-        return true;
-      }
-      throw refuse(Rule.UNVERIFIABLE, "Whose device signed can't be verified here yet");
+    private void free(String device, String account) {
+      String holder = before.attested(device).map(OrgState.Attested::account).orElse(account);
+      require(holder.equals(account), "The log names this computer as another account's");
     }
 
     private OrgState.HostRole designation(String id) {
@@ -654,20 +575,21 @@ public final class OrgLog {
           }
           Instant until = Instant.ofEpochSecond(p.get("until").longValue());
           require(until.isAfter(at), "The designation ended before it was appended");
+          ECPublicKey key = OrgOperation.deviceKey(p.get("device"));
+          String device = p.get("device").get("id").stringValue();
+          free(device, account);
           List<String> roles = new ArrayList<>();
           p.get("roles").forEach(r -> roles.add(r.stringValue()));
           b.hosts.remove(account);
-          b.hosts.put(account, new OrgState.HostRole(op.id(), account, team,
-              p.has("device") ? p.get("device").stringValue() : null, roles, until, signers.getFirst().id(), at,
-              null, null));
+          b.hosts.put(account, new OrgState.HostRole(op.id(), account, team, device, key,
+              p.get("certificate").stringValue(), roles, until, signers.getFirst().id(), at, null));
         }
         case HOST_ACCEPT -> {
           OrgState.HostRole role = designation(p.get("designation").stringValue());
-          String device = p.get("device").stringValue();
           require(!role.accepted(), "The designation was accepted already");
           require(role.until().isAfter(at), "The designation ended");
-          require(role.device() == null || role.device().equals(device), "The designation names another device");
-          b.hosts.put(role.account(), role.accept(device, at));
+          require(role.device().equals(p.get("device").stringValue()), "The designation names another computer");
+          b.hosts.put(role.account(), role.accept(at));
         }
         case HOST_END -> {
           String account = op.account().key();
@@ -716,7 +638,7 @@ public final class OrgLog {
       b.policy = ((ObjectNode) p.get("policy")).deepCopy();
       b.policyVersion = 1;
       b.members.put(creator.account().key(), new OrgState.Member(creator.account(), creator.address(), false,
-          creator.certificate(), "create", op.id(), at));
+          creator.id(), creator.key(), creator.certificate(), "create", op.id(), at));
       b.genesis = entry.hash();
       b.createdAt = at;
     }
@@ -735,6 +657,7 @@ public final class OrgLog {
         require(!b.roots.containsKey(s.id()), "An added signer is in the root set already");
         if (!s.recovery()) {
           require(before.member(s.account().key()), "An added device's account is a member");
+          free(s.id(), s.account().key());
         }
       }
       b.roots.keySet().removeAll(remove);
@@ -772,6 +695,9 @@ public final class OrgLog {
       boolean external = p.get("external").booleanValue();
       require(!before.member(account.key()), "Already a member");
       require(!external || !before.company() || before.allowExternal(), "The company admits no external members");
+      ECPublicKey key = OrgOperation.deviceKey(p.get("device"));
+      String device = p.get("device").get("id").stringValue();
+      free(device, account.key());
       String how;
       if (p.has("invite")) {
         how = "invite";
@@ -792,7 +718,7 @@ public final class OrgLog {
       } else {
         how = "offer";
       }
-      b.members.put(account.key(), new OrgState.Member(account, address, external,
+      b.members.put(account.key(), new OrgState.Member(account, address, external, device, key,
           p.get("certificate").stringValue(), how, op.id(), at));
     }
 

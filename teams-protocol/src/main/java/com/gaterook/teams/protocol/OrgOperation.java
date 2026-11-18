@@ -18,6 +18,10 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code kid} is the signer's id: a device id, or {@code recovery:} and the thumbprint of the organization's recovery
  * key. An operation that needs several signers travels as several JWS over byte-identical payloads.
  *
+ * <p>Every key that may sign an operation is named in the log by a signer who verified it: a root signer's entry, the
+ * device a member was admitted from ({@code member.add}) and the computer a host role is for ({@code host.designate}),
+ * each written as {@code {"id", "jwk"}}. So a log verifies by itself.
+ *
  * <p>Parsing here checks the form of an operation and of each of its fields; whether an operation applies to an
  * organization, and whether its signers may make it, is the replay's question ({@link OrgLog}).
  */
@@ -51,6 +55,7 @@ public final class OrgOperation {
   private static final Set<String> DEVICE_SIGNER = Set.of("id", "jwk", "account", "address", "organization",
       "certificate");
   private static final Set<String> RECOVERY_SIGNER = Set.of("id", "jwk");
+  private static final Set<String> DEVICE = Set.of("id", "jwk");
   private static final Set<String> ACCOUNT = Set.of("provider", "key");
   private static final Set<String> ADMISSION = Set.of("hosts");
   private static final Pattern PROVIDER = Pattern.compile("[a-z0-9][a-z0-9-]{0,31}");
@@ -69,14 +74,15 @@ public final class OrgOperation {
     SOURCE_REMOVE("source.remove", Set.of("provider", "domain", "tenant")),
     POLICY_SET("policy.set", Set.of("team", "policy", "version")),
     MEMBER_INVITE("member.invite", Set.of("address", "external", "team", "until")),
-    MEMBER_ADD("member.add", Set.of("account", "address", "external", "certificate", "invite", "request", "offer")),
+    MEMBER_ADD("member.add", Set.of("account", "address", "external", "device", "certificate", "invite", "request",
+        "offer")),
     MEMBER_REMOVE("member.remove", Set.of("account", "reason")),
     TEAM_CREATE("team.create", Set.of("team", "name")),
     TEAM_UPDATE("team.update", Set.of("team", "name")),
     TEAM_DELETE("team.delete", Set.of("team")),
     TEAM_ADD("team.add", Set.of("team", "account", "role")),
     TEAM_REMOVE("team.remove", Set.of("team", "account")),
-    HOST_DESIGNATE("host.designate", Set.of("account", "team", "device", "roles", "until")),
+    HOST_DESIGNATE("host.designate", Set.of("account", "team", "device", "certificate", "roles", "until")),
     HOST_ACCEPT("host.accept", Set.of("designation", "device")),
     HOST_END("host.end", Set.of("account"));
 
@@ -405,6 +411,7 @@ public final class OrgOperation {
         account(p.get("account"));
         address(p, "address");
         bool(p, "external");
+        deviceKey(p.get("device"));
         hash(p, "certificate");
         int ways = (p.has("invite") ? 1 : 0) + (p.has("request") ? 1 : 0) + (p.has("offer") ? 1 : 0);
         if (ways != 1) {
@@ -445,9 +452,8 @@ public final class OrgOperation {
         if (p.has("team")) {
           TeamsJson.id(p, "team", "The operation");
         }
-        if (p.has("device")) {
-          device(p, "device");
-        }
+        deviceKey(p.get("device"));
+        hash(p, "certificate");
         JsonNode roles = array(p, "roles", 1, 2);
         String last = "";
         for (JsonNode r : roles) {
@@ -507,6 +513,25 @@ public final class OrgOperation {
     }
     hash((ObjectNode) node, "certificate");
     return (ObjectNode) node;
+  }
+
+  /** A device as operations name one they attest: its id and its public key, whose thumbprint the id is. */
+  public static ObjectNode device(ECPublicKey key) {
+    ObjectNode o = TeamsJson.object();
+    o.put("id", EcKeys.thumbprint(key));
+    o.set("jwk", EcKeys.jwk(key));
+    return o;
+  }
+
+  /** Reads a device strictly: nothing but its id and key, and the id the key's thumbprint. */
+  public static ECPublicKey deviceKey(JsonNode node) {
+    TeamsJson.onlyMembers(node, DEVICE, "The device");
+    String id = TeamsJson.text(node, "id", 43, "The device");
+    ECPublicKey key = EcKeys.fromJwk(node.get("jwk"));
+    if (!isDeviceId(id) || !id.equals(EcKeys.thumbprint(key))) {
+      throw new ProtocolException("malformed", "The device's id is not its key's thumbprint");
+    }
+    return key;
   }
 
   /** Whether {@code id} has the form of a device id (an RFC 7638 thumbprint: 32 bytes, base64url). */

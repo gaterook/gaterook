@@ -18,6 +18,10 @@ import tools.jackson.databind.node.ObjectNode;
  * set and its threshold, the sources, the members, the teams with their members, the host roles, the open
  * invitations, the policies and whether it was deleted. Admins are derived from the root set, hosts from the host
  * roles, clients from the rest. A state is immutable; {@link OrgLog} makes the next one from it and an entry.
+ *
+ * <p>The state also holds every key that may sign the next operation ({@link #attested}): the root signers, the device
+ * each member was admitted from, and the computer of each host designation. A device id is attested for one account
+ * at a time.
  */
 public final class OrgState {
 
@@ -42,12 +46,12 @@ public final class OrgState {
   public record Source(String provider, String value) {}
 
   /**
-   * A member: the account, the address and the certificate the admitting signer verified, whether they are external,
-   * and how and when they were admitted ({@code create}, {@code invite}, {@code request} or {@code offer}, by the
-   * operation {@code by}).
+   * A member: the account, the address, the device they were admitted from with its key, and the certificate of that
+   * device the admitting signer verified; whether they are external; and how and when they were admitted
+   * ({@code create}, {@code invite}, {@code request} or {@code offer}, by the operation {@code by}).
    */
-  public record Member(OrgOperation.Account account, String address, boolean external, String certificate, String how,
-      String by, Instant since) {}
+  public record Member(OrgOperation.Account account, String address, boolean external, String device,
+      ECPublicKey key, String certificate, String how, String by, Instant since) {}
 
   /** A team: its name, policy and members by account key, each {@code member} or {@code admin}. */
   public record Team(String id, String name, ObjectNode policy, int policyVersion, Map<String, String> members) {
@@ -64,19 +68,25 @@ public final class OrgState {
   }
 
   /**
-   * A host role: an admin's designation of a member (for the organization, or with {@code team} for one team; with
-   * {@code device} only that computer may accept), and once a device of the member accepted it, the {@code holder}
-   * that holds the role. It holds until {@code until}.
+   * A host role: an admin's designation of one computer of a member (for the organization, or with {@code team} for
+   * one team), naming that {@code device} with its key and the certificate of it the admin verified. The role waits
+   * until that computer accepts it, and then holds until {@code until}.
    */
-  public record HostRole(String designation, String account, String team, String device, List<String> roles,
-      Instant until, String designatedBy, Instant designatedAt, String holder, Instant acceptedAt) {
+  public record HostRole(String designation, String account, String team, String device, ECPublicKey key,
+      String certificate, List<String> roles, Instant until, String designatedBy, Instant designatedAt,
+      Instant acceptedAt) {
 
     public HostRole {
       roles = List.copyOf(roles);
     }
 
     public boolean accepted() {
-      return holder != null;
+      return acceptedAt != null;
+    }
+
+    /** The device that holds the role: the designated one, once it accepted; {@code null} before. */
+    public String holder() {
+      return accepted() ? device : null;
     }
 
     /** Whether the role was accepted and hasn't ended at {@code now}. */
@@ -94,11 +104,14 @@ public final class OrgState {
       return holds(now) && roles.contains("relay");
     }
 
-    HostRole accept(String device, Instant at) {
-      return new HostRole(designation, account, team, this.device, roles, until, designatedBy, designatedAt, device,
-          at);
+    HostRole accept(Instant at) {
+      return new HostRole(designation, account, team, device, key, certificate, roles, until, designatedBy,
+          designatedAt, at);
     }
   }
+
+  /** A device the log attests: the account it signs for, and its key. */
+  public record Attested(String device, String account, ECPublicKey key) {}
 
   /** An open invitation, by the {@code member.invite} operation's id. */
   public record Invitation(String id, String address, boolean external, String team, Instant until, String by,
@@ -356,6 +369,49 @@ public final class OrgState {
   }
 
   /**
+   * The device the log attests under this id, with the account it signs for (docs/teams.md §6): a device of the root
+   * set, the device a member was admitted from, or the computer of an account's host designation while the
+   * designation stands. Nothing else signs an operation, and nothing outside the log adds to it.
+   */
+  public Optional<Attested> attested(String deviceId) {
+    Signer root = roots.get(deviceId);
+    if (root != null && !root.recovery()) {
+      return Optional.of(new Attested(deviceId, root.account().key(), root.key()));
+    }
+    for (Member m : members.values()) {
+      if (m.device().equals(deviceId)) {
+        return Optional.of(new Attested(deviceId, m.account().key(), m.key()));
+      }
+    }
+    for (HostRole r : hosts.values()) {
+      if (r.device().equals(deviceId)) {
+        return Optional.of(new Attested(deviceId, r.account(), r.key()));
+      }
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * The devices the log attests for the account, by device id: the one it was admitted from, its devices in the root
+   * set, and the computer of its host designation. A member's own operations are signed by one of them.
+   */
+  public Map<String, ECPublicKey> devices(String accountKey) {
+    Map<String, ECPublicKey> out = new LinkedHashMap<>();
+    Member m = members.get(accountKey);
+    if (m != null) {
+      out.put(m.device(), m.key());
+    }
+    for (Signer s : rootDevices(accountKey)) {
+      out.putIfAbsent(s.id(), s.key());
+    }
+    HostRole r = hosts.get(accountKey);
+    if (r != null) {
+      out.putIfAbsent(r.device(), r.key());
+    }
+    return Collections.unmodifiableMap(out);
+  }
+
+  /**
    * The state as canonical JSON: everything a replay derived, so that two states can be compared byte for byte and
    * a state can be kept beside the entries it came from.
    */
@@ -380,6 +436,7 @@ public final class OrgState {
       e.set("account", x.account().toJson());
       e.put("address", x.address());
       e.put("external", x.external());
+      e.set("device", OrgOperation.device(x.key()));
       e.put("certificate", x.certificate());
       e.put("how", x.how());
       e.put("by", x.by());
@@ -403,13 +460,13 @@ public final class OrgState {
       e.put("designation", x.designation());
       e.put("account", x.account());
       e.put("team", x.team());
-      e.put("device", x.device());
+      e.set("device", OrgOperation.device(x.key()));
+      e.put("certificate", x.certificate());
       ArrayNode roles = e.putArray("roles");
       x.roles().forEach(roles::add);
       e.put("until", OrgEntry.formatTime(x.until()));
       e.put("designatedBy", x.designatedBy());
       e.put("designatedAt", OrgEntry.formatTime(x.designatedAt()));
-      e.put("holder", x.holder());
       e.put("acceptedAt", x.acceptedAt() == null ? null : OrgEntry.formatTime(x.acceptedAt()));
     });
     ArrayNode inv = o.putArray("invitations");
