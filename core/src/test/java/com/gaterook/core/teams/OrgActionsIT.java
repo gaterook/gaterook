@@ -38,6 +38,11 @@ class OrgActionsIT {
         proposal, null);
   }
 
+  private static TeamActions.OrgChange computer(String member, String device) {
+    return new TeamActions.OrgChange("device", null, null, null, null, null, member, null, device, null, null, null,
+        null);
+  }
+
   private static TeamActions.OrgChange code(String code) {
     return new TeamActions.OrgChange(null, null, null, null, null, null, null, null, null, null, null, null, code);
   }
@@ -105,6 +110,26 @@ class OrgActionsIT {
       bobsOrgs.follow(org, seen.genesis());
       String bob = Organizations.memberId("test:bob");
       String alice = Organizations.memberId("test:alice");
+
+      // Bob's computer is lost: Alice puts another computer of his in its place. Her prompt names him by his
+      // address, the computer is her choice among his, and the one confirmed is the one that is signed in.
+      com.gaterook.teams.protocol.DeviceKey laptop = com.gaterook.teams.protocol.DeviceKey.generate(world.random);
+      world.enroll(laptop, "bob");
+      TeamActions.Action replace = action("org-admit", org, null, computer(bob, laptop.id()));
+      TeamActions.Described replacing = alices.describe(replace);
+      assertThat(replacing.text()).isEqualTo("let bob@acme.test act in “Acme” from another computer of theirs, in "
+          + "place of the one they joined from");
+      assertThatThrownBy(() -> alices.describe(action("org-admit", org, null, computer(bob, bobsDevice))))
+          .as("the computer the history names for him already").isInstanceOf(ProblemException.class);
+      assertThatThrownBy(() -> alices.run(action("org-admit", org, null, computer(alice, laptop.id())),
+          replacing.confirmed())).isInstanceOf(ProblemException.class);
+      alices.run(replace, replacing.confirmed());
+      assertThat(world.logs.state(org).members().get("test:bob").device()).isEqualTo(laptop.id());
+      assertThat(world.logs.state(org).attested(bobsDevice, java.time.Instant.now())).as("the lost computer signs "
+          + "nothing for him").isEmpty();
+      // Found again, it is put back the same way.
+      confirm(alices, action("org-admit", org, null, computer(bob, bobsDevice)), replacing.text());
+      assertThat(world.logs.state(org).members().get("test:bob").device()).isEqualTo(bobsDevice);
 
       // Admins: with a threshold of one the change is made at once.
       confirm(alices, action("org-root", org, null, root("admin", bob, null, null)),

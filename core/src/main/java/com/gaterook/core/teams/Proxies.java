@@ -139,7 +139,7 @@ public class Proxies {
       for (JsonNode d : list) {
         String id = d.path("id").asString("");
         Computer c = new Computer(id, d.path("name").asString(""), d.path("platform").asString(""),
-            time(d.path("lastSeenAt").asString("")), s.devices(key).containsKey(id), id.equals(m.device()));
+            time(d.path("lastSeenAt").asString("")), s.devices(key, clock.instant()).containsKey(id), id.equals(m.device()));
         if (c.admittedFrom()) {
           out.addFirst(c);
         } else {
@@ -247,7 +247,7 @@ public class Proxies {
     }
     // Who asked: the admin whose computer signed, by the address the history holds for them.
     OrgState.Signer root = s.roots().get(r.designatedBy());
-    String admin = root != null ? root.address() : s.attested(r.designatedBy())
+    String admin = root != null ? root.address() : s.attested(r.designatedBy(), clock.instant())
         .map(a -> s.members().get(a.account())).map(OrgState.Member::address).orElse(null);
     return new Designation(r.designation(), org, r.roles(), r.team(), r.until(), admin,
         root == null ? null : root.organization(), null);

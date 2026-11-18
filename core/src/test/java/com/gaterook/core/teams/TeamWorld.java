@@ -111,6 +111,8 @@ final class TeamWorld implements AutoCloseable {
   /** Each enrolled device's account (the identity provider's key) and the address its provider vouched for. */
   final Map<String, String> accountOfDevice = new ConcurrentHashMap<>();
   final Map<String, String> addressOfAccount = new ConcurrentHashMap<>();
+  /** The Workspace domain each account's certificate names; an account of a personal address has none. */
+  final Map<String, String> organizationOfAccount = new ConcurrentHashMap<>();
   /** Invitations by id: {@code {id, share, address, state}}; made when a share is offered. */
   final Map<String, ObjectNode> invitations = new ConcurrentHashMap<>();
   /** The device that offered each share. */
@@ -336,10 +338,11 @@ final class TeamWorld implements AutoCloseable {
     members.put("ac_test_" + sub, "test:" + sub);
     accountOfDevice.put(key.id(), "test:" + sub);
     addressOfAccount.put("test:" + sub, sub + "@" + hd);
+    organizationOfAccount.put("test:" + sub, hd);
     // Somebody whose computer a test holds the key of is a member of the default organization, admitted from that
     // computer: a client, as most people are.
     if (org != null && joinOnSignIn && !logs.state(org).member("test:" + sub)
-        && logs.state(org).attested(key.id()).isEmpty()) {
+        && logs.state(org).attested(key.id(), Instant.now()).isEmpty()) {
       logs.admit(org, OrgSigner.of(rootKey), sub, key.id());
     }
   }
@@ -431,6 +434,11 @@ final class TeamWorld implements AutoCloseable {
       accountOfDevice.put(v.deviceId(), v.identity().accountKey());
       if (v.identity().email() != null) {
         addressOfAccount.put(v.identity().accountKey(), v.identity().email());
+      }
+      if (v.identity().ownOrganization() != null) {
+        organizationOfAccount.put(v.identity().accountKey(), v.identity().ownOrganization());
+      } else {
+        organizationOfAccount.remove(v.identity().accountKey());
       }
       // The certificate a counterpart of a share, a request or a grant may read.
       enrollCertificates.put(v.deviceId(), (ObjectNode) body.get("certificate").deepCopy());

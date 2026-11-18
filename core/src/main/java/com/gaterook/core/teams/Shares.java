@@ -693,8 +693,10 @@ public class Shares {
     String here = accounts.key().id();
     Instant now = clock.instant();
     boolean admin = state.roots().containsKey(here);
-    boolean ofCompany = state.company() && who.ownOrganization() != null && state.sources().contains(
-        new com.gaterook.teams.protocol.OrgState.Source(who.provider(), who.ownOrganization()));
+    String organization = who.ownOrganization() == null ? null
+        : com.gaterook.teams.protocol.OrgText.lowerAscii(who.ownOrganization());
+    boolean ofCompany = state.company() && organization != null && state.sources().contains(
+        new com.gaterook.teams.protocol.OrgState.Source(who.provider(), organization));
     String orgName = null;
     if (!state.member(key)) {
       boolean hostMay = state.heldBy(here, now).filter(r -> r.serves(now)).isPresent()
@@ -708,7 +710,8 @@ public class Shares {
     String teamName = null;
     if (s.teamId() != null && state.teamRole(s.teamId(), key) == null) {
       String me = accounts.current().map(TeamAccounts.Account::accountKey).orElse("");
-      boolean teamAdmin = "admin".equals(state.teamRole(s.teamId(), me)) && state.devices(me).containsKey(here);
+      boolean teamAdmin = "admin".equals(state.teamRole(s.teamId(), me))
+          && state.devices(me, now).containsKey(here);
       if (!admin && !teamAdmin) {
         return new Admission(null, null, ofCompany, address + " isn't in the team this is shared with. An admin, or "
             + "the team's admin, adds them first.");
@@ -739,6 +742,10 @@ public class Shares {
       ObjectNode f = TeamsJson.object().put("address", v.address())
           .put("external", state.company() && !a.ofCompany()).put("certificate", v.certificateHash())
           .put("offer", s.id());
+      if (v.identity().ownOrganization() != null) {
+        // The organization the certificate names: every reader checks the member's standing against the sources.
+        f.put("organization", com.gaterook.teams.protocol.OrgText.lowerAscii(v.identity().ownOrganization()));
+      }
       f.set("account", com.gaterook.teams.protocol.OrgOperation.account(v.identity().provider(), key));
       f.set("device", com.gaterook.teams.protocol.OrgOperation.device(deviceKey));
       change(s.orgId(), com.gaterook.teams.protocol.OrgOperation.Op.MEMBER_ADD, f);
@@ -861,8 +868,12 @@ public class Shares {
       if (freshHosts && (admission.problem() != null || admission.orgName() != null
           || admission.teamName() != null)) {
         // Somebody may have been admitted, or added to the team, a moment ago: the history is read again before
-        // this computer says what approving takes.
-        logs.refresh(s.orgId(), Duration.ofSeconds(2));
+        // this computer says what approving takes. What it holds decides when the Team Service can't be asked.
+        try {
+          logs.sync(s.orgId());
+        } catch (RuntimeException e) {
+          // What this computer holds decides; the Team Service refuses an operation the newest history forbids.
+        }
         admission = admission(s, who, address);
       }
       problem = admission.problem();

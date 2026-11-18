@@ -87,6 +87,10 @@ test('an organization’s action keeps the shapes of its kind and nothing else',
   assert.deepEqual(teamAction({ kind: 'org-admit', org: ORG, change: { what: 'invite',
     addresses: ['bob@acme.example'], team: TEAM, member: MEMBER } }),
     { kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['bob@acme.example'], team: TEAM } });
+  assert.deepEqual(teamAction({ kind: 'org-admit', org: ORG, change: { what: 'device', member: MEMBER,
+    device: DIGEST, addresses: ['x@y.example'], extra: 1 } }),
+    { kind: 'org-admit', org: ORG, change: { what: 'device', member: MEMBER, device: DIGEST } });
+  assert.equal(teamAction({ kind: 'org-admit', org: ORG, change: { what: 'device', member: MEMBER } }), null);
   assert.equal(teamAction({ kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: [] } }), null);
   assert.equal(teamAction({ kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['not an address'] } }),
     null);

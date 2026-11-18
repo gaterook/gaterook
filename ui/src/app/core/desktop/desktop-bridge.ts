@@ -238,6 +238,8 @@ export type TeamAction =
       readonly change: { readonly what: 'invite'; readonly addresses: readonly string[]; readonly team?: string } }
   | { readonly kind: 'org-admit'; readonly org: string; readonly request: string;
       readonly change: { readonly what: 'join' } }
+  | { readonly kind: 'org-admit'; readonly org: string;
+      readonly change: { readonly what: 'device'; readonly member: string; readonly device: string } }
   | { readonly kind: 'org-host'; readonly org: string;
       readonly change: { readonly member: string; readonly roles: readonly ('relay' | 'serve')[];
         readonly team?: string; readonly device?: string; readonly until?: string } }

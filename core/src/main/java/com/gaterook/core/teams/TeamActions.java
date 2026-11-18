@@ -53,8 +53,9 @@ public class TeamActions {
    *
    * <ul>
    * <li>{@code org-create}: {@code name}, {@code orgKind} ({@code company}, {@code group}), {@code recovery};</li>
-   * <li>{@code org-admit}: {@code what} {@code invite} with {@code addresses} and an optional {@code team}, or
-   * {@code join} with the action's {@code request} (a request to join);</li>
+   * <li>{@code org-admit}: {@code what} {@code invite} with {@code addresses} and an optional {@code team},
+   * {@code join} with the action's {@code request} (a request to join), or {@code device} with {@code member} and
+   * {@code device} (another computer of a member in the place of the one the history names);</li>
    * <li>{@code org-host}: {@code member}, {@code roles}, optional {@code team}, {@code device} and {@code until};</li>
    * <li>{@code org-root}: {@code what} {@code admin} or {@code member} with {@code member}, {@code threshold} with
    * {@code threshold}, {@code recovery}, {@code delete}, or {@code sign} with {@code proposal};</li>
@@ -141,7 +142,9 @@ public class TeamActions {
     return switch (a.kind()) {
       case "org-create" -> orgs.create(c.name(), c.orgKind(), Boolean.TRUE.equals(c.recovery()));
       case "org-admit" -> {
-        if ("join".equals(c.what())) {
+        if ("device".equals(c.what())) {
+          orgs.replaceComputer(a.org(), c.member(), c.device());
+        } else if ("join".equals(c.what())) {
           orgs.admit(a.org(), a.request());
         } else {
           orgs.invite(a.org(), c.addresses(), c.team());
@@ -304,6 +307,17 @@ public class TeamActions {
     String name = quoted(org.name());
     return switch (a.kind()) {
       case "org-admit" -> {
+        if ("device".equals(c.what())) {
+          // Another computer of a member in the place of the one the history names for them: the computer is the
+          // admin's choice among theirs, and the prompt names the person by the address the history holds.
+          Organizations.Member m = member(org, c.member());
+          String computer = proxies.computers(a.org(), c.member()).stream().filter(x -> x.id().equals(c.device())
+              && !x.admittedFrom()).findFirst().orElseThrow(() -> ProblemException.notFound("No such computer",
+                  "That isn't another computer of theirs.")).id();
+          yield new Prepared("let " + label(m.person().email()) + " act in " + name + " from another computer of "
+              + "theirs, in place of the one they joined from", computer, m.person().email(), null, null,
+              List.of());
+        }
         if ("join".equals(c.what())) {
           Organizations.JoinRequest r = orgs.joinRequests(a.org()).stream().filter(j -> j.id().equals(a.request()))
               .findFirst().orElseThrow(() -> ProblemException.notFound("Nothing to admit", "Nobody waits under "

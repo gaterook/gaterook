@@ -62,7 +62,7 @@ class OrgLogsIT {
         .op().id();
     world.logs.org(org).accepted.put(invitation, new String[] {"test:" + sub, key.id()});
     ObjectNode add = account(sub).put("address", sub + "@acme.test").put("external", false)
-        .put("certificate", world.enrollHash(key.id())).put("invite", invitation);
+        .put("organization", "acme.test").put("certificate", world.enrollHash(key.id())).put("invite", invitation);
     add.set("device", OrgOperation.device(key.publicKey()));
     logs.append(org, Op.MEMBER_ADD, add);
     ObjectNode change = TeamsJson.object().put("k", 1);
@@ -88,7 +88,7 @@ class OrgLogsIT {
       OrgState state = made.state();
       assertThat(made.trusted()).isTrue();
       assertThat(state.admins()).containsExactly("test:alice");
-      assertThat(state.devices("test:alice")).containsOnlyKeys(device);
+      assertThat(state.devices("test:alice", java.time.Instant.now())).containsOnlyKeys(device);
       assertThat(state.companyCode()).isEqualTo(OrgIds.companyCode(world.logs.org(org).entries.getFirst().hash()));
       assertThat(logs.fresh(org, Duration.ofMinutes(5))).isTrue();
       assertThat(logs.entries(org)).hasSize(1);

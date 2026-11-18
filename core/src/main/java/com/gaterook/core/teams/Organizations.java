@@ -279,14 +279,14 @@ public class Organizations {
     List<Waiting> waiting = new ArrayList<>();
     for (OrgState.Invitation i : s.invitations().values()) {
       if (i.until().isAfter(now)) {
-        String by = s.attested(i.by()).map(a -> s.members().get(a.account())).map(OrgState.Member::address)
+        String by = s.attested(i.by(), now).map(a -> s.members().get(a.account())).map(OrgState.Member::address)
             .orElse(null);
         waiting.add(new Waiting(i.id(), i.address(), i.external(), i.team(), i.until(), by));
       }
     }
     boolean member = s.member(me);
     Key key = new Key(s.companyCode(), s.k(), s.recovery().isPresent(), admins, f.checkpointAt(), f.problem(),
-        device != null && s.roots().containsKey(device), device != null && s.devices(me).containsKey(device));
+        device != null && s.roots().containsKey(device), device != null && s.devices(me, now).containsKey(device));
     return new Org(id, s.kind(), s.name(), !member ? null : s.admin(me) ? "admin" : "member",
         s.access(me, now).map(OrgState.Access::wire).orElse(null), s.allowExternal(), String.valueOf(s.seq()),
         sources, members, teams, limit, s.members().size() + waiting.size(), true, key, waiting,
@@ -733,7 +733,7 @@ public class Organizations {
    */
   void named(OrgState s, String accountKey, String what) {
     String device = deviceId();
-    Map<String, ECPublicKey> theirs = s.devices(accountKey);
+    Map<String, ECPublicKey> theirs = s.devices(accountKey, clock.instant());
     if (device != null && theirs.containsKey(device)) {
       return;
     }
@@ -741,6 +741,32 @@ public class Organizations {
         .substring(0, 8) + ")";
     throw ProblemException.conflict("Not from this computer", "To " + what + ", use the computer " + s.name()
         + " knows as yours" + which + ", or ask an admin.");
+  }
+
+  /**
+   * Puts another computer of a member in the place of the one the history names for them (a lost or a new
+   * computer), as a confirmed action: this admin's device verifies that computer's certificate and signs the
+   * {@code member.device} that names it. The computer before signs nothing for them any more, unless it is an
+   * admin's or holds their host role.
+   */
+  public Org replaceComputer(String org, String member, String device) {
+    String id = Teams.segment(org);
+    OrgState s = state(id);
+    String key = memberKey(id, member);
+    OrgState.Member m = s.members().get(key);
+    if (!OrgOperation.isDeviceId(device)) {
+      throw ProblemException.unprocessable("Which computer", "Choose one of their computers.", "/device");
+    }
+    if (device.equals(m.device())) {
+      throw ProblemException.conflict("Already theirs", "The organization's history names that computer for them "
+          + "already.");
+    }
+    Attested a = attest(id, key, device, null);
+    ObjectNode f = TeamsJson.object().put("certificate", a.certificate());
+    f.set("account", m.account().toJson());
+    f.set("device", OrgOperation.device(a.key()));
+    append(id, Op.MEMBER_DEVICE, f);
+    return get(id);
   }
 
   public void askToJoin(String org) {
@@ -898,15 +924,26 @@ public class Organizations {
     if (address == null || !identity.vouchesFor(address)) {
       throw ProblemException.conflict("Can't verify", "Their identity provider doesn't vouch for that address.");
     }
-    boolean internal = s.company() && identity.ownOrganization() != null && s.sources().contains(
-        new OrgState.Source(identity.provider(), identity.ownOrganization()));
-    boolean external = invitation != null ? invitation.external() : s.company() && !internal;
-    if (s.company() && !external && !internal) {
+    // Whether somebody is the company's own is what their certificate says against the company's sources, and the
+    // admission carries the organization the certificate names so that every reader of the history checks it.
+    String organization = identity.ownOrganization() == null ? null
+        : com.gaterook.teams.protocol.OrgText.lowerAscii(identity.ownOrganization());
+    boolean internal = s.company() && organization != null && s.sources().contains(
+        new OrgState.Source(identity.provider(), organization));
+    boolean external = s.company() && !internal;
+    if (external && invitation != null && !invitation.external()) {
       throw ProblemException.conflict("Outside the company", address + " isn't of the company's own domains. "
           + "Invite them as an external member.");
     }
+    if (external && !s.allowExternal()) {
+      throw ProblemException.conflict("Outside the company", address + " isn't of the company's own domains, and "
+          + s.name() + " admits no external members.");
+    }
     ObjectNode f = TeamsJson.object().put("address", Addresses.normalize(address)).put("external", external)
         .put("certificate", who.certificateHash()).put(way, id);
+    if (organization != null) {
+      f.put("organization", organization);
+    }
     f.set("account", OrgOperation.account(identity.provider(), identity.accountKey()));
     f.set("device", OrgOperation.device(who.key()));
     append(org, Op.MEMBER_ADD, f);
@@ -1209,6 +1246,9 @@ public class Organizations {
           + "from your account, so GateRook Teams takes no change it signs. Sign in again.");
       case "stale", "precondition-failed", "replayed" -> ProblemException.conflict("Changed meanwhile",
           "The organization changed while this was being prepared. Look at it again.");
+      case "overtaken" -> ProblemException.conflict("Changed meanwhile", "Something was removed in the organization "
+          + "after this was signed, so it no longer counts. Look at it again, and make the change again if you "
+          + "still want it.");
       case "proposal-required" -> ProblemException.conflict("More admins needed", "This change needs more than one "
           + "admin. Propose it under Company key.");
       case "wrong-device" -> ProblemException.conflict("Another computer", "That isn't the computer the person "

@@ -120,19 +120,37 @@ final class FakeOrgLogs {
   /** The root set entry of {@code sub}'s computer {@code device}, with the certificate the service holds for it. */
   ObjectNode rootEntry(String sub, String device) {
     return OrgOperation.deviceSigner(world.deviceKeys.get(device), new OrgOperation.Account("test", "test:" + sub),
-        world.addressOfAccount.getOrDefault("test:" + sub, sub + "@acme.test"), "acme.test",
-        world.enrollHash(device));
+        world.addressOfAccount.getOrDefault("test:" + sub, sub + "@acme.test"),
+        world.organizationOfAccount.get("test:" + sub), world.enrollHash(device));
   }
 
-  /** {@code admin} invites {@code sub} and admits the computer {@code device} they asked from. */
+  /**
+   * {@code admin} invites {@code sub} and admits the computer {@code device} they asked from. Somebody whose
+   * address is of another domain than the company's sources comes in as an external member, where the company
+   * allows that; where it doesn't, nobody is admitted.
+   */
   void admit(String orgId, OrgSigner admin, String sub, String device) {
     String address = world.addressOfAccount.getOrDefault("test:" + sub, sub + "@acme.test");
-    ObjectNode invite = TeamsJson.object().put("address", address).put("external", false)
+    // What their certificate names: a Workspace domain, or nothing for a personal account.
+    String organization = world.organizationOfAccount.get("test:" + sub);
+    OrgState state = org(orgId).state;
+    boolean external = state.company() && (organization == null
+        || !state.sources().contains(new OrgState.Source("test", organization)));
+    if (external && !state.allowExternal()) {
+      // The tests' default organization takes everybody who signs in: for somebody outside its domain it allows
+      // external members first.
+      append(orgId, sign(orgId, OrgOperation.Op.ORG_UPDATE, TeamsJson.object().put("allowExternal", true), admin));
+    }
+    ObjectNode invite = TeamsJson.object().put("address", address).put("external", external)
         .put("until", now().plus(java.time.Duration.ofDays(7)).getEpochSecond());
     List<String> invited = sign(orgId, OrgOperation.Op.MEMBER_INVITE, invite, admin);
     append(orgId, invited);
-    ObjectNode add = TeamsJson.object().put("address", address).put("external", false)
-        .put("certificate", world.enrollHash(device)).put("invite", OrgOperation.parse(invited.getFirst()).op().id());
+    ObjectNode add = TeamsJson.object().put("address", address).put("external", external)
+        .put("certificate", world.enrollHash(device))
+        .put("invite", OrgOperation.parse(invited.getFirst()).op().id());
+    if (organization != null) {
+      add.put("organization", organization);
+    }
     add.set("account", OrgOperation.account("test", "test:" + sub));
     add.set("device", OrgOperation.device(world.deviceKeys.get(device)));
     append(orgId, sign(orgId, OrgOperation.Op.MEMBER_ADD, add, admin));
@@ -256,7 +274,7 @@ final class FakeOrgLogs {
       return TeamWorld.json(200, invitationsOf(account));
     }
     java.util.regex.Matcher inv = java.util.regex.Pattern.compile(
-        "/v1/org-invitations/(oi_[A-Za-z0-9_-]{22})/(acceptance|decline)").matcher(target);
+        "/v1/org-invitations/(oi_[A-Za-z0-9_-]{43})/(acceptance|decline)").matcher(target);
     if (method.equals("POST") && inv.matches()) {
       return answerInvitation(inv.group(1).substring(3), inv.group(2), device, account);
     }
@@ -387,7 +405,8 @@ final class FakeOrgLogs {
 
   /** What the service checks of its own before it appends an attestation (docs/teams.md §11). */
   private MockResponse serviceChecks(Org o, OrgOperation.Parsed op) {
-    if (op.op() == OrgOperation.Op.MEMBER_ADD || op.op() == OrgOperation.Op.HOST_DESIGNATE) {
+    if (op.op() == OrgOperation.Op.MEMBER_ADD || op.op() == OrgOperation.Op.HOST_DESIGNATE
+        || op.op() == OrgOperation.Op.MEMBER_DEVICE) {
       String device = op.get("device").get("id").stringValue();
       String account = op.account().key();
       if (!account.equals(world.accountOfDevice.get(device)) || world.removedDevices.contains(device)) {
@@ -433,7 +452,7 @@ final class FakeOrgLogs {
   static MockResponse refusal(OrgLog.Refusal r) {
     int status = switch (r.rule()) {
       case SIGNER -> 403;
-      case STALE, PRECONDITION, REPLAYED, EXPIRED, CHAIN -> 409;
+      case STALE, OVERTAKEN, PRECONDITION, REPLAYED, EXPIRED, CHAIN -> 409;
       case MALFORMED, SIGNATURE, ORG -> 400;
     };
     return problem(status, r.rule().wire(), r.message());
@@ -463,9 +482,9 @@ final class FakeOrgLogs {
         reach = e;
       }
     }
+    // As the service: a page carries the checkpoint of the log's head, also when it stops before the head.
     OrgEntry head = all.getLast();
-    OrgEntry at = reach == null ? head : reach;
-    out.put("checkpoint", checkpoint(o.id, at.seq(), at.hash()));
+    out.put("checkpoint", checkpoint(o.id, head.seq(), head.hash()));
     out.putObject("head").put("seq", head.seq()).put("hash", head.hash());
     return out;
   }
@@ -564,7 +583,7 @@ final class FakeOrgLogs {
               .put("role", "member").put("state", "sent").put("expiresAt", i.until().toString())
               .put("op", i.id()).put("external", i.external()).put("team", i.team());
           inv.putObject("org").put("id", o.id).put("name", o.state.name()).put("kind", o.state.kind());
-          OrgState.Attested by = o.state.attested(i.by()).orElse(null);
+          OrgState.Attested by = o.state.attested(i.by(), now()).orElse(null);
           OrgState.Member inviter = by == null ? null : o.state.members().get(by.account());
           inv.putObject("invitedBy").put("name", inviter == null ? "" : inviter.address())
               .put("email", inviter == null ? "" : inviter.address());

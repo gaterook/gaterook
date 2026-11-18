@@ -370,15 +370,24 @@ public class OrgLogs {
         if (state == null) {
           throw new ProtocolException("malformed", "The organization has no log");
         }
+        // A checkpoint is of the log's head when it was signed. With nothing after what this home holds, it states
+        // this home's head, or the service tells another story than the one it told before.
         if (c.seq() == state.seq() && !c.hash().equals(state.head())) {
           problem = "fork";
           proof = forkProof(row, c, List.of());
         } else if (c.seq() < state.seq() && hashAt(org, c.seq()).filter(h -> !h.equals(c.hash())).isPresent()) {
           problem = "fork";
           proof = forkProof(row, c, List.of());
+        } else if (c.seq() < state.seq() && withheld(row, c)) {
+          // It signed this home's head earlier, and now signs an earlier position as the head: it went back.
+          problem = "fork";
+          proof = forkProof(row, c, List.of());
+          proof.put("kind", "withheld");
         } else if (c.covers(state)) {
           checkpoint = c;
         }
+        // A checkpoint of a later position with no entry on the way to it: the service says there is more and
+        // shows none. Nothing is proven by that; this reading reached no head, and the log's freshness says the rest.
         break;
       }
       OrgEntry first = list.getFirst();
@@ -406,18 +415,20 @@ public class OrgLogs {
         break;
       }
       OrgEntry last = list.getLast();
-      if (!c.states(org, last)) {
+      // The page's checkpoint is the head's: of the entry this page reaches, or of a later one when there is more
+      // to read. One of an earlier position, or of another entry at this one, isn't a checkpoint of these entries.
+      if (c.seq() < last.seq() || c.seq() == last.seq() && !c.hash().equals(last.hash())) {
         problem = "invalid";
         proof = TeamsJson.object();
         proof.put("seq", last.seq());
         proof.put("rule", "checkpoint");
-        proof.put("message", "The checkpoint doesn't state the entry the page reaches");
+        proof.put("message", "The checkpoint isn't of the head the page's entries lead to");
         proof.put("checkpoint", c.jws());
         proof.set("entry", last.toJson());
         break;
       }
-      checkpoint = c;
-      if (page.path("head").path("seq").asLong(last.seq()) <= last.seq()) {
+      if (c.seq() == last.seq()) {
+        checkpoint = c;
         break;
       }
     }
@@ -450,6 +461,22 @@ public class OrgLogs {
     return out;
   }
 
+  /**
+   * Whether {@code c}, which the service signed as the head now, and the checkpoint this home holds of its own head
+   * prove that the service went back: the one signed later names the earlier position.
+   */
+  private boolean withheld(TeamOrgEntity row, OrgCheckpoint.Checkpoint c) {
+    if (row.checkpoint() == null) {
+      return false;
+    }
+    try {
+      String kid = com.gaterook.teams.protocol.Jws.parse(row.checkpoint(), OrgCheckpoint.MAX_CHARS).kid();
+      return OrgCheckpoint.withheld(OrgCheckpoint.verify(row.checkpoint(), pins.keysFor(kid)), c);
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
   /** The two histories: this home's newest checkpoint, the service's other one, and the entries that came with it. */
   private static ObjectNode forkProof(TeamOrgEntity row, OrgCheckpoint.Checkpoint theirs, List<OrgEntry> with) {
     ObjectNode proof = TeamsJson.object();
@@ -479,6 +506,11 @@ public class OrgLogs {
       return Met.NOTHING;
     }
     OrgCheckpoint.Checkpoint stated = stated(theirs);
+    if (stated != null && orgs.findById(org).filter(this::verified).filter(r -> withheld(r, stated)).isPresent()) {
+      // The service signed one of the two heads later and for the earlier position: it withheld entries from one
+      // of the two computers. Both checkpoints are kept; which history is whole isn't this computer's to say.
+      return apart(org, stated, theirs, "withheld") ? Met.FORK : Met.NOTHING;
+    }
     if (mine.state().seq() < theirs.seq()) {
       try {
         mine = sync(org);
@@ -513,27 +545,40 @@ public class OrgLogs {
           + "proves it", theirs.seq(), org);
       return Met.DIFFERENT;
     }
+    apart(org, stated, theirs, null);
+    return Met.FORK;
+  }
+
+  /**
+   * Keeps the proof that the Team Service showed this home and a peer two histories, and stops trusting the log.
+   * False when this home's copy can't be read, or was marked before.
+   */
+  private boolean apart(String org, OrgCheckpoint.Checkpoint stated, Gsp.Head theirs, String kind) {
     ReentrantLock lock = lock(org);
     lock.lock();
     try {
       TeamOrgEntity row = orgs.findById(org).filter(this::verified).orElse(null);
       OrgState state = row == null ? null : load(row).orElse(null);
-      if (state != null && row.problem() == null) {
-        ObjectNode proof = TeamsJson.object();
-        proof.put("ours", row.checkpoint());
-        proof.put("oursSeq", row.seq());
-        proof.put("oursHash", row.head());
-        proof.put("theirs", stated.jws());
-        proof.put("seq", theirs.seq());
-        proof.put("here", here);
-        proof.put("there", theirs.hash());
-        store(row, state, List.of(), null, "fork", proof, clock.instant());
-        publisher.publishEvent(new Changed(org, state, state, List.of(), "fork"));
+      if (state == null || row.problem() != null) {
+        return false;
       }
+      ObjectNode proof = TeamsJson.object();
+      proof.put("ours", row.checkpoint());
+      proof.put("oursSeq", row.seq());
+      proof.put("oursHash", row.head());
+      proof.put("theirs", stated.jws());
+      proof.put("seq", theirs.seq());
+      proof.put("here", theirs.seq() <= row.seq() ? hashAt(org, theirs.seq()).orElse(null) : null);
+      proof.put("there", theirs.hash());
+      if (kind != null) {
+        proof.put("kind", kind);
+      }
+      store(row, state, List.of(), null, "fork", proof, clock.instant());
+      publisher.publishEvent(new Changed(org, state, state, List.of(), "fork"));
+      return true;
     } finally {
       lock.unlock();
     }
-    return Met.FORK;
   }
 
   /** The Team Service's checkpoint of the head a peer showed, when it sent one that verifies and states that head. */
@@ -689,6 +734,8 @@ public class OrgLogs {
     } catch (OrgLog.Refused refused) {
       return null;
     }
+    // The answer's checkpoint is the head's. When it is this entry's, this home holds the head; when somebody
+    // appended after it meanwhile, the log is read again.
     OrgCheckpoint.Checkpoint c = checkpoint(answer, row.orgId());
     if (!c.states(row.orgId(), entry)) {
       return null;
@@ -705,6 +752,9 @@ public class OrgLogs {
     return switch (r.rule()) {
       case SIGNER -> ProblemException.conflict("Not from this computer", r.message() + ".");
       case EXPIRED -> ProblemException.conflict("Too late", "The change wasn't sent in time. Try again.");
+      case OVERTAKEN -> ProblemException.conflict("Changed meanwhile", "Something was removed in the organization "
+          + "after this was signed, so it no longer counts. Look at it again, and make the change again if you "
+          + "still want it.");
       default -> ProblemException.conflict("Can't be done", r.message() + ".");
     };
   }

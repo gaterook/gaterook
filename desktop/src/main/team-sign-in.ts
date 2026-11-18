@@ -260,6 +260,12 @@ export function teamAction(raw: unknown): TeamAction | null {
         const request = joinRequestId(r['request']);
         return request ? { kind: 'org-admit', org, request, change: { what: 'join' } } : null;
       }
+      if (c['what'] === 'device') {
+        // Another computer of a member in the place of the one the organization's history names for them.
+        const member = digestId(c['member']);
+        const device = digestId(c['device']);
+        return member && device ? { kind: 'org-admit', org, change: { what: 'device', member, device } } : null;
+      }
       const addresses = addressList(c['addresses']);
       const team = optional(c['team'], teamId);
       if (c['what'] !== 'invite' || !addresses || team === null) return null;
