@@ -39,7 +39,7 @@ A credential that a program uses on a computer can be extracted by the person wh
 GateRook is a native public client of Google and Microsoft (RFC 8252): the system browser, a loopback redirect to a one-time listener on `127.0.0.1` (Google) or `localhost` with path `/callback` (Entra), PKCE with `S256`, a random `state` and the ID token's `nonce`. The renderer names a sign-in by its id only; Electron main asks the core for its page (`GET /internal/team-sign-ins/{id}/authorization`) and opens it. The listener answers one request on its path and Host only, with a page that sets no referrer and allows no script.
 
 - Accounts are found by the identity provider's key (Google `sub`; Entra `tid` and `oid`), never by email.
-- A company needs a work account: Google Workspace (`hd`) or an Entra tenant member. Personal Google accounts can create and join groups. Microsoft consumer accounts are refused.
+- A company needs a work account: Google Workspace (`hd`) or an Entra tenant member. Personal Google accounts can create and join groups. Microsoft consumer accounts are refused, and so are guests of an Entra tenant: the Team Service takes no sign-in from a guest, and wherever a guest's identity is seen all the same, it counts as external and its user name vouches for nothing.
 - Entra's registration sets `removeUnverifiedEmailClaim`; addresses are compared after normalization (trimmed, lowercased, IDNA ASCII domain).
 - A sign-in of another account on the same home gets a new device key; one key never serves two accounts. Signing in again as the account the key serves keeps it. Signing out ends the session, deletes the identity provider's refresh token (revoked at Google) and keeps the device key unless the person removes this device.
 
