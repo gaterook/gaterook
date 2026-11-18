@@ -51,8 +51,12 @@ public class RemoteSessions implements DisposableBean {
    */
   static final Duration OPENING_MOST = Duration.ofSeconds(12);
   static final Duration OPENING_MARGIN = Duration.ofSeconds(3);
-  /** How long an opening that failed answers the calls that come right after it, instead of each trying again. */
-  static final Duration FAILED_FOR = Duration.ofSeconds(5);
+  /**
+   * How long an opening that failed answers the calls sent together with the one it was opened for (their deadlines
+   * lie within {@link #TOGETHER} of its), instead of each trying again; a call sent later always tries again.
+   */
+  static final Duration FAILED_FOR = Duration.ofSeconds(15);
+  static final Duration TOGETHER = Duration.ofSeconds(1);
   static final Duration IDLE = Duration.ofMinutes(15);
   static final Duration LIFETIME = Duration.ofHours(8);
   /** A catalog older than this is fetched again before the next call of a live session. */
@@ -77,8 +81,8 @@ public class RemoteSessions implements DisposableBean {
     volatile Failed failed;
   }
 
-  /** An opening that failed: why, and when. */
-  private record Failed(PeerUnavailable error, long atNanos) {}
+  /** An opening that failed: why, when, and the deadline of the call it was opened for ({@link System#nanoTime}). */
+  private record Failed(PeerUnavailable error, long atNanos, long callDeadlineNanos) {}
 
   /** A replaced session that still has requests to answer, and the moment its path stops anyway. */
   private record Retiring(PeerSession session, Instant until) {}
@@ -257,9 +261,10 @@ public class RemoteSessions implements DisposableBean {
     }
     // Opening never takes the call's whole time: the words below answer, not the call's deadline.
     long now = System.nanoTime();
+    long callBy = now + timeout.toNanos();
     long openBy = now + openingWait(timeout).toNanos();
     long setUpBy = Math.max(openBy, now + timeout.minus(OPENING_MARGIN).toNanos());
-    failedJustNow(e);
+    failedTogether(e, callBy);
     boolean mine;
     try {
       mine = e.opening.tryLock(remaining(openBy).toMillis(), TimeUnit.MILLISECONDS);
@@ -269,7 +274,7 @@ public class RemoteSessions implements DisposableBean {
     }
     if (!mine) {
       // Another call is still opening the session, as long as this one may wait.
-      failedJustNow(e);
+      failedTogether(e, callBy);
       throw new PeerUnavailable("host-offline", who(grant) + "'s GateRook didn't answer. It may be offline, or "
           + "closed.");
     }
@@ -282,7 +287,7 @@ public class RemoteSessions implements DisposableBean {
       }
       if (old == null) {
         // An opening that failed while this call waited for its turn answers this call too.
-        failedJustNow(e);
+        failedTogether(e, callBy);
       }
       Instant started = clock.instant();
       Carried carried;
@@ -295,7 +300,7 @@ public class RemoteSessions implements DisposableBean {
           log.debug("The session of grant {} wasn't replaced yet: {}", grant.id(), ex.getMessage());
           return new Opened(old, false, false);
         }
-        e.failed = new Failed(ex, System.nanoTime());
+        e.failed = new Failed(ex, System.nanoTime(), callBy);
         throw ex;
       }
       PeerSession s = carried.session();
@@ -523,11 +528,16 @@ public class RemoteSessions implements DisposableBean {
     return left.compareTo(OPENING_MOST) < 0 ? left : OPENING_MOST;
   }
 
-  /** Throws how the last opening failed, when it failed a moment ago and no session is open since. */
-  private static void failedJustNow(Entry e) {
+  /**
+   * Throws how the last opening failed, for a call sent together with the one it was opened for (its deadline
+   * {@code callBy} is within {@link #TOGETHER} of that call's), while no session opened since: the calls queued
+   * behind a failed opening hear its reason at once. A call sent later always tries again.
+   */
+  private static void failedTogether(Entry e, long callBy) {
     Failed f = e.failed;
     PeerSession s = e.session;
-    if (f != null && System.nanoTime() - f.atNanos() < FAILED_FOR.toNanos() && (s == null || !s.open())) {
+    if (f != null && System.nanoTime() - f.atNanos() < FAILED_FOR.toNanos()
+        && Math.abs(callBy - f.callDeadlineNanos()) <= TOGETHER.toNanos() && (s == null || !s.open())) {
       throw new PeerUnavailable(f.error().code(), f.error().getMessage());
     }
   }

@@ -165,31 +165,29 @@ class ToolGuardTest {
   @Test
   void queuedCallsWaitTheirTurnInTheOrderTheyCame() throws Exception {
     CountDownLatch release = new CountDownLatch(1);
-    CountDownLatch running = new CountDownLatch(2);
+    CountDownLatch running = new CountDownLatch(1);
     List<String> order = new java.util.concurrent.CopyOnWriteArrayList<>();
     List<Thread> threads = new java.util.ArrayList<>();
-    for (int i = 0; i < 2; i++) {
-      String name = "holder-" + i;
-      threads.add(Thread.ofVirtual().start(() -> {
-        try {
-          guard.run("cn_queue", "share", 2, Duration.ofSeconds(10), Duration.ofSeconds(5), ctx(), () -> {
-            running.countDown();
-            awaitQuietly(release);
-            order.add(name);
-            return name;
-          });
-        } catch (Exception e) {
-          throw new AssertionError(e);
-        }
-      }));
-    }
+    // One place, so the order in which calls get it is the order in which they run.
+    threads.add(Thread.ofVirtual().start(() -> {
+      try {
+        guard.run("cn_queue", "share", 1, Duration.ofSeconds(10), Duration.ofSeconds(5), ctx(), () -> {
+          running.countDown();
+          awaitQuietly(release);
+          order.add("holder");
+          return "holder";
+        });
+      } catch (Exception e) {
+        throw new AssertionError(e);
+      }
+    }));
     assertThat(running.await(5, TimeUnit.SECONDS)).isTrue();
-    // Six more while both places are taken: each waits for a place instead of being refused, and gets one in turn.
+    // Six more while the place is taken: each waits for it instead of being refused, and gets it in turn.
     for (int i = 0; i < 6; i++) {
       String name = "queued-" + i;
       threads.add(Thread.ofVirtual().start(() -> {
         try {
-          guard.run("cn_queue", "share", 2, Duration.ofSeconds(10), Duration.ofSeconds(5), ctx(), () -> {
+          guard.run("cn_queue", "share", 1, Duration.ofSeconds(10), Duration.ofSeconds(5), ctx(), () -> {
             order.add(name);
             return name;
           });
@@ -197,17 +195,16 @@ class ToolGuardTest {
           throw new AssertionError(e);
         }
       }));
-      Thread.sleep(30);
+      Thread.sleep(50);
     }
-    Thread.sleep(400);
-    assertThat(order).as("nothing queued ran while the places were taken").isEmpty();
+    Thread.sleep(300);
+    assertThat(order).as("nothing queued ran while the place was taken").isEmpty();
     release.countDown();
     for (Thread t : threads) {
       t.join(5000);
     }
-    assertThat(order).hasSize(8);
-    assertThat(order.stream().filter(n -> n.startsWith("queued-")).toList())
-        .containsExactly("queued-0", "queued-1", "queued-2", "queued-3", "queued-4", "queued-5");
+    assertThat(order).containsExactly("holder", "queued-0", "queued-1", "queued-2", "queued-3", "queued-4",
+        "queued-5");
   }
 
   @Test
