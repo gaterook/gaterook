@@ -150,8 +150,9 @@ public class CopyTransfers implements DisposableBean {
       return;
     }
     PeerSession session = null;
+    CopyPackages.Built built = null;
     try {
-      CopyPackages.Built built = packages.build(share, g);
+      built = packages.build(share, g);
       PeerCarrier.Channel channel = c.openTransfer(g, OPENING);
       session = PeerSession.initiate(new Gsp.Params(accounts.key(), null, channel.session(), g.id(),
           Gsp.Purpose.TRANSFER, g.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
@@ -197,6 +198,10 @@ public class CopyTransfers implements DisposableBean {
     } finally {
       if (session != null) {
         session.close("The package was sent");
+      }
+      if (built != null) {
+        // The package holds the connections' secrets: not kept in memory past its delivery.
+        Arrays.fill(built.bytes(), (byte) 0);
       }
     }
   }

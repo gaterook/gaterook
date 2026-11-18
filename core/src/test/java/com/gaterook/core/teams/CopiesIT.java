@@ -148,6 +148,13 @@ class CopiesIT {
           .isInstanceOf(ProblemException.class);
       assertThatThrownBy(() -> bob.bean(EndpointService.class).delete("alice-stage", "alice-stage", "test"))
           .isInstanceOf(ProblemException.class);
+      assertThatThrownBy(() -> bob.bean(EndpointService.class).duplicate("alice-stage", "alice-stage-2", "test"))
+          .isInstanceOf(ProblemException.class);
+      assertThatThrownBy(() -> bob.bean(EndpointService.class).split("alice-stage", List.of(connection),
+          "alice-split", "test")).isInstanceOf(ProblemException.class);
+      assertThatThrownBy(() -> bob.bean(EndpointService.class).create("dev-reads", null,
+          EndpointService.StartFrom.READ_ONLY_DEV, List.of(connection), null, "test"))
+          .as("a preset never takes a teammate's copy").isInstanceOf(ProblemException.class);
       assertThatThrownBy(() -> bob.bean(Shares.class).create("alice-stage", TeamWorld.ORG, null, "Onwards",
           "remote", List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(connection,
               "sql_query", "READ_ONLY")), null, null, null, null)).isInstanceOf(ProblemException.class);

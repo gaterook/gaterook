@@ -108,8 +108,10 @@ public class ReceivedCopies implements DisposableBean {
     this.tx = new TransactionTemplate(transactions);
     this.clock = clock;
     grants.onEnded(this::wipe);
-    transfers.onReceived(this::received);
-    leases.onLease(g -> enforce(g));
+    // Off the threads that hear of them: a package's receipt, and the realtime channel's events, never wait for a
+    // copy that is being added or updated meanwhile.
+    transfers.onReceived(id -> timer.execute(() -> received(id)));
+    leases.onLease(g -> timer.execute(() -> enforce(g)));
     // A copy's first lease is asked for as soon as its approval is taken; later ones arrive as events, each verified
     // against the source's pinned device whatever the event says.
     grants.onApproved(id -> store.grant(id).filter(g -> "copy".equals(g.mode())).ifPresent(g ->
