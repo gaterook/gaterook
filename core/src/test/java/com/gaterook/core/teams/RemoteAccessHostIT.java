@@ -257,7 +257,16 @@ class RemoteAccessHostIT {
           "ps_session00000000000006");
 
       int before = FakeConnectors.EXECUTIONS.size();
-      JsonNode write = rpc(peer, "tools/call", call("open-db", "sql_execute", "update t set a = 1"));
+      // A teammate's GateRook that doesn't say it knows it approves (it holds an earlier catalog) runs nothing.
+      JsonNode unaware = rpc(peer, "tools/call", call("open-db", "sql_execute", "update t set a = 0"));
+      assertThat(unaware.path("code").asString()).isEqualTo("terms-changed");
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
+      JsonNode catalog = peer.request(TeamsJson.object().put("t", "catalog.get"), Duration.ofSeconds(10));
+      JsonNode listed = TeamsJson.MAPPER.readTree(B64.decode(catalog.get("body").asString(), 8 * 1024 * 1024,
+          "body"));
+      assertThat(listed.path("approvals").asString()).isEqualTo("recipient");
+      assertThat(listed.path("recipientApproves")).extracting(JsonNode::asString).contains("sql_execute");
+      JsonNode write = rpc(peer, "tools/call", call("open-db", "sql_execute", "update t set a = 1"), "recipient");
       assertThat(write.path("response").path("result").path("isError").asBoolean(true)).as(write.toString())
           .isFalse();
       assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 1);
@@ -266,13 +275,17 @@ class RemoteAccessHostIT {
           grant.id())).as("the host was asked nothing").isZero();
 
       // A tool the host left out when sharing stays out, whoever approves.
-      JsonNode read = rpc(peer, "tools/call", call("open-db", "sql_query", "select 2"));
+      JsonNode read = rpc(peer, "tools/call", call("open-db", "sql_query", "select 2"), "recipient");
       assertThat(read.toString()).as("left out when the share was made").doesNotContain("\"isError\":false");
 
-      // The host takes approvals back: the same change now waits.
+      // The host takes approvals back: open sessions end, so that the teammate's GateRook reads the terms again,
+      // and the same change now waits for the host, whatever the teammate's GateRook still believes.
       shares.update(share.id(), "host", null, null);
-      assertThat(rpc(peer, "tools/call", call("open-db", "sql_execute", "update t set a = 2")).toString())
-          .contains("pending");
+      awaitClosed(peer);
+      PeerSession again = connect(core, world, grant.id(), bob, hostDevice, world.deviceKeys.get(hostDevice),
+          "ps_session00000000000016");
+      assertThat(rpc(again, "tools/call", call("open-db", "sql_execute", "update t set a = 2"), "recipient")
+          .toString()).contains("pending");
       assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 1);
       assertThat(world.problems).isEmpty();
     }
@@ -611,6 +624,11 @@ class RemoteAccessHostIT {
   }
 
   private static JsonNode rpc(PeerSession peer, String method, ObjectNode params) {
+    return rpc(peer, method, params, null);
+  }
+
+  /** {@code approvals}: who approves, as the teammate's GateRook knows it and says with a call; {@code null}: unsaid. */
+  private static JsonNode rpc(PeerSession peer, String method, ObjectNode params, String approvals) {
     ObjectNode request = TeamsJson.object().put("jsonrpc", "2.0").put("id", 7).put("method", method);
     ObjectNode p = params.deepCopy();
     ObjectNode meta = p.putObject("_meta");
@@ -620,6 +638,9 @@ class RemoteAccessHostIT {
     meta.putObject("io.modelcontextprotocol/clientInfo").put("name", "gaterook-peer").put("version", "test");
     request.set("params", p);
     ObjectNode message = TeamsJson.object().put("t", "rpc");
+    if (approvals != null) {
+      message.put("approvals", approvals);
+    }
     message.set("request", request);
     return peer.request(message, Duration.ofSeconds(20));
   }

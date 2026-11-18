@@ -552,6 +552,14 @@ public class McpServerService {
         throw ProblemException.unprocessable("Reserved prefix", prefix + " is the family of GateRook's built-in "
             + "tools. Choose another prefix.", "/config/toolPrefix");
       }
+      // A teammate's share names its tools under a prefix too (docs/teams.md §7).
+      Optional<String> shared = configs.all().stream().filter(c -> com.gaterook.core.connectors.PeerEndpoints
+          .is(c.config().type()) && prefix.equals(c.config().config().path("toolPrefix").asString(null)))
+          .map(ConnectionConfigs.Stored::name).findFirst();
+      if (shared.isPresent()) {
+        throw ProblemException.conflict("Prefix in use", prefix + " is the tool prefix of " + shared.get()
+            + ". Choose another one.");
+      }
       Optional<String> plugin = pluginWithNamespace(registry.types(), prefix);
       if (plugin.isPresent()) {
         throw ProblemException.conflict("Prefix in use", prefix + " is the namespace of the tools of the plugin "

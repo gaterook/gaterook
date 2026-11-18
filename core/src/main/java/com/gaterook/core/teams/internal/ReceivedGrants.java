@@ -1,10 +1,12 @@
 package com.gaterook.core.teams.internal;
 
+import com.gaterook.core.platform.EventBus;
 import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
 import com.gaterook.teams.protocol.Jws;
 import com.gaterook.teams.protocol.Statements;
 import com.gaterook.teams.protocol.TeamsJson;
 import java.time.Clock;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -36,8 +38,12 @@ public class ReceivedGrants {
 
   private static final Terms STRICT = new Terms("ask", "recipient", "confirm");
 
+  /** The event the Teams page reloads on: what this computer asked for or received changed. */
+  public static final String EVENT = "team.received";
+
   private final ShareStore store;
   private final TeamAccounts accounts;
+  private final EventBus events;
   private final Clock clock;
   private final Map<String, Read> read = new ConcurrentHashMap<>();
   private final List<Consumer<String>> onApproved = new CopyOnWriteArrayList<>();
@@ -45,10 +51,35 @@ public class ReceivedGrants {
   private volatile java.util.function.Function<TeamGrantEntity, Optional<String>> connectionNames = g ->
       Optional.empty();
 
-  public ReceivedGrants(ShareStore store, TeamAccounts accounts, Clock clock) {
+  public ReceivedGrants(ShareStore store, TeamAccounts accounts, EventBus events, Clock clock) {
     this.store = store;
     this.accounts = accounts;
+    this.events = events;
     this.clock = clock;
+  }
+
+  /**
+   * Ends a received grant on this computer for {@code reason} (a code): it serves no call any more, its session
+   * closes and its connection goes. Only for what this home verified itself: the person's own removal, a revocation
+   * the host's device signed, the host's answer over an authenticated session, a device removal that verifies.
+   *
+   * @return whether the grant was live before
+   */
+  public boolean end(TeamGrantEntity grant, String reason) {
+    TeamGrantEntity g = store.grant(grant.id()).orElse(grant);
+    boolean live = "live".equals(g.state());
+    if (live) {
+      g.revoked(clock.instant().truncatedTo(ChronoUnit.SECONDS), reason);
+      g = store.save(g);
+    }
+    ended(g);
+    changed();
+    return live;
+  }
+
+  /** Tells the Teams page that what this computer asked for or received changed. */
+  public void changed() {
+    events.publish(EVENT, TeamsJson.object());
   }
 
   /** The device the grant's approval was made for. */

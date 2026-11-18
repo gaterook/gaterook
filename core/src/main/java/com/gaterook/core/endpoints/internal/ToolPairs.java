@@ -13,6 +13,7 @@ import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.connectors.ConnectorRegistry;
 import com.gaterook.core.connectors.EnvironmentPolicies;
 import com.gaterook.core.connectors.ManifestCodec;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.connectors.PluginBuild;
 import com.gaterook.core.endpoints.internal.persistence.EndpointToolEntity;
 import com.gaterook.core.platform.CanonicalJson;
@@ -294,11 +295,15 @@ public class ToolPairs {
    * only for what reads and Approval for what changes data, runs commands or reads secrets; a default of Off or Bypass
    * starts in Approval. MCP tools and the tools of a plugin start in Read only when {@link Offered#automaticReadOnly()}
    * and in Approval otherwise; so do the tools of a connector module that GateRook didn't sign, whatever defaults it
-   * declares. On a read-only endpoint, no Approval and nothing that changes data.
+   * declares. On a read-only endpoint, no Approval and nothing that changes data. A tool of a teammate's share
+   * (docs/teams.md §7) starts in Forward, or in Approval when its approval was left to this computer's person.
    */
   public static Mode initial(Offered t, Env endpointEnv, boolean readOnlyEndpoint) {
     Mode mode = endpointEnv == Env.PROD ? t.definition().prodDefaultMode() : t.definition().defaultMode();
-    if (t.kind() != ConnectorManifest.Kind.BUILT_IN || t.declaredBy() != null) {
+    if (PeerEndpoints.tool(t.definition())) {
+      Mode forward = PeerEndpoints.forward(t.definition());
+      mode = forward == null ? Mode.APPROVAL : forward;
+    } else if (t.kind() != ConnectorManifest.Kind.BUILT_IN || t.declaredBy() != null) {
       mode = t.automaticReadOnly() ? Mode.READ_ONLY : Mode.APPROVAL;
     } else if (mode == Mode.OFF || mode == Mode.BYPASS) {
       mode = Mode.APPROVAL;
@@ -327,6 +332,12 @@ public class ToolPairs {
     ToolDefinition d = t.definition();
     if (readOnlyEndpoint && mode != Mode.OFF && clampReadOnly(d, mode) == Mode.OFF) {
       return Optional.of(slug + " is read only: " + d.name() + " can only be Off there");
+    }
+    if (PeerEndpoints.tool(d) && !PeerEndpoints.allows(d, mode)) {
+      // A shared tool is Off, Forward or Approval (docs/teams.md §7): nothing here runs it past the host's rules.
+      return Optional.of(PeerEndpoints.forward(d) == null
+          ? "The person who shared " + d.name() + " left its approval to you: choose Approval or Off"
+          : d.name() + " comes from a teammate's share: it can be Off, Forward or Approval");
     }
     if (mode == Mode.READ_ONLY && !d.readOnlyModeAllowed()) {
       return Optional.of(d.name() + " changes data, so Read only isn't available: choose Approval, Bypass or Off");

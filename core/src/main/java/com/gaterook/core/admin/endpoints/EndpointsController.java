@@ -151,11 +151,14 @@ class EndpointsController {
    * One tool × connection of Tools ({@code tool-policy-list}).
    *
    * @param readOnlyAllowed whether Read only may be chosen; else {@code reason} (natively disabled in the UI)
+   * @param shared          the tool comes from a teammate's share: its modes are Off, Forward and Approval
+   * @param forward         the mode to send for Forward ({@code READ_ONLY} or {@code BYPASS}), or {@code null} when
+   *                        a shared tool has none
    */
   record ToolRow(String toolKey, String name, ToolDefinition.Annotations annotations, String declaredBy, String mode,
       String storedMode, boolean readOnlyAllowed, String reason, boolean readOnlyConfirmed, String definitionHash,
       JsonNode overrides, long version, Instant bypassUntil, boolean temporaryBypassAllowed,
-      String temporaryBypassReason) {}
+      String temporaryBypassReason, boolean shared, String forward) {}
 
   record Group(String group, String connection, String env, List<ToolRow> tools) {}
 
@@ -360,7 +363,7 @@ class EndpointsController {
         .map(t -> new ToolRow(t.toolKey(), t.name(), t.annotations(), t.declaredBy(), Modes.id(t.mode()),
             Modes.id(t.storedMode()), t.readOnlyAllowed(), t.reason(), t.readOnlyConfirmed(), t.definitionHash(),
             t.overrides(), t.version(), t.bypassUntil(), t.temporaryBypassAllowed(),
-            t.temporaryBypassReason())).toList())).toList();
+            t.temporaryBypassReason(), t.shared(), t.forward())).toList())).toList();
   }
 
   @PostMapping("/api/endpoints/{slug}/tools/temporary-bypass")

@@ -440,10 +440,20 @@ public final class FullBackupDatabase {
   private static final List<String> TEAM_DEVICE_TABLES = List.of("team_catalog", "team_request", "team_grant",
       "team_share", "team_proxy", "team_account", "team_device");
 
+  /**
+   * The connection type of a share received from a teammate (docs/teams.md §7): such a connection is nothing without
+   * its grant, which a restored home doesn't have, so it leaves with the grant, and with it its place on endpoints.
+   */
+  private static final String PEER_ENDPOINT = "peer-endpoint";
+
   private static void removeTeamDevice(Connection c) throws SQLException {
     for (String table : TEAM_DEVICE_TABLES) {
       update(c, "DELETE FROM " + table);
     }
+    String shared = "(SELECT id FROM connection WHERE type = ?)";
+    update(c, "DELETE FROM endpoint_tool WHERE connection_id IN " + shared, PEER_ENDPOINT);
+    update(c, "DELETE FROM endpoint_connection WHERE connection_id IN " + shared, PEER_ENDPOINT);
+    update(c, "DELETE FROM connection WHERE type = ?", PEER_ENDPOINT);
   }
 
   /**

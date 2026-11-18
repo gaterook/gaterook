@@ -20,11 +20,14 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RegisterReflectionForBinding({ReceivedShares.Offer.class, ReceivedShares.Received.class, Teams.SignIn.class,
-    ReceivedSharesController.Accept.class})
+    ReceivedShares.Added.class, ReceivedSharesController.Accept.class, ReceivedSharesController.Use.class})
 class ReceivedSharesController {
 
   /** What the person was shown of the offer: the host's device and the offer's hash. */
   record Accept(String device, String offer) {}
+
+  /** The endpoint to add a received share's tools to, and the prefix its tools get ({@code null}: from its title). */
+  record Use(String endpoint, String prefix) {}
 
   private final ReceivedShares received;
 
@@ -52,6 +55,12 @@ class ReceivedSharesController {
   @GetMapping("/api/teams/received")
   List<ReceivedShares.Received> received() {
     return received.list();
+  }
+
+  /** Adds the tools of a received share to one of this computer's endpoints. */
+  @PostMapping("/api/teams/received/{grant}/endpoints")
+  ReceivedShares.Added use(@PathVariable String grant, @RequestBody(required = false) Use body) {
+    return received.use(grant, body == null ? null : body.endpoint(), body == null ? null : body.prefix());
   }
 
   /**

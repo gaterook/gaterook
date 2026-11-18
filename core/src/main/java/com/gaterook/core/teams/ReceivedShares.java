@@ -1,9 +1,11 @@
 package com.gaterook.core.teams;
 
-import com.gaterook.core.platform.EventBus;
+import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.teams.internal.PeerConnections;
 import com.gaterook.core.teams.internal.ReceivedGrants;
 import com.gaterook.core.teams.internal.ReceivedStore;
+import com.gaterook.core.teams.internal.RemoteSessions;
 import com.gaterook.core.teams.internal.ShareStore;
 import com.gaterook.core.teams.internal.TeamAccounts;
 import com.gaterook.core.teams.internal.TeamPins;
@@ -41,6 +43,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -81,10 +84,16 @@ public class ReceivedShares {
    *                   yet), {@code added} (its tools are in an endpoint), {@code revoked}, {@code expired}
    * @param reason     why it ended, as a code ({@code source-revoked}, {@code removed-here}, …), or {@code null}
    * @param connection the connection that brings its tools, when there is one
+   * @param endpoints  the endpoints of this computer its tools are in
+   * @param connected  whether a session to the host is open right now
    */
   public record Received(String id, String request, String grant, String share, String title, String env,
       String host, String hostName, boolean external, String state, String reason, String securityCode,
-      String approvals, String access, Instant expiresAt, Instant at, Instant endedAt, String connection) {}
+      String approvals, String access, Instant expiresAt, Instant at, Instant endedAt, String connection,
+      List<String> endpoints, boolean connected) {}
+
+  /** What adding a received share to an endpoint did: its connection, how many tools it brought, what it left out. */
+  public record Added(String connection, String endpoint, int tools, List<String> skipped) {}
 
   private static final Logger log = LoggerFactory.getLogger(ReceivedShares.class);
   /** What an offer says (docs/teams.md §6); an offer with anything else is shown as one this version can't read. */
@@ -105,7 +114,6 @@ public class ReceivedShares {
   private static final int MAX_OFFERS = 20;
   private static final Duration SYNC_EVERY = Duration.ofSeconds(15);
   private static final String REQUEST_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
-  static final String EVENT = "team.received";
 
   /** An offer that verified: the signed statement, who signed it, and the certificate that says so. */
   private record Checked(Statements.Statement offer, String hostDevice, VerifiedIdentity host, String hostAddress,
@@ -118,7 +126,9 @@ public class ReceivedShares {
   private final ShareStore store;
   private final ReceivedGrants grants;
   private final TeamWrites writes;
-  private final EventBus events;
+  private final PeerConnections peers;
+  private final RemoteSessions sessions;
+  private final ObjectProvider<ConnectionService> connections;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   /** Why an approval the Team Service delivered wasn't taken, by request: shown instead of waiting forever. */
@@ -126,7 +136,8 @@ public class ReceivedShares {
   private volatile Instant syncedAt = Instant.EPOCH;
 
   public ReceivedShares(TeamAccounts accounts, TeamPins pins, TeamSignIns signIns, ReceivedStore requests,
-      ShareStore store, ReceivedGrants grants, TeamWrites writes, EventBus events, Clock clock) {
+      ShareStore store, ReceivedGrants grants, TeamWrites writes, PeerConnections peers, RemoteSessions sessions,
+      ObjectProvider<ConnectionService> connections, Clock clock) {
     this.accounts = accounts;
     this.pins = pins;
     this.signIns = signIns;
@@ -134,7 +145,9 @@ public class ReceivedShares {
     this.store = store;
     this.grants = grants;
     this.writes = writes;
-    this.events = events;
+    this.peers = peers;
+    this.sessions = sessions;
+    this.connections = connections;
     this.clock = clock;
   }
 
@@ -249,19 +262,28 @@ public class ReceivedShares {
       };
       out.add(new Received(r.id(), r.id(), null, r.shareId(), r.title(), r.env(), r.hostEmail(), r.hostName(),
           r.external(), state, refused.get(r.id()), code(device, r.hostDevice()), null, null, null, r.createdAt(),
-          r.decidedAt(), null));
+          r.decidedAt(), null, List.of(), false));
     }
     for (TeamGrantEntity g : store.grants("recipient")) {
       if (!device.equals(grants.recipientDevice(g))) {
         continue;
       }
       ReceivedGrants.Terms terms = grants.terms(g);
-      String state = "revoked".equals(g.state()) ? "revoked" : !now.isBefore(g.expiresAt()) ? "expired"
-          : g.connectionId() == null ? "ready" : "added";
+      if ("live".equals(g.state()) && !now.isBefore(g.expiresAt())) {
+        // The approval's own end: the share's tools go with it.
+        grants.end(g, "expired");
+        g = store.grant(g.id()).orElse(g);
+      }
+      String connection = "live".equals(g.state()) ? grants.connectionName(g).orElse(null) : null;
+      List<String> endpoints = connection == null ? List.of() : usedBy(connection);
+      String state = "revoked".equals(g.state()) ? ("expired".equals(g.endReason()) ? "expired" : "revoked")
+          : connection == null || endpoints.isEmpty() ? "ready" : "added";
+      // Who approves is what the host's catalog says now, once this computer holds one.
+      String approvals = peers.approvals(g).orElse(terms.approvals());
       out.add(new Received(g.id(), g.requestId(), g.id(), g.shareId(), g.title(), g.env(), g.counterpartEmail(),
           g.counterpartName(), g.external(), state, g.endReason(), code(device, g.counterpartDevice()),
-          terms.approvals(), terms.access(), g.expiresAt(), g.createdAt(), g.revokedAt(),
-          grants.connectionName(g).orElse(null)));
+          approvals, terms.access(), g.expiresAt(), g.createdAt(), g.revokedAt(), connection, endpoints,
+          sessions.connected(g.id())));
     }
     out.sort(Comparator.comparing(Received::at).reversed());
     return out;
@@ -341,6 +363,21 @@ public class ReceivedShares {
   }
 
   /**
+   * Adds the tools of received share {@code grantId} to endpoint {@code endpoint} of this computer, named under
+   * {@code prefix} (or one made from the share's title). The share's environment is its connection's: a production
+   * share joins production endpoints only. An endpoint that is published through the tunnel or shared with
+   * teammates takes none.
+   */
+  public Added use(String grantId, String endpoint, String prefix) {
+    if (endpoint == null || endpoint.isBlank()) {
+      throw ProblemException.unprocessable("Endpoint needed", "Choose the endpoint to add the tools to.",
+          "/endpoint");
+    }
+    PeerConnections.Added added = peers.use(grantId, endpoint, prefix);
+    return new Added(added.connection(), added.endpoint(), added.tools(), added.skipped());
+  }
+
+  /**
    * Removes a share this computer received: the grant ends here at once, with its tools, and the host is told with
    * a revocation this device signs. Telling may fail; the grant stays ended here.
    */
@@ -370,15 +407,7 @@ public class ReceivedShares {
    * @return whether the grant was live before
    */
   public boolean end(TeamGrantEntity grant, String reason) {
-    TeamGrantEntity g = store.grant(grant.id()).orElse(grant);
-    boolean live = "live".equals(g.state());
-    if (live) {
-      g.revoked(clock.instant().truncatedTo(ChronoUnit.SECONDS), reason);
-      g = store.save(g);
-    }
-    grants.ended(g);
-    changed();
-    return live;
+    return grants.end(grant, reason);
   }
 
   /** Forgets a received share that has ended: its line goes from the list. */
@@ -654,7 +683,7 @@ public class ReceivedShares {
   }
 
   private void changed() {
-    events.publish(EVENT, TeamsJson.object());
+    grants.changed();
   }
 
   private String requestId() {
@@ -663,6 +692,15 @@ public class ReceivedShares {
       id.append(REQUEST_ALPHABET.charAt(random.nextInt(REQUEST_ALPHABET.length())));
     }
     return id.toString();
+  }
+
+  /** The endpoints a connection's tools are in. */
+  private List<String> usedBy(String connection) {
+    try {
+      return connections.getObject().summary(connection).usedBy();
+    } catch (RuntimeException e) {
+      return List.of();
+    }
   }
 
   private static String title(Checked c) {

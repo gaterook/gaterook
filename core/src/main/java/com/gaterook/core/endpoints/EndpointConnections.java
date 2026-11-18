@@ -9,6 +9,7 @@ import com.gaterook.core.connections.ConnectionChanged;
 import com.gaterook.core.connections.ConnectionConfigs;
 import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.connectors.ConnectorRegistry;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.connectors.ConnectorType;
 import com.gaterook.core.connectors.ConnectorTypeChanged;
 import com.gaterook.core.endpoints.internal.EndpointRows;
@@ -594,6 +595,16 @@ public class EndpointConnections implements SmartInitializingSingleton {
     }
     if (snapshot.connection(c.name()).isPresent()) {
       return Optional.of(c.name() + " is already on " + snapshot.slug());
+    }
+    if (PeerEndpoints.is(c.config().type()) && snapshot.published()) {
+      return Optional.of(snapshot.slug() + " is published through the tunnel, and tools a teammate shared never "
+          + "are. Unpublish " + snapshot.slug() + " first, or add " + c.name() + " to another endpoint.");
+    }
+    for (EndpointRemovalParticipant p : participants.orderedStream().toList()) {
+      Optional<String> objection = p.joinRefusal(snapshot.id(), snapshot.slug(), c.config().type());
+      if (objection.isPresent()) {
+        return objection;
+      }
     }
     Optional<String> mixing = Wiring.mixing(snapshot.env(), !snapshot.connections().isEmpty(), c.config().env(),
         snapshot.slug(), c.name());

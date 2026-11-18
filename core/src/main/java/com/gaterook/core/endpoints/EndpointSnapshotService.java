@@ -8,6 +8,7 @@ import com.gaterook.core.connections.ConnectionConfigs;
 import com.gaterook.core.connections.ConnectionRemoved;
 import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.connectors.ConnectorRegistry;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.connectors.ConnectorType;
 import com.gaterook.core.connectors.ConnectorTypeChanged;
 import com.gaterook.core.endpoints.internal.EndpointRows;
@@ -306,6 +307,13 @@ public class EndpointSnapshotService {
         if (bypassUntil != null) {
           mode = Mode.BYPASS;
           held = null;
+        }
+        if (PeerEndpoints.tool(offered.definition()) && !PeerEndpoints.allows(offered.definition(), mode)) {
+          // A tool of a teammate's share runs unattended here only as its Forward: a mode stored for another
+          // definition of it (the host now leaves its approval to this computer's person) waits for a person.
+          held = offered.definition().name() + " now waits for your approval: the person who shared it left its "
+              + "approval to you.";
+          mode = Mode.APPROVAL;
         }
         if (mode == Mode.READ_ONLY && offered.needsReadOnlyConfirmation() && !confirmed) {
           mode = Mode.APPROVAL;

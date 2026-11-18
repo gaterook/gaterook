@@ -520,6 +520,10 @@ public class EndpointService {
           throw ProblemException.unprocessable("Prod endpoint", slug + " has prod connections, and a prod endpoint "
               + "is never published through the tunnel.", "/endpoint");
         }
+        if (snapshots.uncached(e.getId()).filter(EndpointSnapshot::holdsPeerTools).isPresent()) {
+          throw ProblemException.unprocessable("Shared tools", slug + " holds tools a teammate shared with you, and "
+              + "such an endpoint is never published through the tunnel.", "/endpoint");
+        }
       }
       e.setPublished(published);
       if (trusted) {

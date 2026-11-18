@@ -87,6 +87,15 @@ public record EndpointSnapshot(String id, String slug, String description, Env e
    */
   public record CorePair(String rowId, long rowVersion, String tool, Mode mode, Mode storedMode) {}
 
+  /**
+   * Whether a connection of the endpoint is a share received from a teammate (docs/teams.md §7): such an endpoint is
+   * never shared onwards, exported or published through the tunnel, which would turn a grant to one device into
+   * access for others.
+   */
+  public boolean holdsPeerTools() {
+    return connections.stream().anyMatch(w -> com.gaterook.core.connectors.PeerEndpoints.is(w.config().type()));
+  }
+
   /** User pauses keep discovery intact and refuse resource access with an actionable explanation. */
   public String disabledReason(String connection) {
     if (!enabled) return "Endpoint " + slug + " is disabled by the user. Ask the user to enable it in GateRook "

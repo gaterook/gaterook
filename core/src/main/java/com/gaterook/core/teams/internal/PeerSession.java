@@ -57,6 +57,15 @@ public final class PeerSession implements AutoCloseable {
   /** Answers a request message; {@code grant} is the session's grant. */
   public interface Handler extends BiFunction<String, JsonNode, ObjectNode> {}
 
+  /** A request that never left this side: the session was closed, or couldn't take it. Nothing ran for it. */
+  public static final class NotSent extends IllegalStateException {
+    private static final long serialVersionUID = 1L;
+
+    NotSent(String message) {
+      super(message);
+    }
+  }
+
   private enum State { HELLO_SENT, AWAIT_HELLO, AWAIT_FINISH, OPEN, CLOSED }
 
   private final PeerLink link;
@@ -168,6 +177,7 @@ public final class PeerSession implements AutoCloseable {
   /**
    * Sends {@code message} with a new {@code id} and waits for the answer with the same id.
    *
+   * @throws NotSent               when the message never left: nothing ran for it on the other side
    * @throws IllegalStateException when the session closes or the answer doesn't come in time
    */
   public JsonNode request(ObjectNode message, Duration timeout) {
@@ -178,7 +188,11 @@ public final class PeerSession implements AutoCloseable {
     CompletableFuture<JsonNode> answer = new CompletableFuture<>();
     pending.put(id, answer);
     try {
-      send(message.deepCopy().put("id", id));
+      try {
+        send(message.deepCopy().put("id", id));
+      } catch (IllegalStateException e) {
+        throw new NotSent(e.getMessage());
+      }
       return answer.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
     } catch (ExecutionException e) {
       throw new IllegalStateException(e.getCause().getMessage(), e.getCause());
