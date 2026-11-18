@@ -166,6 +166,12 @@ public class CopyLeases implements DisposableBean {
     if (!"copy".equals(grant.mode()) || !"source".equals(grant.role()) || !accounts.active()) {
       return false;
     }
+    if (!hosts.adminHere(grant.orgId())) {
+      // Only an admin gives a copy: one who no longer is one leases none, and the copy stops with its last lease.
+      log.info("No lease of grant {}: this account isn't an admin of its organization by the history held here",
+          grant.id());
+      return false;
+    }
     issuing.lock();
     try {
       TeamGrantEntity g = store.grant(grant.id()).filter(store::usable).orElse(null);
@@ -241,7 +247,8 @@ public class CopyLeases implements DisposableBean {
       if (g.leaseUntil() == null || Duration.between(now, g.leaseUntil()).compareTo(half) < 0) {
         // A recipient who hasn't confirmed who they are in a while gets no new lease until they do (§4), and one who
         // no longer hosts the share's team gets none at all (§6): the copy stops when its last lease runs out.
-        if (!reconfirmations.current(g, true) || hosts.ofGrant(g, true) != Hosts.Verdict.HOST) {
+        if (!reconfirmations.current(g, true) || hosts.ofGrant(g, true) != Hosts.Verdict.HOST
+            || !hosts.adminHere(g.orgId())) {
           continue;
         }
         // The last lease runs to the grant's end: nothing longer can be issued.
@@ -274,6 +281,10 @@ public class CopyLeases implements DisposableBean {
     if (!g.id().equals(p.path("grant").asString("")) || !g.orgId().equals(lease.org())
         || !java.util.Objects.equals(lease.team(), team(g))) {
       throw new ProtocolException("wrong-context", "The lease is for another grant");
+    }
+    if (!hosts.admin(g.orgId(), g.counterpartAccount())) {
+      // A lease from somebody who isn't an admin by this home's history renews nothing: only an admin gives a copy.
+      return false;
     }
     long seq = TeamsJson.integer(p, "seq", "The lease");
     Instant until = Instant.ofEpochSecond(TeamsJson.integer(p, "until", "The lease"));

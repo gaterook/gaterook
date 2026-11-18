@@ -106,6 +106,8 @@ final class TeamWorld implements AutoCloseable {
   /** While set, the service wants the identity provider to vouch again before it answers anything else. */
   final java.util.concurrent.atomic.AtomicBoolean revalidationRequired = new java.util.concurrent.atomic.AtomicBoolean();
   final java.util.concurrent.atomic.AtomicInteger revalidations = new java.util.concurrent.atomic.AtomicInteger();
+  /** How long after a revalidation the service wants the next one (its gaterook.teams.session.revalidation). */
+  volatile Duration revalidation = Duration.ofHours(24);
   /** The organization's name as the Team Service reports it: nothing vouches for it. */
   volatile String orgName = "Acme";
   /** Each enrolled device's account (the identity provider's key) and the address its provider vouched for. */
@@ -579,7 +581,9 @@ final class TeamWorld implements AutoCloseable {
       }
       revalidations.incrementAndGet();
       revalidationRequired.set(false);
-      return new MockResponse.Builder().code(204).build();
+      // As the service: the deadline it set, after its own setting.
+      return json(200, TeamsJson.object().put("revalidateBy", Instant.now().plus(revalidation)
+          .truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()));
     }
     if (revalidationRequired.get() && !target.equals("/v1/auth/sessions/current")) {
       return json(401, TeamsJson.object().put("code", "revalidation-required").put("title", "Revalidation required")

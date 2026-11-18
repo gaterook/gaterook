@@ -224,7 +224,9 @@ const NOOP = (): void => undefined;
  * makes one; `org-admit` invites addresses or admits somebody who asked to join; `org-host` makes a member's computer
  * a host or relay; `accept-host` takes that role on this computer; `org-root` changes who administers (make or
  * unmake an admin, the number of admins a change needs, the recovery code, deleting the organization, signing
- * another admin's proposal); `org-recovery` recovers admin access with the recovery code.
+ * another admin's proposal); `org-recovery` recovers admin access with the recovery code; `org-widen` lets more
+ * people in or gives them more (external members on, hosts admitting colleagues, the person's own domain or tenant
+ * bound to a company, a looser policy, a member put in a team or made its admin). What narrows has routes of its own.
  */
 export type TeamAction =
   | { readonly kind: 'approve-request'; readonly share: string; readonly request: string }
@@ -252,7 +254,17 @@ export type TeamAction =
         | { readonly what: 'threshold'; readonly threshold: number }
         | { readonly what: 'recovery' | 'delete' }
         | { readonly what: 'sign'; readonly proposal: string } }
-  | { readonly kind: 'org-recovery'; readonly org: string; readonly change: { readonly code: string } };
+  | { readonly kind: 'org-recovery'; readonly org: string; readonly change: { readonly code: string } }
+  | { readonly kind: 'org-widen'; readonly org: string;
+      readonly change:
+        | { readonly what: 'external' | 'admission' | 'source' }
+        | { readonly what: 'team'; readonly team: string; readonly member: string; readonly role?: 'member' | 'admin' }
+        | { readonly what: 'policy'; readonly team?: string; readonly policy: PolicySettings } };
+
+/** A policy's settings, as an organization's or a team's policy holds them: further settings, or a value. */
+export interface PolicySettings {
+  readonly [name: string]: PolicySettings | boolean | number | string;
+}
 
 /**
  * What became of a team action: whether it ran (false: the person said no in the prompt, and nothing ran), and what

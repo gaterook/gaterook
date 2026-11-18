@@ -409,10 +409,13 @@ public class TeamAccounts implements DisposableBean {
           });
         }
       }
-      call("POST", REVALIDATIONS, TeamsJson.object().put("idToken", issued.idToken()));
+      JsonNode answer = call("POST", REVALIDATIONS, TeamsJson.object().put("idToken", issued.idToken()));
+      // The service says when it wants the provider's word again; a service that names no time is taken to want it
+      // within the 24 hours its contract allows at most.
+      Instant by = revalidateBy(answer).orElse(clock.instant().plus(Duration.ofHours(24)));
       synchronized (this) {
         row().filter(r -> r.accountKey().equals(account)).ifPresent(r -> {
-          r.revalidateBy(seconds(clock.instant().plus(Duration.ofHours(24))));
+          r.revalidateBy(seconds(by));
           save(r);
         });
       }
@@ -428,6 +431,18 @@ public class TeamAccounts implements DisposableBean {
       log.info("Team sign-in not revalidated: {}", e.getMessage());
     } catch (TeamServiceClient.Failure e) {
       log.info("Team sign-in not revalidated: {}", e.getMessage());
+    }
+  }
+
+  /** The deadline a revalidation's answer names, when it names one that reads as a time. */
+  private static Optional<Instant> revalidateBy(JsonNode answer) {
+    if (answer == null || !answer.path("revalidateBy").isString()) {
+      return Optional.empty();
+    }
+    try {
+      return Optional.of(Instant.parse(answer.get("revalidateBy").stringValue()));
+    } catch (DateTimeParseException e) {
+      return Optional.empty();
     }
   }
 

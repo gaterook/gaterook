@@ -401,7 +401,14 @@ public class RemoteSessions implements DisposableBean {
     }
     // The host showed how far it verified the organization's history (docs/teams.md §10). When it is ahead, this
     // home reads the log before it calls; a host that holds another history is asked for nothing.
-    if (logs.meet(grant.orgId(), s.peerHead()).apart()) {
+    OrgLogs.Met met = logs.meet(grant.orgId(), s.peerHead());
+    if (met == OrgLogs.Met.STALE) {
+      s.close("This computer can't read the organization's history up to the host's");
+      throw new PeerUnavailable("org-unverified", who(grant) + "'s GateRook holds newer entries of the "
+          + "organization's history than GateRook's team service shows this computer, so nothing of it is used "
+          + "until it does. Try again in a moment.");
+    }
+    if (met.apart()) {
       s.close("The two computers hold different histories of the organization");
       throw new PeerUnavailable("org-unverified", "This computer and " + who(grant) + "'s hold different histories "
           + "of the organization, so nothing of it is used. Open Teams to see what is wrong.");

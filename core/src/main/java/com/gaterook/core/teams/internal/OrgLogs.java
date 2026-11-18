@@ -84,8 +84,13 @@ public class OrgLogs {
     NOTHING(false),
     /** One history, as far as the older of the two reaches. */
     SAME(false),
-    /** The peer is ahead, and the Team Service gives this home nothing newer. */
+    /** The peer showed a newer head without the Team Service's checkpoint of it, which proves nothing. */
     BEHIND(false),
+    /**
+     * The peer showed a newer head under the Team Service's checkpoint, and this home can't read up to it: nothing
+     * of the organization passes until it can, since what it holds may lack a removal.
+     */
+    STALE(true),
     /** Another entry at one position, which the peer didn't prove with a checkpoint of the Team Service. */
     DIFFERENT(true),
     /** Another entry at one position under the Team Service's own signature: the log forked. */
@@ -108,6 +113,8 @@ public class OrgLogs {
   /** How long after a sync this home counts as online and synced, for the late-entry alarm. */
   private static final Duration SYNCED = Duration.ofMinutes(20);
   private static final int MAX_PAGES = 400;
+  /** How far after this computer's clock a checkpoint may be dated and still keep a log fresh. */
+  static final Duration SKEW = Duration.ofMinutes(5);
   /** How many pages of root entries a first contact reads: fifty entries a page, far past any organization. */
   private static final int MAX_ROOT_PAGES = 40;
 
@@ -398,6 +405,10 @@ public class OrgLogs {
     List<OrgLog.Applied> applied = new ArrayList<>();
     List<OrgEntry> fresh = new ArrayList<>();
     OrgCheckpoint.Checkpoint checkpoint = null;
+    // The newest checkpoint this reading was shown, of any position, starting with the one this home holds of its
+    // head: one signed later that names an earlier position, or another entry at one position, proves the service
+    // went back or forked.
+    OrgCheckpoint.Checkpoint newest = held(row);
     String problem = null;
     ObjectNode proof = null;
     for (int pageNo = 0; pageNo < MAX_PAGES && problem == null; pageNo++) {
@@ -405,6 +416,26 @@ public class OrgLogs {
       JsonNode page = accounts.call("GET", "/v1/orgs/" + org + "/log?after=" + after, null);
       List<OrgEntry> list = parse(page);
       OrgCheckpoint.Checkpoint c = checkpoint(page, org);
+      if (newest != null && (OrgCheckpoint.withheld(newest, c) || OrgCheckpoint.fork(newest, c))) {
+        problem = "fork";
+        proof = forkProof(row, c, list);
+        proof.put("earlier", newest.jws());
+        if (OrgCheckpoint.withheld(newest, c)) {
+          proof.put("kind", "withheld");
+        }
+        break;
+      }
+      if (newest == null || c.at().isAfter(newest.at())) {
+        newest = c;
+      }
+      // Entries this home holds already, which a page may repeat at its start, are left out when they are the very
+      // entries it holds.
+      int held = 0;
+      while (state != null && held < list.size() && list.get(held).seq() <= state.seq()
+          && list.get(held).hash().equals(hashAt(org, list.get(held).seq()).orElse(null))) {
+        held++;
+      }
+      list = list.subList(held, list.size());
       if (list.isEmpty()) {
         if (state == null) {
           throw new ProtocolException("malformed", "The organization has no log");
@@ -417,12 +448,7 @@ public class OrgLogs {
         } else if (c.seq() < state.seq() && hashAt(org, c.seq()).filter(h -> !h.equals(c.hash())).isPresent()) {
           problem = "fork";
           proof = forkProof(row, c, List.of());
-        } else if (c.seq() < state.seq() && withheld(row, c)) {
-          // It signed this home's head earlier, and now signs an earlier position as the head: it went back.
-          problem = "fork";
-          proof = forkProof(row, c, List.of());
-          proof.put("kind", "withheld");
-        } else if (c.covers(state)) {
+        } else if (c.covers(state) && dated(c)) {
           checkpoint = c;
         }
         // A checkpoint of a later position with no entry on the way to it: the service says there is more and
@@ -431,9 +457,17 @@ public class OrgLogs {
       }
       OrgEntry first = list.getFirst();
       if (state != null && (first.seq() != state.seq() + 1 || !state.head().equals(first.prev()))) {
-        // The service's history no longer continues the one it showed this home before.
-        problem = "fork";
-        proof = forkProof(row, c, list);
+        // The service's entries don't continue the history it showed this home before. That is a fork only when its
+        // own checkpoint says so: the page's entries lead, entry by entry, to the head it signed, and the first of
+        // them stands at a position this home holds, or names another entry there as its predecessor.
+        if (first.seq() <= state.seq() + 1 && chainsTo(list, c, org)) {
+          problem = "fork";
+          proof = forkProof(row, c, list);
+        } else {
+          log.warn("The Team Service showed entries of {} from position {} that don't continue the history this "
+              + "computer holds through {}, without its checkpoint of them; nothing was taken", org, first.seq(),
+              state.seq());
+        }
         break;
       }
       if (state == null && !first.hash().equals(row.genesis())) {
@@ -467,7 +501,8 @@ public class OrgLogs {
         break;
       }
       if (c.seq() == last.seq()) {
-        checkpoint = c;
+        // A checkpoint dated after this computer's clock keeps nothing fresh: the entries are taken, the time isn't.
+        checkpoint = dated(c) ? c : null;
         break;
       }
     }
@@ -505,15 +540,41 @@ public class OrgLogs {
    * prove that the service went back: the one signed later names the earlier position.
    */
   private boolean withheld(TeamOrgEntity row, OrgCheckpoint.Checkpoint c) {
+    OrgCheckpoint.Checkpoint ours = held(row);
+    return ours != null && OrgCheckpoint.withheld(ours, c);
+  }
+
+  /** The checkpoint this home holds of its head, verified again; {@code null} when it holds none that verifies. */
+  private OrgCheckpoint.Checkpoint held(TeamOrgEntity row) {
     if (row.checkpoint() == null) {
-      return false;
+      return null;
     }
     try {
       String kid = com.gaterook.teams.protocol.Jws.parse(row.checkpoint(), OrgCheckpoint.MAX_CHARS).kid();
-      return OrgCheckpoint.withheld(OrgCheckpoint.verify(row.checkpoint(), pins.keysFor(kid)), c);
+      return OrgCheckpoint.verify(row.checkpoint(), pins.keysFor(kid));
     } catch (RuntimeException e) {
-      return false;
+      return null;
     }
+  }
+
+  /**
+   * Whether a checkpoint's time is at most a few minutes after this computer's clock: only such a one keeps a log
+   * fresh. One dated later is still the service's statement of a head, and still counts as proof against it.
+   */
+  private boolean dated(OrgCheckpoint.Checkpoint c) {
+    return !c.at().isAfter(clock.instant().plus(SKEW));
+  }
+
+  /** Whether {@code list} is one chain of entries, each following the one before, up to the head {@code c} states. */
+  private static boolean chainsTo(List<OrgEntry> list, OrgCheckpoint.Checkpoint c, String org) {
+    for (int i = 1; i < list.size(); i++) {
+      OrgEntry e = list.get(i);
+      OrgEntry before = list.get(i - 1);
+      if (e.seq() != before.seq() + 1 || !before.hash().equals(e.prev())) {
+        return false;
+      }
+    }
+    return c.states(org, list.getLast());
   }
 
   /** The two histories: this home's newest checkpoint, the service's other one, and the entries that came with it. */
@@ -557,15 +618,24 @@ public class OrgLogs {
         log.debug("The log of {} wasn't read after a peer showed a newer head: {}", org, e.toString());
       }
       if (!mine.trusted()) {
-        return Met.NOTHING;
+        return mine.problem() != null ? Met.FORK : Met.NOTHING;
+      }
+      // What this reading was given is compared with the peer's checkpoint again: a checkpoint of this home's own,
+      // earlier head signed after the peer's proves that the service held entries back.
+      if (stated != null && orgs.findById(org).filter(this::verified).filter(r -> withheld(r, stated)).isPresent()) {
+        return apart(org, stated, theirs, "withheld") ? Met.FORK : Met.NOTHING;
       }
     }
     if (mine.state().seq() < theirs.seq()) {
-      if (stated != null) {
-        log.info("A peer holds entry {} of {} under the Team Service's checkpoint; the service shows this "
-            + "computer nothing after entry {}", theirs.seq(), org, mine.state().seq());
+      if (stated == null) {
+        return Met.BEHIND;
       }
-      return Met.BEHIND;
+      // A head the service signed is beyond what it shows this computer: until this computer reads up to it, what
+      // it holds may lack a removal, and nothing that needs the organization is served or used.
+      log.warn("A peer holds entry {} of {} under the Team Service's checkpoint {}; the service shows this computer "
+          + "nothing after entry {} (its checkpoint {})", theirs.seq(), org, stated.jws(), mine.state().seq(),
+          orgs.findById(org).map(TeamOrgEntity::checkpoint).orElse(null));
+      return Met.STALE;
     }
     boolean level = mine.state().seq() == theirs.seq();
     String here = level ? mine.state().head() : hashAt(org, theirs.seq()).orElse(null);
@@ -620,7 +690,10 @@ public class OrgLogs {
     }
   }
 
-  /** The Team Service's checkpoint of the head a peer showed, when it sent one that verifies and states that head. */
+  /**
+   * The Team Service's checkpoint of the head a peer showed, when it sent one that verifies, states that head and is
+   * dated no later than a few minutes after this computer's clock.
+   */
   private OrgCheckpoint.Checkpoint stated(Gsp.Head theirs) {
     if (theirs.checkpoint() == null) {
       return null;
@@ -628,7 +701,8 @@ public class OrgLogs {
     try {
       String kid = com.gaterook.teams.protocol.Jws.parse(theirs.checkpoint(), OrgCheckpoint.MAX_CHARS).kid();
       OrgCheckpoint.Checkpoint c = OrgCheckpoint.verify(theirs.checkpoint(), pins.keysFor(kid));
-      return c.org().equals(theirs.org()) && c.seq() == theirs.seq() && c.hash().equals(theirs.hash()) ? c : null;
+      return c.org().equals(theirs.org()) && c.seq() == theirs.seq() && c.hash().equals(theirs.hash()) && dated(c)
+          ? c : null;
     } catch (RuntimeException e) {
       return null;
     }
@@ -641,7 +715,7 @@ public class OrgLogs {
     try {
       TeamOrgEntity row = orgs.findById(org).filter(this::verified).orElse(null);
       OrgState state = row == null ? null : load(row).orElse(null);
-      if (state == null || row.problem() != null || !c.covers(state)
+      if (state == null || row.problem() != null || !c.covers(state) || !dated(c)
           || row.checkpointAt() != null && !c.at().isAfter(row.checkpointAt())) {
         return;
       }
@@ -729,7 +803,7 @@ public class OrgLogs {
       jws.forEach(list::add);
       JsonNode answer = accounts.call("POST", "/v1/orgs/" + org + "/log", body);
       TeamOrgEntity row = orgs.findById(org).filter(this::verified).orElseThrow();
-      OrgLog.Applied direct = taken(row, state, answer);
+      OrgLog.Applied direct = taken(row, state, answer, parsed.id());
       if (direct != null) {
         return direct;
       }
@@ -745,8 +819,9 @@ public class OrgLogs {
         throw ProblemException.conflict("History can't be trusted", "The organization's history stopped verifying "
             + "on this computer. Nothing more is changed from here until that is resolved.");
       }
-      throw ProblemException.conflict("Not confirmed", "The Team Service took the change, but this computer "
-          + "hasn't seen it in the organization's history yet. Look again in a moment.");
+      throw ProblemException.conflict("Not confirmed", "This computer doesn't see the change in the "
+          + "organization's history, whatever the Team Service answered. Look at the organization again before you "
+          + "make it once more.");
     } finally {
       lock.unlock();
     }
@@ -757,14 +832,22 @@ public class OrgLogs {
    * replayed, its checkpoint verified, and both are stored. This is also the only way to learn of an operation after
    * which this account can't read the log any more (leaving, or deleting the organization).
    *
+   * @param opId the id of the operation this home posted: an answer that carries another one is no answer to it
    * @return what applied, or {@code null} when other entries came in between and the log has to be read
    */
-  private OrgLog.Applied taken(TeamOrgEntity row, OrgState state, JsonNode answer) {
+  private OrgLog.Applied taken(TeamOrgEntity row, OrgState state, JsonNode answer, String opId) {
     if (answer == null || !answer.path("entry").isObject()) {
       return null;
     }
     OrgEntry entry = OrgEntry.fromJson(answer.get("entry"));
-    if (entry.seq() != state.seq() + 1 || !state.head().equals(entry.prev())) {
+    if (entry.seq() != state.seq() + 1 || !state.head().equals(entry.prev()) || entry.op().isEmpty()) {
+      return null;
+    }
+    try {
+      if (!OrgOperation.parse(entry.op().getFirst()).op().id().equals(opId)) {
+        return null;
+      }
+    } catch (RuntimeException e) {
       return null;
     }
     OrgLog.Step step;
@@ -776,10 +859,18 @@ public class OrgLogs {
     // The answer's checkpoint is the head's. When it is this entry's, this home holds the head; when somebody
     // appended after it meanwhile, the log is read again.
     OrgCheckpoint.Checkpoint c = checkpoint(answer, row.orgId());
-    if (!c.states(row.orgId(), entry)) {
+    if (!c.states(row.orgId(), entry) || !dated(c)) {
+      return null;
+    }
+    OrgCheckpoint.Checkpoint ours = held(row);
+    if (ours != null && (OrgCheckpoint.withheld(ours, c) || OrgCheckpoint.fork(ours, c))) {
       return null;
     }
     Instant now = clock.instant();
+    // The late-entry alarm holds for an entry first seen in an answer as for one a reading brings.
+    if (syncedAt.getOrDefault(row.orgId(), Instant.EPOCH).isAfter(now.minus(SYNCED)) && OrgLog.late(step.applied(), now)) {
+      return null;
+    }
     store(row, step.state(), List.of(entry), c, null, null, now);
     syncedAt.put(row.orgId(), now);
     publisher.publishEvent(new Changed(row.orgId(), state, step.state(), List.of(step.applied()), null));

@@ -271,6 +271,11 @@ function configure(): void {
       return Promise.resolve();
     },
     removeMember: (o, who) => (calls.push(`remove ${who}`), Promise.resolve()),
+    externalOff: (o) => {
+      calls.push(`external-off ${o}`);
+      world.orgs = world.orgs.map((x) => (x.id === o ? { ...x, allowExternal: false } : x));
+      return Promise.resolve(world.orgs.find((x) => x.id === o)!);
+    },
     leave: (o) => (calls.push(`leave ${o}`), Promise.resolve()),
     denyJoin: (id) => (calls.push(`deny-join ${id}`), Promise.resolve()),
     shares: () => Promise.resolve(world.shares),
@@ -1961,6 +1966,28 @@ describe('organizations as signed histories', () => {
     expect(card.querySelector('.gw-alert--warning')).toBeNull();
   });
 
+  it('an organization the Team Service no longer serves the person in, without an entry that removed them, is unconfirmed', async () => {
+    world.orgs = [org({ unconfirmed: true })];
+    const el = await render();
+    expect(el.querySelector('#tm-people-unconfirmed')?.textContent).toBe('Acme\'s history on this computer doesn\'t show that you were removed, so nothing changes here until it does. Ask an admin of Acme, or write to support@gaterook.com.');
+    expect(el.textContent).toContain('GateRook Teams no longer serves you as a member of Acme.');
+    world.orgs = [org()];
+    fixture.destroy();
+    document.body.innerHTML = '';
+    const again = await render();
+    expect(again.querySelector('#tm-people-unconfirmed')).toBeNull();
+  });
+
+  it('a share that ended in an organization that was deleted names it by the name its history had', async () => {
+    world.orgs = [];
+    world.shares = [share({ state: 'revoked', org: 'og' + 'gone'.padEnd(23, 'a'), orgName: 'Acme', orgDeleted: true })];
+    const el = await render();
+    const ended = el.querySelector('[aria-labelledby="tm-ended-title"]') as HTMLElement;
+    expect(ended).not.toBeNull();
+    expect(ended.textContent).toContain('Acme, deleted');
+    expect(ended.textContent).not.toContain('an organization');
+  });
+
   it('a group has a group key and a group code', async () => {
     world.orgs = [org({ kind: 'group', sources: [] })];
     const el = await render();
@@ -2223,6 +2250,87 @@ describe('organizations as signed histories', () => {
     button(waiting(el), 'Decline').click();
     await settle();
     expect(calls).toEqual(['deny-join jr_abcdefgh']);
+  });
+
+  it('a request to join that can’t be admitted says why and can only be declined; it isn’t counted', async () => {
+    world.inbox = inbox({ joins: [
+      { id: 'jr_abcdefgh', org: ACME, orgName: 'Acme', name: 'Sam Lee', email: sam.email, at: null, problem: null },
+      { id: 'jr_mallory0', org: ACME, orgName: 'Acme', name: null, email: 'mallory@acme.example', at: null,
+        problem: 'GateRook Teams lists this request under another account than the one mallory@acme.example signed in with on the computer that asked. Ask them to ask again.' },
+    ], count: 1 });
+    const el = await render();
+    const items = Array.from(waiting(el).querySelectorAll('li')).map((li) => flat(li.querySelector('.gw-alert__title')));
+    expect(items).toEqual(['Sam Lee asks to join Acme', 'A request to join Acme can\'t be admitted']);
+    const strange = Array.from(waiting(el).querySelectorAll('li')).find((li) => flat(li).includes('can\'t be admitted'))!;
+    expect(flat(strange.querySelector('.gw-alert__body'))).toBe('mallory@acme.example · GateRook Teams lists this request under another account than the one mallory@acme.example signed in with on the computer that asked. Ask them to ask again.');
+    expect(Array.from(strange.querySelectorAll('button')).map((b) => flat(b).split(' ')[0])).toEqual(['Decline']);
+    button(strange, 'Decline').click();
+    await settle();
+    expect(calls).toEqual(['deny-join jr_mallory0']);
+    expect(actions).toEqual([]);
+  });
+
+  it('turning external members on, binding a domain and putting somebody in a team are confirmed; turning external members off is not', async () => {
+    const team = { id: PLATFORM, org: ACME, name: 'Platform', role: 'member' as const, access: 'admin' as const, members: [{ person: me, role: 'member' as const }] };
+    world.orgs = [org({ allowExternal: false, members: [person(me, 'admin'), person(sam)], memberCount: 2, teams: [team] })];
+    confirm = (a) => {
+      if (a.kind === 'org-widen' && a.change.what === 'external') world.orgs = world.orgs.map((x) => ({ ...x, allowExternal: true }));
+      return Promise.resolve(DONE);
+    };
+    const el = await render();
+    const external = people(el).querySelector<HTMLInputElement>('#tm-external')!;
+    expect(external.disabled).toBe(false);
+    external.checked = true;
+    external.dispatchEvent(new Event('change'));
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-widen', org: ACME, change: { what: 'external' } }]);
+    expect(calls).toEqual([]);
+    expect(people(el).querySelector<HTMLInputElement>('#tm-external')!.checked).toBe(true);
+
+    // Off again narrows: at once, with no prompt.
+    external.checked = false;
+    external.dispatchEvent(new Event('change'));
+    await settle();
+    expect(calls).toEqual([`external-off ${ACME}`]);
+    expect(actions).toHaveLength(1);
+    expect(people(el).querySelector<HTMLInputElement>('#tm-external')!.checked).toBe(false);
+
+    button(people(el), 'Add my account\'s domain').click();
+    await settle();
+    expect(actions[1]).toEqual({ kind: 'org-widen', org: ACME, change: { what: 'source' } });
+    people(el).querySelector<HTMLButtonElement>(`#tm-team-${PLATFORM}-add .gw-menu__item`)!.click();
+    await settle();
+    expect(actions[2]).toEqual({ kind: 'org-widen', org: ACME, change: { what: 'team', team: PLATFORM, member: sam.id } });
+    expect(calls).toEqual([`external-off ${ACME}`]);
+  });
+
+  it('in a browser, letting more people in is unavailable with its reason, and turning external members off stays', async () => {
+    desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false };
+    const team = { id: PLATFORM, org: ACME, name: 'Platform', role: 'member' as const, access: 'admin' as const, members: [{ person: me, role: 'member' as const }] };
+    world.orgs = [org({ allowExternal: false, members: [person(me, 'admin'), person(sam)], memberCount: 2, teams: [team] })];
+    let el = await render();
+    const off = people(el).querySelector<HTMLInputElement>('#tm-external')!;
+    expect(off.disabled).toBe(true);
+    expect(off.getAttribute('aria-describedby')).toBe('tm-external-hint tm-desktop-only');
+    for (const name of ['Add my account\'s domain', 'Add member']) {
+      expect(button(people(el), name).getAttribute('aria-disabled')).toBe('true');
+      expect(button(people(el), name).getAttribute('aria-describedby')).toBe('tm-desktop-only');
+    }
+    button(people(el), 'Add my account\'s domain').click();
+    await settle();
+    expect(calls).toEqual([]);
+
+    fixture.destroy();
+    document.body.innerHTML = '';
+    world.orgs = [org({ allowExternal: true, members: [person(me, 'admin'), person(sam)], memberCount: 2, teams: [team] })];
+    el = await render();
+    const on = people(el).querySelector<HTMLInputElement>('#tm-external')!;
+    expect(on.disabled).toBe(false);
+    expect(on.getAttribute('aria-describedby')).toBe('tm-external-hint');
+    on.checked = false;
+    on.dispatchEvent(new Event('change'));
+    await settle();
+    expect(calls).toEqual([`external-off ${ACME}`]);
   });
 
   it('a request says when approving also makes the person a member, or adds them to the share’s team', async () => {

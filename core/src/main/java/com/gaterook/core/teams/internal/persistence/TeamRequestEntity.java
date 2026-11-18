@@ -21,7 +21,10 @@ public class TeamRequestEntity {
   public static final String DENIED = "denied";
   /** The person took it back here. */
   public static final String WITHDRAWN = "withdrawn";
-  /** The Team Service didn't take it. */
+  /**
+   * The Team Service didn't take it, or nobody can answer it any more: its share ended or its organization was
+   * deleted before an answer.
+   */
   public static final String FAILED = "failed";
 
   @Id

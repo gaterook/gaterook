@@ -72,6 +72,20 @@ public class Hosts {
         grant.counterpartAccount(), grant.counterpartDevice(), k, fresh)).orElse(Verdict.NOT_HOST);
   }
 
+  /**
+   * Whether {@code accountKey} is an admin of {@code org} by the history this home trusts: only an admin gives a
+   * copy, and a copy is leased, delivered and used only while its source is one (docs/teams.md §6). A history this
+   * home doesn't trust vouches for nobody.
+   */
+  public boolean admin(String org, String accountKey) {
+    return org != null && accountKey != null && logs.trusted(org).map(s -> s.admin(accountKey)).orElse(false);
+  }
+
+  /** {@link #admin} for the account signed in on this home. */
+  public boolean adminHere(String org) {
+    return accounts.current().map(a -> admin(org, a.accountKey())).orElse(false);
+  }
+
   /** Kept for callers that told this class to read again: the history is the one place it reads from now. */
   public void forget() {
     // Nothing is cached here.

@@ -17,6 +17,7 @@ import com.gaterook.core.teams.internal.TeamSignIns;
 import com.gaterook.core.teams.internal.TeamsConfig;
 import com.gaterook.core.teams.internal.TeamWrites;
 import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
+import com.gaterook.core.teams.internal.persistence.TeamShareEntity;
 import com.gaterook.core.teams.internal.persistence.TeamRequestEntity;
 import com.gaterook.teams.protocol.Addresses;
 import com.gaterook.teams.protocol.B64;
@@ -162,10 +163,15 @@ public class ReceivedShares {
    */
   private final ReentrantLock rows = new ReentrantLock();
 
+  /** Why requests ended that nobody can answer any more, by request id, as this home learned it. */
+  private final Map<String, String> ended = new java.util.concurrent.ConcurrentHashMap<>();
+  private final com.gaterook.core.teams.internal.OrgLogs logs;
+
   public ReceivedShares(TeamAccounts accounts, TeamPins pins, TeamSignIns signIns, ReceivedStore requests,
       ShareStore store, ReceivedGrants grants, TeamWrites writes, PeerConnections peers, RemoteSessions sessions,
       ObjectProvider<ConnectionService> connections, ReceivedCopies copies, CopyLeases leases, TeamsConfig config,
-      TeamDeviceFacts facts, Clock clock) {
+      TeamDeviceFacts facts, com.gaterook.core.teams.internal.OrgLogs logs, Clock clock) {
+    this.logs = logs;
     this.copies = copies;
     this.leases = leases;
     this.config = config;
@@ -208,7 +214,7 @@ public class ReceivedShares {
         continue;
       }
       String shareId = share.path("id").asString("");
-      if (askedOrHeld(shareId, now)) {
+      if (askedOrHeld(shareId, now) || gone(shareId, share.path("org").asString("")) != null) {
         continue;
       }
       out.add(offer(share, invitation));
@@ -233,6 +239,10 @@ public class ReceivedShares {
       throw ProblemException.conflict("Signed out", "Sign in to GateRook Teams first.");
     }
     JsonNode share = find(invitationId);
+    String gone = gone(share.path("id").asString(""), share.path("org").asString(""));
+    if (gone != null) {
+      throw ProblemException.conflict("No longer offered", gone);
+    }
     Checked checked;
     try {
       checked = check(share, ownInvitation(share));
@@ -290,14 +300,19 @@ public class ReceivedShares {
           || TeamRequestEntity.WITHDRAWN.equals(r.state())) {
         continue;
       }
+      settle(r);
+      // A request nobody can answer any more is said as a share that ended, with why.
+      String gone = TeamRequestEntity.FAILED.equals(r.state()) ? endOf(r) : null;
       String state = TeamRequestEntity.PENDING.equals(r.state()) && declinedBy.containsKey(r.id()) ? "denied"
+          : gone != null ? "revoked"
           : switch (r.state()) {
         case TeamRequestEntity.DENIED -> "denied";
         case TeamRequestEntity.FAILED, TeamRequestEntity.SENDING -> "failed";
         default -> now.isBefore(r.createdAt().plus(REQUEST_LIFETIME)) ? "waiting" : "unanswered";
       };
+      String reason = gone != null ? gone : refused.get(r.id());
       out.add(new Received(r.id(), r.id(), null, r.shareId(), r.title(), r.env(), r.hostEmail(), r.hostName(),
-          r.external(), state, refused.get(r.id()), code(device, r.hostDevice()), null, null, null, r.createdAt(),
+          r.external(), state, reason, code(device, r.hostDevice()), null, null, null, r.createdAt(),
           r.decidedAt(), null, List.of(), false, r.mode(), null));
     }
     for (TeamGrantEntity g : store.grants("recipient")) {
@@ -802,6 +817,90 @@ public class ReceivedShares {
   }
 
   /** Whether this device waits for an answer about the share, or holds a grant of it that still counts. */
+  /**
+   * Why a share can't be asked for any more, by what this home knows for itself: it was offered from this very home
+   * and ended here (another account signed in, or it was stopped), or the history of its organization that this home
+   * verified says the organization was deleted. {@code null} when neither is known; the host still decides the rest.
+   */
+  private String gone(String shareId, String org) {
+    Optional<TeamShareEntity> own = store.share(shareId);
+    if (own.isPresent() && !"active".equals(own.get().state())) {
+      return "“" + own.get().title() + "” was stopped by its host.";
+    }
+    Optional<com.gaterook.teams.protocol.OrgState> s = org.isEmpty() ? Optional.empty()
+        : logs.followed(org).map(com.gaterook.core.teams.internal.OrgLogs.Followed::state);
+    if (s.isPresent() && s.get().deleted()) {
+      return s.get().name() + " was deleted.";
+    }
+    return null;
+  }
+
+  /**
+   * A request that waits ends when its share ended here or its organization was deleted by the verified history:
+   * nobody would ever answer it. It is kept, with why it ended, for the person to see.
+   */
+  private void settle(TeamRequestEntity r) {
+    if (!TeamRequestEntity.PENDING.equals(r.state()) && !TeamRequestEntity.SENDING.equals(r.state())) {
+      return;
+    }
+    String why = endOf(r);
+    if (why != null) {
+      end(r, why);
+    }
+  }
+
+  /** Why nobody can answer {@code r} any more, by what this home knows for itself; {@code null} when it can't tell. */
+  private String endOf(TeamRequestEntity r) {
+    String recorded = ended.get(r.id());
+    if (recorded != null) {
+      return recorded;
+    }
+    Optional<com.gaterook.teams.protocol.OrgState> s = logs.followed(r.orgId())
+        .map(com.gaterook.core.teams.internal.OrgLogs.Followed::state);
+    if (s.isPresent() && s.get().deleted()) {
+      return "org-deleted";
+    }
+    return store.share(r.shareId()).filter(x -> !"active".equals(x.state())).isPresent() ? "source-revoked" : null;
+  }
+
+  private void end(TeamRequestEntity r, String why) {
+    if (ended.size() < 1000) {
+      ended.put(r.id(), why);
+    }
+    r.state(TeamRequestEntity.FAILED, clock.instant().truncatedTo(ChronoUnit.SECONDS));
+    requests.save(r);
+  }
+
+  /** The requests for {@code shareId} that wait end: its host's device said, in a signed revocation, it stopped it. */
+  public void stopped(String shareId, String hostDevice) {
+    for (TeamRequestEntity r : requests.requestsOf(shareId)) {
+      if (r.hostDevice().equals(hostDevice) && (TeamRequestEntity.PENDING.equals(r.state())
+          || TeamRequestEntity.SENDING.equals(r.state()))) {
+        end(r, "source-revoked");
+      }
+    }
+    changed();
+  }
+
+  /** The verified history of an organization says it was deleted: what this home asked for in it waits for nobody. */
+  @org.springframework.context.event.EventListener
+  public void onOrgChanged(com.gaterook.core.teams.internal.OrgLogs.Changed e) {
+    if (e.after() == null || !e.after().deleted()) {
+      return;
+    }
+    boolean any = false;
+    for (TeamRequestEntity r : requests.requests()) {
+      if (r.orgId().equals(e.org()) && (TeamRequestEntity.PENDING.equals(r.state())
+          || TeamRequestEntity.SENDING.equals(r.state()))) {
+        end(r, "org-deleted");
+        any = true;
+      }
+    }
+    if (any) {
+      changed();
+    }
+  }
+
   private boolean askedOrHeld(String shareId, Instant now) {
     String device = deviceId();
     boolean asked = requests.requestsOf(shareId).stream().anyMatch(r -> r.deviceId().equals(device)
