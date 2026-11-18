@@ -342,6 +342,11 @@ public class Shares {
     if (!"active".equals(s.state()) || !clock.instant().isBefore(s.expiresAt())) {
       throw ProblemException.conflict("Share ended", "“" + s.title() + "” is paused, revoked or expired.");
     }
+    if ("copy".equals(s.mode()) && !hosts.adminHere(s.orgId())) {
+      // Only an admin gives a copy, by the organization's history as this computer verified it.
+      throw ProblemException.conflict("Only an admin gives a copy", "A copy puts credentials on a host's computer, "
+          + "so only an admin approves one, and the organization's history doesn't name you as one now.");
+    }
     JsonNode r = find(s, requestId);
     if (store.grantsOf(s.id()).stream().anyMatch(g -> g.requestId().equals(requestId))) {
       throw ProblemException.conflict("Already decided", "This request was approved before. A new request is needed "

@@ -92,6 +92,8 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
   private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual()
       .name("received-copies").factory());
 
+  private final Hosts hosts;
+
   public ReceivedCopies(ShareStore store, TeamAccounts accounts, TrustedTime time, TeamsConfig config,
       TeamDeviceFacts facts, CopyStore copies,
       CopyLeases leases, CopyTransfers transfers,
@@ -101,7 +103,8 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
       ObjectProvider<ConnectionConfigs> configs, ObjectProvider<SecretService> secrets,
       EndpointSnapshotService snapshots, ObjectProvider<EndpointTools> tools, PlatformTransactionManager transactions,
       TeamEvents events, ObjectProvider<com.gaterook.core.endpoints.DepartedTools> departed,
-      ObjectProvider<com.gaterook.core.teams.Proxies> proxies, Clock clock) {
+      ObjectProvider<com.gaterook.core.teams.Proxies> proxies, Hosts hosts, Clock clock) {
+    this.hosts = hosts;
     this.tools = tools;
     this.proxies = proxies;
     this.departed = departed;
@@ -629,6 +632,24 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
    * Every copy held here, measured against its lease; and what a copy left behind when its grant is gone or ended (a
    * wipe that failed, a grant row that doesn't verify any more) goes.
    */
+  /**
+   * The organization's history moved here: a copy whose source stopped being an admin stops at once, before anything
+   * else is asked of it, and one whose source is an admin again runs once its lease holds.
+   */
+  @org.springframework.context.event.EventListener
+  public void onOrgChanged(OrgLogs.Changed e) {
+    for (TeamGrantEntity g : store.grants("recipient")) {
+      if ("copy".equals(g.mode()) && "live".equals(g.state()) && e.org().equals(g.orgId())) {
+        try {
+          enforce(g);
+        } catch (RuntimeException ex) {
+          log.warn("The copy of grant {} wasn't checked against the organization's history: {}", g.id(),
+              ex.toString());
+        }
+      }
+    }
+  }
+
   private void enforceAll() {
     try {
       boolean held = false;
@@ -699,6 +720,12 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     if (device != null && !device.equals(grants.recipientDevice(g))) {
       // Another account signed in on this home, with a device key of its own: the copy was for the device before.
       grants.end(g, "another-account");
+      return;
+    }
+    if (!hosts.admin(g.orgId(), g.counterpartAccount())) {
+      // Only an admin gives a copy, and it runs only while its source is one by this home's verified history: it
+      // serves nothing meanwhile, and its lease runs out as leases do.
+      suspend(g, true);
       return;
     }
     if (leases.holds(g)) {

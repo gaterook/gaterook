@@ -88,8 +88,10 @@ public class PeerSessions implements DisposableBean {
     java.util.concurrent.atomic.AtomicReference<OrgLogs.Met> met = new java.util.concurrent.atomic.AtomicReference<>(
         OrgLogs.Met.NOTHING);
     PeerSession s = PeerSession.respond(params, link, (grant, message) -> met.get().apart()
-        ? PeerIngress.error(message.path("id").asLong(0), "org-unverified", "This computer and yours hold different "
-            + "histories of the organization.") : ingress.handle(grant, message),
+        ? PeerIngress.error(message.path("id").asLong(0), "org-unverified", met.get() == OrgLogs.Met.STALE
+            ? "The host's GateRook can't read the organization's history up to the head yours holds yet."
+            : "This computer and yours hold different histories of the organization.")
+        : ingress.handle(grant, message),
         opened -> met.set(logs.meet(g.orgId(), opened.peerHead())));
     // Registered under the map's own lock for the grant, so an ending that takes the grant's sessions away at the
     // same moment either sees this one or finds the grant ended below.
