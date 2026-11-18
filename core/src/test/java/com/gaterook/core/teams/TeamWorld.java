@@ -100,6 +100,10 @@ final class TeamWorld implements AutoCloseable {
   volatile String refuseAcceptance;
   /** The realtime connections, by device; what was pushed to each device, by event id. */
   final Map<String, okhttp3.WebSocket> sockets = new ConcurrentHashMap<>();
+  /** Upgrades of the realtime channel, per device. */
+  final Map<String, java.util.concurrent.atomic.AtomicInteger> upgrades = new ConcurrentHashMap<>();
+  /** While set, an upgrade is answered 503 with this Retry-After: the service holds as many channels as it will. */
+  volatile String busyRetryAfter;
   final Map<String, List<ObjectNode>> pushed = new ConcurrentHashMap<>();
   /** Rendezvous the service made: the initiator's and the responder's device. */
   final Map<String, String[]> peerSessions = new ConcurrentHashMap<>();
@@ -194,6 +198,14 @@ final class TeamWorld implements AutoCloseable {
       socket.send(event.toString());
     }
   }
+  /** Another connection of {@code device} took its realtime channel: the service closes this one with 4001. */
+  void takeOver(String device) {
+    okhttp3.WebSocket socket = sockets.get(device);
+    if (socket != null) {
+      socket.close(4001, "replaced");
+    }
+  }
+
 
   /** Pushes an event to every device of an account. */
   void pushAccount(String accountKey, String type, ObjectNode data) {
@@ -343,6 +355,11 @@ final class TeamWorld implements AutoCloseable {
     if (method.equals("GET") && target.startsWith("/v1/events") && "websocket".equalsIgnoreCase(
         r.getHeaders().get("Upgrade"))) {
       String device = proof.jkt();
+      upgrades.computeIfAbsent(device, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+      if (busyRetryAfter != null) {
+        return new MockResponse.Builder().code(503).setHeader("Retry-After", busyRetryAfter)
+            .body("{\"code\":\"unavailable\",\"title\":\"Unavailable\"}").build();
+      }
       long after = target.contains("after=") ? Long.parseLong(target.substring(target.indexOf("after=") + 6)) : -1;
       return new MockResponse.Builder().webSocketUpgrade(new okhttp3.WebSocketListener() {
         @Override

@@ -30,12 +30,23 @@ public class TeamServiceClient {
     private final int status;
     private final String code;
     private final String title;
+    private final Duration retryAfter;
 
     Failure(int status, String code, String title, String detail) {
+      this(status, code, title, detail, Duration.ZERO);
+    }
+
+    Failure(int status, String code, String title, String detail, Duration retryAfter) {
       super(detail == null || detail.isBlank() ? title : detail);
       this.status = status;
       this.code = code == null ? "" : code;
       this.title = title == null ? "" : title;
+      this.retryAfter = retryAfter == null ? Duration.ZERO : retryAfter;
+    }
+
+    /** How long the service asked to be left alone ({@code Retry-After}), or zero. */
+    public Duration retryAfter() {
+      return retryAfter;
     }
 
     public int status() {
@@ -127,7 +138,7 @@ public class TeamServiceClient {
         }
         throw new Failure(r.statusCode(), r.statusCode() == 401 ? "unauthorized" : "refused",
             "Team Service refused the connection", "The Team Service refused the realtime connection ("
-                + r.statusCode() + ").");
+                + r.statusCode() + ").", retryAfter(r.headers().firstValue("Retry-After").orElse("")));
       }
       throw new Failure(0, "unreachable", "Team Service unreachable", "GateRook couldn't reach " + http.getHost()
           + ": " + (e.getCause() == null ? e.getMessage() : e.getCause().getMessage()));
@@ -149,6 +160,14 @@ public class TeamServiceClient {
   private static void abandon(java.util.concurrent.CompletableFuture<java.net.http.WebSocket> opening) {
     opening.thenAccept(java.net.http.WebSocket::abort);
     opening.cancel(true);
+  }
+
+  /** {@code Retry-After} in seconds, at most an hour; a date or anything else is no wait. */
+  static Duration retryAfter(String value) {
+    if (!value.strip().matches("[0-9]{1,6}")) {
+      return Duration.ZERO;
+    }
+    return Duration.ofSeconds(Math.min(Long.parseLong(value.strip()), 3600));
   }
 
   private TeamHttp http() {

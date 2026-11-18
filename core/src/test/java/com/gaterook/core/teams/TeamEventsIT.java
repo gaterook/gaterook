@@ -245,6 +245,37 @@ class TeamEventsIT {
   }
 
   @Test
+  void aChannelAnotherProcessTookOverIsNotTakenBackInALoop() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore bob = world.start("events-takeover")) {
+      world.signIn(bob, "bob");
+      TeamEvents channel = bob.bean(TeamEvents.class);
+      TestCore.await(channel::connected, "the realtime channel");
+      String device = bob.bean(Teams.class).status().device().id();
+      int before = world.upgrades.get(device).get();
+      world.takeOver(device);
+      TestCore.await(() -> !channel.connected(), "the channel to close");
+      Thread.sleep(3000);
+      assertThat(world.upgrades.get(device).get()).as("no upgrade after another process took over").isEqualTo(before);
+      // A sign-in starts it again.
+      world.signIn(bob, "bob");
+      TestCore.await(channel::connected, "the channel after signing in again");
+    }
+  }
+
+  @Test
+  void aServiceThatIsFullIsLeftAloneForAsLongAsItSays() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore bob = world.start("events-full")) {
+      world.busyRetryAfter = "120";
+      world.signIn(bob, "bob");
+      String device = bob.bean(Teams.class).status().device().id();
+      TestCore.await(() -> world.upgrades.containsKey(device), "the first try");
+      Thread.sleep(4000);
+      assertThat(world.upgrades.get(device).get()).as("asked to wait two minutes, it waits").isEqualTo(1);
+      assertThat(bob.bean(TeamEvents.class).connected()).isFalse();
+    }
+  }
+
+  @Test
   void aRevocationMadeWhileOfflineIsTakenAtTheNextConnection() throws Exception {
     try (Pair p = Pair.start("events-catch-up")) {
       assertThat(p.call("select 1")).isTrue();

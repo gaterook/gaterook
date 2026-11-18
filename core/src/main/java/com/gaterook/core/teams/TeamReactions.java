@@ -93,7 +93,8 @@ class TeamReactions {
     this.bus = bus;
     this.clock = clock;
     for (String type : List.of("request.created", "invitation.created", "invitation.updated",
-        "org-invitation.created", "member.changed", "org.changed", "team.changed", "policy.changed",
+        "org-invitation.created", "org-invitation.updated", "member.changed", "org.changed", "team.changed",
+        "policy.changed",
         "proxy.designated", "proxy.changed", "share.updated")) {
       events.on(type, data -> look());
     }

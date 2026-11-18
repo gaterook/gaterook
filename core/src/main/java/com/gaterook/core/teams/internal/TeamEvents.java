@@ -52,6 +52,10 @@ public class TeamEvents implements DisposableBean {
   private static final long STABLE_MILLIS = 30_000;
   /** Messages that may wait for their handlers; a service that sends faster loses the channel and resumes later. */
   private static final int MAX_WAITING = 256;
+  /** The close code of a channel another connection of the same device replaced. */
+  static final int TAKEN_OVER = 4001;
+  /** The longest pause the service may ask for before the channel is tried again. */
+  private static final long LONGEST_ASKED_PAUSE = 15 * 60_000;
 
   /** Reads the service's messages: ordinary JSON, bounded, no member twice. */
   private static final JsonMapper MESSAGES = JsonMapper.builder(JsonFactory.builder()
@@ -181,7 +185,7 @@ public class TeamEvents implements DisposableBean {
   private void run(int mine) {
     long pause = FIRST_PAUSE;
     while (current(mine) && !Thread.currentThread().isInterrupted()) {
-      CompletableFuture<Void> closed = new CompletableFuture<>();
+      CompletableFuture<Integer> closed = new CompletableFuture<>();
       WebSocket own = null;
       try {
         if (!accounts.active()) {
@@ -211,12 +215,26 @@ public class TeamEvents implements DisposableBean {
           ws.abort();
         }
         awaitClosed(mine, ws, closed);
+        if (closed.isDone() && closed.join() == TAKEN_OVER) {
+          // Another process of this home holds the channel now: taking it back would push that one out, and so on.
+          log.info("Another GateRook of this home took over the Team Service's realtime channel; this one stops");
+          synchronized (this) {
+            if (current(mine)) {
+              running = false;
+            }
+          }
+          return;
+        }
         // Only a channel that worked resets the pause: one the service accepts and drops at once is tried less often.
         if (heard || System.currentTimeMillis() - connectedAt >= STABLE_MILLIS) {
           pause = FIRST_PAUSE;
         }
       } catch (TeamServiceClient.Failure f) {
         log.debug("The Team Service's realtime channel isn't up: {}", f.getMessage());
+        if (!f.retryAfter().isZero()) {
+          // The service is full or busy and said for how long: not before then.
+          pause = Math.max(pause, Math.min(f.retryAfter().toMillis(), LONGEST_ASKED_PAUSE));
+        }
       } catch (RuntimeException e) {
         log.debug("The Team Service's realtime channel failed: {}", e.toString());
       } finally {
@@ -236,7 +254,7 @@ public class TeamEvents implements DisposableBean {
   }
 
   /** Waits until the socket closes; one that says nothing for two minutes (no event, no ping) is given up. */
-  private void awaitClosed(int mine, WebSocket ws, CompletableFuture<Void> closed) {
+  private void awaitClosed(int mine, WebSocket ws, CompletableFuture<Integer> closed) {
     while (current(mine)) {
       try {
         closed.get(30, TimeUnit.SECONDS);
@@ -321,12 +339,12 @@ public class TeamEvents implements DisposableBean {
 
   /** Collects the parts of each text message and hands whole ones to the dispatcher, in order. */
   private final class Listener implements WebSocket.Listener {
-    private final CompletableFuture<Void> closed;
+    private final CompletableFuture<Integer> closed;
     private StringBuilder parts = new StringBuilder();
     private boolean oversized;
     private volatile boolean overflowed;
 
-    Listener(CompletableFuture<Void> closed) {
+    Listener(CompletableFuture<Integer> closed) {
       this.closed = closed;
     }
 
@@ -359,7 +377,7 @@ public class TeamEvents implements DisposableBean {
             overflowed = true;
             log.debug("The Team Service sent more than this computer handles at once; reconnecting");
             webSocket.abort();
-            closed.complete(null);
+            closed.complete(0);
             return null;
           }
         }
@@ -393,13 +411,13 @@ public class TeamEvents implements DisposableBean {
 
     @Override
     public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-      closed.complete(null);
+      closed.complete(statusCode);
       return null;
     }
 
     @Override
     public void onError(WebSocket webSocket, Throwable error) {
-      closed.complete(null);
+      closed.complete(0);
     }
   }
 }
