@@ -6,10 +6,12 @@ import {
   EndpointSettings,
   EndpointSummary,
   EndpointToolListState,
+  ToolCounts,
   ToolGroup,
   ToolListMode,
   TokenRow,
   WiredConnection,
+  toolTotal,
 } from '../../core/api/endpoints.api';
 import { Env, JsonObject, JsonValue } from '../../core/api/types';
 import { formatCount } from '../../core/time/time-format';
@@ -56,8 +58,11 @@ export function headerDescription(e: EndpointSummary, connections: number): stri
   if (e.status === 'disabled') return `${what}${on}. Disabled: tools stay visible, but calls are blocked until you enable access; tokens and settings are kept.`;
   if (e.access === 'read-only') return `${what}${on}. Read only: agents read, and no tool that changes data is offered.`;
   const bypass = e.tools.bypass ?? 0;
-  if (bypass) return `${what}${on}. ${plural(bypass, 'tool')} in Bypass ${bypass === 1 ? 'runs' : 'run'} without approval, including changes to data. Policy denials and limits still apply.`;
-  return `${what}${on}. Agents read freely; anything that changes data waits for your approval.`;
+  const forward = e.tools.forward ?? 0;
+  // A teammate's tools run on their computer: what waits for approval there is theirs to say.
+  const forwarded = forward ? ` ${plural(forward, 'tool')} of a teammate ${forward === 1 ? 'is' : 'are'} forwarded to their computer, whose rules decide.` : '';
+  if (bypass) return `${what}${on}. ${plural(bypass, 'tool')} in Bypass ${bypass === 1 ? 'runs' : 'run'} without approval, including changes to data. Policy denials and limits still apply.${forwarded}`;
+  return `${what}${on}. Agents read freely; anything that changes data waits for your approval.${forwarded}`;
 }
 
 /** The status in the header: Running (success) or Disabled (neutral), as the kit's `#ep-status` toggles it. */
@@ -231,7 +236,7 @@ export interface TabCounts {
 
 export function tabCounts(e: EndpointSummary, connections: number, tokens: readonly TokenRow[] | null, cards: readonly ClientCard[], slug: string): TabCounts {
   return {
-    tools: e.tools.read + e.tools.approval + e.tools.off + (e.tools.bypass ?? 0),
+    tools: toolTotal(e.tools),
     connections,
     tokens: tokens ? activeTokens(tokens) : e.tokens.active,
     clients: cards.filter((c) => c.links.some((l) => l.endpoint === slug && l.status === 'connected')).length,
@@ -251,13 +256,14 @@ export function envCounts(connections: readonly WiredConnection[]): { readonly e
 }
 
 /** "4" and "· 3 read only, 1 approval" (Tools on dev). */
-export function toolsCell(t: { readonly read: number; readonly approval: number; readonly off: number; readonly bypass?: number }): { readonly total: number; readonly modes: string } {
+export function toolsCell(t: ToolCounts): { readonly total: number; readonly modes: string } {
   const parts: string[] = [];
   if (t.read) parts.push(`${t.read} read only`);
   if (t.approval) parts.push(`${t.approval} approval`);
   if (t.bypass) parts.push(`${t.bypass} bypass`);
+  if (t.forward) parts.push(`${t.forward} forwarded`);
   if (t.off) parts.push(`${t.off} off`);
-  return { total: t.read + t.approval + t.off + (t.bypass ?? 0), modes: parts.join(', ') };
+  return { total: toolTotal(t), modes: parts.join(', ') };
 }
 
 /** One row of the Connections table: the endpoint's wiring with what the connections list knows (host, latency). */

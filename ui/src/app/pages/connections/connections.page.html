@@ -158,7 +158,7 @@
           @for (v of view(); track v.row.name) {
             <tr>
               <th scope="row" class="gw-table__cell--truncate">
-                <a class="gw-link gw-mono" [id]="idOf('conn-link', v.row.name)" [routerLink]="['/connections', v.row.name]">{{ v.row.name }}</a> <span class="gw-sr-only">environment</span> <span [class]="'gw-env gw-env--sm gw-env--' + v.row.env">{{ v.row.env }}</span>
+                <a class="gw-link gw-mono" [id]="idOf('conn-link', v.row.name)" [routerLink]="v.shared ? ['/teams'] : ['/connections', v.row.name]" [fragment]="v.shared ? 'received' : undefined">{{ v.row.name }}</a> <span class="gw-sr-only">environment</span> <span [class]="'gw-env gw-env--sm gw-env--' + v.row.env">{{ v.row.env }}</span>
                 @if (v.row.host) {
                   <div class="gw-text-code-sm gw-fg-muted gw-truncate" [title]="v.row.host">{{ v.row.host }}</div>
                 }
@@ -206,9 +206,13 @@
                   <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [attr.aria-label]="'Actions for connection ' + v.row.name" aria-haspopup="menu" [gwMenuTrigger]="rowMenu"><svg lucideIcon="ellipsis" class="gw-icon"></svg></button>
                   <div class="gw-menu gw-menu--right" gwMenu #rowMenu="gwMenu" [id]="idOf('conn-menu', v.row.name)" role="menu" [attr.aria-label]="'Actions for connection ' + v.row.name" hidden>
                     <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.aria-disabled]="v.testBlocked ? 'true' : null" (click)="test(v.row)"><svg lucideIcon="plug-zap" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Test connection@if (v.testBlocked; as why) {<span class="gw-menu__hint">{{ why }}</span>}</span></button>
-                    <a class="gw-menu__item" role="menuitem" tabindex="-1" [routerLink]="['/connections', v.row.name]"><svg lucideIcon="pencil" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Edit</span></a>
+                    @if (v.shared) {
+                      <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/teams" fragment="received"><svg lucideIcon="users" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Open in Teams<span class="gw-menu__hint">A teammate shares it: nothing is set here</span></span></a>
+                    } @else {
+                      <a class="gw-menu__item" role="menuitem" tabindex="-1" [routerLink]="['/connections', v.row.name]"><svg lucideIcon="pencil" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Edit</span></a>
+                    }
                     <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/activity" [queryParams]="{ q: 'connection:' + v.row.name }"><svg lucideIcon="activity" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">View activity<span class="gw-menu__hint gw-mono">connection:{{ v.row.name }}</span></span></a>
-                    @if (!v.mcpServer) {
+                    @if (!v.mcpServer && !v.shared) {
                       <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/connections/new" [queryParams]="{ duplicate: v.row.name }"><svg lucideIcon="copy-plus" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Duplicate</span></a>
                     }
                     <div class="gw-menu__divider" role="separator"></div>

@@ -1,0 +1,295 @@
+package com.gaterook.core.teams;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.gaterook.core.platform.EventBus;
+import com.gaterook.core.playground.PlaygroundService;
+import com.gaterook.core.teams.internal.RemoteSessions;
+import com.gaterook.core.teams.internal.TeamAccounts;
+import com.gaterook.core.teams.internal.TeamEvents;
+import com.gaterook.teams.protocol.DeviceKey;
+import com.gaterook.teams.protocol.Statements;
+import com.gaterook.teams.protocol.TeamsJson;
+import com.gaterook.testfixtures.FakeConnectors;
+import com.gaterook.testfixtures.TestCore;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.OptionalLong;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * What a home does with the Team Service's events (docs/teams.md §2, §9): a statement it can verify with a key it
+ * pinned ends grants; everything else is a hint to look, and ends nothing.
+ */
+class TeamEventsIT {
+
+  /** Two homes with a share in use between them: alice hosts, bob received it and added it to an endpoint. */
+  private record Pair(TeamWorld world, TestCore host, TestCore bob, FakeDesktop hostDesktop, FakeDesktop bobDesktop,
+      String share, String grant, String connection) implements AutoCloseable {
+
+    static Pair start(String name) throws Exception {
+      FakeDesktop.Air air = new FakeDesktop.Air();
+      TeamWorld world = new TeamWorld();
+      TestCore host = world.start(name + "-host");
+      TestCore bob = world.start(name + "-bob");
+      FakeDesktop hostDesktop = new FakeDesktop(host, air, 'A').attached(host);
+      FakeDesktop bobDesktop = new FakeDesktop(bob, air, 'B').attached(bob);
+      world.signIn(host, "alice");
+      TeamFixtures.endpoint(host, "stage-share", "stage-db");
+      Shares.Share share = TeamFixtures.share(host, "stage-share", "stage-db", "Stage analytics", "bob@acme.test",
+          "host");
+      world.signIn(bob, "bob");
+      TestCore.await(() -> host.bean(TeamEvents.class).connected() && bob.bean(TeamEvents.class).connected(),
+          "both realtime channels");
+      String request = TeamFixtures.accept(world, bob, "bob");
+      Shares.Grant grant = TeamFixtures.approve(host, share.id(), request);
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+      TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id())),
+          "the approval to be taken");
+      TeamFixtures.emptyEndpoint(bob, "my-dev");
+      String connection = received.use(grant.id(), "my-dev", null).connection();
+      return new Pair(world, host, bob, hostDesktop, bobDesktop, share.id(), grant.id(), connection);
+    }
+
+    boolean call(String sql) {
+      return !bob.bean(PlaygroundService.class).call("my-dev", "stage_sql_query", TeamsJson.object()
+          .put("host_connection", "stage-db").put("sql", sql), PlaygroundService.LEGACY).isError();
+    }
+
+    String hostState() {
+      return host.jdbc().queryForObject("select state from team_grant where id = ?", String.class, grant);
+    }
+
+    String bobState() {
+      return bob.jdbc().queryForObject("select state from team_grant where id = ?", String.class, grant);
+    }
+
+    int hostSessions() {
+      return host.bean(Shares.class).list().get(0).grants().get(0).sessions();
+    }
+
+    @Override
+    public void close() {
+      hostDesktop.close();
+      bobDesktop.close();
+      bob.close();
+      host.close();
+      world.close();
+    }
+  }
+
+  @Test
+  void aRequestShowsTheMomentItArrives() throws Exception {
+    FakeDesktop.Air air = new FakeDesktop.Air();
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("events-inbox-host");
+        TestCore bob = world.start("events-inbox-bob")) {
+      world.signIn(host, "alice");
+      TeamFixtures.endpoint(host, "stage-share", "stage-db");
+      TeamFixtures.share(host, "stage-share", "stage-db", "Stage analytics", "bob@acme.test", "host");
+      world.signIn(bob, "bob");
+      TestCore.await(() -> host.bean(TeamEvents.class).connected() && bob.bean(TeamEvents.class).connected(),
+          "both realtime channels");
+      assertThat(host.bean(TeamInbox.class).inbox(false).requests()).isEmpty();
+      try (EventBus.Subscription page = host.bean(EventBus.class).subscribe(OptionalLong.empty())) {
+        TeamFixtures.accept(world, bob, "bob");
+        boolean told = false;
+        for (int i = 0; i < 40 && !told; i++) {
+          told = page.next(Duration.ofMillis(250)).filter(e -> e.type().equals("team.inbox")).isPresent();
+        }
+        assertThat(told).as("the host's page is told to look").isTrue();
+      }
+      assertThat(host.bean(TeamInbox.class).inbox(false).requests()).as("without waiting for the kept answer")
+          .hasSize(1);
+      assertThat(air.frames).isEmpty();
+    }
+  }
+
+  @Test
+  void whatTheServiceOnlyClaimsEndsNothing() throws Exception {
+    try (Pair p = Pair.start("events-claims")) {
+      assertThat(p.call("select 1")).isTrue();
+      assertThat(p.hostSessions()).isEqualTo(1);
+      String hostDevice = p.host.bean(Teams.class).status().device().id();
+      String bobDevice = p.bob.bean(Teams.class).status().device().id();
+
+      // The service says it ended the grant (a member removed, it says): no statement, no end. The host's open
+      // session closes, and the next call comes back through a rendezvous as before.
+      ObjectNode ended = TeamsJson.object().put("id", p.grant).put("share", p.share).put("state", "ended");
+      p.world.push(hostDevice, "grant.updated", ended);
+      p.world.push(bobDevice, "grant.updated", ended);
+      p.world.push(hostDevice, "member.changed", TeamsJson.object().put("org", TeamWorld.ORG)
+          .put("account", "ac_test_bob").put("role", "member").put("state", "removed"));
+      TestCore.await(() -> p.hostSessions() == 0, "the host to close the session");
+      assertThat(p.hostState()).isEqualTo("live");
+      assertThat(p.bobState()).isEqualTo("live");
+      assertThat(p.call("select 2")).as("the service still arranges it, so it still works").isTrue();
+
+      // A revocation signed by a device neither side pinned (an admin's, the service says): the same.
+      DeviceKey admin = DeviceKey.generate(p.world.random);
+      ObjectNode body = TeamsJson.object().put("share", p.share).put("reason", "admin-revoked");
+      body.putArray("grants").add(p.grant);
+      String jws = Statements.sign(admin, Statements.Type.REVOCATION, TeamWorld.ORG, null, body, Instant.now(),
+          p.world.random).jws();
+      ObjectNode revocation = TeamsJson.object().put("id", "rv1").put("share", p.share).put("reason", "admin-revoked")
+          .put("jws", jws);
+      revocation.putArray("grants").add(p.grant);
+      p.world.push(hostDevice, "revocation", revocation);
+      p.world.push(bobDevice, "revocation", revocation);
+      TestCore.await(() -> p.hostSessions() == 0, "the host to close the session again");
+      assertThat(p.hostState()).isEqualTo("live");
+      assertThat(p.bobState()).isEqualTo("live");
+
+      // The host's signature under another share's revocation, replayed for this grant by its id: it names
+      // another share, so it concerns no grant here.
+      DeviceKey alice = p.host.bean(TeamAccounts.class).key();
+      ObjectNode other = TeamsJson.object().put("share", "sh_other00000000000000001").put("reason", "source-revoked");
+      other.putArray("grants").add(p.grant);
+      ObjectNode replayed = TeamsJson.object().put("id", "rv2").put("share", p.share).put("reason", "source-revoked")
+          .put("jws", Statements.sign(alice, Statements.Type.REVOCATION, TeamWorld.ORG, null, other, Instant.now(),
+              p.world.random).jws());
+      replayed.putArray("grants").add(p.grant);
+      p.world.push(bobDevice, "revocation", replayed);
+      p.world.push(bobDevice, "invitation.updated", TeamsJson.object());
+      Thread.sleep(300);
+      assertThat(p.bobState()).isEqualTo("live");
+      assertThat(p.call("select 3")).isTrue();
+    }
+  }
+
+  @Test
+  void theRecipientsOwnRemovalEndsTheGrantOnTheHost() throws Exception {
+    try (Pair p = Pair.start("events-removal")) {
+      assertThat(p.call("select 1")).isTrue();
+      p.bob.bean(ReceivedShares.class).remove(p.grant);
+      // Signed by the device the host pinned when it approved: the host's own record ends.
+      TestCore.await(() -> "revoked".equals(p.hostState()), "the host to take the recipient's removal");
+      assertThat(p.hostSessions()).isZero();
+      assertThat(p.bobState()).isEqualTo("revoked");
+    }
+  }
+
+  @Test
+  void aRemovedDeviceIsNeverTrustedAgain() throws Exception {
+    try (Pair p = Pair.start("events-device")) {
+      assertThat(p.call("select 1")).isTrue();
+      String hostDevice = p.host.bean(Teams.class).status().device().id();
+      String bobDevice = p.bob.bean(Teams.class).status().device().id();
+
+      // Somebody else's device says bob's is gone: it speaks for no device of bob's account.
+      DeviceKey mallory = DeviceKey.generate(p.world.random);
+      ObjectNode forged = TeamsJson.object().put("device", bobDevice).put("reason", "device-removed");
+      p.world.push(hostDevice, "device.revoked", TeamsJson.object().put("device", bobDevice).put("statement",
+          Statements.sign(mallory, Statements.Type.DEVICE_REVOCATION, TeamWorld.ORG, null, forged, Instant.now(),
+              p.world.random).jws()));
+      p.world.push(hostDevice, "invitation.updated", TeamsJson.object());
+      Thread.sleep(300);
+      assertThat(p.hostState()).isEqualTo("live");
+
+      // Bob's device says so itself: the host's pin of it becomes a tombstone, and the grant ends.
+      DeviceKey bob = p.bob.bean(TeamAccounts.class).key();
+      p.world.push(hostDevice, "device.revoked", TeamsJson.object().put("device", bobDevice).put("statement",
+          Statements.sign(bob, Statements.Type.DEVICE_REVOCATION, TeamWorld.ORG, null, forged, Instant.now(),
+              p.world.random).jws()));
+      TestCore.await(() -> "revoked".equals(p.hostState()), "the host to end the removed device's grant");
+      assertThat(p.host.jdbc().queryForObject("select state from team_pin where device_id = ?", String.class,
+          bobDevice)).isEqualTo("revoked");
+      assertThat(p.world.revocations).as("and tells the service with its own signature").contains(p.grant);
+      int before = FakeConnectors.EXECUTIONS.size();
+      p.call("select 2");
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
+    }
+  }
+
+  @Test
+  void aSessionThroughTheRelayIsReplacedBeforeTheRelayStops() throws Exception {
+    try (Pair p = Pair.start("events-relay")) {
+      // A path that needs no relay is kept for as long as it is used.
+      assertThat(p.call("select 1")).isTrue();
+      int direct = p.world.peerSessions.size();
+      assertThat(p.call("select 2")).isTrue();
+      assertThat(p.world.peerSessions).hasSize(direct);
+
+      // A path through the relay lasts as long as the rendezvous' credentials: here, two seconds.
+      p.bob.bean(RemoteSessions.class).close(p.grant, "test");
+      p.bobDesktop.relayed = true;
+      p.world.peerSessionLife = Duration.ofSeconds(2);
+      assertThat(p.call("select 3")).isTrue();
+      assertThat(p.world.peerSessions).hasSize(direct + 1);
+      assertThat(p.call("select 4")).as("still young: the same session").isTrue();
+      assertThat(p.world.peerSessions).hasSize(direct + 1);
+      Thread.sleep(1800);
+      // Four fifths of its time have passed: the next call opens another session first and goes over that one.
+      assertThat(p.call("select 5")).isTrue();
+      assertThat(p.world.peerSessions).hasSize(direct + 2);
+      TestCore.await(() -> p.hostSessions() == 1, "the replaced session to end");
+      assertThat(p.call("select 6")).isTrue();
+      assertThat(p.world.peerSessions).hasSize(direct + 2);
+    }
+  }
+
+  @Test
+  void aRefusalForTooManyConnectionsIsNotAskedForAgainAtOnce() throws Exception {
+    try (Pair p = Pair.start("events-too-many")) {
+      p.bob.bean(RemoteSessions.class).close(p.grant, "test");
+      int made = p.world.peerSessions.size();
+      p.world.tooManyPeerSessions = true;
+      assertThat(p.call("select 1")).isFalse();
+      assertThat(p.world.refusedPeerSessions.get()).isEqualTo(1);
+      // The service would take one again, but it said "too many" a moment ago: it isn't asked for a while.
+      p.world.tooManyPeerSessions = false;
+      assertThat(p.call("select 2")).isFalse();
+      assertThat(p.world.refusedPeerSessions.get()).isEqualTo(1);
+      assertThat(p.world.peerSessions).hasSize(made);
+    }
+  }
+
+  @Test
+  void aChannelAnotherProcessTookOverIsNotTakenBackInALoop() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore bob = world.start("events-takeover")) {
+      world.signIn(bob, "bob");
+      TeamEvents channel = bob.bean(TeamEvents.class);
+      TestCore.await(channel::connected, "the realtime channel");
+      String device = bob.bean(Teams.class).status().device().id();
+      int before = world.upgrades.get(device).get();
+      world.takeOver(device);
+      TestCore.await(() -> !channel.connected(), "the channel to close");
+      Thread.sleep(3000);
+      assertThat(world.upgrades.get(device).get()).as("no upgrade after another process took over").isEqualTo(before);
+      // A sign-in starts it again.
+      world.signIn(bob, "bob");
+      TestCore.await(channel::connected, "the channel after signing in again");
+    }
+  }
+
+  @Test
+  void aServiceThatIsFullIsLeftAloneForAsLongAsItSays() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore bob = world.start("events-full")) {
+      world.busyRetryAfter = "120";
+      world.signIn(bob, "bob");
+      String device = bob.bean(Teams.class).status().device().id();
+      TestCore.await(() -> world.upgrades.containsKey(device), "the first try");
+      Thread.sleep(4000);
+      assertThat(world.upgrades.get(device).get()).as("asked to wait two minutes, it waits").isEqualTo(1);
+      assertThat(bob.bean(TeamEvents.class).connected()).isFalse();
+    }
+  }
+
+  @Test
+  void aRevocationMadeWhileOfflineIsTakenAtTheNextConnection() throws Exception {
+    try (Pair p = Pair.start("events-catch-up")) {
+      assertThat(p.call("select 1")).isTrue();
+      TeamEvents channel = p.bob.bean(TeamEvents.class);
+      channel.stop();
+      p.world.silent = true;
+      p.host.bean(Shares.class).revokeGrant(p.grant);
+      Thread.sleep(200);
+      assertThat(p.bobState()).as("nothing reached the recipient").isEqualTo("live");
+      p.world.silent = false;
+      channel.start();
+      TestCore.await(() -> "revoked".equals(p.bobState()), "the revocation to be taken after reconnecting");
+      assertThat(p.bob.jdbc().queryForObject("select end_reason from team_grant where id = ?", String.class,
+          p.grant)).isEqualTo("source-revoked");
+    }
+  }
+}

@@ -1,0 +1,465 @@
+package com.gaterook.core.teams;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.gaterook.connector.api.ToolDefinition.Mode;
+import com.gaterook.core.approvals.ApprovalService;
+import com.gaterook.core.approvals.ApprovalView;
+import com.gaterook.core.connections.ConnectionService;
+import com.gaterook.core.endpoints.EndpointService;
+import com.gaterook.core.endpoints.EndpointShareService;
+import com.gaterook.core.endpoints.EndpointSnapshot;
+import com.gaterook.core.endpoints.EndpointSnapshotService;
+import com.gaterook.core.endpoints.EndpointTools;
+import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.playground.PlaygroundService;
+import com.gaterook.core.teams.internal.PeerCarrier;
+import com.gaterook.core.teams.internal.PeerSession;
+import com.gaterook.core.teams.internal.PeerSessions;
+import com.gaterook.core.teams.internal.PeerUnavailable;
+import com.gaterook.core.teams.internal.RemoteSessions;
+import com.gaterook.core.tunnel.TunnelService;
+import com.gaterook.teams.protocol.B64;
+import com.gaterook.teams.protocol.DeviceKey;
+import com.gaterook.teams.protocol.Gsp;
+import com.gaterook.teams.protocol.Hashes;
+import com.gaterook.teams.protocol.Statements;
+import com.gaterook.teams.protocol.TeamsJson;
+import java.time.Duration;
+import com.gaterook.testfixtures.FakeConnectors;
+import com.gaterook.testfixtures.TestCore;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * The peer endpoint connection (docs/teams.md §7): a share one core received, added to one of its endpoints, with
+ * its tools coming from the host's signed catalog and its calls running on the host, over a real GSP/1 session
+ * carried by an in-memory link. The agents of the recipient are played by its Playground.
+ */
+class PeerEndpointIT {
+
+  private static final String DTLS_HOST = "sha-256 " + "AA:".repeat(31) + "AA";
+  private static final String DTLS_PEER = "sha-256 " + "BB:".repeat(31) + "BB";
+
+  @Test
+  void theHostsRulesDecideWhatAForwardedCallDoes() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("peer-host");
+        TestCore bob = world.start("peer-bob")) {
+      String grant = shared(world, host, bob, "host");
+      TeamFixtures.emptyEndpoint(bob, "my-dev");
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+
+      EndpointService.ToolCounts empty = bob.bean(EndpointService.class).get("my-dev").tools();
+      ReceivedShares.Added added = received.use(grant, "my-dev", null);
+      assertThat(added.connection()).isEqualTo("alice-stage-analytics");
+      assertThat(added.skipped()).isEmpty();
+      assertThat(bob.jdbc().queryForObject("select count(*) from secret", Integer.class))
+          .as("a share's connection holds no secret").isZero();
+      Map<String, Object> config = bob.jdbc().queryForMap("select type, env from connection where name = ?",
+          added.connection());
+      assertThat(config.get("type")).isEqualTo("peer-endpoint");
+      assertThat(config.get("env")).isEqualTo("dev");
+
+      // Its tools: the host's, under the share's prefix, in Off, Forward or Approval.
+      List<EndpointTools.ToolRow> tools = tools(bob, "my-dev", added.connection());
+      assertThat(tools).extracting(EndpointTools.ToolRow::name).contains("stage_sql_query", "stage_sql_execute",
+          "stage_list_connections", "stage_approval_status").doesNotContain("stage_submit_connection_import");
+      assertThat(tools).allSatisfy(t -> assertThat(t.shared()).as(t.name()).isTrue());
+      EndpointTools.ToolRow query = tool(tools, "stage_sql_query");
+      assertThat(query.forward()).as("a tool the host marks read-only").isEqualTo("READ_ONLY");
+      assertThat(query.mode()).isEqualTo("Read only");
+      EndpointTools.ToolRow execute = tool(tools, "stage_sql_execute");
+      assertThat(execute.forward()).as("a tool whose calls the host approves").isEqualTo("BYPASS");
+      assertThat(execute.mode()).as("it starts in Forward").isEqualTo("Bypass");
+      assertThat(execute.temporaryBypassAllowed()).isFalse();
+      assertThat(execute.temporaryBypassReason()).contains("no temporary bypass");
+      assertThat(received.list().get(0).state()).isEqualTo("added");
+      assertThat(received.list().get(0).endpoints()).containsExactly("my-dev");
+      // The endpoint counts them as forwarded: neither Read only nor Bypass of this computer's own.
+      EndpointService.ToolCounts counted = bob.bean(EndpointService.class).get("my-dev").tools();
+      long forwarded = tools.stream().filter(t -> t.mode().equals("Read only") || t.mode().equals("Bypass")).count();
+      assertThat(counted.forward()).isEqualTo((int) forwarded).isPositive();
+      assertThat(counted.bypass()).as("Forward is no Bypass").isEqualTo(empty.bypass());
+      assertThat(counted.read()).isEqualTo(empty.read());
+
+      // A read runs on the host at once, attributed to the teammate there.
+      int before = FakeConnectors.EXECUTIONS.size();
+      PlaygroundService.CallResult read = call(bob, "my-dev", "stage_sql_query", "stage-db", "select 1");
+      assertThat(read.isError()).as(read.text()).isFalse();
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 1);
+      assertThat(FakeConnectors.EXECUTIONS.get(before).connection()).isEqualTo("stage-db");
+      assertThat(host.jdbc().queryForList("select principal_kind from tool_call where tool_name = 'sql_query'"))
+          .isNotEmpty().allSatisfy(row -> assertThat(row.get("principal_kind")).isEqualTo("TEAM_PEER"));
+      assertThat(bob.jdbc().queryForObject("select count(*) from tool_call where tool_name = 'stage_sql_query' and "
+          + "connection_name = ?", Integer.class, added.connection())).as("and is in the recipient's Activity")
+          .isPositive();
+      assertThat(received.list().get(0).connected()).isTrue();
+
+      // A change in Forward leaves this computer without asking here, and waits for the host's person.
+      PlaygroundService.CallResult write = call(bob, "my-dev", "stage_sql_execute", "stage-db", "delete from t");
+      assertThat(write.text()).contains("NOT EXECUTED YET").contains("alice@acme.test must approve")
+          .contains("stage_approval_status").doesNotContain("127.0.0.1");
+      assertThat(FakeConnectors.EXECUTIONS).as("nothing ran yet").hasSize(before + 1);
+      assertThat(bob.bean(ApprovalService.class).pending()).as("nobody is asked on the recipient's side").isEmpty();
+      List<ApprovalView> waiting = host.bean(ApprovalService.class).pending();
+      assertThat(waiting).hasSize(1);
+      assertThat(waiting.get(0).principalKind().name()).isEqualTo("TEAM_PEER");
+      String handle = write.approval().handle();
+      assertThat(handle).isEqualTo(waiting.get(0).id());
+      approve(host, handle);
+      TestCore.await(() -> status(bob, "my-dev", handle).contains("completed"), "the host's approval to run");
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 2);
+      assertThat(FakeConnectors.EXECUTIONS.get(before + 1).sql()).isEqualTo("delete from t");
+
+      // Approval on the recipient's side adds its person's approval before the call leaves.
+      setMode(bob, "my-dev", added.connection(), "stage_sql_query", Mode.APPROVAL);
+      PlaygroundService.CallResult held = call(bob, "my-dev", "stage_sql_query", "stage-db", "select 2");
+      assertThat(held.approval()).isNotNull();
+      assertThat(FakeConnectors.EXECUTIONS).as("it didn't leave this computer").hasSize(before + 2);
+      ApprovalView mine = bob.bean(ApprovalService.class).pending().get(0);
+      assertThat(mine.action().text()).contains("\"tool\" : \"sql_query\"").contains("select 2");
+      assertThat(mine.action().warnings()).anyMatch(w -> w.contains("runs on alice@acme.test's computer"));
+      approve(bob, mine.id());
+      TestCore.await(() -> FakeConnectors.EXECUTIONS.size() == before + 3, "the approved call to run on the host");
+
+      // Never Bypass, and no other mode than a shared tool's own.
+      assertThatThrownBy(() -> setMode(bob, "my-dev", added.connection(), "stage_sql_query", Mode.BYPASS))
+          .isInstanceOf(ProblemException.class).hasMessageContaining("Off, Forward or Approval");
+      assertThatThrownBy(() -> setMode(bob, "my-dev", added.connection(), "stage_sql_execute", Mode.READ_ONLY))
+          .isInstanceOf(ProblemException.class);
+      setMode(bob, "my-dev", added.connection(), "stage_sql_query", Mode.READ_ONLY);
+      setMode(bob, "my-dev", added.connection(), "stage_sql_execute", Mode.OFF);
+      assertThat(call(bob, "my-dev", "stage_sql_execute", "stage-db", "delete from u").isError()).isTrue();
+      assertThat(world.problems).isEmpty();
+    }
+  }
+
+  @Test
+  void anEndpointWithATeammatesToolsIsNotPassedOn() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("peer-chain-host");
+        TestCore bob = world.start("peer-chain-bob")) {
+      String grant = shared(world, host, bob, "host");
+      TeamFixtures.emptyEndpoint(bob, "my-dev");
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+      ReceivedShares.Added added = received.use(grant, "my-dev", "alice_");
+      assertThat(tools(bob, "my-dev", added.connection())).extracting(EndpointTools.ToolRow::name)
+          .contains("alice_sql_query");
+
+      // Not to teammates, not into a file, not through the tunnel.
+      assertThatThrownBy(() -> bob.bean(Shares.class).create("my-dev", TeamWorld.ORG, null, "Mine now", "remote",
+          List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(added.connection(),
+              "alice_sql_query", "READ_ONLY")), "anytime", "confirm", "host", null))
+          .isInstanceOf(ProblemException.class).hasMessageContaining("not to pass on");
+      assertThatThrownBy(() -> bob.bean(EndpointShareService.class).export("my-dev", List.of(added.connection()),
+          false)).isInstanceOf(ProblemException.class).hasMessageContaining("not to pass on");
+      assertThat(bob.bean(TunnelService.class).preview("my-dev").refusal()).contains("never published");
+      assertThatThrownBy(() -> bob.bean(EndpointService.class).setPublished("my-dev", true))
+          .isInstanceOf(ProblemException.class).hasMessageContaining("never published");
+
+      // An endpoint this computer shares with teammates takes no teammate's tools.
+      TeamFixtures.endpoint(bob, "bobs-share", "bobs-db");
+      TeamFixtures.share(bob, "bobs-share", "bobs-db", "Bob's data", "carol@acme.test", "host");
+      assertThatThrownBy(() -> received.use(grant, "bobs-share", null)).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("can't be shared onwards");
+
+      // Nobody makes, edits or copies such a connection by hand, and no agent imports one.
+      ConnectionService connections = bob.bean(ConnectionService.class);
+      assertThat(connections.get(added.connection()).secrets()).isEmpty();
+      assertThat(bob.bean(com.gaterook.core.connections.ConnectionShares.class).supported("peer-endpoint"))
+          .as("it travels in no share file").isFalse();
+
+      // The person deletes the connection: the share stays, and its tools can be added again.
+      connections.delete(added.connection(), added.connection(), "test");
+      assertThat(received.list().get(0).state()).isEqualTo("ready");
+      assertThat(received.use(grant, "my-dev", "alice_").connection()).isEqualTo(added.connection());
+    }
+  }
+
+  @Test
+  void whenTheHostLeavesApprovalsToTheRecipientItsPersonIsAsked() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("peer-own-host");
+        TestCore bob = world.start("peer-own-bob")) {
+      String grant = shared(world, host, bob, "recipient");
+      TeamFixtures.emptyEndpoint(bob, "my-dev");
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+      ReceivedShares.Added added = received.use(grant, "my-dev", null);
+      assertThat(received.list().get(0).approvals()).isEqualTo("recipient");
+
+      List<EndpointTools.ToolRow> tools = tools(bob, "my-dev", added.connection());
+      EndpointTools.ToolRow execute = tool(tools, "stage_sql_execute");
+      assertThat(execute.forward()).as("a tool whose approval was left here has no Forward").isNull();
+      assertThat(execute.mode()).isEqualTo("Approval");
+      assertThat(tool(tools, "stage_sql_query").forward()).isEqualTo("READ_ONLY");
+      assertThatThrownBy(() -> setMode(bob, "my-dev", added.connection(), "stage_sql_execute", Mode.BYPASS))
+          .isInstanceOf(ProblemException.class).hasMessageContaining("left its approval to you");
+
+      int before = FakeConnectors.EXECUTIONS.size();
+      assertThat(call(bob, "my-dev", "stage_sql_query", "stage-db", "select 1").isError()).isFalse();
+      PlaygroundService.CallResult write = call(bob, "my-dev", "stage_sql_execute", "stage-db", "delete from t");
+      assertThat(write.approval()).as(write.text()).isNotNull();
+      assertThat(FakeConnectors.EXECUTIONS).as("the change waits here").hasSize(before + 1);
+      assertThat(host.bean(ApprovalService.class).pending()).as("the host isn't asked").isEmpty();
+      ApprovalView mine = bob.bean(ApprovalService.class).pending().get(0);
+      assertThat(mine.action().warnings()).anyMatch(w -> w.contains("left the approval of this tool to you"));
+      approve(bob, mine.id());
+      TestCore.await(() -> FakeConnectors.EXECUTIONS.size() == before + 2, "the approved change to run on the host");
+      assertThat(FakeConnectors.EXECUTIONS.get(before + 1).sql()).isEqualTo("delete from t");
+      assertThat(host.bean(ApprovalService.class).pending()).isEmpty();
+
+      // A call that doesn't say the recipient approved is refused by the host, whatever it carries.
+      PeerSessions hostSessions = host.bean(PeerSessions.class);
+      assertThat(hostSessions.open(grant)).isPositive();
+      ObjectNode stale = TeamsJson.object().put("t", "rpc").put("approvals", "host");
+      ObjectNode request = stale.putObject("request").put("jsonrpc", "2.0").put("id", 1).put("method", "tools/call");
+      ObjectNode params = request.putObject("params").put("name", "sql_execute");
+      params.putObject("arguments").put("connection", "stage-db").put("sql", "delete from stale");
+      params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion", "2026-07-28");
+      assertThatThrownBy(() -> bob.bean(RemoteSessions.class).request(grant, stale, java.time.Duration.ofSeconds(10)))
+          .isInstanceOfSatisfying(PeerUnavailable.class, e -> assertThat(e.code()).isEqualTo("terms-changed"));
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 2);
+    }
+  }
+
+  @Test
+  void aChangedSettingOrDefinitionReachesTheRecipientBeforeTheNextCall() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("peer-change-host");
+        TestCore bob = world.start("peer-change-bob")) {
+      String grant = shared(world, host, bob, "host");
+      TeamFixtures.emptyEndpoint(bob, "my-dev");
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+      ReceivedShares.Added added = received.use(grant, "my-dev", null);
+      assertThat(tool(tools(bob, "my-dev", added.connection()), "stage_sql_execute").mode()).isEqualTo("Bypass");
+      assertThat(call(bob, "my-dev", "stage_sql_query", "stage-db", "select 1").isError()).isFalse();
+
+      // The host changes what a tool is (it now waits for the host's approval, so it promises no result shape):
+      // the recipient's Forward was set for another definition, and waits for its person until they look again.
+      TeamFixtures.mode(host, "stage-share", "stage-db", "sql_query", Mode.APPROVAL);
+      assertThat(bob.bean(RemoteSessions.class).refresh(grant, java.time.Duration.ofSeconds(10))).isTrue();
+      TestCore.await(() -> "Approval".equals(tool(tools(bob, "my-dev", added.connection()), "stage_sql_query")
+          .mode()), "the changed tool to wait for a person");
+      EndpointTools.ToolRow changed = tool(tools(bob, "my-dev", added.connection()), "stage_sql_query");
+      assertThat(changed.forward()).isEqualTo("READ_ONLY");
+      assertThatThrownBy(() -> bob.bean(EndpointTools.class).setMode("my-dev", "mcp:" + added.connection()
+          + ":stage_sql_query", added.connection(), Mode.READ_ONLY, "0".repeat(64), null, changed.version(), "test"))
+          .as("not for a definition the person didn't see").isInstanceOf(ProblemException.class);
+      setMode(bob, "my-dev", added.connection(), "stage_sql_query", Mode.READ_ONLY);
+      assertThat(tool(tools(bob, "my-dev", added.connection()), "stage_sql_query").mode()).isEqualTo("Read only");
+      TeamFixtures.mode(host, "stage-share", "stage-db", "sql_query", Mode.READ_ONLY);
+      bob.bean(RemoteSessions.class).refresh(grant, java.time.Duration.ofSeconds(10));
+      TestCore.await(() -> "Approval".equals(tool(tools(bob, "my-dev", added.connection()), "stage_sql_query")
+          .mode()), "the tool changed back to be held again");
+      setMode(bob, "my-dev", added.connection(), "stage_sql_query", Mode.READ_ONLY);
+
+      // The host leaves approvals to the recipient: sessions end, and the next one starts with the new catalog.
+      String share = host.bean(Shares.class).list().get(0).id();
+      host.bean(Shares.class).update(share, "recipient", null, null);
+      TestCore.await(() -> !received.list().get(0).connected(), "the host to close the session");
+      int before = FakeConnectors.EXECUTIONS.size();
+      PlaygroundService.CallResult write = call(bob, "my-dev", "stage_sql_execute", "stage-db", "delete from t");
+      assertThat(FakeConnectors.EXECUTIONS).as("a change never runs unasked across the switch").hasSize(before);
+      assertThat(write.isError() || write.approval() != null).as(write.text()).isTrue();
+      TestCore.await(() -> "Approval".equals(tool(tools(bob, "my-dev", added.connection()), "stage_sql_execute")
+          .mode()), "the tool to wait for the recipient's approval");
+      EndpointTools.ToolRow execute = tool(tools(bob, "my-dev", added.connection()), "stage_sql_execute");
+      assertThat(execute.forward()).isNull();
+      assertThat(received.list().get(0).approvals()).isEqualTo("recipient");
+      PlaygroundService.CallResult again = call(bob, "my-dev", "stage_sql_execute", "stage-db", "delete from t");
+      assertThat(again.approval()).as(again.text()).isNotNull();
+      assertThat(bob.bean(ApprovalService.class).pending()).hasSize(1);
+      assertThat(host.bean(ApprovalService.class).pending()).isEmpty();
+    }
+  }
+
+  @Test
+  void aRevokedShareEndsOnTheRecipientAtItsNextCall() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("peer-revoke-host");
+        TestCore bob = world.start("peer-revoke-bob")) {
+      String grant = shared(world, host, bob, "host");
+      TeamFixtures.emptyEndpoint(bob, "my-dev");
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+      ReceivedShares.Added added = received.use(grant, "my-dev", null);
+      assertThat(call(bob, "my-dev", "stage_sql_query", "stage-db", "select 1").isError()).isFalse();
+
+      host.bean(Shares.class).revokeGrant(grant);
+      int before = FakeConnectors.EXECUTIONS.size();
+      PlaygroundService.CallResult after = call(bob, "my-dev", "stage_sql_query", "stage-db", "select 2");
+      assertThat(after.isError()).isTrue();
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
+      // The host's link refuses the session for a revoked grant; nothing here took the Team Service's word for it.
+      assertThat(received.list().get(0).state()).as("only the host's own word ends it here").isIn("added", "revoked");
+      assertThat(bob.jdbc().queryForObject("select count(*) from connection where name = ?", Integer.class,
+          added.connection())).isLessThanOrEqualTo(1);
+    }
+  }
+
+  @Test
+  void aCatalogCountsOnlyAsTheHostsDeviceSignedIt() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("peer-catalog-host");
+        TestCore bob = world.start("peer-catalog-bob")) {
+      String grant = shared(world, host, bob, "host");
+      RemoteSessions sessions = bob.bean(RemoteSessions.class);
+      DeviceKey alice = host.bean(com.gaterook.core.teams.internal.TeamAccounts.class).key();
+      String bobDevice = bob.bean(Teams.class).status().device().id();
+      String share = host.bean(Shares.class).list().get(0).id();
+      DeviceKey mallory = DeviceKey.generate(world.random);
+
+      // What the approval made this computer fetch from the real host is here first.
+      TestCore.await(() -> bob.jdbc().queryForObject("select count(*) from team_catalog", Long.class) == 1,
+          "the catalog fetched after the approval");
+      sessions.close(grant, "test");
+
+      // The test plays the host's end of the session, with the host's own key, and answers with what it likes.
+      java.util.concurrent.atomic.AtomicReference<ObjectNode> answer = new java.util.concurrent.atomic.AtomicReference<>();
+      AtomicInteger n = new AtomicInteger();
+      sessions.carrier((g, timeout) -> {
+        String session = String.format("ps_fake%017d", n.incrementAndGet());
+        TeamWorld.Pipe[] pipe = TeamWorld.Pipe.pair();
+        PeerSession.respond(new Gsp.Params(alice, null, session, g.id(), Gsp.Purpose.REMOTE, bobDevice,
+            (device, certificate) -> world.deviceKeys.get(bobDevice), DTLS_HOST, DTLS_PEER, world.random), pipe[0],
+            (grantId, message) -> answer.get().deepCopy().put("id", message.path("id").asLong()));
+        return new PeerCarrier.Channel(session, pipe[1], DTLS_PEER, DTLS_HOST);
+      });
+      String body = "{\"v\":1,\"share\":\"" + share + "\",\"version\":1,\"title\":\"Stage analytics\",\"env\":"
+          + "\"dev\",\"approvals\":\"host\",\"tools\":[{\"name\":\"sql_query\",\"title\":\"Query\","
+          + "\"description\":\"Runs a read.\",\"inputSchema\":{\"type\":\"object\"},\"annotations\":"
+          + "{\"readOnlyHint\":true,\"destructiveHint\":false}}]}";
+
+      answer.set(catalog(alice, share, 1, body, body));
+      assertThat(sessions.refresh(grant, Duration.ofSeconds(10))).as("what the host's device signed").isTrue();
+      long held = bob.jdbc().queryForObject("select count(*) from team_catalog", Long.class);
+      assertThat(held).isEqualTo(1);
+      String hash = bob.jdbc().queryForObject("select hash from team_catalog", String.class);
+
+      // Another body than the statement names; another device's signature; another share; an older version.
+      for (ObjectNode bad : List.of(catalog(alice, share, 1, body, body.replace("Runs a read", "Runs anything")),
+          catalog(mallory, share, 1, body, body), catalog(alice, "sh_other00000000000000001", 1, body, body),
+          catalog(alice, share, 0, body.replace("\"version\":1", "\"version\":0"),
+              body.replace("\"version\":1", "\"version\":0")))) {
+        sessions.close(grant, "test");
+        answer.set(bad);
+        assertThatThrownBy(() -> sessions.refresh(grant, Duration.ofSeconds(10))).isInstanceOf(PeerUnavailable.class)
+            .hasMessageContaining("doesn't verify");
+        assertThat(bob.jdbc().queryForObject("select hash from team_catalog", String.class))
+            .as("the catalog this computer holds stays").isEqualTo(hash);
+      }
+
+      // A newer version replaces it; the older one never comes back.
+      String newer = body.replace("\"version\":1", "\"version\":2");
+      sessions.close(grant, "test");
+      answer.set(catalog(alice, share, 2, newer, newer));
+      assertThat(sessions.refresh(grant, Duration.ofSeconds(10))).isTrue();
+      sessions.close(grant, "test");
+      answer.set(catalog(alice, share, 1, body, body));
+      assertThatThrownBy(() -> sessions.refresh(grant, Duration.ofSeconds(10))).isInstanceOf(PeerUnavailable.class);
+      assertThat(bob.jdbc().queryForObject("select share_version from team_catalog", Long.class)).isEqualTo(2);
+
+      // A catalog edited in this computer's own database brings no tool.
+      bob.jdbc().update("update team_catalog set body = ?", newer.replace("Runs a read", "Runs anything")
+          .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      TeamFixtures.emptyEndpoint(bob, "my-dev");
+      sessions.carrier((g, timeout) -> {
+        throw new PeerUnavailable("host-offline", "offline");
+      });
+      sessions.close(grant, "test");
+      assertThatThrownBy(() -> bob.bean(ReceivedShares.class).use(grant, "my-dev", null))
+          .isInstanceOf(ProblemException.class);
+    }
+  }
+
+  /** A host's answer to {@code catalog.get}: {@code signed} is the body the statement names, {@code sent} the one sent. */
+  private static ObjectNode catalog(DeviceKey key, String share, long version, String signed, String sent) {
+    String hash = B64.encode(Hashes.sha256(signed.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    ObjectNode statement = TeamsJson.object().put("share", share).put("version", version).put("hash", hash);
+    String jws = Statements.sign(key, Statements.Type.CATALOG, TeamWorld.ORG, null, statement,
+        java.time.Instant.now(), new java.security.SecureRandom()).jws();
+    return TeamsJson.object().put("t", "catalog").put("version", version).put("hash", hash)
+        .put("body", B64.encode(sent.getBytes(java.nio.charset.StandardCharsets.UTF_8))).put("statement", jws);
+  }
+
+  // ── Helpers ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Alice shares stage-share with bob, bob accepts, alice approves, bob takes the grant; returns its id. */
+  private static String shared(TeamWorld world, TestCore host, TestCore bob, String approvals) throws Exception {
+    world.signIn(host, "alice");
+    TeamFixtures.endpoint(host, "stage-share", "stage-db");
+    Shares.Share share = TeamFixtures.share(host, "stage-share", "stage-db", "Stage analytics", "bob@acme.test",
+        approvals);
+    world.signIn(bob, "bob");
+    String request = TeamFixtures.accept(world, bob, "bob");
+    bob.bean(RemoteSessions.class).carrier(pipeTo(host));
+    Shares.Grant grant = TeamFixtures.approve(host, share.id(), request);
+    // Taken here, or a moment earlier when the Team Service's event said the request was decided.
+    bob.bean(ReceivedShares.class).sync();
+    assertThat(bob.jdbc().queryForObject("select count(*) from team_grant where id = ? and role = 'recipient'",
+        Integer.class, grant.id())).isEqualTo(1);
+    return grant.id();
+  }
+
+  /** A carrier that pipes a session straight to the host core's answering side. */
+  static PeerCarrier pipeTo(TestCore host) {
+    AtomicInteger sessions = new AtomicInteger();
+    return (grant, timeout) -> {
+      String session = String.format("ps_test%017d", sessions.incrementAndGet());
+      TeamWorld.Pipe[] pipe = TeamWorld.Pipe.pair();
+      try {
+        host.bean(PeerSessions.class).respond(session, grant.id(), DTLS_HOST, DTLS_PEER, pipe[0]);
+      } catch (IllegalStateException e) {
+        throw new PeerUnavailable("host-offline", e.getMessage());
+      }
+      return new PeerCarrier.Channel(session, pipe[1], DTLS_PEER, DTLS_HOST);
+    };
+  }
+
+  private static List<EndpointTools.ToolRow> tools(TestCore core, String slug, String connection) {
+    return core.bean(EndpointTools.class).list(slug).stream().filter(g -> connection.equals(g.connection()))
+        .findFirst().orElseThrow().tools();
+  }
+
+  private static EndpointTools.ToolRow tool(List<EndpointTools.ToolRow> tools, String name) {
+    return tools.stream().filter(t -> t.name().equals(name)).findFirst().orElseThrow(() -> new AssertionError(
+        "No tool " + name + " among " + tools.stream().map(EndpointTools.ToolRow::name).toList()));
+  }
+
+  /** Sets a mode as the tool list does: for the definition and the row version it shows now. */
+  private static void setMode(TestCore core, String slug, String connection, String tool, Mode mode) {
+    for (int attempt = 0; ; attempt++) {
+      EndpointSnapshot s = core.bean(EndpointSnapshotService.class).bySlug(slug).orElseThrow();
+      EndpointSnapshot.Pair pair = s.pairs().stream().filter(p -> p.connectionName().equals(connection)
+          && p.tool().name().equals(tool)).findFirst().orElseThrow();
+      String hash = tool(tools(core, slug, connection), tool).definitionHash();
+      try {
+        core.bean(EndpointTools.class).setMode(slug, pair.toolKey(), connection, mode, hash, null, pair.rowVersion(),
+            "test");
+        return;
+      } catch (org.springframework.dao.OptimisticLockingFailureException e) {
+        // The endpoint was bringing the connection's tools in line at that moment: look again, as a person would.
+        if (attempt == 5) {
+          throw e;
+        }
+      }
+    }
+  }
+
+  private static PlaygroundService.CallResult call(TestCore core, String slug, String tool, String hostConnection,
+      String sql) {
+    ObjectNode args = TeamsJson.object().put("host_connection", hostConnection).put("sql", sql);
+    return core.bean(PlaygroundService.class).call(slug, tool, args, PlaygroundService.LEGACY);
+  }
+
+  /** The state of an approval that waits on the host, asked through the share as an agent would. */
+  private static String status(TestCore core, String slug, String handle) {
+    PlaygroundService.CallResult r = core.bean(PlaygroundService.class).call(slug, "stage_approval_status",
+        TeamsJson.object().put("handle", handle), PlaygroundService.LEGACY);
+    return r.structured() == null ? r.text() : r.structured().path("status").asString("") + " " + r.text();
+  }
+
+  private static void approve(TestCore core, String id) {
+    ApprovalService approvals = core.bean(ApprovalService.class);
+    ApprovalView a = approvals.pending().stream().filter(x -> x.id().equals(id)).findFirst().orElseThrow();
+    approvals.decide(a.id(), ApprovalService.Decision.APPROVE, "app", null, a.digest());
+  }
+}

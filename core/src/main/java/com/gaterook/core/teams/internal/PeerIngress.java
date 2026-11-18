@@ -90,7 +90,9 @@ public class PeerIngress {
   }
 
   /**
-   * Answers one message of the recipient of {@code grantId}: {@code {"t":"rpc","id":n,"request":{JSON-RPC}}}.
+   * Answers one message of the recipient of {@code grantId}: {@code {"t":"rpc","id":n,"request":{JSON-RPC}}}. A
+   * tool call also says who approves, as the recipient knows it ({@code "approvals"}: {@code host} or
+   * {@code recipient}).
    *
    * @return {@code {"t":"rpc","id":n,"status":…,"response":…}}, or {@code {"t":"error","id":n,"code":…,"message":…}}
    */
@@ -127,6 +129,22 @@ public class PeerIngress {
     TeamShareEntity share = open.share();
     if (type.equals("catalog.get")) {
       return catalog(id, share);
+    }
+    if (call && RestrictedEndpoints.recipientApproves(share, open.endpoint())
+        && !"recipient".equals(message.path("approvals").asString(""))) {
+      // This home runs the share's calls without asking its person, because the recipient's GateRook asks its own.
+      // A caller that doesn't know that (it holds an earlier catalog) would have asked nobody: nothing runs.
+      return error(id, "terms-changed", "The person who shared “" + share.title() + "” left the approval of its "
+          + "calls to you. Fetch what it shares again, then repeat the call.");
+    }
+    if (call && RestrictedEndpoints.recipientApproves(share, open.endpoint())
+        && RestrictedEndpoints.recipientApproved(share, open.endpoint()).contains(message.get("request")
+            .path("params").path("name").asString(""))
+        && !message.path("approved").asBoolean(false)) {
+      // A tool whose calls this home runs unattended, called without an approval of the recipient's person: the
+      // caller decided under an earlier catalog, in which someone else approved it. Nothing runs.
+      return error(id, "terms-changed", "The person who shared “" + share.title() + "” left the approval of this "
+          + "tool to you. Fetch what it shares again, then repeat the call.");
     }
     if (type.equals("window.request")) {
       return window(id, g, share);

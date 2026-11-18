@@ -27,11 +27,13 @@ export interface TeamsStatus {
 
 export interface TeamSignIn {
   readonly id: string;
-  /** `waiting`, `signed-in`, `failed`, `cancelled` or `expired`. */
+  /** `waiting`, `signed-in`, `confirmed` (a confirmation went through), `failed`, `cancelled` or `expired`. */
   readonly state: string;
   readonly provider: string;
   readonly message: string | null;
   readonly email: string | null;
+  /** `sign-in`, or `confirm`: the signed-in person confirms who they are for one action (accepting a share). */
+  readonly kind?: string;
 }
 
 export interface TeamDevice {
@@ -203,11 +205,82 @@ export interface InboxProxyAsk {
   readonly until: Iso | null;
 }
 
+/** A share a teammate offers to the signed-in person, as this computer verified it (docs/teams.md §6). */
+export interface ShareOffer {
+  readonly invitation: string;
+  readonly share: string;
+  readonly title: string;
+  readonly env: string;
+  /** The address the host's identity provider vouches for, and the name they chose. */
+  readonly host: string | null;
+  readonly hostName: string | null;
+  /** The host isn't of the person's own work domain or tenant. */
+  readonly external: boolean;
+  /**
+   * The host's device, the offer's hash and the host's certificate: accepting names all three, so what was shown is
+   * what is accepted.
+   */
+  readonly device: string | null;
+  readonly offer: string | null;
+  readonly certificate: string | null;
+  readonly securityCode: string | null;
+  /** `ask`: the host is asked before each use. */
+  readonly access: string | null;
+  /** `host`: the host approves what needs approval; `recipient`: this computer asks its own person. */
+  readonly approvals: string | null;
+  readonly expiresAt: Iso | null;
+  /** Why it can't be accepted, or null. */
+  readonly problem: string | null;
+}
+
+/** A share this computer asked for or received (`GET /api/teams/received`). */
+export interface ReceivedShare {
+  /** The grant's id once approved, the request's before. */
+  readonly id: string;
+  readonly grant: string | null;
+  readonly title: string;
+  readonly env: string;
+  readonly host: string | null;
+  readonly hostName: string | null;
+  readonly external: boolean;
+  /**
+   * `waiting` (the host hasn't answered), `denied`, `unanswered`, `failed` (the request never left), `ready`
+   * (approved, in no endpoint yet), `added` (its tools are in an endpoint), `revoked` or `expired`.
+   */
+  readonly state: string;
+  /** Why it ended: `source-revoked`, `removed-here`, `device-removed`, `expired`, or null. */
+  readonly reason: string | null;
+  readonly securityCode: string | null;
+  readonly approvals: string | null;
+  readonly access: string | null;
+  readonly expiresAt: Iso | null;
+  readonly at: Iso | null;
+  readonly endedAt: Iso | null;
+  /** The connection that brings its tools, and the endpoints of this computer they are in. */
+  readonly connection: string | null;
+  readonly endpoints: readonly string[];
+  /** A session to the host's computer is open right now. */
+  readonly connected: boolean;
+}
+
+/** What adding a received share to an endpoint did. */
+export interface AddedShare {
+  readonly connection: string;
+  readonly endpoint: string;
+  readonly tools: number;
+  /** Tools of the share that couldn't be offered here, each with why. */
+  readonly skipped: readonly string[];
+  /** What adding them warns of (production, external tools). Absent on older cores. */
+  readonly warnings?: readonly string[];
+}
+
 /** `GET /api/teams/inbox`: everything that waits for the person's decision. */
 export interface TeamInbox {
   /** Requests to shares; one with a `problem` can only be declined. */
   readonly requests: readonly ShareRequest[];
   readonly windows: readonly WindowRequest[];
+  /** Shares offered to the person. Absent on a core without the recipient's side. */
+  readonly offers?: readonly ShareOffer[];
   readonly invitations: readonly OrgInvitation[];
   readonly joins: readonly InboxJoin[];
   readonly proxies: readonly InboxProxyAsk[];
@@ -376,6 +449,34 @@ export class TeamsApi {
 
   shares(): Promise<Share[]> {
     return this.api.get<Share[]>('/api/teams/shares');
+  }
+
+  /** What this computer asked for and received from teammates. */
+  received(): Promise<ReceivedShare[]> {
+    return this.api.get<ReceivedShare[]>('/api/teams/received');
+  }
+
+  /**
+   * Starts accepting an offer: the person confirms who they are in the browser (the returned flow, opened like a
+   * sign-in), then this computer asks the host. `device` and `offer` are the ones the person was shown.
+   */
+  acceptOffer(o: ShareOffer): Promise<TeamSignIn> {
+    return this.api.post<TeamSignIn>(`/api/teams/invitations/${encodeURIComponent(o.invitation)}/acceptance`,
+      { device: o.device, offer: o.offer, certificate: o.certificate });
+  }
+
+  declineOffer(invitation: string): Promise<void> {
+    return this.api.post<void>(`/api/teams/invitations/${encodeURIComponent(invitation)}/decline`);
+  }
+
+  /** Adds a received share's tools to an endpoint; `prefix` names its tools the first time (null: from its title). */
+  useReceived(grant: string, endpoint: string, prefix: string | null): Promise<AddedShare> {
+    return this.api.post<AddedShare>(`/api/teams/received/${encodeURIComponent(grant)}/endpoints`, { endpoint, prefix });
+  }
+
+  /** Takes back a request that waits, removes a share that is live (the host is told), or forgets one that ended. */
+  removeReceived(id: string): Promise<void> {
+    return this.api.delete<void>(`/api/teams/received/${encodeURIComponent(id)}`);
   }
 
   createShare(share: NewShare): Promise<Share> {

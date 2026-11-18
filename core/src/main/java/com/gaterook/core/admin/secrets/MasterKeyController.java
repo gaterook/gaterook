@@ -144,7 +144,8 @@ class MasterKeyController {
   private String kind(SecretOwner owner) {
     return switch (owner.kind()) {
       case CONNECTION -> connections.peek(owner.id()).flatMap(c -> registry.manifest(c.type()))
-          .map(m -> m.kind() == ConnectorManifest.Kind.MCP_SERVER ? "mcp-server" : "connection")
+          .map(m -> m.kind() == ConnectorManifest.Kind.MCP_SERVER
+              && !com.gaterook.core.connectors.PeerEndpoints.is(m) ? "mcp-server" : "connection")
           .orElse("connection");
       case STORE -> "store";
       case MCP_SERVER -> "mcp-server";

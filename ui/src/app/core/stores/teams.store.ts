@@ -40,6 +40,18 @@ export class TeamsStore {
   readonly error = signal<string | null>(null);
   /** What waits for the person; null until it was read, and while signed out. */
   readonly inbox = signal<TeamInbox | null>(null);
+  /**
+   * A confirmation under way in the browser: the signed-in person confirms who they are for one action (accepting a
+   * share). Apart from a sign-in: nobody is signed in or out by it.
+   */
+  readonly confirmation = signal<TeamSignIn | null>(null);
+  /** What the confirmation under way is for: the share and who offers it, as the page showed them. */
+  readonly confirmationFor = signal<{ readonly title: string; readonly host: string } | null>(null);
+  /** How the last confirmation ended, for whoever started it: `confirmed`, `failed`, `cancelled` or `expired`. */
+  readonly confirmationEnded = signal<{ readonly id: string; readonly state: string; readonly message: string | null;
+    readonly about: { readonly title: string; readonly host: string } | null } | null>(null);
+  /** Counts the changes of what this computer received from teammates: whoever shows it reads it again. */
+  readonly receivedChanges = signal(0);
 
   readonly account = computed(() => this.status()?.account ?? null);
   /**
@@ -74,14 +86,25 @@ export class TeamsStore {
   constructor() {
     this.events.on('team.sign-in', (e) => {
       if (e.id === this.signIn()?.id) void this.follow(e.id);
+      else if (e.id === this.confirmation()?.id) void this.followConfirmation(e.id);
     });
     this.events.on('team.window-request', () => void this.refreshInbox(true));
+    // The Team Service said something changed: the core already dropped the answer it kept.
+    this.events.on('team.inbox', () => void this.refreshInbox());
+    this.events.on('team.received', () => {
+      this.receivedChanges.update((n) => n + 1);
+      void this.refreshInbox();
+    });
     effect(() => {
       if (this.core.running()) untracked(() => void this.refresh());
     });
     effect((onCleanup) => {
       if (!this.signedIn()) {
-        untracked(() => this.inbox.set(null));
+        untracked(() => {
+          this.inbox.set(null);
+          this.confirmation.set(null);
+          this.confirmationFor.set(null);
+        });
         return;
       }
       untracked(() => void this.refreshInbox());
@@ -147,6 +170,58 @@ export class TeamsStore {
       } catch {
         // Gone already.
       }
+    }
+  }
+
+  /**
+   * Follows a confirmation the core started and opens its page in the browser, as a sign-in's. Rejects when the
+   * page can't be opened (GateRook in a browser tab): the confirmation is cancelled then.
+   */
+  async confirmInBrowser(flow: TeamSignIn, about: { readonly title: string; readonly host: string } | null = null): Promise<void> {
+    this.confirmationEnded.set(null);
+    this.confirmation.set(flow);
+    this.confirmationFor.set(about);
+    try {
+      await this.desktop.openTeamSignIn(flow.id);
+    } catch (e) {
+      await this.cancelConfirmation();
+      throw e;
+    }
+  }
+
+  /** Opens the page of the confirmation in progress again (the person closed the tab). */
+  async reopenConfirmation(): Promise<void> {
+    const c = this.confirmation();
+    if (c) await this.desktop.openTeamSignIn(c.id);
+  }
+
+  async cancelConfirmation(): Promise<void> {
+    const c = this.confirmation();
+    this.confirmation.set(null);
+    this.confirmationFor.set(null);
+    if (c) {
+      try {
+        await this.api.cancelSignIn(c.id);
+      } catch {
+        // Gone already.
+      }
+    }
+  }
+
+  private async followConfirmation(id: string): Promise<void> {
+    try {
+      const s = await this.api.signIn(id);
+      if (s.state === 'waiting' || this.confirmation()?.id !== id) return;
+      const about = this.confirmationFor();
+      this.confirmation.set(null);
+      this.confirmationFor.set(null);
+      this.confirmationEnded.set({ id, state: s.state, message: s.message, about });
+    } catch (e) {
+      if (this.confirmation()?.id !== id) return;
+      const about = this.confirmationFor();
+      this.confirmation.set(null);
+      this.confirmationFor.set(null);
+      this.confirmationEnded.set({ id, state: 'failed', message: message(e), about });
     }
   }
 

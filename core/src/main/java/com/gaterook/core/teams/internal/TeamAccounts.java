@@ -204,6 +204,25 @@ public class TeamAccounts implements DisposableBean {
   private static final String REVALIDATIONS = "/v1/auth/revalidations";
 
   /**
+   * Opens the Team Service's realtime channel as the signed-in device, refreshing the access token when needed and
+   * once more when the service no longer takes it.
+   *
+   * @throws TeamServiceClient.Failure when nobody is signed in, or the service refuses or can't be reached
+   */
+  public java.net.http.WebSocket socket(String path, java.net.http.WebSocket.Listener listener) {
+    String token = accessToken(null);
+    DeviceKey key = key();
+    try {
+      return client.socket(path, key, token, listener);
+    } catch (TeamServiceClient.Failure f) {
+      if (f.status() != 401 || f.code().equals("session-revoked")) {
+        throw f;
+      }
+      return client.socket(path, key, accessToken(token), listener);
+    }
+  }
+
+  /**
    * Signs out: the session ends at the service, Google's refresh token is revoked, the row is deleted. The requests
    * go out after this home forgot the session, never while it holds its lock.
    */

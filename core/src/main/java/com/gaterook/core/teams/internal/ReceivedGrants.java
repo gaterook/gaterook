@@ -1,0 +1,173 @@
+package com.gaterook.core.teams.internal;
+
+import com.gaterook.core.platform.EventBus;
+import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
+import com.gaterook.teams.protocol.Jws;
+import com.gaterook.teams.protocol.Statements;
+import com.gaterook.teams.protocol.TeamsJson;
+import java.time.Clock;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * The grants this home received (docs/teams.md §7): what each approval says, read from the signed statement the row
+ * keeps under its MAC, and whether a grant may be used now. A grant is used only with the device key its approval
+ * names: what another account received on this home before serves nobody.
+ */
+@Component
+public class ReceivedGrants {
+
+  /** What an approval says about how the share runs. */
+  public record Terms(String access, String approvals, String updates) {
+
+    /** Whether this computer asks its own person before a call that changes data leaves it. */
+    public boolean recipientApproves() {
+      return "recipient".equals(approvals);
+    }
+  }
+
+  /** What is read from one approval: an approval never changes, so it is read once per row. */
+  private record Read(String jws, String device, String team, Terms terms) {}
+
+  private static final Terms STRICT = new Terms("ask", "recipient", "confirm");
+
+  /** The event the Teams page reloads on: what this computer asked for or received changed. */
+  public static final String EVENT = "team.received";
+
+  private final ShareStore store;
+  private final TeamAccounts accounts;
+  private final EventBus events;
+  private final Clock clock;
+  private final Map<String, Read> read = new ConcurrentHashMap<>();
+  private final List<Consumer<String>> onApproved = new CopyOnWriteArrayList<>();
+  private final List<Consumer<TeamGrantEntity>> onEnded = new CopyOnWriteArrayList<>();
+  private volatile java.util.function.Function<TeamGrantEntity, Optional<String>> connectionNames = g ->
+      Optional.empty();
+
+  public ReceivedGrants(ShareStore store, TeamAccounts accounts, EventBus events, Clock clock) {
+    this.store = store;
+    this.accounts = accounts;
+    this.events = events;
+    this.clock = clock;
+  }
+
+  /**
+   * Ends a received grant on this computer for {@code reason} (a code): it serves no call any more, its session
+   * closes and its connection goes. Only for what this home verified itself: the person's own removal, a revocation
+   * the host's device signed, the host's answer over an authenticated session, a device removal that verifies.
+   *
+   * @return whether the grant was live before
+   */
+  public boolean end(TeamGrantEntity grant, String reason) {
+    TeamGrantEntity g = store.grant(grant.id()).orElse(grant);
+    boolean live = "live".equals(g.state());
+    if (live) {
+      g.revoked(clock.instant().truncatedTo(ChronoUnit.SECONDS), reason);
+      g = store.save(g);
+    }
+    ended(g);
+    changed();
+    return live;
+  }
+
+  /** Tells the Teams page that what this computer asked for or received changed. */
+  public void changed() {
+    events.publish(EVENT, TeamsJson.object());
+  }
+
+  /** The device the grant's approval was made for. */
+  public String recipientDevice(TeamGrantEntity g) {
+    return read(g).device();
+  }
+
+  /** The team the grant's share belongs to, or {@code null} for the whole organization. */
+  public String team(TeamGrantEntity g) {
+    return read(g).team();
+  }
+
+  /** The share's terms as the approval states them; the strictest when the approval can't be read. */
+  public Terms terms(TeamGrantEntity g) {
+    return read(g).terms();
+  }
+
+  /**
+   * The grant {@code grantId} when this home may use it now: received, for remote access, live, not expired, made
+   * for the device key this home is signed in with.
+   */
+  public Optional<TeamGrantEntity> usable(String grantId) {
+    if (!accounts.active()) {
+      return Optional.empty();
+    }
+    String device;
+    try {
+      device = accounts.key().id();
+    } catch (RuntimeException e) {
+      return Optional.empty();
+    }
+    Optional<TeamGrantEntity> grant = store.grant(grantId).filter(g -> "recipient".equals(g.role())
+        && "remote".equals(g.mode()) && "live".equals(g.state()) && device.equals(recipientDevice(g)));
+    if (grant.isPresent() && !clock.instant().isBefore(grant.get().expiresAt())) {
+      // The approval's own end: the first use after it ends the grant, and its tools leave the endpoints.
+      end(grant.get(), "expired");
+      return Optional.empty();
+    }
+    return grant;
+  }
+
+  /** The name of the connection that brings the grant's tools, when there is one. */
+  public Optional<String> connectionName(TeamGrantEntity g) {
+    return g.connectionId() == null ? Optional.empty() : connectionNames.apply(g);
+  }
+
+  /** Who knows the names of connections (the peer endpoint connections). */
+  public void connectionNames(java.util.function.Function<TeamGrantEntity, Optional<String>> names) {
+    this.connectionNames = names;
+  }
+
+  /** A grant was just taken: whoever fetches its catalog hears of it. */
+  public void approved(String grantId) {
+    onApproved.forEach(l -> l.accept(grantId));
+  }
+
+  public void onApproved(Consumer<String> listener) {
+    onApproved.add(listener);
+  }
+
+  /** A received grant ended here: whoever holds its sessions and its connection hears of it. */
+  public void ended(TeamGrantEntity grant) {
+    read.remove(grant.id());
+    onEnded.forEach(l -> l.accept(grant));
+  }
+
+  public void onEnded(Consumer<TeamGrantEntity> listener) {
+    onEnded.add(listener);
+  }
+
+  private Read read(TeamGrantEntity g) {
+    Read known = read.get(g.id());
+    if (known != null && known.jws().equals(g.approvalJws())) {
+      return known;
+    }
+    Read fresh;
+    try {
+      ObjectNode p = TeamsJson.parseObject(Jws.parse(g.approvalJws(), Statements.MAX_CHARS).payload(),
+          Statements.MAX_CHARS, "The approval");
+      fresh = new Read(g.approvalJws(), p.path("recipient").path("device").asString(""),
+          p.path("team").asString(null), new Terms(p.path("terms").path("access").asString("ask"),
+              p.path("terms").path("approvals").asString("recipient"),
+              p.path("terms").path("updates").asString("confirm")));
+    } catch (RuntimeException e) {
+      // A row whose approval can't be read is used by no device, under the strictest terms.
+      fresh = new Read(g.approvalJws(), "", null, STRICT);
+    }
+    read.put(g.id(), fresh);
+    return fresh;
+  }
+}

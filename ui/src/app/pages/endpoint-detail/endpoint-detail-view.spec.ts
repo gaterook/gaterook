@@ -79,6 +79,11 @@ describe('endpoint detail view', () => {
         'Local development on 2 connections. 1 tool in Bypass runs without approval, including changes to data. Policy denials and limits still apply.',
       );
       expect(headerDescription({ ...endpoint, tools: { ...endpoint.tools, bypass: 2 } }, 2)).toContain('2 tools in Bypass run without approval');
+      // A teammate's forwarded tools are no Bypass: their computer's rules decide, and the line says so.
+      expect(headerDescription(summary({ tools: { read: 3, approval: 1, off: 0, forward: 4 } }), 2)).toBe(
+        'Local development on 2 connections. Agents read freely; anything that changes data waits for your approval. 4 tools of a teammate are forwarded to their computer, whose rules decide.',
+      );
+      expect(headerDescription(summary({ tools: { read: 3, approval: 1, off: 0, forward: 1 } }), 2)).toContain('1 tool of a teammate is forwarded');
       expect(headerDescription({ ...endpoint, status: 'disabled' }, 2)).toContain('Disabled: tools stay visible, but calls are blocked');
       expect(headerDescription({ ...endpoint, status: 'disabled' }, 2)).not.toContain('runs without approval');
       expect(headerDescription({ ...endpoint, access: 'read-only' }, 2)).toContain('Read only: agents read');
@@ -172,6 +177,7 @@ describe('endpoint detail view', () => {
         { env: 'stage', count: 2 },
       ]);
       expect(toolsCell({ read: 1, approval: 1, off: 2 })).toEqual({ total: 4, modes: '1 read only, 1 approval, 2 off' });
+      expect(toolsCell({ read: 0, approval: 1, off: 2, forward: 5 })).toEqual({ total: 8, modes: '1 approval, 5 forwarded, 2 off' });
     });
 
     it('takes host and the latest health from the connections list', () => {

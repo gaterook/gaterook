@@ -29,12 +29,14 @@ import { databaseKind } from './database-file-picker.ts';
 import { mcpSignInPage, signInEnded } from './mcp-sign-in.ts';
 import { VerificationGate, runTeamAction, teamSignInUrl } from './team-sign-in.ts';
 import { isTrustedSender } from './ipc-guard.ts';
+import { IncomingConnections } from './incoming-connections.ts';
 import { GoogleSignIn } from './google-sign-in.ts';
 import { resolveLayout, type Layout } from './layout.ts';
 import { applyLoginItem, launchedHidden } from './login.ts';
 import { createLogger, type Logger } from './log.ts';
 import { DesktopNotifications } from './notifications.ts';
 import { canBind, findFreePort } from './ports.ts';
+import { PeerTransportPump, type OpenTransportPage } from './peer-transport.ts';
 import { mayUnlock, proxyToCore } from './proxy.ts';
 import { ShutdownSequence } from './shutdown.ts';
 import { createFullBackup, restoreFullBackup, type FullBackupHost, type RestoreContext } from './full-backup.ts';
@@ -43,6 +45,7 @@ import { recoverFullRestore } from './full-backup-restore.ts';
 import { RestoreValidation, startRestoreValidator } from './full-backup-validator.ts';
 import { reportStartupFailure, StartupProblem } from './startup-failure.ts';
 import { findDangerousSwitches } from './switches.ts';
+import { transportPages } from './transport-window.ts';
 import { AppTray, markImage, setBadge } from './tray.ts';
 import { Updates } from './updater.ts';
 import { autoUpdateWanted, betaUpdatesWanted } from './updates.ts';
@@ -135,6 +138,14 @@ export class Desktop {
   private readonly osFileKey: OsFileKey;
   private readonly events: CoreEventFeed;
   private readonly googleSignIn = new GoogleSignIn();
+  /** The pump between the core and the hidden transport renderer of team sessions (docs/teams.md §10). */
+  private peerTransport: PeerTransportPump | null = null;
+  private openTransportPage: OpenTransportPage | null = null;
+  /** What the operating system's firewall says about connections to GateRook, and asking it again. */
+  private readonly incoming = new IncomingConnections({
+    platform: process.platform, execPath: process.execPath, packaged: app.isPackaged,
+    openPage: () => this.openTransportPage, openExternal: (url) => shell.openExternal(url), log: (line) => this.log(line),
+  });
   private window: AppWindow | null = null;
   private windowReady = false;
   private tray: AppTray | null = null;
@@ -339,6 +350,9 @@ export class Desktop {
       },
     });
     this.updates.schedule();
+    this.openTransportPage = transportPages({ preload: this.layout.transportPreload, script: this.layout.transportScript,
+      dev: this.layout.dev, log: this.log });
+    this.peerTransport = new PeerTransportPump({ openPage: this.openTransportPage, log: this.log });
 
     this.supervisor.onState((state) => this.onCoreState(state));
     this.supervisor.onReady((core) => this.onCoreReady(core));
@@ -377,6 +391,8 @@ export class Desktop {
 
   private async afterReady(core: ReadyCore): Promise<void> {
     if (core.locked) return; // a locked core answers only the master key's routes
+    // Team sessions reach other computers through main's transport; without its stream the core says so.
+    if (!this.resetting && !this.quitting) this.peerTransport?.start(core);
     await this.refreshCounters();
     await this.syncConsents(core);
     const general = await this.generalSettings();
@@ -400,6 +416,7 @@ export class Desktop {
 
   private onCoreDown(): void {
     this.events.stop();
+    this.peerTransport?.stop();
     this.readyDeliveredFor = null;
     this.consents.clear();
     this.requestedConsents.clear();
@@ -808,6 +825,12 @@ export class Desktop {
     });
     handle(IPC.teamAction, (action) =>
       runTeamAction(this.supervisor.endpoint(), (reason) => this.verification.verify(reason), action));
+    handle(IPC.incomingConnections, () => this.incoming.status());
+    handle(IPC.allowIncomingConnections, () => {
+      // It may bring up a window of the operating system: only for someone who is at GateRook's own window.
+      if (!this.window?.win.isFocused()) throw new Error('Choose this from the GateRook window.');
+      return this.incoming.allow();
+    });
     handle(IPC.openClientConfig, (id) => openClientConfig(files, id));
     handle(IPC.reveal, (kind) => reveal(files, kind));
     handle(IPC.applyGeneral, (raw) => {
@@ -1028,6 +1051,7 @@ export class Desktop {
     this.shutdown ??= new ShutdownSequence([
       { name: 'updates', run: () => this.updates?.stop() },
       { name: 'events', run: () => this.events.stop() },
+      { name: 'peer transport', run: () => this.peerTransport?.stop() },
       { name: 'unlock', run: () => this.fileKeyUnlock.close() },
       { name: 'native unlock', run: () => this.nativeUnlock.close() },
       { name: 'Google sign-in', run: () => this.googleSignIn.close() },
@@ -1052,6 +1076,8 @@ export class Desktop {
       unlockState: () => this.fileKeyUnlock.state(),
       cancelUnlock: () => this.fileKeyUnlock.close(),
       window: () => this.window,
+      peerTransport: () => this.peerTransport,
+      openTransportPage: () => this.openTransportPage,
       tray: () => this.tray,
       notifications: () => this.notifications,
       openRoute: (route: string) => this.openRoute(route),

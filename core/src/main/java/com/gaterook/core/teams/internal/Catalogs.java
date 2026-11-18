@@ -17,7 +17,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The remote catalog of a remote-access share (docs/teams.md §7): what a teammate's GateRook lists, exactly as the
- * shared endpoint's restricted {@code tools/list} answers a teammate, with the share's title, environment and version.
+ * shared endpoint's restricted {@code tools/list} answers a teammate, with the share's title, environment and version,
+ * and who approves a call that needs approval.
  * Its hash is the SHA-256 of the bytes the host sends, so no canonical form of arbitrary JSON schemas is needed; an
  * approval names the hash, and every later version comes in a catalog statement signed by the host's device.
  */
@@ -77,6 +78,14 @@ public class Catalogs {
     }
     ObjectNode body = TeamsJson.object().put("v", 1).put("share", share.id()).put("version", version)
         .put("title", share.title()).put("env", share.env());
+    // Who approves a call that needs approval, and, when that is the recipient, the tools whose calls run here as
+    // they arrive: the recipient's GateRook asks its own person before it sends one.
+    boolean recipient = RestrictedEndpoints.recipientApproves(share, restricted.get());
+    body.put("approvals", recipient ? "recipient" : "host");
+    if (recipient) {
+      tools.jackson.databind.node.ArrayNode held = body.putArray("recipientApproves");
+      RestrictedEndpoints.recipientApproved(share, restricted.get()).forEach(held::add);
+    }
     body.set("tools", tools);
     byte[] bytes = TeamsJson.MAPPER.writeValueAsBytes(body);
     return Optional.of(new Catalog(bytes, B64.encode(Hashes.sha256(bytes)), version));

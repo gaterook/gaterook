@@ -1,6 +1,7 @@
 package com.gaterook.core.teams.internal;
 
 import com.gaterook.connector.api.ToolDefinition.Mode;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.endpoints.CoreTools;
 import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
@@ -24,8 +25,10 @@ import org.springframework.stereotype.Component;
  * <p>While the host approves ({@code approvals = host}), each pair runs in the stricter of the endpoint's own mode
  * and the share's ceiling (Bypass never in production), so the share widens nothing: a pair the endpoint turned Off
  * or removed stays out, and a pair it holds in Approval stays in Approval. When only the recipient approves
- * ({@code approvals = recipient}), the host holds no call back: every shared pair runs as it arrives, and the
- * recipient's GateRook asks its own person first. Policy denials, limits, masking and the audit apply either way.
+ * ({@code approvals = recipient}), the host holds no call back: a tool that only reads runs its reads, and every
+ * other shared pair runs as it arrives, because the recipient's GateRook asked its own person first; the catalog
+ * names those tools ({@link #recipientApproved}), and a call of one that doesn't say so is refused. Policy denials,
+ * limits, masking and the audit apply either way.
  *
  * <p>The mode a call is decided by is the one in the pair's {@link PairView}, so the view is rebuilt with the
  * effective mode: the policy engine and the call handler then see the same mode.
@@ -91,6 +94,41 @@ public class RestrictedEndpoints {
     return permissiveness(pair) <= permissiveness(cap) ? pair : cap;
   }
 
+  /**
+   * Whether the share leaves approvals to the recipient on this endpoint: the share says so, and the endpoint is
+   * neither production nor read only (where the host's own modes stay).
+   */
+  public static boolean recipientApproves(TeamShareEntity share, EndpointSnapshot endpoint) {
+    return "recipient".equals(share.approvals()) && !endpoint.readOnly() && !"prod".equals(share.env());
+  }
+
+  /**
+   * The tools of a restricted endpoint whose calls run here without this home's person, because the recipient's
+   * GateRook asks its own: every tool with a pair that runs as it arrives, and of the gateway's own tools the ones
+   * that could run such a pair by its name. Empty while the host approves.
+   */
+  public static java.util.SortedSet<String> recipientApproved(TeamShareEntity share, EndpointSnapshot restricted) {
+    java.util.SortedSet<String> names = new java.util.TreeSet<>();
+    if (!recipientApproves(share, restricted)) {
+      return names;
+    }
+    boolean reads = false;
+    for (EndpointSnapshot.Pair p : restricted.pairs()) {
+      if (p.mode() == Mode.BYPASS) {
+        names.add(p.tool().name());
+        reads |= !p.tool().mutating();
+      }
+    }
+    if (!names.isEmpty()) {
+      names.add(CoreTools.CALL_TOOL);
+      if (reads) {
+        // call_read_tool runs a tool that says it only reads: one of those runs unattended here.
+        names.add(CoreTools.CALL_READ_TOOL);
+      }
+    }
+    return names;
+  }
+
   public static Optional<EndpointSnapshot> restrict(EndpointSnapshot s, TeamShareEntity share) {
     if (!s.env().name().toLowerCase(Locale.ROOT).equals(share.env())) {
       return Optional.empty();
@@ -99,7 +137,7 @@ public class RestrictedEndpoints {
     // On a read-only endpoint nothing changes data whoever approves, so the host's own modes stay. In production
     // the host always approves: a share is refused that setting when it is made or changed, and a row that carries
     // it anyway gets the host's modes here.
-    boolean recipientApproves = "recipient".equals(share.approvals()) && !s.readOnly() && !prod;
+    boolean recipientApproves = recipientApproves(share, s);
     // Outside production, a share that follows its endpoint takes in tools and connections added later.
     boolean follows = "auto".equals(share.updates()) && !prod;
     List<ShareStore.Pair> decided = ShareStore.pairs(share.pairs());
@@ -107,6 +145,10 @@ public class RestrictedEndpoints {
     Set<String> connections = new HashSet<>();
     for (EndpointSnapshot.Pair p : s.pairs()) {
       if (p.mode() == Mode.OFF) {
+        continue;
+      }
+      if (PeerEndpoints.is(p.config().type())) {
+        // Grants don't chain: what a teammate shared with this home is never served to another teammate.
         continue;
       }
       Optional<ShareStore.Pair> o = decided.stream().filter(x -> x.connectionId().equals(p.config().id())
@@ -129,7 +171,10 @@ public class RestrictedEndpoints {
           // A definition the host hasn't reviewed since it changed runs for nobody without the host.
           continue;
         }
-        mode = Mode.BYPASS;
+        // A tool that only reads, and that the endpoint runs as a read or may: its reads run, and nothing else of
+        // it can. Everything else runs as it arrives: the recipient's GateRook asked its own person.
+        boolean onlyReads = !p.tool().mutating() && (p.mode() == Mode.READ_ONLY || readOnlyHolds(p));
+        mode = onlyReads ? Mode.READ_ONLY : Mode.BYPASS;
       } else {
         // A temporary Bypass is the host's decision about its own agents for a short while: for teammates the pair
         // counts as Approval meanwhile, the strictest mode it could have without it.

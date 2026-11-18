@@ -13,6 +13,8 @@ import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { SmokeHost } from './app.ts';
 import { callCore } from './core-client.ts';
+import type { TransportPage } from './peer-transport.ts';
+import type { SignalPayload } from '../transport/protocol.ts';
 import { readDesktopConfig } from './desktop-config.ts';
 import { markImage } from './tray.ts';
 
@@ -67,6 +69,7 @@ export function run(host: SmokeHost, scenario: string): void {
       else if (scenario === 'protect') await protectScenario(host);
       else if (scenario === 'unprotected') await unprotectedScenario(host);
       else if (scenario === 'unlock') await unlockScenario(host);
+      else if (scenario === 'transport') await transportScenario(host);
       else if (scenario === 'reset') {
         await resetScenario(host);
         clearTimeout(watchdog);
@@ -251,8 +254,8 @@ async function hardening(host: SmokeHost): Promise<void> {
     page['require'] === 'undefined' && page['process'] === 'undefined' && page['module'] === 'undefined'
       && page['Buffer'] === 'undefined' && page['ipc'] === 'undefined', page);
   expect('window.gwDesktop is the contract and nothing else', JSON.stringify(page['keys']) === JSON.stringify([
-    'applyGeneral', 'checkForUpdates', 'chooseDatabaseFile', 'chooseEndpointShare', 'choosePrivateKeyFile', 'chooseRepository', 'chooseVaultTokenFile', 'createEndpointShare', 'createFullBackup', 'discardEndpointShare',
-    'findFreePort', 'importEndpointShare', 'installUpdate', 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onUpdateState', 'openAiPrompt', 'openClientConfig', 'openExternal', 'openFile', 'openMcpSignIn',
+    'allowIncomingConnections', 'applyGeneral', 'checkForUpdates', 'chooseDatabaseFile', 'chooseEndpointShare', 'choosePrivateKeyFile', 'chooseRepository', 'chooseVaultTokenFile', 'createEndpointShare', 'createFullBackup', 'discardEndpointShare',
+    'findFreePort', 'importEndpointShare', 'incomingConnections', 'installUpdate', 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onUpdateState', 'openAiPrompt', 'openClientConfig', 'openExternal', 'openFile', 'openMcpSignIn',
     'openMcpb', 'openTeamSignIn', 'platform', 'previewEndpointShare', 'quit', 'resetApplication', 'restartCore', 'restoreFullBackup', 'revealInFolder', 'saveFile', 'setNativeTheme', 'signInToGoogle', 'teamAction', 'unlock',
     'usePort', 'windowsStore']), page['keys']);
   expect('a script injected into the DOM is refused (Trusted Types)', /TypeError/.test(String(page['inject'])), page['inject']);
@@ -405,6 +408,9 @@ async function fakeScenario(host: SmokeHost): Promise<void> {
 
   // 3. Hardening.
   await hardening(host);
+  await until('main to read the core\'s transport stream', () => host.peerTransport()?.attached() === true, 10_000);
+  expect('the transport of team sessions reads the core\'s stream, and has no renderer while no session needs one',
+    host.peerTransport()?.hasPage() === false && BrowserWindow.getAllWindows().length === 1);
   const proxied = fakeRequests(home).filter((r) => r.path === '/api/health');
   expect('proxied requests carry no Origin, Cookie, Referer or Sec-Fetch-Mode', proxied.length > 0 && proxied.every((r) =>
     r.headers['origin'] === null && r.headers['cookie'] === null && r.headers['referer'] === null && r.headers['secFetchMode'] === null),
@@ -554,6 +560,9 @@ async function realScenario(host: SmokeHost): Promise<void> {
   await until('the shell or onboarding', () => inPage<boolean>(host,
     'return !!document.querySelector(".gw-shell") && !document.querySelector("gw-status-screen");'), 60_000, 250);
   expect('the UI shows the app on the real core', true);
+  await until('main to read the core\'s transport stream', () => host.peerTransport()?.attached() === true, 20_000).catch(() => null);
+  expect('the transport of team sessions reads the real core\'s stream, without a renderer while no session needs one',
+    host.peerTransport()?.attached() === true && host.peerTransport()?.hasPage() === false);
 
   // A first run may open Welcome (onboarding, no sidebar): leave it as a person would, to reach the pages — Skip
   // setup, or, when every step is done already (the demo world) and Skip is gone, the link to Overview.
@@ -783,6 +792,158 @@ async function protectScenario(host: SmokeHost): Promise<void> {
   const second = await ready(host, 120_000);
   expect('a restart opens the protected keyset again (not locked)', second.locked === null && second.instanceNonce !== first.instanceNonce,
     second.locked);
+}
+
+/**
+ * The transport of team sessions with Chromium's own WebRTC (docs/teams.md §10): two hidden transport pages of this
+ * app connect to each other, with this function in the place of the two cores and the Team Service's signaling. On
+ * request only: the two pages find each other over the computer's network interface, which a machine without one
+ * doesn't have.
+ */
+async function transportScenario(host: SmokeHost): Promise<void> {
+  const core = await ready(host);
+  const openPage = host.openTransportPage();
+  if (!openPage) {
+    record('the transport pages can be made', false);
+    return;
+  }
+  type Report = Record<string, unknown>;
+  interface Side { page: TransportPage; reports: Report[]; ready: boolean; gone: string | null }
+  const sides: Side[] = [];
+  const side = (index: number): Side => {
+    const s: Side = { page: null as unknown as TransportPage, reports: [], ready: false, gone: null };
+    s.page = openPage({
+      ready: () => (s.ready = true),
+      report: (raw) => {
+        const r = raw as Report;
+        s.reports.push(r);
+        // The relay of the two devices' signals, as the Team Service does it.
+        if (r['t'] === 'signal') sides[1 - index]?.page.send({ t: 'signal', session: String(r['session']), payload: r['payload'] as SignalPayload });
+      },
+      gone: (why) => (s.gone = why),
+    });
+    return s;
+  };
+  sides.push(side(0), side(1));
+  const [a, b] = sides as [Side, Side];
+  await until('both transport pages', () => a.ready && b.ready, 20_000);
+  const windows = BrowserWindow.getAllWindows().filter((w) => w.webContents.getURL().startsWith('app://transport/'));
+  expect('each transport page is a hidden window on app://transport/', windows.length === 2 && windows.every((w) => !w.isVisible()),
+    windows.map((w) => w.webContents.getURL()));
+  const first = windows[0]!;
+  const prefs = (first.webContents as unknown as { getLastWebPreferences?: () => Record<string, unknown> | null }).getLastWebPreferences?.();
+  expect('the transport page is sandboxed, isolated and without Node', prefs?.['sandbox'] === true && prefs?.['contextIsolation'] === true
+    && prefs?.['nodeIntegration'] === false, prefs && { sandbox: prefs['sandbox'], contextIsolation: prefs['contextIsolation'] });
+  expect('the transport page lives in a session of its own that keeps nothing on disk',
+    first.webContents.session !== session.defaultSession && first.webContents.session.isPersistent() === false
+    && first.webContents.session === windows[1]!.webContents.session);
+  const page = await first.webContents.executeJavaScript(`(async () => {
+    const out = { violations: [] };
+    document.addEventListener('securitypolicyviolation', (e) => out.violations.push(e.violatedDirective));
+    out.node = typeof require + ' ' + typeof process + ' ' + typeof module;
+    out.bridge = Object.keys(window.gwTransport || {}).sort().join(',');
+    out.desktop = typeof window.gwDesktop;
+    const attempt = async (url) => { try { const r = await fetch(url); return r.status; } catch (e) { return e.name; } };
+    out.web = await attempt('https://example.com/');
+    out.core = await attempt('http://127.0.0.1:${core.port}/api/health');
+    out.app = await attempt('app://gw/api/health');
+    out.own = await attempt('app://transport/internal/peer/transport');
+    try { new WebSocket('ws://127.0.0.1:${core.port}/'); out.socket = 'made'; } catch (e) { out.socket = e.name; }
+    try { await navigator.mediaDevices.getUserMedia({ audio: true }); out.microphone = 'granted'; } catch (e) { out.microphone = e.name; }
+    try { document.body.innerHTML = '<b>x</b>'; out.html = 'set'; } catch (e) { out.html = e.name; }
+    try { out.eval = String(eval('1 + 1')); } catch (e) { out.eval = e.name; }
+    out.csp = (await fetch(location.href).then((r) => r.headers.get('content-security-policy'), () => null));
+    await new Promise((r) => setTimeout(r, 100));
+    return out;
+  })()`, true) as Record<string, unknown>;
+  expect('the transport page has no Node, and only the two functions of its preload', page['node'] === 'undefined undefined undefined'
+    && page['bridge'] === 'onCommand,post' && page['desktop'] === 'undefined', { node: page['node'], bridge: page['bridge'] });
+  expect('the transport page reaches no web page, not the core and not the app\'s own routes', page['web'] === 'TypeError'
+    && page['core'] === 'TypeError' && page['app'] === 'TypeError' && page['own'] === 'TypeError',
+  { web: page['web'], core: page['core'], app: page['app'], own: page['own'], violations: page['violations'] });
+  expect('the transport page gets no microphone, sets no HTML and evaluates no text', page['microphone'] !== 'granted'
+    && page['html'] === 'TypeError' && page['eval'] === 'EvalError', { microphone: page['microphone'], html: page['html'], eval: page['eval'] });
+  // The walls that count once the page itself is compromised: its session's request filter and its own protocol
+  // handler, asked from main past the page's CSP.
+  const viaSession = async (url: string): Promise<number | string> => {
+    try {
+      return (await first.webContents.session.fetch(url)).status;
+    } catch (e) {
+      return (e as Error).name;
+    }
+  };
+  const sessionCore = await viaSession(`http://127.0.0.1:${core.port}/api/health`);
+  const sessionWeb = await viaSession('https://example.com/');
+  const sessionApp = await viaSession('app://gw/');
+  const sessionInternal = await viaSession('app://transport/internal/peer/transport');
+  expect('the transport session itself reaches no network and serves nothing of the app', typeof sessionCore === 'string'
+    && typeof sessionWeb === 'string' && sessionApp === 404 && sessionInternal === 404,
+  { core: sessionCore, web: sessionWeb, app: sessionApp, internal: sessionInternal });
+  first.webContents.executeJavaScript('location.href = "https://example.com/"; true', true).catch(() => undefined);
+  await sleep(300);
+  expect('the transport page never navigates', first.webContents.getURL() === 'app://transport/', first.webContents.getURL());
+
+  // A session between the two pages: an offer, an answer, candidates; then the channel with its fingerprints. The
+  // app offers only the default route's interface to the other side; two pages of one computer can't always reach
+  // each other over that one (a VPN that owns the route swallows packets to its own address). So for this check, and
+  // only after the confinement checks above, the pages may use every interface: Chromium lists them all only for a
+  // page that may use media devices, which this one never asks for.
+  expect('the transport page offers the default route\'s interface only',
+    windows.every((w) => w.webContents.getWebRTCIPHandlingPolicy() === 'default_public_and_private_interfaces'),
+    windows.map((w) => w.webContents.getWebRTCIPHandlingPolicy()));
+  first.webContents.session.setPermissionCheckHandler((_contents, permission) => permission === 'media');
+  for (const w of windows) w.webContents.setWebRTCIPHandlingPolicy('default');
+  const session1 = 'ps_smoke_0000000000000001';
+  a.page.send({ t: 'open', session: session1, role: 'initiator', relayOnly: false, iceServers: [] });
+  b.page.send({ t: 'open', session: session1, role: 'responder', relayOnly: false, iceServers: [] });
+  const opened = (s: Side): Report | undefined => s.reports.find((r) => r['t'] === 'open' && r['session'] === session1);
+  const connected = await until('a data channel between the two pages', () => opened(a) && opened(b), 45_000).catch(() => null);
+  if (!connected) {
+    const told = (s: Side): unknown[] => s.reports.map((r) => [r['t'], r['reason'] ?? (r['payload'] as Report | undefined)?.['candidate']
+      ?? (r['payload'] as Report | undefined)?.['kind']]);
+    record('two transport pages connect over WebRTC', false, { a: told(a), b: told(b), gone: [a.gone, b.gone] });
+    a.page.destroy();
+    b.page.destroy();
+    return;
+  }
+  const oa = opened(a)!;
+  const ob = opened(b)!;
+  const print = /^sha-256 [0-9A-F]{2}(:[0-9A-F]{2}){31}$/;
+  expect('two transport pages connect over WebRTC', true);
+  expect('a path between two pages of one computer is no relayed one', oa['relayed'] === false && ob['relayed'] === false,
+    { a: oa['relayed'], b: ob['relayed'] });
+  expect('each end says its own DTLS certificate and the one it saw, and they match crosswise',
+    print.test(String(oa['localDtls'])) && print.test(String(ob['localDtls'])) && oa['localDtls'] === ob['remoteDtls']
+    && ob['localDtls'] === oa['remoteDtls'] && oa['localDtls'] !== ob['localDtls'], { a: oa, b: ob });
+  const kinds = new Set(a.reports.concat(b.reports).filter((r) => r['t'] === 'signal').map((r) => (r['payload'] as Report)['kind']));
+  expect('the signals are an offer, an answer and candidates', kinds.has('offer') && kinds.has('answer') && kinds.has('candidate')
+    && kinds.size === 3, [...kinds]);
+  const offer = a.reports.find((r) => r['t'] === 'signal' && (r['payload'] as Report)['kind'] === 'offer');
+  const sdp = String((offer?.['payload'] as Report | undefined)?.['sdp'] ?? '');
+  expect('the offer carries a data channel and no media', /^m=application /m.test(sdp) && !/^m=(audio|video)/m.test(sdp) && sdp.length < 4000,
+    sdp.length);
+
+  // Sealed frames go through as they are: the largest a session sends, and a run of small ones in order.
+  const big = new Uint8Array(13 + 64 * 1024 + 16);
+  for (let i = 0; i < big.length; i++) big[i] = (i * 31 + 7) & 0xff;
+  a.page.send({ t: 'frame', session: session1, data: big });
+  for (let i = 0; i < 200; i++) b.page.send({ t: 'frame', session: session1, data: new Uint8Array([i, i >> 8, 1, 2, 3]) });
+  const framesOf = (s: Side): Uint8Array[] => s.reports.filter((r) => r['t'] === 'frame').map((r) => r['data'] as Uint8Array);
+  await until('the frames', () => framesOf(b).length === 1 && framesOf(a).length === 200, 20_000).catch(() => null);
+  const gotBig = framesOf(b)[0];
+  expect('the largest sealed frame arrives whole', !!gotBig && gotBig.length === big.length && Buffer.from(gotBig).equals(Buffer.from(big)),
+    gotBig?.length);
+  expect('frames arrive in the order they were sent', framesOf(a).length === 200 && framesOf(a).every((f, i) => f[0] === (i & 0xff)
+    && f[1] === i >> 8), framesOf(a).length);
+
+  // One side closes: the other hears it.
+  a.page.send({ t: 'close', session: session1 });
+  const closed = await until('the other side to hear the close', () => b.reports.find((r) => r['t'] === 'closed'), 20_000).catch(() => null);
+  expect('closing one end ends the other', !!closed, b.reports.at(-1));
+  a.page.destroy();
+  b.page.destroy();
+  await until('the transport windows to go', () => BrowserWindow.getAllWindows().length === 1, 10_000).catch(() => null);
+  expect('destroying the pages leaves only the app\'s window', BrowserWindow.getAllWindows().length === 1, BrowserWindow.getAllWindows().length);
 }
 
 /** The first half of the switch-over check: a core started without OS protection writes a 0400 cleartext keyset. */

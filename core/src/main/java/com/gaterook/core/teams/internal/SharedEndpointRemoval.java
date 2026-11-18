@@ -26,6 +26,19 @@ public class SharedEndpointRemoval implements EndpointRemovalParticipant {
     this.revocations = revocations;
   }
 
+  /** An endpoint this home shares with teammates takes no tools a teammate shared: a share is never passed on. */
+  @Override
+  public java.util.Optional<String> joinRefusal(String endpointId, String slug, String connectionType) {
+    if (!com.gaterook.core.connectors.PeerEndpoints.is(connectionType)) {
+      return java.util.Optional.empty();
+    }
+    java.time.Instant now = java.time.Instant.now();
+    return store.sharesOfEndpoint(endpointId).stream().filter(s -> !"revoked".equals(s.state())
+        && now.isBefore(s.expiresAt())).findFirst().map(s -> slug + " is shared with teammates (“" + s.title()
+            + "”), and tools a teammate shared with you can't be shared onwards. Revoke that share first, or add "
+            + "them to another endpoint.");
+  }
+
   @Override
   public Removal onEndpointRemoving(String endpointId, String slug, String reason) {
     List<TeamShareEntity> ended = new ArrayList<>();

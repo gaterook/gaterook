@@ -34,6 +34,9 @@ public class TeamsConfig {
   public static final String GOOGLE_CLIENT_ID =
       "1095451952221-q0qf2s56cr2eh2gk297153fg5tbu65is.apps.googleusercontent.com";
 
+  /** The STUN and TURN hosts of GateRook's own Team Service, besides its own host. */
+  public static final String ICE_HOSTS = "turn.gaterook.com";
+
   /** How the browser signs in at one identity provider. */
   public record Endpoints(String provider, URI authorize, URI token, String scopes, String loopbackHost,
       Map<String, String> extra, String clientId, String clientSecret) {}
@@ -48,6 +51,7 @@ public class TeamsConfig {
   private final String testKeySet;
   private final String testAuthorize;
   private final String testToken;
+  private final List<String> iceHosts;
 
   public TeamsConfig(@Value("${gateway.teams.url:https://teams.gaterook.com}") String serviceUrl,
       @Value("${gateway.teams.google.client-id:" + GOOGLE_CLIENT_ID + "}") String googleClientId,
@@ -58,7 +62,8 @@ public class TeamsConfig {
       @Value("${gateway.teams.test.client-id:}") String testClientId,
       @Value("${gateway.teams.test.key-set:}") String testKeySet,
       @Value("${gateway.teams.test.authorize:}") String testAuthorize,
-      @Value("${gateway.teams.test.token:}") String testToken) {
+      @Value("${gateway.teams.test.token:}") String testToken,
+      @Value("${gateway.teams.ice-hosts:" + ICE_HOSTS + "}") String iceHosts) {
     this.serviceUrl = URI.create(serviceUrl.endsWith("/") ? serviceUrl.substring(0, serviceUrl.length() - 1)
         : serviceUrl);
     if (!secure(this.serviceUrl)) {
@@ -76,6 +81,32 @@ public class TeamsConfig {
     this.testKeySet = testKeySet.strip();
     this.testAuthorize = testAuthorize.strip();
     this.testToken = testToken.strip();
+    List<String> hosts = new ArrayList<>();
+    for (String h : iceHosts.split(",")) {
+      if (!h.isBlank()) {
+        hosts.add(h.strip().toLowerCase(java.util.Locale.ROOT));
+      }
+    }
+    this.iceHosts = List.copyOf(hosts);
+  }
+
+  /**
+   * Whether a STUN or TURN server on {@code host} may be given to the transport: the Team Service's own host, or one
+   * the build names in {@code gateway.teams.ice-hosts} (a host, or {@code .example.com} for every host under it;
+   * {@link #ICE_HOSTS} by default). The Team Service issues the servers of a rendezvous; it doesn't choose which hosts
+   * this computer sends its requests for them to.
+   */
+  public boolean iceHost(String host) {
+    if (host == null || host.isEmpty()) {
+      return false;
+    }
+    String h = host.toLowerCase(java.util.Locale.ROOT);
+    for (String allowed : iceHosts) {
+      if (allowed.startsWith(".") ? h.endsWith(allowed) : h.equals(allowed)) {
+        return true;
+      }
+    }
+    return h.equals(serviceUrl.getHost().toLowerCase(java.util.Locale.ROOT));
   }
 
   public URI serviceUrl() {

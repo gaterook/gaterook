@@ -78,6 +78,10 @@ public class EndpointShareService {
     return tx.execute(status -> {
       EndpointSnapshot snapshot = endpoints.uncachedSnapshot(slug);
       if (snapshot.blocked()) throw invalid("Review the endpoint's integrity before sharing it.");
+      if (snapshot.holdsPeerTools()) {
+        throw invalid(snapshot.slug() + " holds tools a teammate shared with you. They are yours to use, not to pass "
+            + "on: remove that connection from " + snapshot.slug() + " before sharing it.");
+      }
       Set<String> names = selection(selected);
       if (names.stream().anyMatch(n -> snapshot.connection(n).isEmpty())) throw invalid("Only this endpoint's connections can be shared.");
       ObjectNode out = object().put("format", FORMAT).put("version", 1).put("createdAt", clock.instant().toString());

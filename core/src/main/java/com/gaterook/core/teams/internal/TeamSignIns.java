@@ -39,6 +39,10 @@ import tools.jackson.databind.node.ObjectNode;
  * home's device key through the cic. The core verifies the token itself, signs the certificate with the device key, and
  * enrolls the device at the Team Service with a DPoP proof of the same key.
  *
+ * <p>The same round through the browser confirms the signed-in person for one thing they are about to do
+ * ({@link #confirm}): accepting a share takes a certificate whose context is the request it accompanies, which no
+ * refresh token can produce, since only an authorization request carries a {@code nonce}.
+ *
  * <p>The renderer names a sign-in by its id only; Electron main asks for its authorization page
  * ({@code /internal/team-sign-ins/{id}/authorization}) and opens it.
  */
@@ -53,9 +57,22 @@ public class TeamSignIns implements DisposableBean {
   /**
    * One sign-in as the UI sees it.
    *
-   * @param state {@code waiting}, {@code signed-in}, {@code failed}, {@code cancelled} or {@code expired}
+   * @param state {@code waiting}, {@code signed-in} (or {@code confirmed}, for a confirmation), {@code failed},
+   *              {@code cancelled} or {@code expired}
+   * @param kind  {@code sign-in}, or {@code confirm} when the signed-in person confirms who they are
    */
-  public record View(String id, String state, String provider, String message, String email) {}
+  public record View(String id, String state, String provider, String message, String email, String kind) {}
+
+  /** What a confirmation is for: runs once the person confirmed, with this device's certificate of it. */
+  @FunctionalInterface
+  public interface Confirmed {
+    /**
+     * @param certificate this device's certificate for the confirmation's purpose and context
+     * @param verified    the same certificate as this home verified it against the identity provider's keys
+     * @throws RuntimeException with the reason the person reads when what the confirmation was for didn't happen
+     */
+    void accept(DeviceCertificates.Certificate certificate, DeviceCertificates.Verified verified);
+  }
 
   /** What a sign-in sends about this computer when it enrolls the device. */
   public record DeviceFacts(String name, String platform, String appVersion, String protection) {}
@@ -112,9 +129,49 @@ public class TeamSignIns implements DisposableBean {
       throw ProblemException.conflict("Team Service unavailable", e.getMessage());
     }
     ObjectNode cic = Cic.create(Cic.Purpose.ENROLL, key.publicKey(), challenge, clock.instant(), random);
+    return open(endpoints, key, expectedAccount, loginHint, cic, Cic.Purpose.ENROLL, challenge, null);
+  }
+
+  /**
+   * Starts a confirmation of the signed-in person: the browser round as for a sign-in, with the account that is signed
+   * in, for a certificate of {@code purpose} whose context is {@code context}. Nobody is signed in or out by it, and
+   * the identity provider issues no refresh token for it. {@code then} runs once, when the person confirmed as the
+   * signed-in account.
+   *
+   * @throws ProblemException 409 when nobody is signed in
+   */
+  public View confirm(Cic.Purpose purpose, String context, Confirmed then) {
+    if (purpose == Cic.Purpose.ENROLL || context == null || then == null) {
+      throw new IllegalArgumentException("A confirmation has a purpose of its own, a context and something to do");
+    }
+    sweep();
+    TeamAccounts.Account account = accounts.current().filter(a -> !a.state().equals("session-ended"))
+        .orElseThrow(() -> ProblemException.conflict("Signed out", "Sign in to GateRook Teams first."));
+    TeamsConfig.Endpoints offered = config.endpoints(account.provider()).orElseThrow(() -> ProblemException.conflict(
+        "Not offered", "This GateRook build doesn't sign in with " + account.provider() + " any more."));
+    // Only who the person is: no refresh token is asked for.
+    TeamsConfig.Endpoints endpoints = new TeamsConfig.Endpoints(offered.provider(), offered.authorize(),
+        offered.token(), offered.scopes().replace(" offline_access", ""), offered.loopbackHost(), Map.of(),
+        offered.clientId(), offered.clientSecret());
+    DeviceKey key = accounts.key();
+    if (!key.id().equals(account.deviceId())) {
+      throw ProblemException.conflict("Signed out", "Sign in to GateRook Teams again first.");
+    }
+    synchronized (signingIn) {
+      flows.values().forEach(f -> f.superseded = true);
+    }
+    flows.values().forEach(f -> f.end("cancelled", "Another sign-in was started."));
+    ObjectNode cic = Cic.create(purpose, key.publicKey(), context, clock.instant(), random);
+    return open(endpoints, key, account.accountKey(), account.email(), cic, purpose, context, then);
+  }
+
+  /** Opens the listener and builds the authorization page of a sign-in or a confirmation. */
+  private View open(TeamsConfig.Endpoints endpoints, DeviceKey key, String expectedAccount, String loginHint,
+      ObjectNode cic, Cic.Purpose purpose, String context, Confirmed then) {
     String verifier = B64.encode(randomBytes(32));
     String state = B64.encode(randomBytes(32));
-    Flow flow = new Flow(Ids.next("tsi_"), endpoints, key, expectedAccount, cic, challenge, state, verifier);
+    Flow flow = new Flow(Ids.next("tsi_"), endpoints, key, expectedAccount, cic, purpose, context, then, state,
+        verifier);
     try {
       flow.callback = LoopbackCallback.open(endpoints.loopbackHost(), 0, CALLBACK_PATH, flow::handle);
     } catch (IOException e) {
@@ -216,7 +273,11 @@ public class TeamSignIns implements DisposableBean {
     final DeviceKey key;
     final String expectedAccount;
     final ObjectNode cic;
-    final String challenge;
+    final Cic.Purpose purpose;
+    /** The Team Service's challenge of a sign-in, or what a confirmation is for. */
+    final String context;
+    /** What a confirmation does; {@code null} for a sign-in. */
+    final Confirmed then;
     final String state;
     final String verifier;
     final Instant expiresAt;
@@ -231,20 +292,22 @@ public class TeamSignIns implements DisposableBean {
     volatile String email;
 
     Flow(String id, TeamsConfig.Endpoints endpoints, DeviceKey key, String expectedAccount, ObjectNode cic,
-        String challenge, String state, String verifier) {
+        Cic.Purpose purpose, String context, Confirmed then, String state, String verifier) {
       this.id = id;
       this.endpoints = endpoints;
       this.key = key;
       this.expectedAccount = expectedAccount;
       this.cic = cic;
-      this.challenge = challenge;
+      this.purpose = purpose;
+      this.context = context;
+      this.then = then;
       this.state = state;
       this.verifier = verifier;
       this.expiresAt = clock.instant().plus(LIFETIME);
     }
 
     View view() {
-      return new View(id, phase, endpoints.provider(), message, email);
+      return new View(id, phase, endpoints.provider(), message, email, then == null ? "sign-in" : "confirm");
     }
 
     synchronized void end(String phase, String message) {
@@ -304,11 +367,11 @@ public class TeamSignIns implements DisposableBean {
           fail(failure);
           return failedPage();
         }
-        phase = "signed-in";
+        phase = then == null ? "signed-in" : "confirmed";
         message = null;
         publish(this);
-        return new LoopbackCallback.Page(200, "Signed in to GateRook", "You can close this tab and go back to "
-            + "GateRook.", true);
+        return new LoopbackCallback.Page(200, then == null ? "Signed in to GateRook" : "Confirmed", "You can close "
+            + "this tab and go back to GateRook.", true);
       }
     }
 
@@ -316,9 +379,13 @@ public class TeamSignIns implements DisposableBean {
       IdpTokens.Issued issued = idp.exchange(endpoints, code, callback.redirectUri(), verifier);
       DeviceCertificates.Certificate cert = DeviceCertificates.create(key, issued.idToken(), cic);
       DeviceCertificates.Verified verified = DeviceCertificates.verify(cert, config.providers(), keySets,
-          new DeviceCertificates.Expectation(Cic.Purpose.ENROLL, challenge, LIFETIME.plusMinutes(5)), clock);
+          new DeviceCertificates.Expectation(purpose, context, LIFETIME.plusMinutes(5)), clock);
       VerifiedIdentity identity = verified.identity();
       email = identity.email() != null ? identity.email() : identity.username();
+      if (then != null) {
+        confirmed(cert, verified);
+        return;
+      }
       if (expectedAccount != null && !expectedAccount.equals(identity.accountKey())) {
         throw ProblemException.conflict("Another account", "You signed in as " + email + ", but this computer's "
             + "team key belongs to another account. Choose Use another account to sign in as " + email + ".");
@@ -350,6 +417,26 @@ public class TeamSignIns implements DisposableBean {
       }
     }
 
+    /**
+     * A confirmation's browser came back: it counts only for the account that started it, while that account is
+     * still the one signed in here with the same device key.
+     */
+    private void confirmed(DeviceCertificates.Certificate cert, DeviceCertificates.Verified verified) {
+      if (!expectedAccount.equals(verified.identity().accountKey())) {
+        throw ProblemException.conflict("Another account", "You confirmed as " + email + ", but GateRook Teams is "
+            + "signed in with another account here. Confirm with the account you are signed in as.");
+      }
+      synchronized (signingIn) {
+        boolean same = accounts.current().filter(a -> a.accountKey().equals(expectedAccount)
+            && a.deviceId().equals(key.id())).isPresent();
+        if (superseded || !same) {
+          throw ProblemException.conflict("Signed in again meanwhile", "The team sign-in of this computer changed "
+              + "meanwhile, so nothing was confirmed.");
+        }
+      }
+      then.accept(cert, verified);
+    }
+
     private void fail(String text) {
       phase = "failed";
       message = text;
@@ -357,7 +444,8 @@ public class TeamSignIns implements DisposableBean {
     }
 
     private LoopbackCallback.Page failedPage() {
-      return new LoopbackCallback.Page(400, "Sign-in failed", message + " Go back to GateRook to try again.", true);
+      return new LoopbackCallback.Page(400, then == null ? "Sign-in failed" : "Not confirmed", message
+          + " Go back to GateRook to try again.", true);
     }
   }
 

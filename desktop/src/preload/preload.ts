@@ -77,6 +77,17 @@ const gwDesktop = {
     }
     return ipcRenderer.invoke(IPC.teamAction, action);
   },
+  incomingConnections(): Promise<unknown> {
+    return ipcRenderer.invoke(IPC.incomingConnections);
+  },
+  allowIncomingConnections(): Promise<unknown> {
+    // It can bring up a question of the operating system, or its settings: only for someone who just asked for it.
+    const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
+    if (activation && !activation.isActive) {
+      return Promise.reject(new Error('Choose this from the GateRook window.'));
+    }
+    return ipcRenderer.invoke(IPC.allowIncomingConnections);
+  },
   openClientConfig(client: string): Promise<void> {
     return ipcRenderer.invoke(IPC.openClientConfig, String(client));
   },

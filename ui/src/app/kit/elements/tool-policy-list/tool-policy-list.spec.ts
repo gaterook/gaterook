@@ -220,3 +220,94 @@ describe('tool-policy-list MCP bulk modes', () => {
     expect(root.querySelector('dialog[open]')).toBeNull();
   });
 });
+
+describe('tool-policy-list with a teammate\'s tools', () => {
+  /** A teammate's shared endpoint as the core lists it: tools declared by its connection, each with what Forward is. */
+  function shared(over: Record<string, Partial<ToolRow>> = {}) {
+    const g = DEMO_TOOL_GROUPS_EXTERNAL[0];
+    const row = (name: string, more: Partial<ToolRow>): ToolRow => ({
+      ...g.group.tools[0], toolKey: `mcp:priya-stage:${name}`, name, declaredBy: 'priya-stage', shared: true, readOnlyAllowed: false,
+      readOnlyConfirmed: false, temporaryBypassAllowed: false, ...more, ...(over[name] ?? {}),
+    });
+    const tools = [
+      row('stage_sql_query', { mode: 'READ_ONLY', storedMode: 'READ_ONLY', forward: 'READ_ONLY', annotations: { readOnlyHint: true } as ToolRow['annotations'] }),
+      row('stage_sql_execute', { mode: 'BYPASS', storedMode: 'BYPASS', forward: 'BYPASS', annotations: { readOnlyHint: false } as ToolRow['annotations'] }),
+      row('stage_sql_drop', { mode: 'APPROVAL', storedMode: 'APPROVAL', forward: null, annotations: { readOnlyHint: false, destructiveHint: true } as ToolRow['annotations'] }),
+    ];
+    return { ...g, type: 'peer-endpoint', detail: 'Shared by a teammate', group: { ...g.group, group: 'priya-stage', connection: 'priya-stage', tools } };
+  }
+
+  async function render(over: Record<string, Partial<ToolRow>> = {}) {
+    TestBed.configureTestingModule({ providers: [provideRouter([]), provideKitIcons()] });
+    const fixture = TestBed.createComponent(GwToolPolicyList);
+    fixture.componentRef.setInput('groups', [shared(over)]);
+    fixture.componentRef.setInput('slug', 'dev');
+    const changes: ToolModeChange[] = [];
+    const bulks: unknown[] = [];
+    fixture.componentInstance.modeChange.subscribe((change) => changes.push(change));
+    fixture.componentInstance.bulk.subscribe((change) => bulks.push(change));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    const rowOf = (name: string) => [...el.querySelectorAll<HTMLElement>('tr.gw-tool-policy-list__row')].find((r) => r.textContent?.includes(name))!;
+    return { fixture, el, changes, bulks, rowOf };
+  }
+
+  it('offers Off, Forward and Approval, never Read only or Bypass', async () => {
+    const { el, rowOf } = await render();
+    for (const name of ['stage_sql_query', 'stage_sql_execute', 'stage_sql_drop']) {
+      expect([...rowOf(name).querySelectorAll<HTMLInputElement>('input[type="radio"]')].map((i) => i.value)).toEqual(['off', 'forward', 'approval']);
+    }
+    // Whichever mode stores Forward for a tool, it shows as Forward.
+    expect(rowOf('stage_sql_query').querySelector<HTMLInputElement>('input[value="forward"]')!.checked).toBe(true);
+    expect(rowOf('stage_sql_execute').querySelector<HTMLInputElement>('input[value="forward"]')!.checked).toBe(true);
+    expect(rowOf('stage_sql_execute').textContent).toContain('their rules decide what waits for approval');
+    expect(el.querySelector('.gw-tool-policy-list__summary')?.textContent).toContain('2 forwarded');
+    expect(el.querySelector('.gw-tool-policy-list__summary')?.textContent).not.toContain('bypass');
+    expect(el.textContent).not.toContain('Temporary bypass');
+  });
+
+  it('Forward is natively disabled, with the reason, where the teammate left approving to this computer', async () => {
+    const { changes, rowOf } = await render();
+    const drop = rowOf('stage_sql_drop');
+    const forward = drop.querySelector<HTMLInputElement>('input[value="forward"]')!;
+    expect(forward.disabled).toBe(true);
+    const why = drop.querySelector(`#${forward.getAttribute('aria-describedby')}`);
+    expect(why?.textContent).toContain('left approving this tool to you');
+    forward.click();
+    expect(changes).toEqual([]);
+  });
+
+  it('picking Forward stores the mode that means it for that tool', async () => {
+    const { fixture, changes, rowOf } = await render({
+      stage_sql_query: { mode: 'APPROVAL', storedMode: 'APPROVAL' }, stage_sql_execute: { mode: 'OFF', storedMode: 'OFF' },
+    });
+    rowOf('stage_sql_query').querySelector<HTMLInputElement>('input[value="forward"]')!.click();
+    rowOf('stage_sql_execute').querySelector<HTMLInputElement>('input[value="forward"]')!.click();
+    rowOf('stage_sql_drop').querySelector<HTMLInputElement>('input[value="off"]')!.click();
+    await fixture.whenStable();
+    expect(changes.map((c) => [c.toolKey, c.mode])).toEqual([
+      ['mcp:priya-stage:stage_sql_query', 'READ_ONLY'], ['mcp:priya-stage:stage_sql_execute', 'BYPASS'], ['mcp:priya-stage:stage_sql_drop', 'OFF'],
+    ]);
+  });
+
+  it('sets all to Off, to Approval or back to the defaults, and filters by Forward', async () => {
+    const { fixture, el, bulks } = await render();
+    const items = [...el.querySelectorAll<HTMLElement>('[role="menu"][id$="-bulk"] [role="menuitem"]')];
+    expect(items.map((i) => i.dataset['value'])).toEqual(['OFF', 'APPROVAL', 'DEFAULT']);
+    [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('Set all to…'))!.click();
+    items[1].click();
+    await fixture.whenStable();
+    expect(bulks).toEqual([expect.objectContaining({ connection: 'priya-stage', mode: 'APPROVAL' })]);
+    const filters = [...el.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')].map((o) => o.dataset['value']);
+    expect(filters).toEqual(['ALL', 'OFF', 'READ_ONLY', 'APPROVAL', 'BYPASS', 'FORWARD']);
+    fixture.componentInstance.modeFilter.set('FORWARD');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect([...el.querySelectorAll('tr.gw-tool-policy-list__row code')].map((c) => c.textContent)).toEqual(['stage_sql_query', 'stage_sql_execute']);
+    fixture.componentInstance.modeFilter.set('BYPASS');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(el.querySelectorAll('tr.gw-tool-policy-list__row').length).toBe(0);
+  });
+});
