@@ -55,6 +55,7 @@ public class CopyLeases implements DisposableBean {
   private final TrustedTime time;
   private final Reconfirmations reconfirmations;
   private final Hosts hosts;
+  private final TeamsConfig config;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private final ReentrantLock issuing = new ReentrantLock();
@@ -64,15 +65,31 @@ public class CopyLeases implements DisposableBean {
   private volatile Instant fetchedAt = Instant.EPOCH;
 
   public CopyLeases(TeamAccounts accounts, ShareStore store, TeamPins pins, TrustedTime time,
-      Reconfirmations reconfirmations, Hosts hosts, Clock clock) {
+      Reconfirmations reconfirmations, Hosts hosts, TeamsConfig config, Clock clock) {
     this.hosts = hosts;
+    this.config = config;
     this.reconfirmations = reconfirmations;
     this.accounts = accounts;
     this.store = store;
     this.pins = pins;
     this.time = time;
     this.clock = clock;
-    timer.scheduleWithFixedDelay(this::round, 20, RENEW_EVERY.toSeconds(), TimeUnit.SECONDS);
+    timer.scheduleWithFixedDelay(this::round, 20, every(config, RENEW_EVERY).toSeconds(), TimeUnit.SECONDS);
+  }
+
+  /**
+   * How long the leases of {@code grant} last: the whole days its approval's terms name, or less in a development
+   * build that set {@code gateway.teams.test.lease} (never longer than the terms allow).
+   */
+  public Duration term(TeamGrantEntity grant) {
+    Duration days = Duration.ofDays(Math.max(1, days(grant)));
+    return config.testLease().filter(t -> t.compareTo(days) < 0).orElse(days);
+  }
+
+  /** {@code usual}, or an eighth of a development build's short lease (five seconds at least) when that is shorter. */
+  static Duration every(TeamsConfig config, Duration usual) {
+    return config.testLease().map(t -> t.dividedBy(8)).map(d -> d.compareTo(Duration.ofSeconds(5)) < 0
+        ? Duration.ofSeconds(5) : d).filter(d -> d.compareTo(usual) < 0).orElse(usual);
   }
 
   /**
@@ -159,7 +176,7 @@ public class CopyLeases implements DisposableBean {
       long seq = g.leaseSeq() == null ? 1 : g.leaseSeq() + 1;
       for (int attempt = 0; attempt < 2; attempt++) {
         Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
-        Instant until = now.plus(Duration.ofDays(days));
+        Instant until = now.plus(term(g));
         if (until.isAfter(g.expiresAt())) {
           until = g.expiresAt();
         }
@@ -220,7 +237,7 @@ public class CopyLeases implements DisposableBean {
       if (days < 1) {
         continue;
       }
-      Duration half = Duration.ofDays(days).dividedBy(2);
+      Duration half = term(g).dividedBy(2);
       if (g.leaseUntil() == null || Duration.between(now, g.leaseUntil()).compareTo(half) < 0) {
         // A recipient who hasn't confirmed who they are in a while gets no new lease until they do (§4), and one who
         // no longer hosts the share's team gets none at all (§6): the copy stops when its last lease runs out.

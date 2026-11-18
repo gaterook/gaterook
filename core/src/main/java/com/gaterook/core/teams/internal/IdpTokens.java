@@ -103,7 +103,8 @@ public class IdpTokens {
           .header("Content-Type", "application/x-www-form-urlencoded").header("Accept", "application/json")
           .POST(HttpRequest.BodyPublishers.ofString(encode(form))).build(), MAX_BODY);
     } catch (IOException e) {
-      throw new Refused("unreachable", "GateRook couldn't reach " + endpoint.getHost() + ": " + e.getMessage());
+      // Without the exception's text, which a refused connection doesn't have.
+      throw new Refused("unreachable", "The identity provider didn't answer. Check the connection and try again.");
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new Refused("interrupted", "The sign-in was interrupted.");

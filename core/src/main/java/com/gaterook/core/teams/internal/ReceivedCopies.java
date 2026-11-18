@@ -142,7 +142,8 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
             }
           });
     });
-    timer.scheduleWithFixedDelay(this::enforceAll, 30, ENFORCE_EVERY.toSeconds(), TimeUnit.SECONDS);
+    timer.scheduleWithFixedDelay(this::enforceAll, 30, CopyLeases.every(config, ENFORCE_EVERY).toSeconds(),
+        TimeUnit.SECONDS);
   }
 
   /** What became of copy grant {@code g}, once its package arrived. */
@@ -699,9 +700,8 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
       suspend(g, false);
       return;
     }
-    int days = Math.max(1, CopyLeases.days(g));
     Instant out = g.leaseUntil() == null ? g.createdAt() : g.leaseUntil();
-    if (Duration.between(out, now).compareTo(Duration.ofDays(days)) > 0) {
+    if (Duration.between(out, now).compareTo(leases.term(g)) > 0) {
       grants.end(g, "lease-lapsed");
       return;
     }

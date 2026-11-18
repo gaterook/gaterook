@@ -4,11 +4,39 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
 
-/** Which STUN and TURN hosts the Team Service may name for a rendezvous (docs/teams.md §10). */
+/**
+ * Which STUN and TURN hosts the Team Service may name for a rendezvous (docs/teams.md §10), and the times a development
+ * build may shorten.
+ */
 class TeamsConfigTest {
 
   private static TeamsConfig config(String url, String iceHosts) {
-    return new TeamsConfig(url, "", "", "", false, "", "", "", "", "", iceHosts);
+    return new TeamsConfig(url, "", "", "", false, "", "", "", "", "", "", "", iceHosts);
+  }
+
+  private static TeamsConfig timed(boolean test, String revalidateAhead, String lease) {
+    return new TeamsConfig("https://teams.gaterook.com", "", "", "", test, "", "", "", "", "", revalidateAhead, lease,
+        TeamsConfig.ICE_HOSTS);
+  }
+
+  @Test
+  void aDevelopmentBuildMayShortenRevalidationAndLeasesAndNothingElseDoes() {
+    TeamsConfig usual = timed(false, "PT1M", "PT2M");
+    assertThat(usual.revalidateAhead()).as("ignored without the test provider").isEqualTo(TeamsConfig.REVALIDATE_AHEAD);
+    assertThat(usual.testLease()).isEmpty();
+    TeamsConfig dev = timed(true, "PT1M", "PT2M");
+    assertThat(dev.revalidateAhead()).isEqualTo(java.time.Duration.ofMinutes(1));
+    assertThat(dev.testLease()).contains(java.time.Duration.ofMinutes(2));
+    // Leases and their checks follow a short lease; the usual times stay for anything else.
+    assertThat(CopyLeases.every(dev, java.time.Duration.ofMinutes(15))).isEqualTo(java.time.Duration.ofSeconds(15));
+    assertThat(CopyLeases.every(usual, java.time.Duration.ofMinutes(15))).isEqualTo(java.time.Duration.ofMinutes(15));
+    assertThat(CopyLeases.every(timed(true, "", "PT10S"), java.time.Duration.ofMinutes(1)))
+        .isEqualTo(java.time.Duration.ofSeconds(5));
+    assertThat(timed(true, "", "").testLease()).isEmpty();
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> timed(true, "", "two minutes"))
+        .hasMessageContaining("gateway.teams.test.lease must be a duration like PT2M");
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> timed(true, "PT0S", ""))
+        .hasMessageContaining("longer than zero");
   }
 
   @Test

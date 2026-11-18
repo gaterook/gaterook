@@ -126,7 +126,7 @@ public class TeamSignIns implements DisposableBean {
     try {
       challenge = TeamsJson.text(client.challenge(), "challenge", 64, "challenge");
     } catch (TeamServiceClient.Failure | ProtocolException e) {
-      throw ProblemException.conflict("Team Service unavailable", e.getMessage());
+      throw unavailable(e);
     }
     ObjectNode cic = Cic.create(Cic.Purpose.ENROLL, key.publicKey(), challenge, clock.instant(), random);
     return open(endpoints, key, expectedAccount, loginHint, cic, Cic.Purpose.ENROLL, challenge, null);
@@ -174,9 +174,16 @@ public class TeamSignIns implements DisposableBean {
     try {
       challenge = TeamsJson.text(client.challenge(), "challenge", 64, "challenge");
     } catch (TeamServiceClient.Failure | ProtocolException e) {
-      throw ProblemException.conflict("Team Service unavailable", e.getMessage());
+      throw unavailable(e);
     }
     return confirm(Cic.Purpose.RECONFIRM, challenge, then);
+  }
+
+  /** A sign-in that can't start because the Team Service didn't give a challenge, in GateRook's words. */
+  private static ProblemException unavailable(RuntimeException e) {
+    return ProblemException.conflict("Team Service unavailable", e instanceof TeamServiceClient.Failure f
+        ? TeamServiceWords.sentence(f) : "GateRook's team service answered with something this computer can't use. "
+            + "Try again later.");
   }
 
   /** Opens the listener and builds the authorization page of a sign-in or a confirmation. */
@@ -369,7 +376,10 @@ public class TeamSignIns implements DisposableBean {
       String failure = null;
       try {
         finish(code);
-      } catch (IdpTokens.Refused | TeamServiceClient.Failure | ProtocolException | ProblemException e) {
+      } catch (TeamServiceClient.Failure e) {
+        // The service's refusal in GateRook's words, never its own text.
+        failure = TeamServiceWords.sentence(e);
+      } catch (IdpTokens.Refused | ProtocolException | ProblemException e) {
         failure = e.getMessage();
       } catch (RuntimeException e) {
         log.warn("Team sign-in failed", e);

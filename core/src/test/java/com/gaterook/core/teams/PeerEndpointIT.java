@@ -329,6 +329,74 @@ class PeerEndpointIT {
   }
 
   @Test
+  void aHostThatDoesntAnswerIsSaidSoBeforeTheCallsTimeAndTheNextCallsHearItAtOnce() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("peer-silent-host");
+        TestCore bob = world.start("peer-silent-bob")) {
+      String grant = shared(world, host, bob, "host");
+      TeamFixtures.emptyEndpoint(bob, "my-dev");
+      bob.bean(ReceivedShares.class).use(grant, "my-dev", null);
+      RemoteSessions sessions = bob.bean(RemoteSessions.class);
+      sessions.close(grant, "test");
+
+      // The host's GateRook is closed: nobody answers the rendezvous. Opening takes at most twelve seconds of the
+      // call's own time, and its words answer, not the call's deadline.
+      AtomicInteger asked = new AtomicInteger();
+      List<Duration> given = new java.util.concurrent.CopyOnWriteArrayList<>();
+      sessions.carrier((g, timeout) -> {
+        asked.incrementAndGet();
+        given.add(timeout);
+        throw new PeerUnavailable("host-offline", "alice@acme.test's GateRook didn't answer. It may be offline, or "
+            + "closed.");
+      });
+      PlaygroundService.CallResult first = call(bob, "my-dev", "stage_sql_query", "stage-db", "select 1");
+      assertThat(first.isError()).isTrue();
+      assertThat(first.text()).contains("alice@acme.test's GateRook didn't answer. It may be offline, or closed.")
+          .doesNotContain("No answer from");
+      assertThat(given).singleElement().satisfies(d -> assertThat(d).isLessThanOrEqualTo(Duration.ofSeconds(12)));
+      // A call right after hears the same at once: the opening that just failed isn't tried again by every call.
+      PlaygroundService.CallResult next = call(bob, "my-dev", "stage_sql_query", "stage-db", "select 2");
+      assertThat(next.text()).contains("didn't answer. It may be offline, or closed.");
+      assertThat(asked).hasValue(1);
+    }
+  }
+
+  @Test
+  void callsSentTogetherWhileTheSessionOpensAllRunInTurn() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("peer-crowd-host");
+        TestCore bob = world.start("peer-crowd-bob")) {
+      String grant = shared(world, host, bob, "host");
+      TeamFixtures.emptyEndpoint(bob, "my-dev");
+      bob.bean(ReceivedShares.class).use(grant, "my-dev", null);
+      RemoteSessions sessions = bob.bean(RemoteSessions.class);
+      sessions.close(grant, "test");
+      // A session that takes a while to open, as one over WebRTC does.
+      PeerCarrier piped = pipeTo(host);
+      sessions.carrier((g, timeout) -> {
+        try {
+          Thread.sleep(800);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        return piped.open(g, timeout);
+      });
+      int before = FakeConnectors.EXECUTIONS.size();
+      List<Thread> agents = new java.util.ArrayList<>();
+      List<PlaygroundService.CallResult> results = new java.util.concurrent.CopyOnWriteArrayList<>();
+      for (int i = 0; i < 12; i++) {
+        String sql = "select " + i;
+        agents.add(Thread.ofVirtual().start(() -> results.add(call(bob, "my-dev", "stage_sql_query", "stage-db",
+            sql))));
+      }
+      for (Thread t : agents) {
+        t.join(30_000);
+      }
+      // Four run at once as the host allows; the others wait their turn instead of hearing that four are running.
+      assertThat(results).hasSize(12).allSatisfy(r -> assertThat(r.isError()).as(r.text()).isFalse());
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 12);
+    }
+  }
+
+  @Test
   void aCatalogCountsOnlyAsTheHostsDeviceSignedIt() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore host = world.start("peer-catalog-host");
         TestCore bob = world.start("peer-catalog-bob")) {

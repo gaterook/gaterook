@@ -46,6 +46,14 @@ class ToolGuardTest {
     }
   };
 
+  private static void awaitQuietly(CountDownLatch latch) {
+    try {
+      latch.await(5, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
   private static CallContext ctx() {
     return CallContext.builder("tc_1", Env.DEV, LIMITS, Clock.systemUTC()).handles(NO_HANDLES).build();
   }
@@ -152,6 +160,90 @@ class ToolGuardTest {
     release.countDown();
     first.join();
     assertThat(guard.run("cn_busy", "busy-db", 1, Duration.ofSeconds(5), ctx(), () -> "third")).isEqualTo("third");
+  }
+
+  @Test
+  void queuedCallsWaitTheirTurnInTheOrderTheyCame() throws Exception {
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch running = new CountDownLatch(2);
+    List<String> order = new java.util.concurrent.CopyOnWriteArrayList<>();
+    List<Thread> threads = new java.util.ArrayList<>();
+    for (int i = 0; i < 2; i++) {
+      String name = "holder-" + i;
+      threads.add(Thread.ofVirtual().start(() -> {
+        try {
+          guard.run("cn_queue", "share", 2, Duration.ofSeconds(10), Duration.ofSeconds(5), ctx(), () -> {
+            running.countDown();
+            awaitQuietly(release);
+            order.add(name);
+            return name;
+          });
+        } catch (Exception e) {
+          throw new AssertionError(e);
+        }
+      }));
+    }
+    assertThat(running.await(5, TimeUnit.SECONDS)).isTrue();
+    // Six more while both places are taken: each waits for a place instead of being refused, and gets one in turn.
+    for (int i = 0; i < 6; i++) {
+      String name = "queued-" + i;
+      threads.add(Thread.ofVirtual().start(() -> {
+        try {
+          guard.run("cn_queue", "share", 2, Duration.ofSeconds(10), Duration.ofSeconds(5), ctx(), () -> {
+            order.add(name);
+            return name;
+          });
+        } catch (Exception e) {
+          throw new AssertionError(e);
+        }
+      }));
+      Thread.sleep(30);
+    }
+    Thread.sleep(400);
+    assertThat(order).as("nothing queued ran while the places were taken").isEmpty();
+    release.countDown();
+    for (Thread t : threads) {
+      t.join(5000);
+    }
+    assertThat(order).hasSize(8);
+    assertThat(order.stream().filter(n -> n.startsWith("queued-")).toList())
+        .containsExactly("queued-0", "queued-1", "queued-2", "queued-3", "queued-4", "queued-5");
+  }
+
+  @Test
+  void aQueuedCallIsToldItIsBusyOnlyWhenItsWaitIsOver() throws Exception {
+    CountDownLatch running = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    Thread first = Thread.ofVirtual().start(() -> {
+      try {
+        guard.run("cn_wait", "share", 1, Duration.ofSeconds(10), Duration.ofSeconds(5), ctx(), () -> {
+          running.countDown();
+          awaitQuietly(release);
+          return "ok";
+        });
+      } catch (Exception e) {
+        throw new AssertionError(e);
+      }
+    });
+    assertThat(running.await(5, TimeUnit.SECONDS)).isTrue();
+    long started = System.nanoTime();
+    assertThatThrownBy(() -> guard.run("cn_wait", "share", 1, Duration.ofSeconds(10), Duration.ofMillis(700), ctx(),
+        () -> "second")).isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_UNAVAILABLE);
+          assertThat(e.getMessage()).contains("share is busy: 1 calls are running");
+        });
+    assertThat(Duration.ofNanos(System.nanoTime() - started)).isGreaterThanOrEqualTo(Duration.ofMillis(650));
+    release.countDown();
+    first.join();
+    // A call that never had a place counted for nothing: the breaker saw one success.
+    assertThat(guard.metrics("cn_wait").getNumberOfBufferedCalls()).isEqualTo(1);
+  }
+
+  @Test
+  void aQueueWaitLeavesTheCallTimeToSayItIsBusy() {
+    assertThat(ToolGuard.queueWait(Duration.ofSeconds(30))).isEqualTo(Duration.ofSeconds(15));
+    assertThat(ToolGuard.queueWait(Duration.ofSeconds(10))).isEqualTo(Duration.ofSeconds(8));
+    assertThat(ToolGuard.queueWait(Duration.ofSeconds(1))).isEqualTo(Duration.ofMillis(200));
   }
 
   @Test
