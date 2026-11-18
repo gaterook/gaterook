@@ -13,7 +13,7 @@ import tools.jackson.databind.node.ObjectNode;
  */
 public final class GspInitiator implements AutoCloseable {
 
-  private static final Set<String> REPLY = Set.of("device", "nonce", "dtls", "ct", "cert", "sig");
+  private static final Set<String> REPLY = Set.of("device", "nonce", "dtls", "ct", "cert", "head", "sig");
 
   private enum State { NEW, SENT_HELLO, DONE, FAILED }
 
@@ -22,6 +22,7 @@ public final class GspInitiator implements AutoCloseable {
   private XWing.KeyPair ephemeral;
   private byte[] th1;
   private GspSession session;
+  private Gsp.Head peerHead;
 
   public GspInitiator(Gsp.Params params) {
     this.p = params;
@@ -46,6 +47,7 @@ public final class GspInitiator implements AutoCloseable {
     if (p.selfCertificate() != null) {
       hello.set("cert", p.selfCertificate().deepCopy());
     }
+    Gsp.putHead(hello, p);
     byte[] bytes = Jcs.bytes(hello);
     th1 = Hashes.sha256(Gsp.LABEL_TRANSCRIPT, bytes);
     state = State.SENT_HELLO;
@@ -69,6 +71,7 @@ public final class GspInitiator implements AutoCloseable {
           XWing.CIPHERTEXT_BYTES, "The reply's key encapsulation");
       byte[] sigR = B64.decodeExact(TeamsJson.text(reply, "sig", 128, "The reply"), 64, "The reply's signature");
       ECPublicKey peer = Gsp.peerKey(p, device, reply.get("cert"));
+      Gsp.Head head = Gsp.Head.ofPeer(reply.get("head"), p, "The reply");
       ObjectNode signed = reply.deepCopy();
       signed.remove("sig");
       byte[] th2 = Hashes.sha256(th1, Jcs.bytes(signed));
@@ -79,6 +82,7 @@ public final class GspInitiator implements AutoCloseable {
       byte[] sigI = p.self().sign(Gsp.concat(Gsp.LABEL_FINISH, th3));
       ss = ephemeral.decapsulate(ct);
       session = GspSession.derive(true, ss, th3);
+      peerHead = head;
       ObjectNode finish = TeamsJson.object();
       finish.put("sig", B64.encode(sigI));
       state = State.DONE;
@@ -98,6 +102,17 @@ public final class GspInitiator implements AutoCloseable {
       throw new IllegalStateException("The handshake has not completed");
     }
     return session;
+  }
+
+  /**
+   * The head of the share's organization the other side showed in its signed {@code reply}, once {@link #onReply}
+   * succeeded; {@code null} when it showed none.
+   */
+  public Gsp.Head peerHead() {
+    if (state != State.DONE) {
+      throw new IllegalStateException("The handshake has not completed");
+    }
+    return peerHead;
   }
 
   /** Ends a handshake that didn't complete: its ephemeral key is cleared. A completed one is untouched. */

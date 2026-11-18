@@ -1,6 +1,7 @@
 package com.gaterook.core.teams;
 
 import com.gaterook.core.platform.ProblemException;
+import com.gaterook.teams.protocol.Addresses;
 import com.gaterook.teams.protocol.B64;
 import com.gaterook.teams.protocol.Hashes;
 import com.gaterook.teams.protocol.TeamsJson;
@@ -17,9 +18,11 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * The team actions a person confirms to the operating system before they happen (docs/teams.md §6): everything that
  * gives someone access to this computer or widens it. Approving a teammate's request, opening access for one use of
- * an "ask me each time" share, resuming a paused share, loosening how a share runs, sharing more tools, and
- * accepting a proxy role. The desktop's main process asks for the action's description, shows it in the system's
- * verification prompt, and only then runs it.
+ * an "ask me each time" share, resuming a paused share, loosening how a share runs, sharing more tools; and, in an
+ * organization, the operations that give or widen access (docs/teams.md §11): creating it, inviting and admitting
+ * people, making someone's computer a host, accepting that role on the computer it names, everything about the
+ * admins, and recovering admin access. The desktop's main process asks for the action's description, shows it in
+ * the system's verification prompt, and only then runs it.
  *
  * <p>The description is made here, from what this home verified itself, never from words the page sent. It comes
  * with {@code confirmed}, a digest of everything the description stands for (the share's terms, the requester's
@@ -33,10 +36,36 @@ public class TeamActions {
    * One action. {@code kind}: {@code approve-request} ({@code share}, {@code request}), {@code open-window}
    * ({@code grant}, {@code duration}: {@code 1h}, {@code 8h} or {@code forever}), {@code resume-share}
    * ({@code share}), {@code share-settings} ({@code share} and the settings to change), {@code share-new-tools}
-   * ({@code share}), {@code accept-proxy} ({@code org}).
+   * ({@code share}), and the organization's: {@code org-create}, {@code org-admit}, {@code org-host},
+   * {@code accept-host}, {@code org-root} and {@code org-recovery} ({@code org}, with {@code change}).
    */
   public record Action(String kind, String share, String request, String org, String approvals, String access,
-      String updates, String grant, String duration) {}
+      String updates, String grant, String duration, OrgChange change) {
+
+    public Action(String kind, String share, String request, String org, String approvals, String access,
+        String updates, String grant, String duration) {
+      this(kind, share, request, org, approvals, access, updates, grant, duration, null);
+    }
+  }
+
+  /**
+   * What an organization's action changes; each kind reads the members it needs.
+   *
+   * <ul>
+   * <li>{@code org-create}: {@code name}, {@code orgKind} ({@code company}, {@code group}), {@code recovery};</li>
+   * <li>{@code org-admit}: {@code what} {@code invite} with {@code addresses} and an optional {@code team},
+   * {@code join} with the action's {@code request} (a request to join), or {@code device} with {@code member} and
+   * {@code device} (another computer of a member in the place of the one the history names);</li>
+   * <li>{@code org-host}: {@code member}, {@code roles}, optional {@code team}, {@code device} and {@code until};</li>
+   * <li>{@code org-root}: {@code what} {@code admin} or {@code member} with {@code member}, {@code computer} with
+   * {@code device} (one computer leaves the root set), {@code threshold} with {@code threshold}, {@code recovery},
+   * {@code delete}, or {@code sign} with {@code proposal};</li>
+   * <li>{@code org-recovery}: {@code code}.</li>
+   * </ul>
+   */
+  public record OrgChange(String what, String name, String orgKind, Boolean recovery, List<String> addresses,
+      String team, String member, List<String> roles, String device, String until, Integer threshold,
+      String proposal, String code) {}
 
   /**
    * What the person is asked to confirm.
@@ -51,7 +80,10 @@ public class TeamActions {
       List<String> tools) {}
 
   private static final Set<String> KINDS = Set.of("approve-request", "open-window", "resume-share",
-      "share-settings", "share-new-tools", "accept-proxy");
+      "share-settings", "share-new-tools", "org-create", "org-admit", "org-host", "accept-host", "org-root",
+      "org-recovery");
+  private static final Set<String> ORG_KINDS = Set.of("org-create", "org-admit", "org-host", "accept-host",
+      "org-root", "org-recovery");
   private static final Map<String, Duration> WINDOWS = Map.of("1h", Duration.ofHours(1), "8h", Duration.ofHours(8));
   private static final int LABEL = 80;
   /** Code points that are letters or marks by category and draw nothing. */
@@ -100,8 +132,56 @@ public class TeamActions {
       case "resume-share" -> shares.resume(a.share());
       case "share-settings" -> shares.update(a.share(), a.approvals(), a.access(), a.updates());
       case "share-new-tools" -> shares.shareNewTools(a.share(), p.tools());
-      default -> proxies.accept(a.org(), p.designation(), p.certificate());
+      case "accept-host" -> proxies.accept(a.org(), p.designation());
+      default -> runOrg(a);
     };
+  }
+
+  /** Runs an organization's action; what it found when it described it is what it does now, or nothing. */
+  private Object runOrg(Action a) {
+    OrgChange c = a.change();
+    return switch (a.kind()) {
+      case "org-create" -> orgs.create(c.name(), c.orgKind(), Boolean.TRUE.equals(c.recovery()));
+      case "org-admit" -> {
+        if ("device".equals(c.what())) {
+          orgs.replaceComputer(a.org(), c.member(), c.device());
+        } else if ("join".equals(c.what())) {
+          orgs.admit(a.org(), a.request());
+        } else {
+          orgs.invite(a.org(), c.addresses(), c.team());
+        }
+        yield orgs.get(a.org());
+      }
+      case "org-host" -> {
+        proxies.designate(a.org(), c.member(), c.roles(), c.team(), until(c), c.device());
+        yield proxies.list(a.org());
+      }
+      case "org-recovery" -> result(orgs.recover(a.org(), c.code()));
+      default -> switch (c.what()) {
+        case "admin", "member" -> result(orgs.setRole(a.org(), c.member(), c.what()));
+        case "computer" -> result(orgs.removeRootComputer(a.org(), c.device()));
+        case "threshold" -> result(orgs.setThreshold(a.org(), c.threshold()));
+        case "recovery" -> orgs.replaceRecovery(a.org());
+        case "delete" -> result(orgs.delete(a.org()));
+        default -> orgs.signProposal(a.org(), c.proposal());
+      };
+    };
+  }
+
+  /** A root operation's answer: the proposal that waits, or that the change is made. */
+  private static Object result(Organizations.Proposal waiting) {
+    return waiting != null ? waiting : TeamsJson.object().put("state", "done");
+  }
+
+  private static java.time.Instant until(OrgChange c) {
+    if (c.until() == null || c.until().isBlank()) {
+      return null;
+    }
+    try {
+      return java.time.Instant.parse(c.until());
+    } catch (java.time.format.DateTimeParseException e) {
+      throw ProblemException.unprocessable("Until when", "The end isn't a time.", "/until");
+    }
   }
 
   private Prepared prepare(Action a) {
@@ -113,9 +193,21 @@ public class TeamActions {
           throw ProblemException.conflict("Can't approve", r.problem());
         }
         Shares.Share s = share(a.share());
+        // What approving does beyond the share is part of what the person confirms: somebody who isn't in the
+        // organization, or in the share's team, is signed into it by this computer.
+        List<String> notes = new ArrayList<>();
+        if (r.external()) {
+          notes.add("is outside your organization");
+        }
+        if (r.joinsOrg() != null) {
+          notes.add("becomes a member of " + quoted(r.joinsOrg()));
+        }
+        if (r.joinsTeam() != null) {
+          notes.add("joins the team " + quoted(r.joinsTeam()));
+        }
         yield new Prepared("share " + quoted(s.title()) + " with " + label(r.email())
-            + (r.external() ? ", who is outside your organization" : "") + ": " + terms(s, shares.leaseDays(s.id())),
-            r.device(), r.email(), null, null, List.of());
+            + (notes.isEmpty() ? "" : ", who " + String.join(" and ", notes)) + ": "
+            + terms(s, shares.leaseDays(s.id())), r.device(), r.email(), null, null, List.of());
       }
       case "open-window" -> {
         Shares.Share s = shareOfGrant(a.grant());
@@ -176,15 +268,13 @@ public class TeamActions {
                 .stream().map(TeamActions::label).toList()) + (added.size() > 3 ? " and others" : ""),
             null, null, null, null, added);
       }
-      default -> {
+      case "accept-host" -> {
         Proxies.Designation d = proxies.designation(a.org());
         Organizations.Org org = orgs.get(a.org());
-        // Who asks is the one thing this computer can check by itself: the organization's name and who administers
-        // it are the Team Service's word. So the prompt names the person their identity provider vouches for, and
-        // a request from someone it vouches for no address of isn't shown at all.
+        // Who asked, the organization's name and its admins are all in the history this computer verified: the
+        // prompt names the admin by the address the history holds for them.
         if (d.admin() == null) {
-          throw ProblemException.conflict("Can't verify", "This request comes from an account whose address its "
-              + "identity provider doesn't vouch for.");
+          throw ProblemException.conflict("Can't verify", "The organization's history doesn't say who asked.");
         }
         String mine = teams.status().account() == null ? null : teams.status().account().organization();
         boolean outside = mine != null && !Objects.equals(mine, d.adminOrganization());
@@ -196,9 +286,135 @@ public class TeamActions {
             : " of " + quoted(team) + " in " + quoted(org.name())) + ": it holds credentials admins give and "
             + "serves them to clients" : "let " + quoted(org.name()) + " use this computer to relay encrypted "
             + "sessions") + ", as " + label(d.admin()) + " asked" + (outside ? ", who is outside your organization"
-            : ""), null, null, d.hash(), d.certificate(), List.of());
+            : ""), null, null, d.hash(), null, List.of());
+      }
+      default -> prepareOrg(a);
+    };
+  }
+
+  /** What an organization's action will do, in words made from what this computer verified. */
+  private Prepared prepareOrg(Action a) {
+    OrgChange c = a.change();
+    if (a.kind().equals("org-create")) {
+      String name = c.name() == null ? "" : c.name().strip();
+      return new Prepared("create the " + ("group".equals(c.orgKind()) ? "group " : "company ") + quoted(name)
+          + ", with this computer as its admin's" + (Boolean.TRUE.equals(c.recovery()) ? ", and a recovery code"
+              : ""), null, null, null, null, List.of());
+    }
+    Organizations.Org org = orgs.get(a.org());
+    if (!org.followed() || org.key().problem() != null) {
+      throw ProblemException.conflict("Check the company code first", "This computer hasn't verified the history "
+          + "of this organization.");
+    }
+    String name = quoted(org.name());
+    return switch (a.kind()) {
+      case "org-admit" -> {
+        if ("device".equals(c.what())) {
+          // Another computer of a member in the place of the one the history names for them: the computer is the
+          // admin's choice among theirs, and the prompt names the person by the address the history holds.
+          Organizations.Member m = member(org, c.member());
+          String computer = proxies.computers(a.org(), c.member()).stream().filter(x -> x.id().equals(c.device())
+              && !x.admittedFrom()).findFirst().orElseThrow(() -> ProblemException.notFound("No such computer",
+                  "That isn't another computer of theirs.")).id();
+          yield new Prepared("let " + label(m.person().email()) + " act in " + name + " from another computer of "
+              + "theirs, in place of the one they joined from", computer, m.person().email(), null, null,
+              List.of());
+        }
+        if ("join".equals(c.what())) {
+          Organizations.JoinRequest r = orgs.joinRequests(a.org()).stream().filter(j -> j.id().equals(a.request()))
+              .findFirst().orElseThrow(() -> ProblemException.notFound("Nothing to admit", "Nobody waits under "
+                  + "that request."));
+          yield new Prepared("let " + label(r.person().email()) + " join " + name, null, r.person().email(),
+              null, null, List.of());
+        }
+        // The addresses as they will be signed: what the prompt shows is what the invitations say.
+        List<String> who = c.addresses() == null ? List.of() : c.addresses().stream().map(TeamActions::address)
+            .distinct().sorted().toList();
+        if (who.isEmpty()) {
+          throw ProblemException.unprocessable("Addresses needed", "Say whom to invite.", "/addresses");
+        }
+        String team = c.team() == null ? null : org.teams().stream().filter(t -> c.team().equals(t.id()))
+            .map(Organizations.Team::name).findFirst().orElseThrow(() -> ProblemException.notFound("No such team",
+                "The organization has no such team."));
+        yield new Prepared("invite " + String.join(", ", who.subList(0, Math.min(3, who.size())).stream()
+            .map(TeamActions::label).toList()) + (who.size() > 3 ? " and " + (who.size() - 3) + " more" : "")
+            + " to " + (team == null ? name : quoted(team) + " in " + name), null, null, null, null, who);
+      }
+      case "org-host" -> {
+        Organizations.Member m = member(org, c.member());
+        List<String> roles = c.roles() == null ? List.of() : c.roles().stream().sorted().toList();
+        String team = c.team() == null ? null : org.teams().stream().filter(t -> c.team().equals(t.id()))
+            .map(Organizations.Team::name).findFirst().orElseThrow(() -> ProblemException.notFound("No such team",
+                "The organization has no such team."));
+        String computer = proxies.computers(a.org(), c.member()).stream().filter(x -> c.device() == null
+            ? x.admittedFrom() : x.id().equals(c.device())).findFirst().orElseThrow(() ->
+                ProblemException.notFound("No such computer", "That isn't one of their computers.")).id();
+        yield new Prepared(roles.contains("serve") ? "make a computer of " + label(m.person().email()) + " a host of "
+            + (team == null ? name : quoted(team) + " in " + name) + ": it holds credentials admins give and serves "
+            + "them to clients" : "let " + name + " relay encrypted sessions through a computer of "
+            + label(m.person().email()), computer, m.person().email(), null, null, roles);
+      }
+      case "org-recovery" -> new Prepared("recover admin access to " + name + " with its recovery code: this "
+          + "computer becomes an admin's", null, null, null, null, List.of());
+      default -> {
+        boolean several = org.key().threshold() > 1;
+        String lead = several ? "propose to " : "";
+        yield switch (c.what() == null ? "" : c.what()) {
+          case "admin" -> new Prepared(lead + "make " + label(member(org, c.member()).person().email())
+              + " an admin of " + name, null, member(org, c.member()).person().email(), null, null, List.of());
+          case "member" -> new Prepared(lead + "stop " + label(member(org, c.member()).person().email())
+              + " being an admin of " + name, null, member(org, c.member()).person().email(), null, null,
+              List.of());
+          case "computer" -> {
+            Organizations.Signer signer = org.key().admins().stream().filter(x -> x.device().equals(c.device()))
+                .findFirst().orElseThrow(() -> ProblemException.notFound("Not a signing computer", "That computer "
+                    + "doesn't sign for this organization."));
+            // The computer is named by whose it is: the history holds its key, not a name anybody gave it.
+            yield new Prepared(lead + "stop a computer of " + label(signer.address()) + " signing for " + name
+                + (signer.removed() ? ", since it was removed from their account" : ""), signer.device(),
+                signer.address(), null, null, List.of());
+          }
+          case "threshold" -> {
+            int admins = org.key().admins().size();
+            if (c.threshold() == null || c.threshold() < 1 || c.threshold() > admins) {
+              throw ProblemException.unprocessable("How many", "Between 1 and " + admins + " admins' computers "
+                  + "can be asked for.", "/threshold");
+            }
+            yield new Prepared(lead + "make changes to the admins of " + name + " need " + c.threshold() + " of "
+                + admins + " admins' computers", null, null, null, null, List.of());
+          }
+          case "recovery" -> new Prepared(lead + "make a new recovery code for " + name + (org.key().recovery()
+              ? ", replacing the one it has" : ""), null, null, null, null, List.of());
+          case "delete" -> new Prepared(lead + "delete " + name + " with its teams, and end everything shared in "
+              + "it", null, null, null, null, List.of());
+          case "sign" -> {
+            Organizations.Proposal p = orgs.proposals(a.org()).stream().filter(x -> x.id().equals(c.proposal()))
+                .findFirst().orElseThrow(() -> ProblemException.notFound("No such proposal", "The proposal is no "
+                    + "longer open."));
+            // The digest covers the very operation this computer will sign: its canonical form.
+            String operation = B64.encode(Hashes.sha256(com.gaterook.teams.protocol.Jcs.bytes(p.payload())));
+            yield new Prepared("sign a change of " + name + " that another admin proposed: " + Organizations.words(org, p),
+                null, null, operation, null, List.of());
+          }
+          default -> throw ProblemException.unprocessable("Unknown change", "GateRook doesn't know this change.",
+              "/change/what");
+        };
       }
     };
+  }
+
+  private static Organizations.Member member(Organizations.Org org, String member) {
+    return org.members().stream().filter(m -> m.person().id().equals(member)).findFirst().orElseThrow(() ->
+        ProblemException.notFound("Not a member", "That person isn't a member of this organization."));
+  }
+
+  /** A proposed root operation in words: who joins or leaves the admins, and how many sign. */
+  private static String address(String typed) {
+    try {
+      return Addresses.normalize(typed);
+    } catch (RuntimeException e) {
+      throw ProblemException.unprocessable("Not an address", "One of these isn't an email address.", "/addresses");
+    }
   }
 
   /**
@@ -256,6 +472,18 @@ public class TeamActions {
         .put("grant", a.grant()).put("duration", a.duration()).put("text", p.text()).put("device", p.device())
         .put("address", p.address()).put("designation", p.designation()).put("certificate", p.certificate());
     p.tools().forEach(facts.putArray("tools")::add);
+    OrgChange c = a.change();
+    if (c != null) {
+      ObjectNode change = facts.putObject("change");
+      change.put("what", c.what()).put("name", c.name()).put("orgKind", c.orgKind())
+          .put("recovery", c.recovery()).put("team", c.team()).put("member", c.member()).put("device", c.device())
+          .put("until", c.until()).put("threshold", c.threshold()).put("proposal", c.proposal());
+      // The recovery code is a secret: the digest stands for it without holding it.
+      change.put("code", c.code() == null ? null : B64.encode(Hashes.sha256(c.code().getBytes(
+          StandardCharsets.UTF_8))));
+      (c.addresses() == null ? List.<String>of() : c.addresses()).forEach(change.putArray("addresses")::add);
+      (c.roles() == null ? List.<String>of() : c.roles()).forEach(change.putArray("roles")::add);
+    }
     return B64.encode(Hashes.sha256(TeamsJson.MAPPER.writeValueAsBytes(facts)));
   }
 
@@ -306,15 +534,20 @@ public class TeamActions {
     if (a == null || a.kind() == null || !KINDS.contains(a.kind())) {
       throw ProblemException.unprocessable("Unknown action", "GateRook doesn't know this action.", "/kind");
     }
-    boolean needsShare = !a.kind().equals("accept-proxy") && !a.kind().equals("open-window");
+    boolean needsShare = !ORG_KINDS.contains(a.kind()) && !a.kind().equals("open-window");
     if (needsShare && (a.share() == null || a.share().isBlank())) {
       throw ProblemException.unprocessable("Share needed", "Name the share.", "/share");
     }
     if (a.kind().equals("approve-request") && (a.request() == null || a.request().isBlank())) {
       throw ProblemException.unprocessable("Request needed", "Name the request.", "/request");
     }
-    if (a.kind().equals("accept-proxy") && (a.org() == null || a.org().isBlank())) {
-      throw ProblemException.unprocessable("Organization needed", "Name the organization.", "/org");
+    if (ORG_KINDS.contains(a.kind())) {
+      if (!a.kind().equals("org-create") && (a.org() == null || a.org().isBlank())) {
+        throw ProblemException.unprocessable("Organization needed", "Name the organization.", "/org");
+      }
+      if (!a.kind().equals("accept-host") && a.change() == null) {
+        throw ProblemException.unprocessable("Change needed", "Say what to change.", "/change");
+      }
     }
     if (a.kind().equals("open-window")) {
       if (a.grant() == null || a.grant().isBlank()) {

@@ -73,6 +73,7 @@ public class CopyTransfers implements DisposableBean {
   private final TrustedTime time;
   private final Reconfirmations reconfirmations;
   private final Hosts hosts;
+  private final OrgLogs logs;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private volatile Carrier carrier;
@@ -98,8 +99,9 @@ public class CopyTransfers implements DisposableBean {
 
   public CopyTransfers(TeamAccounts accounts, ShareStore store, TeamPins pins, CopyPackages packages,
       CopyStore copies, ReceivedGrants grants, TrustedTime time, Reconfirmations reconfirmations, Hosts hosts,
-      Clock clock) {
+      OrgLogs logs, Clock clock) {
     this.hosts = hosts;
+    this.logs = logs;
     this.reconfirmations = reconfirmations;
     this.accounts = accounts;
     this.store = store;
@@ -194,14 +196,24 @@ public class CopyTransfers implements DisposableBean {
     try {
       built = packages.build(share, g);
       PeerCarrier.Channel channel = c.openTransfer(g, OPENING);
-      session = PeerSession.initiate(new Gsp.Params(accounts.key(), null, channel.session(), g.id(),
+      session = PeerSession.initiate(logs.showing(new Gsp.Params(accounts.key(), null, channel.session(), g.id(),
           Gsp.Purpose.TRANSFER, g.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
               new ProtocolException("unknown-device", "The recipient's device isn't pinned here")),
-          channel.localDtls(), channel.remoteDtls(), random), channel.link());
+          channel.localDtls(), channel.remoteDtls(), random), g.orgId()), channel.link());
       PeerSession mine = session;
       sending.put(g.id(), mine);
       mine.onClosed(() -> sending.remove(g.id(), mine));
       session.awaitOpen(OPENING);
+      // The host showed how far it verified the organization's history (docs/teams.md §10). When it is ahead, this
+      // home reads the log first, and asks again whether that computer is still a host: credentials go nowhere on
+      // an older history, and never to a computer that holds another one.
+      OrgLogs.Met met = logs.meet(g.orgId(), session.peerHead());
+      if (met.apart()) {
+        throw new IllegalStateException("The two computers hold different histories of the organization");
+      }
+      if (hosts.ofGrant(g, false) != Hosts.Verdict.HOST) {
+        throw new IllegalStateException("The recipient's computer is no longer a host by the organization's history");
+      }
       stillServed(g);
       int parts = (built.bytes().length + PART - 1) / PART;
       JsonNode answer = session.request(TeamsJson.object().put("type", "package.begin")
@@ -352,10 +364,13 @@ public class CopyTransfers implements DisposableBean {
     TeamGrantEntity g = receivable(grantId).orElseThrow(() -> new IllegalStateException("No copy grant "
         + grantId + " is held here"));
     Receiver receiver = new Receiver(g.id());
-    PeerSession s = PeerSession.respond(new Gsp.Params(accounts.key(), null, session, g.id(), Gsp.Purpose.TRANSFER,
-        g.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
+    // Both sides show how far they verified the organization's history (docs/teams.md §10): a source that is ahead
+    // makes this home read the log before it takes anything, and nothing is taken from one that holds another.
+    PeerSession s = PeerSession.respond(logs.showing(new Gsp.Params(accounts.key(), null, session, g.id(),
+        Gsp.Purpose.TRANSFER, g.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
             new ProtocolException("unknown-device", "The source's device isn't pinned here")), localDtls, remoteDtls,
-        random), link, receiver::answer);
+        random), g.orgId()), link, receiver::answer,
+        opened -> receiver.apart = logs.meet(g.orgId(), opened.peerHead()).apart());
     PeerSession earlier = receiving.get(g.id());
     if (earlier != null && earlier.open() && !earlier.closed()) {
       // A transfer that is under way isn't given up for one that hasn't even shown who it is.
@@ -395,6 +410,8 @@ public class CopyTransfers implements DisposableBean {
     private int parts;
     private int next;
     private boolean done;
+    /** The source holds another history of the organization than this home: nothing of it is taken. */
+    private volatile boolean apart;
 
     Receiver(String grantId) {
       this.grantId = grantId;
@@ -409,6 +426,10 @@ public class CopyTransfers implements DisposableBean {
       try {
         if (!grantId.equals(grant) || done || System.nanoTime() - startedNanos > RECEIVING.toNanos()) {
           return error("closed");
+        }
+        if (apart) {
+          done = true;
+          return error("org-unverified");
         }
         TeamGrantEntity g = receivable(grantId).orElse(null);
         if (g == null) {

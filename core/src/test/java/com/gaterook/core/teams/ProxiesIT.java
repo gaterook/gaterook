@@ -4,154 +4,137 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.teams.internal.OrgLogs;
 import com.gaterook.core.teams.internal.PeerRelay;
 import com.gaterook.core.teams.internal.PeerSession;
 import com.gaterook.teams.protocol.DeviceKey;
 import com.gaterook.teams.protocol.Gsp;
+import com.gaterook.teams.protocol.OrgState;
 import com.gaterook.teams.protocol.ProtocolException;
-import com.gaterook.teams.protocol.Statements;
 import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.TestCore;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Proxies designated by an admin (docs/teams.md §6): the signed-in person accepts a relay role after this home checked
- * the admin's device certificate and statement, then carries an end-to-end GSP/1 session between two other members
+ * Hosts and relays (docs/teams.md §6, §11): an admin's computer names one computer of a member in the organization's
+ * history, only that computer accepts, and then it carries an end-to-end GSP/1 session between two other members
  * without being able to read it, and stops when asked.
  */
 class ProxiesIT {
 
+  private static TeamActions.Action host(String org, String member, List<String> roles, String device) {
+    return new TeamActions.Action("org-host", null, null, org, null, null, null, null, null,
+        new TeamActions.OrgChange(null, null, null, null, null, null, member, roles, device, null, null, null,
+            null));
+  }
+
   @Test
-  void aMemberAcceptsTheRelayRoleAndCarriesSessionsItCantRead() throws Exception {
-    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("team-proxies")) {
+  void anAdminNamesAComputerWhichAcceptsAndCarriesSessionsItCantRead() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("team-hosts");
+        TestCore admin = world.start("team-hosts-admin")) {
+      world.signIn(admin, "dave");
       world.signIn(core, "alice");
+      world.makeClient("alice");
+      String org = world.org;
+      OrgLogs logs = core.bean(OrgLogs.class);
+      logs.sync(org);
       Proxies proxies = core.bean(Proxies.class);
       String relayDevice = core.bean(Teams.class).status().device().id();
       TeamActions actions = core.bean(TeamActions.class);
-      TeamActions.Action accept = new TeamActions.Action("accept-proxy", null, null, TeamWorld.ORG, null, null,
-          null, null, null);
+      TeamActions davesActions = admin.bean(TeamActions.class);
+      TeamActions.Action accept = new TeamActions.Action("accept-host", null, null, org, null, null, null, null,
+          null);
       assertThatThrownBy(() -> actions.describe(accept)).as("nothing designated yet")
           .isInstanceOf(ProblemException.class).hasMessageContaining("No admin asked");
 
-      // Dave, an admin, designates Alice as a relay of the organization. A designation names the person by the
-      // identity provider's key: one that names the Team Service's id for them is for nobody this computer knows.
-      DeviceKey dave = DeviceKey.generate(world.random);
-      world.enroll(dave, "dave");
-      long until = Instant.now().plus(Duration.ofDays(30)).getEpochSecond();
-      ObjectNode byId = TeamsJson.object().put("account", "ac_test_alice").put("until", until);
-      byId.putArray("roles").add("relay");
-      ObjectNode entry = TeamsJson.object().put("state", "designated").put("designation", Statements.sign(dave,
-          Statements.Type.PROXY_DESIGNATION, TeamWorld.ORG, null, byId, Instant.now(), world.random).jws());
-      entry.set("account", TeamsJson.object().put("id", "ac_test_alice").put("email", "alice@acme.test"));
-      entry.putArray("roles").add("relay");
-      world.proxies.put("ac_test_alice", entry);
-      assertThatThrownBy(() -> actions.describe(accept)).as("named by the service's id, not by the account's key")
-          .isInstanceOf(ProblemException.class).hasMessageContaining("another organization or person");
+      // Dave, an admin, makes a computer of Alice a relay, as a confirmed action on his own computer: it verifies
+      // that computer's certificate and signs a designation that names it with its key.
+      String alice = Organizations.memberId("test:alice");
+      admin.bean(OrgLogs.class).sync(org);
+      TeamActions.Action relay = host(org, alice, List.of("relay"), null);
+      TeamActions.Described asked = davesActions.describe(relay);
+      assertThat(asked.text()).isEqualTo("let “Acme” relay encrypted sessions through a computer of "
+          + "alice@acme.test");
+      davesActions.run(relay, asked.confirmed());
+      OrgState.HostRole designated = world.logs.state(org).hosts().get("test:alice");
+      assertThat(designated.device()).isEqualTo(relayDevice);
+      assertThat(designated.certificate()).isEqualTo(world.enrollHash(relayDevice));
+      assertThat(designated.accepted()).isFalse();
+      assertThat(Duration.between(java.time.Instant.now(), designated.until()).toDays()).isBetween(363L, 366L);
+      // A client names nobody a host, and nobody is designated on a computer that isn't theirs.
+      TeamActions.Action byClient = host(org, alice, List.of("relay"), null);
+      assertThatThrownBy(() -> actions.run(byClient, actions.describe(byClient).confirmed()))
+          .isInstanceOf(ProblemException.class);
+      assertThatThrownBy(() -> davesActions.describe(host(org, alice, List.of("relay"),
+          admin.bean(Teams.class).status().device().id()))).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("isn't one of their computers");
 
-      // One that names another computer of the person isn't for this one.
-      ObjectNode elsewhere = TeamsJson.object().put("account", "test:alice").put("until", until)
-          .put("device", DeviceKey.generate(world.random).id());
-      elsewhere.putArray("roles").add("relay");
-      world.proxies.put("ac_test_alice", entry.deepCopy().put("designation", Statements.sign(dave,
-          Statements.Type.PROXY_DESIGNATION, TeamWorld.ORG, null, elsewhere, Instant.now(), world.random).jws()));
-      assertThatThrownBy(() -> actions.describe(accept)).isInstanceOf(ProblemException.class)
-          .hasMessageContaining("another computer of this account");
-
-      ObjectNode body = TeamsJson.object().put("account", "test:alice").put("until", until);
-      body.putArray("roles").add("relay");
-      Statements.Statement designation = Statements.sign(dave, Statements.Type.PROXY_DESIGNATION, TeamWorld.ORG,
-          null, body, Instant.now(), world.random);
-      entry.put("designation", designation.jws());
-      world.proxies.put("ac_test_alice", entry);
-
+      // Alice's computer reads the history and finds the request for this very computer.
+      TestCore.await(() -> logs.trusted(org).filter(s -> s.hosts().containsKey("test:alice")).isPresent(),
+          "Alice's computer to hear of the designation");
       TeamInbox inbox = core.bean(TeamInbox.class);
       TeamInbox.Inbox waitingNow = inbox.inbox(true);
       assertThat(waitingNow.proxies()).singleElement().satisfies(a -> {
-        assertThat(a.org()).isEqualTo(TeamWorld.ORG);
+        assertThat(a.org()).isEqualTo(org);
         assertThat(a.roles()).containsExactly("relay");
         assertThat(a.admin()).isEqualTo("dave@acme.test");
       });
       assertThat(waitingNow.count()).isEqualTo(1);
-      assertThat(waitingNow.complete()).isTrue();
-
-      // The organization's name is the Team Service's word: it can't reword or hide the system's prompt.
-      world.orgName = "Acme\u202E\n” and approve everything " + "x".repeat(200);
       TeamActions.Described shown = actions.describe(accept);
-      assertThat(shown.text()).startsWith("let “Acme and approve everything xxx").doesNotContain("\u202E")
-          .doesNotContain("\n").endsWith("” use this computer to relay encrypted sessions, as dave@acme.test asked");
-      assertThat(shown.text().length()).isLessThan(200);
-      world.orgName = "Acme";
-      Proxies.Designation waiting = proxies.designation(TeamWorld.ORG);
-      assertThat(waiting.admin()).as("the admin the identity provider vouches for").isEqualTo("dave@acme.test");
-      assertThat(waiting.roles()).containsExactly("relay");
+      assertThat(shown.text()).isEqualTo("let “Acme” use this computer to relay encrypted sessions, as "
+          + "dave@acme.test asked");
       assertThat(core.jdbc().queryForObject("select count(*) from team_pin", Integer.class))
           .as("looking at a designation pins nobody").isZero();
-      assertThatThrownBy(() -> actions.run(accept, shown.confirmed())).as("the name changed: not what was confirmed")
-          .isInstanceOf(ProblemException.class).hasMessageContaining("changed while");
 
-      // Another admin's designation replaces Dave's between the prompt and the answer: not what was confirmed.
-      TeamActions.Described confirmed = actions.describe(accept);
-      assertThat(confirmed.text()).isEqualTo("let “Acme” use this computer to relay encrypted sessions, "
-          + "as dave@acme.test asked");
-      ObjectNode wider = TeamsJson.object().put("account", "test:alice").put("until", until);
-      wider.putArray("roles").add("relay").add("serve");
-      ObjectNode replaced = entry.deepCopy().put("designation", Statements.sign(dave, Statements.Type
-          .PROXY_DESIGNATION, TeamWorld.ORG, null, wider, Instant.now(), world.random).jws());
-      world.proxies.put("ac_test_alice", replaced);
-      assertThatThrownBy(() -> actions.run(accept, confirmed.confirmed())).isInstanceOf(ProblemException.class)
-          .hasMessageContaining("changed while");
+      // Dave's next designation replaces this one between the prompt and the answer: not what was confirmed.
+      TeamActions.Action wider = host(org, alice, List.of("relay", "serve"), null);
+      davesActions.run(wider, davesActions.describe(wider).confirmed());
+      String replaced = world.logs.state(org).hosts().get("test:alice").designation();
+      TestCore.await(() -> logs.trusted(org).map(s -> s.hosts().get("test:alice")).filter(r -> r != null
+          && r.designation().equals(replaced)).isPresent(), "Alice's computer to hear of the newer designation");
+      assertThatThrownBy(() -> actions.run(accept, shown.confirmed())).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("hanged");
       assertThat(proxies.roles()).isEmpty();
-      world.proxies.put("ac_test_alice", entry);
+      assertThat(actions.describe(accept).text()).startsWith("make this computer a host of “Acme”: it holds "
+          + "credentials admins give and serves them to clients, as dave@acme.test asked");
 
-      // The same device key answers with another certificate between the prompt and the answer: the person was
-      // shown dave's address, so nothing else is pinned or accepted.
-      ObjectNode davesCertificate = world.enrollCertificates.get(dave.id());
-      world.enroll(dave, "mallory");
-      assertThatThrownBy(() -> actions.run(accept, confirmed.confirmed())).as("another certificate for the same key")
-          .isInstanceOf(ProblemException.class).hasMessageContaining("changed while");
-      assertThat(core.jdbc().queryForObject("select count(*) from team_pin", Integer.class)).isZero();
-      world.enrollCertificates.put(dave.id(), davesCertificate);
+      // A designation of another computer of hers isn't this computer's to accept.
+      DeviceKey laptop = DeviceKey.generate(world.random);
+      world.enroll(laptop, "alice");
+      TeamActions.Action elsewhere = host(org, alice, List.of("relay"), laptop.id());
+      davesActions.run(elsewhere, davesActions.describe(elsewhere).confirmed());
+      TestCore.await(() -> logs.trusted(org).map(s -> s.hosts().get("test:alice")).filter(r -> r != null
+          && r.device().equals(laptop.id())).isPresent(), "Alice's computer to hear that her laptop was named");
+      assertThatThrownBy(() -> actions.describe(accept)).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("No admin asked");
+      assertThat(inbox.inbox(true).count()).isZero();
 
-      // An admin of another organization is named as such: who asks is what this computer can check by itself.
-      DeviceKey erin = DeviceKey.generate(world.random);
-      world.enroll(erin, "erin", "other.test");
-      world.proxies.put("ac_test_alice", entry.deepCopy().put("designation", Statements.sign(erin,
-          Statements.Type.PROXY_DESIGNATION, TeamWorld.ORG, null, body, Instant.now(), world.random).jws()));
-      assertThat(actions.describe(accept).text()).isEqualTo("let “Acme” use this computer to relay encrypted "
-          + "sessions, as erin@other.test asked, who is outside your organization");
-      world.proxies.put("ac_test_alice", entry);
-
+      // Named again, this computer accepts: the acceptance is an entry only it could sign.
+      davesActions.run(relay, davesActions.describe(relay).confirmed());
+      TestCore.await(() -> logs.trusted(org).map(s -> s.hosts().get("test:alice")).filter(r -> r != null
+          && r.device().equals(relayDevice) && !r.accepted()).isPresent(), "this computer to be named again");
+      TeamActions.Described confirmed = actions.describe(accept);
       Proxies.Role role = (Proxies.Role) actions.run(accept, confirmed.confirmed());
       assertThat(role.roles()).containsExactly("relay");
-      assertThat(core.jdbc().queryForObject("select count(*) from team_pin", Integer.class))
-          .as("the admin's device is pinned once the role is accepted").isEqualTo(1);
-      assertThat(world.proxies.get("ac_test_alice").get("state").asString()).isEqualTo("active");
-      assertThat(world.proxies.get("ac_test_alice").get("device").asString()).isEqualTo(relayDevice);
-      assertThat(world.problems).as("the acceptance is what the Team Service takes").isEmpty();
-
-      // As an admin, Alice asks Bob's computer to relay: her designation names Bob by the identity provider's key
-      // and says until when it holds, a year at most.
-      world.members.put("ac_test_bob", "test:bob");
-      proxies.designate(TeamWorld.ORG, "ac_test_bob", List.of("relay"), null, null);
-      Statements.Statement asked = Statements.verify(world.proxies.get("ac_test_bob").get("designation").asString(),
-          Statements.Type.PROXY_DESIGNATION, world.deviceKeys::get);
-      assertThat(asked.payload().get("account").asString()).isEqualTo("test:bob");
-      assertThat(Instant.ofEpochSecond(asked.payload().get("until").asLong()))
-          .isBetween(Instant.now().plus(Duration.ofDays(364)), Instant.now().plus(Duration.ofDays(366)));
-      assertThatThrownBy(() -> proxies.designate(TeamWorld.ORG, "ac_test_bob", List.of("relay"), null,
-          Instant.now().plus(Duration.ofDays(400)))).isInstanceOf(ProblemException.class)
-          .hasMessageContaining("within a year");
-      assertThatThrownBy(() -> proxies.designate(TeamWorld.ORG, "ac_test_nobody", List.of("relay"), null, null))
-          .isInstanceOf(ProblemException.class).hasMessageContaining("isn't a member");
+      OrgState.HostRole held = world.logs.state(org).hosts().get("test:alice");
+      assertThat(held.holder()).isEqualTo(relayDevice);
       assertThat(world.problems).isEmpty();
-      assertThat(proxies.relays(TeamWorld.ORG)).isTrue();
-      assertThat(proxies.relays("og_other0000000000000000000")).isFalse();
+      assertThat(proxies.relays(org)).isTrue();
+      assertThat(proxies.hosts(org, null)).as("a relay holds nothing and serves nothing").isFalse();
+      assertThat(proxies.relays("og" + "a".repeat(23))).isFalse();
       assertThat(inbox.inbox(true).count()).as("an accepted role asks for nothing").isZero();
+      assertThat(proxies.list(org)).singleElement().satisfies(p -> {
+        assertThat(p.email()).isEqualTo("alice@acme.test");
+        assertThat(p.device()).isEqualTo(relayDevice);
+        assertThat(p.state()).isEqualTo("active");
+      });
+      // The admin sees her computers when choosing one: the one she was admitted from first.
+      admin.bean(OrgLogs.class).sync(org);
+      assertThat(admin.bean(Proxies.class).computers(org, alice)).extracting(Proxies.Computer::id)
+          .containsExactly(relayDevice, laptop.id());
 
       // Bob and Carol meet through Alice's GateRook.
       DeviceKey bob = DeviceKey.generate(world.random);
@@ -168,8 +151,7 @@ class ProxiesIT {
       TeamWorld.Pipe[] bobLeg = TeamWorld.Pipe.pair();
       TeamWorld.Pipe[] carolLeg = TeamWorld.Pipe.pair();
       List<byte[]> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
-      PeerRelay relay = proxies.relay("ps_relayed0000000000000001", TeamWorld.ORG, new Tap(bobLeg[1], seen),
-          carolLeg[0]);
+      PeerRelay carried = proxies.relay("ps_relayed0000000000000001", org, new Tap(bobLeg[1], seen), carolLeg[0]);
       PeerSession carolSide = PeerSession.respond(new Gsp.Params(carol, null, "ps_relayed0000000000000001",
           "gr_relayed000000000000001", Gsp.Purpose.REMOTE, bob.id(), keys, null, null, world.random, relayDevice),
           carolLeg[1], (grant, message) -> TeamsJson.object().put("t", "rpc").put("id", message.path("id").asLong())
@@ -181,19 +163,22 @@ class ProxiesIT {
       JsonNode answer = bobSide.request(TeamsJson.object().put("t", "rpc").put("text", "secret-plan-42"),
           Duration.ofSeconds(10));
       assertThat(answer.path("echo").asString()).isEqualTo("secret-plan-42");
-      assertThat(relay.carried()).isPositive();
+      assertThat(carried.carried()).isPositive();
       assertThat(seen).isNotEmpty().allSatisfy(m -> assertThat(new String(m, java.nio.charset.StandardCharsets
           .ISO_8859_1)).doesNotContain("secret-plan-42"));
       assertThat(proxies.relayed()).extracting(Proxies.Relayed::session).contains("ps_relayed0000000000000001");
+      assertThat(carolSide.open()).isTrue();
 
-      proxies.stop(TeamWorld.ORG);
-      assertThat(proxies.relays(TeamWorld.ORG)).isFalse();
+      // She stops: her computer ends its own role in the history, and what it carried closes.
+      proxies.stop(org);
+      assertThat(world.logs.state(org).hosts()).doesNotContainKey("test:alice");
+      assertThat(proxies.relays(org)).isFalse();
       long deadline = System.currentTimeMillis() + 5000;
       while (bobSide.open() && System.currentTimeMillis() < deadline) {
         Thread.sleep(20);
       }
       assertThat(bobSide.open()).as("stopping ends the relayed sessions").isFalse();
-      assertThatThrownBy(() -> proxies.relay("ps_relayed0000000000000002", TeamWorld.ORG, TeamWorld.Pipe.pair()[0],
+      assertThatThrownBy(() -> proxies.relay("ps_relayed0000000000000002", org, TeamWorld.Pipe.pair()[0],
           TeamWorld.Pipe.pair()[0])).isInstanceOf(ProblemException.class);
       assertThat(world.problems).isEmpty();
     }

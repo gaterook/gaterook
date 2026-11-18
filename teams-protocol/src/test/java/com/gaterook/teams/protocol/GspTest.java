@@ -107,6 +107,107 @@ class GspTest {
     assertThat(whole).isEqualTo(big);
   }
 
+  private static final String ORG = "og" + "a".repeat(23);
+
+  private static String hashOf(String text) {
+    return B64.encode(Hashes.sha256(text.getBytes(StandardCharsets.UTF_8)));
+  }
+
+  @Test
+  void bothSidesShowTheirHeadOfTheOrganizationUnderTheHandshakesSignatures() {
+    Gsp.Head bobHead = new Gsp.Head(ORG, 7, hashOf("seven"), "aGVhZGVy.cGF5bG9hZA.c2lnbmF0dXJl");
+    Gsp.Head aliceHead = new Gsp.Head(ORG, 9, hashOf("nine"));
+    GspInitiator i = new GspInitiator(bobSide(alice.id()).withHead(bobHead));
+    GspResponder r = new GspResponder(aliceSide(bob.id()).withHead(aliceHead));
+    byte[] reply = r.onHello(i.hello());
+    assertThatThrownBy(r::peerHead).as("a hello proves nothing before its finish").isInstanceOf(
+        IllegalStateException.class);
+    r.onFinish(i.onReply(reply));
+    assertThat(i.peerHead()).isEqualTo(aliceHead);
+    assertThat(r.peerHead()).isEqualTo(bobHead);
+    assertThat(aliceHead.checkpoint()).isNull();
+    // The sessions work as any other.
+    assertThat(r.session().open(i.session().ready()).type()).isEqualTo(GspSession.READY);
+
+    // A side that shows no head is heard, and hears the other's.
+    GspInitiator silent = new GspInitiator(bobSide(alice.id()));
+    GspResponder shows = new GspResponder(aliceSide(bob.id()).withHead(aliceHead));
+    shows.onFinish(silent.onReply(shows.onHello(silent.hello())));
+    assertThat(silent.peerHead()).isEqualTo(aliceHead);
+    assertThat(shows.peerHead()).isNull();
+  }
+
+  @Test
+  void aHeadChangedOnTheWayOrOfAnotherOrganizationEndsTheHandshake() {
+    Gsp.Head bobHead = new Gsp.Head(ORG, 7, hashOf("seven"));
+    Gsp.Head aliceHead = new Gsp.Head(ORG, 9, hashOf("nine"));
+
+    // Changed in the hello: the responder signs what it read, which isn't what the initiator sent.
+    GspInitiator i = new GspInitiator(bobSide(alice.id()).withHead(bobHead));
+    ObjectNode hello = TeamsJson.parseObject(i.hello(), Gsp.MAX_HANDSHAKE_BYTES, "h");
+    ((ObjectNode) hello.get("head")).put("seq", 8);
+    byte[] reply = new GspResponder(aliceSide(bob.id()).withHead(aliceHead)).onHello(Jcs.bytes(hello));
+    assertThatThrownBy(() -> i.onReply(reply)).isInstanceOf(ProtocolException.class)
+        .extracting("code").isEqualTo("bad-signature");
+
+    // Changed in the reply, or taken out of it.
+    GspInitiator j = new GspInitiator(bobSide(alice.id()).withHead(bobHead));
+    ObjectNode changed = TeamsJson.parseObject(new GspResponder(aliceSide(bob.id()).withHead(aliceHead))
+        .onHello(j.hello()), Gsp.MAX_HANDSHAKE_BYTES, "r");
+    ((ObjectNode) changed.get("head")).put("hash", hashOf("another nine"));
+    assertThatThrownBy(() -> j.onReply(Jcs.bytes(changed))).isInstanceOf(ProtocolException.class)
+        .extracting("code").isEqualTo("bad-signature");
+    GspInitiator k = new GspInitiator(bobSide(alice.id()).withHead(bobHead));
+    ObjectNode removed = TeamsJson.parseObject(new GspResponder(aliceSide(bob.id()).withHead(aliceHead))
+        .onHello(k.hello()), Gsp.MAX_HANDSHAKE_BYTES, "r");
+    removed.remove("head");
+    assertThatThrownBy(() -> k.onReply(Jcs.bytes(removed))).isInstanceOf(ProtocolException.class)
+        .extracting("code").isEqualTo("bad-signature");
+
+    // Two sides of one share speak of one organization.
+    GspInitiator other = new GspInitiator(bobSide(alice.id()).withHead(new Gsp.Head("og" + "b".repeat(23), 7,
+        hashOf("seven"))));
+    assertThatThrownBy(() -> new GspResponder(aliceSide(bob.id()).withHead(aliceHead)).onHello(other.hello()))
+        .isInstanceOf(ProtocolException.class).extracting("code").isEqualTo("wrong-session");
+    GspInitiator l = new GspInitiator(bobSide(alice.id()).withHead(bobHead));
+    byte[] fromAnother = new GspResponder(aliceSide(bob.id()).withHead(new Gsp.Head("og" + "b".repeat(23), 9,
+        hashOf("nine")))).onHello(TeamsJson.parseObject(l.hello(), Gsp.MAX_HANDSHAKE_BYTES, "h").without("head")
+            .toString().getBytes(StandardCharsets.UTF_8));
+    assertThatThrownBy(() -> l.onReply(fromAnother)).isInstanceOf(ProtocolException.class)
+        .extracting("code").isEqualTo("wrong-session");
+  }
+
+  @Test
+  void aHeadThatIsntOneIsRefused() {
+    Gsp.Head bobHead = new Gsp.Head(ORG, 7, hashOf("seven"), "aGVhZGVy.cGF5bG9hZA.c2lnbmF0dXJl");
+    List<java.util.function.Consumer<ObjectNode>> spoiled = List.of(
+        h -> h.put("extra", true),
+        h -> h.put("seq", -1),
+        h -> h.put("seq", "7"),
+        h -> h.remove("seq"),
+        h -> h.put("hash", "short"),
+        h -> h.remove("hash"),
+        h -> h.put("org", "acme"),
+        h -> h.put("checkpoint", "not a checkpoint"),
+        h -> h.put("checkpoint", "a.b"),
+        h -> h.put("checkpoint", "a.".repeat(OrgCheckpoint.MAX_CHARS)));
+    for (java.util.function.Consumer<ObjectNode> spoil : spoiled) {
+      ObjectNode hello = TeamsJson.parseObject(new GspInitiator(bobSide(alice.id()).withHead(bobHead)).hello(),
+          Gsp.MAX_HANDSHAKE_BYTES, "h");
+      spoil.accept((ObjectNode) hello.get("head"));
+      assertThatThrownBy(() -> new GspResponder(aliceSide(bob.id())).onHello(Jcs.bytes(hello)))
+          .as(hello.get("head").toString()).isInstanceOf(ProtocolException.class)
+          .extracting("code").isEqualTo("malformed");
+    }
+    ObjectNode hello = TeamsJson.parseObject(new GspInitiator(bobSide(alice.id()).withHead(bobHead)).hello(),
+        Gsp.MAX_HANDSHAKE_BYTES, "h");
+    hello.put("head", "seven");
+    assertThatThrownBy(() -> new GspResponder(aliceSide(bob.id())).onHello(Jcs.bytes(hello)))
+        .isInstanceOf(ProtocolException.class).extracting("code").isEqualTo("malformed");
+    assertThatThrownBy(() -> new Gsp.Head("acme", 1, hashOf("one"))).isInstanceOf(ProtocolException.class);
+    assertThatThrownBy(() -> new Gsp.Head(ORG, 1, null)).isInstanceOf(ProtocolException.class);
+  }
+
   @Test
   void theFirstFrameMustBeReadyAndReplaysReordersAndChangesAreRefused() {
     GspSession[] t = handshake();

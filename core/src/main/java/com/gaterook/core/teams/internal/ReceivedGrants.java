@@ -4,6 +4,7 @@ import com.gaterook.core.platform.EventBus;
 import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
 import com.gaterook.teams.protocol.Jws;
 import com.gaterook.teams.protocol.Statements;
+import com.gaterook.teams.protocol.OrgState;
 import com.gaterook.teams.protocol.TeamsJson;
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
@@ -43,6 +44,7 @@ public class ReceivedGrants {
 
   private final ShareStore store;
   private final TeamAccounts accounts;
+  private final OrgLogs logs;
   private final EventBus events;
   private final Clock clock;
   private final Map<String, Read> read = new ConcurrentHashMap<>();
@@ -54,9 +56,10 @@ public class ReceivedGrants {
   private volatile java.util.function.Function<TeamGrantEntity, Optional<String>> connectionNames = g ->
       Optional.empty();
 
-  public ReceivedGrants(ShareStore store, TeamAccounts accounts, EventBus events, Clock clock) {
+  public ReceivedGrants(ShareStore store, TeamAccounts accounts, OrgLogs logs, EventBus events, Clock clock) {
     this.store = store;
     this.accounts = accounts;
+    this.logs = logs;
     this.events = events;
     this.clock = clock;
   }
@@ -141,6 +144,18 @@ public class ReceivedGrants {
       case "another-account" -> share + " ended because another account signed in to GateRook Teams on this "
           + "computer";
       case "lease-lapsed" -> share + " ended because " + who + "'s GateRook didn't renew its lease in time";
+      // What an organization's history ends, here or as the Team Service acts on it.
+      case "org-deleted" -> share + " ended because the organization it was shared in was deleted";
+      case "org-abandoned" -> share + " ended because the organization it was shared in has no admin left who "
+          + "could run it";
+      case "member-removed", "member-left" -> share + " ended because the person at this computer is no longer a "
+          + "member of the organization it was shared in";
+      case "team-deleted" -> share + " ended because the team it was shared with was deleted";
+      case "team-removed", "team-left" -> share + " ended because the person at this computer is no longer in the "
+          + "team it was shared with";
+      case "host-ended" -> share + " ended because this computer is no longer a host of the team it was given for";
+      case "account-deleted" -> share + " ended because " + who + " deleted their GateRook Teams account";
+      case "device-revoked" -> share + " ended because a computer it needs was removed from GateRook Teams";
       default -> share + " was ended by " + who;
     };
   }
@@ -186,7 +201,58 @@ public class ReceivedGrants {
       end(grant.get(), "expired");
       return Optional.empty();
     }
-    return grant;
+    return grant.filter(this::sourced);
+  }
+
+  /**
+   * Whether {@code grantId} is a live grant of this home that it can't use only because it holds no history of the
+   * share's organization that it trusts: the history forked, broke a rule, or was never read here.
+   */
+  public boolean unverified(String grantId) {
+    return store.grant(grantId).filter(g -> "recipient".equals(g.role()) && "live".equals(g.state())
+        && clock.instant().isBefore(g.expiresAt()) && logs.trusted(g.orgId()).isEmpty()).isPresent();
+  }
+
+  /**
+   * Whether the computer this grant comes from may serve it, by the organization's history as this home verified
+   * it (docs/teams.md §6, §11): an admin's computer, or the very computer the history attests as a host of the
+   * share's team or organization. A history this home doesn't hold, or no longer trusts, vouches for nobody.
+   */
+  public boolean sourced(TeamGrantEntity g) {
+    OrgState s = logs.trusted(g.orgId()).orElse(null);
+    if (s == null) {
+      return false;
+    }
+    if (s.admin(g.counterpartAccount())) {
+      return true;
+    }
+    java.time.Instant now = clock.instant();
+    String team = team(g);
+    return s.heldBy(g.counterpartDevice(), now)
+        .filter(r -> r.account().equals(g.counterpartAccount()) && r.serves(now))
+        .filter(r -> r.team() == null || r.team().equals(team)).isPresent();
+  }
+
+  /**
+   * Why the source of an offer may not make it, by the organization's history as this home verified it
+   * (docs/teams.md §6): only an admin gives a copy, and only an admin or a serving host of the share's scope, on the
+   * computer that holds the role, offers anything. {@code null} when it may, and when this home holds no history
+   * of the organization that it trusts: then the question is asked again before anything received is used.
+   */
+  public String offerProblem(String org, String team, boolean copy, String account, String device, String who) {
+    OrgState s = org == null ? null : logs.trusted(org).orElse(null);
+    if (s == null || s.admin(account)) {
+      return null;
+    }
+    if (copy) {
+      return who + " isn't an admin of " + s.name() + ", and only an admin gives a copy. This share can only be "
+          + "declined.";
+    }
+    java.time.Instant now = clock.instant();
+    boolean host = s.heldBy(device, now).filter(r -> r.account().equals(account) && r.serves(now))
+        .filter(r -> r.team() == null || r.team().equals(team)).isPresent();
+    return host ? null : who + " isn't an admin or a host of " + (team == null ? s.name() : "this team of "
+        + s.name()) + ", so this share can only be declined.";
   }
 
   /** The name of the connection that brings the grant's tools, when there is one. */

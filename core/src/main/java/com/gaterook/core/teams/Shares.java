@@ -33,6 +33,7 @@ import com.gaterook.teams.protocol.Statements;
 import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.teams.protocol.VerifiedIdentity;
 import java.security.SecureRandom;
+import java.security.interfaces.ECPublicKey;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -98,10 +99,12 @@ public class Shares {
    * @param external     not of the source's own Workspace domain or Entra tenant, or a guest
    * @param newDevice    the first time this home sees that device
    * @param securityCode to compare with the requester out of band
+   * @param joinsOrg     the organization's name when approving makes this person a member of it, else {@code null}
+   * @param joinsTeam    the team's name when approving adds this person to the share's team, else {@code null}
    */
   public record Request(String id, String share, String title, String name, String email, String organization,
       String provider, boolean external, boolean newDevice, String device, String securityCode, String state,
-      String problem) {}
+      String problem, String joinsOrg, String joinsTeam) {}
 
   /** A teammate waiting for the host to open access through this computer. */
   /**
@@ -143,6 +146,7 @@ public class Shares {
   private final Hosts hosts;
   private final Proxies proxies;
   private final Organizations orgs;
+  private final com.gaterook.core.teams.internal.OrgLogs logs;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
 
@@ -150,7 +154,8 @@ public class Shares {
       PeerIngress ingress, GrantEnds ends, Revocations revocations, GrantChanges changes,
       EndpointSnapshotService snapshots, CopyLeases leases, CopyTransfers transfers, CopyPackages packages,
       CopyVersions versions, CopyStore copies, Hosts hosts, Proxies proxies, Organizations orgs,
-      RestrictedEndpoints restricted, Clock clock) {
+      RestrictedEndpoints restricted, com.gaterook.core.teams.internal.OrgLogs logs, Clock clock) {
+    this.logs = logs;
     this.orgs = orgs;
     this.copies = copies;
     this.hosts = hosts;
@@ -367,6 +372,9 @@ public class Shares {
       throw ProblemException.conflict("Can't approve", v.problem() != null ? v.problem()
           : "This request changed while you were confirming it.");
     }
+    // Who is in the organization is what its history says (docs/teams.md §11): somebody who isn't a member yet is
+    // admitted now, by an operation this computer may sign, or the approval waits for an admin.
+    admit(s, v);
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
     boolean copy = "copy".equals(s.mode());
     String catalogHash = null;
@@ -659,7 +667,107 @@ public class Shares {
   // ── Internals ──────────────────────────────────────────────────────────────────────────────────────────────
 
   private record Verified(VerifiedIdentity identity, String device, String address, String certificateHash,
-      boolean external, boolean newDevice, String problem) {}
+      boolean external, boolean newDevice, String problem, Admission admission) {}
+
+  /**
+   * What approving a request adds to the organization's history beyond the grant (docs/teams.md §6, §11): the person
+   * becomes a member ({@code orgName}), joins the share's team ({@code teamName}), both or neither. {@code problem}
+   * says why this computer can't sign what it takes.
+   */
+  private record Admission(String orgName, String teamName, boolean ofCompany, String problem) {
+    static final Admission NOTHING = new Admission(null, null, false, null);
+  }
+
+  /**
+   * What approving the request of {@code who} from {@code address} takes, by the history this home verified. An
+   * admin's computer admits anybody the organization allows; a host's computer admits a colleague of the company's
+   * own domain or tenant through its own share, while the organization lets hosts admit. Anybody else waits for an
+   * admin, and so does a place in a team that only an admin or the team's admin gives.
+   */
+  private Admission admission(TeamShareEntity s, VerifiedIdentity who, String address) {
+    com.gaterook.teams.protocol.OrgState state = logs.trusted(s.orgId()).orElse(null);
+    if (state == null) {
+      return new Admission(null, null, false, "This computer can't verify the organization's history right now, so "
+          + "it gives nobody access in it.");
+    }
+    String key = who.accountKey();
+    String here = accounts.key().id();
+    Instant now = clock.instant();
+    boolean admin = state.roots().containsKey(here);
+    String organization = who.ownOrganization() == null ? null
+        : com.gaterook.teams.protocol.OrgText.lowerAscii(who.ownOrganization());
+    boolean ofCompany = state.company() && organization != null && state.sources().contains(
+        new com.gaterook.teams.protocol.OrgState.Source(who.provider(), organization));
+    String orgName = null;
+    if (!state.member(key)) {
+      boolean hostMay = state.heldBy(here, now).filter(r -> r.serves(now)).isPresent()
+          && "internal".equals(state.admissionHosts()) && ofCompany;
+      if (!admin && !hostMay) {
+        return new Admission(null, null, ofCompany, address + " isn't a member of " + state.name()
+            + ". An admin invites them, or admits them, first.");
+      }
+      orgName = state.name();
+    }
+    String teamName = null;
+    if (s.teamId() != null && state.teamRole(s.teamId(), key) == null) {
+      String me = accounts.current().map(TeamAccounts.Account::accountKey).orElse("");
+      boolean teamAdmin = "admin".equals(state.teamRole(s.teamId(), me))
+          && state.devices(me, now).containsKey(here);
+      if (!admin && !teamAdmin) {
+        return new Admission(null, null, ofCompany, address + " isn't in the team this is shared with. An admin, or "
+            + "the team's admin, adds them first.");
+      }
+      com.gaterook.teams.protocol.OrgState.Team team = state.teams().get(s.teamId());
+      teamName = team == null ? "" : team.name();
+    }
+    return new Admission(orgName, teamName, ofCompany, null);
+  }
+
+  /**
+   * Makes the approved person a member of the share's organization, and of its team, when the history doesn't name
+   * them yet: what {@link #admission} said approving takes. The member.add attests the very computer that asked,
+   * with the certificate this computer verified.
+   */
+  private void admit(TeamShareEntity s, Verified v) {
+    Admission a = v.admission();
+    if (a.problem() != null) {
+      throw ProblemException.conflict("Can't approve", a.problem());
+    }
+    String key = v.identity().accountKey();
+    if (a.orgName() != null) {
+      com.gaterook.teams.protocol.OrgState state = logs.trusted(s.orgId()).orElseThrow(() ->
+          ProblemException.conflict("History can't be trusted", "This computer can't verify the organization's "
+              + "history right now, so it gives nobody access in it."));
+      ECPublicKey deviceKey = pins.key(v.device()).orElseThrow(() -> ProblemException.conflict("Can't approve",
+          "The requester's device isn't verified."));
+      ObjectNode f = TeamsJson.object().put("address", v.address())
+          .put("external", state.company() && !a.ofCompany()).put("certificate", v.certificateHash())
+          .put("offer", s.id());
+      if (v.identity().ownOrganization() != null) {
+        // The organization the certificate names: every reader checks the member's standing against the sources.
+        f.put("organization", com.gaterook.teams.protocol.OrgText.lowerAscii(v.identity().ownOrganization()));
+      }
+      f.set("account", com.gaterook.teams.protocol.OrgOperation.account(v.identity().provider(), key));
+      f.set("device", com.gaterook.teams.protocol.OrgOperation.device(deviceKey));
+      change(s.orgId(), com.gaterook.teams.protocol.OrgOperation.Op.MEMBER_ADD, f);
+    }
+    if (a.teamName() != null) {
+      ObjectNode f = TeamsJson.object().put("team", s.teamId()).put("role", "member");
+      f.set("account", com.gaterook.teams.protocol.OrgOperation.account(v.identity().provider(), key));
+      change(s.orgId(), com.gaterook.teams.protocol.OrgOperation.Op.TEAM_ADD, f);
+    }
+  }
+
+  private void change(String org, com.gaterook.teams.protocol.OrgOperation.Op op, ObjectNode fields) {
+    try {
+      logs.append(org, op, fields);
+    } catch (com.gaterook.core.teams.internal.TeamServiceClient.Failure f) {
+      throw Teams.problem(f);
+    } catch (ProtocolException e) {
+      throw ProblemException.conflict("Can't verify", "What the Team Service answered doesn't verify: "
+          + e.getMessage());
+    }
+  }
 
   private List<JsonNode> fetchRequests(TeamShareEntity s) {
     // Only requests that still wait: decided ones need nothing from this home, and their certificates add up.
@@ -689,16 +797,16 @@ public class Shares {
       VerifiedIdentity who = v.identity();
       return new Request(id, s.id(), s.title(), who.name(), v.address(), who.organization(), who.provider(),
           v.external(), v.newDevice(), v.device(), SecurityCode.of(accounts.key().id(), v.device()),
-          r.path("state").asString(""), v.problem());
+          r.path("state").asString(""), v.problem(), v.admission().orgName(), v.admission().teamName());
     } catch (ProtocolException | IllegalArgumentException e) {
       return new Request(id, s.id(), s.title(), null, null, null, null, true, false, null, null,
-          r.path("state").asString(""), "This request doesn't verify: " + e.getMessage());
+          r.path("state").asString(""), "This request doesn't verify: " + e.getMessage(), null, null);
     } catch (ProblemException e) {
       throw e;
     } catch (RuntimeException e) {
       // Whatever a malformed request trips over, it is that one request that fails, not the list.
       return new Request(id, s.id(), s.title(), null, null, null, null, true, false, null, null,
-          r.path("state").asString(""), "This request doesn't verify.");
+          r.path("state").asString(""), "This request doesn't verify.", null, null);
     }
   }
 
@@ -755,8 +863,24 @@ public class Shares {
             + "request can be approved.";
       }
     }
+    Admission admission = Admission.NOTHING;
+    if (problem == null) {
+      admission = admission(s, who, address);
+      if (freshHosts && (admission.problem() != null || admission.orgName() != null
+          || admission.teamName() != null)) {
+        // Somebody may have been admitted, or added to the team, a moment ago: the history is read again before
+        // this computer says what approving takes. What it holds decides when the Team Service can't be asked.
+        try {
+          logs.sync(s.orgId());
+        } catch (RuntimeException e) {
+          // What this computer holds decides; the Team Service refuses an operation the newest history forbids.
+        }
+        admission = admission(s, who, address);
+      }
+      problem = admission.problem();
+    }
     return new Verified(who, pinned.deviceId(), address, pinned.certificateHash(),
-        relation != VerifiedIdentity.Relation.INTERNAL, pinned.newDevice(), problem);
+        relation != VerifiedIdentity.Relation.INTERNAL, pinned.newDevice(), problem, admission);
   }
 
   /**
@@ -771,7 +895,12 @@ public class Shares {
     } catch (ProblemException e) {
       return;
     }
-    String me = accounts.current().map(TeamAccounts.Account::accountId).orElse("");
+    if (!o.followed() || o.key().problem() != null) {
+      throw ProblemException.conflict("Check the company code first", "This computer hasn't verified the history of "
+          + (o.name().isEmpty() ? "this organization" : o.name()) + ", so it can't tell what you may share there. "
+          + "Open it under Teams, People.");
+    }
+    String me = accounts.current().map(a -> Organizations.memberId(a.accountKey())).orElse("");
     String access = o.access();
     String hostTeam = o.members().stream().filter(m -> me.equals(m.person().id())).findFirst()
         .map(Organizations.Member::hostTeam).orElse(null);

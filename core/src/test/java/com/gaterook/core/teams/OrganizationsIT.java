@@ -1,0 +1,241 @@
+package com.gaterook.core.teams;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.gaterook.core.platform.ProblemException;
+import com.gaterook.teams.protocol.OrgRecovery;
+import com.gaterook.teams.protocol.OrgState;
+import com.gaterook.testfixtures.TestCore;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Organizations administered from the app (docs/teams.md §6, §11): every change is an operation this computer signs,
+ * every view is read from the history this computer verified, and the Team Service adds nobody and promotes nobody.
+ */
+class OrganizationsIT {
+
+  private static Organizations.Member member(Organizations.Org org, String address) {
+    return org.members().stream().filter(m -> m.person().email().equals(address)).findFirst().orElseThrow();
+  }
+
+  @Test
+  void aCompanyIsMadeAndPeopleJoinThroughInvitationsAnAdminsComputerCompletes() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore admin = world.start("orgs-admin");
+        TestCore joiner = world.start("orgs-joiner")) {
+      world.joinOnSignIn = false;
+      world.signIn(admin, "alice");
+      Organizations alices = admin.bean(Organizations.class);
+      String alicesDevice = admin.bean(Teams.class).status().device().id();
+
+      // Alice makes a company with a recovery code. Her computer signs the genesis and is its only admin; the code
+      // is answered this once, and only its public key is anywhere.
+      Organizations.Created made = alices.create("Acme", "company", true);
+      Organizations.Org org = made.org();
+      assertThat(OrgRecovery.isCode(made.recoveryCode())).isTrue();
+      assertThat(org.followed()).isTrue();
+      assertThat(org.kind()).isEqualTo("company");
+      assertThat(org.role()).isEqualTo("admin");
+      assertThat(org.access()).isEqualTo("admin");
+      assertThat(org.key().companyCode()).matches("(\\d{5} ){4}\\d{5}");
+      assertThat(org.key().threshold()).isEqualTo(1);
+      assertThat(org.key().recovery()).isTrue();
+      assertThat(org.key().signsHere()).isTrue();
+      assertThat(org.key().namedHere()).isTrue();
+      assertThat(org.key().admins()).singleElement().satisfies(s -> {
+        assertThat(s.device()).isEqualTo(alicesDevice);
+        assertThat(s.address()).isEqualTo("alice@acme.test");
+        assertThat(s.thisComputer()).isTrue();
+      });
+      assertThat(org.sources()).singleElement().satisfies(s -> assertThat(s.domain()).isEqualTo("acme.test"));
+      assertThat(world.logs.state(org.id()).roots()).containsKey(OrgRecovery.signer(made.recoveryCode()).id());
+      assertThat(alices.list()).extracting(Organizations.Org::id).contains(org.id());
+
+      // She invites Bob. The invitation is a signed entry, and it waits.
+      alices.invite(org.id(), List.of("Bob@acme.test"), null);
+      assertThat(alices.get(org.id()).invitations()).singleElement().satisfies(w -> {
+        assertThat(w.address()).isEqualTo("bob@acme.test");
+        assertThat(w.external()).isFalse();
+        assertThat(w.invitedBy()).isEqualTo("alice@acme.test");
+      });
+
+      // A request that would go past the member limit is refused as a whole: an invitation holds a place, and none
+      // of a refused request is signed.
+      assertThatThrownBy(() -> alices.invite(org.id(), List.of("c1@acme.test", "c2@acme.test", "c3@acme.test",
+          "c4@acme.test"), null)).isInstanceOf(ProblemException.class).hasMessageContaining("as many members as it may");
+      assertThat(world.logs.state(org.id()).invitations()).hasSize(1);
+
+      // Bob's computer sees the invitation. Before he accepts, it shows who administers the company, from the root
+      // entries it checked itself, and the company code Alice can read to him.
+      world.signIn(joiner, "bob");
+      Organizations bobs = joiner.bean(Organizations.class);
+      String bobsDevice = joiner.bean(Teams.class).status().device().id();
+      Organizations.Invitation invitation = bobs.invitations().getFirst();
+      assertThat(invitation.org()).isEqualTo(org.id());
+      Organizations.FirstContact seen = bobs.firstContact(org.id());
+      assertThat(seen.companyCode()).isEqualTo(org.key().companyCode());
+      assertThat(seen.name()).isEqualTo("Acme");
+      assertThat(seen.admins()).singleElement().satisfies(a -> {
+        assertThat(a.address()).isEqualTo("alice@acme.test");
+        assertThat(a.organization()).isEqualTo("acme.test");
+        assertThat(a.verified()).as("Alice's certificate verifies with the identity provider's keys").isTrue();
+      });
+      assertThat(bobs.get(org.id()).followed()).isFalse();
+
+      // Accepting names the first entry he was shown: another one is refused and pins nothing.
+      assertThatThrownBy(() -> bobs.accept(invitation.id(), org.id(), "A".repeat(43)))
+          .isInstanceOf(ProblemException.class).hasMessageContaining("another company code");
+      assertThat(joiner.bean(com.gaterook.core.teams.internal.OrgLogs.class).pinned(org.id())).isFalse();
+
+      // He accepts on this computer. Nobody is a member by the service's word: an admin's computer verifies his
+      // certificate for the invited address and signs the member.add that names the computer he asked from.
+      bobs.accept(invitation.id(), org.id(), seen.genesis());
+      TestCore.await(() -> world.logs.state(org.id()).member("test:bob"), "Alice's computer admits Bob");
+      OrgState state = world.logs.state(org.id());
+      assertThat(state.members().get("test:bob").device()).isEqualTo(bobsDevice);
+      assertThat(state.members().get("test:bob").how()).isEqualTo("invite");
+      assertThat(state.invitations()).isEmpty();
+      // Bob's computer reads the history it pinned and finds himself in it, as a client.
+      TestCore.await(() -> bobs.get(org.id()).followed() && "member".equals(bobs.get(org.id()).role()),
+          "Bob's computer verifies the company's history");
+      Organizations.Org asBob = bobs.get(org.id());
+      assertThat(asBob.access()).isEqualTo("client");
+      assertThat(asBob.key().signsHere()).isFalse();
+      assertThat(asBob.key().namedHere()).isTrue();
+      assertThat(asBob.key().companyCode()).isEqualTo(org.key().companyCode());
+
+      // Teams, by signed operations; a plain member signs none of them.
+      Organizations.Team team = alices.createTeam(org.id(), "Platform");
+      alices.setTeamMember(org.id(), team.id(), member(alices.get(org.id()), "bob@acme.test").person().id(),
+          "member");
+      assertThatThrownBy(() -> bobs.createTeam(org.id(), "Shadow")).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("admin");
+      TestCore.await(() -> bobs.get(org.id()).teams().size() == 1, "Bob's computer hears of the team");
+      assertThat(bobs.get(org.id()).teams().getFirst().role()).isEqualTo("member");
+      // Bob leaves the team from his own computer, which the history names as his.
+      bobs.removeTeamMember(org.id(), team.id(), member(bobs.get(org.id()), "bob@acme.test").person().id());
+      assertThat(world.logs.state(org.id()).teamRole(team.id(), "test:bob")).isNull();
+
+      // The history says in order what happened and who signed it.
+      TestCore.await(() -> "team.remove".equals(alices.history(org.id()).getFirst().op()),
+          "Alice's computer to read what Bob's signed");
+      List<Organizations.HistoryEntry> history = alices.history(org.id());
+      assertThat(history.getLast().op()).isEqualTo("org.create");
+      assertThat(history.getFirst().op()).isEqualTo("team.remove");
+      assertThat(history.getFirst().signedBy()).containsExactly("bob@acme.test");
+      assertThat(history).extracting(Organizations.HistoryEntry::op).contains("member.invite", "member.add",
+          "team.create", "team.add");
+
+      // An invitation that waits is withdrawn; Bob leaves the company by himself; and nobody is left but Alice.
+      alices.invite(org.id(), List.of("carol@acme.test"), null);
+      String waiting = alices.get(org.id()).invitations().getFirst().id();
+      alices.uninvite(org.id(), waiting);
+      assertThat(alices.get(org.id()).invitations()).isEmpty();
+      bobs.leave(org.id());
+      assertThat(world.logs.state(org.id()).members()).containsOnlyKeys("test:alice");
+    }
+  }
+
+  @Test
+  void adminsAreTheRootSetAndChangesOfItWaitForEnoughOfThem() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore first = world.start("orgs-root-a");
+        TestCore second = world.start("orgs-root-b")) {
+      world.joinOnSignIn = false;
+      world.signIn(first, "alice");
+      Organizations alices = first.bean(Organizations.class);
+      Organizations.Created made = alices.create("Acme", "company", true);
+      String org = made.org().id();
+      alices.invite(org, List.of("bob@acme.test"), null);
+      world.signIn(second, "bob");
+      Organizations bobs = second.bean(Organizations.class);
+      String bobsDevice = second.bean(Teams.class).status().device().id();
+      bobs.accept(bobs.invitations().getFirst().id(), org, bobs.firstContact(org).genesis());
+      TestCore.await(() -> world.logs.state(org).member("test:bob"), "Bob is admitted");
+
+      // Alice makes Bob an admin: her computer verifies the certificate of the computer the history names as his,
+      // and that computer joins the root set.
+      String bob = member(alices.get(org), "bob@acme.test").person().id();
+      assertThat(alices.setRole(org, bob, "admin")).as("with a threshold of one the change is made").isNull();
+      OrgState state = world.logs.state(org);
+      assertThat(state.admins()).containsExactly("test:alice", "test:bob");
+      assertThat(state.roots().get(bobsDevice).certificate()).isEqualTo(world.enrollHash(bobsDevice));
+      TestCore.await(() -> "admin".equals(bobs.get(org).role()), "Bob's computer sees that he administers");
+      assertThat(bobs.get(org).key().signsHere()).isTrue();
+
+      // Two admins now sign a change of the admins: one signature waits as a proposal for the other.
+      assertThat(alices.setThreshold(org, 2)).isNull();
+      String carolInvite = "carol@acme.test";
+      alices.invite(org, List.of(carolInvite), null);
+      Organizations.Proposal proposed = alices.setThreshold(org, 1);
+      assertThat(proposed.state()).isEqualTo("open");
+      assertThat(proposed.needed()).isEqualTo(2);
+      assertThat(proposed.signedHere()).isTrue();
+      assertThat(world.logs.state(org).k()).isEqualTo(2);
+      TestCore.await(() -> !bobs.proposals(org).isEmpty(), "Bob's computer sees the proposal");
+      Organizations.Proposal waiting = bobs.proposals(org).getFirst();
+      assertThat(waiting.signedHere()).isFalse();
+      assertThat(waiting.op()).isEqualTo("root.change");
+      // It waits for Bob among what waits for him, in words; for Alice, who signed it, nothing waits.
+      TeamInbox.Inbox bobsInbox = second.bean(TeamInbox.class).inbox(true);
+      assertThat(bobsInbox.proposals()).singleElement().satisfies(p -> {
+        assertThat(p.id()).isEqualTo(waiting.id());
+        assertThat(p.orgName()).isEqualTo("Acme");
+        assertThat(p.by()).isEqualTo("alice@acme.test");
+        assertThat(p.words()).isEqualTo("make changes to the admins need 1");
+      });
+      assertThat(bobsInbox.count()).isEqualTo(1);
+      assertThat(first.bean(TeamInbox.class).inbox(true).proposals()).isEmpty();
+      Organizations.Proposal signed = bobs.signProposal(org, waiting.id());
+      assertThat(signed.state()).isEqualTo("appended");
+      assertThat(world.logs.state(org).k()).isEqualTo(1);
+      assertThat(second.bean(TeamInbox.class).inbox(true).proposals()).isEmpty();
+
+      // Bob's computer is removed from his account: the history still names it, and the Company key says so until
+      // an admin takes it out.
+      assertThat(alices.get(org).key().admins()).noneMatch(Organizations.Signer::removed);
+      world.logs.removedDevices.add(bobsDevice);
+      assertThat(alices.get(org).key().admins()).filteredOn(Organizations.Signer::removed)
+          .extracting(Organizations.Signer::device).containsExactly(bobsDevice);
+      world.logs.removedDevices.clear();
+
+      // Bob stops being an admin: his computer leaves the root set and he is a client again.
+      alices.setRole(org, bob, "member");
+      assertThat(world.logs.state(org).admins()).containsExactly("test:alice");
+
+      // The recovery code restores an admin: typed on Bob's computer, it signs that computer into the root set.
+      assertThatThrownBy(() -> bobs.recover(org, OrgRecovery.newCode(world.random)))
+          .isInstanceOf(ProblemException.class).hasMessageContaining("isn't the recovery code");
+      assertThat(bobs.recover(org, made.recoveryCode().toLowerCase())).isNull();
+      assertThat(world.logs.state(org).admins()).containsExactly("test:alice", "test:bob");
+      // Replacing the code: the old key leaves the root set with the change that adds the new one.
+      Organizations.Created replaced = alices.replaceRecovery(org);
+      assertThat(replaced.recoveryCode()).isNotEqualTo(made.recoveryCode());
+      assertThat(world.logs.state(org).recovery().orElseThrow().id())
+          .isEqualTo(OrgRecovery.signer(replaced.recoveryCode()).id());
+      assertThatThrownBy(() -> bobs.recover(org, made.recoveryCode())).isInstanceOf(ProblemException.class);
+
+      // Who administers is read from the root entries, which the service hands out in pages: the genesis and six
+      // changes of the admins here, two a page.
+      world.logs.rootPage = 2;
+      Organizations.FirstContact seen = bobs.firstContact(org);
+      assertThat(seen.admins()).extracting(Organizations.FirstContact.Admin::address)
+          .containsExactlyInAnyOrder("alice@acme.test", "bob@acme.test");
+      assertThat(seen.threshold()).isEqualTo(1);
+      assertThat(seen.recovery()).isTrue();
+      assertThat(seen.companyCode()).isEqualTo(alices.get(org).key().companyCode());
+
+      // Alice removes Bob. His computer can't read the history any more, so it never sees the entry that removed
+      // him; that the Team Service doesn't serve him as a member is enough for it to say he no longer is one.
+      alices.setRole(org, bob, "member");
+      alices.removeMember(org, bob);
+      assertThat(world.logs.state(org).member("test:bob")).isFalse();
+      assertThat(bobs.get(org).role()).isNull();
+      assertThat(bobs.get(org).access()).isNull();
+
+      // Deleting the organization is a root operation too.
+      assertThat(alices.delete(org)).isNull();
+      assertThat(world.logs.state(org).deleted()).isTrue();
+    }
+  }
+}

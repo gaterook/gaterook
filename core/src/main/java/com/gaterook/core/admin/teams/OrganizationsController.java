@@ -12,33 +12,41 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
 
 /**
- * Companies and groups, administered in the app (docs/teams.md §6, §13): the person's organizations, their members,
- * roles, invitations and join requests, the domains and tenants bound to a company, teams and their members, policy
- * and the audit log. The Team Service checks the person's role for every change; a change of a versioned object
- * names the version the person saw ({@code If-Match}).
+ * Companies and groups, administered in the app (docs/teams.md §6, §13): the person's organizations as this computer
+ * verified them, their members, invitations and join requests, the domains and tenants bound to a company, teams and
+ * their members, policy, the organization's history and the audit log. Every change is an operation this computer
+ * signs.
+ *
+ * <p>What gives someone access, or widens it, is Electron main's alone ({@code /internal/teams/actions}): creating an
+ * organization, inviting and admitting people, making someone a host, and everything about the admins (who they are,
+ * how many sign, the recovery code, deleting the organization). The page narrows: it removes members, withdraws
+ * invitations, denies requests and leaves.
  */
 @RestController
 @RegisterReflectionForBinding({Organizations.Org.class, Organizations.Person.class, Organizations.Member.class,
     Organizations.Source.class, Organizations.Team.class, Organizations.TeamMember.class,
     Organizations.Invitation.class, Organizations.JoinRequest.class, Organizations.AuditEvent.class,
-    Organizations.AuditPage.class, OrganizationsController.NewOrg.class, OrganizationsController.OrgChange.class,
-    OrganizationsController.Invite.class, OrganizationsController.Role.class, OrganizationsController.Name.class,
-    OrganizationsController.Decision.class})
+    Organizations.AuditPage.class, Organizations.Key.class, Organizations.Signer.class,
+    Organizations.Waiting.class, Organizations.FirstContact.class, Organizations.FirstContact.Admin.class,
+    Organizations.Proposal.class, Organizations.HistoryEntry.class, Organizations.Created.class,
+    OrganizationsController.OrgChange.class, OrganizationsController.Pin.class,
+    OrganizationsController.Acceptance.class, OrganizationsController.Role.class,
+    OrganizationsController.Name.class, OrganizationsController.Decision.class})
 class OrganizationsController {
 
-  /** {@code kind}: {@code company} or {@code group}. */
-  record NewOrg(String name, String kind) {}
+  /** {@code admissionHosts}: {@code none} or {@code internal}. */
+  record OrgChange(String name, Boolean allowExternal, String admissionHosts) {}
 
-  /** {@code version}: the version the person saw, here or as {@code If-Match}. */
-  record OrgChange(String name, Boolean allowExternal, String version) {}
+  /** {@code genesis}: what the first-contact view showed. */
+  record Pin(String genesis) {}
 
-  record Invite(List<String> addresses, String role) {}
+  /** Accepting an invitation to {@code org} after looking at it: {@code genesis} is what was shown. */
+  record Acceptance(String org, String genesis) {}
 
   record Role(String role) {}
 
@@ -57,29 +65,27 @@ class OrganizationsController {
     return orgs.list();
   }
 
-  @PostMapping("/api/orgs")
-  ResponseEntity<Organizations.Org> create(@RequestBody NewOrg request) {
-    return ResponseEntity.status(HttpStatus.CREATED).body(orgs.create(request == null ? null : request.name(),
-        request == null ? null : request.kind()));
-  }
-
   @GetMapping("/api/orgs/{org}")
   Organizations.Org get(@PathVariable String org) {
     return orgs.get(org);
   }
 
-  @PatchMapping("/api/orgs/{org}")
-  Organizations.Org update(@PathVariable String org, @RequestBody OrgChange request,
-      @RequestHeader(value = "If-Match", required = false) String version) {
-    String seen = version != null ? unquote(version) : request == null ? null : request.version();
-    return orgs.update(org, request == null ? null : request.name(), request == null ? null
-        : request.allowExternal(), seen);
+  /** Who administers the organization and its company code, before this computer follows it. */
+  @GetMapping("/api/orgs/{org}/first-contact")
+  Organizations.FirstContact firstContact(@PathVariable String org) {
+    return orgs.firstContact(org);
   }
 
-  @DeleteMapping("/api/orgs/{org}")
-  ResponseEntity<Void> delete(@PathVariable String org) {
-    orgs.delete(org);
-    return ResponseEntity.noContent().build();
+  /** This computer follows the organization the person looked at. */
+  @PostMapping("/api/orgs/{org}/follow")
+  Organizations.Org follow(@PathVariable String org, @RequestBody Pin request) {
+    return orgs.follow(org, request == null ? null : request.genesis());
+  }
+
+  @PatchMapping("/api/orgs/{org}")
+  Organizations.Org update(@PathVariable String org, @RequestBody OrgChange request) {
+    return orgs.update(org, request == null ? null : request.name(), request == null ? null
+        : request.allowExternal(), request == null ? null : request.admissionHosts());
   }
 
   /** Binds the signed-in person's own domain or tenant to the company. */
@@ -94,20 +100,16 @@ class OrganizationsController {
     return ResponseEntity.noContent().build();
   }
 
-  @PostMapping("/api/orgs/{org}/invitations")
-  ResponseEntity<Void> invite(@PathVariable String org, @RequestBody Invite request) {
-    orgs.invite(org, request == null ? null : request.addresses(), request == null ? null : request.role());
-    return ResponseEntity.status(HttpStatus.CREATED).build();
+  /** Withdraws an invitation that waits. */
+  @DeleteMapping("/api/orgs/{org}/invitations/{invitation}")
+  ResponseEntity<Void> uninvite(@PathVariable String org, @PathVariable String invitation) {
+    orgs.uninvite(org, invitation);
+    return ResponseEntity.noContent().build();
   }
 
-  @PatchMapping("/api/orgs/{org}/members/{account}")
-  Organizations.Member setRole(@PathVariable String org, @PathVariable String account, @RequestBody Role request) {
-    return orgs.setRole(org, account, request == null ? null : request.role());
-  }
-
-  @DeleteMapping("/api/orgs/{org}/members/{account}")
-  ResponseEntity<Void> removeMember(@PathVariable String org, @PathVariable String account) {
-    orgs.removeMember(org, account);
+  @DeleteMapping("/api/orgs/{org}/members/{member}")
+  ResponseEntity<Void> removeMember(@PathVariable String org, @PathVariable String member) {
+    orgs.removeMember(org, member);
     return ResponseEntity.noContent().build();
   }
 
@@ -128,9 +130,14 @@ class OrganizationsController {
     return orgs.joinRequests(org);
   }
 
+  /** Denies a request to join; admitting someone is a confirmed action. */
   @PostMapping("/api/org-join-requests/{id}/decision")
   ResponseEntity<Void> decide(@PathVariable String id, @RequestBody Decision request) {
-    orgs.decide(id, request != null && Boolean.TRUE.equals(request.approve()));
+    if (request != null && Boolean.TRUE.equals(request.approve())) {
+      throw com.gaterook.core.platform.ProblemException.conflict("Confirm in the app", "Admitting someone is "
+          + "confirmed in the GateRook app.");
+    }
+    orgs.deny(id);
     return ResponseEntity.noContent().build();
   }
 
@@ -140,8 +147,8 @@ class OrganizationsController {
   }
 
   @PostMapping("/api/org-invitations/{id}/acceptance")
-  Organizations.Org accept(@PathVariable String id) {
-    return orgs.accept(id);
+  Organizations.Org accept(@PathVariable String id, @RequestBody Acceptance request) {
+    return orgs.accept(id, request == null ? null : request.org(), request == null ? null : request.genesis());
   }
 
   @PostMapping("/api/org-invitations/{id}/decline")
@@ -158,26 +165,26 @@ class OrganizationsController {
 
   @PatchMapping("/api/orgs/{org}/teams/{team}")
   Organizations.Team renameTeam(@PathVariable String org, @PathVariable String team, @RequestBody Name request) {
-    return orgs.renameTeam(team, request == null ? null : request.name());
+    return orgs.renameTeam(org, team, request == null ? null : request.name());
   }
 
   @DeleteMapping("/api/orgs/{org}/teams/{team}")
   ResponseEntity<Void> deleteTeam(@PathVariable String org, @PathVariable String team) {
-    orgs.deleteTeam(team);
+    orgs.deleteTeam(org, team);
     return ResponseEntity.noContent().build();
   }
 
-  @PutMapping("/api/orgs/{org}/teams/{team}/members/{account}")
+  @PutMapping("/api/orgs/{org}/teams/{team}/members/{member}")
   ResponseEntity<Void> setTeamMember(@PathVariable String org, @PathVariable String team,
-      @PathVariable String account, @RequestBody(required = false) Role request) {
-    orgs.setTeamMember(team, account, request == null ? null : request.role());
+      @PathVariable String member, @RequestBody(required = false) Role request) {
+    orgs.setTeamMember(org, team, member, request == null ? null : request.role());
     return ResponseEntity.noContent().build();
   }
 
-  @DeleteMapping("/api/orgs/{org}/teams/{team}/members/{account}")
+  @DeleteMapping("/api/orgs/{org}/teams/{team}/members/{member}")
   ResponseEntity<Void> removeTeamMember(@PathVariable String org, @PathVariable String team,
-      @PathVariable String account) {
-    orgs.removeTeamMember(team, account);
+      @PathVariable String member) {
+    orgs.removeTeamMember(org, team, member);
     return ResponseEntity.noContent().build();
   }
 
@@ -187,9 +194,8 @@ class OrganizationsController {
   }
 
   @PutMapping("/api/orgs/{org}/policy")
-  JsonNode setPolicy(@PathVariable String org, @RequestBody JsonNode policy,
-      @RequestHeader(value = "If-Match", required = false) String version) {
-    return orgs.setPolicy(org, policy, unquote(version));
+  JsonNode setPolicy(@PathVariable String org, @RequestBody JsonNode policy) {
+    return orgs.setPolicy(org, policy);
   }
 
   @GetMapping("/api/orgs/{org}/teams/{team}/policy")
@@ -198,21 +204,30 @@ class OrganizationsController {
   }
 
   @PutMapping("/api/orgs/{org}/teams/{team}/policy")
-  JsonNode setTeamPolicy(@PathVariable String org, @PathVariable String team, @RequestBody JsonNode policy,
-      @RequestHeader(value = "If-Match", required = false) String version) {
-    return orgs.setTeamPolicy(team, policy, unquote(version));
+  JsonNode setTeamPolicy(@PathVariable String org, @PathVariable String team, @RequestBody JsonNode policy) {
+    return orgs.setTeamPolicy(org, team, policy);
+  }
+
+  /** The organization's history as this computer verified it, newest first. */
+  @GetMapping("/api/orgs/{org}/history")
+  List<Organizations.HistoryEntry> history(@PathVariable String org) {
+    return orgs.history(org);
+  }
+
+  /** The root operations that wait for more admins. */
+  @GetMapping("/api/orgs/{org}/proposals")
+  List<Organizations.Proposal> proposals(@PathVariable String org) {
+    return orgs.proposals(org);
+  }
+
+  @DeleteMapping("/api/orgs/{org}/proposals/{proposal}")
+  ResponseEntity<Void> withdrawProposal(@PathVariable String org, @PathVariable String proposal) {
+    orgs.withdrawProposal(org, proposal);
+    return ResponseEntity.noContent().build();
   }
 
   @GetMapping("/api/orgs/{org}/audit")
   Organizations.AuditPage audit(@PathVariable String org, @RequestParam(required = false) String after) {
     return orgs.audit(org, after);
-  }
-
-  private static String unquote(String etag) {
-    if (etag == null) {
-      return null;
-    }
-    String t = etag.strip();
-    return t.length() >= 2 && t.startsWith("\"") && t.endsWith("\"") ? t.substring(1, t.length() - 1) : t;
   }
 }

@@ -159,7 +159,7 @@ class PeerEndpointIT {
           .contains("alice_sql_query");
 
       // Not to teammates, not into a file, not through the tunnel.
-      assertThatThrownBy(() -> bob.bean(Shares.class).create("my-dev", TeamWorld.ORG, null, "Mine now", "remote",
+      assertThatThrownBy(() -> bob.bean(Shares.class).create("my-dev", world.org, null, "Mine now", "remote",
           List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(added.connection(),
               "alice_sql_query", "READ_ONLY")), "anytime", "confirm", "host", null))
           .isInstanceOf(ProblemException.class).hasMessageContaining("not to pass on");
@@ -445,16 +445,16 @@ class PeerEndpointIT {
           + "\"description\":\"Runs a read.\",\"inputSchema\":{\"type\":\"object\"},\"annotations\":"
           + "{\"readOnlyHint\":true,\"destructiveHint\":false}}]}";
 
-      answer.set(catalog(alice, share, 1, body, body));
+      answer.set(catalog(world.org, alice, share, 1, body, body));
       assertThat(sessions.refresh(grant, Duration.ofSeconds(10))).as("what the host's device signed").isTrue();
       long held = bob.jdbc().queryForObject("select count(*) from team_catalog", Long.class);
       assertThat(held).isEqualTo(1);
       String hash = bob.jdbc().queryForObject("select hash from team_catalog", String.class);
 
       // Another body than the statement names; another device's signature; another share; an older version.
-      for (ObjectNode bad : List.of(catalog(alice, share, 1, body, body.replace("Runs a read", "Runs anything")),
-          catalog(mallory, share, 1, body, body), catalog(alice, "sh_other00000000000000001", 1, body, body),
-          catalog(alice, share, 0, body.replace("\"version\":1", "\"version\":0"),
+      for (ObjectNode bad : List.of(catalog(world.org, alice, share, 1, body, body.replace("Runs a read", "Runs anything")),
+          catalog(world.org, mallory, share, 1, body, body), catalog(world.org, alice, "sh_other00000000000000001", 1, body, body),
+          catalog(world.org, alice, share, 0, body.replace("\"version\":1", "\"version\":0"),
               body.replace("\"version\":1", "\"version\":0")))) {
         sessions.close(grant, "test");
         answer.set(bad);
@@ -467,10 +467,10 @@ class PeerEndpointIT {
       // A newer version replaces it; the older one never comes back.
       String newer = body.replace("\"version\":1", "\"version\":2");
       sessions.close(grant, "test");
-      answer.set(catalog(alice, share, 2, newer, newer));
+      answer.set(catalog(world.org, alice, share, 2, newer, newer));
       assertThat(sessions.refresh(grant, Duration.ofSeconds(10))).isTrue();
       sessions.close(grant, "test");
-      answer.set(catalog(alice, share, 1, body, body));
+      answer.set(catalog(world.org, alice, share, 1, body, body));
       assertThatThrownBy(() -> sessions.refresh(grant, Duration.ofSeconds(10))).isInstanceOf(PeerUnavailable.class);
       assertThat(bob.jdbc().queryForObject("select share_version from team_catalog", Long.class)).isEqualTo(2);
 
@@ -488,10 +488,11 @@ class PeerEndpointIT {
   }
 
   /** A host's answer to {@code catalog.get}: {@code signed} is the body the statement names, {@code sent} the one sent. */
-  private static ObjectNode catalog(DeviceKey key, String share, long version, String signed, String sent) {
+  private static ObjectNode catalog(String org, DeviceKey key, String share, long version, String signed,
+      String sent) {
     String hash = B64.encode(Hashes.sha256(signed.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     ObjectNode statement = TeamsJson.object().put("share", share).put("version", version).put("hash", hash);
-    String jws = Statements.sign(key, Statements.Type.CATALOG, TeamWorld.ORG, null, statement,
+    String jws = Statements.sign(key, Statements.Type.CATALOG, org, null, statement,
         java.time.Instant.now(), new java.security.SecureRandom()).jws();
     return TeamsJson.object().put("t", "catalog").put("version", version).put("hash", hash)
         .put("body", B64.encode(sent.getBytes(java.nio.charset.StandardCharsets.UTF_8))).put("statement", jws);
@@ -500,7 +501,7 @@ class PeerEndpointIT {
   // ── Helpers ────────────────────────────────────────────────────────────────────────────────────────────────
 
   /** Alice shares stage-share with bob, bob accepts, alice approves, bob takes the grant; returns its id. */
-  private static String shared(TeamWorld world, TestCore host, TestCore bob, String approvals) throws Exception {
+  static String shared(TeamWorld world, TestCore host, TestCore bob, String approvals) throws Exception {
     world.signIn(host, "alice");
     TeamFixtures.endpoint(host, "stage-share", "stage-db");
     Shares.Share share = TeamFixtures.share(host, "stage-share", "stage-db", "Stage analytics", "bob@acme.test",
@@ -561,7 +562,7 @@ class PeerEndpointIT {
     }
   }
 
-  private static PlaygroundService.CallResult call(TestCore core, String slug, String tool, String hostConnection,
+  static PlaygroundService.CallResult call(TestCore core, String slug, String tool, String hostConnection,
       String sql) {
     ObjectNode args = TeamsJson.object().put("host_connection", hostConnection).put("sql", sql);
     return core.bean(PlaygroundService.class).call(slug, tool, args, PlaygroundService.LEGACY);

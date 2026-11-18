@@ -18,8 +18,10 @@ import org.springframework.stereotype.Service;
 /**
  * What waits for the signed-in person's decision (docs/teams.md §6): teammates asking for a share, teammates asking
  * to use an "ask me each time" share now, shares offered to the person, invitations to organizations, people asking
- * to join an organization the person administers, and admins asking this computer to be a proxy. One answer for the Teams page and for the
- * sidebar's counter, kept for a few seconds so that a page and a counter asking together read the Team Service once.
+ * to join an organization the person administers, admins asking this computer to be a host, and changes of an
+ * organization's admins that another admin proposed and this computer can sign. One answer for the Teams page and
+ * for the sidebar's counter, kept for a few seconds so that a page and a counter asking together read the Team
+ * Service once.
  */
 @Service
 public class TeamInbox {
@@ -32,6 +34,12 @@ public class TeamInbox {
       String teamName) {}
 
   /**
+   * A change of an organization's admins that waits for this computer's signature (docs/teams.md §11): who proposed
+   * it, by the address the organization's history holds for them, and what it does, in words.
+   */
+  public record Proposed(String id, String org, String orgName, String by, String words, Instant expiresAt) {}
+
+  /**
    * Everything that waits.
    *
    * @param requests requests to shares; one with a {@code problem} can only be declined
@@ -42,12 +50,12 @@ public class TeamInbox {
    */
   public record Inbox(List<Shares.Request> requests, List<Shares.WindowRequest> windows,
       List<ReceivedShares.Offer> offers, List<Organizations.Invitation> invitations, List<Join> joins,
-      List<ProxyAsk> proxies, int count, boolean complete) {}
+      List<ProxyAsk> proxies, List<Proposed> proposals, int count, boolean complete) {}
 
   private static final Logger log = LoggerFactory.getLogger(TeamInbox.class);
   private static final Duration KEPT = Duration.ofSeconds(15);
-  private static final Inbox EMPTY = new Inbox(List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), 0,
-      true);
+  private static final Inbox EMPTY = new Inbox(List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
+      List.of(), 0, true);
 
   private record Kept(String device, Instant at, Inbox inbox) {}
 
@@ -135,7 +143,7 @@ public class TeamInbox {
     Kept k = kept;
     Inbox last = k != null && k.device().equals(device) ? k.inbox() : EMPTY;
     return new Inbox(last.requests(), last.windows(), last.offers(), last.invitations(), last.joins(),
-        last.proxies(), last.count(), false);
+        last.proxies(), last.proposals(), last.count(), false);
   }
 
   private Inbox read() {
@@ -146,6 +154,7 @@ public class TeamInbox {
     List<ReceivedShares.Offer> offers = List.of();
     List<Join> joins = new ArrayList<>();
     List<ProxyAsk> asks = new ArrayList<>();
+    List<Proposed> proposed = new ArrayList<>();
     Instant now = clock.instant();
     try {
       windows = shares.windowRequests();
@@ -191,6 +200,19 @@ public class TeamInbox {
             complete = false;
           }
         }
+        // A change of the admins waits only where several of them sign, and only for a computer that is one's.
+        if (o.key() != null && o.key().problem() == null && o.key().signsHere() && o.key().threshold() > 1) {
+          try {
+            for (Organizations.Proposal p : orgs.proposals(o.id())) {
+              if ("open".equals(p.state()) && !p.signedHere()) {
+                proposed.add(new Proposed(p.id(), o.id(), o.name(), Organizations.proposer(o, p),
+                    Organizations.words(o, p), p.expiresAt()));
+              }
+            }
+          } catch (ProblemException e) {
+            complete = false;
+          }
+        }
         try {
           Proxies.Designation d = proxies.designation(o.id());
           // A request whose sender no identity provider vouches an address for can't be accepted: nothing to decide.
@@ -208,8 +230,8 @@ public class TeamInbox {
     }
     int count = (int) requests.stream().filter(r -> r.problem() == null).count() + windows.size()
         + (int) offers.stream().filter(o -> o.problem() == null).count() + invitations.size() + joins.size()
-        + asks.size();
+        + asks.size() + proposed.size();
     return new Inbox(List.copyOf(requests), List.copyOf(windows), List.copyOf(offers), List.copyOf(invitations),
-        List.copyOf(joins), List.copyOf(asks), count, complete);
+        List.copyOf(joins), List.copyOf(asks), List.copyOf(proposed), count, complete);
   }
 }

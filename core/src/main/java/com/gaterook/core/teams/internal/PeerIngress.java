@@ -155,6 +155,8 @@ public class PeerIngress {
             + "allow access through their GateRook. Try again once access is allowed.");
         case SHARE_UNAVAILABLE -> error(id, "share-unavailable", "“" + title + "” isn't available right now.");
         case RECONFIRM_NEEDED -> error(id, "reconfirm-needed", "Confirm who you are again in GateRook Teams.");
+        case ORG_UNVERIFIED -> error(id, "org-unverified", "The host can't verify the organization's history "
+            + "right now, so it serves nothing of it. Try again later.");
       };
     }
     GrantGate.Open open = decision.open();

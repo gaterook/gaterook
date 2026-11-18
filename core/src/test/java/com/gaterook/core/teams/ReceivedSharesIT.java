@@ -158,7 +158,7 @@ class ReceivedSharesIT {
       // Signed by a device the person never saw.
       DeviceKey mallory = DeviceKey.generate(world.random);
       world.enroll(mallory, "mallory");
-      world.approvals.put("gr_forged0000000000000001", approval(mallory, share.id(), requestId, "gr_forged0000000000000001",
+      world.approvals.put("gr_forged0000000000000001", approval(world.org, mallory, share.id(), requestId, "gr_forged0000000000000001",
           bobDevice, "test:bob", "bob@acme.test", b -> { }));
       assertThat(received.sync()).isZero();
       assertThat(received.list().get(0).state()).isEqualTo("waiting");
@@ -166,25 +166,25 @@ class ReceivedSharesIT {
       world.approvals.clear();
 
       // Signed by the host, for a request nobody here made.
-      world.approvals.put("gr_forged0000000000000002", approval(alice, share.id(), "req_notmine00001",
+      world.approvals.put("gr_forged0000000000000002", approval(world.org, alice, share.id(), "req_notmine00001",
           "gr_forged0000000000000002", bobDevice, "test:bob", "bob@acme.test", b -> { }));
       assertThat(received.sync()).isZero();
       world.approvals.clear();
 
       // Signed by the host for this request, but for another person, with something added, or for another share.
-      world.approvals.put("gr_forged0000000000000003", approval(alice, share.id(), requestId,
+      world.approvals.put("gr_forged0000000000000003", approval(world.org, alice, share.id(), requestId,
           "gr_forged0000000000000003", bobDevice, "test:carol", "bob@acme.test", b -> { }));
       assertThat(received.sync()).isZero();
       world.approvals.clear();
-      world.approvals.put("gr_forged0000000000000004", approval(alice, share.id(), requestId,
+      world.approvals.put("gr_forged0000000000000004", approval(world.org, alice, share.id(), requestId,
           "gr_forged0000000000000004", bobDevice, "test:bob", "bob@acme.test", b -> b.put("extra", "x")));
       assertThat(received.sync()).isZero();
       world.approvals.clear();
-      world.approvals.put("gr_forged0000000000000005", approval(alice, "sh_other00000000000000001", requestId,
+      world.approvals.put("gr_forged0000000000000005", approval(world.org, alice, "sh_other00000000000000001", requestId,
           "gr_forged0000000000000005", bobDevice, "test:bob", "bob@acme.test", b -> { }));
       assertThat(received.sync()).isZero();
       world.approvals.clear();
-      world.approvals.put("gr_forged0000000000000006", approval(alice, share.id(), requestId,
+      world.approvals.put("gr_forged0000000000000006", approval(world.org, alice, share.id(), requestId,
           "gr_forged0000000000000006", bobDevice, "test:bob", "bob@acme.test",
           b -> ((ObjectNode) b.get("terms")).put("approvals", "nobody")));
       assertThat(received.sync()).isZero();
@@ -243,6 +243,40 @@ class ReceivedSharesIT {
   }
 
   @Test
+  void anOfferOfSomebodyWhoMayNotShareInTheOrganizationCanOnlyBeDeclined() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("recv-role-host");
+        TestCore bob = world.start("recv-role-bob")) {
+      world.silent = true;
+      world.signIn(host, "alice");
+      TeamFixtures.endpoint(host, "stage-share", "stage-db");
+      TeamFixtures.share(host, "stage-share", "stage-db", "Stage analytics", "bob@acme.test", "host");
+      world.signIn(bob, "bob");
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+      com.gaterook.core.teams.internal.OrgLogs logs = bob.bean(com.gaterook.core.teams.internal.OrgLogs.class);
+      logs.sync(world.org);
+      assertThat(received.offers()).singleElement().satisfies(o -> assertThat(o.problem()).isNull());
+
+      // Alice stops being an admin after she offered it. Bob's computer reads that in the organization's history:
+      // what a client offers can only be declined, whatever the Team Service still lists.
+      world.makeClient("alice");
+      logs.sync(world.org);
+      ReceivedShares.Offer offer = received.offers().getFirst();
+      assertThat(offer.problem()).contains("alice@acme.test isn't an admin or a host of Acme")
+          .contains("can only be declined");
+      assertThatThrownBy(() -> received.accept(offer.invitation(), offer.device(), offer.offer(),
+          offer.certificate())).isInstanceOf(ProblemException.class);
+      assertThat(bob.jdbc().queryForObject("select count(*) from team_pin", Integer.class))
+          .as("nobody is pinned for an offer that can't be accepted").isZero();
+
+      // An admin again, her offer is one to accept.
+      world.logs.makeAdmin(world.org, com.gaterook.teams.protocol.OrgSigner.of(world.rootKey), "alice",
+          host.bean(Teams.class).status().device().id());
+      logs.sync(world.org);
+      assertThat(received.offers().getFirst().problem()).isNull();
+    }
+  }
+
+  @Test
   void anOfferThatDoesntVerifyIsShownAsSuch() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore host = world.start("recv-bad-host");
         TestCore bob = world.start("recv-bad-bob")) {
@@ -274,17 +308,19 @@ class ReceivedSharesIT {
           .put("title", "Free money").put("access", "anytime").put("updates", "confirm").put("approvals", "host")
           .put("expiresAt", Instant.now().plusSeconds(3600).getEpochSecond());
       body.putArray("invitees").addObject().put("address", "bob@acme.test").put("external", false);
-      world.offers.put(share.id(), Statements.sign(mallory, Statements.Type.OFFER, TeamWorld.ORG, null, body,
+      world.offers.put(share.id(), Statements.sign(mallory, Statements.Type.OFFER, world.org, null, body,
           Instant.now(), world.random).jws());
       ReceivedShares.Offer forged = received.offers().get(0);
-      assertThat(forged.problem()).as("mallory@acme.test is who really signed it, and is shown as that").isNull();
-      assertThat(forged.host()).isEqualTo("mallory@acme.test");
+      assertThat(forged.host()).as("mallory@acme.test is who really signed it, and is shown as that")
+          .isEqualTo("mallory@acme.test");
       assertThat(forged.device()).isEqualTo(mallory.id());
+      // And she is no admin and no host of the organization: what she offers can only be declined.
+      assertThat(forged.problem()).contains("mallory@acme.test isn't an admin or a host of Acme");
     }
   }
 
   /** An approval as a host writes it, signed with {@code key}; {@code change} alters the body before it is signed. */
-  private static String approval(DeviceKey key, String share, String request, String grant, String device,
+  private static String approval(String org, DeviceKey key, String share, String request, String grant, String device,
       String account, String address, java.util.function.Consumer<ObjectNode> change) {
     ObjectNode body = TeamsJson.object().put("share", share).put("request", request).put("grant", grant)
         .put("mode", "remote").put("version", 1).put("expiresAt", Instant.now().plusSeconds(86400).getEpochSecond())
@@ -293,7 +329,7 @@ class ReceivedSharesIT {
         .put("certificate", "B".repeat(43)));
     body.set("terms", TeamsJson.object().put("access", "anytime").put("approvals", "host").put("updates", "confirm"));
     change.accept(body);
-    return Statements.sign(key, Statements.Type.APPROVAL, TeamWorld.ORG, null, body, Instant.now(), new java.security
+    return Statements.sign(key, Statements.Type.APPROVAL, org, null, body, Instant.now(), new java.security
         .SecureRandom()).jws();
   }
 }

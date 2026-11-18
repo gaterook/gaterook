@@ -95,7 +95,7 @@ class TeamReactions {
     for (String type : List.of("request.created", "invitation.created", "invitation.updated",
         "org-invitation.created", "org-invitation.updated", "member.changed", "org.changed", "team.changed",
         "policy.changed",
-        "proxy.designated", "proxy.changed", "share.updated")) {
+        "proxy.designated", "proxy.changed", "share.updated", "org.proposal", "org.admission", "org.abandoned")) {
       events.on(type, data -> look());
     }
     events.on("request.decided", this::requestDecided);
@@ -111,6 +111,16 @@ class TeamReactions {
   @org.springframework.context.event.EventListener
   void onTeamSessionChanged(com.gaterook.core.teams.internal.TeamSessionChanged e) {
     revocationCursor = 0;
+  }
+
+  /**
+   * An organization's history moved here, or stopped being trusted: what waits may have changed with it (a host
+   * request, a proposal that was appended, a member who joined), so the page reads again. Heard after this home
+   * verified and stored the entries, never on the Team Service's notice alone.
+   */
+  @org.springframework.context.event.EventListener
+  void onOrgChanged(com.gaterook.core.teams.internal.OrgLogs.Changed e) {
+    look();
   }
 
   /** Something waits, or stopped waiting: the page reads the inbox again, from the Team Service. */

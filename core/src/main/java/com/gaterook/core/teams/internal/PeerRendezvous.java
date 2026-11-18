@@ -263,9 +263,11 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
         ? transfers.receivable(grantId).filter(g -> g.counterpartDevice().equals(peer))
         : store.grant(grantId).filter(g -> "source".equals(g.role()) && g.counterpartDevice().equals(peer));
     // A recipient who has only to confirm who they are again gets a session all the same: it tells them so, and its
-    // start reads a newer confirmation of theirs (§4).
+    // start reads a newer confirmation of theirs (§4). So does one whose host holds a stale history of the
+    // organization: the two compare heads when the session starts, and the host reads the history again (§10).
     if (grant.isEmpty() || !transfer && gate.refusal(grantId, false)
-        .filter(r -> r != GrantGate.Refusal.RECONFIRM_NEEDED).isPresent()) {
+        .filter(r -> r != GrantGate.Refusal.RECONFIRM_NEEDED && r != GrantGate.Refusal.ORG_UNVERIFIED)
+        .isPresent()) {
       decline(session, "not-served");
       return;
     }

@@ -23,10 +23,10 @@ class TeamServiceWordsTest {
       "guest-not-supported", "no-organization", "not-signed-in-to-source", "reconfirmation-required",
       "stale-sequence", "stale-version", "stale-offer", "wrong-mode", "not-opted-in", "not-a-proxy", "not-a-relay",
       "relay-offline", "organization-changed", "device-limit", "too-many-invitees", "host-required",
-      "admin-required", "op-required", "signer-not-allowed", "wrong-org", "expired", "proposal-required",
-      "signed-already", "exists", "unknown-account", "unknown-certificate", "address-mismatch",
-      "organization-mismatch", "invitation-not-accepted", "request-not-pending", "offer-mismatch",
-      "not-a-team-member", "leave-organizations-first"
+      "admin-required", "op-required", "signer-not-allowed", "wrong-org", "expired", "overtaken",
+      "proposal-required", "proposal-limit", "signed-already", "exists", "unknown-account", "unknown-certificate",
+      "address-mismatch", "organization-mismatch", "invitation-not-accepted", "request-not-pending",
+      "offer-mismatch", "not-a-team-member", "leave-organizations-first"
   };
 
   /** What a service could write: none of it may show. */

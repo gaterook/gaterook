@@ -1,18 +1,44 @@
 package com.gaterook.core.teams;
 
 import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.teams.internal.OrgLogs;
 import com.gaterook.core.teams.internal.TeamAccounts;
+import com.gaterook.core.teams.internal.TeamEvents;
+import com.gaterook.core.teams.internal.TeamPins;
+import com.gaterook.core.teams.internal.TeamServiceClient;
 import com.gaterook.teams.protocol.Addresses;
-import com.gaterook.teams.protocol.Statements;
+import com.gaterook.teams.protocol.B64;
+import com.gaterook.teams.protocol.Cic;
+import com.gaterook.teams.protocol.DeviceCertificates;
+import com.gaterook.teams.protocol.EcKeys;
+import com.gaterook.teams.protocol.Hashes;
+import com.gaterook.teams.protocol.OrgEntry;
+import com.gaterook.teams.protocol.OrgOperation;
+import com.gaterook.teams.protocol.OrgOperation.Op;
+import com.gaterook.teams.protocol.OrgRecovery;
+import com.gaterook.teams.protocol.OrgRoots;
+import com.gaterook.teams.protocol.OrgState;
+import com.gaterook.teams.protocol.ProtocolException;
 import com.gaterook.teams.protocol.TeamsJson;
+import com.gaterook.teams.protocol.VerifiedIdentity;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.security.interfaces.ECPublicKey;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -21,14 +47,22 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * Companies and groups (docs/teams.md §6): the organizations the signed-in person belongs to, administered from this
  * app. A company is bound to Google Workspace domains or Entra tenants; a group admits invited addresses only. Each
- * organization has many teams. The Team Service decides who may change what by the caller's role there; removing a
- * member also needs a statement signed by this device. Everything the service returns is shown, never trusted for a
- * decision about keys or access: who counts as internal is decided by each source's own core.
+ * organization has many teams.
+ *
+ * <p>An organization is its signed log (docs/teams.md §11). Who belongs to it, who administers it and who hosts in
+ * it is read from the log this home verified ({@link OrgLogs}), and every change is an operation this device signs:
+ * the Team Service can refuse or delay one, and can make none. What the service answers is used for what only it
+ * knows and nothing depends on: people's display names, its own ids and the member limit.
  */
 @Service
 public class Organizations {
 
-  /** A person as the Team Service lists them. */
+  private static final Logger log = LoggerFactory.getLogger(Organizations.class);
+
+  /**
+   * A person. {@code id} names them in this app's routes: a digest of the identity provider's account key, which is
+   * what the log knows them by. {@code email} is the address the log holds for them.
+   */
   public record Person(String id, String name, String email, String organization, String provider) {}
 
   /**
@@ -51,14 +85,58 @@ public class Organizations {
   public record Team(String id, String org, String name, String role, String access, List<TeamMember> members) {}
 
   /**
+   * A computer in the root set: one an admin signs the organization's changes from. {@code removed}: the Team
+   * Service says the computer was removed from its account; the history names it until the admins take it out.
+   */
+  public record Signer(String device, String member, String address, boolean thisComputer, boolean removed) {}
+
+  /** An invitation that waits: who was invited, until when, and whether they accepted and wait for an admin. */
+  public record Waiting(String id, String address, boolean external, String team, Instant until, String invitedBy) {}
+
+  /**
+   * The organization's key (docs/teams.md §11), as this home verified it.
+   *
+   * @param companyCode  what two people compare to know they see the same organization
+   * @param threshold    how many root signers change the admins
+   * @param recovery     whether a recovery code exists
+   * @param admins       the computers in the root set
+   * @param verifiedAt   the time of the newest checkpoint this home verified
+   * @param problem      {@code fork}, {@code invalid} or {@code late} when the history is no longer trusted
+   * @param signsHere    whether this computer is in the root set
+   * @param namedHere    whether the history names this computer as the person's own: their own actions (leaving,
+   *                     ending a host role) are signed from such a computer
+   */
+  public record Key(String companyCode, int threshold, boolean recovery, List<Signer> admins, Instant verifiedAt,
+      String problem, boolean signsHere, boolean namedHere) {}
+
+  /**
    * A company or a group. {@code role} is the person's ({@code null}: a company of their domain they may ask to
-   * join), and {@code access} what they are to it ({@code admin}, {@code host} or {@code client}); {@code version}
-   * is what a change must name. {@code memberLimit}: how many members it may have (5 by default; support raises it);
-   * {@code memberCount} counts members and pending invitations.
+   * join, or one they were invited to), and {@code access} what they are to it ({@code admin}, {@code host} or
+   * {@code client}). {@code memberLimit} and {@code memberCount} are the Team Service's numbers. {@code followed}:
+   * whether this computer pinned the organization and verified its history; until then nothing here is verified,
+   * and {@code key} is {@code null}.
    */
   public record Org(String id, String kind, String name, String role, String access, boolean allowExternal,
       String version, List<Source> sources, List<Member> members, List<Team> teams, int memberLimit,
-      int memberCount) {}
+      int memberCount, boolean followed, Key key, List<Waiting> invitations, String admissionHosts) {}
+
+  /** A new organization, with the recovery code that is shown this once ({@code null} when none was asked for). */
+  public record Created(Org org, String recoveryCode) {}
+
+  /**
+   * What somebody sees of an organization before this computer follows it (docs/teams.md §11): who administers it,
+   * from its root entries, and the company code.
+   *
+   * @param genesis  what {@link #follow} pins
+   * @param verified whether the admin's enrollment certificate verified with their identity provider's keys now;
+   *                 otherwise the address is what the organization's own signers wrote
+   */
+  public record FirstContact(String org, String kind, String name, String companyCode, String genesis,
+      List<Admin> admins, int threshold, boolean recovery) {
+
+    /** An admin as the root entries name them. */
+    public record Admin(String address, String organization, int computers, boolean verified) {}
+  }
 
   /** Members an organization may have unless support raised its limit (docs/teams.md §6). */
   public static final int DEFAULT_MEMBER_LIMIT = 5;
@@ -73,6 +151,13 @@ public class Organizations {
   /** A request to join a company, for its admins. */
   public record JoinRequest(String id, Person person, Instant createdAt) {}
 
+  /** A root operation that waits for more signatures. */
+  public record Proposal(String id, String org, String op, JsonNode payload, List<String> signers, int needed,
+      String state, Instant expiresAt, boolean signedHere) {}
+
+  /** One entry of the organization's history, as this home verified it. */
+  public record HistoryEntry(long seq, Instant at, String op, List<String> signedBy, JsonNode fields) {}
+
   /**
    * One line of an organization's audit log: what happened, when, who did it (an account id and the device), what
    * it was about, the team it concerned and the event's own details.
@@ -85,154 +170,682 @@ public class Organizations {
 
   private static final Set<String> KINDS = Set.of("company", "group");
   private static final Set<String> ORG_ROLES = Set.of("admin", "member");
-  private static final Set<String> ACCESS = Set.of("admin", "host", "client");
   private static final Set<String> TEAM_ROLES = Set.of("admin", "member");
+  private static final Set<String> ADMISSION = Set.of("none", "internal");
   private static final int MAX_INVITES = 50;
+  private static final Duration INVITATION_LASTS = Duration.ofDays(14);
+  /** How long one reading of an organization answers the page's next questions. */
+  private static final Duration READ_AGAIN = Duration.ofSeconds(3);
 
   private final TeamAccounts accounts;
+  private final OrgLogs logs;
+  private final TeamPins pins;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
+  private final Map<String, Instant> readAt = new ConcurrentHashMap<>();
+  private final Set<String> admitting = ConcurrentHashMap.newKeySet();
 
-  public Organizations(TeamAccounts accounts, Clock clock) {
+  public Organizations(TeamAccounts accounts, OrgLogs logs, TeamPins pins, TeamEvents events, Clock clock) {
     this.accounts = accounts;
+    this.logs = logs;
+    this.pins = pins;
     this.clock = clock;
+    // Somebody an admin invited accepted, or asks to join: an admin's computer completes what its admin confirmed.
+    events.on("org.admission", data -> admitSoon(data.path("org").asString("")));
+    // And whoever accepted while this computer was away isn't left waiting for the next notice.
+    events.onConnected(this::admitWaiting);
   }
+
+  /** At sign-in, as when the realtime channel comes back: the invitations that wait for an admin's computer. */
+  @org.springframework.context.event.EventListener
+  void onTeamSessionChanged(com.gaterook.core.teams.internal.TeamSessionChanged e) {
+    if (e.kind() == com.gaterook.core.teams.internal.TeamSessionChanged.Kind.SIGNED_IN) {
+      admitWaiting();
+    }
+  }
+
+  /**
+   * Looks, in every organization where this computer is an admin's and invitations wait, whether somebody accepted
+   * one: a notice of it may have been missed while this computer was off or its channel was down.
+   */
+  private void admitWaiting() {
+    try {
+      String device = deviceId();
+      for (OrgLogs.Followed f : logs.followed()) {
+        if (device != null && f.trusted() && f.state().roots().containsKey(device)
+            && !f.state().invitations().isEmpty()) {
+          admitSoon(f.org());
+        }
+      }
+    } catch (RuntimeException e) {
+      log.debug("The invitations that wait weren't looked at: {}", e.toString());
+    }
+  }
+
+  // ── Reading ──────────────────────────────────────────────────────────────────────────────────────────────────
 
   /** The person's organizations, and companies of their domain or tenant they may ask to join. */
   public List<Org> list() {
-    return each(Teams.service(() -> accounts.call("GET", "/v1/orgs", null)), Organizations::org);
+    JsonNode list = Teams.service(() -> accounts.call("GET", "/v1/orgs", null));
+    List<Org> out = new ArrayList<>();
+    if (list != null && list.isArray()) {
+      for (JsonNode o : list) {
+        String id = text(o, "id");
+        if (!id.isEmpty()) {
+          out.add(org(id, o));
+        }
+      }
+    }
+    return out;
   }
 
   public Org get(String org) {
-    return org(Teams.service(() -> accounts.call("GET", "/v1/orgs/" + Teams.segment(org), null)));
-  }
-
-  /** Creates a company (needs a work account) or a group; the person becomes its owner. */
-  public Org create(String name, String kind) {
-    String n = name(name, "/name");
-    if (kind == null || !KINDS.contains(kind)) {
-      throw ProblemException.unprocessable("Company or group", "Choose whether this is a company or a group.",
-          "/kind");
+    String id = Teams.segment(org);
+    JsonNode served = null;
+    try {
+      served = accounts.call("GET", "/v1/orgs/" + id, null);
+    } catch (TeamServiceClient.Failure f) {
+      if (logs.followed(id).isEmpty()) {
+        throw Teams.problem(f);
+      }
+      if (f.status() == 404) {
+        // The service doesn't show this person the organization any more: as for a member it lists without a role.
+        served = TeamsJson.object().putNull("role");
+      }
+    } catch (IllegalStateException e) {
+      throw ProblemException.conflict("Signed out", "Sign in to team features first.");
     }
-    return org(Teams.service(() -> accounts.call("POST", "/v1/orgs", TeamsJson.object().put("name", n)
-        .put("kind", kind))));
+    return org(id, served);
   }
 
-  /** Renames an organization or turns external members on or off; {@code version} is the one the person saw. */
-  public Org update(String org, String name, Boolean allowExternal, String version) {
-    ObjectNode body = TeamsJson.object();
-    if (name != null) {
-      body.put("name", name(name, "/name"));
+  /**
+   * The organization as this home verified it, with what the Team Service adds; for one this home doesn't follow
+   * yet, what the service says, marked as unverified.
+   */
+  private Org org(String id, JsonNode served) {
+    OrgLogs.Followed f = read(id);
+    int limit = served != null && served.path("memberLimit").isIntegralNumber() ? served.get("memberLimit").asInt()
+        : DEFAULT_MEMBER_LIMIT;
+    if (f == null) {
+      JsonNode role = served == null ? null : served.get("role");
+      return new Org(id, text(served, "kind"), text(served, "name"), role == null || role.isNull() ? null
+          : role(role.asString("")), null, false, "", List.of(), List.of(), List.of(), limit,
+          served != null && served.path("memberCount").isIntegralNumber() ? served.get("memberCount").asInt() : 0,
+          false, null, List.of(), null);
     }
-    if (allowExternal != null) {
-      body.put("allowExternal", allowExternal);
+    OrgState s = f.state();
+    Instant now = clock.instant();
+    String me = accounts.current().map(TeamAccounts.Account::accountKey).orElse("");
+    String device = deviceId();
+    Map<String, String> names = names(served);
+    List<Member> members = new ArrayList<>();
+    for (OrgState.Member m : s.members().values()) {
+      String key = m.account().key();
+      OrgState.Access access = s.access(key, now).orElse(OrgState.Access.CLIENT);
+      OrgState.Signer root = s.rootDevices(key).stream().findFirst().orElse(null);
+      members.add(new Member(new Person(memberId(key), names.getOrDefault(key, m.address()), m.address(),
+          root == null ? null : root.organization(), m.account().provider()), s.admin(key) ? "admin" : "member",
+          m.external(), "active", access.wire(), access.team()));
     }
-    return org(Teams.service(() -> accounts.call("PATCH", "/v1/orgs/" + Teams.segment(org), body, version)));
-  }
-
-  /** Deletes an organization: every share and grant in it is revoked. Owners only. */
-  public void delete(String org) {
-    Teams.service(() -> accounts.call("DELETE", "/v1/orgs/" + Teams.segment(org), null));
-  }
-
-  /** Binds the signed-in person's own Workspace domain or Entra tenant to a company. */
-  public Source bindSource(String org) {
-    String provider = accounts.current().map(TeamAccounts.Account::provider).orElseThrow(() ->
-        ProblemException.conflict("Signed out", "Sign in to team features first."));
-    return source(Teams.service(() -> accounts.call("POST", "/v1/orgs/" + Teams.segment(org) + "/sources",
-        TeamsJson.object().put("provider", provider))));
-  }
-
-  public void removeSource(String org, String source) {
-    Teams.service(() -> accounts.call("DELETE", "/v1/orgs/" + Teams.segment(org) + "/sources/"
-        + Teams.segment(source), null));
-  }
-
-  /** Invites addresses to an organization with {@code role}. */
-  public void invite(String org, List<String> addresses, String role) {
-    if (addresses == null || addresses.isEmpty() || addresses.size() > MAX_INVITES) {
-      throw ProblemException.unprocessable("Addresses needed", "Enter between 1 and " + MAX_INVITES
-          + " email addresses.", "/addresses");
+    List<Team> teams = new ArrayList<>();
+    for (OrgState.Team t : s.teams().values()) {
+      List<TeamMember> tm = new ArrayList<>();
+      t.members().forEach((key, role) -> {
+        OrgState.Member m = s.members().get(key);
+        tm.add(new TeamMember(new Person(memberId(key), names.getOrDefault(key, m.address()), m.address(), null,
+            m.account().provider()), role, s.admin(key) ? "admin" : s.hostsFor(key, t.id(), now) ? "host"
+                : "client"));
+      });
+      teams.add(new Team(t.id(), id, t.name(), t.members().get(me), !s.member(me) ? null : s.admin(me) ? "admin"
+          : s.hostsFor(me, t.id(), now) ? "host" : "client", tm));
     }
-    ArrayNode list = TeamsJson.MAPPER.createArrayNode();
-    for (String a : addresses) {
-      try {
-        list.add(Addresses.normalize(a));
-      } catch (RuntimeException e) {
-        throw ProblemException.unprocessable("Not an address", "“" + clip(a) + "” isn't an email address.",
-            "/addresses");
+    List<Source> sources = new ArrayList<>();
+    for (OrgState.Source src : s.sources()) {
+      boolean tenant = "tenant".equals(OrgOperation.sourceMember(src.provider()));
+      sources.add(new Source(src.provider() + ":" + src.value(), src.provider(), tenant ? null : src.value(),
+          tenant ? src.value() : null));
+    }
+    // Which computers left their accounts is the service's word: it only asks the admins to take one out, and
+    // a computer the service doesn't name stays as the history has it.
+    java.util.Set<String> removed = new java.util.HashSet<>();
+    if (served != null && served.path("removedRootDevices").isArray()) {
+      served.get("removedRootDevices").forEach(d -> removed.add(d.asString("")));
+    }
+    List<Signer> admins = new ArrayList<>();
+    for (OrgState.Signer root : s.roots().values()) {
+      if (!root.recovery()) {
+        admins.add(new Signer(root.id(), memberId(root.account().key()), root.address(), root.id().equals(device),
+            removed.contains(root.id())));
       }
     }
-    String r = role == null ? "member" : role;
-    if (!r.equals("member") && !r.equals("admin")) {
-      throw ProblemException.unprocessable("Unknown role", "Invite people as members or admins.", "/role");
+    List<Waiting> waiting = new ArrayList<>();
+    for (OrgState.Invitation i : s.invitations().values()) {
+      if (i.until().isAfter(now)) {
+        String by = s.attested(i.by(), now).map(a -> s.members().get(a.account())).map(OrgState.Member::address)
+            .orElse(null);
+        waiting.add(new Waiting(i.id(), i.address(), i.external(), i.team(), i.until(), by));
+      }
     }
-    Org o = get(org);
-    // Only the plain case is refused here: no room at all. Otherwise the Team Service counts, since it knows which
-    // of these addresses are members or invited already.
-    if (o.memberCount() >= o.memberLimit()) {
-      throw ProblemException.conflict("Member limit reached", o.name() + " can have up to " + o.memberLimit()
-          + " members. Contact " + SUPPORT + " to add more.");
-    }
-    ObjectNode body = TeamsJson.object().put("role", r);
-    body.set("addresses", list);
-    Teams.service(() -> accounts.call("POST", "/v1/orgs/" + Teams.segment(org) + "/invitations", body));
+    // A member the Team Service no longer serves as one was removed, or the service says so: either way nothing of
+    // the organization is theirs to use, though the entry that removed them may be one they can't read any more.
+    boolean denied = served != null && served.has("role") && served.get("role").isNull();
+    boolean member = s.member(me) && !denied;
+    Key key = new Key(s.companyCode(), s.k(), s.recovery().isPresent(), admins, f.checkpointAt(), f.problem(),
+        device != null && s.roots().containsKey(device), device != null && s.devices(me, now).containsKey(device));
+    return new Org(id, s.kind(), s.name(), !member ? null : s.admin(me) ? "admin" : "member",
+        !member ? null : s.access(me, now).map(OrgState.Access::wire).orElse(null), s.allowExternal(),
+        String.valueOf(s.seq()),
+        sources, members, teams, limit, s.members().size() + waiting.size(), true, key, waiting,
+        s.admissionHosts());
+  }
+
+  /** What this home holds of the organization, read again from the service when that was a while ago. */
+  private OrgLogs.Followed read(String org) {
+    return read(org, false);
   }
 
   /**
-   * Makes a member an admin ({@code admin}) or not ({@code member}). Whether a member is a host is their designation
-   * ({@link Proxies}), not this role.
+   * As {@link #read(String)}; with {@code now} the history is read from the service whatever was read a moment
+   * ago: a change is made from the newest history this computer can get, never from one a few seconds old.
    */
-  public Member setRole(String org, String account, String role) {
-    if (role == null || !ORG_ROLES.contains(role)) {
-      throw ProblemException.unprocessable("Unknown role", "A member is an admin or not.", "/role");
+  private OrgLogs.Followed read(String org, boolean now) {
+    OrgLogs.Followed f = logs.followed(org).orElse(null);
+    if (f == null) {
+      if (logs.pinned(org) && accounts.active()) {
+        // Pinned at first contact, before this person could read the log: read it once they can.
+        try {
+          return logs.sync(org);
+        } catch (RuntimeException e) {
+          return null;
+        }
+      }
+      return null;
     }
-    return member(Teams.service(() -> accounts.call("PATCH", "/v1/orgs/" + Teams.segment(org) + "/members/"
-        + Teams.segment(account), TeamsJson.object().put("role", role))));
+    Instant at = clock.instant();
+    Instant last = readAt.get(org);
+    if (f.trusted() && accounts.active() && (now || last == null || at.isAfter(last.plus(READ_AGAIN)))) {
+      readAt.put(org, at);
+      try {
+        f = logs.sync(org);
+      } catch (RuntimeException e) {
+        log.debug("The log of {} wasn't read: {}", org, e.toString());
+      }
+    }
+    return f;
   }
 
   /**
-   * Removes a member: this device signs a member-removal statement, so peers can check who removed them. Their
-   * grants in the organization end.
+   * The verified state of an organization this home trusts, read again from the service first: whatever changes an
+   * organization starts here.
    */
-  public void removeMember(String org, String account) {
-    // The statement names the person by the identity provider's key, which their own device and their peers can
-    // check; the Team Service's account id is only its own name for them.
-    ObjectNode body = TeamsJson.object().put("account", memberKey(org, account));
-    Statements.Statement statement = Statements.sign(accounts.key(), Statements.Type.MEMBER_REMOVAL,
-        Teams.segment(org), null, body, clock.instant(), random);
-    Teams.service(() -> accounts.call("DELETE", "/v1/orgs/" + Teams.segment(org) + "/members/"
-        + Teams.segment(account), TeamsJson.object().put("statement", statement.jws())));
+  private OrgState state(String org) {
+    String id = Teams.segment(org);
+    OrgLogs.Followed f = read(id, true);
+    if (f == null) {
+      throw ProblemException.conflict("Check the company code first", "This computer hasn't checked this "
+          + "organization yet. Open it under Teams, People and compare its company code.");
+    }
+    if (!f.trusted()) {
+      throw ProblemException.conflict("History can't be trusted", "The organization's history doesn't verify on "
+          + "this computer. Nothing is changed from here until that is resolved.");
+    }
+    return f.state();
   }
 
-  /**
-   * The identity provider's key of member {@code account} of {@code org} (docs/teams.md §3), as the Team Service
-   * lists it. Statements name a person by this key, never by the service's account id.
-   *
-   * @throws ProblemException 404 when the organization has no such member
-   */
-  public String memberKey(String org, String account) {
-    JsonNode o = Teams.service(() -> accounts.call("GET", "/v1/orgs/" + Teams.segment(org), null));
-    if (o != null && o.path("members").isArray()) {
-      for (JsonNode m : o.get("members")) {
-        JsonNode a = m.path("account");
-        String key = a.path("accountKey").asString("");
-        if (account != null && account.equals(a.path("id").asString("")) && !key.isEmpty() && key.length() <= 320) {
-          return key;
+  /** The display names the Team Service gives the members, by account key: shown, never decided on. */
+  private static Map<String, String> names(JsonNode served) {
+    Map<String, String> out = new HashMap<>();
+    if (served != null && served.path("members").isArray()) {
+      for (JsonNode m : served.get("members")) {
+        String key = text(m.path("account"), "accountKey");
+        String name = text(m.path("account"), "name");
+        if (!key.isEmpty() && !name.isEmpty()) {
+          out.put(key, name);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** The Team Service's id of the account behind {@code key}: only its routes need it. */
+  private String serviceId(String org, String key) {
+    JsonNode served = Teams.service(() -> accounts.call("GET", "/v1/orgs/" + org, null));
+    if (served != null && served.path("members").isArray()) {
+      for (JsonNode m : served.get("members")) {
+        if (key.equals(text(m.path("account"), "accountKey"))) {
+          return Teams.segment(text(m.path("account"), "id"));
         }
       }
     }
     throw ProblemException.notFound("Not a member", "That person isn't a member of this organization.");
   }
 
-  /** The signed-in person leaves an organization. */
+  /** The id this app's routes name a member by: a digest of the identity provider's account key. */
+  public static String memberId(String accountKey) {
+    return B64.encode(Hashes.sha256(accountKey.getBytes(StandardCharsets.UTF_8)));
+  }
+
+  /**
+   * The member of {@code org} behind {@code member} ({@link #memberId}), by the identity provider's account key: the
+   * name operations and statements know a person by.
+   *
+   * @throws ProblemException 404 when the organization has no such member
+   */
+  public String memberKey(String org, String member) {
+    return member(state(org), member).account().key();
+  }
+
+  private static OrgState.Member member(OrgState s, String member) {
+    for (OrgState.Member m : s.members().values()) {
+      if (memberId(m.account().key()).equals(member)) {
+        return m;
+      }
+    }
+    throw ProblemException.notFound("Not a member", "That person isn't a member of this organization.");
+  }
+
+  // ── First contact ────────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Who administers an organization and its company code, before this computer follows it: the root entries the
+   * Team Service shows to members and to the people the organization invited, checked here. Nothing is stored.
+   */
+  public FirstContact firstContact(String org) {
+    String id = Teams.segment(org);
+    OrgLogs.FirstContact seen;
+    OrgRoots.RootSet roots;
+    try {
+      seen = Teams.service(() -> logs.firstContact(id));
+      roots = OrgRoots.replay(seen.root());
+    } catch (ProtocolException e) {
+      throw ProblemException.conflict("Can't verify", "What the Team Service shows of this organization doesn't "
+          + "verify: " + e.getMessage());
+    }
+    Map<String, List<OrgState.Signer>> byAccount = new LinkedHashMap<>();
+    for (OrgState.Signer s : roots.signers().values()) {
+      if (!s.recovery()) {
+        byAccount.computeIfAbsent(s.account().key(), k -> new ArrayList<>()).add(s);
+      }
+    }
+    List<FirstContact.Admin> admins = new ArrayList<>();
+    byAccount.forEach((key, devices) -> {
+      OrgState.Signer first = devices.getFirst();
+      boolean verified = false;
+      for (OrgState.Signer d : devices) {
+        JsonNode cert = seen.certificates().get(d.certificate());
+        verified |= cert != null && vouched(cert, d);
+      }
+      admins.add(new FirstContact.Admin(first.address(), first.organization(), devices.size(), verified));
+    });
+    return new FirstContact(id, roots.kind(), roots.name(), roots.companyCode(), roots.genesis(), admins, roots.k(),
+        roots.signers().values().stream().anyMatch(OrgState.Signer::recovery));
+  }
+
+  /** Whether {@code certificate} verifies now and says what the root entry says of its device. */
+  private boolean vouched(JsonNode certificate, OrgState.Signer entry) {
+    try {
+      TeamPins.Pinned p = pins.check(DeviceCertificates.Certificate.fromJson(certificate),
+          DeviceCertificates.Expectation.of(Cic.Purpose.ENROLL));
+      return p.deviceId().equals(entry.id()) && p.certificateHash().equals(entry.certificate())
+          && p.identity().accountKey().equals(entry.account().key()) && p.identity().vouchesFor(entry.address());
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
+  /**
+   * This computer follows the organization from now on: {@code genesis} is what the person saw at first contact
+   * ({@link FirstContact#genesis}), and a history that starts otherwise is refused.
+   */
+  public Org follow(String org, String genesis) {
+    String id = Teams.segment(org);
+    if (genesis == null || !genesis.matches("[A-Za-z0-9_-]{43}")) {
+      throw ProblemException.unprocessable("Company code needed", "Look at the organization first.", "/genesis");
+    }
+    Teams.service(() -> {
+      logs.pin(id, genesis);
+      return null;
+    });
+    try {
+      logs.sync(id);
+    } catch (TeamServiceClient.Failure f) {
+      // Somebody who was only invited can't read the log yet: the pin stays, and the log is read once they can.
+      if (f.status() != 404 && f.status() != 403) {
+        throw Teams.problem(f);
+      }
+    } catch (ProtocolException e) {
+      throw ProblemException.conflict("Can't verify", "The organization's history doesn't verify: " + e.getMessage());
+    }
+    return get(id);
+  }
+
+  // ── Creating and changing an organization ────────────────────────────────────────────────────────────────────
+
+  /**
+   * Creates a company (needs a work account) or a group: this device signs its genesis and is its first admin. With
+   * {@code recovery}, a recovery code is made and answered this once; only its public key is kept anywhere.
+   */
+  public Created create(String name, String kind, boolean recovery) {
+    String n = name(name, "/name");
+    if (kind == null || !KINDS.contains(kind)) {
+      throw ProblemException.unprocessable("Company or group", "Choose whether this is a company or a group.",
+          "/kind");
+    }
+    Attested mine = thisComputer();
+    if (kind.equals("company") && mine.identity().ownOrganization() == null) {
+      throw ProblemException.conflict("A work account is needed", "A company is created with a Google Workspace or "
+          + "Microsoft Entra work account. Create a group instead, or sign in with a work account.");
+    }
+    ObjectNode f = TeamsJson.object().put("kind", kind).put("name", n).put("k", 1);
+    ArrayNode roots = f.putArray("roots");
+    roots.add(mine.rootEntry());
+    String code = null;
+    if (recovery) {
+      code = OrgRecovery.newCode(random);
+      roots.add(OrgOperation.recoverySigner(OrgRecovery.publicKey(code)));
+    }
+    ArrayNode sources = f.putArray("sources");
+    if (kind.equals("company")) {
+      sources.add(OrgOperation.source(mine.identity().provider(), mine.identity().ownOrganization()));
+    }
+    f.putObject("policy");
+    OrgLogs.Followed made = change(() -> logs.create(f));
+    return new Created(get(made.org()), code);
+  }
+
+  /** Renames an organization, turns external members on or off, or says whom hosts may admit. */
+  public Org update(String org, String name, Boolean allowExternal, String admissionHosts) {
+    ObjectNode f = TeamsJson.object();
+    if (name != null) {
+      f.put("name", name(name, "/name"));
+    }
+    if (allowExternal != null) {
+      f.put("allowExternal", allowExternal);
+    }
+    if (admissionHosts != null) {
+      if (!ADMISSION.contains(admissionHosts)) {
+        throw ProblemException.unprocessable("Unknown setting", "Hosts admit nobody, or colleagues of the company's "
+            + "own domains.", "/admissionHosts");
+      }
+      f.putObject("admission").put("hosts", admissionHosts);
+    }
+    if (f.isEmpty()) {
+      return get(org);
+    }
+    append(org, Op.ORG_UPDATE, f);
+    return get(org);
+  }
+
+  /** Binds the signed-in person's own Workspace domain or Entra tenant to a company. */
+  public Source bindSource(String org) {
+    TeamAccounts.Account me = me();
+    if (me.organization() == null) {
+      throw ProblemException.conflict("A work account is needed", "Sign in with an account of the domain or tenant "
+          + "to bind.");
+    }
+    ObjectNode f = TeamsJson.object().put("provider", me.provider());
+    f.put(OrgOperation.sourceMember(me.provider()), me.organization());
+    append(org, Op.SOURCE_ADD, f);
+    boolean tenant = "tenant".equals(OrgOperation.sourceMember(me.provider()));
+    return new Source(me.provider() + ":" + me.organization(), me.provider(), tenant ? null : me.organization(),
+        tenant ? me.organization() : null);
+  }
+
+  public void removeSource(String org, String source) {
+    int colon = source == null ? -1 : source.indexOf(':');
+    if (colon < 1) {
+      throw ProblemException.notFound("Not found", "The company has no such domain or tenant.");
+    }
+    String provider = source.substring(0, colon);
+    ObjectNode f = TeamsJson.object().put("provider", provider);
+    f.put(OrgOperation.sourceMember(provider), source.substring(colon + 1));
+    append(org, Op.SOURCE_REMOVE, f);
+  }
+
+  // ── Members ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Invites addresses to an organization, each as a signed invitation. Somebody outside a company's own domains is
+   * invited as external, which the company must allow; whoever accepts is admitted by an admin's computer.
+   */
+  public void invite(String org, List<String> addresses, String team) {
+    if (addresses == null || addresses.isEmpty() || addresses.size() > MAX_INVITES) {
+      throw ProblemException.unprocessable("Addresses needed", "Enter between 1 and " + MAX_INVITES
+          + " email addresses.", "/addresses");
+    }
+    List<String> normalized = new ArrayList<>();
+    for (String a : addresses) {
+      try {
+        normalized.add(Addresses.normalize(a));
+      } catch (RuntimeException e) {
+        throw ProblemException.unprocessable("Not an address", "“" + clip(a) + "” isn't an email address.",
+            "/addresses");
+      }
+    }
+    OrgState s = state(org);
+    Instant now = clock.instant();
+    // All of them or none: an invitation holds a place of the member limit, so a request that would go past it
+    // is refused before anything is signed, and leaves no invitation behind.
+    Set<String> open = new java.util.HashSet<>();
+    s.invitations().values().stream().filter(i -> i.until().isAfter(now)).forEach(i -> open.add(i.address()));
+    long places = normalized.stream().distinct().filter(a -> !open.contains(a)).count();
+    int limit = get(org).memberLimit();
+    if (limit > 0 && s.members().size() + open.size() + places > limit) {
+      throw ProblemException.conflict("Member limit reached", "This organization has as many members as it may "
+          + "have (" + limit + (limit == DEFAULT_MEMBER_LIMIT ? " unless support raised it" : "") + "), counting "
+          + "the invitations that wait. Contact " + SUPPORT + " to add more.");
+    }
+    Instant until = now.plus(INVITATION_LASTS).truncatedTo(ChronoUnit.SECONDS);
+    for (String address : normalized) {
+      ObjectNode f = TeamsJson.object().put("address", address).put("external", external(s, address));
+      if (team != null && !team.isBlank()) {
+        f.put("team", Teams.segment(team));
+      }
+      f.put("until", until.getEpochSecond());
+      append(org, Op.MEMBER_INVITE, f);
+    }
+  }
+
+  /** Whether an address is outside a company's own domains, as far as an address says. */
+  private static boolean external(OrgState s, String address) {
+    if (!s.company()) {
+      return false;
+    }
+    String domain = address.substring(address.lastIndexOf('@') + 1);
+    boolean domains = false;
+    for (OrgState.Source src : s.sources()) {
+      if ("domain".equals(OrgOperation.sourceMember(src.provider()))) {
+        domains = true;
+        if (src.value().equalsIgnoreCase(domain)) {
+          return false;
+        }
+      }
+    }
+    // A company bound only to Entra tenants: an address doesn't say its tenant, the person's certificate will.
+    return domains;
+  }
+
+  /** Withdraws an invitation that waits. */
+  public void uninvite(String org, String invitation) {
+    append(org, Op.MEMBER_UNINVITE, TeamsJson.object().put("invite", invitation));
+  }
+
+  /**
+   * Makes a member an admin ({@code admin}: the computer the history names as theirs joins the root set) or not
+   * ({@code member}: their computers leave it). With a threshold above one this is a proposal the other admins
+   * sign.
+   *
+   * @return the proposal that waits, or {@code null} when the change is made
+   */
+  public Proposal setRole(String org, String member, String role) {
+    if (role == null || !ORG_ROLES.contains(role)) {
+      throw ProblemException.unprocessable("Unknown role", "A member is an admin or not.", "/role");
+    }
+    OrgState s = state(org);
+    OrgState.Member m = member(s, member);
+    String key = m.account().key();
+    ObjectNode f = TeamsJson.object();
+    ArrayNode add = f.putArray("add");
+    ArrayNode remove = f.putArray("remove");
+    int k = s.k();
+    if (role.equals("admin")) {
+      if (s.admin(key)) {
+        return null;
+      }
+      add.add(attest(org, key, m.device(), m.key()).rootEntry());
+    } else {
+      List<OrgState.Signer> theirs = s.rootDevices(key);
+      if (theirs.isEmpty()) {
+        return null;
+      }
+      theirs.forEach(d -> remove.add(d.id()));
+      k = Math.min(k, s.roots().size() - theirs.size());
+    }
+    f.put("k", Math.max(1, k));
+    return root(org, Op.ROOT_CHANGE, f);
+  }
+
+  /**
+   * Takes one computer out of the root set: one that was removed from its admin's account, which the history names
+   * until the admins say otherwise. The admin's other computers keep signing; without any, the person is no admin
+   * any more.
+   */
+  public Proposal removeRootComputer(String org, String device) {
+    OrgState s = state(org);
+    OrgState.Signer root = s.roots().get(device);
+    if (root == null || root.recovery()) {
+      throw ProblemException.notFound("Not a signing computer", "That computer doesn't sign for this organization.");
+    }
+    ObjectNode f = TeamsJson.object();
+    f.putArray("add");
+    f.putArray("remove").add(device);
+    f.put("k", Math.max(1, Math.min(s.k(), s.roots().size() - 1)));
+    return root(org, Op.ROOT_CHANGE, f);
+  }
+
+  /** Changes how many admins a change of the admins needs. */
+  public Proposal setThreshold(String org, int threshold) {
+    ObjectNode f = TeamsJson.object();
+    f.putArray("add");
+    f.putArray("remove");
+    f.put("k", threshold);
+    return root(org, Op.ROOT_CHANGE, f);
+  }
+
+  /**
+   * Makes a recovery code for the organization, replacing the one it has: the code is answered this once, and with a
+   * threshold above one it counts only once the other admins signed.
+   */
+  public Created replaceRecovery(String org) {
+    OrgState s = state(org);
+    String code = OrgRecovery.newCode(random);
+    ObjectNode f = TeamsJson.object();
+    f.putArray("add").add(OrgOperation.recoverySigner(OrgRecovery.publicKey(code)));
+    ArrayNode remove = f.putArray("remove");
+    s.recovery().ifPresent(old -> remove.add(old.id()));
+    f.put("k", s.k());
+    root(org, Op.ROOT_CHANGE, f);
+    return new Created(get(org), code);
+  }
+
+  /**
+   * Recovers admin access with the organization's recovery code (docs/teams.md §11): the code signs a change that
+   * puts this computer into the root set. The person is a member; with a threshold above one the other signatures
+   * still come from admins.
+   */
+  public Proposal recover(String org, String code) {
+    if (code == null || !OrgRecovery.isCode(code)) {
+      throw ProblemException.unprocessable("Not a recovery code", "A recovery code has 26 letters and digits.",
+          "/code");
+    }
+    OrgState s = state(org);
+    TeamAccounts.Account me = me();
+    com.gaterook.teams.protocol.OrgSigner recovery = OrgRecovery.signer(code);
+    if (s.roots().get(recovery.id()) == null) {
+      throw ProblemException.conflict("Another code", "This isn't the recovery code of " + s.name() + ".");
+    }
+    if (!s.member(me.accountKey())) {
+      throw ProblemException.conflict("Not a member", "Recovering admin access is for a member of " + s.name()
+          + ".");
+    }
+    ObjectNode f = TeamsJson.object();
+    f.putArray("add").add(thisComputer().rootEntry());
+    f.putArray("remove");
+    f.put("k", s.k());
+    String jws = change(() -> logs.sign(org, Op.ROOT_CHANGE, f, recovery));
+    return settle(org, s, jws);
+  }
+
+  /**
+   * Deletes an organization: every share and grant in it ends. A root operation: with a threshold above one it
+   * waits for the other admins.
+   */
+  public Proposal delete(String org) {
+    return root(org, Op.ORG_DELETE, TeamsJson.object());
+  }
+
+  /** Removes a member: their grants in the organization end on every host that reads the history. */
+  public void removeMember(String org, String member) {
+    OrgState s = state(org);
+    ObjectNode f = TeamsJson.object().put("reason", "removed");
+    f.set("account", member(s, member).account().toJson());
+    append(org, Op.MEMBER_REMOVE, f);
+  }
+
+  /** The signed-in person leaves an organization, from a computer its history names as theirs. */
   public void leave(String org) {
-    String me = accounts.current().map(TeamAccounts.Account::accountId).orElseThrow(() ->
-        ProblemException.conflict("Signed out", "Sign in to team features first."));
-    ObjectNode body = TeamsJson.object();
-    body.putNull("statement");
-    Teams.service(() -> accounts.call("DELETE", "/v1/orgs/" + Teams.segment(org) + "/members/" + Teams.segment(me),
-        body));
+    OrgState s = state(org);
+    TeamAccounts.Account me = me();
+    OrgState.Member m = s.members().get(me.accountKey());
+    if (m == null) {
+      throw ProblemException.conflict("Not a member", "You aren't a member of this organization.");
+    }
+    named(s, me.accountKey(), "leave");
+    ObjectNode f = TeamsJson.object().put("reason", "left");
+    f.set("account", m.account().toJson());
+    append(org, Op.MEMBER_REMOVE, f);
+  }
+
+  /**
+   * Refuses a person's own action from a computer the history doesn't name as theirs, saying which one can: the
+   * rules take such an action only from an attested computer.
+   */
+  void named(OrgState s, String accountKey, String what) {
+    String device = deviceId();
+    Map<String, ECPublicKey> theirs = s.devices(accountKey, clock.instant());
+    if (device != null && theirs.containsKey(device)) {
+      return;
+    }
+    String which = theirs.isEmpty() ? "" : " (its id starts with " + theirs.keySet().iterator().next()
+        .substring(0, 8) + ")";
+    throw ProblemException.conflict("Not from this computer", "To " + what + ", use the computer " + s.name()
+        + " knows as yours" + which + ", or ask an admin.");
+  }
+
+  /**
+   * Puts another computer of a member in the place of the one the history names for them (a lost or a new
+   * computer), as a confirmed action: this admin's device verifies that computer's certificate and signs the
+   * {@code member.device} that names it. The computer before signs nothing for them any more, unless it is an
+   * admin's or holds their host role.
+   */
+  public Org replaceComputer(String org, String member, String device) {
+    String id = Teams.segment(org);
+    OrgState s = state(id);
+    String key = memberKey(id, member);
+    OrgState.Member m = s.members().get(key);
+    if (!OrgOperation.isDeviceId(device)) {
+      throw ProblemException.unprocessable("Which computer", "Choose one of their computers.", "/device");
+    }
+    if (device.equals(m.device())) {
+      throw ProblemException.conflict("Already theirs", "The organization's history names that computer for them "
+          + "already.");
+    }
+    Attested a = attest(id, key, device, null);
+    ObjectNode f = TeamsJson.object().put("certificate", a.certificate());
+    f.set("account", m.account().toJson());
+    f.set("device", OrgOperation.device(a.key()));
+    append(id, Op.MEMBER_DEVICE, f);
+    return get(id);
   }
 
   public void askToJoin(String org) {
@@ -241,13 +854,23 @@ public class Organizations {
   }
 
   public List<JoinRequest> joinRequests(String org) {
-    return each(Teams.service(() -> accounts.call("GET", "/v1/orgs/" + Teams.segment(org) + "/join-requests",
-        null)), j -> new JoinRequest(text(j, "id"), person(j.path("account")), time(j, "createdAt")));
+    String id = Teams.segment(org);
+    List<JoinRequest> out = new ArrayList<>();
+    for (JsonNode a : admissions(id)) {
+      if ("request".equals(text(a, "kind"))) {
+        String key = text(a.path("account"), "accountKey");
+        out.add(new JoinRequest(text(a, "id"), new Person(memberId(key), text(a.path("account"), "name"),
+            text(a.path("account"), "email"), text(a.path("account"), "organization"),
+            text(a.path("account"), "provider")), time(a, "at")));
+      }
+    }
+    return out;
   }
 
-  public void decide(String joinRequest, boolean approve) {
+  /** Denies a request to join. Approving one is {@link #admit}: it adds a member, which a confirmed action does. */
+  public void deny(String joinRequest) {
     Teams.service(() -> accounts.call("POST", "/v1/join-requests/" + Teams.segment(joinRequest) + "/decision",
-        TeamsJson.object().put("approve", approve)));
+        TeamsJson.object().put("approve", false)));
   }
 
   /** Invitations of the signed-in person to organizations. */
@@ -257,9 +880,23 @@ public class Organizations {
         text(i, "role"), text(i.path("invitedBy"), "name"), time(i, "expiresAt")));
   }
 
-  public Org accept(String invitation) {
-    return org(Teams.service(() -> accounts.call("POST", "/v1/org-invitations/" + Teams.segment(invitation)
-        + "/acceptance", TeamsJson.object())));
+  /**
+   * The signed-in person accepts an invitation, on this computer, after they looked at who administers the
+   * organization ({@link #firstContact}): the genesis they saw is pinned, and the acceptance waits for an admin's
+   * computer, which admits this very computer.
+   */
+  public Org accept(String invitation, String org, String genesis) {
+    String id = Teams.segment(org);
+    if (genesis == null || !genesis.matches("[A-Za-z0-9_-]{43}")) {
+      throw ProblemException.unprocessable("Company code needed", "Look at the organization first.", "/genesis");
+    }
+    Teams.service(() -> {
+      logs.pin(id, genesis);
+      return null;
+    });
+    Teams.service(() -> accounts.call("POST", "/v1/org-invitations/" + Teams.segment(invitation) + "/acceptance",
+        TeamsJson.object()));
+    return get(id);
   }
 
   public void decline(String invitation) {
@@ -267,51 +904,199 @@ public class Organizations {
         TeamsJson.object()));
   }
 
-  // ── Teams ──────────────────────────────────────────────────────────────────────────────────────────────────
+  // ── Admitting ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** What waits to be admitted in {@code org}, as the Team Service lists it to its admins and hosts. */
+  private List<JsonNode> admissions(String org) {
+    JsonNode list = Teams.service(() -> accounts.call("GET", "/v1/orgs/" + org + "/admissions", null));
+    List<JsonNode> out = new ArrayList<>();
+    if (list != null && list.isArray()) {
+      list.forEach(out::add);
+    }
+    return out;
+  }
+
+  /**
+   * Admits somebody who asked to join ({@code kind} {@code request}), as a confirmed action: this admin's device
+   * verifies the certificate of the computer they asked from and signs the {@code member.add} that names it.
+   */
+  public void admit(String org, String request) {
+    String id = Teams.segment(org);
+    OrgState s = state(id);
+    for (JsonNode a : admissions(id)) {
+      if ("request".equals(text(a, "kind")) && text(a, "id").equals(request)) {
+        admit(id, s, a, "request", request, null);
+        return;
+      }
+    }
+    throw ProblemException.notFound("Nothing to admit", "Nobody waits under that request.");
+  }
+
+  /**
+   * Completes the invitations whose people accepted (docs/teams.md §11): an admin confirmed each invitation when
+   * making it, so this admin's computer verifies the accepted person's certificate for the invited address and
+   * signs the {@code member.add} without asking again. One that doesn't verify is left waiting.
+   *
+   * @return how many people were admitted
+   */
+  public int completeInvitations(String org) {
+    String id = Teams.segment(org);
+    OrgLogs.Followed f = logs.followed(id).orElse(null);
+    String device = deviceId();
+    if (f == null || !f.trusted() || device == null || !f.state().roots().containsKey(device)) {
+      return 0;
+    }
+    int admitted = 0;
+    for (JsonNode a : admissions(id)) {
+      if (!"invitation".equals(text(a, "kind"))) {
+        continue;
+      }
+      OrgState s = logs.trusted(id).orElse(null);
+      OrgState.Invitation invitation = s == null ? null : s.invitations().get(text(a, "id"));
+      if (invitation == null || !invitation.until().isAfter(clock.instant())) {
+        continue;
+      }
+      try {
+        admit(id, s, a, "invite", invitation.id(), invitation);
+        admitted++;
+      } catch (RuntimeException e) {
+        log.info("An accepted invitation to {} wasn't completed: {}", id, e.getMessage());
+      }
+    }
+    return admitted;
+  }
+
+  private void admitSoon(String org) {
+    if (org.isEmpty() || !admitting.add(org)) {
+      return;
+    }
+    Thread.ofVirtual().name("org-admit").start(() -> {
+      try {
+        completeInvitations(org);
+      } catch (RuntimeException e) {
+        log.debug("The invitations of {} weren't completed: {}", org, e.toString());
+      } finally {
+        admitting.remove(org);
+      }
+    });
+  }
+
+  /**
+   * Signs the {@code member.add} of one admission: the certificate of the computer the person asked from verifies
+   * with their identity provider's keys, is that computer's, and vouches for the address; for an invitation, the
+   * invited address, and an internal invitation admits only somebody of the company's own domain or tenant.
+   */
+  private void admit(String org, OrgState s, JsonNode admission, String way, String id,
+      OrgState.Invitation invitation) {
+    String device = text(admission, "device");
+    TeamPins.Pinned who;
+    try {
+      who = pins.check(DeviceCertificates.Certificate.fromJson(admission.path("certificate")),
+          DeviceCertificates.Expectation.of(Cic.Purpose.ENROLL));
+    } catch (RuntimeException e) {
+      throw ProblemException.conflict("Can't verify", "Their computer's proof of who they are doesn't verify. Ask "
+          + "them to confirm who they are again in GateRook, then try again.");
+    }
+    if (!who.deviceId().equals(device)) {
+      throw ProblemException.conflict("Can't verify", "The certificate is another computer's.");
+    }
+    VerifiedIdentity identity = who.identity();
+    String address = invitation != null ? invitation.address()
+        : identity.email() != null && identity.vouchesFor(identity.email()) ? identity.email() : identity.username();
+    if (address == null || !identity.vouchesFor(address)) {
+      throw ProblemException.conflict("Can't verify", "Their identity provider doesn't vouch for that address.");
+    }
+    // Whether somebody is the company's own is what their certificate says against the company's sources, and the
+    // admission carries the organization the certificate names so that every reader of the history checks it.
+    String organization = identity.ownOrganization() == null ? null
+        : com.gaterook.teams.protocol.OrgText.lowerAscii(identity.ownOrganization());
+    boolean internal = s.company() && organization != null && s.sources().contains(
+        new OrgState.Source(identity.provider(), organization));
+    boolean external = s.company() && !internal;
+    if (external && invitation != null && !invitation.external()) {
+      throw ProblemException.conflict("Outside the company", address + " isn't of the company's own domains. "
+          + "Invite them as an external member.");
+    }
+    if (external && !s.allowExternal()) {
+      throw ProblemException.conflict("Outside the company", address + " isn't of the company's own domains, and "
+          + s.name() + " admits no external members.");
+    }
+    ObjectNode f = TeamsJson.object().put("address", Addresses.normalize(address)).put("external", external)
+        .put("certificate", who.certificateHash()).put(way, id);
+    if (organization != null) {
+      f.put("organization", organization);
+    }
+    f.set("account", OrgOperation.account(identity.provider(), identity.accountKey()));
+    f.set("device", OrgOperation.device(who.key()));
+    append(org, Op.MEMBER_ADD, f);
+  }
+
+  // ── Teams ────────────────────────────────────────────────────────────────────────────────────────────────────
 
   public Team createTeam(String org, String name) {
     String n = name(name, "/name");
-    return team(Teams.service(() -> accounts.call("POST", "/v1/orgs/" + Teams.segment(org) + "/teams",
-        TeamsJson.object().put("name", n))));
+    byte[] id = new byte[16];
+    random.nextBytes(id);
+    String team = "tm_" + B64.encode(id);
+    append(org, Op.TEAM_CREATE, TeamsJson.object().put("team", team).put("name", n));
+    return team(org, team);
   }
 
-  public Team renameTeam(String team, String name) {
-    String n = name(name, "/name");
-    return team(Teams.service(() -> accounts.call("PATCH", "/v1/teams/" + Teams.segment(team),
-        TeamsJson.object().put("name", n))));
+  public Team renameTeam(String org, String team, String name) {
+    append(org, Op.TEAM_UPDATE, TeamsJson.object().put("team", Teams.segment(team)).put("name", name(name,
+        "/name")));
+    return team(org, team);
   }
 
-  public void deleteTeam(String team) {
-    Teams.service(() -> accounts.call("DELETE", "/v1/teams/" + Teams.segment(team), null));
+  public void deleteTeam(String org, String team) {
+    append(org, Op.TEAM_DELETE, TeamsJson.object().put("team", Teams.segment(team)));
   }
 
   /** Adds an organization member to a team, or changes their role there. */
-  public void setTeamMember(String team, String account, String role) {
+  public void setTeamMember(String org, String team, String member, String role) {
     String r = role == null ? "member" : role;
     if (!TEAM_ROLES.contains(r)) {
       throw ProblemException.unprocessable("Unknown role", "A team member is an admin or a member.", "/role");
     }
-    Teams.service(() -> accounts.call("PUT", "/v1/teams/" + Teams.segment(team) + "/members/"
-        + Teams.segment(account), TeamsJson.object().put("role", r)));
+    ObjectNode f = TeamsJson.object().put("team", Teams.segment(team)).put("role", r);
+    f.set("account", member(state(org), member).account().toJson());
+    append(org, Op.TEAM_ADD, f);
   }
 
-  public void removeTeamMember(String team, String account) {
-    Teams.service(() -> accounts.call("DELETE", "/v1/teams/" + Teams.segment(team) + "/members/"
-        + Teams.segment(account), null));
+  public void removeTeamMember(String org, String team, String member) {
+    OrgState s = state(org);
+    OrgState.Member m = member(s, member);
+    String me = me().accountKey();
+    if (m.account().key().equals(me) && !s.admin(me)) {
+      named(s, me, "leave the team");
+    }
+    ObjectNode f = TeamsJson.object().put("team", Teams.segment(team));
+    f.set("account", m.account().toJson());
+    append(org, Op.TEAM_REMOVE, f);
   }
 
-  // ── Policy and audit ───────────────────────────────────────────────────────────────────────────────────────
+  private Team team(String org, String team) {
+    return get(org).teams().stream().filter(t -> t.id().equals(team)).findFirst().orElseThrow(() ->
+        ProblemException.notFound("No such team", "The organization has no such team."));
+  }
+
+  // ── Policy, history and audit ────────────────────────────────────────────────────────────────────────────────
 
   /** The organization's policy as the Team Service keeps it (docs/teams.md §6). */
   public JsonNode policy(String org) {
     return Teams.service(() -> accounts.call("GET", "/v1/orgs/" + Teams.segment(org) + "/policy", null));
   }
 
-  public JsonNode setPolicy(String org, JsonNode policy, String version) {
+  public JsonNode setPolicy(String org, JsonNode policy) {
     if (policy == null || !policy.isObject()) {
       throw ProblemException.unprocessable("Policy needed", "Send the whole policy.", "/policy");
     }
-    return Teams.service(() -> accounts.call("PUT", "/v1/orgs/" + Teams.segment(org) + "/policy", policy, version));
+    ObjectNode body = ((ObjectNode) policy).deepCopy();
+    body.remove("version");
+    ObjectNode f = TeamsJson.object().put("version", state(org).policyVersion() + 1);
+    f.set("policy", body);
+    append(org, Op.POLICY_SET, f);
+    return policy(org);
   }
 
   /** A team's overrides of its organization's policy; only stricter values are accepted. */
@@ -319,12 +1104,55 @@ public class Organizations {
     return Teams.service(() -> accounts.call("GET", "/v1/teams/" + Teams.segment(team) + "/policy", null));
   }
 
-  public JsonNode setTeamPolicy(String team, JsonNode policy, String version) {
+  public JsonNode setTeamPolicy(String org, String team, JsonNode policy) {
     if (policy == null || !policy.isObject()) {
       throw ProblemException.unprocessable("Policy needed", "Send the whole policy.", "/policy");
     }
-    return Teams.service(() -> accounts.call("PUT", "/v1/teams/" + Teams.segment(team) + "/policy", policy,
-        version));
+    OrgState.Team t = state(org).teams().get(Teams.segment(team));
+    if (t == null) {
+      throw ProblemException.notFound("No such team", "The organization has no such team.");
+    }
+    ObjectNode body = ((ObjectNode) policy).deepCopy();
+    body.remove("version");
+    ObjectNode f = TeamsJson.object().put("team", t.id()).put("version", t.policyVersion() + 1);
+    f.set("policy", body);
+    append(org, Op.POLICY_SET, f);
+    return teamPolicy(team);
+  }
+
+  /**
+   * The organization's history as this home verified it, newest first: each entry with its operation, who signed it
+   * (by the address the history holds for them, or "the recovery code") and the operation's fields.
+   */
+  public List<HistoryEntry> history(String org) {
+    String id = Teams.segment(org);
+    read(id);
+    List<OrgEntry> entries = logs.entries(id);
+    List<HistoryEntry> out = new ArrayList<>();
+    Map<String, String> signerAddress = new HashMap<>();
+    OrgState s = null;
+    for (OrgEntry e : entries) {
+      com.gaterook.teams.protocol.OrgLog.Step step = com.gaterook.teams.protocol.OrgLog.apply(s, e);
+      OrgState before = s;
+      s = step.state();
+      List<String> by = new ArrayList<>();
+      for (com.gaterook.teams.protocol.OrgLog.SignedBy signer : step.applied().by()) {
+        if (signer.account() == null) {
+          by.add("the recovery code");
+          continue;
+        }
+        OrgState.Member m = (before == null ? s : before).members().get(signer.account());
+        String address = m != null ? m.address() : signerAddress.get(signer.account());
+        by.add(address == null ? signer.account() : address);
+      }
+      s.members().values().forEach(m -> signerAddress.put(m.account().key(), m.address()));
+      ObjectNode fields = step.applied().op().payload().deepCopy();
+      for (String common : List.of("v", "type", "id", "org", "op", "iat", "exp", "base")) {
+        fields.remove(common);
+      }
+      out.add(new HistoryEntry(e.seq(), e.at(), step.applied().op().op().wire(), by, fields));
+    }
+    return out.reversed();
   }
 
   public AuditPage audit(String org, String after) {
@@ -338,61 +1166,282 @@ public class Organizations {
     return new AuditPage(items, next.isEmpty() ? null : next);
   }
 
+  // ── Root operations and proposals ────────────────────────────────────────────────────────────────────────────
+
+  /** Signs a root operation with this device; with a threshold of one it is appended, otherwise proposed. */
+  private Proposal root(String org, Op op, ObjectNode fields) {
+    OrgState s = state(org);
+    String jws = change(() -> logs.sign(org, op, fields));
+    return settle(org, s, jws);
+  }
+
+  private Proposal settle(String org, OrgState s, String jws) {
+    if (s.k() <= 1) {
+      change(() -> logs.append(org, List.of(jws)));
+      return null;
+    }
+    JsonNode p = Teams.service(() -> accounts.call("POST", "/v1/orgs/" + org + "/proposals",
+        TeamsJson.object().put("op", jws)));
+    readAfter(org);
+    return proposal(p, deviceId());
+  }
+
+  /** Reads the log after a proposal moved; one that deleted the organization leaves nothing to read. */
+  private void readAfter(String org) {
+    try {
+      logs.sync(org);
+    } catch (RuntimeException e) {
+      log.debug("The log of {} wasn't read after a proposal: {}", org, e.toString());
+    }
+  }
+
+  /** The root operations that wait for signatures, for admins. */
+  public List<Proposal> proposals(String org) {
+    String device = deviceId();
+    return each(Teams.service(() -> accounts.call("GET", "/v1/orgs/" + Teams.segment(org) + "/proposals", null)),
+        p -> proposal(p, device));
+  }
+
+  /**
+   * What a proposal does, in words, by the history this home verified: the people it names are named by the
+   * addresses the history holds for them.
+   */
+  public static String words(Org org, Proposal p) {
+    if ("org.delete".equals(p.op())) {
+      return "delete the organization";
+    }
+    if (p.payload() == null) {
+      return "change the admins";
+    }
+    List<String> parts = new ArrayList<>();
+    for (JsonNode added : p.payload().path("add")) {
+      parts.add(added.has("address") ? "make " + TeamActions.label(added.path("address").asString("")) + " an admin"
+          : "add a recovery code");
+    }
+    for (JsonNode removed : p.payload().path("remove")) {
+      String id = removed.asString("");
+      String address = org.key().admins().stream().filter(x -> x.device().equals(id)).map(Signer::address)
+          .findFirst().orElse(null);
+      parts.add(address != null ? "take a computer of " + TeamActions.label(address) + " out of the admins"
+          : "remove the recovery code");
+    }
+    int k = p.payload().path("k").asInt(org.key().threshold());
+    if (k != org.key().threshold()) {
+      parts.add("make changes to the admins need " + k);
+    }
+    return parts.isEmpty() ? "change nothing" : String.join("; ", parts);
+  }
+
+  /** Who proposed {@code p}: the address the history holds for the first computer that signed it, or {@code null}. */
+  public static String proposer(Org org, Proposal p) {
+    if (p.signers().isEmpty()) {
+      return null;
+    }
+    String first = p.signers().getFirst();
+    return org.key().admins().stream().filter(x -> x.device().equals(first)).map(Signer::address).findFirst()
+        .orElse(null);
+  }
+
+  /**
+   * Adds this device's signature to a proposal, as a confirmed action. The operation is the one the proposal
+   * carries: this device signs the very same payload, after it replayed it here.
+   */
+  public Proposal signProposal(String org, String proposal) {
+    String id = Teams.segment(org);
+    OrgState s = state(id);
+    JsonNode p = find(id, proposal);
+    String first = p.path("signatures").path(0).asString("");
+    OrgOperation.Signed signed;
+    try {
+      signed = OrgOperation.parse(first);
+    } catch (ProtocolException e) {
+      throw ProblemException.conflict("Can't verify", "The proposal carries no operation this version reads.");
+    }
+    if (!signed.op().op().root() || !id.equals(signed.op().org())) {
+      throw ProblemException.conflict("Can't verify", "The proposal is no change of this organization's admins.");
+    }
+    OrgState.Signer proposer = s.roots().get(signed.signer());
+    if (proposer == null || !signed.verifies(proposer.key())) {
+      throw ProblemException.conflict("Can't verify", "The proposal isn't signed by an admin of " + s.name() + ".");
+    }
+    String mine = OrgOperation.sign(com.gaterook.teams.protocol.OrgSigner.of(accounts.key()), signed.op().payload());
+    JsonNode after = Teams.service(() -> accounts.call("POST", "/v1/orgs/" + id + "/proposals/"
+        + Teams.segment(proposal) + "/signatures", TeamsJson.object().put("op", mine)));
+    readAfter(id);
+    return proposal(after, deviceId());
+  }
+
+  public void withdrawProposal(String org, String proposal) {
+    Teams.service(() -> accounts.call("DELETE", "/v1/orgs/" + Teams.segment(org) + "/proposals/"
+        + Teams.segment(proposal), null));
+  }
+
+  /** The proposal as the service lists it now. */
+  JsonNode find(String org, String proposal) {
+    JsonNode list = Teams.service(() -> accounts.call("GET", "/v1/orgs/" + org + "/proposals", null));
+    if (list != null && list.isArray()) {
+      for (JsonNode p : list) {
+        if (text(p, "id").equals(proposal)) {
+          return p;
+        }
+      }
+    }
+    throw ProblemException.notFound("No such proposal", "The proposal is no longer open.");
+  }
+
+  private static Proposal proposal(JsonNode p, String device) {
+    List<String> signers = new ArrayList<>();
+    p.path("signers").forEach(s -> signers.add(s.asString("")));
+    return new Proposal(text(p, "id"), text(p, "org"), text(p, "op"), p.path("payload").isObject() ? p.get("payload")
+        : null, signers, p.path("needed").asInt(1), text(p, "state"), time(p, "expiresAt"),
+        device != null && signers.contains(device));
+  }
+
+  // ── Signing ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  private void append(String org, Op op, ObjectNode fields) {
+    String id = Teams.segment(org);
+    state(id);
+    change(() -> logs.append(id, op, fields));
+  }
+
+  /** Runs a change, turning the Team Service's refusals and a log that doesn't verify into problems. */
+  private static <T> T change(java.util.function.Supplier<T> change) {
+    try {
+      return change.get();
+    } catch (TeamServiceClient.Failure f) {
+      throw problem(f);
+    } catch (ProtocolException e) {
+      throw ProblemException.conflict("Can't verify", "What the Team Service answered doesn't verify: "
+          + e.getMessage());
+    } catch (IllegalStateException e) {
+      throw ProblemException.conflict("Signed out", "Sign in to team features first.");
+    }
+  }
+
+  /** The Team Service's own refusals of an operation, in words the person can act on. */
+  private static ProblemException problem(TeamServiceClient.Failure f) {
+    return switch (f.code()) {
+      case "signer-not-allowed" -> ProblemException.conflict("Not from this computer", "The organization's history "
+          + "doesn't let this computer make that change.");
+      case "device-revoked" -> ProblemException.conflict("This computer was removed", "This computer was removed "
+          + "from your account, so GateRook Teams takes no change it signs. Sign in again.");
+      case "stale", "precondition-failed", "replayed" -> ProblemException.conflict("Changed meanwhile",
+          "The organization changed while this was being prepared. Look at it again.");
+      case "overtaken" -> ProblemException.conflict("Changed meanwhile", "Something was removed in the organization "
+          + "after this was signed, so it no longer counts. Look at it again, and make the change again if you "
+          + "still want it.");
+      case "proposal-required" -> ProblemException.conflict("More admins needed", "This change needs more than one "
+          + "admin. Propose it under Company key.");
+      case "proposal-limit" -> ProblemException.conflict("Too many changes wait", "Twenty changes of this "
+          + "organization already wait for other admins. Sign or withdraw some of them under Company key first.");
+      case "organization-mismatch", "address-mismatch" -> ProblemException.conflict("Can't verify", "GateRook Teams "
+          + "knows this person under another address or organization than this change names. Ask them to sign in "
+          + "to team features again, then try again.");
+      case "unknown-account" -> ProblemException.conflict("Account not found", "GateRook Teams doesn't know that "
+          + "person's account any more. They may have deleted it.");
+      case "wrong-device" -> ProblemException.conflict("Another computer", "That isn't the computer the person "
+          + "asked from, or it is no computer of theirs any more.");
+      case "unknown-certificate" -> ProblemException.conflict("Can't verify", "GateRook Teams doesn't hold that "
+          + "proof of who they are. Ask them to confirm who they are again.");
+      default -> Teams.problem(f);
+    };
+  }
+
+  /** This computer as an operation attests it: its device key with what its own enrollment certificate says. */
+  private Attested thisComputer() {
+    TeamAccounts.Account me = me();
+    String device = accounts.key().id();
+    return attest(null, me.accountKey(), device, accounts.key().publicKey());
+  }
+
+  /** A device with what its certificate says, verified here: what a root entry or an attestation states. */
+  private record Attested(String device, ECPublicKey key, VerifiedIdentity identity, String certificate) {
+
+    ObjectNode rootEntry() {
+      String address = identity.email() != null && identity.vouchesFor(identity.email()) ? identity.email()
+          : identity.username();
+      return OrgOperation.deviceSigner(key, new OrgOperation.Account(identity.provider(), identity.accountKey()),
+          Addresses.normalize(address), identity.ownOrganization(), certificate);
+    }
+  }
+
+  /**
+   * Verifies the enrollment certificate of {@code device} with its identity provider's keys: it is that device's,
+   * for {@code accountKey}, and the key is {@code key}. For another person's computer the certificates come from the
+   * list the Team Service gives the organization's admins.
+   *
+   * @param org the organization whose member the device belongs to, or {@code null} for this computer
+   */
+  Attested attest(String org, String accountKey, String device, ECPublicKey key) {
+    JsonNode certificate = null;
+    if (org == null) {
+      JsonNode own = Teams.service(() -> accounts.call("GET", "/v1/devices/" + device + "/certificates", null));
+      certificate = own == null ? null : own.get("enroll");
+    } else {
+      String account = serviceId(org, accountKey);
+      JsonNode list = Teams.service(() -> accounts.call("GET", "/v1/orgs/" + org + "/members/" + account
+          + "/devices", null));
+      if (list != null && list.isArray()) {
+        for (JsonNode d : list) {
+          if (device.equals(text(d, "id"))) {
+            certificate = d.get("enroll");
+          }
+        }
+      }
+    }
+    if (certificate == null || !certificate.isObject()) {
+      throw ProblemException.conflict("Can't verify", "GateRook Teams has no proof of who uses that computer. It "
+          + "may have been removed from the account.");
+    }
+    TeamPins.Pinned who;
+    try {
+      who = pins.check(DeviceCertificates.Certificate.fromJson(certificate),
+          DeviceCertificates.Expectation.of(Cic.Purpose.ENROLL));
+    } catch (RuntimeException e) {
+      throw ProblemException.conflict("Can't verify", "That computer's proof of who uses it is too old to check, "
+          + "or doesn't verify. Its person confirms who they are again in GateRook on that computer; then try "
+          + "again.");
+    }
+    if (!who.deviceId().equals(device) || !who.identity().accountKey().equals(accountKey)
+        || key != null && !EcKeys.thumbprint(who.key()).equals(EcKeys.thumbprint(key))) {
+      throw ProblemException.conflict("Can't verify", "The certificate is another computer's or another person's.");
+    }
+    return new Attested(device, who.key(), who.identity(), who.certificateHash());
+  }
+
+  /** A computer of a member whose certificate this computer verified: its key, and the certificate's hash. */
+  public record Verified(ECPublicKey key, String certificate) {}
+
+  /**
+   * Verifies that {@code device} is a computer of the member behind {@code accountKey}: its enrollment certificate,
+   * from the list the Team Service gives the organization's admins, verifies with the identity provider's keys.
+   *
+   * @throws ProblemException 409 when it doesn't, or the certificate is too old to check
+   */
+  public Verified verify(String org, String accountKey, String device) {
+    Attested a = attest(org, accountKey, device, null);
+    return new Verified(a.key(), a.certificate());
+  }
+
+  private TeamAccounts.Account me() {
+    return accounts.current().orElseThrow(() -> ProblemException.conflict("Signed out",
+        "Sign in to team features first."));
+  }
+
+  private String deviceId() {
+    try {
+      return accounts.current().isPresent() ? accounts.key().id() : null;
+    } catch (RuntimeException e) {
+      return null;
+    }
+  }
+
   // ── Parsing ────────────────────────────────────────────────────────────────────────────────────────────────
-
-  static Org org(JsonNode o) {
-    if (o == null || !o.isObject()) {
-      throw ProblemException.conflict("Team Service", "The Team Service sent no organization.");
-    }
-    JsonNode role = o.get("role");
-    return new Org(text(o, "id"), text(o, "kind"), text(o, "name"), role == null || role.isNull() ? null
-        : role(role.asString("")), access(o), o.path("allowExternal").asBoolean(false), o.path("version").asString(""),
-        each(o.get("sources"), Organizations::source), each(o.get("members"), Organizations::member),
-        each(o.get("teams"), Organizations::team),
-        o.path("memberLimit").isIntegralNumber() ? o.get("memberLimit").asInt() : DEFAULT_MEMBER_LIMIT,
-        o.path("memberCount").isIntegralNumber() ? o.get("memberCount").asInt() : o.path("members").size());
-  }
-
-  static Team team(JsonNode t) {
-    if (t == null || !t.isObject()) {
-      throw ProblemException.conflict("Team Service", "The Team Service sent no team.");
-    }
-    JsonNode role = t.get("role");
-    return new Team(text(t, "id"), text(t, "org"), text(t, "name"), role == null || role.isNull() ? null
-        : role(role.asString("")), access(t), each(t.get("members"), m -> new TeamMember(person(m.path("account")),
-            role(text(m, "role")), access(m))));
-  }
-
-  private static Source source(JsonNode s) {
-    String domain = text(s, "domain");
-    String tenant = text(s, "tenant");
-    return new Source(text(s, "id"), text(s, "provider"), domain.isEmpty() ? null : domain,
-        tenant.isEmpty() ? null : tenant);
-  }
-
-  private static Member member(JsonNode m) {
-    if (m == null || !m.isObject()) {
-      throw ProblemException.conflict("Team Service", "The Team Service sent no member.");
-    }
-    String hostTeam = text(m, "hostTeam");
-    return new Member(person(m.path("account")), role(text(m, "role")), m.path("external").asBoolean(false),
-        text(m, "state"), access(m), hostTeam.isEmpty() ? null : hostTeam);
-  }
 
   /** An organization's one admin role: an {@code owner} the Team Service still names is an admin. */
   static String role(String role) {
     return "owner".equals(role) ? "admin" : role;
-  }
-
-  /** What the Team Service says someone is: {@code admin}, {@code host} or {@code client}; {@code null} if unknown. */
-  static String access(JsonNode node) {
-    String a = node == null ? "" : node.path("access").asString("");
-    return ACCESS.contains(a) ? a : null;
-  }
-
-  static Person person(JsonNode a) {
-    return new Person(text(a, "id"), text(a, "name"), text(a, "email"), text(a, "organization"),
-        text(a, "provider"));
   }
 
   private static <T> List<T> each(JsonNode list, Function<JsonNode, T> f) {

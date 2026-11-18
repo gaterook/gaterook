@@ -39,18 +39,22 @@ test('ids of shares, requests and organizations have the core’s shapes', () =>
   assert.equal(shareId('sh_short'), null);
   assert.equal(requestId('req_abc123def456'), 'req_abc123def456');
   assert.equal(requestId('req_../../x'), null);
-  assert.equal(orgId('og_acme00000000000000000000'), 'og_acme00000000000000000000');
-  assert.equal(orgId('og_../x'), null);
+  assert.equal(orgId(ORG), ORG);
+  assert.equal(orgId('og_acme00000000000000000000'), null, 'an id of before the organization log');
+  assert.equal(orgId('og../x'), null);
 });
 
 const SHARE = 'sh_' + 'A'.repeat(22);
+const ORG = 'og' + 'a2'.repeat(11) + 'b';
+const MEMBER = 'M'.repeat(43);
+const TEAM = 'tm_' + 'T'.repeat(22);
 const DIGEST = 'd'.repeat(43);
 
 test('a team action keeps only the members its kind has, in the core’s shapes', () => {
   assert.deepEqual(teamAction({ kind: 'approve-request', share: SHARE, request: 'req_abc123def456', who: 'Mallory',
     approvals: 'recipient' }), { kind: 'approve-request', share: SHARE, request: 'req_abc123def456' });
-  assert.deepEqual(teamAction({ kind: 'accept-proxy', org: 'og_acme00000000000000000000', share: SHARE }),
-    { kind: 'accept-proxy', org: 'og_acme00000000000000000000' });
+  assert.deepEqual(teamAction({ kind: 'accept-host', org: ORG, share: SHARE }), { kind: 'accept-host', org: ORG });
+  assert.equal(teamAction({ kind: 'accept-proxy', org: ORG }), null, 'the action of before the organization log');
   assert.deepEqual(teamAction({ kind: 'share-settings', share: SHARE, approvals: 'recipient', updates: null }),
     { kind: 'share-settings', share: SHARE, approvals: 'recipient' });
   assert.deepEqual(teamAction({ kind: 'share-new-tools', share: SHARE, tools: ['sql_execute'] }),
@@ -68,11 +72,62 @@ test('a team action keeps only the members its kind has, in the core’s shapes'
   assert.equal(teamAction({ kind: 'share-settings', share: SHARE, access: ['anytime'] }), null);
   assert.equal(teamAction({ kind: 'approve-request', share: 'sh_bad', request: 'req_abc123def456' }), null);
   assert.equal(teamAction({ kind: 'approve-request', share: SHARE, request: 'req_../../x' }), null);
-  assert.equal(teamAction({ kind: 'accept-proxy', org: 'og_bad/../x' }), null);
+  assert.equal(teamAction({ kind: 'accept-host', org: 'og_bad/../x' }), null);
   assert.equal(teamAction({ kind: 'revoke-everything', share: SHARE }), null);
   assert.equal(teamAction('approve-request'), null);
   assert.equal(teamAction([{ kind: 'share-new-tools', share: SHARE }]), null);
   assert.equal(teamAction(null), null);
+});
+
+test('an organization’s action keeps the shapes of its kind and nothing else', () => {
+  assert.deepEqual(teamAction({ kind: 'org-create', change: { name: ' Acme ', orgKind: 'company', recovery: true,
+    code: 'X' } }), { kind: 'org-create', change: { name: 'Acme', orgKind: 'company', recovery: true } });
+  assert.equal(teamAction({ kind: 'org-create', change: { name: 'Acme', orgKind: 'club' } }), null);
+  assert.equal(teamAction({ kind: 'org-create', change: { name: 'Ac\u202Eme', orgKind: 'group' } }), null);
+  assert.deepEqual(teamAction({ kind: 'org-admit', org: ORG, change: { what: 'invite',
+    addresses: ['bob@acme.example'], team: TEAM, member: MEMBER } }),
+    { kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['bob@acme.example'], team: TEAM } });
+  assert.deepEqual(teamAction({ kind: 'org-admit', org: ORG, change: { what: 'device', member: MEMBER,
+    device: DIGEST, addresses: ['x@y.example'], extra: 1 } }),
+    { kind: 'org-admit', org: ORG, change: { what: 'device', member: MEMBER, device: DIGEST } });
+  assert.equal(teamAction({ kind: 'org-admit', org: ORG, change: { what: 'device', member: MEMBER } }), null);
+  assert.equal(teamAction({ kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: [] } }), null);
+  assert.equal(teamAction({ kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['not an address'] } }),
+    null);
+  assert.equal(teamAction({ kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['a@b.example'],
+    team: 'tm_../x' } }), null);
+  assert.deepEqual(teamAction({ kind: 'org-admit', org: ORG, request: 'jr_abcdef012345', change: { what: 'join' } }),
+    { kind: 'org-admit', org: ORG, request: 'jr_abcdef012345', change: { what: 'join' } });
+  assert.equal(teamAction({ kind: 'org-admit', org: ORG, request: 'req_abc123def456', change: { what: 'join' } }),
+    null);
+  assert.deepEqual(teamAction({ kind: 'org-host', org: ORG, change: { member: MEMBER, roles: ['relay', 'serve'],
+    device: 'D'.repeat(43), until: '2027-01-01T00:00:00Z', name: 'x' } }), { kind: 'org-host', org: ORG,
+    change: { member: MEMBER, roles: ['relay', 'serve'], device: 'D'.repeat(43), until: '2027-01-01T00:00:00Z' } });
+  assert.equal(teamAction({ kind: 'org-host', org: ORG, change: { member: MEMBER, roles: ['own'] } }), null);
+  assert.equal(teamAction({ kind: 'org-host', org: ORG, change: { member: MEMBER, roles: ['serve', 'serve'] } }),
+    null);
+  assert.equal(teamAction({ kind: 'org-host', org: ORG, change: { member: 'ac_test', roles: ['serve'] } }), null);
+  assert.equal(teamAction({ kind: 'org-host', org: ORG, change: { member: MEMBER, roles: ['serve'],
+    until: 'tomorrow' } }), null);
+  assert.deepEqual(teamAction({ kind: 'org-root', org: ORG, change: { what: 'admin', member: MEMBER,
+    threshold: 9 } }), { kind: 'org-root', org: ORG, change: { what: 'admin', member: MEMBER } });
+  assert.deepEqual(teamAction({ kind: 'org-root', org: ORG, change: { what: 'threshold', threshold: 2 } }),
+    { kind: 'org-root', org: ORG, change: { what: 'threshold', threshold: 2 } });
+  assert.equal(teamAction({ kind: 'org-root', org: ORG, change: { what: 'threshold', threshold: 1.5 } }), null);
+  assert.deepEqual(teamAction({ kind: 'org-root', org: ORG, change: { what: 'computer', device: 'D'.repeat(43),
+    member: MEMBER } }), { kind: 'org-root', org: ORG, change: { what: 'computer', device: 'D'.repeat(43) } });
+  assert.equal(teamAction({ kind: 'org-root', org: ORG, change: { what: 'computer', device: 'short' } }), null);
+  assert.deepEqual(teamAction({ kind: 'org-root', org: ORG, change: { what: 'delete', member: MEMBER } }),
+    { kind: 'org-root', org: ORG, change: { what: 'delete' } });
+  assert.deepEqual(teamAction({ kind: 'org-root', org: ORG, change: { what: 'sign', proposal: 'pr_' + 'P'.repeat(22) } }),
+    { kind: 'org-root', org: ORG, change: { what: 'sign', proposal: 'pr_' + 'P'.repeat(22) } });
+  assert.equal(teamAction({ kind: 'org-root', org: ORG, change: { what: 'sign', proposal: 'pr_x' } }), null);
+  assert.equal(teamAction({ kind: 'org-root', org: ORG, change: { what: 'everything' } }), null);
+  assert.equal(teamAction({ kind: 'org-root', org: ORG }), null);
+  assert.deepEqual(teamAction({ kind: 'org-recovery', org: ORG, change: { code: 'aaaqe ayeau daoca jbifq ydiob 4' } }),
+    { kind: 'org-recovery', org: ORG, change: { code: 'aaaqe ayeau daoca jbifq ydiob 4' } });
+  assert.equal(teamAction({ kind: 'org-recovery', org: ORG, change: { code: 'not a code!' } }), null);
+  assert.equal(teamAction({ kind: 'org-recovery', org: 'og_x', change: { code: 'AAAQE' } }), null);
 });
 
 test('the prompt shows one plain line of the core’s words', () => {
@@ -87,7 +142,7 @@ test('the prompt shows one plain line of the core’s words', () => {
 
 /** A core that describes and runs team actions, and records what main asked it. */
 async function fakeCore(t: TestContext, answer: { text?: unknown; confirmed?: unknown; refuse?: number;
-    refuseRun?: number; stallRun?: boolean; page?: unknown } = {}) {
+    refuseRun?: number; stallRun?: boolean; page?: unknown; ran?: unknown } = {}) {
   const calls: Array<{ path: string; body: unknown }> = [];
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -112,7 +167,7 @@ async function fakeCore(t: TestContext, answer: { text?: unknown; confirmed?: un
         res.end(JSON.stringify({ title: 'Changed meanwhile', detail: 'This changed while you were confirming it.' }));
         return;
       }
-      res.end(JSON.stringify({ id: 'gr_' + 'B'.repeat(22) }));
+      res.end(JSON.stringify('ran' in answer ? answer.ran : { id: 'gr_' + 'B'.repeat(22) }));
     } else if (req.url?.startsWith('/internal/team-sign-ins/')) {
       res.end(JSON.stringify('page' in answer ? answer.page : { url: 'https://accounts.google.com/o/oauth2/v2/auth?x=1' }));
     } else {
@@ -143,6 +198,23 @@ test('main shows the core’s description, and runs only what the person confirm
     { path: '/internal/teams/actions/description', body: approve },
     { path: '/internal/teams/actions', body: { action: approve, confirmed: DIGEST } },
   ]);
+});
+
+test('of an organization’s action, the page gets the state, the new organization and a recovery code, nothing else', async (t) => {
+  const code = 'ABCDE FGHIJ KLMNO PQRST UVWXY Z2345';
+  const created = { org: { id: ORG, name: 'Acme', members: [{ person: { email: 'alex@acme.example' } }] }, recoveryCode: code };
+  const made = await fakeCore(t, { ran: created });
+  assert.deepEqual(await runTeamAction(made.core, async () => true, { kind: 'org-create', change: { name: 'Acme',
+    orgKind: 'company', recovery: true } }), { outcome: 'done', answer: { org: { id: ORG }, recoveryCode: code } });
+  const waiting = await fakeCore(t, { ran: { id: 'pr_' + 'P'.repeat(22), state: 'open', payload: { add: [] } } });
+  assert.deepEqual(await runTeamAction(waiting.core, async () => true, { kind: 'org-root', org: ORG,
+    change: { what: 'threshold', threshold: 2 } }), { outcome: 'done', answer: { state: 'open' } });
+  // A code of another form, and the answer of any other action, stay in main.
+  const odd = await fakeCore(t, { ran: { recoveryCode: '<b>code</b>', state: 'Done!' } });
+  assert.equal(await runTeamAction(odd.core, async () => true, { kind: 'org-root', org: ORG,
+    change: { what: 'recovery' } }), 'done');
+  const share = await fakeCore(t, { ran: { recoveryCode: code, state: 'open' } });
+  assert.equal(await runTeamAction(share.core, async () => true, approve), 'done');
 });
 
 test('nothing runs unless the person confirmed, and saying no is an answer, not an error', async (t) => {

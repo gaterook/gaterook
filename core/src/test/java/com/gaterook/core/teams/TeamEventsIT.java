@@ -118,7 +118,7 @@ class TeamEventsIT {
       ObjectNode ended = TeamsJson.object().put("id", p.grant).put("share", p.share).put("state", "ended");
       p.world.push(hostDevice, "grant.updated", ended);
       p.world.push(bobDevice, "grant.updated", ended);
-      p.world.push(hostDevice, "member.changed", TeamsJson.object().put("org", TeamWorld.ORG)
+      p.world.push(hostDevice, "member.changed", TeamsJson.object().put("org", p.world.org)
           .put("account", "ac_test_bob").put("role", "member").put("state", "removed"));
       TestCore.await(() -> p.hostSessions() == 0, "the host to close the session");
       assertThat(p.hostState()).isEqualTo("live");
@@ -129,7 +129,7 @@ class TeamEventsIT {
       DeviceKey admin = DeviceKey.generate(p.world.random);
       ObjectNode body = TeamsJson.object().put("share", p.share).put("reason", "admin-revoked");
       body.putArray("grants").add(p.grant);
-      String jws = Statements.sign(admin, Statements.Type.REVOCATION, TeamWorld.ORG, null, body, Instant.now(),
+      String jws = Statements.sign(admin, Statements.Type.REVOCATION, p.world.org, null, body, Instant.now(),
           p.world.random).jws();
       ObjectNode revocation = TeamsJson.object().put("id", "rv1").put("share", p.share).put("reason", "admin-revoked")
           .put("jws", jws);
@@ -146,7 +146,7 @@ class TeamEventsIT {
       ObjectNode other = TeamsJson.object().put("share", "sh_other00000000000000001").put("reason", "source-revoked");
       other.putArray("grants").add(p.grant);
       ObjectNode replayed = TeamsJson.object().put("id", "rv2").put("share", p.share).put("reason", "source-revoked")
-          .put("jws", Statements.sign(alice, Statements.Type.REVOCATION, TeamWorld.ORG, null, other, Instant.now(),
+          .put("jws", Statements.sign(alice, Statements.Type.REVOCATION, p.world.org, null, other, Instant.now(),
               p.world.random).jws());
       replayed.putArray("grants").add(p.grant);
       p.world.push(bobDevice, "revocation", replayed);
@@ -180,7 +180,7 @@ class TeamEventsIT {
       DeviceKey mallory = DeviceKey.generate(p.world.random);
       ObjectNode forged = TeamsJson.object().put("device", bobDevice).put("reason", "device-removed");
       p.world.push(hostDevice, "device.revoked", TeamsJson.object().put("device", bobDevice).put("statement",
-          Statements.sign(mallory, Statements.Type.DEVICE_REVOCATION, TeamWorld.ORG, null, forged, Instant.now(),
+          Statements.sign(mallory, Statements.Type.DEVICE_REVOCATION, p.world.org, null, forged, Instant.now(),
               p.world.random).jws()));
       p.world.push(hostDevice, "invitation.updated", TeamsJson.object());
       Thread.sleep(300);
@@ -189,7 +189,7 @@ class TeamEventsIT {
       // Bob's device says so itself: the host's pin of it becomes a tombstone, and the grant ends.
       DeviceKey bob = p.bob.bean(TeamAccounts.class).key();
       p.world.push(hostDevice, "device.revoked", TeamsJson.object().put("device", bobDevice).put("statement",
-          Statements.sign(bob, Statements.Type.DEVICE_REVOCATION, TeamWorld.ORG, null, forged, Instant.now(),
+          Statements.sign(bob, Statements.Type.DEVICE_REVOCATION, p.world.org, null, forged, Instant.now(),
               p.world.random).jws()));
       TestCore.await(() -> "revoked".equals(p.hostState()), "the host to end the removed device's grant");
       assertThat(p.host.jdbc().queryForObject("select state from team_pin where device_id = ?", String.class,

@@ -33,17 +33,18 @@ class HostingIT {
       world.signIn(alice, "alice");
       world.signIn(bob, "bob");
       world.signIn(carol, "carol");
-      world.members.put("ac_test_bob", "test:bob");
-      world.members.put("ac_test_carol", "test:carol");
-      world.access.put("test:alice", "admin");
-      world.access.put("test:carol", "client");
+      // Alice administers; Carol is a client; Bob becomes a host below.
+      world.makeClient("carol");
+      for (TestCore each : List.of(alice, bob, carol)) {
+        each.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
+      }
       TestCore.await(() -> alice.bean(TeamEvents.class).connected() && bob.bean(TeamEvents.class).connected()
           && carol.bean(TeamEvents.class).connected(), "the realtime channels");
 
       // Alice offers a copy to Bob and Carol, and both ask for it.
       TeamFixtures.endpoint(alice, "dev-share", "dev-db");
       Shares shares = alice.bean(Shares.class);
-      Shares.Share copy = shares.create("dev-share", TeamWorld.ORG, null, "Dev data", "copy", List.of(
+      Shares.Share copy = shares.create("dev-share", world.org, null, "Dev data", "copy", List.of(
           new Shares.Invitee("bob@acme.test", false), new Shares.Invitee("carol@acme.test", false)), List.of(
               new Shares.Offered("dev-db", "sql_query", "READ_ONLY")), null, "confirm", null, null);
       String bobRequest = TeamFixtures.accept(world, bob, "bob");
@@ -57,8 +58,27 @@ class HostingIT {
 
       // Bob becomes a host of the organization on his computer; then his request is approved and the copy arrives.
       assertThat(shares.request(copy.id(), bobRequest).problem()).as("not a host yet").isNotNull();
+      // A role that another computer of his holds doesn't make this one a host: credentials go only to the computer
+      // the organization's history attests.
+      com.gaterook.teams.protocol.DeviceKey laptop = com.gaterook.teams.protocol.DeviceKey.generate(world.random);
+      world.enroll(laptop, "bob");
+      world.makeClient("bob");
+      com.gaterook.core.teams.internal.OrgLogs alicesLogs = alice.bean(com.gaterook.core.teams.internal.OrgLogs.class);
+      alicesLogs.sync(world.org);
+      alice.bean(Proxies.class).designate(world.org, Organizations.memberId("test:bob"), List.of("serve"), null, null,
+          laptop.id());
+      world.logs.append(world.org, world.logs.sign(world.org, com.gaterook.teams.protocol.OrgOperation.Op.HOST_ACCEPT,
+          TeamsJson.object().put("designation", world.logs.state(world.org).hosts().get("test:bob").designation())
+              .put("device", laptop.id()), com.gaterook.teams.protocol.OrgSigner.of(laptop)));
+      alicesLogs.sync(world.org);
+      assertThat(alicesLogs.trusted(world.org).orElseThrow().hosts().get("test:bob").holder()).isEqualTo(laptop.id());
+      Shares.Request onAnotherComputer = shares.request(copy.id(), bobRequest);
+      assertThat(onAnotherComputer.problem()).contains("A copy goes only to a host").contains("on the computer "
+          + "that asks");
+      assertThatThrownBy(() -> shares.approve(copy.id(), bobRequest, onAnotherComputer.device(),
+          onAnotherComputer.email())).isInstanceOf(ProblemException.class).hasMessageContaining("only to a host");
       TeamFixtures.host(world, alice, bob, "bob");
-      world.access.put("test:bob", "host");
+      carol.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
       Shares.Grant grant = TeamFixtures.approve(alice, copy.id(), bobRequest);
       ReceivedShares received = bob.bean(ReceivedShares.class);
       TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id())
@@ -70,20 +90,20 @@ class HostingIT {
 
       // The host serves it on by remote access only, to the organization it hosts.
       Shares hostShares = bob.bean(Shares.class);
-      assertThatThrownBy(() -> hostShares.create("alice-dev", TeamWorld.ORG, null, "Dev data", "copy",
+      assertThatThrownBy(() -> hostShares.create("alice-dev", world.org, null, "Dev data", "copy",
           List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(
               connection(bob, "alice-dev"), "sql_query", "READ_ONLY")), null, "confirm", null, null))
           .hasMessageContaining("only an admin");
       // Who approves a copy's calls isn't the teammate's to say, and the copy goes to people it was given for only.
-      assertThatThrownBy(() -> hostShares.create("alice-dev", TeamWorld.ORG, null, "Dev data", "remote",
+      assertThatThrownBy(() -> hostShares.create("alice-dev", world.org, null, "Dev data", "remote",
           List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(
               connection(bob, "alice-dev"), "sql_query", "READ_ONLY")), null, "confirm", "recipient", null))
           .hasMessageContaining("its calls that need approval wait for you");
-      assertThatThrownBy(() -> hostShares.create("alice-dev", TeamWorld.ORG, null, "Dev data", "remote",
+      assertThatThrownBy(() -> hostShares.create("alice-dev", world.org, null, "Dev data", "remote",
           List.of(new Shares.Invitee("dave@acme.test", false)), List.of(new Shares.Offered(
               connection(bob, "alice-dev"), "sql_query", "READ_ONLY")), null, "confirm", null, null))
           .hasMessageContaining("isn't a member");
-      Shares.Share served = hostShares.create("alice-dev", TeamWorld.ORG, null, "Dev data", "remote",
+      Shares.Share served = hostShares.create("alice-dev", world.org, null, "Dev data", "remote",
           List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(
               connection(bob, "alice-dev"), "sql_query", "READ_ONLY")), null, "confirm", null, null);
       String carolsAccess = TeamFixtures.accept(world, carol, "carol");
@@ -105,8 +125,8 @@ class HostingIT {
       assertThat(carol.jdbc().queryForObject("select count(*) from team_copy", Integer.class)).isZero();
 
       // Alice withdraws Bob's role: his computer hears it, and the copy is served to nobody any more.
-      alice.bean(Proxies.class).withdraw(TeamWorld.ORG, "ac_test_bob");
-      TestCore.await(() -> !bob.bean(Proxies.class).hosts(TeamWorld.ORG, null), "Bob's computer to stop hosting");
+      alice.bean(Proxies.class).withdraw(world.org, Organizations.memberId("test:bob"));
+      TestCore.await(() -> !bob.bean(Proxies.class).hosts(world.org, null), "Bob's computer to stop hosting");
       PlaygroundService.CallResult after = carol.bean(PlaygroundService.class).call("my-dev", "dev_sql_query",
           TeamsJson.object().put("host_connection", connection(bob, "alice-dev")).put("sql", "select 2"),
           PlaygroundService.LEGACY);
@@ -134,22 +154,23 @@ class HostingIT {
       world.signIn(alice, "alice");
       world.signIn(bob, "bob");
       world.signIn(carol, "carol");
-      world.members.put("ac_test_bob", "test:bob");
-      world.members.put("ac_test_carol", "test:carol");
-      world.access.put("test:alice", "admin");
-      world.access.put("test:carol", "client");
+      // Alice administers; Carol is a client; Bob becomes a host below.
+      world.makeClient("carol");
+      for (TestCore each : List.of(alice, bob, carol)) {
+        each.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
+      }
       TestCore.await(() -> alice.bean(TeamEvents.class).connected() && bob.bean(TeamEvents.class).connected()
           && carol.bean(TeamEvents.class).connected(), "the realtime channels");
 
       // Alice's copy goes to Bob, the host, who serves it to Carol by remote access.
       TeamFixtures.endpoint(alice, "dev-share", "dev-db");
       Shares shares = alice.bean(Shares.class);
-      Shares.Share copy = shares.create("dev-share", TeamWorld.ORG, null, "Dev data", "copy", List.of(
+      Shares.Share copy = shares.create("dev-share", world.org, null, "Dev data", "copy", List.of(
           new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("dev-db", "sql_query",
               "READ_ONLY")), null, "confirm", null, null);
       String bobRequest = TeamFixtures.accept(world, bob, "bob");
       TeamFixtures.host(world, alice, bob, "bob");
-      world.access.put("test:bob", "host");
+      carol.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
       Shares.Grant grant = TeamFixtures.approve(alice, copy.id(), bobRequest);
       ReceivedShares received = bob.bean(ReceivedShares.class);
       TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id())
@@ -157,7 +178,7 @@ class HostingIT {
       ObjectNode shown = received.copyPreview(grant.id());
       received.addCopy(grant.id(), "alice-dev", shown.path("version").asLong(), shown.path("hash").asString());
       String copied = connection(bob, "alice-dev");
-      Shares.Share served = bob.bean(Shares.class).create("alice-dev", TeamWorld.ORG, null, "Dev data", "remote",
+      Shares.Share served = bob.bean(Shares.class).create("alice-dev", world.org, null, "Dev data", "remote",
           List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(copied, "sql_query",
               "READ_ONLY")), null, "confirm", null, null);
       Shares.Grant through = TeamFixtures.approve(bob, served.id(), TeamFixtures.accept(world, carol, "carol"));

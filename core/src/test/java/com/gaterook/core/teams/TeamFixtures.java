@@ -49,7 +49,7 @@ final class TeamFixtures {
   /** Shares {@code sql_query} (Read only) and {@code sql_execute} (Approval) of {@code slug} with {@code address}. */
   static Shares.Share share(TestCore core, String slug, String connection, String title, String address,
       String approvals) {
-    return core.bean(Shares.class).create(slug, TeamWorld.ORG, null, title, "remote",
+    return core.bean(Shares.class).create(slug, org(core), null, title, "remote",
         List.of(new Shares.Invitee(address, false)), List.of(new Shares.Offered(connection, "sql_query", "READ_ONLY"),
             new Shares.Offered(connection, "sql_execute", "APPROVAL")), "anytime", "confirm", approvals, null);
   }
@@ -61,16 +61,26 @@ final class TeamFixtures {
     return shares.approve(share, request, r.device(), r.email());
   }
 
+  /** The one organization {@code core} follows: the default organization of the test's world. */
+  static String org(TestCore core) {
+    return core.bean(com.gaterook.core.teams.internal.OrgLogs.class).followed().getFirst().org();
+  }
+
   /**
-   * Makes the person {@code sub} a host of the whole organization (docs/teams.md §6): an admin's designation with the
-   * relay and serve roles, made on {@code admin}, which {@code member} accepts.
+   * Makes the person {@code sub} a host of the whole organization (docs/teams.md §6): an admin's designation of the
+   * computer they signed in on, with the relay and serve roles, made on {@code admin}, which {@code member} accepts
+   * on that computer. A host isn't an admin: the member's computer leaves the root set first.
    */
   static void host(TeamWorld world, TestCore admin, TestCore member, String sub) {
-    String account = "ac_test_" + sub;
-    world.members.put(account, "test:" + sub);
-    admin.bean(Proxies.class).designate(TeamWorld.ORG, account, List.of("relay", "serve"), null, null);
-    Proxies.Designation d = member.bean(Proxies.class).designation(TeamWorld.ORG);
-    member.bean(Proxies.class).accept(TeamWorld.ORG, d.hash(), d.certificate());
+    world.makeClient(sub);
+    String org = world.org;
+    admin.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(org);
+    admin.bean(Proxies.class).designate(org, Organizations.memberId("test:" + sub), List.of("relay", "serve"), null,
+        null, null);
+    member.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(org);
+    Proxies.Designation d = member.bean(Proxies.class).designation(org);
+    member.bean(Proxies.class).accept(org, d.hash());
+    admin.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(org);
   }
 
   /** The recipient accepts the only offer it sees and confirms in the browser as {@code sub}. */
