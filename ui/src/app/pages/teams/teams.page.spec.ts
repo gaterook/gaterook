@@ -17,8 +17,8 @@ import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import {
-  INCOMING_WATCH, Offerable, TeamsPage, addresses, ceilingAllowed, domainOf, endedBecause, groupsToCheck, looksLikeRecoveryCode, offer, recoveryCodeIn, rememberedJoins,
-  validPrefix, writtenRecoveryCode,
+  INCOMING_WATCH, Offerable, TeamsPage, addedTitle, addresses, ceilingAllowed, domainOf, endedBecause, groupsToCheck, looksLikeRecoveryCode, offer, recoveryCodeIn,
+  rememberedJoins, validPrefix, writtenRecoveryCode,
 } from './teams.page';
 
 /**
@@ -177,6 +177,7 @@ let world: {
   /** What `GET /api/orgs/{org}` answers for an organization that isn't in the list: one the person was invited to. */
   invitedTo: Org[];
   history: OrgHistoryEntry[]; proposals: OrgProposal[]; computers: Record<string, OrgComputer[]>; contact: FirstContact; devices: TeamDevice[]; roles: ProxyRole[];
+  endpoints: { slug: string; env: string }[]; connections: Record<string, { name: string; type: string }[]>;
 };
 let desktop: { teamActionResult?: (a: TeamAction) => Promise<TeamActionResult>; confirmsTeamActions: boolean; openTeamSignIn: (id: string) => Promise<void>;
   incomingConnections: () => Promise<IncomingConnections | null>; allowIncomingConnections: () => Promise<IncomingAnswer> };
@@ -205,6 +206,7 @@ function configure(): void {
     allow: () => Promise.resolve({ state: 'not-asked', system: 'macos', asked: true, settings: false }), proxies: [],
     invitedTo: [], history: [], proposals: [], computers: {}, contact: CONTACT, roles: [],
     devices: [{ id: MBP, name: 'Alex’s MacBook Pro', platform: 'macOS 26', appVersion: '2.1.0', state: 'active', createdAt: null, lastSeenAt: '2026-10-22T12:29:00Z', current: true }],
+    endpoints: [{ slug: 'dev', env: 'dev' }, { slug: 'incident-prod', env: 'prod' }], connections: {},
   };
   events = new FakeEvents();
   confirm = () => Promise.resolve(DONE);
@@ -322,8 +324,9 @@ function configure(): void {
     signOut: (remove) => (calls.push(`sign-out ${remove}`), Promise.reject(new Error('The core is locked.'))),
   };
   const endpoints: Partial<EndpointsApi> = {
-    list: () => Promise.resolve([{ slug: 'dev', env: 'dev' }, { slug: 'incident-prod', env: 'prod' }] as never),
+    list: () => Promise.resolve(world.endpoints as never),
     tools: () => Promise.resolve(tools as never),
+    get: (slug: string) => Promise.resolve({ slug, connections: world.connections[slug] ?? [{ name: 'dev-db', type: 'postgres' }] } as never),
   };
   TestBed.configureTestingModule({
     providers: [
@@ -1069,6 +1072,121 @@ describe('copies', () => {
     expect(added.textContent).toContain('You can\'t see, change or pass them on');
   });
 
+  it('a copy held as a host says it serves the clients by remote access; a copy of no host says it goes nowhere', async () => {
+    const copy = { version: 1, hash: 'pkg-hash-1', applied: 1, endpoint: 'priya-stage', suspended: false, leaseUntil: '2026-10-29T12:00:00Z', update: false };
+    world.received = [receivedShare({ mode: 'copy', state: 'added', approvals: 'recipient', copy: { ...copy, hosted: true } })];
+    let el = await render();
+    let card = el.querySelector('#received article') as HTMLElement;
+    expect(card.textContent).toContain('As a host you serve its endpoint to your clients by remote access; it can\'t be exported, backed up or published through the tunnel.');
+    expect(card.textContent).not.toContain('can\'t be shared onwards');
+    fixture.destroy();
+    document.body.innerHTML = '';
+    world.received = [receivedShare({ mode: 'copy', state: 'added', approvals: 'recipient', copy: { ...copy, hosted: false } })];
+    el = await render();
+    card = el.querySelector('#received article') as HTMLElement;
+    expect(card.textContent).toContain('A copy\'s endpoint can\'t be shared onwards, exported, backed up or published through the tunnel.');
+  });
+
+  it('adding a copy held as a host says its endpoint serves the clients', async () => {
+    world.received = [receivedShare({ mode: 'copy', approvals: 'recipient', copy: { version: 1, hash: 'pkg-hash-1', applied: null, endpoint: null, suspended: false, leaseUntil: '2026-10-29T12:00:00Z', update: false, hosted: true } })];
+    const el = await render();
+    button(el.querySelector('#received article') as HTMLElement, 'Add to GateRook').click();
+    await settle();
+    expect(el.querySelector('#tm-copy-slug-hint')?.textContent).toContain('as a host you serve it to your clients by remote access. It can\'t be exported, backed up or published through the tunnel.');
+  });
+
+  it('a share added to an endpoint is counted as its host counted it: its tools and its endpoint’s own', () => {
+    expect(addedTitle({ tools: 6, endpointTools: 3, endpoint: 'carol-shop' }, 'bob-shop')).toBe('3 tools of “bob-shop” and its endpoint’s own are in carol-shop');
+    expect(addedTitle({ tools: 4, endpointTools: 3, endpoint: 'stock' }, 'inventory')).toBe('1 tool of “inventory” and its endpoint’s own are in stock');
+    expect(addedTitle({ tools: 1, endpoint: 'dev' }, 'Stage')).toBe('1 tool of “Stage” is in dev');
+    expect(addedTitle({ tools: 2, endpointTools: 0, endpoint: 'dev' }, 'Stage')).toBe('2 tools of “Stage” are in dev');
+  });
+
+  it('approving a request for a copy says a sealed copy goes to them, and that revoking deletes it', async () => {
+    world.shares = [share({ mode: 'copy', approvals: 'recipient' })];
+    world.inbox = inbox({ requests: [request], count: 1 });
+    const el = await render();
+    button(el, 'Approve').click();
+    await settle();
+    const toasts = TestBed.inject(ToastService).toasts();
+    expect(toasts.at(-1)?.body).toBe('A sealed copy goes to their GateRook and runs there. Revoking their access under Shared deletes it there.');
+  });
+
+  it('invitations name the roles a person joins as', async () => {
+    const el = await render();
+    const options = Array.from(el.querySelectorAll<HTMLOptionElement>('#tm-invite-role option')).map((o) => [o.value, o.textContent?.trim()]);
+    expect(options).toEqual([['member', 'Client: uses shared endpoints through a host'], ['admin', 'Admin: manages people, teams and policy']]);
+  });
+
+  it('a member’s role and their host status stand stacked in one cell', async () => {
+    rolesWorld();
+    const el = await render();
+    const select = el.querySelector<HTMLSelectElement>('select[aria-label="Role of Priya Nair"]');
+    expect(select).not.toBeNull();
+    const stack = select!.parentElement!;
+    expect(stack.classList.contains('gw-stack')).toBe(true);
+    expect(stack.classList.contains('gw-stack--sm')).toBe(true);
+    expect(stack.querySelector('.gw-status')).not.toBeNull();
+  });
+
+  it('the Share dialog says teammates see what its tools return, not how its connections are set up', async () => {
+    const el = await render();
+    button(el, 'Share an endpoint').click();
+    await settle();
+    expect(el.querySelector('#tm-share-desc')?.textContent).toBe('Teammates call its tools through this computer. Its credentials never leave it. They see what its tools return, not how its connections are set up.');
+  });
+
+  it('the Share dialog offers an endpoint made after the page loaded', async () => {
+    const el = await render();
+    world.endpoints = [...world.endpoints, { slug: 'alice-inventory', env: 'dev' }];
+    button(el, 'Share an endpoint').click();
+    await settle();
+    const options = Array.from(el.querySelectorAll<HTMLOptionElement>('#tm-share-endpoint option')).map((o) => o.value);
+    expect(options).toContain('alice-inventory');
+  });
+
+  it('a host sharing a copy’s endpoint with its team leaves out the person the copy came from', async () => {
+    rolesWorld();
+    const o = world.orgs[0];
+    world.orgs = [{ ...o, role: 'member', access: 'host',
+      members: [...o.members.map((m) => (m.person.id === me.id ? { ...m, role: 'member', access: 'host' as const, hostTeam: 'tm_platform' } : m)),
+        { person: { id: 'ac_alice', name: 'Alice Adams', email: 'alice@acme.example', organization: 'acme.example', provider: 'google' }, role: 'owner', external: false, state: 'active', access: 'admin' as const, hostTeam: null }],
+      teams: o.teams.map((t) => ({ ...t, access: 'host' as const, members: [...t.members, { person: { id: 'ac_alice', name: 'Alice Adams', email: 'alice@acme.example', organization: 'acme.example', provider: 'google' }, role: 'member' }] })) }];
+    world.proxies = [];
+    world.endpoints = [...world.endpoints, { slug: 'alice-inventory', env: 'dev' }];
+    world.received = [receivedShare({ host: 'alice@acme.example', hostName: 'Alice Adams', mode: 'copy', state: 'added', approvals: 'recipient',
+      copy: { version: 1, hash: 'h', applied: 1, endpoint: 'alice-inventory', suspended: false, leaseUntil: '2026-10-29T12:00:00Z', update: false, hosted: true } })];
+    const el = await render();
+    button(el, 'Share an endpoint').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
+    choose(dialog, '#tm-share-endpoint', 'alice-inventory');
+    choose(dialog, '#tm-share-team', 'tm_platform');
+    await settle();
+    const people = dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value;
+    expect(people).toContain('jonas@acme.example');
+    expect(people).not.toContain('alice@acme.example');
+  });
+
+  it('a copy of an endpoint whose connections are database files warns that it would find nothing', async () => {
+    rolesWorld();
+    world.connections = { dev: [{ name: 'shop-db', type: 'sqlite' }] };
+    const el = await render();
+    button(el, 'Share an endpoint').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
+    choose(dialog, '#tm-share-endpoint', 'dev');
+    choose(dialog, '#tm-share-team', 'tm_platform');
+    await settle();
+    expect(dialog.querySelector('#tm-share-desc')?.textContent).toBe('A sealed copy runs on each teammate\'s computer. They can\'t open its credentials or its connections\' settings; they see what its tools return.');
+    expect(dialog.querySelector('#tm-share-files')?.textContent).toContain('shop-db is a file on this computer. The copy runs on Priya Nair\'s computer, where it would find nothing to open');
+    world.connections = { dev: [{ name: 'shop-db', type: 'sqlite' }, { name: 'api', type: 'http' }] };
+    choose(dialog, '#tm-share-endpoint', 'incident-prod');
+    choose(dialog, '#tm-share-endpoint', 'dev');
+    await settle();
+    expect(dialog.querySelector('#tm-share-files')).toBeNull();
+  });
+
   it('a copy whose lease ran out says so, and a later version waits for an update', async () => {
     world.received = [receivedShare({ id: 'gr_lapsed0000000000000001', mode: 'copy', state: 'added', endpoints: ['priya-stage'], copy: { version: 2, hash: 'pkg-hash-2', applied: 1, endpoint: 'priya-stage', suspended: true, leaseUntil: '2026-10-21T12:00:00Z', update: true } })];
     const el = await render();
@@ -1164,6 +1282,28 @@ describe('copies', () => {
     expect(dialog.querySelector('#tm-share-route')?.textContent).toContain('Its clients use it through this computer while Platform has no host.');
     expect(dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value).toBe('priya@acme.example, jonas@acme.example');
     expect(dialog.textContent).not.toContain('The credentials go with the copy.');
+  });
+
+  it("a team's host shares with that team, and is told so when they choose the whole organization", async () => {
+    rolesWorld();
+    const o = world.orgs[0];
+    world.orgs = [{ ...o, role: 'member', access: 'host',
+      members: o.members.map((m) => (m.person.id === me.id ? { ...m, role: 'member', access: 'host', hostTeam: 'tm_platform' } : m)),
+      teams: o.teams.map((t) => ({ ...t, access: 'host' })) }];
+    const el = await render();
+    button(el, 'Share an endpoint').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
+    choose(dialog, '#tm-share-endpoint', 'dev');
+    choose(dialog, '#tm-share-team', '');
+    await settle();
+    const route = dialog.querySelector('#tm-share-route')?.textContent ?? '';
+    expect(route).toContain("A team's host shares with its team: choose Platform.");
+    expect(route).toContain('Sharing with the whole organization takes an admin or a host of the organization.');
+    expect(route).not.toContain('Clients use');
+    choose(dialog, '#tm-share-team', 'tm_platform');
+    await settle();
+    expect(dialog.querySelector('#tm-share-route')?.textContent).not.toContain("A team's host shares with its team");
   });
 
   it('a client shares nothing, and is told who can', async () => {

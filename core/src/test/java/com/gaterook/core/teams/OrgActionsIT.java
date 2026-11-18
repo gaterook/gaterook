@@ -197,6 +197,25 @@ class OrgActionsIT {
       bobs.run(recover, recovering.confirmed());
       assertThat(world.logs.state(org).admins()).containsExactly("test:alice", "test:bob");
 
+      // Bob's computer is removed from his account while the history still names it: an admin takes that one
+      // computer out of the ones that sign, and the prompt says whose it is and why.
+      first.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(org);
+      world.logs.removedDevices.add(bobsDevice);
+      TeamActions.Action out = action("org-root", org, null, new TeamActions.OrgChange("computer", null, null, null,
+          null, null, null, null, bobsDevice, null, null, null, null));
+      TeamActions.Described taking = alices.describe(out);
+      assertThat(taking.text()).isEqualTo("stop a computer of bob@acme.test signing for “Acme”, since it was "
+          + "removed from their account");
+      String alicesDevice = first.bean(Teams.class).status().device().id();
+      assertThatThrownBy(() -> alices.run(action("org-root", org, null, new TeamActions.OrgChange("computer", null,
+          null, null, null, null, null, null, alicesDevice, null, null, null, null)), taking.confirmed()))
+          .as("another computer than the one confirmed").isInstanceOf(ProblemException.class)
+          .hasMessageContaining(CHANGED);
+      alices.run(out, taking.confirmed());
+      assertThat(world.logs.state(org).admins()).containsExactly("test:alice");
+      assertThat(world.logs.state(org).roots()).doesNotContainKey(bobsDevice);
+      world.logs.removedDevices.clear();
+
       // A new recovery code replaces the old one, and deleting the company ends it.
       first.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(org);
       Organizations.Created replaced = (Organizations.Created) confirm(alices, action("org-root", org, null,

@@ -100,6 +100,17 @@ class CopiesIT {
       TestCore.await(() -> host.bean(Shares.class).list().get(0).grants().get(0).delivered(),
           "the host to take the receipt");
       TestCore.await(() -> world.receiptPosters.contains(hostDevice), "the host to pass the receipt on");
+      // The receipt answers the package's own statement (refers), and binds the version and the bytes it took.
+      String packageStatement = payload(bob.jdbc().queryForObject("select statement_jws from team_copy",
+          String.class)).path("id").asString();
+      assertThat(world.receipts).anySatisfy(r -> {
+        ObjectNode p = payload(r);
+        assertThat(p.path("result").asString()).isEqualTo("received");
+        assertThat(p.path("refers").asString()).isEqualTo(packageStatement);
+        assertThat(p.path("grant").asString()).isEqualTo(grant.id());
+        assertThat(p.path("version").asLong()).isEqualTo(1);
+        assertThat(p.path("hash").asString()).isNotEmpty();
+      });
       for (byte[] frame : air.frames) {
         String seen = new String(frame, StandardCharsets.ISO_8859_1);
         assertThat(seen).as("a transport carries ciphertext").doesNotContain(PASSWORD).doesNotContain("db.test");
@@ -197,6 +208,15 @@ class CopiesIT {
       assertThat(secrets.listForOwner(SecretOwner.connection(stored.id()))).isEmpty();
       TestCore.await(() -> world.receipts.stream().anyMatch(r -> payload(r).path("result").asString()
           .equals("wiped")), "the wiped receipt");
+      // The receipt of the wipe answers the revocation the host's device signed.
+      String revocation = payload(world.revocationStatements.get(world.revocationStatements.size() - 1)).path("id")
+          .asString();
+      assertThat(world.receipts.stream().map(CopiesIT::payload).filter(r -> r.path("result").asString()
+          .equals("wiped"))).singleElement().satisfies(r -> {
+            assertThat(r.path("refers").asString()).isEqualTo(revocation);
+            assertThat(r.path("grant").asString()).isEqualTo(grant.id());
+            assertThat(r.path("device").asString()).isEqualTo(bobDevice);
+          });
       assertThat(world.problems).isEmpty();
     }
   }

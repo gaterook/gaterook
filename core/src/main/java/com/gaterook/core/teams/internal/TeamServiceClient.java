@@ -140,12 +140,10 @@ public class TeamServiceClient {
             "Team Service refused the connection", "The Team Service refused the realtime connection ("
                 + r.statusCode() + ").", retryAfter(r.headers().firstValue("Retry-After").orElse("")));
       }
-      throw new Failure(0, "unreachable", "Team Service unreachable", "GateRook couldn't reach " + http.getHost()
-          + ": " + (e.getCause() == null ? e.getMessage() : e.getCause().getMessage()));
+      throw unreachable();
     } catch (java.util.concurrent.TimeoutException e) {
       abandon(opening);
-      throw new Failure(0, "unreachable", "Team Service unreachable", "GateRook couldn't reach " + http.getHost()
-          + " in time.");
+      throw unreachable();
     } catch (InterruptedException e) {
       abandon(opening);
       Thread.currentThread().interrupt();
@@ -198,8 +196,7 @@ public class TeamServiceClient {
     try {
       r = http.send(b.build(), MAX_BODY);
     } catch (IOException e) {
-      throw new Failure(0, "unreachable", "Team Service unreachable", "GateRook couldn't reach "
-          + uri.getHost() + ": " + e.getMessage());
+      throw unreachable();
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new Failure(0, "interrupted", "Interrupted", "The request to the Team Service was interrupted.");
@@ -225,6 +222,15 @@ public class TeamServiceClient {
     } catch (JacksonException e) {
       throw new Failure(r.status(), "bad-answer", "Unreadable answer", "The Team Service's answer isn't JSON.");
     }
+  }
+
+  /**
+   * Nothing answered: said without the exception's text, which a refused connection doesn't have, and without the
+   * service's address.
+   */
+  private static Failure unreachable() {
+    return new Failure(0, "unreachable", "Team Service unreachable", "The team service didn't answer. Check the "
+        + "connection and try again.");
   }
 
   /** A nonce is what RFC 9449 allows in a header and a JWT claim: visible ASCII without quotes, at most 128. */

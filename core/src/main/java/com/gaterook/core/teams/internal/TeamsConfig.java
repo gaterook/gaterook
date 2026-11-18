@@ -4,6 +4,7 @@ import com.gaterook.core.platform.BuildFlags;
 import com.gaterook.core.platform.CoreBuild;
 import com.gaterook.teams.protocol.IdentityProvider;
 import java.net.URI;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +53,11 @@ public class TeamsConfig {
   private final String testAuthorize;
   private final String testToken;
   private final List<String> iceHosts;
+  private final Duration revalidateAhead;
+  private final Duration testLease;
+
+  /** How long before the Team Service's revalidation deadline a core asks the identity provider again. */
+  public static final Duration REVALIDATE_AHEAD = Duration.ofHours(18);
 
   public TeamsConfig(@Value("${gateway.teams.url:https://teams.gaterook.com}") String serviceUrl,
       @Value("${gateway.teams.google.client-id:" + GOOGLE_CLIENT_ID + "}") String googleClientId,
@@ -63,6 +69,8 @@ public class TeamsConfig {
       @Value("${gateway.teams.test.key-set:}") String testKeySet,
       @Value("${gateway.teams.test.authorize:}") String testAuthorize,
       @Value("${gateway.teams.test.token:}") String testToken,
+      @Value("${gateway.teams.test.revalidate-ahead:}") String testRevalidateAhead,
+      @Value("${gateway.teams.test.lease:}") String testLease,
       @Value("${gateway.teams.ice-hosts:" + ICE_HOSTS + "}") String iceHosts) {
     this.serviceUrl = URI.create(serviceUrl.endsWith("/") ? serviceUrl.substring(0, serviceUrl.length() - 1)
         : serviceUrl);
@@ -81,6 +89,10 @@ public class TeamsConfig {
     this.testKeySet = testKeySet.strip();
     this.testAuthorize = testAuthorize.strip();
     this.testToken = testToken.strip();
+    // Times a development build may shorten to see revalidation and leases in minutes; a release keeps its own.
+    Duration ahead = this.testEnabled ? duration("gateway.teams.test.revalidate-ahead", testRevalidateAhead) : null;
+    this.revalidateAhead = ahead == null ? REVALIDATE_AHEAD : ahead;
+    this.testLease = this.testEnabled ? duration("gateway.teams.test.lease", testLease) : null;
     List<String> hosts = new ArrayList<>();
     for (String h : iceHosts.split(",")) {
       if (!h.isBlank()) {
@@ -119,6 +131,38 @@ public class TeamsConfig {
 
   public URI serviceUrl() {
     return serviceUrl;
+  }
+
+  /** A positive ISO-8601 duration ({@code PT2M}), or {@code null} for an empty setting. */
+  private static Duration duration(String name, String text) {
+    if (text == null || text.isBlank()) {
+      return null;
+    }
+    try {
+      Duration d = Duration.parse(text.strip());
+      if (d.isNegative() || d.isZero()) {
+        throw new IllegalArgumentException(name + " must be longer than zero");
+      }
+      return d;
+    } catch (java.time.format.DateTimeParseException e) {
+      throw new IllegalArgumentException(name + " must be a duration like PT2M: " + text.strip(), e);
+    }
+  }
+
+  /**
+   * How long before the Team Service's revalidation deadline this core asks the identity provider again:
+   * {@link #REVALIDATE_AHEAD}, or what a development build's {@code gateway.teams.test.revalidate-ahead} says.
+   */
+  public Duration revalidateAhead() {
+    return revalidateAhead;
+  }
+
+  /**
+   * The length of a copy's lease in a development build whose {@code gateway.teams.test.lease} names one (shorter than
+   * a day, to see a lease renewed or lapse); empty in a release and by default, where a lease lasts whole days.
+   */
+  public Optional<Duration> testLease() {
+    return Optional.ofNullable(testLease);
   }
 
   /** {@code https}, or plain {@code http} to this computer (a development Team Service). */

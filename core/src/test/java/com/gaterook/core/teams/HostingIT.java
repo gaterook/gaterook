@@ -85,6 +85,8 @@ class HostingIT {
           && "ready".equals(r.state())), "the package to reach the host");
       ObjectNode shown = received.copyPreview(grant.id());
       received.addCopy(grant.id(), "alice-dev", shown.path("version").asLong(), shown.path("hash").asString());
+      assertThat(received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst().orElseThrow().copy()
+          .hosted()).as("held as a host: it serves the clients by remote access").isTrue();
 
       // The host serves it on by remote access only, to the organization it hosts.
       Shares hostShares = bob.bean(Shares.class);
@@ -135,6 +137,83 @@ class HostingIT {
       TeamFixtures.endpoint(carol, "carol-share", "carol-db");
       assertThatThrownBy(() -> TeamFixtures.share(carol, "carol-share", "carol-db", "Carol's", "bob@acme.test",
           "host")).hasMessageContaining("Clients use what hosts and admins share");
+      assertThat(world.problems).isEmpty();
+    }
+  }
+
+  @Test
+  void aTeammateServedACopyThatEndsHearsWhyItsToolsLeft() throws Exception {
+    FakeDesktop.Air air = new FakeDesktop.Air();
+    try (TeamWorld world = new TeamWorld(); TestCore alice = world.start("hosted-end-alice");
+        TestCore bob = world.start("hosted-end-bob"); TestCore carol = world.start("hosted-end-carol");
+        FakeDesktop aliceDesktop = new FakeDesktop(alice, air, 'A'); FakeDesktop bobDesktop = new FakeDesktop(bob, air,
+            'B'); FakeDesktop carolDesktop = new FakeDesktop(carol, air, 'C')) {
+      aliceDesktop.attached(alice);
+      bobDesktop.attached(bob);
+      carolDesktop.attached(carol);
+      world.signIn(alice, "alice");
+      world.signIn(bob, "bob");
+      world.signIn(carol, "carol");
+      // Alice administers; Carol is a client; Bob becomes a host below.
+      world.makeClient("carol");
+      for (TestCore each : List.of(alice, bob, carol)) {
+        each.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
+      }
+      TestCore.await(() -> alice.bean(TeamEvents.class).connected() && bob.bean(TeamEvents.class).connected()
+          && carol.bean(TeamEvents.class).connected(), "the realtime channels");
+
+      // Alice's copy goes to Bob, the host, who serves it to Carol by remote access.
+      TeamFixtures.endpoint(alice, "dev-share", "dev-db");
+      Shares shares = alice.bean(Shares.class);
+      Shares.Share copy = shares.create("dev-share", world.org, null, "Dev data", "copy", List.of(
+          new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("dev-db", "sql_query",
+              "READ_ONLY")), null, "confirm", null, null);
+      String bobRequest = TeamFixtures.accept(world, bob, "bob");
+      TeamFixtures.host(world, alice, bob, "bob");
+      carol.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
+      Shares.Grant grant = TeamFixtures.approve(alice, copy.id(), bobRequest);
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+      TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id())
+          && "ready".equals(r.state())), "the package to reach the host");
+      ObjectNode shown = received.copyPreview(grant.id());
+      received.addCopy(grant.id(), "alice-dev", shown.path("version").asLong(), shown.path("hash").asString());
+      String copied = connection(bob, "alice-dev");
+      Shares.Share served = bob.bean(Shares.class).create("alice-dev", world.org, null, "Dev data", "remote",
+          List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(copied, "sql_query",
+              "READ_ONLY")), null, "confirm", null, null);
+      Shares.Grant through = TeamFixtures.approve(bob, served.id(), TeamFixtures.accept(world, carol, "carol"));
+      ReceivedShares carolReceived = carol.bean(ReceivedShares.class);
+      TestCore.await(() -> carolReceived.list().stream().anyMatch(r -> r.id().equals(through.id())),
+          "the host's approval to reach Carol");
+      TeamFixtures.emptyEndpoint(carol, "my-dev");
+      carolReceived.use(through.id(), "my-dev", null);
+      PlaygroundService playground = carol.bean(PlaygroundService.class);
+      ObjectNode args = TeamsJson.object().put("host_connection", copied).put("sql", "select 1");
+      assertThat(playground.call("my-dev", "dev_sql_query", args, PlaygroundService.LEGACY).isError()).isFalse();
+
+      // What Carol's share offers is what her calls may hear about on Bob's computer, and nothing else.
+      com.gaterook.core.teams.internal.TeamPrincipals principals = bob.bean(
+          com.gaterook.core.teams.internal.TeamPrincipals.class);
+      assertThat(principals.offered(com.gaterook.core.platform.Caller.Kind.TEAM_PEER, through.id(), "sql_query"))
+          .isTrue();
+      assertThat(principals.offered(com.gaterook.core.platform.Caller.Kind.TEAM_PEER, through.id(), "sql_execute"))
+          .isFalse();
+      assertThat(principals.offered(com.gaterook.core.platform.Caller.Kind.LOCAL_TOKEN, through.id(), "sql_query"))
+          .isFalse();
+
+      // Alice revokes the copy: Bob's computer wipes it and ends what it served of it. A call made meanwhile is
+      // answered with why, never as a tool that doesn't exist.
+      int before = FakeConnectors.EXECUTIONS.size();
+      shares.revokeGrant(grant.id());
+      PlaygroundService.CallResult atOnce = playground.call("my-dev", "dev_sql_query", args, PlaygroundService.LEGACY);
+      assertThat(atOnce.text()).doesNotContain("Unknown tool");
+      TestCore.await(() -> carolReceived.list().stream().anyMatch(r -> r.id().equals(through.id())
+          && "revoked".equals(r.state())), "the served share to end on Carol's computer");
+      PlaygroundService.CallResult after = playground.call("my-dev", "dev_sql_query", args, PlaygroundService.LEGACY);
+      assertThat(after.isError()).isTrue();
+      assertThat(after.text()).isEqualTo("dev_sql_query left this endpoint: “Dev data” was revoked by bob@acme.test. "
+          + "Not executed.");
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
       assertThat(world.problems).isEmpty();
     }
   }

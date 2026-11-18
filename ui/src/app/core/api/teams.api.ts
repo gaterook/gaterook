@@ -447,6 +447,11 @@ export interface CopyState {
   readonly leaseUntil: Iso | null;
   /** A later version waits for the person's review. */
   readonly update: boolean;
+  /**
+   * This computer holds it as a host of the team or organization it was given for, and serves it to their clients by
+   * remote access. Absent on older cores.
+   */
+  readonly hosted?: boolean;
 }
 
 /** What adding a received copy brings: its endpoint, connections (with how far they reach) and warnings. */
@@ -486,6 +491,8 @@ export interface AddedShare {
   readonly connection: string;
   readonly endpoint: string;
   readonly tools: number;
+  /** How many of `tools` are the shared endpoint's own (listing its connections, asking about an approval). */
+  readonly endpointTools?: number;
   /** Tools of the share that couldn't be offered here, each with why. */
   readonly skipped: readonly string[];
   /** What adding them warns of (production, external tools). Absent on older cores. */

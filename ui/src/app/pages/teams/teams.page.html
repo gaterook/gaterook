@@ -642,7 +642,7 @@
                           </dl>
                         }
                       }
-                      <p class="gw-text-caption gw-fg-muted">Security code <code class="gw-code">{{ r.securityCode }}</code>, the same on both computers. A copy's endpoint can't be shared onwards, exported, backed up or published through the tunnel.</p>
+                      <p class="gw-text-caption gw-fg-muted">Security code <code class="gw-code">{{ r.securityCode }}</code>, the same on both computers. @if (r.copy?.hosted) {As a host you serve its endpoint to your clients by remote access; it can't be exported, backed up or published through the tunnel.} @else {A copy's endpoint can't be shared onwards, exported, backed up or published through the tunnel.}</p>
                     } @else {
                     @switch (r.state) {
                       @case ('waiting') {
@@ -1357,7 +1357,7 @@
     <header class="gw-dialog__header">
       <span class="gw-icon-tile"><svg lucideIcon="send" class="gw-icon"></svg></span>
       <h2 class="gw-dialog__title" id="tm-share-title">Share an endpoint</h2>
-      <p class="gw-dialog__description" id="tm-share-desc">@if (shareCopy()) {A sealed copy runs on each teammate's computer. They never see its credentials or connection settings.} @else {Teammates call its tools through this computer. They never see its credentials or connection settings.}</p>
+      <p class="gw-dialog__description" id="tm-share-desc">@if (shareCopy()) {A sealed copy runs on each teammate's computer. They can't open its credentials or its connections' settings; they see what its tools return.} @else {Teammates call its tools through this computer. Its credentials never leave it. They see what its tools return, not how its connections are set up.}</p>
       <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
     </header>
     <div class="gw-dialog__body">
@@ -1406,6 +1406,15 @@
               <p class="gw-alert__body">Their GateRook keeps them sealed and never shows or passes them on, but someone who fully controls their computer could extract them. Revoking deletes the copy; change the credentials afterwards if they matter.</p>
             </div>
           </div>
+          @if (shareFiles(); as files) {
+            <div class="gw-alert gw-alert--warning gw-alert--compact" role="status" id="tm-share-files">
+              <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content">
+                <p class="gw-alert__title">A database file doesn't go with the copy.</p>
+                <p class="gw-alert__body">{{ files.join(', ') }} {{ files.length === 1 ? 'is a file' : 'are files' }} on this computer. The copy runs on {{ shareHost()?.name || shareHost()?.email || "the host" }}'s computer, where it would find nothing to open: share an endpoint whose connections reach a server.</p>
+              </div>
+            </div>
+          }
         }
 
         <div class="gw-field">
@@ -1772,7 +1781,7 @@
               <label class="gw-field__label" for="tm-copy-slug">Endpoint name</label>
               <input class="gw-input gw-input--mono" id="tm-copy-slug" type="text" maxlength="63" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus [value]="copySlug()" [attr.aria-invalid]="tried && errors.slug ? 'true' : null" [attr.aria-describedby]="(tried && errors.slug ? 'tm-copy-slug-err ' : '') + 'tm-copy-slug-hint'" (input)="copySlug.set(value($event))">
               @if (tried && errors.slug) {<p class="gw-field__error" id="tm-copy-slug-err"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ errors.slug }}</p>}
-              <p class="gw-field__hint" id="tm-copy-slug-hint">AI apps connect to it like to your own endpoints. It can't be shared onwards, exported, backed up or published through the tunnel.</p>
+              <p class="gw-field__hint" id="tm-copy-slug-hint">@if (c.copy?.hosted) {AI apps connect to it like to your own endpoints, and as a host you serve it to your clients by remote access. It can't be exported, backed up or published through the tunnel.} @else {AI apps connect to it like to your own endpoints. It can't be shared onwards, exported, backed up or published through the tunnel.}</p>
             </div>
             <div class="gw-table-wrap" role="region" aria-labelledby="tm-copy-cap" tabindex="0">
               <table class="gw-table gw-table--dense">

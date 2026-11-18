@@ -57,6 +57,10 @@ final class FakeOrgLogs {
   final Map<String, Org> orgs = new ConcurrentHashMap<>();
   /** How many entries one page of a log carries. */
   volatile int page = 500;
+  /** How many root entries one page of the first-contact view carries. */
+  volatile int rootPage = 50;
+  /** The computers that were removed from their accounts: an organization names the ones its root set still holds. */
+  final java.util.Set<String> removedDevices = ConcurrentHashMap.newKeySet();
   /** The time the service puts on entries and checkpoints; {@code null}: now. */
   volatile Instant time;
   /** The time the service puts on the checkpoints it signs; {@code null}: the time of its entries. */
@@ -288,11 +292,12 @@ final class FakeOrgLogs {
       return problem(404, "not-found", "Not found");
     }
     boolean member = o.state.member(account);
-    if (method.equals("GET") && rest.equals("/log/root")) {
+    if (method.equals("GET") && (rest.equals("/log/root") || rest.startsWith("/log/root?"))) {
       if (!member && !invited(o, account)) {
         return problem(404, "not-found", "Not found");
       }
-      return TeamWorld.json(200, rootPage(o));
+      long after = rest.contains("after=") ? Long.parseLong(rest.substring(rest.indexOf("after=") + 6)) : -1;
+      return TeamWorld.json(200, rootPage(o, after));
     }
     if (method.equals("POST") && rest.equals("/join-requests")) {
       String id = "jr_" + B64.encode(randomBytes(9));
@@ -489,17 +494,25 @@ final class FakeOrgLogs {
     return out;
   }
 
-  private ObjectNode rootPage(Org o) {
+  /** As the service: the root entries after {@code after}, a page of them, with where the next page starts. */
+  private ObjectNode rootPage(Org o, long after) {
     List<OrgEntry> all = shown(o);
     ObjectNode out = TeamsJson.object();
     ArrayNode list = out.putArray("entries");
     ObjectNode certificates = out.putObject("certificates");
+    boolean more = false;
+    long last = after;
     for (OrgEntry e : all) {
       OrgOperation.Parsed op = OrgOperation.parse(e.op().getFirst()).op();
-      if (op.op() != OrgOperation.Op.ORG_CREATE && op.op() != OrgOperation.Op.ROOT_CHANGE) {
+      if (op.op() != OrgOperation.Op.ORG_CREATE && op.op() != OrgOperation.Op.ROOT_CHANGE || e.seq() <= after) {
         continue;
       }
+      if (list.size() == rootPage) {
+        more = true;
+        break;
+      }
       list.add(e.toJson());
+      last = e.seq();
       JsonNode named = op.op() == OrgOperation.Op.ORG_CREATE ? op.get("roots") : op.get("add");
       for (JsonNode signer : named) {
         if (signer.has("certificate")) {
@@ -514,6 +527,11 @@ final class FakeOrgLogs {
     OrgEntry head = all.getLast();
     out.put("checkpoint", checkpoint(o.id, head.seq(), head.hash()));
     out.putObject("head").put("seq", head.seq()).put("hash", head.hash());
+    if (more) {
+      out.put("next", last);
+    } else {
+      out.putNull("next");
+    }
     return out;
   }
 
@@ -534,6 +552,8 @@ final class FakeOrgLogs {
     if (!member) {
       return org;
     }
+    ArrayNode removed = org.putArray("removedRootDevices");
+    s.roots().keySet().stream().filter(removedDevices::contains).forEach(removed::add);
     ArrayNode sources = org.putArray("sources");
     s.sources().forEach(src -> sources.addObject().put("id", src.provider() + "-" + src.value())
         .put("provider", src.provider()).put(OrgOperation.sourceMember(src.provider()), src.value()));

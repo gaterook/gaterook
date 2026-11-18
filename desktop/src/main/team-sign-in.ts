@@ -298,6 +298,11 @@ export function teamAction(raw: unknown): TeamAction | null {
           const member = digestId(c['member']);
           return member ? { kind: 'org-root', org, change: { what: c['what'], member } } : null;
         }
+        case 'computer': {
+          // One computer leaves the ones that sign for the organization.
+          const device = digestId(c['device']);
+          return device ? { kind: 'org-root', org, change: { what: 'computer', device } } : null;
+        }
         case 'threshold': {
           const threshold = c['threshold'];
           return typeof threshold === 'number' && Number.isInteger(threshold) && threshold >= 1 && threshold <= 32

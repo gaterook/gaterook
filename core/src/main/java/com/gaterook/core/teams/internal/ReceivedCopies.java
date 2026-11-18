@@ -82,6 +82,8 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
   private final ObjectProvider<SecretService> secrets;
   private final EndpointSnapshotService snapshots;
   private final ObjectProvider<EndpointTools> tools;
+  private final ObjectProvider<com.gaterook.core.endpoints.DepartedTools> departed;
+  private final ObjectProvider<com.gaterook.core.teams.Proxies> proxies;
   private final TransactionTemplate tx;
   private final Clock clock;
   private final java.security.SecureRandom random = new java.security.SecureRandom();
@@ -98,8 +100,11 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
       ObjectProvider<EndpointService> endpoints, ObjectProvider<ConnectionService> connections,
       ObjectProvider<ConnectionConfigs> configs, ObjectProvider<SecretService> secrets,
       EndpointSnapshotService snapshots, ObjectProvider<EndpointTools> tools, PlatformTransactionManager transactions,
-      TeamEvents events, Clock clock) {
+      TeamEvents events, ObjectProvider<com.gaterook.core.endpoints.DepartedTools> departed,
+      ObjectProvider<com.gaterook.core.teams.Proxies> proxies, Clock clock) {
     this.tools = tools;
+    this.proxies = proxies;
+    this.departed = departed;
     this.store = store;
     this.accounts = accounts;
     this.time = time;
@@ -118,6 +123,7 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     this.snapshots = snapshots;
     this.tx = new TransactionTemplate(transactions);
     this.clock = clock;
+    grants.onEnding(this::departing);
     grants.onEnded(this::wipe);
     // Off the threads that hear of them: a package's receipt, and the realtime channel's events, never wait for a
     // copy that is being added or updated meanwhile.
@@ -139,7 +145,8 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
             }
           });
     });
-    timer.scheduleWithFixedDelay(this::enforceAll, 30, ENFORCE_EVERY.toSeconds(), TimeUnit.SECONDS);
+    timer.scheduleWithFixedDelay(this::enforceAll, 30, CopyLeases.every(config, ENFORCE_EVERY).toSeconds(),
+        TimeUnit.SECONDS);
   }
 
   /** What became of copy grant {@code g}, once its package arrived. */
@@ -154,8 +161,10 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     TeamCopyEntity c = row.get();
     String endpoint = c.endpointId() == null ? null : snapshots.get(c.endpointId()).map(EndpointSnapshot::slug)
         .orElse(null);
+    // Held as a host of what it was given for: this computer serves it to those clients (the host's rule, §6).
+    boolean hosted = proxies.getObject().hosts(g.orgId(), CopyLeases.team(g));
     return Optional.of(new TeamCopy.State(c.shareVersion(), c.hash(), c.appliedVersion(), endpoint, c.suspended(),
-        g.leaseUntil(), c.appliedVersion() != null && c.appliedVersion() < c.shareVersion()));
+        g.leaseUntil(), c.appliedVersion() != null && c.appliedVersion() < c.shareVersion(), hosted));
   }
 
   /**
@@ -533,6 +542,18 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     }
   }
 
+  /**
+   * The grant is about to end: its copy's tools are noted as taken away, before the grant's end stops this home from
+   * serving them, so an agent that calls one hears why (a teammate's too, served through a share of the copy).
+   */
+  private void departing(TeamGrantEntity grant, String reason) {
+    if (!"copy".equals(grant.mode()) || !"recipient".equals(grant.role())) {
+      return;
+    }
+    String why = ReceivedGrants.ending(grant, reason);
+    own(grant.id()).forEach(c -> departed.getObject().leaving(c.id(), c.name(), why));
+  }
+
   /** The grant ended here: its copy goes whole, and the source's device is told with a signed receipt. */
   private void wipe(TeamGrantEntity grant) {
     if (!"copy".equals(grant.mode()) || !"recipient".equals(grant.role())) {
@@ -543,8 +564,9 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     try {
       String reason = "The copy of “" + grant.title() + "” ended";
       Optional<TeamCopyEntity> row = copies.copy(grant.id());
+      List<ConnectionConfigs.Stored> own = own(grant.id());
       tx.executeWithoutResult(status -> {
-        for (ConnectionConfigs.Stored c : own(grant.id())) {
+        for (ConnectionConfigs.Stored c : own) {
           connections.getObject().removeTeamCopy(c.name(), reason);
         }
         row.map(TeamCopyEntity::endpointId).flatMap(snapshots::uncached).ifPresent(s ->
@@ -557,33 +579,45 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     } finally {
       changing.unlock();
     }
-    // The source's device hears of it, off the lock: a slow Team Service holds up no other copy.
-    if (wiped) {
-      transfers.tell(grant, "wiped", null);
-    }
+    // The source's device hears of it, off the lock: a slow Team Service holds up no other copy. The receipt refers
+    // to what ended the grant (docs/teams.md §8): the revocation this home verified, or its approval's own terms.
+    Optional<String> refers = grants.endedBy(grant);
     TeamGrantEntity ended = store.grant(grant.id()).orElse(grant);
     if ("lease-lapsed".equals(ended.endReason())) {
       // This computer ended it by itself: the source stops renewing and sending, as for the person's own removal.
-      tellEnded(ended, "lease-lapsed");
+      Optional<String> own = tellEnded(ended, "lease-lapsed");
+      if (own.isPresent()) {
+        refers = own;
+      }
+    }
+    if (wiped && refers.isPresent()) {
+      transfers.tell(grant, "wiped", refers.get());
     }
   }
 
-  /** A revocation of {@code g} this device signs, when it is the one the grant was for. */
-  private void tellEnded(TeamGrantEntity g, String code) {
+  /** A revocation of {@code g} this device signs, when it is the one the grant was for; its id once it is signed. */
+  private Optional<String> tellEnded(TeamGrantEntity g, String code) {
     String device = signedInDevice();
     if (device == null || !device.equals(grants.recipientDevice(g))) {
-      return;
+      return Optional.empty();
     }
+    com.gaterook.teams.protocol.Statements.Statement revocation;
     try {
       ObjectNode body = TeamsJson.object().put("share", g.shareId()).put("reason", code);
       body.putArray("grants").add(g.id());
-      com.gaterook.teams.protocol.Statements.Statement revocation = com.gaterook.teams.protocol.Statements.sign(
-          accounts.key(), com.gaterook.teams.protocol.Statements.Type.REVOCATION, g.orgId(), grants.team(g), body,
-          clock.instant(), random);
+      revocation = com.gaterook.teams.protocol.Statements.sign(accounts.key(),
+          com.gaterook.teams.protocol.Statements.Type.REVOCATION, g.orgId(), grants.team(g), body, clock.instant(),
+          random);
+    } catch (RuntimeException e) {
+      log.debug("The end of grant {} wasn't signed here: {}", g.id(), e.toString());
+      return Optional.empty();
+    }
+    try {
       accounts.call("POST", "/v1/revocations", TeamsJson.object().put("revocation", revocation.jws()));
     } catch (RuntimeException e) {
       log.debug("The Team Service wasn't told that grant {} ended here: {}", g.id(), e.toString());
     }
+    return Optional.of(revocation.id());
   }
 
   /** Measures every copy held here against its lease now, as happens every minute. */
@@ -671,9 +705,8 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
       suspend(g, false);
       return;
     }
-    int days = Math.max(1, CopyLeases.days(g));
     Instant out = g.leaseUntil() == null ? g.createdAt() : g.leaseUntil();
-    if (Duration.between(out, now).compareTo(Duration.ofDays(days)) > 0) {
+    if (Duration.between(out, now).compareTo(leases.term(g)) > 0) {
       grants.end(g, "lease-lapsed");
       return;
     }
@@ -773,11 +806,22 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
 
   /** Keys whose value names where a connection goes: one address, or a list of them. */
   private static final java.util.Set<String> ADDRESS_KEYS = java.util.Set.of("host", "hostname", "server", "address",
-      "endpoint", "hosts", "servers", "nodes", "brokers", "contactpoints", "bootstrapservers", "urls", "uris");
+      "endpoint", "hosts", "servers", "nodes", "brokers", "contactpoints", "bootstrapservers", "urls", "uris",
+      "endpoints", "addresses");
 
-  private static boolean addressKey(String key) {
-    return ADDRESS_KEYS.contains(key) || key.endsWith("url") || key.endsWith("uri") || key.endsWith("host")
-        || key.endsWith("connectionstring") || key.equals("dsn");
+  /**
+   * Whether a setting (its key in lower case, without {@code _} and {@code -}) names where a connection goes: a URL
+   * ({@code url}, {@code serverUrl}), a list of them ({@code baseUrls}), a host beside its port, an address or a
+   * connection string. An SSH {@code knownHosts} list holds the keys of hosts, not where it goes.
+   */
+  static boolean addressKey(String key) {
+    if (key.equals("knownhosts")) {
+      return false;
+    }
+    String one = key.endsWith("s") ? key.substring(0, key.length() - 1) : key;
+    return ADDRESS_KEYS.contains(key) || one.endsWith("url") || one.endsWith("uri") || one.endsWith("host")
+        || key.endsWith("address") || key.endsWith("addresses") || key.endsWith("connectionstring")
+        || key.equals("dsn");
   }
 
   private static void hosts(JsonNode node, List<String> out, int depth) {

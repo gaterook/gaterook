@@ -84,8 +84,11 @@ public class Organizations {
    */
   public record Team(String id, String org, String name, String role, String access, List<TeamMember> members) {}
 
-  /** A computer in the root set: one an admin signs the organization's changes from. */
-  public record Signer(String device, String member, String address, boolean thisComputer) {}
+  /**
+   * A computer in the root set: one an admin signs the organization's changes from. {@code removed}: the Team
+   * Service says the computer was removed from its account; the history names it until the admins take it out.
+   */
+  public record Signer(String device, String member, String address, boolean thisComputer, boolean removed) {}
 
   /** An invitation that waits: who was invited, until when, and whether they accepted and wait for an admin. */
   public record Waiting(String id, String address, boolean external, String team, Instant until, String invitedBy) {}
@@ -298,10 +301,17 @@ public class Organizations {
       sources.add(new Source(src.provider() + ":" + src.value(), src.provider(), tenant ? null : src.value(),
           tenant ? src.value() : null));
     }
+    // Which computers left their accounts is the service's word: it only asks the admins to take one out, and
+    // a computer the service doesn't name stays as the history has it.
+    java.util.Set<String> removed = new java.util.HashSet<>();
+    if (served != null && served.path("removedRootDevices").isArray()) {
+      served.get("removedRootDevices").forEach(d -> removed.add(d.asString("")));
+    }
     List<Signer> admins = new ArrayList<>();
     for (OrgState.Signer root : s.roots().values()) {
       if (!root.recovery()) {
-        admins.add(new Signer(root.id(), memberId(root.account().key()), root.address(), root.id().equals(device)));
+        admins.add(new Signer(root.id(), memberId(root.account().key()), root.address(), root.id().equals(device),
+            removed.contains(root.id())));
       }
     }
     List<Waiting> waiting = new ArrayList<>();
@@ -681,6 +691,24 @@ public class Organizations {
       k = Math.min(k, s.roots().size() - theirs.size());
     }
     f.put("k", Math.max(1, k));
+    return root(org, Op.ROOT_CHANGE, f);
+  }
+
+  /**
+   * Takes one computer out of the root set: one that was removed from its admin's account, which the history names
+   * until the admins say otherwise. The admin's other computers keep signing; without any, the person is no admin
+   * any more.
+   */
+  public Proposal removeRootComputer(String org, String device) {
+    OrgState s = state(org);
+    OrgState.Signer root = s.roots().get(device);
+    if (root == null || root.recovery()) {
+      throw ProblemException.notFound("Not a signing computer", "That computer doesn't sign for this organization.");
+    }
+    ObjectNode f = TeamsJson.object();
+    f.putArray("add");
+    f.putArray("remove").add(device);
+    f.put("k", Math.max(1, Math.min(s.k(), s.roots().size() - 1)));
     return root(org, Op.ROOT_CHANGE, f);
   }
 
@@ -1291,6 +1319,13 @@ public class Organizations {
           + "still want it.");
       case "proposal-required" -> ProblemException.conflict("More admins needed", "This change needs more than one "
           + "admin. Propose it under Company key.");
+      case "proposal-limit" -> ProblemException.conflict("Too many changes wait", "Twenty changes of this "
+          + "organization already wait for other admins. Sign or withdraw some of them under Company key first.");
+      case "organization-mismatch", "address-mismatch" -> ProblemException.conflict("Can't verify", "GateRook Teams "
+          + "knows this person under another address or organization than this change names. Ask them to sign in "
+          + "to team features again, then try again.");
+      case "unknown-account" -> ProblemException.conflict("Account not found", "GateRook Teams doesn't know that "
+          + "person's account any more. They may have deleted it.");
       case "wrong-device" -> ProblemException.conflict("Another computer", "That isn't the computer the person "
           + "asked from, or it is no computer of theirs any more.");
       case "unknown-certificate" -> ProblemException.conflict("Can't verify", "GateRook Teams doesn't hold that "

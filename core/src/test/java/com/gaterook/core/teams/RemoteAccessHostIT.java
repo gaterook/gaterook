@@ -247,7 +247,8 @@ class RemoteAccessHostIT {
       world.request(share.id(), bob, "bob", "req_bob000000004");
       assertThat(core.bean(TeamActions.class).describe(new TeamActions.Action("approve-request", share.id(),
           "req_bob000000004", null, null, null, null, null, null)).text()).isEqualTo("share “Open” with "
-              + "bob@acme.test: 1 tool of endpoint open-share (dev), all without your approval; they connect at any "
+              + "bob@acme.test: 1 tool of endpoint open-share (dev) and the endpoint's own tools, all without your "
+              + "approval; they connect at any "
               + "time; tools added later are shared automatically");
       Shares.Grant grant = approve(core, share.id(), "req_bob000000004");
       String hostDevice = core.bean(Teams.class).status().device().id();
@@ -314,8 +315,8 @@ class RemoteAccessHostIT {
           null, null, null, null, null);
       TeamActions.Described shown = actions.describe(approve);
       assertThat(shown.text()).as("the words stand for the share's terms, not only its title")
-          .isEqualTo("share “Confirmed” with bob@acme.test: 1 tool of endpoint conf-share (dev); they connect at "
-              + "any time");
+          .isEqualTo("share “Confirmed” with bob@acme.test: 1 tool of endpoint conf-share (dev) and the endpoint's "
+              + "own tools; they connect at any time");
       assertThatThrownBy(() -> actions.run(approve, null)).isInstanceOf(ProblemException.class)
           .hasMessageContaining("changed while");
       assertThatThrownBy(() -> actions.run(approve, "AAAA")).isInstanceOf(ProblemException.class);
@@ -497,7 +498,7 @@ class RemoteAccessHostIT {
       TeamActions.Action resume = new TeamActions.Action("resume-share", share.id(), null, null, null, null, null,
           null, null);
       assertThat(actions.describe(resume).text()).isEqualTo("resume “Ask first” for 1 person: 2 tools of endpoint "
-          + "ask-share (dev); they ask before each use");
+          + "ask-share (dev) and the endpoint's own tools; they ask before each use");
       actions.run(resume, actions.describe(resume).confirmed());
       assertThat(principals.revoked(Caller.Kind.TEAM_PEER, grant.id())).isFalse();
       assertThatThrownBy(() -> actions.describe(resume)).isInstanceOf(ProblemException.class)

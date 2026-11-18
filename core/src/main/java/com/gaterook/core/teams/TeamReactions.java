@@ -95,7 +95,7 @@ class TeamReactions {
     for (String type : List.of("request.created", "invitation.created", "invitation.updated",
         "org-invitation.created", "org-invitation.updated", "member.changed", "org.changed", "team.changed",
         "policy.changed",
-        "proxy.designated", "proxy.changed", "share.updated", "org.proposal", "org.admission")) {
+        "proxy.designated", "proxy.changed", "share.updated", "org.proposal", "org.admission", "org.abandoned")) {
       events.on(type, data -> look());
     }
     events.on("request.decided", this::requestDecided);
@@ -190,7 +190,7 @@ class TeamReactions {
       }
       if ("recipient".equals(g.role())) {
         // The device that shared says it no longer does.
-        received.end(g, "source-revoked");
+        received.end(g, "source-revoked", s.id());
       } else {
         // The recipient's own device removed what it was given.
         Optional<TeamShareEntity> share = store.share(g.shareId());
@@ -238,7 +238,7 @@ class TeamReactions {
     }
     for (TeamGrantEntity g : store.grants("recipient")) {
       if (device.equals(g.counterpartDevice()) && "live".equals(g.state())) {
-        received.end(g, "device-removed");
+        received.end(g, "device-removed", s.id());
       }
     }
     for (TeamGrantEntity g : store.grants("source")) {

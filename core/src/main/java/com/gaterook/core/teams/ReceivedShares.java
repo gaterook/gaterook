@@ -101,8 +101,12 @@ public class ReceivedShares {
       String approvals, String access, Instant expiresAt, Instant at, Instant endedAt, String connection,
       List<String> endpoints, boolean connected, String mode, TeamCopy.State copy) {}
 
-  /** What adding a received share to an endpoint did: its connection, how many tools it brought, what it left out. */
-  public record Added(String connection, String endpoint, int tools, List<String> skipped, List<String> warnings) {}
+  /**
+   * What adding a received share to an endpoint did: its connection, how many tools it brought, of which
+   * {@code endpointTools} are the shared endpoint's own, what it left out.
+   */
+  public record Added(String connection, String endpoint, int tools, int endpointTools, List<String> skipped,
+      List<String> warnings) {}
 
   private static final Logger log = LoggerFactory.getLogger(ReceivedShares.class);
   /** What an offer says (docs/teams.md §6); an offer with anything else is shown as one this version can't read. */
@@ -433,7 +437,8 @@ public class ReceivedShares {
           "/endpoint");
     }
     PeerConnections.Added added = peers.use(grantId, endpoint, prefix);
-    return new Added(added.connection(), added.endpoint(), added.tools(), added.skipped(), added.warnings());
+    return new Added(added.connection(), added.endpoint(), added.tools(), added.endpointTools(), added.skipped(),
+        added.warnings());
   }
 
   /** What adding copy {@code grantId} brings, for the person's review (docs/teams.md §8): nothing of its settings. */
@@ -465,13 +470,21 @@ public class ReceivedShares {
     TeamGrantEntity g = store.grant(grantId).filter(x -> "recipient".equals(x.role())).orElseThrow(() ->
         ProblemException.notFound("No such share", "This computer didn't receive that share."));
     boolean live = "live".equals(g.state());
-    end(g, "removed-here");
+    // Signed before the grant ends: the receipt of a copy's wipe refers to it.
+    Statements.Statement revocation = null;
     if (live && accounts.active() && accounts.key().id().equals(grants.recipientDevice(g))) {
       try {
         ObjectNode body = TeamsJson.object().put("share", g.shareId()).put("reason", "recipient-removed");
         body.putArray("grants").add(g.id());
-        Statements.Statement revocation = Statements.sign(accounts.key(), Statements.Type.REVOCATION, g.orgId(),
-            grants.team(g), body, clock.instant(), random);
+        revocation = Statements.sign(accounts.key(), Statements.Type.REVOCATION, g.orgId(), grants.team(g), body,
+            clock.instant(), random);
+      } catch (RuntimeException e) {
+        log.info("The removal of grant {} wasn't signed: {}", g.id(), e.getMessage());
+      }
+    }
+    end(g, "removed-here", revocation == null ? null : revocation.id());
+    if (revocation != null) {
+      try {
         accounts.call("POST", "/v1/revocations", TeamsJson.object().put("revocation", revocation.jws()));
       } catch (RuntimeException e) {
         log.info("The Team Service wasn't told that grant {} was removed here: {}", g.id(), e.getMessage());
@@ -488,6 +501,14 @@ public class ReceivedShares {
    */
   public boolean end(TeamGrantEntity grant, String reason) {
     return grants.end(grant, reason);
+  }
+
+  /**
+   * {@link #end(TeamGrantEntity, String)} for the signed statement {@code statement} (its id) that this home verified
+   * and that ends the grant: a revocation, a device's revocation. The receipt of a copy's wipe refers to it.
+   */
+  public boolean end(TeamGrantEntity grant, String reason, String statement) {
+    return grants.end(grant, reason, statement);
   }
 
   /** Forgets a received share that has ended: its line goes from the list. */

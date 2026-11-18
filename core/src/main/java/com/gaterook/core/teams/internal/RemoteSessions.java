@@ -43,6 +43,20 @@ public class RemoteSessions implements DisposableBean {
 
   private static final Logger log = LoggerFactory.getLogger(RemoteSessions.class);
   static final Duration OPENING = Duration.ofSeconds(30);
+  /**
+   * The most a call's opening of a session takes, and what it leaves of the call's own time: a host that doesn't
+   * answer is said in this class's words before the call's deadline would end it with none (docs/teams.md §10).
+   * Shorter than the wait for a place on the share ({@code ToolGuard#queueWait}), so the calls queued behind an
+   * opening hear how it went.
+   */
+  static final Duration OPENING_MOST = Duration.ofSeconds(12);
+  static final Duration OPENING_MARGIN = Duration.ofSeconds(3);
+  /**
+   * How long an opening that failed answers the calls sent together with the one it was opened for (their deadlines
+   * lie within {@link #TOGETHER} of its), instead of each trying again; a call sent later always tries again.
+   */
+  static final Duration FAILED_FOR = Duration.ofSeconds(15);
+  static final Duration TOGETHER = Duration.ofSeconds(1);
   static final Duration IDLE = Duration.ofMinutes(15);
   static final Duration LIFETIME = Duration.ofHours(8);
   /** A catalog older than this is fetched again before the next call of a live session. */
@@ -63,7 +77,12 @@ public class RemoteSessions implements DisposableBean {
     volatile Instant renewAt;
     /** Sessions that were replaced: each ends when its last request is answered, or at {@code Retiring#until}. */
     final List<Retiring> retiring = new CopyOnWriteArrayList<>();
+    /** The last opening that failed, and when ({@link System#nanoTime}); cleared by one that succeeds. */
+    volatile Failed failed;
   }
+
+  /** An opening that failed: why, when, and the deadline of the call it was opened for ({@link System#nanoTime}). */
+  private record Failed(PeerUnavailable error, long atNanos, long callDeadlineNanos) {}
 
   /** A replaced session that still has requests to answer, and the moment its path stops anyway. */
   private record Retiring(PeerSession session, Instant until) {}
@@ -250,16 +269,24 @@ public class RemoteSessions implements DisposableBean {
       refreshIfOld(grant, open);
       return new Opened(open, false, false);
     }
-    Duration wait = timeout.compareTo(OPENING) < 0 ? timeout : OPENING;
+    // Opening never takes the call's whole time: the words below answer, not the call's deadline.
+    long now = System.nanoTime();
+    long callBy = now + timeout.toNanos();
+    long openBy = now + openingWait(timeout).toNanos();
+    long setUpBy = Math.max(openBy, now + timeout.minus(OPENING_MARGIN).toNanos());
+    failedTogether(e, callBy);
     boolean mine;
     try {
-      mine = e.opening.tryLock(wait.toMillis(), TimeUnit.MILLISECONDS);
+      mine = e.opening.tryLock(remaining(openBy).toMillis(), TimeUnit.MILLISECONDS);
     } catch (InterruptedException ex) {
       Thread.currentThread().interrupt();
       throw new PeerUnavailable("failed", "Interrupted while connecting to " + who(grant) + "'s GateRook.");
     }
     if (!mine) {
-      throw new PeerUnavailable("host-offline", who(grant) + "'s GateRook didn't connect in time.");
+      // Another call is still opening the session, as long as this one may wait.
+      failedTogether(e, callBy);
+      throw new PeerUnavailable("host-offline", who(grant) + "'s GateRook didn't answer. It may be offline, or "
+          + "closed.");
     }
     try {
       open = e.session;
@@ -268,10 +295,14 @@ public class RemoteSessions implements DisposableBean {
       if (old != null && !due(e)) {
         return new Opened(old, false, false);
       }
+      if (old == null) {
+        // An opening that failed while this call waited for its turn answers this call too.
+        failedTogether(e, callBy);
+      }
       Instant started = clock.instant();
       Carried carried;
       try {
-        carried = open(grant, wait);
+        carried = open(grant, remaining(openBy));
       } catch (PeerUnavailable ex) {
         if (old != null && old.open()) {
           // No replacement right now: the old path carries on while it can, and a later call tries again.
@@ -279,6 +310,7 @@ public class RemoteSessions implements DisposableBean {
           log.debug("The session of grant {} wasn't replaced yet: {}", grant.id(), ex.getMessage());
           return new Opened(old, false, false);
         }
+        e.failed = new Failed(ex, System.nanoTime(), callBy);
         throw ex;
       }
       PeerSession s = carried.session();
@@ -292,7 +324,7 @@ public class RemoteSessions implements DisposableBean {
       boolean changed;
       try {
         // Before anything else: what the host shares now, and who approves its calls.
-        changed = fetch(grant, s, wait);
+        changed = fetch(grant, s, remaining(setUpBy));
       } catch (RuntimeException ex) {
         s.close("The catalog couldn't be fetched");
         if (old != null && old.open() && !(ex instanceof PeerUnavailable u && u.code().equals("grant-ended"))) {
@@ -302,6 +334,7 @@ public class RemoteSessions implements DisposableBean {
         throw ex;
       }
       e.session = s;
+      e.failed = null;
       e.renewAt = carried.renewBy() == null ? null : renewAt(started, carried.renewBy());
       s.onClosed(() -> {
         if (e.session == s) {
@@ -499,6 +532,32 @@ public class RemoteSessions implements DisposableBean {
     Entry e = byGrant.get(grantId);
     if (e != null && e.session == s) {
       e.session = null;
+    }
+  }
+
+  /**
+   * How long a call with {@code timeout} left may wait for a session to open: at most {@link #OPENING_MOST}, and
+   * always {@link #OPENING_MARGIN} less than its own time (half of a time shorter than twice that).
+   */
+  static Duration openingWait(Duration timeout) {
+    Duration left = timeout.minus(OPENING_MARGIN);
+    if (left.compareTo(OPENING_MARGIN) < 0) {
+      left = timeout.dividedBy(2);
+    }
+    return left.compareTo(OPENING_MOST) < 0 ? left : OPENING_MOST;
+  }
+
+  /**
+   * Throws how the last opening failed, for a call sent together with the one it was opened for (its deadline
+   * {@code callBy} is within {@link #TOGETHER} of that call's), while no session opened since: the calls queued
+   * behind a failed opening hear its reason at once. A call sent later always tries again.
+   */
+  private static void failedTogether(Entry e, long callBy) {
+    Failed f = e.failed;
+    PeerSession s = e.session;
+    if (f != null && System.nanoTime() - f.atNanos() < FAILED_FOR.toNanos()
+        && Math.abs(callBy - f.callDeadlineNanos()) <= TOGETHER.toNanos() && (s == null || !s.open())) {
+      throw new PeerUnavailable(f.error().code(), f.error().getMessage());
     }
   }
 

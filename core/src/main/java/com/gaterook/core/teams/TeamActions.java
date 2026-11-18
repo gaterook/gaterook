@@ -57,8 +57,9 @@ public class TeamActions {
    * {@code join} with the action's {@code request} (a request to join), or {@code device} with {@code member} and
    * {@code device} (another computer of a member in the place of the one the history names);</li>
    * <li>{@code org-host}: {@code member}, {@code roles}, optional {@code team}, {@code device} and {@code until};</li>
-   * <li>{@code org-root}: {@code what} {@code admin} or {@code member} with {@code member}, {@code threshold} with
-   * {@code threshold}, {@code recovery}, {@code delete}, or {@code sign} with {@code proposal};</li>
+   * <li>{@code org-root}: {@code what} {@code admin} or {@code member} with {@code member}, {@code computer} with
+   * {@code device} (one computer leaves the root set), {@code threshold} with {@code threshold}, {@code recovery},
+   * {@code delete}, or {@code sign} with {@code proposal};</li>
    * <li>{@code org-recovery}: {@code code}.</li>
    * </ul>
    */
@@ -158,6 +159,7 @@ public class TeamActions {
       case "org-recovery" -> result(orgs.recover(a.org(), c.code()));
       default -> switch (c.what()) {
         case "admin", "member" -> result(orgs.setRole(a.org(), c.member(), c.what()));
+        case "computer" -> result(orgs.removeRootComputer(a.org(), c.device()));
         case "threshold" -> result(orgs.setThreshold(a.org(), c.threshold()));
         case "recovery" -> orgs.replaceRecovery(a.org());
         case "delete" -> result(orgs.delete(a.org()));
@@ -363,6 +365,15 @@ public class TeamActions {
           case "member" -> new Prepared(lead + "stop " + label(member(org, c.member()).person().email())
               + " being an admin of " + name, null, member(org, c.member()).person().email(), null, null,
               List.of());
+          case "computer" -> {
+            Organizations.Signer signer = org.key().admins().stream().filter(x -> x.device().equals(c.device()))
+                .findFirst().orElseThrow(() -> ProblemException.notFound("Not a signing computer", "That computer "
+                    + "doesn't sign for this organization."));
+            // The computer is named by whose it is: the history holds its key, not a name anybody gave it.
+            yield new Prepared(lead + "stop a computer of " + label(signer.address()) + " signing for " + name
+                + (signer.removed() ? ", since it was removed from their account" : ""), signer.device(),
+                signer.address(), null, null, List.of());
+          }
           case "threshold" -> {
             int admins = org.key().admins().size();
             if (c.threshold() == null || c.threshold() < 1 || c.threshold() > admins) {
@@ -432,8 +443,11 @@ public class TeamActions {
       }
       return t.toString();
     }
+    // The endpoint's own tools (listing its connections, asking about an approval) travel with the share's: named
+    // here as the recipient's GateRook names them when it adds the share.
     t.append(s.tools()).append(s.tools() == 1 ? " tool" : " tools").append(" of endpoint ")
-        .append(s.endpoint() == null ? "(deleted)" : label(s.endpoint())).append(" (").append(s.env()).append(")");
+        .append(s.endpoint() == null ? "(deleted)" : label(s.endpoint())).append(" (").append(s.env())
+        .append(") and the endpoint's own tools");
     if ("recipient".equals(s.approvals())) {
       t.append(", all without your approval");
     } else if (s.bypass() > 0) {
