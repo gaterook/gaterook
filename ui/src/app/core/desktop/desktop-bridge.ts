@@ -127,12 +127,13 @@ export interface GwDesktop {
   /** Opens a GateRook Teams sign-in at Google or Microsoft; main asks the core for the page by the sign-in's id. */
   openTeamSignIn?(id: string): Promise<void>;
   /**
-   * Approves a teammate's request after the person verified themself to the operating system (Touch ID, or main's own
-   * confirmation): only main can reach the approval route.
+   * Runs a team action that gives someone access or widens it (approving a request, opening access, resuming or
+   * loosening a share, sharing more tools, accepting a proxy role). Main asks the core what the action will do, shows
+   * those words in a prompt the page can't answer (Touch ID where the Mac has it, otherwise main's own dialog), and
+   * runs it only after the person confirmed. The page names the action by ids; it never words the prompt. Resolves
+   * `'done'`, or `'cancelled'` when the person said no in the prompt.
    */
-  approveTeamRequest?(share: string, request: string, who: string, title: string): Promise<unknown>;
-  /** Accepts the proxy role an organization's admin asked this computer for, after user verification in main. */
-  acceptProxyRole?(org: string, name: string): Promise<unknown>;
+  teamAction?(action: TeamAction): Promise<unknown>;
   /** Opens an MCP client's config file in the default editor; main resolves the path from the client id itself. */
   openClientConfig(client: string): Promise<void>;
   revealInFolder(kind: 'backups' | 'logs'): Promise<void>;
@@ -175,6 +176,20 @@ declare global {
 }
 
 const NOOP = (): void => undefined;
+
+/**
+ * A team action main runs after the person confirmed it (docs/teams.md §6): ids and settings only.
+ * `approve-request` names a share and a request; `open-window` a grant and how long; `resume-share` a share;
+ * `accept-proxy` an organization; `share-settings` a share and the settings to change; `share-new-tools` a share.
+ */
+export type TeamAction =
+  | { readonly kind: 'approve-request'; readonly share: string; readonly request: string }
+  | { readonly kind: 'open-window'; readonly grant: string; readonly duration: '1h' | '8h' | 'forever' }
+  | { readonly kind: 'resume-share'; readonly share: string }
+  | { readonly kind: 'accept-proxy'; readonly org: string }
+  | { readonly kind: 'share-settings'; readonly share: string; readonly approvals?: 'host' | 'recipient';
+      readonly access?: 'anytime' | 'ask'; readonly updates?: 'auto' | 'confirm' }
+  | { readonly kind: 'share-new-tools'; readonly share: string };
 
 /**
  * What main said when a desktop call failed (an Error over IPC, prefixed by Electron with "Error invoking remote
@@ -274,22 +289,30 @@ export class DesktopBridge {
 
   async openTeamSignIn(id: string): Promise<void> {
     if (!this.desktop?.openTeamSignIn) throw new Error('Sign in to GateRook Teams in the desktop app.');
-    await this.desktop.openTeamSignIn(id);
+    try {
+      await this.desktop.openTeamSignIn(id);
+    } catch (e) {
+      throw new Error(desktopErrorText(e, 'GateRook could not open the sign-in page. Try again.'));
+    }
   }
 
-  /** Whether this window can approve teammates' requests (the desktop app; never a browser tab). */
-  get approvesTeamRequests(): boolean {
-    return typeof this.desktop?.approveTeamRequest === 'function';
+  /** Whether this window can confirm team actions (the desktop app; never a browser tab). */
+  get confirmsTeamActions(): boolean {
+    return typeof this.desktop?.teamAction === 'function';
   }
 
-  async approveTeamRequest(share: string, request: string, who: string, title: string): Promise<void> {
-    if (!this.desktop?.approveTeamRequest) throw new Error('Approve requests in the GateRook desktop app.');
-    await this.desktop.approveTeamRequest(share, request, who, title);
-  }
-
-  async acceptProxyRole(org: string, name: string): Promise<void> {
-    if (!this.desktop?.acceptProxyRole) throw new Error('Accept the proxy role in the GateRook desktop app.');
-    await this.desktop.acceptProxyRole(org, name);
+  /**
+   * Runs a team action after the person confirmed it in the desktop's prompt. Resolves false when they said no there
+   * (nothing ran, and that is their answer, not a problem); rejects with words to show when it couldn't be done or
+   * nobody can tell whether it was.
+   */
+  async teamAction(action: TeamAction): Promise<boolean> {
+    if (!this.desktop?.teamAction) throw new Error('Confirm this in the GateRook desktop app.');
+    try {
+      return (await this.desktop.teamAction(action)) !== 'cancelled';
+    } catch (e) {
+      throw new Error(desktopErrorText(e, 'GateRook could not do this. Try again.'));
+    }
   }
 
   async revealInFolder(kind: 'backups' | 'logs'): Promise<void> {

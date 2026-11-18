@@ -122,24 +122,39 @@ export interface Share {
   readonly org: string;
   readonly team: string | null;
   readonly endpointId: string | null;
-  /** `remote` or `copy`. */
+  /** The endpoint's slug; null when the endpoint is gone. */
+  readonly endpoint: string | null;
+  /** `remote`: teammates call the tools through this computer. */
   readonly mode: string;
   readonly env: string;
   readonly title: string;
-  /** `anytime` or `ask`. */
-  readonly access: string;
-  /** `auto` or `confirm`. */
-  readonly updates: string;
+  /** `anytime` (approved people connect at any time) or `ask` (they ask before each use). */
+  readonly access: 'anytime' | 'ask';
+  /** `auto` (tools added to the endpoint are shared) or `confirm` (they wait for the person). */
+  readonly updates: 'auto' | 'confirm';
+  /**
+   * Who approves teammates' calls: `host` (this computer's modes hold them for approval here) or `recipient` (this
+   * computer runs what arrives; only the teammate's own GateRook asks its person).
+   */
+  readonly approvals: 'host' | 'recipient';
+  /** `active`, `paused` or `revoked`. */
   readonly state: string;
   readonly expiresAt: Iso;
   readonly version: number;
   readonly grants: readonly ShareGrant[];
+  /** Tools on the endpoint that the share doesn't offer yet, as `tool on connection`. */
+  readonly newTools: readonly string[];
+  /** How many tools the share offers, and how many of them run without anyone's approval (ceiling Bypass). */
+  readonly tools: number;
+  readonly bypass: number;
 }
 
 /** A request to a share, as this computer verified it. */
 export interface ShareRequest {
   readonly id: string;
   readonly share: string;
+  /** The share's title. */
+  readonly title: string;
   readonly name: string | null;
   readonly email: string | null;
   readonly organization: string | null;
@@ -158,12 +173,48 @@ export interface NewShare {
   readonly org: string;
   readonly team: string | null;
   readonly title: string;
-  readonly mode: 'remote' | 'copy';
+  readonly mode: 'remote';
   readonly invitees: readonly { readonly address: string; readonly external: boolean }[];
+  /** `ceiling`: the most a teammate's call of the tool may run in: `READ_ONLY`, `APPROVAL` or `BYPASS`. */
   readonly tools: readonly { readonly connection: string; readonly tool: string; readonly ceiling: string }[];
   readonly access: 'anytime' | 'ask';
   readonly updates: 'auto' | 'confirm';
+  readonly approvals: 'host' | 'recipient';
   readonly expiresAt: Iso | null;
+}
+
+/** Someone asking to join an organization the person administers. */
+export interface InboxJoin {
+  readonly id: string;
+  readonly org: string;
+  readonly orgName: string;
+  readonly name: string;
+  readonly email: string;
+  readonly at: Iso | null;
+}
+
+/** An admin asking this computer to be a proxy of an organization. */
+export interface InboxProxyAsk {
+  readonly org: string;
+  readonly orgName: string;
+  readonly roles: readonly string[];
+  /** The admin's address, as their identity provider vouches for it. */
+  readonly admin: string | null;
+  readonly until: Iso | null;
+}
+
+/** `GET /api/teams/inbox`: everything that waits for the person's decision. */
+export interface TeamInbox {
+  /** Requests to shares; one with a `problem` can only be declined. */
+  readonly requests: readonly ShareRequest[];
+  readonly windows: readonly WindowRequest[];
+  readonly invitations: readonly OrgInvitation[];
+  readonly joins: readonly InboxJoin[];
+  readonly proxies: readonly InboxProxyAsk[];
+  /** How many of them the person can decide on. */
+  readonly count: number;
+  /** False when a part couldn't be read (the Team Service didn't answer): more may wait. */
+  readonly complete: boolean;
 }
 
 /** A proxy of an organization (docs/teams.md §6): a relay, a serving proxy, or both. */
@@ -233,6 +284,11 @@ export class TeamsApi {
 
   devices(): Promise<TeamDevice[]> {
     return this.api.get<TeamDevice[]>('/api/teams/devices');
+  }
+
+  /** What waits for the person; `fresh` reads the Team Service again instead of the last few seconds' answer. */
+  inbox(fresh = false): Promise<TeamInbox> {
+    return this.api.get<TeamInbox>('/api/teams/inbox', fresh ? { fresh: 'true' } : undefined);
   }
 
   orgs(): Promise<Org[]> {
@@ -334,8 +390,17 @@ export class TeamsApi {
     return this.api.post<void>(`/api/teams/requests/${encodeURIComponent(request)}/denial`);
   }
 
-  pause(share: string, paused: boolean): Promise<Share> {
-    return this.api.post<Share>(`/api/teams/shares/${encodeURIComponent(share)}/pause`, { paused });
+  /**
+   * Makes a share stricter: the host approves calls again, people ask before each use, new tools wait. Loosening is
+   * a team action the person confirms in the desktop app.
+   */
+  stricter(share: string, settings: { approvals?: 'host'; access?: 'ask'; updates?: 'confirm' }): Promise<Share> {
+    return this.api.patch<Share>(`/api/teams/shares/${encodeURIComponent(share)}`, settings);
+  }
+
+  /** Pauses a share. Resuming gives access back: that is a team action the person confirms in the desktop app. */
+  pause(share: string): Promise<Share> {
+    return this.api.post<Share>(`/api/teams/shares/${encodeURIComponent(share)}/pause`);
   }
 
   revoke(share: string): Promise<void> {
@@ -344,10 +409,6 @@ export class TeamsApi {
 
   revokeGrant(grant: string): Promise<void> {
     return this.api.post<void>(`/api/teams/grants/${encodeURIComponent(grant)}/revocation`);
-  }
-
-  allowWindow(grant: string, duration: '1h' | '8h' | 'forever'): Promise<ShareGrant> {
-    return this.api.post<ShareGrant>(`/api/teams/grants/${encodeURIComponent(grant)}/window`, { duration });
   }
 
   closeWindow(grant: string): Promise<ShareGrant> {

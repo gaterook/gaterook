@@ -156,8 +156,8 @@ export const routes: Routes = [
       },
       {
         path: 'teams',
-        title: 'GateRook Teams',
-        data: data('GateRook Teams'),
+        title: 'Teams',
+        data: data('Teams'),
         loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
       },
       { path: 'settings', pathMatch: 'full', redirectTo: 'settings/general' },

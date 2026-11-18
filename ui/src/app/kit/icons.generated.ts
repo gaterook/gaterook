@@ -1,5 +1,5 @@
 // Generated Lucide icon data from @lucide/angular 1.49.0; do not edit by hand.
-// 179 kit icon names → 179 icons (aliases keep the kit's spelling).
+// 182 kit icon names → 182 icons (aliases keep the kit's spelling).
 import type { LucideIconData } from '@lucide/angular';
 
 /** Every icon the kit uses (the `icon` data of the @lucide/angular class named in each comment). */
@@ -46,6 +46,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"braces","size":24,"node":[["path",{"d":"M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1","key":"ezmyqa"}],["path",{"d":"M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1","key":"e1hn23"}]],"aliases":["curly-braces"]},
   // LucideBug
   {"name":"bug","size":24,"node":[["path",{"d":"M12 20v-9","key":"1qisl0"}],["path",{"d":"M14 7a4 4 0 0 1 4 4v3a6 6 0 0 1-12 0v-3a4 4 0 0 1 4-4z","key":"uouzyp"}],["path",{"d":"M14.12 3.88 16 2","key":"qol33r"}],["path",{"d":"M21 21a4 4 0 0 0-3.81-4","key":"1b0z45"}],["path",{"d":"M21 5a4 4 0 0 1-3.55 3.97","key":"5cxbf6"}],["path",{"d":"M22 13h-4","key":"1jl80f"}],["path",{"d":"M3 21a4 4 0 0 1 3.81-4","key":"1fjd4g"}],["path",{"d":"M3 5a4 4 0 0 0 3.55 3.97","key":"1d7oge"}],["path",{"d":"M6 13H2","key":"82j7cp"}],["path",{"d":"m8 2 1.88 1.88","key":"fmnt4t"}],["path",{"d":"M9 7.13V6a3 3 0 1 1 6 0v1.13","key":"1vgav8"}]]},
+  // LucideBuildingComplex
+  {"name":"building-complex","size":24,"node":[["path",{"d":"M10 12h4","key":"a56b0p"}],["path",{"d":"M10 8h4","key":"1sr2af"}],["path",{"d":"M14 21v-3a2 2 0 0 0-4 0v3","key":"1rgiei"}],["path",{"d":"M6 10H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-2","key":"secmi2"}],["path",{"d":"M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16","key":"16ra0t"}]],"aliases":["building-2"]},
   // LucideCable
   {"name":"cable","size":24,"node":[["path",{"d":"M17 19a1 1 0 0 1-1-1v-2a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2a1 1 0 0 1-1 1z","key":"trhst0"}],["path",{"d":"M17 21v-2","key":"ds4u3f"}],["path",{"d":"M19 14V6.5a1 1 0 0 0-7 0v11a1 1 0 0 1-7 0V10","key":"1mo9zo"}],["path",{"d":"M21 21v-2","key":"eo0ou"}],["path",{"d":"M3 5V3","key":"1k5hjh"}],["path",{"d":"M4 10a2 2 0 0 1-2-2V6a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2a2 2 0 0 1-2 2z","key":"1dd30t"}],["path",{"d":"M7 5V3","key":"1t1388"}]]},
   // LucideCalendarClock
@@ -204,6 +206,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"lock-open","size":24,"node":[["rect",{"width":"18","height":"11","x":"3","y":"11","rx":"2","ry":"2","key":"1w4ew1"}],["path",{"d":"M7 11V7a5 5 0 0 1 9.9-1","key":"1mm8w8"}]],"aliases":["unlock"]},
   // LucideLogIn
   {"name":"log-in","size":24,"node":[["path",{"d":"m10 17 5-5-5-5","key":"1bsop3"}],["path",{"d":"M15 12H3","key":"6jk70r"}],["path",{"d":"M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4","key":"u53s6r"}]]},
+  // LucideLogOut
+  {"name":"log-out","size":24,"node":[["path",{"d":"m16 17 5-5-5-5","key":"1bji2h"}],["path",{"d":"M21 12H9","key":"dn1m92"}],["path",{"d":"M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4","key":"1uf3rs"}]]},
   // LucideMessageSquare
   {"name":"message-square","size":24,"node":[["path",{"d":"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z","key":"18887p"}]]},
   // LucideMessageSquareText
@@ -212,6 +216,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"minus","size":24,"node":[["path",{"d":"M5 12h14","key":"1ays0h"}]]},
   // LucideMonitor
   {"name":"monitor","size":24,"node":[["rect",{"width":"20","height":"14","x":"2","y":"3","rx":"2","key":"48i651"}],["line",{"x1":"8","x2":"16","y1":"21","y2":"21","key":"1svkeh"}],["line",{"x1":"12","x2":"12","y1":"17","y2":"21","key":"vw1qmm"}]]},
+  // LucideMonitorSmartphone
+  {"name":"monitor-smartphone","size":24,"node":[["path",{"d":"M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8","key":"10dyio"}],["path",{"d":"M10 19v-3.96 3.15","key":"1irgej"}],["path",{"d":"M7 19h5","key":"qswx4l"}],["rect",{"width":"6","height":"10","x":"16","y":"12","rx":"2","key":"1egngj"}]]},
   // LucideMoon
   {"name":"moon","size":24,"node":[["path",{"d":"M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401","key":"kfwtm"}]]},
   // LucidePackage
@@ -387,6 +393,7 @@ export const KIT_ICON_NAMES: readonly string[] = [
   'bookmark-plus',
   'braces',
   'bug',
+  'building-2',
   'cable',
   'calendar-clock',
   'calendar-x',
@@ -467,10 +474,12 @@ export const KIT_ICON_NAMES: readonly string[] = [
   'lock-keyhole-open',
   'lock-open',
   'log-in',
+  'log-out',
   'message-square',
   'message-square-text',
   'minus',
   'monitor',
+  'monitor-smartphone',
   'moon',
   'package',
   'package-check',
