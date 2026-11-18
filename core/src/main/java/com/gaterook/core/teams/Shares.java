@@ -33,6 +33,7 @@ import com.gaterook.teams.protocol.Statements;
 import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.teams.protocol.VerifiedIdentity;
 import java.security.SecureRandom;
+import java.security.interfaces.ECPublicKey;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -139,6 +140,7 @@ public class Shares {
   private final Hosts hosts;
   private final Proxies proxies;
   private final Organizations orgs;
+  private final com.gaterook.core.teams.internal.OrgLogs logs;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
 
@@ -146,7 +148,8 @@ public class Shares {
       PeerIngress ingress, GrantEnds ends, Revocations revocations, GrantChanges changes,
       EndpointSnapshotService snapshots, CopyLeases leases, CopyTransfers transfers, CopyPackages packages,
       CopyVersions versions, CopyStore copies, Hosts hosts, Proxies proxies, Organizations orgs,
-      RestrictedEndpoints restricted, Clock clock) {
+      RestrictedEndpoints restricted, com.gaterook.core.teams.internal.OrgLogs logs, Clock clock) {
+    this.logs = logs;
     this.orgs = orgs;
     this.copies = copies;
     this.hosts = hosts;
@@ -363,6 +366,9 @@ public class Shares {
       throw ProblemException.conflict("Can't approve", v.problem() != null ? v.problem()
           : "This request changed while you were confirming it.");
     }
+    // Who is in the organization is what its history says (docs/teams.md §11): somebody who isn't a member yet is
+    // admitted now, by an operation this computer may sign, or the approval waits for an admin.
+    admit(s, v);
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
     boolean copy = "copy".equals(s.mode());
     String catalogHash = null;
@@ -651,6 +657,72 @@ public class Shares {
   private record Verified(VerifiedIdentity identity, String device, String address, String certificateHash,
       boolean external, boolean newDevice, String problem) {}
 
+  /**
+   * Makes the approved person a member of the share's organization, and of its team, when the history doesn't name
+   * them yet (docs/teams.md §6, §11). An admin's computer admits anybody the organization allows; a host's computer
+   * admits a colleague of the company's own domain or tenant through its own share, while the organization lets
+   * hosts admit; the member.add attests the very computer that asked, with the certificate this computer verified.
+   * Anybody else waits for an admin, and so does a place in a team that only an admin or the team's admin gives.
+   */
+  private void admit(TeamShareEntity s, Verified v) {
+    com.gaterook.teams.protocol.OrgState state = logs.trusted(s.orgId()).orElseThrow(() ->
+        ProblemException.conflict("History can't be trusted", "This computer can't verify the organization's "
+            + "history right now, so it gives nobody access in it."));
+    String key = v.identity().accountKey();
+    String here = accounts.key().id();
+    Instant now = clock.instant();
+    if (!state.member(key) || s.teamId() != null && state.teamRole(s.teamId(), key) == null) {
+      // Somebody may have been admitted a moment ago: the history is read again before anything is signed.
+      try {
+        logs.sync(s.orgId());
+      } catch (RuntimeException e) {
+        // What this computer holds decides, and the Team Service refuses an operation the newest history forbids.
+      }
+      state = logs.trusted(s.orgId()).orElse(state);
+    }
+    boolean admin = state.roots().containsKey(here);
+    if (!state.member(key)) {
+      boolean ofCompany = state.company() && v.identity().ownOrganization() != null && state.sources().contains(
+          new com.gaterook.teams.protocol.OrgState.Source(v.identity().provider(), v.identity().ownOrganization()));
+      boolean hostMay = state.heldBy(here, now).filter(r -> r.serves(now)).isPresent()
+          && "internal".equals(state.admissionHosts()) && ofCompany;
+      if (!admin && !hostMay) {
+        throw ProblemException.conflict("Not a member yet", v.address() + " isn't a member of " + state.name()
+            + ". An admin invites them, or admits them, first.");
+      }
+      ECPublicKey deviceKey = pins.key(v.device()).orElseThrow(() -> ProblemException.conflict("Can't approve",
+          "The requester's device isn't verified."));
+      ObjectNode f = TeamsJson.object().put("address", v.address()).put("external", state.company() && !ofCompany)
+          .put("certificate", v.certificateHash()).put("offer", s.id());
+      f.set("account", com.gaterook.teams.protocol.OrgOperation.account(v.identity().provider(), key));
+      f.set("device", com.gaterook.teams.protocol.OrgOperation.device(deviceKey));
+      change(s.orgId(), com.gaterook.teams.protocol.OrgOperation.Op.MEMBER_ADD, f);
+      state = logs.trusted(s.orgId()).orElse(state);
+    }
+    if (s.teamId() != null && state.teamRole(s.teamId(), key) == null) {
+      String me = accounts.current().map(TeamAccounts.Account::accountKey).orElse("");
+      boolean teamAdmin = "admin".equals(state.teamRole(s.teamId(), me)) && state.devices(me).containsKey(here);
+      if (!admin && !teamAdmin) {
+        throw ProblemException.conflict("Not in the team", v.address() + " isn't in the team this is shared with. "
+            + "An admin, or the team's admin, adds them first.");
+      }
+      ObjectNode f = TeamsJson.object().put("team", s.teamId()).put("role", "member");
+      f.set("account", state.members().get(key).account().toJson());
+      change(s.orgId(), com.gaterook.teams.protocol.OrgOperation.Op.TEAM_ADD, f);
+    }
+  }
+
+  private void change(String org, com.gaterook.teams.protocol.OrgOperation.Op op, ObjectNode fields) {
+    try {
+      logs.append(org, op, fields);
+    } catch (com.gaterook.core.teams.internal.TeamServiceClient.Failure f) {
+      throw Teams.problem(f);
+    } catch (ProtocolException e) {
+      throw ProblemException.conflict("Can't verify", "What the Team Service answered doesn't verify: "
+          + e.getMessage());
+    }
+  }
+
   private List<JsonNode> fetchRequests(TeamShareEntity s) {
     // Only requests that still wait: decided ones need nothing from this home, and their certificates add up.
     JsonNode list = Teams.service(() -> accounts.call("GET", "/v1/shares/" + Teams.segment(s.id())
@@ -760,6 +832,11 @@ public class Shares {
       o = orgs.get(org);
     } catch (ProblemException e) {
       return;
+    }
+    if (!o.followed() || o.key().problem() != null) {
+      throw ProblemException.conflict("Check the company code first", "This computer hasn't verified the history of "
+          + (o.name().isEmpty() ? "this organization" : o.name()) + ", so it can't tell what you may share there. "
+          + "Open it under Teams, People.");
     }
     String me = accounts.current().map(a -> Organizations.memberId(a.accountKey())).orElse("");
     String access = o.access();

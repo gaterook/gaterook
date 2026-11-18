@@ -76,13 +76,15 @@ class OrgLogsIT {
   @Test
   void thisHomeMakesAnOrganizationAndFollowsWhatItVerified() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore core = world.start("org-logs")) {
+      world.joinOnSignIn = false;
       world.signIn(core, "alice");
       OrgLogs logs = core.bean(OrgLogs.class);
       String device = core.bean(Teams.class).status().device().id();
 
       OrgLogs.Followed made = logs.create(genesis(world, core, "alice", "Acme"));
       String org = made.org();
-      assertThat(org).matches("og[a-z2-7]{23}").isEqualTo(world.logs.orgs.keySet().iterator().next());
+      assertThat(org).matches("og[a-z2-7]{23}").isNotEqualTo(world.org);
+      assertThat(world.logs.orgs).containsKey(org);
       OrgState state = made.state();
       assertThat(made.trusted()).isTrue();
       assertThat(state.admins()).containsExactly("test:alice");
@@ -140,6 +142,7 @@ class OrgLogsIT {
   @Test
   void aLogThatForkedIsNoLongerTrustedAndBothCheckpointsAreKept() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore core = world.start("org-logs-fork")) {
+      world.joinOnSignIn = false;
       world.signIn(core, "alice");
       OrgLogs logs = core.bean(OrgLogs.class);
       String org = logs.create(genesis(world, core, "alice", "Acme")).org();
@@ -177,6 +180,7 @@ class OrgLogsIT {
   @Test
   void anEntryThatBreaksARuleStopsTheLogHere() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore core = world.start("org-logs-invalid")) {
+      world.joinOnSignIn = false;
       world.signIn(core, "alice");
       OrgLogs logs = core.bean(OrgLogs.class);
       String org = logs.create(genesis(world, core, "alice", "Acme")).org();
@@ -201,6 +205,7 @@ class OrgLogsIT {
   @Test
   void aLongerOtherHistoryIsAForkToo() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore core = world.start("org-logs-longer")) {
+      world.joinOnSignIn = false;
       world.signIn(core, "alice");
       OrgLogs logs = core.bean(OrgLogs.class);
       String org = logs.create(genesis(world, core, "alice", "Acme")).org();
@@ -210,12 +215,14 @@ class OrgLogsIT {
       OrgState before = logs.trusted(org).orElseThrow();
 
       // Another history from the last position on, two entries long: the first new entry this home is shown
-      // doesn't continue the head it verified.
-      world.logs.fork(org, before.seq() - 1, world.logs.signAt(org, before.seq() - 1, Op.TEAM_CREATE,
-          team("tm_" + "d".repeat(22), "Shadow"), OrgSigner.of(dave)));
-      List<com.gaterook.teams.protocol.OrgEntry> other = world.logs.forked.get(org);
+      // doesn't continue the head it verified. The service shows it all at once.
+      List<com.gaterook.teams.protocol.OrgEntry> other = new java.util.ArrayList<>(
+          world.logs.org(org).entries.subList(0, (int) before.seq()));
+      other.add(com.gaterook.teams.protocol.OrgEntry.next(other.getLast(), world.logs.now(), world.logs.signAt(org,
+          before.seq() - 1, Op.TEAM_CREATE, team("tm_" + "d".repeat(22), "Shadow"), OrgSigner.of(dave))));
       other.add(com.gaterook.teams.protocol.OrgEntry.next(other.getLast(), world.logs.now(), world.logs.signAt(org,
           before.seq(), Op.TEAM_CREATE, team("tm_" + "e".repeat(22), "Deeper"), OrgSigner.of(dave))));
+      world.logs.forked.put(org, other);
       OrgLogs.Followed after = logs.sync(org);
       assertThat(after.problem()).isEqualTo("fork");
       assertThat(after.state()).isEqualTo(before);

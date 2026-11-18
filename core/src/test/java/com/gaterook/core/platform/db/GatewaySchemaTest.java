@@ -36,7 +36,7 @@ class GatewaySchemaTest {
       "api_token", "client_link", "oauth_client", "oauth_grant", "oauth_token", "approval", "approval_event",
       "tool_call", "setup_change", "trace", "audit_export", "notification_channel", "notify_link",
       "notify_delivery", "notify_pairing", "manual_client", "team_device", "team_account", "team_pin", "team_share",
-      "team_grant", "team_proxy", "team_request", "team_catalog", "team_copy");
+      "team_grant", "team_org", "team_org_entry", "team_request", "team_catalog", "team_copy");
 
   @DynamicPropertySource
   static void gateway(DynamicPropertyRegistry registry) {

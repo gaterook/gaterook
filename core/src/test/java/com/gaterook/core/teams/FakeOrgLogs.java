@@ -99,6 +99,63 @@ final class FakeOrgLogs {
 
   // ── What a test does as the service, or as another person's computer ─────────────────────────────────────────
 
+  /** A company whose only admin is {@code sub} on the computer of {@code root}, made as its genesis says. */
+  String found(DeviceKey root, String sub, String name) {
+    ObjectNode f = TeamsJson.object().put("kind", "company").put("name", name).put("k", 1);
+    f.putArray("roots").add(rootEntry(sub, root.id()));
+    f.putArray("sources").add(OrgOperation.source("test", "acme.test"));
+    f.putObject("policy");
+    ObjectNode payload = OrgOperation.payload(OrgOperation.Op.ORG_CREATE, null, -1, now(), f, random);
+    String genesis = OrgOperation.sign(OrgSigner.of(root), payload);
+    Org o = new Org(OrgIds.orgId(com.gaterook.teams.protocol.Jcs.bytes(payload)));
+    OrgEntry entry = OrgEntry.next(null, now(), List.of(genesis));
+    o.state = OrgLog.apply(null, entry).state();
+    o.entries.add(entry);
+    orgs.put(o.id, o);
+    return o.id;
+  }
+
+  /** The root set entry of {@code sub}'s computer {@code device}, with the certificate the service holds for it. */
+  ObjectNode rootEntry(String sub, String device) {
+    return OrgOperation.deviceSigner(world.deviceKeys.get(device), new OrgOperation.Account("test", "test:" + sub),
+        world.addressOfAccount.getOrDefault("test:" + sub, sub + "@acme.test"), "acme.test",
+        world.enrollHash(device));
+  }
+
+  /** {@code admin} invites {@code sub} and admits the computer {@code device} they asked from. */
+  void admit(String orgId, OrgSigner admin, String sub, String device) {
+    String address = world.addressOfAccount.getOrDefault("test:" + sub, sub + "@acme.test");
+    ObjectNode invite = TeamsJson.object().put("address", address).put("external", false)
+        .put("until", now().plus(java.time.Duration.ofDays(7)).getEpochSecond());
+    List<String> invited = sign(orgId, OrgOperation.Op.MEMBER_INVITE, invite, admin);
+    append(orgId, invited);
+    ObjectNode add = TeamsJson.object().put("address", address).put("external", false)
+        .put("certificate", world.enrollHash(device)).put("invite", OrgOperation.parse(invited.getFirst()).op().id());
+    add.set("account", OrgOperation.account("test", "test:" + sub));
+    add.set("device", OrgOperation.device(world.deviceKeys.get(device)));
+    append(orgId, sign(orgId, OrgOperation.Op.MEMBER_ADD, add, admin));
+  }
+
+  /** {@code admin} puts {@code sub}'s computer {@code device} into the root set. */
+  void makeAdmin(String orgId, OrgSigner admin, String sub, String device) {
+    ObjectNode change = TeamsJson.object().put("k", org(orgId).state.k());
+    change.putArray("add").add(rootEntry(sub, device));
+    change.putArray("remove");
+    append(orgId, sign(orgId, OrgOperation.Op.ROOT_CHANGE, change, admin));
+  }
+
+  /** {@code admin} takes every computer of {@code sub} out of the root set. */
+  void makeClient(String orgId, OrgSigner admin, String sub) {
+    OrgState s = org(orgId).state;
+    ObjectNode change = TeamsJson.object().put("k", 1);
+    change.putArray("add");
+    ArrayNode remove = change.putArray("remove");
+    s.rootDevices("test:" + sub).forEach(d -> remove.add(d.id()));
+    if (!remove.isEmpty()) {
+      append(orgId, sign(orgId, OrgOperation.Op.ROOT_CHANGE, change, admin));
+    }
+  }
+
   /** Appends an operation other people's computers signed, as the service takes it; it must apply. */
   OrgEntry append(String orgId, List<String> jws) {
     Org o = org(orgId);
@@ -187,6 +244,11 @@ final class FakeOrgLogs {
       }
       return create(b.get("genesis").stringValue(), device);
     }
+    if (method.equals("GET") && target.equals("/v1/orgs")) {
+      ArrayNode list = TeamsJson.MAPPER.createArrayNode();
+      orgs.values().stream().filter(o -> o.state.member(account)).forEach(o -> list.add(view(o, account)));
+      return TeamWorld.json(200, list);
+    }
     if (method.equals("GET") && target.equals("/v1/org-invitations")) {
       return TeamWorld.json(200, invitationsOf(account));
     }
@@ -246,6 +308,10 @@ final class FakeOrgLogs {
         return problem(403, "forbidden", "Only the organization's admins may do this");
       }
       return memberDevices(o, devices.group(1));
+    }
+    if (method.equals("GET") && rest.equals("/proxies")) {
+      // Who is online is the service's word, shown only: nobody here.
+      return TeamWorld.json(200, TeamsJson.MAPPER.createArrayNode());
     }
     if (rest.startsWith("/proposals")) {
       return proposals(o, method, rest.substring("/proposals".length()), body, device, account);

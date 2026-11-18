@@ -158,7 +158,7 @@ class ReceivedSharesIT {
       // Signed by a device the person never saw.
       DeviceKey mallory = DeviceKey.generate(world.random);
       world.enroll(mallory, "mallory");
-      world.approvals.put("gr_forged0000000000000001", approval(mallory, share.id(), requestId, "gr_forged0000000000000001",
+      world.approvals.put("gr_forged0000000000000001", approval(world.org, mallory, share.id(), requestId, "gr_forged0000000000000001",
           bobDevice, "test:bob", "bob@acme.test", b -> { }));
       assertThat(received.sync()).isZero();
       assertThat(received.list().get(0).state()).isEqualTo("waiting");
@@ -166,25 +166,25 @@ class ReceivedSharesIT {
       world.approvals.clear();
 
       // Signed by the host, for a request nobody here made.
-      world.approvals.put("gr_forged0000000000000002", approval(alice, share.id(), "req_notmine00001",
+      world.approvals.put("gr_forged0000000000000002", approval(world.org, alice, share.id(), "req_notmine00001",
           "gr_forged0000000000000002", bobDevice, "test:bob", "bob@acme.test", b -> { }));
       assertThat(received.sync()).isZero();
       world.approvals.clear();
 
       // Signed by the host for this request, but for another person, with something added, or for another share.
-      world.approvals.put("gr_forged0000000000000003", approval(alice, share.id(), requestId,
+      world.approvals.put("gr_forged0000000000000003", approval(world.org, alice, share.id(), requestId,
           "gr_forged0000000000000003", bobDevice, "test:carol", "bob@acme.test", b -> { }));
       assertThat(received.sync()).isZero();
       world.approvals.clear();
-      world.approvals.put("gr_forged0000000000000004", approval(alice, share.id(), requestId,
+      world.approvals.put("gr_forged0000000000000004", approval(world.org, alice, share.id(), requestId,
           "gr_forged0000000000000004", bobDevice, "test:bob", "bob@acme.test", b -> b.put("extra", "x")));
       assertThat(received.sync()).isZero();
       world.approvals.clear();
-      world.approvals.put("gr_forged0000000000000005", approval(alice, "sh_other00000000000000001", requestId,
+      world.approvals.put("gr_forged0000000000000005", approval(world.org, alice, "sh_other00000000000000001", requestId,
           "gr_forged0000000000000005", bobDevice, "test:bob", "bob@acme.test", b -> { }));
       assertThat(received.sync()).isZero();
       world.approvals.clear();
-      world.approvals.put("gr_forged0000000000000006", approval(alice, share.id(), requestId,
+      world.approvals.put("gr_forged0000000000000006", approval(world.org, alice, share.id(), requestId,
           "gr_forged0000000000000006", bobDevice, "test:bob", "bob@acme.test",
           b -> ((ObjectNode) b.get("terms")).put("approvals", "nobody")));
       assertThat(received.sync()).isZero();
@@ -274,7 +274,7 @@ class ReceivedSharesIT {
           .put("title", "Free money").put("access", "anytime").put("updates", "confirm").put("approvals", "host")
           .put("expiresAt", Instant.now().plusSeconds(3600).getEpochSecond());
       body.putArray("invitees").addObject().put("address", "bob@acme.test").put("external", false);
-      world.offers.put(share.id(), Statements.sign(mallory, Statements.Type.OFFER, TeamWorld.ORG, null, body,
+      world.offers.put(share.id(), Statements.sign(mallory, Statements.Type.OFFER, world.org, null, body,
           Instant.now(), world.random).jws());
       ReceivedShares.Offer forged = received.offers().get(0);
       assertThat(forged.problem()).as("mallory@acme.test is who really signed it, and is shown as that").isNull();
@@ -284,7 +284,7 @@ class ReceivedSharesIT {
   }
 
   /** An approval as a host writes it, signed with {@code key}; {@code change} alters the body before it is signed. */
-  private static String approval(DeviceKey key, String share, String request, String grant, String device,
+  private static String approval(String org, DeviceKey key, String share, String request, String grant, String device,
       String account, String address, java.util.function.Consumer<ObjectNode> change) {
     ObjectNode body = TeamsJson.object().put("share", share).put("request", request).put("grant", grant)
         .put("mode", "remote").put("version", 1).put("expiresAt", Instant.now().plusSeconds(86400).getEpochSecond())
@@ -293,7 +293,7 @@ class ReceivedSharesIT {
         .put("certificate", "B".repeat(43)));
     body.set("terms", TeamsJson.object().put("access", "anytime").put("approvals", "host").put("updates", "confirm"));
     change.accept(body);
-    return Statements.sign(key, Statements.Type.APPROVAL, TeamWorld.ORG, null, body, Instant.now(), new java.security
+    return Statements.sign(key, Statements.Type.APPROVAL, org, null, body, Instant.now(), new java.security
         .SecureRandom()).jws();
   }
 }

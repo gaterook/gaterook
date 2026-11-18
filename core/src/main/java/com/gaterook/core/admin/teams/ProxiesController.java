@@ -1,9 +1,6 @@
 package com.gaterook.core.admin.teams;
 
-import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.Proxies;
-import java.time.Instant;
-import java.time.format.DateTimeParseException;
 import java.util.List;
 import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
 import org.springframework.http.ResponseEntity;
@@ -11,22 +8,18 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Proxies of an organization (docs/teams.md §6): admins make members relays or serving proxies. A member accepts the
- * role for this computer only through Electron main ({@code /internal/teams/actions}, kind {@code accept-proxy}),
- * after verifying themself to the operating system, since it lets the organization use their computer and network.
+ * Hosts and relays of an organization (docs/teams.md §6): admins make one computer of a member a host, a relay or
+ * both. Making someone a host, and accepting the role on the computer it names, give access, so both are Electron
+ * main's alone ({@code /internal/teams/actions}, kinds {@code org-host} and {@code accept-host}). The page reads the
+ * roles and ends them.
  */
 @RestController
 @RegisterReflectionForBinding({Proxies.Proxy.class, Proxies.Role.class, Proxies.Relayed.class,
-    ProxiesController.Designation.class})
+    Proxies.Computer.class})
 class ProxiesController {
-
-  /** {@code roles}: {@code relay}, {@code serve} or both; {@code team} and {@code until} optional. */
-  record Designation(List<String> roles, String team, String until) {}
 
   private final Proxies proxies;
 
@@ -39,24 +32,15 @@ class ProxiesController {
     return proxies.list(org);
   }
 
-  @PutMapping("/api/orgs/{org}/proxies/{account}")
-  ResponseEntity<Void> designate(@PathVariable String org, @PathVariable String account,
-      @RequestBody Designation d) {
-    Instant until = null;
-    if (d != null && d.until() != null && !d.until().isBlank()) {
-      try {
-        until = Instant.parse(d.until());
-      } catch (DateTimeParseException e) {
-        throw ProblemException.unprocessable("Until when", "The end isn't a time.", "/until");
-      }
-    }
-    proxies.designate(org, account, d == null ? null : d.roles(), d == null ? null : d.team(), until);
-    return ResponseEntity.noContent().build();
+  /** A member's computers, for the admin who chooses which one takes a role. */
+  @GetMapping("/api/orgs/{org}/members/{member}/computers")
+  List<Proxies.Computer> computers(@PathVariable String org, @PathVariable String member) {
+    return proxies.computers(org, member);
   }
 
-  @DeleteMapping("/api/orgs/{org}/proxies/{account}")
-  ResponseEntity<Void> withdraw(@PathVariable String org, @PathVariable String account) {
-    proxies.withdraw(org, account);
+  @DeleteMapping("/api/orgs/{org}/proxies/{member}")
+  ResponseEntity<Void> withdraw(@PathVariable String org, @PathVariable String member) {
+    proxies.withdraw(org, member);
     return ResponseEntity.noContent().build();
   }
 

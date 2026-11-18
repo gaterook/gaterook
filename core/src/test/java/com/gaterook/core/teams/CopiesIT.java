@@ -57,7 +57,7 @@ class CopiesIT {
       // Offer a copy.
       world.signIn(host, "alice");
       TeamFixtures.endpoint(host, "stage-share", "stage-db");
-      Shares.Share share = host.bean(Shares.class).create("stage-share", TeamWorld.ORG, null, "Stage analytics",
+      Shares.Share share = host.bean(Shares.class).create("stage-share", world.org, null, "Stage analytics",
           "copy", List.of(new Shares.Invitee("bob@acme.test", false)), List.of(
               new Shares.Offered("stage-db", "sql_query", "READ_ONLY"),
               new Shares.Offered("stage-db", "sql_execute", "APPROVAL")), null, "confirm", null, null);
@@ -158,10 +158,10 @@ class CopiesIT {
           EndpointService.StartFrom.READ_ONLY_DEV, List.of(connection), null, "test"))
           .as("a preset never takes a teammate's copy").isInstanceOf(ProblemException.class);
       // A host serves its copy on by remote access only (HostingIT); a copy never travels on as a copy.
-      assertThatThrownBy(() -> bob.bean(Shares.class).create("alice-stage", TeamWorld.ORG, null, "Onwards",
+      assertThatThrownBy(() -> bob.bean(Shares.class).create("alice-stage", world.org, null, "Onwards",
           "copy", List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(connection,
               "sql_query", "READ_ONLY")), null, "confirm", null, null)).isInstanceOf(ProblemException.class)
-          .hasMessageContaining("Only its host shares it on");
+          .hasMessageContaining("only an admin");
       assertThatThrownBy(() -> TeamFixtures.mode(bob, "alice-stage", connection, "sql_execute", Mode.BYPASS))
           .isInstanceOf(ProblemException.class);
       TeamFixtures.mode(bob, "alice-stage", connection, "sql_query", Mode.APPROVAL);
@@ -208,7 +208,7 @@ class CopiesIT {
       bobDesktop.attached(bob);
       world.signIn(host, "alice");
       TeamFixtures.endpoint(host, "dev-share", "dev-db");
-      Shares.Share share = host.bean(Shares.class).create("dev-share", TeamWorld.ORG, null, "Dev data", "copy",
+      Shares.Share share = host.bean(Shares.class).create("dev-share", world.org, null, "Dev data", "copy",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(
               new Shares.Offered("dev-db", "sql_query", "READ_ONLY")), null, "confirm", null, null);
       world.signIn(bob, "bob");
@@ -231,15 +231,15 @@ class CopiesIT {
       TeamAccounts hostAccounts = host.bean(TeamAccounts.class);
       TeamAccounts bobAccounts = bob.bean(TeamAccounts.class);
       Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
-      assertThatThrownBy(() -> leases.accept(held, lease(bobAccounts, grant.id(), seq + 1, now.plusSeconds(60),
+      assertThatThrownBy(() -> leases.accept(held, lease(world.org, bobAccounts, grant.id(), seq + 1, now.plusSeconds(60),
           now))).isInstanceOf(ProtocolException.class);
-      assertThatThrownBy(() -> leases.accept(held, lease(hostAccounts, grant.id(), seq + 1, now.plus(40,
+      assertThatThrownBy(() -> leases.accept(held, lease(world.org, hostAccounts, grant.id(), seq + 1, now.plus(40,
           ChronoUnit.DAYS), now))).as("longer than the terms").isInstanceOf(ProtocolException.class);
-      assertThat(leases.accept(held, lease(hostAccounts, grant.id(), seq, now.plusSeconds(60), now)))
+      assertThat(leases.accept(held, lease(world.org, hostAccounts, grant.id(), seq, now.plusSeconds(60), now)))
           .as("an older sequence isn't taken").isFalse();
 
       // A short lease that runs out: the copy serves nothing, with a reason that says why.
-      assertThat(leases.accept(held, lease(hostAccounts, grant.id(), seq + 1, now.plusSeconds(2), now))).isTrue();
+      assertThat(leases.accept(held, lease(world.org, hostAccounts, grant.id(), seq + 1, now.plusSeconds(2), now))).isTrue();
       Thread.sleep(2500);
       bob.bean(ReceivedCopies.class).measure();
       TestCore.await(() -> received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst()
@@ -253,7 +253,7 @@ class CopiesIT {
 
       // A new lease: it runs again.
       Instant later = Instant.now().truncatedTo(ChronoUnit.SECONDS);
-      assertThat(leases.accept(bobStore.grant(grant.id()).orElseThrow(), lease(hostAccounts, grant.id(), seq + 2,
+      assertThat(leases.accept(bobStore.grant(grant.id()).orElseThrow(), lease(world.org, hostAccounts, grant.id(), seq + 2,
           later.plus(1, ChronoUnit.DAYS), later))).isTrue();
       TestCore.await(() -> !received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst()
           .orElseThrow().copy().suspended(), "the copy to run again");
@@ -280,7 +280,7 @@ class CopiesIT {
       bobDesktop.attached(bob);
       world.signIn(host, "alice");
       TeamFixtures.endpoint(host, "dev-share", "dev-db");
-      Shares.Share share = host.bean(Shares.class).create("dev-share", TeamWorld.ORG, null, "Dev data", "copy",
+      Shares.Share share = host.bean(Shares.class).create("dev-share", world.org, null, "Dev data", "copy",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(
               new Shares.Offered("dev-db", "sql_query", "READ_ONLY")), null, "confirm", null, null);
       world.signIn(bob, "bob");
@@ -336,7 +336,7 @@ class CopiesIT {
     try (TeamWorld world = new TeamWorld(); TestCore host = world.start("copy-prod")) {
       world.signIn(host, "alice");
       TeamFixtures.endpoint(host, "prod-share", "prod-db", com.gaterook.connector.api.Env.PROD);
-      assertThatThrownBy(() -> host.bean(Shares.class).create("prod-share", TeamWorld.ORG, null, "Prod", "copy",
+      assertThatThrownBy(() -> host.bean(Shares.class).create("prod-share", world.org, null, "Prod", "copy",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("prod-db", "sql_query",
               "READ_ONLY")), null, "confirm", null, null)).isInstanceOf(ProblemException.class)
           .hasMessageContaining("remote access");
@@ -349,8 +349,8 @@ class CopiesIT {
     return received.addCopy(grant, slug, shown.path("version").asLong(), shown.path("hash").asString());
   }
 
-  private static String lease(TeamAccounts signer, String grant, long seq, Instant until, Instant iat) {
-    return Statements.sign(signer.key(), Statements.Type.LEASE, TeamWorld.ORG, null, TeamsJson.object()
+  private static String lease(String org, TeamAccounts signer, String grant, long seq, Instant until, Instant iat) {
+    return Statements.sign(signer.key(), Statements.Type.LEASE, org, null, TeamsJson.object()
         .put("grant", grant).put("seq", seq).put("until", until.getEpochSecond()), iat, new SecureRandom()).jws();
   }
 

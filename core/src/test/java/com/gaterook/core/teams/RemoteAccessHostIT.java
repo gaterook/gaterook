@@ -51,12 +51,12 @@ class RemoteAccessHostIT {
       endpoint(core, "stage-share", "stage-db");
       Shares shares = core.bean(Shares.class);
 
-      Shares.Share share = shares.create("stage-share", TeamWorld.ORG, null, "Stage analytics", "remote",
+      Shares.Share share = shares.create("stage-share", world.org, null, "Stage analytics", "remote",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("stage-db", "sql_query",
               "READ_ONLY")), "anytime", "confirm", "host", null);
       assertThat(world.offers).containsKey(share.id());
       assertThat(share.newTools()).as("everything that is on was decided about").isEmpty();
-      assertThatThrownBy(() -> shares.create("stage-share", TeamWorld.ORG, null, "x", "remote",
+      assertThatThrownBy(() -> shares.create("stage-share", world.org, null, "x", "remote",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("stage-db", "sql_drop",
               "READ_ONLY")), null, null, null, null)).isInstanceOf(ProblemException.class);
 
@@ -176,7 +176,7 @@ class RemoteAccessHostIT {
       mode(core, "dev-share", "dev-db", "sql_query", Mode.BYPASS);
       mode(core, "dev-share", "dev-db", "sql_execute", Mode.BYPASS);
       Shares shares = core.bean(Shares.class);
-      Shares.Share share = shares.create("dev-share", TeamWorld.ORG, null, "Dev", "remote",
+      Shares.Share share = shares.create("dev-share", world.org, null, "Dev", "remote",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(
               new Shares.Offered("dev-db", "sql_query", "APPROVAL"),
               new Shares.Offered("dev-db", "sql_execute", "READ_ONLY")), "anytime", "confirm", "host", null);
@@ -200,7 +200,7 @@ class RemoteAccessHostIT {
 
       // The host's own stricter mode wins over a looser ceiling.
       mode(core, "dev-share", "dev-db", "sql_query", Mode.APPROVAL);
-      Shares.Share loose = shares.create("dev-share", TeamWorld.ORG, null, "Dev loose", "remote",
+      Shares.Share loose = shares.create("dev-share", world.org, null, "Dev loose", "remote",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(
               new Shares.Offered("dev-db", "sql_query", "BYPASS")), "anytime", "confirm", "host", null);
       world.request(loose.id(), bob, "bob", "req_bob000000003");
@@ -237,7 +237,7 @@ class RemoteAccessHostIT {
       endpoint(core, "open-share", "open-db");
       Shares shares = core.bean(Shares.class);
       // On the host sql_execute waits for approval; the share leaves approvals to the recipient.
-      Shares.Share share = shares.create("open-share", TeamWorld.ORG, null, "Open", "remote",
+      Shares.Share share = shares.create("open-share", world.org, null, "Open", "remote",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(
               new Shares.Offered("open-db", "sql_execute", "READ_ONLY")), "anytime", "auto", "recipient", null);
       assertThat(share.approvals()).isEqualTo("recipient");
@@ -303,7 +303,7 @@ class RemoteAccessHostIT {
       endpoint(core, "conf-share", "conf-db");
       Shares shares = core.bean(Shares.class);
       TeamActions actions = core.bean(TeamActions.class);
-      Shares.Share share = shares.create("conf-share", TeamWorld.ORG, null, "Confirmed", "remote",
+      Shares.Share share = shares.create("conf-share", world.org, null, "Confirmed", "remote",
           List.of(new Shares.Invitee("bob@acme.test", false), new Shares.Invitee("carol@acme.test", false)),
           List.of(new Shares.Offered("conf-db", "sql_query", "READ_ONLY")), "anytime", "confirm", "host", null);
       DeviceKey bob = DeviceKey.generate(world.random);
@@ -397,7 +397,7 @@ class RemoteAccessHostIT {
       Shares shares = core.bean(Shares.class);
       TeamActions actions = core.bean(TeamActions.class);
       PrincipalStatus principals = core.bean(TeamPrincipals.class);
-      Shares.Share share = shares.create("ask-share", TeamWorld.ORG, null, "Ask first", "remote",
+      Shares.Share share = shares.create("ask-share", world.org, null, "Ask first", "remote",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(
               new Shares.Offered("ask-db", "sql_query", "READ_ONLY"),
               new Shares.Offered("ask-db", "sql_execute", "READ_ONLY")), "ask", "confirm", "host", null);
@@ -471,11 +471,11 @@ class RemoteAccessHostIT {
       EndpointService endpoints = core.bean(EndpointService.class);
       endpoints.create("live-share", null, EndpointService.StartFrom.EMPTY, null);
       core.bean(EndpointConnections.class).add("live-share", "live-db", null);
-      assertThatThrownBy(() -> shares.create("live-share", TeamWorld.ORG, null, "Live", "remote",
+      assertThatThrownBy(() -> shares.create("live-share", world.org, null, "Live", "remote",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("live-db", "sql_query",
               "READ_ONLY")), "ask", "confirm", "recipient", null)).isInstanceOf(ProblemException.class)
           .hasMessageContaining("production");
-      Shares.Share live = shares.create("live-share", TeamWorld.ORG, null, "Live", "remote",
+      Shares.Share live = shares.create("live-share", world.org, null, "Live", "remote",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("live-db", "sql_query",
               "READ_ONLY")), "ask", "confirm", "host", null);
       assertThatThrownBy(() -> shares.update(live.id(), "recipient", null, null))
@@ -493,23 +493,26 @@ class RemoteAccessHostIT {
       Organizations orgs = core.bean(Organizations.class);
       Teams teams = core.bean(Teams.class);
 
-      // An admin removes a member: the signed statement names them by the identity provider's key, which their
-      // own computer and their peers can check, never by the Team Service's id for them.
-      world.members.put("ac_test_bob", "test:bob");
-      orgs.removeMember(TeamWorld.ORG, "ac_test_bob");
-      assertThat(world.removedMembers).containsExactly("test:bob");
-      assertThatThrownBy(() -> orgs.removeMember(TeamWorld.ORG, "ac_test_bob")).isInstanceOf(ProblemException.class)
+      // An admin removes a member: a signed entry of the organization's history names them by the identity
+      // provider's key, which every computer that reads the history checks, never by the Team Service's id for
+      // them.
+      world.enroll(DeviceKey.generate(world.random), "bob");
+      core.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
+      String bobsId = Organizations.memberId("test:bob");
+      orgs.removeMember(world.org, bobsId);
+      assertThat(world.logs.state(world.org).member("test:bob")).isFalse();
+      assertThatThrownBy(() -> orgs.removeMember(world.org, bobsId)).isInstanceOf(ProblemException.class)
           .hasMessageContaining("isn't a member");
 
       // The deadline passed while this computer was off: the service asks for the identity provider's word again,
       // the core gets it and sends the request once more. Nobody signs in again for that.
       world.revalidationRequired.set(true);
-      assertThat(orgs.list()).extracting(Organizations.Org::id).containsExactly(TeamWorld.ORG);
-      assertThat(world.revalidations.get()).isEqualTo(1);
+      assertThat(orgs.list()).extracting(Organizations.Org::id).containsExactly(world.org);
+      assertThat(world.revalidations.get()).isPositive();
       assertThat(teams.status().account().state()).isEqualTo("signed-in");
 
       // A share of an endpoint is revoked as a whole: the revocation names every grant.
-      Shares.Share first = shares.create("gone-share", TeamWorld.ORG, null, "Going", "remote",
+      Shares.Share first = shares.create("gone-share", world.org, null, "Going", "remote",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("gone-db", "sql_query",
               "READ_ONLY")), "anytime", "confirm", "host", null);
       shares.revoke(first.id());
@@ -517,7 +520,7 @@ class RemoteAccessHostIT {
 
       // Sign out and remove this computer: what it still shares ends while it can still sign, and the service
       // hears that the device is gone. Afterwards the key is deleted and nothing here could say either.
-      Shares.Share second = shares.create("gone-share", TeamWorld.ORG, null, "Going too", "remote",
+      Shares.Share second = shares.create("gone-share", world.org, null, "Going too", "remote",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("gone-db", "sql_query",
               "READ_ONLY")), "anytime", "confirm", "host", null);
       DeviceKey bob = DeviceKey.generate(world.random);
@@ -549,7 +552,7 @@ class RemoteAccessHostIT {
       endpoints.create("live-share", null, EndpointService.StartFrom.EMPTY, null);
       core.bean(EndpointConnections.class).add("live-share", "live-db", null);
       Shares shares = core.bean(Shares.class);
-      assertThatThrownBy(() -> shares.create("live-share", TeamWorld.ORG, null, "Live", "remote",
+      assertThatThrownBy(() -> shares.create("live-share", world.org, null, "Live", "remote",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("live-db", "sql_query",
               "READ_ONLY")), "ask", "confirm", "host", null)).isInstanceOf(ProblemException.class)
           .hasMessageContaining("personal account");
@@ -557,7 +560,7 @@ class RemoteAccessHostIT {
 
       // Outside production it shares, and everyone it shares with counts as outside its organization.
       endpoint(core, "dev-share", "dev-db");
-      Shares.Share share = shares.create("dev-share", TeamWorld.ORG, null, "Dev", "remote",
+      Shares.Share share = shares.create("dev-share", world.org, null, "Dev", "remote",
           List.of(new Shares.Invitee("bob@acme.test", true)), List.of(new Shares.Offered("dev-db", "sql_query",
               "READ_ONLY")), "anytime", "confirm", "host", null);
       DeviceKey bob = DeviceKey.generate(world.random);

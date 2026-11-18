@@ -21,7 +21,11 @@ import org.springframework.stereotype.Component;
 public class GrantGate {
 
   /** Why a grant lets nothing run. */
-  public enum Refusal { HOST_SIGNED_OUT, GRANT_ENDED, WINDOW_CLOSED, SHARE_UNAVAILABLE, RECONFIRM_NEEDED }
+  public enum Refusal {
+    HOST_SIGNED_OUT, GRANT_ENDED, WINDOW_CLOSED, SHARE_UNAVAILABLE, RECONFIRM_NEEDED,
+    /** This home can't vouch for the organization's history right now: it forked, broke a rule, or is stale. */
+    ORG_UNVERIFIED
+  }
 
   /** A grant that may act, with its share and the endpoint as its teammate sees it. */
   public record Open(TeamGrantEntity grant, TeamShareEntity share, EndpointSnapshot endpoint) {}
@@ -43,10 +47,12 @@ public class GrantGate {
   private final RestrictedEndpoints endpoints;
   private final GrantChanges changes;
   private final Reconfirmations reconfirmations;
+  private final OrgEndings orgs;
   private final Clock clock;
 
   public GrantGate(ShareStore store, TeamAccounts accounts, RestrictedEndpoints endpoints, GrantChanges changes,
-      Reconfirmations reconfirmations, Clock clock) {
+      Reconfirmations reconfirmations, @org.springframework.context.annotation.Lazy OrgEndings orgs, Clock clock) {
+    this.orgs = orgs;
     this.reconfirmations = reconfirmations;
     this.store = store;
     this.accounts = accounts;
@@ -101,6 +107,15 @@ public class GrantGate {
     TeamShareEntity share = store.share(grant.get().shareId()).orElse(null);
     if (share == null) {
       return refused(Refusal.GRANT_ENDED);
+    }
+    // Who is in the organization is what its history says, as this home verified it (docs/teams.md §7, §11): a
+    // recipient the history no longer names is served nothing, and a history this home can't vouch for serves
+    // nobody.
+    if (orgs.standing(share, grant.get()).isPresent()) {
+      return refused(Refusal.GRANT_ENDED);
+    }
+    if (!orgs.verified(share.orgId(), share.env())) {
+      return refused(Refusal.ORG_UNVERIFIED);
     }
     if (call && "ask".equals(share.access()) && !windowOpen(grant.get())) {
       return refused(Refusal.WINDOW_CLOSED);

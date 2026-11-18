@@ -429,6 +429,8 @@ public class RemoteSessions implements DisposableBean {
       }
       case "share-unavailable" -> throw new PeerUnavailable("not-served", who(grant) + " paused “" + grant.title()
           + "”, or its endpoint isn't available right now.");
+      case "org-unverified" -> throw new PeerUnavailable("org-unverified", who(grant) + "'s GateRook can't verify "
+          + "the organization's history right now, so it serves nothing of it. Try again later.");
       case "terms-changed" -> {
         // The host changed who approves what since this home's catalog: it is fetched again for the next call.
         refreshSoon(grant);

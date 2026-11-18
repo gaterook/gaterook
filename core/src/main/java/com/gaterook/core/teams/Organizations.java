@@ -295,6 +295,14 @@ public class Organizations {
 
   /** What this home holds of the organization, read again from the service when that was a while ago. */
   private OrgLogs.Followed read(String org) {
+    return read(org, false);
+  }
+
+  /**
+   * As {@link #read(String)}; with {@code now} the history is read from the service whatever was read a moment
+   * ago: a change is made from the newest history this computer can get, never from one a few seconds old.
+   */
+  private OrgLogs.Followed read(String org, boolean now) {
     OrgLogs.Followed f = logs.followed(org).orElse(null);
     if (f == null) {
       if (logs.pinned(org) && accounts.active()) {
@@ -307,10 +315,10 @@ public class Organizations {
       }
       return null;
     }
-    Instant now = clock.instant();
+    Instant at = clock.instant();
     Instant last = readAt.get(org);
-    if (f.trusted() && accounts.active() && (last == null || now.isAfter(last.plus(READ_AGAIN)))) {
-      readAt.put(org, now);
+    if (f.trusted() && accounts.active() && (now || last == null || at.isAfter(last.plus(READ_AGAIN)))) {
+      readAt.put(org, at);
       try {
         f = logs.sync(org);
       } catch (RuntimeException e) {
@@ -320,10 +328,13 @@ public class Organizations {
     return f;
   }
 
-  /** The verified state of an organization this home trusts, read again from the service first. */
+  /**
+   * The verified state of an organization this home trusts, read again from the service first: whatever changes an
+   * organization starts here.
+   */
   private OrgState state(String org) {
     String id = Teams.segment(org);
-    OrgLogs.Followed f = read(id);
+    OrgLogs.Followed f = read(id, true);
     if (f == null) {
       throw ProblemException.conflict("Check the company code first", "This computer hasn't checked this "
           + "organization yet. Open it under Teams, People and compare its company code.");
@@ -996,6 +1007,7 @@ public class Organizations {
    */
   public List<HistoryEntry> history(String org) {
     String id = Teams.segment(org);
+    read(id);
     List<OrgEntry> entries = logs.entries(id);
     List<HistoryEntry> out = new ArrayList<>();
     Map<String, String> signerAddress = new HashMap<>();
@@ -1223,10 +1235,24 @@ public class Organizations {
           + "again.");
     }
     if (!who.deviceId().equals(device) || !who.identity().accountKey().equals(accountKey)
-        || !EcKeys.thumbprint(who.key()).equals(EcKeys.thumbprint(key))) {
+        || key != null && !EcKeys.thumbprint(who.key()).equals(EcKeys.thumbprint(key))) {
       throw ProblemException.conflict("Can't verify", "The certificate is another computer's or another person's.");
     }
     return new Attested(device, who.key(), who.identity(), who.certificateHash());
+  }
+
+  /** A computer of a member whose certificate this computer verified: its key, and the certificate's hash. */
+  public record Verified(ECPublicKey key, String certificate) {}
+
+  /**
+   * Verifies that {@code device} is a computer of the member behind {@code accountKey}: its enrollment certificate,
+   * from the list the Team Service gives the organization's admins, verifies with the identity provider's keys.
+   *
+   * @throws ProblemException 409 when it doesn't, or the certificate is too old to check
+   */
+  public Verified verify(String org, String accountKey, String device) {
+    Attested a = attest(org, accountKey, device, null);
+    return new Verified(a.key(), a.certificate());
   }
 
   private TeamAccounts.Account me() {

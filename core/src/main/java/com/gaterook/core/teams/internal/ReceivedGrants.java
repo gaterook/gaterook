@@ -4,6 +4,7 @@ import com.gaterook.core.platform.EventBus;
 import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
 import com.gaterook.teams.protocol.Jws;
 import com.gaterook.teams.protocol.Statements;
+import com.gaterook.teams.protocol.OrgState;
 import com.gaterook.teams.protocol.TeamsJson;
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
@@ -43,6 +44,7 @@ public class ReceivedGrants {
 
   private final ShareStore store;
   private final TeamAccounts accounts;
+  private final OrgLogs logs;
   private final EventBus events;
   private final Clock clock;
   private final Map<String, Read> read = new ConcurrentHashMap<>();
@@ -51,9 +53,10 @@ public class ReceivedGrants {
   private volatile java.util.function.Function<TeamGrantEntity, Optional<String>> connectionNames = g ->
       Optional.empty();
 
-  public ReceivedGrants(ShareStore store, TeamAccounts accounts, EventBus events, Clock clock) {
+  public ReceivedGrants(ShareStore store, TeamAccounts accounts, OrgLogs logs, EventBus events, Clock clock) {
     this.store = store;
     this.accounts = accounts;
+    this.logs = logs;
     this.events = events;
     this.clock = clock;
   }
@@ -118,7 +121,27 @@ public class ReceivedGrants {
       end(grant.get(), "expired");
       return Optional.empty();
     }
-    return grant;
+    return grant.filter(this::sourced);
+  }
+
+  /**
+   * Whether the computer this grant comes from may serve it, by the organization's history as this home verified
+   * it (docs/teams.md §6, §11): an admin's computer, or the very computer the history attests as a host of the
+   * share's team or organization. A history this home doesn't hold, or no longer trusts, vouches for nobody.
+   */
+  public boolean sourced(TeamGrantEntity g) {
+    OrgState s = logs.trusted(g.orgId()).orElse(null);
+    if (s == null) {
+      return false;
+    }
+    if (s.admin(g.counterpartAccount())) {
+      return true;
+    }
+    java.time.Instant now = clock.instant();
+    String team = team(g);
+    return s.heldBy(g.counterpartDevice(), now)
+        .filter(r -> r.account().equals(g.counterpartAccount()) && r.serves(now))
+        .filter(r -> r.team() == null || r.team().equals(team)).isPresent();
   }
 
   /** The name of the connection that brings the grant's tools, when there is one. */

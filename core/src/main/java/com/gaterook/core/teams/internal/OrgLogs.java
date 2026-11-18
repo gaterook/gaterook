@@ -284,6 +284,22 @@ public class OrgLogs {
     }
   }
 
+  /**
+   * Reads the log again unless that was done within {@code within}: before this home acts on what the history
+   * doesn't say (somebody isn't a member), it asks once more. What can't be read leaves what is known.
+   */
+  public void refresh(String org, Duration within) {
+    Instant last = syncedAt.get(org);
+    if (last != null && last.isAfter(clock.instant().minus(within)) || !accounts.active()) {
+      return;
+    }
+    try {
+      sync(org);
+    } catch (RuntimeException e) {
+      log.debug("The log of {} wasn't read: {}", org, e.toString());
+    }
+  }
+
   /** Syncs every organization this home follows, leaving the ones it can't reach as they are. */
   public void syncAll() {
     if (!accounts.active()) {

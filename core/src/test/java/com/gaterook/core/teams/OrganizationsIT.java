@@ -24,6 +24,7 @@ class OrganizationsIT {
   void aCompanyIsMadeAndPeopleJoinThroughInvitationsAnAdminsComputerCompletes() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore admin = world.start("orgs-admin");
         TestCore joiner = world.start("orgs-joiner")) {
+      world.joinOnSignIn = false;
       world.signIn(admin, "alice");
       Organizations alices = admin.bean(Organizations.class);
       String alicesDevice = admin.bean(Teams.class).status().device().id();
@@ -106,6 +107,8 @@ class OrganizationsIT {
       assertThat(world.logs.state(org.id()).teamRole(team.id(), "test:bob")).isNull();
 
       // The history says in order what happened and who signed it.
+      TestCore.await(() -> "team.remove".equals(alices.history(org.id()).getFirst().op()),
+          "Alice's computer to read what Bob's signed");
       List<Organizations.HistoryEntry> history = alices.history(org.id());
       assertThat(history.getLast().op()).isEqualTo("org.create");
       assertThat(history.getFirst().op()).isEqualTo("team.remove");
@@ -127,6 +130,7 @@ class OrganizationsIT {
   void adminsAreTheRootSetAndChangesOfItWaitForEnoughOfThem() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore first = world.start("orgs-root-a");
         TestCore second = world.start("orgs-root-b")) {
+      world.joinOnSignIn = false;
       world.signIn(first, "alice");
       Organizations alices = first.bean(Organizations.class);
       Organizations.Created made = alices.create("Acme", "company", true);

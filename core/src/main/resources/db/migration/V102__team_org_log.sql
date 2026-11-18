@@ -2,6 +2,10 @@
 -- operations that the Team Service keeps and every GateRook replays by itself: who belongs to it, who administers
 -- it and who hosts in it is what the log says, never what the service answers. Every row carries a row MAC.
 
+-- The roles a computer holds are entries of its organization's log now (host.designate, host.accept), so the table
+-- that kept the statements of before goes.
+DROP TABLE team_proxy;
+
 -- One organization this home follows. genesis is the hash of entry 0 as the person saw it at first contact: a log
 -- that starts with another genesis is another organization. seq and head name the last entry this home verified;
 -- state is the replay's result at that head, as canonical JSON; checkpoint is the newest checkpoint of the Team
