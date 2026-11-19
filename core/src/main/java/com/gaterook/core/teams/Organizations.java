@@ -1,6 +1,7 @@
 package com.gaterook.core.teams;
 
 import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.teams.internal.InviteRoleStore;
 import com.gaterook.core.teams.internal.OrgLogs;
 import com.gaterook.core.teams.internal.OrgPolicies;
 import com.gaterook.core.teams.internal.TeamAccounts;
@@ -97,8 +98,13 @@ public class Organizations {
    */
   public record Signer(String device, String member, String address, boolean thisComputer, boolean removed) {}
 
-  /** An invitation that waits: who was invited, until when, and whether they accepted and wait for an admin. */
-  public record Waiting(String id, String address, boolean external, String team, Instant until, String invitedBy) {}
+  /**
+   * An invitation that waits: who was invited, until when, and whether they accepted and wait for an admin.
+   * {@code role}: {@code host} or {@code admin} when an admin gave the invitation that role from this computer, which
+   * gives it once they join; {@code null} otherwise (they join as clients).
+   */
+  public record Waiting(String id, String address, boolean external, String team, Instant until, String invitedBy,
+      String role) {}
 
   /**
    * The organization's key (docs/teams.md §11), as this home verified it.
@@ -235,15 +241,18 @@ public class Organizations {
   private final TeamAccounts accounts;
   private final OrgLogs logs;
   private final TeamPins pins;
+  private final InviteRoleStore inviteRoles;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private final Map<String, Instant> readAt = new ConcurrentHashMap<>();
   private final Set<String> admitting = ConcurrentHashMap.newKeySet();
 
-  public Organizations(TeamAccounts accounts, OrgLogs logs, TeamPins pins, TeamEvents events, Clock clock) {
+  public Organizations(TeamAccounts accounts, OrgLogs logs, TeamPins pins, TeamEvents events,
+      InviteRoleStore inviteRoles, Clock clock) {
     this.accounts = accounts;
     this.logs = logs;
     this.pins = pins;
+    this.inviteRoles = inviteRoles;
     this.clock = clock;
     // Somebody an admin invited accepted, or asks to join: an admin's computer completes what its admin confirmed.
     events.on("org.admission", data -> admitSoon(data.path("org").asString("")));
@@ -375,11 +384,15 @@ public class Organizations {
       }
     }
     List<Waiting> waiting = new ArrayList<>();
+    Map<String, String> roles = new HashMap<>();
+    if (!s.invitations().isEmpty()) {
+      inviteRoles.of(id).forEach(p -> roles.put(p.invite(), p.role()));
+    }
     for (OrgState.Invitation i : s.invitations().values()) {
       if (i.until().isAfter(now)) {
         String by = s.attested(i.by(), now).map(a -> s.members().get(a.account())).map(OrgState.Member::address)
             .orElse(null);
-        waiting.add(new Waiting(i.id(), i.address(), i.external(), i.team(), i.until(), by));
+        waiting.add(new Waiting(i.id(), i.address(), i.external(), i.team(), i.until(), by, roles.get(i.id())));
       }
     }
     // The person's membership is what the verified history says. A service that no longer serves them as a member
@@ -732,6 +745,21 @@ public class Organizations {
    * invited as external, which the company must allow; whoever accepts is admitted by an admin's computer.
    */
   public void invite(String org, List<String> addresses, String team) {
+    invite(org, addresses, team, null);
+  }
+
+  /**
+   * As {@link #invite(String, List, String)}, with the role the people take once they join: {@code host} (of
+   * {@code team}, or of the whole organization) or {@code admin}; {@code null} for clients. The role is no part of
+   * the signed invitation: this computer keeps it beside each invitation ({@link InviteRoleStore}) and signs it once
+   * the person joins, as the invitation's confirmed prompt said.
+   *
+   * @return the invitations as they were signed
+   */
+  public List<OrgState.Invitation> invite(String org, List<String> addresses, String team, String role) {
+    if (role != null && !InviteRoleStore.ROLES.contains(role)) {
+      throw ProblemException.unprocessable("Unknown role", "People join as clients, hosts or admins.", "/role");
+    }
     if (addresses == null || addresses.isEmpty() || addresses.size() > MAX_INVITES) {
       throw ProblemException.unprocessable("Addresses needed", "Enter between 1 and " + MAX_INVITES
           + " email addresses.", "/addresses");
@@ -759,14 +787,33 @@ public class Organizations {
           + "the invitations that wait. Contact " + SUPPORT + " to add more.");
     }
     Instant until = now.plus(INVITATION_LASTS).truncatedTo(ChronoUnit.SECONDS);
-    for (String address : normalized) {
+    String id = Teams.segment(org);
+    String inTeam = team == null || team.isBlank() ? null : Teams.segment(team);
+    if (inTeam != null && !s.teams().containsKey(inTeam)) {
+      throw ProblemException.notFound("No such team", "The organization has no such team.");
+    }
+    List<OrgState.Invitation> invited = new ArrayList<>();
+    List<InviteRoleStore.Pending> roles = new ArrayList<>();
+    for (String address : normalized.stream().distinct().toList()) {
       ObjectNode f = TeamsJson.object().put("address", address).put("external", external(s, address));
-      if (team != null && !team.isBlank()) {
-        f.put("team", Teams.segment(team));
+      if (inTeam != null) {
+        f.put("team", inTeam);
       }
       f.put("until", until.getEpochSecond());
-      append(org, Op.MEMBER_INVITE, f);
+      append(id, Op.MEMBER_INVITE, f);
+      // The invitation as the history holds it now: an address has one open invitation, the newest.
+      OrgState.Invitation made = state(id).invitations().values().stream().filter(i -> i.address().equals(address))
+          .reduce((a, b) -> b.at().isAfter(a.at()) ? b : a).orElse(null);
+      if (made != null) {
+        invited.add(made);
+        if (role != null) {
+          roles.add(new InviteRoleStore.Pending(id, made.id(), address, role, "host".equals(role) ? inTeam : null,
+              made.until(), 0));
+        }
+      }
     }
+    inviteRoles.add(roles);
+    return invited;
   }
 
   /** Whether an address is outside a company's own domains, as far as an address says. */

@@ -487,6 +487,8 @@ export class TeamsPage {
   protected readonly inviteText = signal('');
   /** The team an invitation names; `''`: the organization alone. */
   protected readonly inviteTeam = signal('');
+  /** The role the people invited take once they join; a host's is for the invitation's team, or everything. */
+  protected readonly inviteRole = signal<InviteRole>('client');
   protected readonly inviteTried = signal(false);
   protected readonly newTeamName = signal('');
 
@@ -646,6 +648,8 @@ export class TeamsPage {
   protected readonly shareOrgInfo = signal<Org | null>(null);
   /** The person's own answer to "may people outside my organization accept"; null: as the addresses suggest. */
   protected readonly shareOutsideChoice = signal<boolean | null>(null);
+  /** The role the people a share invites to its organization take once they join. */
+  protected readonly shareRole = signal<InviteRole>('client');
 
   protected readonly myOrgs = computed(() => this.orgs().filter((o) => o.role !== null));
   protected readonly joinable = computed(() => this.orgs().filter((o) => o.role === null && !this.joining().some((j) => j.org === o.id)));
@@ -945,7 +949,8 @@ export class TeamsPage {
     const team = this.shareTeams().find((t) => t.id === this.shareTeam())?.name;
     if (joins.invite.length > 0) {
       const one = joins.invite.length === 1;
-      return `${listOf(joins.invite)} ${one ? 'isn’t' : 'aren’t'} in ${o.name} yet: sharing invites them to ${o.name} as ${one ? 'a client' : 'clients'}${team ? `, in its team ${team}` : ''}.`;
+      const as = roleWords(this.shareRole(), one, team ?? null, o.name);
+      return `${listOf(joins.invite)} ${one ? 'isn’t' : 'aren’t'} in ${o.name} yet: sharing invites them to ${o.name} as ${as}${team && this.shareRole() !== 'host' ? `, in its team ${team}` : ''}.`;
     }
     if (joins.admit.length > 0) {
       const one = joins.admit.length === 1;
@@ -2046,6 +2051,7 @@ export class TeamsPage {
     this.sharePeopleTyped.set(false);
     this.sharePreset.set('read');
     this.shareApprovals.set('host');
+    this.shareRole.set('client');
     this.shareTitle.set('');
     void this.pickShareOrg(orgs.find((o) => o.id === this.open()?.id)?.id ?? orgs[0]?.id ?? '');
     const endpoints = this.endpoints();
@@ -2201,7 +2207,8 @@ export class TeamsPage {
     let invited = false;
     try {
       if (joining.length > 0) {
-        const result = await this.prompt({ kind: 'org-admit', org: this.shareOrg(), change: { what: 'invite', addresses: [...joining], ...(team ? { team } : {}) } });
+        const role = this.shareRole();
+        const result = await this.prompt({ kind: 'org-admit', org: this.shareOrg(), change: { what: 'invite', addresses: [...joining], ...(team ? { team } : {}), ...(role !== 'client' ? { role } : {}) } });
         // Saying no to the invitation shares nothing: the dialog stays as it was.
         if (!result.done) return;
         invited = true;
@@ -2385,8 +2392,31 @@ export class TeamsPage {
     this.dialogError.set(null);
     this.inviteText.set('');
     this.inviteTeam.set('');
+    this.inviteRole.set('client');
     this.inviteTried.set(false);
     this.inviteDialog()?.open(opener);
+  }
+
+  /** Whom a host invited in Invite people would serve: the invitation's team, or the whole organization. */
+  protected inviteTeamLabel(): string {
+    const o = this.open();
+    return o?.teams.find((t) => t.id === this.inviteTeam())?.name ?? o?.name ?? 'the organization';
+  }
+
+  /** Whom a host the Share dialog invites would serve: the share's team, or the whole organization. */
+  protected shareTeamLabel(): string {
+    return this.shareTeams().find((t) => t.id === this.shareTeam())?.name ?? this.shareIn()?.name ?? 'the organization';
+  }
+
+  /** What a role chosen for the people invited means, and when it is given: once they join, by this computer. */
+  protected roleHint(role: InviteRole, scope: string, o: Org | null | undefined): string {
+    const org = o?.name ?? 'the organization';
+    if (role === 'host') return `Once they join, the computer they join from is asked to host ${scope}, and they accept on it. It then holds what admins give and serves it to clients.`;
+    if (role === 'admin') {
+      const more = (o?.key?.threshold ?? 1) > 1 ? ', once the other admins sign too' : '';
+      return `Once they join, the computer they join from signs for ${org} as an admin's${more}.`;
+    }
+    return 'Clients use shared endpoints through a host and never hold credentials.';
   }
 
   /** What is wrong with the addresses typed into Invite people, or null. */
@@ -2406,8 +2436,9 @@ export class TeamsPage {
     if (!o || this.inviteError()) return;
     const list = addresses(this.inviteText());
     const team = this.inviteTeam();
+    const role = this.inviteRole();
     await this.confirmInDialog(this.inviteDialog(), 'invite', {
-      kind: 'org-admit', org: o.id, change: { what: 'invite', addresses: list, ...(team ? { team } : {}) },
+      kind: 'org-admit', org: o.id, change: { what: 'invite', addresses: list, ...(team ? { team } : {}), ...(role !== 'client' ? { role } : {}) },
     }, async () => {
       this.toasts.show({
         tone: 'success', title: list.length === 1 ? `Invitation sent to ${list[0]}` : 'Invitations sent',
@@ -3228,6 +3259,16 @@ export class TeamsPage {
   protected target(event: Event): HTMLElement | null {
     return event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
   }
+}
+
+/** The role somebody invited takes once they join: a client, a host (of the invitation's team, or everything), or an admin. */
+export type InviteRole = 'client' | 'host' | 'admin';
+
+/** A role as the people invited take it: "a client", "hosts of Platform", "an admin of Acme". */
+export function roleWords(role: InviteRole, one: boolean, team: string | null, org: string): string {
+  if (role === 'host') return `${one ? 'a host' : 'hosts'} of ${team ?? org}`;
+  if (role === 'admin') return `${one ? 'an admin' : 'admins'} of ${org}`;
+  return one ? 'a client' : 'clients';
 }
 
 function text(e: unknown): string {

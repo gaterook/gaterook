@@ -61,7 +61,8 @@ public class TeamActions {
    *
    * <ul>
    * <li>{@code org-create}: {@code name}, {@code orgKind} ({@code company}, {@code group}), {@code recovery};</li>
-   * <li>{@code org-admit}: {@code what} {@code invite} with {@code addresses} and an optional {@code team},
+   * <li>{@code org-admit}: {@code what} {@code invite} with {@code addresses}, an optional {@code team} and an
+   * optional {@code role} ({@code host} or {@code admin}: what they take once they join; without one, clients),
    * {@code join} with the action's {@code request} (a request to join), or {@code device} with {@code member} and
    * {@code device} (another computer of a member in the place of the one the history names);</li>
    * <li>{@code org-host}: {@code member}, {@code roles}, optional {@code team}, {@code device} and {@code until};</li>
@@ -179,7 +180,7 @@ public class TeamActions {
         } else if ("join".equals(c.what())) {
           orgs.admit(a.org(), (Organizations.Admission) p.basis());
         } else {
-          orgs.invite(a.org(), c.addresses(), c.team());
+          orgs.invite(a.org(), c.addresses(), c.team(), inviteRole(c.role()));
         }
         yield orgs.get(a.org());
       }
@@ -385,9 +386,20 @@ public class TeamActions {
         String team = c.team() == null ? null : org.teams().stream().filter(t -> c.team().equals(t.id()))
             .map(Organizations.Team::name).findFirst().orElseThrow(() -> ProblemException.notFound("No such team",
                 "The organization has no such team."));
+        // A role the invited take once they join is given by this computer then, without asking again: the prompt
+        // says it, and what it lets them do.
+        String role = inviteRole(c.role());
+        boolean several = who.size() > 1;
+        String as = role == null ? "" : "host".equals(role)
+            ? " as " + (several ? "hosts" : team == null ? "a host" : "its host") + ": the computer " + (several
+                ? "each joins" : "they join") + " from is asked to hold credentials admins give and serve them to "
+                + "clients"
+            : " as " + (several ? "admins" : "an admin") + ": the computer " + (several ? "each joins" : "they join")
+                + " from signs for " + name + " as an admin's" + (org.key().threshold() > 1 ? ", once the other "
+                + "admins sign too" : "");
         yield new Prepared("invite " + String.join(", ", who.subList(0, Math.min(3, who.size())).stream()
             .map(TeamActions::label).toList()) + (who.size() > 3 ? " and " + (who.size() - 3) + " more" : "")
-            + " to " + (team == null ? name : quoted(team) + " in " + name), null, null, null, null, who);
+            + " to " + (team == null ? name : quoted(team) + " in " + name) + as, null, null, null, null, who);
       }
       case "org-host" -> {
         Organizations.Member m = member(org, c.member());
@@ -516,6 +528,18 @@ public class TeamActions {
             .put("team", t.team()).put("account", t.account().key()).put("now", t.now()), t);
       }
     };
+  }
+
+  /** The role an invitation names: {@code host} or {@code admin}; {@code null} (or {@code client}) for clients. */
+  private static String inviteRole(String role) {
+    if (role == null || role.isBlank() || "client".equals(role)) {
+      return null;
+    }
+    if (!"host".equals(role) && !"admin".equals(role)) {
+      throw ProblemException.unprocessable("Unknown role", "People join as clients, hosts or admins.",
+          "/change/role");
+    }
+    return role;
   }
 
   private static Organizations.Member member(Organizations.Org org, String member) {

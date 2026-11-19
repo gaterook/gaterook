@@ -340,8 +340,10 @@ export function teamAction(raw: unknown): TeamAction | null {
       }
       const addresses = addressList(c['addresses']);
       const team = optional(c['team'], teamId);
-      if (c['what'] !== 'invite' || !addresses || team === null) return null;
-      return { kind: 'org-admit', org, change: { what: 'invite', addresses, ...(team ? { team } : {}) } };
+      // The role the invited take once they join, which the inviting computer gives then: a host or an admin.
+      const role = optional(c['role'], (v) => (v === 'host' || v === 'admin' ? v : null));
+      if (c['what'] !== 'invite' || !addresses || team === null || role === null) return null;
+      return { kind: 'org-admit', org, change: { what: 'invite', addresses, ...(team ? { team } : {}), ...(role ? { role } : {}) } };
     }
     case 'org-host': {
       const org = orgId(r['org']);

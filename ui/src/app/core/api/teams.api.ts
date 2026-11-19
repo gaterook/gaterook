@@ -123,7 +123,11 @@ export interface OrgKey {
   readonly namedHere: boolean;
 }
 
-/** An invitation to an organization that waits for its person. `invitedBy`: the inviter's address, when known. */
+/**
+ * An invitation to an organization that waits for its person. `invitedBy`: the inviter's address, when known.
+ * `role`: `host` or `admin` when an admin gave the invitation that role from this computer, which gives it once they
+ * join; null otherwise (they join as clients).
+ */
 export interface OrgWaiting {
   readonly id: string;
   readonly address: string;
@@ -131,6 +135,7 @@ export interface OrgWaiting {
   readonly team: string | null;
   readonly until: Iso;
   readonly invitedBy: string | null;
+  readonly role?: string | null;
 }
 
 /** A company or a group (docs/teams.md §6). */
