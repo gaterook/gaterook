@@ -19,6 +19,11 @@ public final class TeamCopies {
 
   private TeamCopies() {}
 
+  /** Trusted-time admission for a grant that placed credentials on this home. */
+  public interface Access {
+    boolean usable(String grantId);
+  }
+
   /** Whether {@code config} is a connection a teammate's copy brought. */
   public static boolean is(ConnectionConfig config) {
     return config != null && is(config.metadata());

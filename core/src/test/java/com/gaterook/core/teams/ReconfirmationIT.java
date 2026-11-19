@@ -33,11 +33,13 @@ class ReconfirmationIT {
       hostDesktop.attached(host);
       bobDesktop.attached(bob);
       // The organization wants a confirmation every day.
-      world.reconfirmDays = 1;
       world.signIn(host, "alice");
       world.signIn(bob, "bob");
       TestCore.await(() -> host.bean(TeamEvents.class).connected() && bob.bean(TeamEvents.class).connected(),
           "both realtime channels");
+      host.bean(Organizations.class).setPolicy(world.org,
+          TestCore.json("{\"reconfirm\":{\"days\":{\"dev\":1,\"stage\":1}}}"));
+      bob.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
       TeamFixtures.endpoint(host, "stage-share", "stage-db");
       Shares.Share share = TeamFixtures.share(host, "stage-share", "stage-db", "Stage analytics", "bob@acme.test",
           "host");
@@ -91,6 +93,9 @@ class ReconfirmationIT {
   private static void confirmedAt(TestCore core, String device, Instant at) throws Exception {
     TeamPinEntity pin = core.bean(TeamPinRepository.class).findById(device).orElseThrow();
     pin.reconfirmed(pin.certificateHash(), at.truncatedTo(ChronoUnit.SECONDS));
+    var evidence = (tools.jackson.databind.node.ObjectNode) TeamsJson.MAPPER.readTree(pin.addressEvidence());
+    evidence.put("bob@acme.test", at.getEpochSecond());
+    pin.addressEvidence(TeamsJson.MAPPER.writeValueAsString(evidence));
     Method save = TeamPins.class.getDeclaredMethod("save", TeamPinEntity.class);
     save.setAccessible(true);
     save.invoke(core.bean(TeamPins.class), pin);

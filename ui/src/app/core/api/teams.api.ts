@@ -328,6 +328,7 @@ export interface Share {
    */
   readonly orgName?: string | null;
   readonly orgDeleted?: boolean;
+  readonly deliveryPending?: boolean;
 }
 
 /** A request to a share, as this computer verified it. */

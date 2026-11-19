@@ -136,10 +136,12 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       Thread.ofVirtual().name("peer-answer").factory());
 
   private final CopyTransfers transfers;
+  private final OrgLogs logs;
 
   public PeerRendezvous(TeamAccounts accounts, TeamEvents events, DesktopTransport transport,
       PeerSessions hostSessions, GrantGate gate, ShareStore store, TeamsConfig config, RemoteSessions remote,
-      CopyTransfers transfers, Clock clock) {
+      CopyTransfers transfers, Clock clock, OrgLogs logs) {
+    this.logs = logs;
     this.clock = clock;
     this.accounts = accounts;
     this.events = events;
@@ -212,8 +214,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
           + "can't use.");
     }
     try {
-      transport.open(session, true, iceServers(view.path("iceServers")), "relay-only".equals(view.path("transport")
-          .asString("")), listener(p));
+      openTransport(p, grant, view, true);
     } catch (IllegalStateException e) {
       pending.remove(session);
       throw new PeerUnavailable("no-transport", "This computer's transport can't open another connection now: "
@@ -302,8 +303,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       }
     }, answerers);
     try {
-      transport.open(session, false, iceServers(data.path("iceServers")), "relay-only".equals(data.path("transport")
-          .asString("")), listener(p));
+      openTransport(p, grant.orElseThrow(), data, false);
     } catch (IllegalStateException e) {
       pending.remove(session);
       decline(session, "busy");
@@ -438,6 +438,23 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     } catch (RuntimeException e) {
       log.debug("Rendezvous weren't swept: {}", e.toString());
     }
+  }
+
+  private void openTransport(Pending pending, TeamGrantEntity grant, JsonNode rendezvous, boolean initiator) {
+    JsonNode signed = logs.policy(grant.orgId(), CopyLeases.team(grant)).get("transport.relay");
+    String reported = rendezvous.path("transport").asString("");
+    if (signed == null || !java.util.Set.of("auto", "direct-only", "relay-only").contains(reported)
+        || (!"auto".equals(signed.asString()) && !signed.asString().equals(reported))) {
+      throw new IllegalStateException("The rendezvous disagrees with the signed transport policy");
+    }
+    ArrayNode servers = iceServers(rendezvous.path("iceServers"));
+    if ("direct-only".equals(reported)) {
+      for (JsonNode server : servers) {
+        ((ArrayNode) server.get("urls")).removeIf(url -> !url.asString().startsWith("stun:"));
+      }
+      servers.removeIf(server -> server.path("urls").isEmpty());
+    }
+    transport.open(pending.session, initiator, servers, "relay-only".equals(reported), listener(pending));
   }
 
   /**

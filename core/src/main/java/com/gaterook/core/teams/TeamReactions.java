@@ -53,6 +53,7 @@ class TeamReactions {
   /** Pages of revocations read at one connection: enough for years of them, and an end for a list that never ends. */
   private static final int MAX_CATCH_UP = 100;
 
+  private final com.gaterook.core.teams.internal.OrgLogs logs;
   private final TeamEvents events;
   private final ReceivedShares received;
   private final TeamInbox inbox;
@@ -79,7 +80,8 @@ class TeamReactions {
 
   TeamReactions(TeamEvents events, ReceivedShares received, TeamInbox inbox, ShareStore store, TeamPins pins,
       TeamAccounts accounts, GrantEnds ends, PeerSessions hostSessions, RemoteSessions remoteSessions,
-      Revocations revocations, EventBus bus, Clock clock) {
+      Revocations revocations, EventBus bus, Clock clock, com.gaterook.core.teams.internal.OrgLogs logs) {
+    this.logs = logs;
     this.events = events;
     this.received = received;
     this.inbox = inbox;
@@ -172,6 +174,19 @@ class TeamReactions {
     if (s == null) {
       // Signed by a device this home never pinned (an admin's), or not signed at all.
       unverifiedRevocation(data);
+      try {
+        JsonNode hint = TeamsJson.parseObject(Jws.parse(jws, Statements.MAX_CHARS).payload(), Statements.MAX_CHARS,
+            "The reported revocation");
+        for (TeamGrantEntity g : store.grantsOf(hint.path("share").asString(""))) {
+          JsonNode named = hint.path("grants");
+          if ("source".equals(g.role()) && ("all".equals(named.asString("")) || named.isArray()
+              && java.util.stream.StreamSupport.stream(named.spliterator(), false).anyMatch(n -> g.id().equals(n.asString())))) {
+            hostSessions.closeAll(g.id(), "The Team Service reports this grant as revoked");
+          }
+        }
+      } catch (ProtocolException | IllegalArgumentException ignored) {
+        // Unreadable hints carry no authority.
+      }
       if (notify) {
         look();
       }
@@ -189,7 +204,11 @@ class TeamReactions {
         concerned |= g.id().equals(n.asString(""));
       }
       if (!concerned || !"live".equals(g.state()) || !s.org().equals(g.orgId())
-          || !s.signer().equals(g.counterpartDevice())) {
+          || s.issuedAt().isBefore(g.createdAt())) {
+        continue;
+      }
+      if (!s.signer().equals(g.counterpartDevice()) && !canRevoke(s, g)) {
+        if ("source".equals(g.role())) hostSessions.closeAll(g.id(), "The Team Service reports this grant as revoked");
         continue;
       }
       if ("recipient".equals(g.role())) {
@@ -206,6 +225,19 @@ class TeamReactions {
     if (notify) {
       look();
     }
+  }
+
+  private boolean canRevoke(Statements.Statement s, TeamGrantEntity grant) {
+    String team = com.gaterook.core.teams.internal.CopyLeases.team(grant);
+    if (!java.util.Objects.equals(team, s.team())) return false;
+    var state = logs.trusted(grant.orgId()).orElse(null);
+    if (state == null) return false;
+    String actor = state.attested(s.signer(), clock.instant()).map(a -> a.account())
+        .orElseGet(() -> pins.account(s.signer()).orElse(null));
+    if (actor == null) return false;
+    String source = "source".equals(grant.role()) ? accounts.current().map(TeamAccounts.Account::accountKey)
+        .orElse(null) : grant.counterpartAccount();
+    return actor.equals(source) || state.admin(actor) || team != null && "admin".equals(state.teamRole(team, actor));
   }
 
   /** A revocation this home can't verify: a host closes the sessions of the grants it names, and ends nothing. */
@@ -248,8 +280,8 @@ class TeamReactions {
     for (TeamGrantEntity g : store.grants("source")) {
       if (device.equals(g.counterpartDevice()) && "live".equals(g.state())) {
         store.share(g.shareId()).ifPresent(share -> {
-          ends.end(share, g, "The computer “" + share.title() + "” was shared with was removed");
-          revocations.tell(share, g.id(), "device-removed");
+          revocations.ending(share, g.id(), "device-removed",
+              () -> ends.end(share, g, "The computer “" + share.title() + "” was shared with was removed"));
         });
       }
     }
@@ -380,6 +412,12 @@ class TeamReactions {
     }
     if (key == null) {
       key = pins.key(signer).orElse(null);
+    }
+    if (key == null && type == Statements.Type.REVOCATION && !pins.recorded(signer)) {
+      JsonNode hint = TeamsJson.parseObject(Jws.parse(jws, Statements.MAX_CHARS).payload(), Statements.MAX_CHARS,
+          "The revocation");
+      key = logs.trusted(hint.path("org").asString("")).flatMap(s -> s.attested(signer, clock.instant()))
+          .map(a -> a.key()).orElse(null);
     }
     if (key == null) {
       return null;

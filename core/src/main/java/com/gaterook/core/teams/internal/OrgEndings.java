@@ -110,6 +110,19 @@ public class OrgEndings {
         grant.counterpartDevice(), clock.instant());
   }
 
+  public boolean mayServe(TeamShareEntity share) {
+    return logs.trusted(share.orgId()).filter(s -> mayServe(s, share)).isPresent();
+  }
+
+  private boolean mayServe(OrgState state, TeamShareEntity share) {
+    var owner = accounts.current().orElse(null);
+    if (owner == null || !owner.deviceId().equals(store.offeredBy(share))) return false;
+    if (state.admin(owner.accountKey())) return true;
+    return "remote".equals(share.mode()) && state.heldBy(owner.deviceId(), clock.instant())
+        .filter(r -> r.serves(clock.instant()) && r.account().equals(owner.accountKey())
+            && (r.team() == null || r.team().equals(share.teamId()))).isPresent();
+  }
+
   private static Ended why(OrgState s, String team, String mode, String account, String device, Instant now) {
     if (s.deleted()) {
       return Ended.ORG_DELETED;
@@ -155,10 +168,13 @@ public class OrgEndings {
           continue;
         }
         Ended why = why(s, share.teamId(), g.mode(), g.counterpartAccount(), g.counterpartDevice(), now);
+        if (why == null && !mayServe(s, share)) {
+          ends.stop(share, g, "This device is no longer allowed to serve the share");
+          continue;
+        }
         if (why != null) {
           log.info("Grant {} of share {} ended by the organization's history: {}", g.id(), share.id(), why.code());
-          ends.end(share, g, sentence(why, share));
-          revocations.tell(share, g.id(), why.code());
+          revocations.ending(share, g.id(), why.code(), () -> ends.end(share, g, sentence(why, share)));
         }
       } catch (RuntimeException ex) {
         log.warn("A grant the organization's history ended wasn't ended here: {}", ex.toString());

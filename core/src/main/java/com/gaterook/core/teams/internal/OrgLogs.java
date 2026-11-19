@@ -167,6 +167,10 @@ public class OrgLogs {
     return followed(org).filter(Followed::trusted).map(Followed::state);
   }
 
+  public Map<String, JsonNode> policy(String org, String team) {
+    return trusted(org).map(state -> OrgPolicies.enforced(state, team)).orElseGet(Map::of);
+  }
+
   /**
    * Whether this home trusts the organization's log and verified it up to a checkpoint the Team Service signed
    * within {@code within}: what a host asks before it serves (docs/teams.md §7).
@@ -764,6 +768,20 @@ public class OrgLogs {
     ObjectNode payload = OrgOperation.payload(op, org, state.seq(), clock.instant().truncatedTo(ChronoUnit.SECONDS),
         fields, random);
     return OrgOperation.sign(signer, payload);
+  }
+
+  /** Applies a confirmed membership decision only while its signed organization head still matches. */
+  public <T> T atHead(String org, String head, java.util.function.Supplier<T> action) {
+    ReentrantLock lock = lock(org);
+    lock.lock();
+    try {
+      if (!usable(org).head().equals(head)) {
+        throw ProblemException.conflict("Changed meanwhile", "Organization membership or policy changed. Review it again.");
+      }
+      return action.get();
+    } finally {
+      lock.unlock();
+    }
   }
 
   /**

@@ -26,7 +26,7 @@ class ReconfirmationsTest {
   void aDeviceIsHeldToThePeriodOfEachOfItsGrantsWhicheverIsCheckedFirst() {
     for (boolean prodFirst : new boolean[] {false, true}) {
       TeamPins pins = mock(TeamPins.class);
-      when(pins.confirmedAt("dev_bob")).thenReturn(Optional.of(NOW.minus(Duration.ofDays(10))));
+      when(pins.confirmedAt("dev_bob", "test:bob", "bob@acme.test")).thenReturn(Optional.of(NOW.minus(Duration.ofDays(10))));
       Reconfirmations r = reconfirmations(signedOut(), pins);
       try {
         TeamGrantEntity stage = grant("gr_stage", "stage");
@@ -45,7 +45,7 @@ class ReconfirmationsTest {
   }
 
   @Test
-  void aPolicyMayAskMoreOftenButNeverLessOftenAndAFailedReadKeepsWhatWasKnown() {
+  void anUnsignedResponseCannotOverrideTheVerifiedPolicy() {
     TeamAccounts accounts = mock(TeamAccounts.class);
     when(accounts.active()).thenReturn(true);
     when(accounts.call(eq("GET"), eq("/v1/orgs/og_acme/policy"), any())).thenReturn(com.gaterook.teams.protocol
@@ -53,7 +53,7 @@ class ReconfirmationsTest {
     Reconfirmations r = reconfirmations(accounts, mock(TeamPins.class));
     try {
       assertThat(r.days("og_acme", null, "dev")).as("90 asks less often than 30").isEqualTo(30);
-      assertThat(r.days("og_acme", null, "stage")).isEqualTo(2);
+      assertThat(r.days("og_acme", null, "stage")).isEqualTo(30);
     } finally {
       r.destroy();
     }
@@ -64,7 +64,7 @@ class ReconfirmationsTest {
     TeamAccounts accounts = mock(TeamAccounts.class);
     when(accounts.active()).thenReturn(true);
     TeamPins pins = mock(TeamPins.class);
-    when(pins.confirmedAt("dev_bob")).thenReturn(Optional.of(NOW.minus(Duration.ofDays(40))));
+    when(pins.confirmedAt("dev_bob", "test:bob", "bob@acme.test")).thenReturn(Optional.of(NOW.minus(Duration.ofDays(40))));
     // The pin of the device is gone (removed, say): what the service holds of it is never read, let alone pinned.
     when(pins.key("dev_bob")).thenReturn(Optional.empty());
     when(accounts.call(eq("GET"), eq("/v1/devices/dev_bob/certificates"), any())).thenReturn(com.gaterook.teams
@@ -87,8 +87,13 @@ class ReconfirmationsTest {
   }
 
   private static Reconfirmations reconfirmations(TeamAccounts accounts, TeamPins pins) {
+    OrgLogs logs = mock(OrgLogs.class);
+    when(logs.policy("og_acme", null)).thenReturn(java.util.Map.of(
+        "reconfirm.days.prod", com.gaterook.teams.protocol.TeamsJson.MAPPER.valueToTree(7),
+        "reconfirm.days.stage", com.gaterook.teams.protocol.TeamsJson.MAPPER.valueToTree(30),
+        "reconfirm.days.dev", com.gaterook.teams.protocol.TeamsJson.MAPPER.valueToTree(30)));
     return new Reconfirmations(accounts, pins, mock(ShareStore.class), mock(ReceivedStore.class),
-        mock(ReceivedGrants.class), mock(RemoteSessions.class), Clock.fixed(NOW, ZoneOffset.UTC));
+        mock(ReceivedGrants.class), mock(RemoteSessions.class), Clock.fixed(NOW, ZoneOffset.UTC), logs);
   }
 
   private static TeamGrantEntity grant(String id, String env) {

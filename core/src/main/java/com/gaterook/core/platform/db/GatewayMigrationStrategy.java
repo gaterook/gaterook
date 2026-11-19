@@ -94,13 +94,8 @@ final class GatewayMigrationStrategy implements FlywayMigrationStrategy {
       target = paths.backups().resolve("pre-migration-" + version + "-" + System.currentTimeMillis() + ".db");
     }
     try {
-      // VACUUM INTO accepts an existing empty file: create it owner-only first, so the copy is never readable by
-      // others, not even for a moment.
-      Files.createFile(target);
-      GatewayPaths.ownerOnlyFile(target);
-      try (Connection connection = flyway.getConfiguration().getDataSource().getConnection();
-          Statement statement = connection.createStatement()) {
-        statement.execute("VACUUM INTO '" + target.toAbsolutePath().toString().replace("'", "''") + "'");
+      try (Connection connection = flyway.getConfiguration().getDataSource().getConnection()) {
+        com.gaterook.core.platform.TeamBackup.write(connection, target);
       }
       log.info("Gateway database backed up before migration to {}", target);
     } catch (IOException | SQLException e) {

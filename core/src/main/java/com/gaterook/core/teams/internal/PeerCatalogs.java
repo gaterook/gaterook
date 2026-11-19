@@ -45,7 +45,7 @@ public class PeerCatalogs {
   static final int MAX_BODY = 2 * 1024 * 1024;
   /** Tools one catalog brings; more are refused whole, like a list cut short on the host. */
   static final int MAX_TOOLS = 2_000;
-  private static final int MAX_TOOL_BYTES = 256 * 1024;
+  static final int MAX_TOOL_BYTES = 256 * 1024;
   private static final Set<String> STATEMENT_MEMBERS = Set.of("share", "version", "hash");
 
   /**
@@ -132,11 +132,15 @@ public class PeerCatalogs {
         || !hash.equals(s.path("hash").asString("")) || version != message.path("version").asLong(-1)) {
       throw new ProtocolException("wrong-context", "The catalog statement is for another share or catalog");
     }
+    if (version == grant.shareVersion() && grant.catalogHash() != null && !hash.equals(grant.catalogHash())) {
+      throw new ProtocolException("stale", "The catalog differs from the approved revision");
+    }
     if (version < grant.shareVersion()) {
       throw new ProtocolException("stale", "The catalog is older than the one the approval named");
     }
     Optional<TeamCatalogEntity> held = store.catalog(grant.id());
-    if (held.isPresent() && version < held.get().shareVersion()) {
+    if (held.isPresent() && (version < held.get().shareVersion() ||
+        version == held.get().shareVersion() && !hash.equals(held.get().hash()))) {
       throw new ProtocolException("stale", "The catalog is older than the one this computer holds");
     }
     if (held.isPresent() && statement.issuedAt().isBefore(held.get().statementIat().minus(Statements.CLOCK_SKEW))) {

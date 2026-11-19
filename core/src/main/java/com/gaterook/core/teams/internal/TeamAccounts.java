@@ -162,6 +162,12 @@ public class TeamAccounts implements DisposableBean {
     return !lock.locked() && row().isPresent() && !state.equals("session-ended");
   }
 
+  /** The host may serve an existing channel only until the provider's revalidation deadline. */
+  public synchronized boolean mayServe() {
+    return !lock.locked() && !"session-ended".equals(state) && row().filter(r -> r.revalidateBy() != null
+        && clock.instant().isBefore(r.revalidateBy())).isPresent();
+  }
+
   /** The signed-in account, if any; a row changed outside GateRook counts as none. */
   public synchronized Optional<Account> current() {
     if (lock.locked()) {

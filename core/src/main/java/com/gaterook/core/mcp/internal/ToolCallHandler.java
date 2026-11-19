@@ -137,6 +137,10 @@ public class ToolCallHandler {
       if (gone.isPresent()) {
         return ResultWriter.toolError(env, gone.get(), null);
       }
+      if (r.caller().kind() == Caller.Kind.TEAM_PEER
+          && PrincipalStatus.offered(principals, r.caller().kind(), r.caller().principalId(), name)) {
+        return ResultWriter.toolError(env, "This shared tool is no longer available. Nothing ran.", null);
+      }
       throw McpException.invalidParams("Unknown tool: " + name);
     }
     ToolCatalog.PublishedTool published = listed.get();
@@ -459,8 +463,7 @@ public class ToolCallHandler {
     return new ConnectorInvoker.Request(call.callId(), pair.config(), call, decision.limits(),
         decision.mask(), r.span().traceId(), r.span().traceparent(),
         () -> {
-          PrincipalStatus.requireTeammateStillAllowed(principals, r.caller().kind(), r.caller().principalId());
-          return snapshots.requireAvailable(r.snapshot().id(), pair.connectionName())
+          return snapshots.requirePair(r.snapshot().id(), r.caller().kind(), r.caller().principalId(), pair)
               && (pair.bypassUntil() == null || temporaryBypassStillAllowed(r, pair, decision, classification));
         });
   }

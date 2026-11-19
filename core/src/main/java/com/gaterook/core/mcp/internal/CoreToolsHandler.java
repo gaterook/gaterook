@@ -218,8 +218,7 @@ public class CoreToolsHandler {
         engine.maskPolicy(read.view(), w.config()), r.span().traceId(), r.span().traceparent(),
         () -> {
           // Describing a connection reads its resource, so a teammate's grant is asked here as for any call.
-          PrincipalStatus.requireTeammateStillAllowed(principals, r.caller().kind(), r.caller().principalId());
-          return snapshots.requireAvailable(s.id(), w.config().name());
+          return snapshots.requirePair(s.id(), r.caller().kind(), r.caller().principalId(), read);
         }), object);
   }
 

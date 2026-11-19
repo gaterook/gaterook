@@ -70,6 +70,12 @@ public final class PeerSession implements AutoCloseable {
     }
   }
 
+  static final class UnsentDeadline extends IllegalStateException {
+    private static final long serialVersionUID = 1L;
+
+    UnsentDeadline() { super("The request expired or was cancelled before transmission"); }
+  }
+
   private enum State { HELLO_SENT, AWAIT_HELLO, AWAIT_FINISH, OPEN, CLOSED }
 
   private final PeerLink link;
@@ -85,7 +91,8 @@ public final class PeerSession implements AutoCloseable {
   private final CompletableFuture<Void> opened = new CompletableFuture<>();
   private final Semaphore working = new Semaphore(CONCURRENT_REQUESTS);
   /** Messages written while a rekey waited: sealed under the new keys once it is acknowledged. Under the lock. */
-  private final java.util.ArrayDeque<byte[]> held = new java.util.ArrayDeque<>();
+  private record Held(byte[] bytes, long requestId, long deadline) {}
+  private final java.util.ArrayDeque<Held> held = new java.util.ArrayDeque<>();
   private final java.util.concurrent.atomic.AtomicBoolean notified = new java.util.concurrent.atomic.AtomicBoolean();
   private final long createdNanos = System.nanoTime();
   private volatile long lastActivityNanos = createdNanos;
@@ -258,25 +265,40 @@ public final class PeerSession implements AutoCloseable {
     pending.put(id, answer);
     try {
       try {
-        send(message.deepCopy().put("id", id));
+        send(message.deepCopy().put("id", id), id, System.nanoTime() + timeout.toNanos());
       } catch (IllegalStateException e) {
         throw new NotSent(e.getMessage());
       }
       return answer.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
     } catch (ExecutionException e) {
+      if (e.getCause() instanceof UnsentDeadline unsent) throw unsent;
       throw new IllegalStateException(e.getCause().getMessage(), e.getCause());
     } catch (TimeoutException e) {
+      cancelHeld(id, answer);
       throw new IllegalStateException("No answer from the other GateRook in time");
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
+      cancelHeld(id, answer);
       throw new IllegalStateException("Interrupted");
     } finally {
-      pending.remove(id);
+      synchronized (this) {
+        pending.remove(id);
+        held.removeIf(h -> h.requestId() == id);
+      }
     }
+  }
+
+  private synchronized void cancelHeld(long id, CompletableFuture<JsonNode> answer) {
+    if (held.removeIf(h -> h.requestId() == id)) throw new UnsentDeadline();
+    if (answer.isCompletedExceptionally() && answer.exceptionNow() instanceof UnsentDeadline unsent) throw unsent;
   }
 
   /** Seals and sends one message; frames of two messages never interleave. */
   private void send(ObjectNode message) {
+    send(message, 0, 0);
+  }
+
+  private void send(ObjectNode message, long id, long deadline) {
     byte[] bytes = TeamsJson.MAPPER.writeValueAsBytes(message);
     synchronized (this) {
       if (state != State.OPEN) {
@@ -287,7 +309,7 @@ public final class PeerSession implements AutoCloseable {
         if (held.size() >= HELD_MESSAGES) {
           throw new IllegalStateException("Too many messages wait for the session's new keys");
         }
-        held.add(bytes);
+        held.add(new Held(bytes, id, deadline));
         return;
       }
       sealAndSend(bytes);
@@ -362,11 +384,11 @@ public final class PeerSession implements AutoCloseable {
     Thread.ofVirtual().name("peer-admit-" + grant).start(() -> {
       try {
         admission.accept(this);
-      } catch (RuntimeException e) {
-        // What the check couldn't do is not the other side's to hear; every call still passes the gate.
-        log.warn("The session of grant {} wasn't checked after its handshake: {}", grant, e.toString());
-      } finally {
         admitted.complete(null);
+      } catch (RuntimeException e) {
+        admitted.completeExceptionally(e);
+        close("The organization history could not be verified");
+        log.warn("The session of grant {} wasn't checked after its handshake: {}", grant, e.toString());
       }
     });
   }
@@ -387,7 +409,13 @@ public final class PeerSession implements AutoCloseable {
       case GspSession.REKEY_ACK -> {
         session.finishRekey(frame.payload());
         while (!held.isEmpty()) {
-          sealAndSend(held.poll());
+          Held next = held.remove();
+          var waiting = pending.get(next.requestId());
+          if (next.requestId() == 0 || waiting != null && System.nanoTime() - next.deadline() < 0) {
+            sealAndSend(next.bytes());
+          } else if (waiting != null) {
+            waiting.completeExceptionally(new UnsentDeadline());
+          }
         }
       }
       case GspSession.DATA, GspSession.PART -> {
@@ -479,7 +507,12 @@ public final class PeerSession implements AutoCloseable {
       }
       state = State.CLOSED;
       closedReason = reason;
+      for (Held item : held) {
+        var waiting = pending.get(item.requestId());
+        if (waiting != null) waiting.completeExceptionally(new UnsentDeadline());
+      }
       held.clear();
+      admitted.completeExceptionally(new IllegalStateException(reason));
       if (session != null) {
         session.close();
       }

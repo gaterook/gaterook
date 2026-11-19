@@ -172,6 +172,8 @@ public class RemoteSessions implements DisposableBean {
       JsonNode answer;
       try {
         answer = s.request(message, remaining(deadline));
+      } catch (PeerSession.UnsentDeadline e) {
+        throw new PeerUnavailable("not-sent", "The request ended before it left this computer. Nothing ran.");
       } catch (PeerSession.NotSent e) {
         // The session closed between two calls (the host ends idle ones): nothing left, so a new one may carry it.
         forget(grantId, s);

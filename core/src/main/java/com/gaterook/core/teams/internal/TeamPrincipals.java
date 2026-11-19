@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
  * approval of a teammate's call holds only while the teammate could make that call now.
  */
 @Component
-public class TeamPrincipals implements PrincipalStatus {
+public class TeamPrincipals implements PrincipalStatus, com.gaterook.core.endpoints.TeammateEndpoints {
 
   private final GrantGate gate;
   private final ShareStore store;
@@ -30,6 +30,11 @@ public class TeamPrincipals implements PrincipalStatus {
   @Override
   public boolean revoked(Caller.Kind kind, String principalId) {
     return kind != Caller.Kind.TEAM_PEER || gate.refusal(principalId, true).isPresent();
+  }
+
+  @Override
+  public java.util.Optional<com.gaterook.core.endpoints.EndpointSnapshot> forGrant(String grantId) {
+    return gate.open(grantId, true).map(GrantGate.Open::endpoint);
   }
 
   /** Whether the share of the teammate's grant offers a tool of that name. */

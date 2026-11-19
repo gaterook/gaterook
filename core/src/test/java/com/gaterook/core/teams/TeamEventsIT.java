@@ -158,6 +158,23 @@ class TeamEventsIT {
   }
 
   @Test
+  void anOrganizationAdminRevokesAnAlreadyServingSession() throws Exception {
+    try (Pair p = Pair.start("events-admin-revocation")) {
+      assertThat(p.call("select 1")).isTrue();
+      assertThat(p.hostSessions()).isEqualTo(1);
+      ObjectNode body = TeamsJson.object().put("share", p.share).put("reason", "admin-revoked");
+      body.putArray("grants").add(p.grant);
+      String statement = Statements.sign(p.world.rootKey, Statements.Type.REVOCATION, p.world.org, null,
+          body, Instant.now(), p.world.random).jws();
+      String host = p.host.bean(Teams.class).status().device().id();
+      p.world.push(host, "revocation", TeamsJson.object().put("jws", statement));
+      TestCore.await(() -> "revoked".equals(p.hostState()), "the locally verified admin revocation");
+      TestCore.await(() -> p.hostSessions() == 0, "the established session to close");
+      assertThat(p.call("select 2")).isFalse();
+    }
+  }
+
+  @Test
   void theRecipientsOwnRemovalEndsTheGrantOnTheHost() throws Exception {
     try (Pair p = Pair.start("events-removal")) {
       assertThat(p.call("select 1")).isTrue();

@@ -303,7 +303,8 @@ public class ApprovalExecutor implements DisposableBean {
     }
     ActionPreview action = rows.view(a).action();
     JsonNode prepared = a.getPreparedState() == null ? null : json.readTree(a.getPreparedState());
-    ConnectionConfig cfg = check.pair().config();
+    EndpointSnapshot.Pair pair = check.pair();
+    ConnectionConfig cfg = pair.config();
     Map<String, String> tags = new LinkedHashMap<>();
     tags.put("gen_ai.tool.name", a.getTool());
     tags.put("mcp.approval.id", id);
@@ -314,8 +315,7 @@ public class ApprovalExecutor implements DisposableBean {
           check.decision().limits(), check.decision().mask(), span.traceId(), span.traceparent(),
               () -> {
                 // The re-check above ran a moment ago; a teammate's grant is asked again right before the resource.
-                PrincipalStatus.requireTeammateStillAllowed(principals, a.getPrincipalKind(), a.getPrincipalId());
-                return snapshots.requireAvailable(a.getEndpointId(), cfg.name());
+                return snapshots.requirePair(a.getEndpointId(), a.getPrincipalKind(), a.getPrincipalId(), pair);
               }),
           new ConnectorInvoker.Approval(id, prepared, action.payload()));
       if (!outcome.ok()) {
@@ -338,7 +338,7 @@ public class ApprovalExecutor implements DisposableBean {
     if (a.getEndpointId() == null) {
       return Check.refused("Endpoint " + a.getEndpointSlug() + " was deleted. Not executed.");
     }
-    Optional<EndpointSnapshot> snapshot = snapshots.get(a.getEndpointId());
+    Optional<EndpointSnapshot> snapshot = snapshots.forCaller(a.getEndpointId(), a.getPrincipalKind(), a.getPrincipalId());
     if (snapshot.isEmpty()) {
       return Check.refused("Endpoint " + a.getEndpointSlug() + " was deleted. Not executed.");
     }

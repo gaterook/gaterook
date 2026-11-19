@@ -656,7 +656,11 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
       for (TeamGrantEntity g : store.grants("recipient")) {
         if ("copy".equals(g.mode()) && "live".equals(g.state())) {
           held = true;
-          enforce(g);
+          try {
+            enforce(g);
+          } catch (RuntimeException e) {
+            log.warn("Could not enforce the lease of grant {}", g.id(), e);
+          }
         }
       }
       if (held) {
@@ -722,14 +726,8 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
       grants.end(g, "another-account");
       return;
     }
-    if (!hosts.admin(g.orgId(), g.counterpartAccount())) {
-      // Only an admin gives a copy, and it runs only while its source is one by this home's verified history: it
-      // serves nothing meanwhile, and its lease runs out as leases do.
-      suspend(g, true);
-      return;
-    }
     if (leases.holds(g)) {
-      suspend(g, false);
+      suspend(g, !hosts.admin(g.orgId(), g.counterpartAccount()));
       return;
     }
     Instant out = g.leaseUntil() == null ? g.createdAt() : g.leaseUntil();

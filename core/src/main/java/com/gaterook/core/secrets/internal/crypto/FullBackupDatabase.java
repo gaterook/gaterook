@@ -261,7 +261,7 @@ public final class FullBackupDatabase {
         revokeSignIns(c, mac, now);
         update(c, "DELETE FROM oauth_token");
         update(c, "DELETE FROM notify_pairing");
-        removeTeamDevice(c);
+        com.gaterook.core.platform.TeamBackup.removeTeamDevice(c);
         update(c, "UPDATE approval SET status='cancelled', error='Cancelled by full backup restore', "
             + "prepared_state=NULL, result_masked=NULL, version=version+1 WHERE status IN ('pending','running')");
         update(c, "UPDATE notify_delivery SET state='resolved', resolved_at=?, version=version+1 "
@@ -428,73 +428,6 @@ public final class FullBackupDatabase {
     if (!mac.verify(table, r.getString("id"), r.getLong("version"), fields, r.getBytes("mac"))) {
       throw new IOException("The backup contains authorization settings changed outside GateRook. "
           + "Review them in the original installation before backing it up again.");
-    }
-  }
-
-  /**
-   * The tables that hold this home as a team device (docs/teams.md §4): its device key, its sign-in, what it shares,
-   * what it asked for and was granted with the catalogs of those grants, and the organizations it follows. A
-   * restored home is a new device, so none of them comes back; the pins of other people's devices stay, since a
-   * device that was revoked must stay revoked.
-   */
-  private static final List<String> TEAM_DEVICE_TABLES = List.of("team_copy", "team_catalog", "team_request",
-      "team_grant", "team_share", "team_org", "team_org_entry", "team_account", "team_device");
-
-  /**
-   * The connection type of a share received from a teammate (docs/teams.md §7): such a connection is nothing without
-   * its grant, which a restored home doesn't have, so it leaves with the grant, and with it its place on endpoints.
-   */
-  private static final String PEER_ENDPOINT = "peer-endpoint";
-
-  private static void removeTeamDevice(Connection c) throws SQLException {
-    for (String table : TEAM_DEVICE_TABLES) {
-      update(c, "DELETE FROM " + table);
-    }
-    String shared = "(SELECT id FROM connection WHERE type = ?)";
-    update(c, "DELETE FROM endpoint_tool WHERE connection_id IN " + shared, PEER_ENDPOINT);
-    update(c, "DELETE FROM endpoint_connection WHERE connection_id IN " + shared, PEER_ENDPOINT);
-    update(c, "DELETE FROM connection WHERE type = ?", PEER_ENDPOINT);
-    // A teammate's copy (docs/teams.md §8): its connections, their secrets and templates are the source's, and a
-    // backup never holds them; its endpoint stays, empty.
-    String copies = "(SELECT id FROM connection WHERE json_extract(metadata, '$." + COPY_MARKER + "') IS NOT NULL)";
-    update(c, "DELETE FROM endpoint_tool WHERE connection_id IN " + copies);
-    update(c, "DELETE FROM endpoint_connection WHERE connection_id IN " + copies);
-    update(c, "DELETE FROM template_version WHERE template_id IN (SELECT id FROM template WHERE connection_id IN "
-        + copies + ")");
-    update(c, "DELETE FROM template WHERE connection_id IN " + copies);
-    String secrets = "(SELECT id FROM secret WHERE owner_kind = 'connection' AND owner_id IN " + copies + ")";
-    update(c, "DELETE FROM secret_lease WHERE secret_id IN " + secrets);
-    update(c, "DELETE FROM secret_version WHERE secret_id IN " + secrets);
-    update(c, "DELETE FROM secret WHERE owner_kind = 'connection' AND owner_id IN " + copies);
-    update(c, "DELETE FROM connection WHERE json_extract(metadata, '$." + COPY_MARKER + "') IS NOT NULL");
-  }
-
-  /** The metadata member of a connection a teammate's copy brought ({@code TeamCopies.KEY}). */
-  private static final String COPY_MARKER = "teamCopy";
-
-  /**
-   * Takes this home's team device out of a snapshot that is about to become a backup: the backup never holds the
-   * device key or the team sign-in, even sealed. The file is rewritten so that no deleted row stays in a free page.
-   */
-  public static void stripTeamDevice(Path snapshot) throws IOException {
-    try (Connection c = open(snapshot, false)) {
-      try (Statement s = c.createStatement()) {
-        s.execute("PRAGMA secure_delete=ON");
-      }
-      c.setAutoCommit(false);
-      try {
-        removeTeamDevice(c);
-        c.commit();
-      } catch (SQLException e) {
-        c.rollback();
-        throw e;
-      }
-      c.setAutoCommit(true);
-      try (Statement s = c.createStatement()) {
-        s.execute("VACUUM");
-      }
-    } catch (SQLException e) {
-      throw new IOException("The backup snapshot couldn't be prepared.", e);
     }
   }
 

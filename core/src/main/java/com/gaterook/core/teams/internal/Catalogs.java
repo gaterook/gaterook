@@ -1,5 +1,6 @@
 package com.gaterook.core.teams.internal;
 
+import com.gaterook.core.platform.CanonicalJson;
 import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.mcp.McpGateway;
 import com.gaterook.core.platform.Caller;
@@ -42,10 +43,10 @@ public class Catalogs {
 
   /** The catalog of {@code share} as its endpoint is now, or empty when the endpoint is unavailable. */
   public Optional<Catalog> current(TeamShareEntity share, long version) {
-    Optional<EndpointSnapshot> restricted = endpoints.forShare(share);
-    if (restricted.isEmpty()) {
-      return Optional.empty();
-    }
+    return endpoints.forShare(share).flatMap(endpoint -> current(share, version, endpoint));
+  }
+
+  Optional<Catalog> current(TeamShareEntity share, long version, EndpointSnapshot restricted) {
     Caller caller = new Caller(Caller.Kind.TEAM_PEER, share.id(), "catalog", "teammate", Ingress.TEAM_PEER, "peer");
     tools.jackson.databind.node.ArrayNode tools = TeamsJson.MAPPER.createArrayNode();
     String cursor = null;
@@ -65,12 +66,17 @@ public class Catalogs {
       meta.putObject("io.modelcontextprotocol/clientCapabilities");
       meta.putObject("io.modelcontextprotocol/clientInfo").put("name", "gaterook-peer")
           .put("version", CoreBuild.VERSION);
-      McpGateway.Response r = gateway.handlePeer(restricted.get(), caller, list, PeerIngress.headers(list),
+      McpGateway.Response r = gateway.handlePeer(restricted, caller, list, PeerIngress.headers(list),
           McpGateway.Stream.NONE);
       if (r.status() != 200 || r.body() == null || !r.body().path("result").path("tools").isArray()) {
         return Optional.empty();
       }
-      r.body().get("result").get("tools").forEach(tools::add);
+      for (var tool : r.body().get("result").get("tools")) {
+        if (tools.size() >= PeerCatalogs.MAX_TOOLS || CanonicalJson.bytes(tool).length > PeerCatalogs.MAX_TOOL_BYTES) {
+          return Optional.empty();
+        }
+        tools.add(tool);
+      }
       cursor = r.body().get("result").path("nextCursor").asString(null);
       if (cursor == null) {
         break;
@@ -80,14 +86,15 @@ public class Catalogs {
         .put("title", share.title()).put("env", share.env());
     // Who approves a call that needs approval, and, when that is the recipient, the tools whose calls run here as
     // they arrive: the recipient's GateRook asks its own person before it sends one.
-    boolean recipient = RestrictedEndpoints.recipientApproves(share, restricted.get());
+    boolean recipient = RestrictedEndpoints.recipientApproves(share, restricted);
     body.put("approvals", recipient ? "recipient" : "host");
     if (recipient) {
       tools.jackson.databind.node.ArrayNode held = body.putArray("recipientApproves");
-      RestrictedEndpoints.recipientApproved(share, restricted.get()).forEach(held::add);
+      RestrictedEndpoints.recipientApproved(share, restricted).forEach(held::add);
     }
     body.set("tools", tools);
     byte[] bytes = TeamsJson.MAPPER.writeValueAsBytes(body);
+    if (bytes.length > PeerCatalogs.MAX_BODY) return Optional.empty();
     return Optional.of(new Catalog(bytes, B64.encode(Hashes.sha256(bytes)), version));
   }
 }

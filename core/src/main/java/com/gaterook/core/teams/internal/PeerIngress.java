@@ -20,7 +20,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -46,13 +45,14 @@ public class PeerIngress {
   private final GrantGate gate;
   private final McpGateway gateway;
   private final Catalogs catalogs;
+  private final CopyVersions versions;
   private final TeamAccounts accounts;
   private final EventBus events;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
-  private final Map<String, Deque<Instant>> recent = new ConcurrentHashMap<>();
+  private final PeerBudgets budgets;
   private final Map<String, Deque<Instant>> messages = new ConcurrentHashMap<>();
-  private final Map<String, AtomicInteger> running = new ConcurrentHashMap<>();
+
   private final Map<String, Instant> windowRequests = new ConcurrentHashMap<>();
   /** Grants whose request to open access the host declined, and when: they aren't listed again for a while. */
   private final Map<String, Instant> declined = new ConcurrentHashMap<>();
@@ -62,12 +62,14 @@ public class PeerIngress {
    */
   static final Duration DECLINE_HOLDS = Duration.ofSeconds(10);
 
-  public PeerIngress(ShareStore store, GrantGate gate, McpGateway gateway, Catalogs catalogs,
-      TeamAccounts accounts, EventBus events, Clock clock) {
+  public PeerIngress(ShareStore store, GrantGate gate, McpGateway gateway, @org.springframework.context.annotation.Lazy CopyVersions versions,
+      TeamAccounts accounts, EventBus events, Clock clock, PeerBudgets budgets, Catalogs catalogs) {
+    this.catalogs = catalogs;
+    this.budgets = budgets;
     this.store = store;
     this.gate = gate;
     this.gateway = gateway;
-    this.catalogs = catalogs;
+    this.versions = versions;
     this.accounts = accounts;
     this.events = events;
     this.clock = clock;
@@ -83,10 +85,14 @@ public class PeerIngress {
     return Map.copyOf(windowRequests);
   }
 
+  public boolean requiresWindow(TeamShareEntity share) {
+    return gate.asks(share);
+  }
+
   private boolean stillAsks(String grantId) {
     Optional<TeamGrantEntity> g = store.grant(grantId);
     return g.isPresent() && !gate.windowOpen(g.get()) && store.share(g.get().shareId())
-        .filter(s -> "ask".equals(s.access())).isPresent();
+        .filter(gate::asks).isPresent();
   }
 
   /** The host decided about a window request: it opened access. */
@@ -162,8 +168,15 @@ public class PeerIngress {
     GrantGate.Open open = decision.open();
     TeamGrantEntity g = open.grant();
     TeamShareEntity share = open.share();
+    var subject = new PeerBudgets.Subject(share.orgId(), g.counterpartAccount());
+    long byteLimit = open.policy().get("remote.limits.bytesPerHour").asLong();
+    if (call && message.path("approved").asBoolean(false)
+        && catalogs.current(share, share.shareVersion(), open.endpoint()).filter(c -> c.hash().equals(share.catalogHash())
+            && c.hash().equals(message.path("catalogHash").asString(""))).isEmpty()) {
+      return error(id, "terms-changed", "The approved catalog changed. Review the tool again.");
+    }
     if (type.equals("catalog.get")) {
-      return catalog(id, share);
+      return limited(id, subject, byteLimit, catalog(id, share));
     }
     if (call && RestrictedEndpoints.recipientApproves(share, open.endpoint())
         && !"recipient".equals(message.path("approvals").asString(""))) {
@@ -185,32 +198,37 @@ public class PeerIngress {
       return window(id, g, share);
     }
     ObjectNode request = (ObjectNode) message.get("request");
-    Optional<EndpointSnapshot> restricted = Optional.of(open.endpoint());
-    if (call && !admit(g.id())) {
-      return error(id, "over-limit", "Over the limit the person who shared it set: " + CALLS_PER_MINUTE
-          + " calls a minute, " + CONCURRENT_CALLS + " at once.");
+    if (call && !budgets.hasOutput(subject, byteLimit)) {
+      return error(id, "over-limit", "The hourly data allowance is exhausted. Nothing ran.");
+    }
+    int calls = open.policy().get("remote.limits.callsPerMinute").asInt();
+    int concurrent = open.policy().get("remote.limits.concurrent").asInt();
+    if (call && !budgets.begin(subject, calls, concurrent)) {
+      return error(id, "over-limit", "Over the limit the person who shared it set: " + calls
+          + " calls a minute, " + concurrent + " at once.");
     }
     try {
-      McpGateway.Response r = gateway.handlePeer(restricted.get(), caller(g), request, headers(request),
+      McpGateway.Response r = gateway.handlePeer(open.endpoint(), caller(g), request, headers(request),
           McpGateway.Stream.NONE);
       ObjectNode out = TeamsJson.object().put("t", "rpc").put("id", id).put("status", r.status());
       if (r.body() != null) {
         out.set("response", r.body());
       }
-      return out;
+      return limited(id, subject, byteLimit, out);
     } finally {
-      if (call) {
-        AtomicInteger busy = running.get(g.id());
-        if (busy != null) {
-          busy.decrementAndGet();
-        }
-      }
+      if (call) budgets.finish(subject);
     }
+  }
+
+  private ObjectNode limited(long id, PeerBudgets.Subject subject, long limit, ObjectNode response) {
+    int bytes = TeamsJson.MAPPER.writeValueAsBytes(response).length;
+    return budgets.output(subject, bytes, limit) ? response : error(id, "result-withheld",
+        "The hourly data allowance is exhausted. The operation may have completed. Check before repeating it.");
   }
 
   /** The share's current catalog, its hash, and the host device's signed statement of both. */
   private ObjectNode catalog(long id, TeamShareEntity share) {
-    Optional<Catalogs.Catalog> c = catalogs.current(share, share.shareVersion());
+    Optional<Catalogs.Catalog> c = versions.published(share);
     if (c.isEmpty()) {
       return error(id, "share-unavailable", "“" + share.title() + "” isn't available right now.");
     }
@@ -224,7 +242,7 @@ public class PeerIngress {
 
   /** A recipient of an "ask me each time" share asks the host to open access; the host decides in GateRook. */
   private ObjectNode window(long id, TeamGrantEntity g, TeamShareEntity share) {
-    if (!"ask".equals(share.access()) || gate.windowOpen(g)) {
+    if (!gate.asks(share) || gate.windowOpen(g)) {
       return TeamsJson.object().put("t", "window").put("id", id).put("state", "open");
     }
     Instant no = declined.get(g.id());
@@ -239,19 +257,6 @@ public class PeerIngress {
               : g.counterpartEmail()));
     }
     return TeamsJson.object().put("t", "window").put("id", id).put("state", "pending");
-  }
-
-  /** At most {@link #CALLS_PER_MINUTE} calls in any minute and {@link #CONCURRENT_CALLS} at once, per grant. */
-  private boolean admit(String grantId) {
-    AtomicInteger busy = running.computeIfAbsent(grantId, k -> new AtomicInteger());
-    Deque<Instant> window = recent.computeIfAbsent(grantId, k -> new ArrayDeque<>());
-    synchronized (window) {
-      if (busy.get() >= CONCURRENT_CALLS || !within(recent, grantId, CALLS_PER_MINUTE)) {
-        return false;
-      }
-      busy.incrementAndGet();
-      return true;
-    }
   }
 
   /** Counts one more event of {@code key} when fewer than {@code limit} happened in the last minute. */
@@ -272,9 +277,7 @@ public class PeerIngress {
 
   /** Forgets the counters of a grant that ended. */
   public void forget(String grantId) {
-    recent.remove(grantId);
     messages.remove(grantId);
-    running.remove(grantId);
     windowRequests.remove(grantId);
   }
 

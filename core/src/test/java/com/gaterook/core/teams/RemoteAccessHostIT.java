@@ -341,10 +341,10 @@ class RemoteAccessHostIT {
       assertThat(core.jdbc().queryForObject("select count(*) from team_pin", Integer.class)).isZero();
       assertThat(core.jdbc().queryForObject("select count(*) from team_grant", Integer.class)).isZero();
 
-      // The request the person confirmed is back: it is approved with that digest.
+      // The request is back. Confirm it against the current organization history.
       world.requests.remove(share.id());
       world.request(share.id(), bob, "bob", "req_swap00000001");
-      Shares.Grant grant = (Shares.Grant) actions.run(approve, shown.confirmed());
+      Shares.Grant grant = (Shares.Grant) actions.run(approve, actions.describe(approve).confirmed());
       assertThat(world.approvals).containsKey(grant.id());
       String hostDevice = core.bean(Teams.class).status().device().id();
       PeerSession peer = connect(core, world, grant.id(), bob, hostDevice, world.deviceKeys.get(hostDevice),
@@ -633,6 +633,38 @@ class RemoteAccessHostIT {
   }
 
   /** Approves a request as the desktop does: what this home verified about it is what gets approved. */
+  @Test
+  void narrowingTheShareWhileApprovalIsPendingPreventsConnectorExecution() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("remote-narrow-pending")) {
+      world.signIn(core, "alice");
+      endpoint(core, "analytics", "original");
+      Shares shares = core.bean(Shares.class);
+      Shares.Share share = shares.create("analytics", world.org, null, "Analytics", "remote",
+          List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("original", "sql_query",
+              "READ_ONLY")), "anytime", "auto", "host", null);
+      DeviceKey bob = DeviceKey.generate(world.random);
+      world.request(share.id(), bob, "bob", "req_bob000000099");
+      Shares.Grant grant = approve(core, share.id(), "req_bob000000099");
+      core.connection("added", "pgfake", Env.DEV, "added.test");
+      core.bean(EndpointConnections.class).add("analytics", "added", null);
+      String host = core.bean(Teams.class).status().device().id();
+      try (PeerSession peer = connect(core, world, grant.id(), bob, host, world.deviceKeys.get(host),
+          "ps_pending00000000000001")) {
+        int before = FakeConnectors.EXECUTIONS.size();
+        assertThat(rpc(peer, "tools/call", call("added", "sql_execute", "update example set value = 1")).toString())
+            .contains("pending");
+        String id = core.jdbc().queryForObject("SELECT id FROM approval WHERE principal_id = ? AND status = 'pending'",
+            String.class, grant.id());
+        shares.update(share.id(), null, null, "confirm");
+        var approvals = core.bean(com.gaterook.core.approvals.ApprovalService.class);
+        approvals.decide(id, com.gaterook.core.approvals.ApprovalService.Decision.APPROVE, "app", null,
+            approvals.find(id).orElseThrow().digest());
+        TestCore.await(() -> approvals.find(id).orElseThrow().status().equals("rejected"), "the removed tool to be refused");
+        assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
+      }
+    }
+  }
+
   private static Shares.Grant approve(TestCore core, String share, String request) {
     Shares shares = core.bean(Shares.class);
     Shares.Request r = shares.request(share, request);
@@ -711,6 +743,10 @@ class RemoteAccessHostIT {
     ObjectNode message = TeamsJson.object().put("t", "rpc");
     if (approvals != null) {
       message.put("approvals", approvals).put("approved", approved);
+      if (approved) {
+        var catalog = peer.request(TeamsJson.object().put("t", "catalog.get"), Duration.ofSeconds(5));
+        message.put("catalogHash", catalog.path("hash").asString());
+      }
     }
     message.set("request", request);
     return peer.request(message, Duration.ofSeconds(20));

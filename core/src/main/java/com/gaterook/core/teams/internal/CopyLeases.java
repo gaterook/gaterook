@@ -36,7 +36,7 @@ import tools.jackson.databind.node.ObjectNode;
  * when the lease ends.
  */
 @Component
-public class CopyLeases implements DisposableBean {
+public class CopyLeases implements DisposableBean, com.gaterook.core.connectors.TeamCopies.Access {
 
   private static final Logger log = LoggerFactory.getLogger(CopyLeases.class);
   /** What a lease says; one with anything else is refused. */
@@ -55,6 +55,7 @@ public class CopyLeases implements DisposableBean {
   private final TrustedTime time;
   private final Reconfirmations reconfirmations;
   private final Hosts hosts;
+  private final OrgLogs logs;
   private final TeamsConfig config;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
@@ -65,7 +66,8 @@ public class CopyLeases implements DisposableBean {
   private volatile Instant fetchedAt = Instant.EPOCH;
 
   public CopyLeases(TeamAccounts accounts, ShareStore store, TeamPins pins, TrustedTime time,
-      Reconfirmations reconfirmations, Hosts hosts, TeamsConfig config, Clock clock) {
+      Reconfirmations reconfirmations, Hosts hosts, TeamsConfig config, Clock clock, OrgLogs logs) {
+    this.logs = logs;
     this.hosts = hosts;
     this.config = config;
     this.reconfirmations = reconfirmations;
@@ -119,19 +121,11 @@ public class CopyLeases implements DisposableBean {
    */
   public int days(TeamShareEntity share) {
     int longest = "prod".equals(share.env()) ? MAX_PROD_DAYS : MAX_DAYS;
-    try {
-      JsonNode policy = share.teamId() == null
-          ? accounts.call("GET", "/v1/orgs/" + share.orgId() + "/policy", null)
-          : accounts.call("GET", "/v1/teams/" + share.teamId() + "/policy", null).path("effective");
-      JsonNode days = policy == null ? null : policy.path("lease").path("days").path(share.env());
-      if (days != null && days.path("default").isInt()) {
-        int max = days.path("max").isInt() ? Math.min(days.path("max").asInt(), longest) : longest;
-        return Math.max(1, Math.min(days.path("default").asInt(), max));
-      }
-    } catch (RuntimeException e) {
-      log.debug("The policy of share {} couldn't be read: {}", share.id(), e.toString());
-    }
-    return Math.min(DEFAULT_DAYS, longest);
+    var policy = logs.policy(share.orgId(), share.teamId());
+    JsonNode usual = policy.get("lease.days." + share.env() + ".default");
+    JsonNode max = policy.get("lease.days." + share.env() + ".max");
+    if (usual == null || max == null) throw new IllegalStateException("The signed lease policy is unavailable");
+    return Math.min(longest, Math.min(usual.asInt(), max.asInt()));
   }
 
   /** The team an approval names, or {@code null} for the whole organization (or one that can't be read). */
@@ -163,7 +157,7 @@ public class CopyLeases implements DisposableBean {
    * @return whether the Team Service took it
    */
   public boolean issue(TeamShareEntity share, TeamGrantEntity grant) {
-    if (!"copy".equals(grant.mode()) || !"source".equals(grant.role()) || !accounts.active()) {
+    if (!"copy".equals(grant.mode()) || !"source".equals(grant.role()) || !accounts.mayServe()) {
       return false;
     }
     if (!hosts.adminHere(grant.orgId())) {
@@ -182,7 +176,9 @@ public class CopyLeases implements DisposableBean {
       long seq = g.leaseSeq() == null ? 1 : g.leaseSeq() + 1;
       for (int attempt = 0; attempt < 2; attempt++) {
         Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
-        Instant until = now.plus(term(g));
+        Duration agreed = term(g);
+        Duration allowed = Duration.ofDays(days(share));
+        Instant until = now.plus(agreed.compareTo(allowed) <= 0 ? agreed : allowed);
         if (until.isAfter(g.expiresAt())) {
           until = g.expiresAt();
         }
@@ -320,6 +316,16 @@ public class CopyLeases implements DisposableBean {
     } catch (RuntimeException e) {
       log.debug("The lease of grant {} wasn't read: {}", grant.id(), e.toString());
     }
+  }
+
+  @Override
+  public boolean usable(String grantId) {
+    if (grantId == null) return false;
+    Instant now = now();
+    return store.grant(grantId).filter(g -> "recipient".equals(g.role()) && "copy".equals(g.mode())
+        && "live".equals(g.state()) && now.isBefore(g.expiresAt())
+        && g.leaseUntil() != null && now.isBefore(g.leaseUntil()) && hosts.admin(g.orgId(), g.counterpartAccount()))
+        .isPresent();
   }
 
   /** Whether {@code grant}'s lease holds now, by trusted time. */

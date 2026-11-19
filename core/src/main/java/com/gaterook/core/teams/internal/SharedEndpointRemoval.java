@@ -55,19 +55,7 @@ public class SharedEndpointRemoval implements EndpointRemovalParticipant {
         notes.add("“" + row.title() + "” is no longer shared with your team.");
       }
     }
-    if (!ended.isEmpty()) {
-      Runnable tell = () -> ended.forEach(s -> revocations.tell(s, null, "endpoint-deleted"));
-      if (TransactionSynchronizationManager.isSynchronizationActive()) {
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-          @Override
-          public void afterCommit() {
-            Thread.ofVirtual().name("team-revocations").start(tell);
-          }
-        });
-      } else {
-        Thread.ofVirtual().name("team-revocations").start(tell);
-      }
-    }
+    ended.forEach(s -> revocations.tell(s, null, "endpoint-deleted"));
     return new Removal(List.of(), rejected, notes);
   }
 }

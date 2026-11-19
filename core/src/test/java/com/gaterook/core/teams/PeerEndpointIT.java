@@ -440,19 +440,17 @@ class PeerEndpointIT {
             (grantId, message) -> answer.get().deepCopy().put("id", message.path("id").asLong()));
         return new PeerCarrier.Channel(session, pipe[1], DTLS_PEER, DTLS_HOST);
       });
-      String body = "{\"v\":1,\"share\":\"" + share + "\",\"version\":1,\"title\":\"Stage analytics\",\"env\":"
-          + "\"dev\",\"approvals\":\"host\",\"tools\":[{\"name\":\"sql_query\",\"title\":\"Query\","
-          + "\"description\":\"Runs a read.\",\"inputSchema\":{\"type\":\"object\"},\"annotations\":"
-          + "{\"readOnlyHint\":true,\"destructiveHint\":false}}]}";
+      String body = new String(bob.jdbc().queryForObject("select body from team_catalog", byte[].class),
+          java.nio.charset.StandardCharsets.UTF_8);
 
       answer.set(catalog(world.org, alice, share, 1, body, body));
-      assertThat(sessions.refresh(grant, Duration.ofSeconds(10))).as("what the host's device signed").isTrue();
+      assertThat(sessions.refresh(grant, Duration.ofSeconds(10))).as("the approved catalog is already installed").isFalse();
       long held = bob.jdbc().queryForObject("select count(*) from team_catalog", Long.class);
       assertThat(held).isEqualTo(1);
       String hash = bob.jdbc().queryForObject("select hash from team_catalog", String.class);
 
       // Another body than the statement names; another device's signature; another share; an older version.
-      for (ObjectNode bad : List.of(catalog(world.org, alice, share, 1, body, body.replace("Runs a read", "Runs anything")),
+      for (ObjectNode bad : List.of(catalog(world.org, alice, share, 1, body, body + " "),
           catalog(world.org, mallory, share, 1, body, body), catalog(world.org, alice, "sh_other00000000000000001", 1, body, body),
           catalog(world.org, alice, share, 0, body.replace("\"version\":1", "\"version\":0"),
               body.replace("\"version\":1", "\"version\":0")))) {

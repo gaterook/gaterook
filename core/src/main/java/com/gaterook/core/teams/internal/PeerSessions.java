@@ -237,7 +237,7 @@ public class PeerSessions implements DisposableBean {
 
   /** Ends what outlived its time: unfinished handshakes, idle and old sessions, sessions of ended grants. */
   void sweep() {
-    boolean active = accounts.active();
+    boolean active = accounts.mayServe();
     byGrant.forEach((grantId, sessions) -> {
       boolean live = active && store.grant(grantId).filter(store::usable).isPresent();
       for (PeerSession s : sessions) {

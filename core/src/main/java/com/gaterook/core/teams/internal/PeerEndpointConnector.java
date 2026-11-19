@@ -242,6 +242,7 @@ final class PeerEndpointConnector implements Connector {
     // for a call that says so.
     ObjectNode message = TeamsJson.object().put("t", "rpc").put("approvals", approvals)
         .put("approved", ctx.approvalId().isPresent());
+    if (ctx.approvalId().isPresent()) message.put("catalogHash", catalogHash);
     ObjectNode request = message.putObject("request").put("jsonrpc", "2.0").put("id", 1).put("method", "tools/call");
     ObjectNode params = request.putObject("params").put("name", tool.name());
     params.set("arguments", forHost(e, arguments));
@@ -254,6 +255,10 @@ final class PeerEndpointConnector implements Connector {
     JsonNode answer = ask(message, budget, tool);
     if ("error".equals(answer.path("t").asString("")) && "window-closed".equals(answer.path("code").asString(""))) {
       answer = afterWindow(message, budget, tool, ctx);
+    }
+    if (!tool.read() && "result-withheld".equals(answer.path("code").asString(""))) {
+      throw ConnectorException.outcomeUnknown("The host withheld the result under its hourly data allowance. "
+          + "The operation may have completed. Check before repeating it.", null);
     }
     return result(answer, e);
   }
@@ -319,9 +324,8 @@ final class PeerEndpointConnector implements Connector {
       String code = answer.path("code").asString("");
       String text = clip(answer.path("message").asString(""), 500);
       switch (code) {
-        case "over-limit" -> throw ConnectorException.unavailable("Over the limit " + host + " set for this share: "
-            + PeerIngress.CALLS_PER_MINUTE + " calls a minute, " + PeerIngress.CONCURRENT_CALLS + " at once. Try "
-            + "again in a minute.", null);
+        case "over-limit" -> throw ConnectorException.unavailable(text.isEmpty()
+            ? "The host's sharing limit was reached." : text, null);
         case "busy" -> throw ConnectorException.unavailable(host + "'s GateRook is busy with earlier calls. Try "
             + "again in a moment.", null);
         case "terms-changed" -> throw ConnectorException.denied(host + " changed how calls of “" + title + "” are "

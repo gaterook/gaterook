@@ -38,6 +38,12 @@ public class TeamPinEntity {
   @Column(name = "first_verified_at", nullable = false, updatable = false)
   private Instant firstVerifiedAt;
 
+  @Column(name = "address_evidence")
+  private String addressEvidence;
+
+  public String addressEvidence() { return addressEvidence; }
+  public void addressEvidence(String value) { this.addressEvidence = value; }
+
   @Column(name = "reconfirmed_at")
   private Instant reconfirmedAt;
 

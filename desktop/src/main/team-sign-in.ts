@@ -464,9 +464,9 @@ export async function runTeamAction(core: CoreEndpoint | null, verify: UserVerif
   const action = teamAction(raw);
   if (!action) throw new Error('Unknown action');
   if (!core) throw new Error('The core isn’t running. Wait for it to start, then try again.');
-  let described: { text?: unknown; confirmed?: unknown } | null;
+  let described: { text?: unknown; confirmed?: unknown; comparison?: unknown } | null;
   try {
-    described = await callCoreOk<{ text?: unknown; confirmed?: unknown } | null>(core, 'POST',
+    described = await callCoreOk<{ text?: unknown; confirmed?: unknown; comparison?: unknown } | null>(core, 'POST',
       '/internal/teams/actions/description', action, timeoutMs);
   } catch (e) {
     throw new Error(coreProblem(e, 'GateRook’s core didn’t answer. Nothing was changed; try again.'));
@@ -475,6 +475,11 @@ export async function runTeamAction(core: CoreEndpoint | null, verify: UserVerif
   const confirmed = described?.confirmed;
   if (!text || typeof confirmed !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(confirmed)) {
     throw new Error('GateRook couldn’t describe this action.');
+  }
+  if (described?.comparison != null) {
+    const comparison = promptText(described.comparison);
+    if (!comparison || action.kind !== 'approve-request') throw new Error('GateRook couldn’t describe the device comparison.');
+    if (!(await verify(comparison))) return 'cancelled';
   }
   if (!(await verify(text))) return 'cancelled';
   let answered: unknown;

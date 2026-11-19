@@ -45,22 +45,14 @@ public class Reconfirmations implements DisposableBean {
   private static final Logger log = LoggerFactory.getLogger(Reconfirmations.class);
   public static final int DAYS = 30;
   public static final int PROD_DAYS = 7;
-  /** How long a verdict about one device and one period holds before the pin is read again. */
-  private static final Duration VERDICT = Duration.ofMinutes(1);
   /** How often the Team Service is asked for one device's latest confirmation, unless a session starts. */
   private static final Duration ASK_EVERY = Duration.ofMinutes(5);
-  private static final Duration POLICY = Duration.ofHours(1);
-  /** After a policy read that failed, how soon it is tried again; what was known holds meanwhile. */
-  private static final Duration POLICY_RETRY = Duration.ofMinutes(1);
   private static final Duration OWN = Duration.ofMinutes(10);
-
-  private record Verdict(boolean current, Instant until) {}
-
-  private record Days(int days, Instant until) {}
 
   /** This device's own due date for the received grants named by {@code grants}, until when it holds. */
   private record Own(String grants, Instant due, Instant until) {}
 
+  private final OrgLogs logs;
   private final TeamAccounts accounts;
   private final TeamPins pins;
   private final ShareStore store;
@@ -68,13 +60,9 @@ public class Reconfirmations implements DisposableBean {
   private final ReceivedGrants grants;
   private final RemoteSessions sessions;
   private final Clock clock;
-  /** Verdicts by device and period: a device may hold grants of different periods. */
-  private final Map<String, Verdict> verdicts = new ConcurrentHashMap<>();
   private final Map<String, Instant> asked = new ConcurrentHashMap<>();
   /** Devices whose confirmations are being read off a caller's thread. */
   private final Set<String> askingFor = ConcurrentHashMap.newKeySet();
-  private final Map<String, Days> policies = new ConcurrentHashMap<>();
-  private final Set<String> readingPolicy = ConcurrentHashMap.newKeySet();
   private volatile Own own;
   /** Rises whenever this device confirmed again: a due date worked out before that is not kept. */
   private final AtomicLong generation = new AtomicLong();
@@ -85,7 +73,8 @@ public class Reconfirmations implements DisposableBean {
       .name("reconfirmations").factory());
 
   public Reconfirmations(TeamAccounts accounts, TeamPins pins, ShareStore store, ReceivedStore requests,
-      ReceivedGrants grants, RemoteSessions sessions, Clock clock) {
+      ReceivedGrants grants, RemoteSessions sessions, Clock clock, OrgLogs logs) {
+    this.logs = logs;
     this.accounts = accounts;
     this.pins = pins;
     this.store = store;
@@ -117,29 +106,21 @@ public class Reconfirmations implements DisposableBean {
   }
 
   private boolean current(TeamGrantEntity grant, boolean mayAsk, boolean force) {
-    String device = grant.counterpartDevice();
-    int days = days(grant.orgId(), CopyLeases.team(grant), grant.env(), mayAsk);
-    String key = device + "/" + days;
-    Instant now = clock.instant();
-    Verdict known = verdicts.get(key);
-    if (known != null && now.isBefore(known.until()) && (known.current() || !mayAsk)) {
-      return known.current();
+    int days = days(grant.orgId(), CopyLeases.team(grant), grant.env());
+    if (days <= 0) return false;
+    boolean current = fresh(grant, days);
+    if (!current && mayAsk) {
+      ask(grant, days, force);
+      current = fresh(grant, days);
+    } else if (!current) {
+      askSoon(grant, days);
     }
-    boolean current = fresh(device, days, now);
-    if (!current) {
-      if (mayAsk) {
-        ask(grant, days, force);
-        current = fresh(device, days, now);
-      } else {
-        askSoon(grant, days);
-      }
-    }
-    verdicts.put(key, new Verdict(current, now.plus(VERDICT)));
     return current;
   }
 
-  private boolean fresh(String device, int days, Instant now) {
-    return pins.confirmedAt(device).filter(at -> at.isAfter(now.minus(Duration.ofDays(days)))).isPresent();
+  private boolean fresh(TeamGrantEntity grant, int days) {
+    return pins.confirmedAt(grant.counterpartDevice(), grant.counterpartAccount(), grant.counterpartEmail())
+        .filter(at -> clock.instant().isBefore(at.plus(Duration.ofDays(days)))).isPresent();
   }
 
   /** Reads a device's confirmations off the caller's thread: one read at a time per device, at most every 5 min. */
@@ -190,7 +171,6 @@ public class Reconfirmations implements DisposableBean {
         Cic.Purpose.ENROLL));
     take(grant, answer == null ? null : answer.path("reconfirm"), DeviceCertificates.Expectation.reconfirmed(
         Duration.ofDays(days)));
-    clear(device);
   }
 
   private void take(TeamGrantEntity grant, JsonNode json, DeviceCertificates.Expectation expected) {
@@ -216,60 +196,13 @@ public class Reconfirmations implements DisposableBean {
 
   /** How many days one confirmation lasts in {@code env} of organization {@code org} (and {@code team}). */
   public int days(String org, String team, String env) {
-    return days(org, team, env, true);
-  }
-
-  /**
-   * {@link #days(String, String, String)}; without {@code mayWait}, a policy that has to be read again is read off
-   * the caller's thread, and what was known (or the default) holds meanwhile. A policy may ask more often than the
-   * default, never less often; a read that fails keeps what was known and is tried again a minute later.
-   */
-  private int days(String org, String team, String env, boolean mayWait) {
-    String key = org + "/" + team + "/" + env;
-    Days known = policies.get(key);
-    Instant now = clock.instant();
-    if (known != null && now.isBefore(known.until())) {
-      return known.days();
-    }
-    int fallback = "prod".equals(env) ? PROD_DAYS : DAYS;
-    if (!mayWait) {
-      if (readingPolicy.add(key)) {
-        try {
-          asking.execute(() -> {
-            try {
-              days(org, team, env, true);
-            } finally {
-              readingPolicy.remove(key);
-            }
-          });
-        } catch (RejectedExecutionException e) {
-          readingPolicy.remove(key);
-        }
-      }
-      return known != null ? known.days() : fallback;
-    }
-    try {
-      JsonNode policy = team == null ? accounts.call("GET", "/v1/orgs/" + org + "/policy", null)
-          : accounts.call("GET", "/v1/teams/" + team + "/policy", null).path("effective");
-      JsonNode value = policy == null ? null : policy.path("reconfirm").path("days").path(env);
-      int days = value != null && value.isInt() && value.asInt() >= 1 ? Math.min(value.asInt(), fallback) : fallback;
-      policies.put(key, new Days(days, now.plus(POLICY)));
-      return days;
-    } catch (RuntimeException e) {
-      int days = known != null ? known.days() : fallback;
-      policies.put(key, new Days(days, now.plus(POLICY_RETRY)));
-      return days;
-    }
+    JsonNode period = logs.policy(org, team).get("reconfirm.days." + env);
+    return period == null ? 0 : Math.min(period.asInt(), "prod".equals(env) ? PROD_DAYS : DAYS);
   }
 
   /** What was said about a device is read again the next time it is checked. */
   public void forget(String device) {
-    clear(device);
     asked.remove(device);
-  }
-
-  private void clear(String device) {
-    verdicts.keySet().removeIf(k -> k.startsWith(device + "/"));
   }
 
   // ── The recipient ──────────────────────────────────────────────────────────────────────────────────────────

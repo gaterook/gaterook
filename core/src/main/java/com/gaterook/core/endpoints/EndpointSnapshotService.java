@@ -21,6 +21,7 @@ import com.gaterook.core.endpoints.internal.persistence.EndpointEntity;
 import com.gaterook.core.endpoints.internal.persistence.EndpointRepository;
 import com.gaterook.core.endpoints.internal.persistence.EndpointToolEntity;
 import com.gaterook.core.endpoints.internal.persistence.EndpointToolRepository;
+import com.gaterook.core.platform.Caller;
 import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.MasterKeyChanged;
 import com.gaterook.core.policy.PairView;
@@ -62,6 +63,8 @@ public class EndpointSnapshotService {
   private final IntegrityAlerts alerts;
   private final ApplicationEventPublisher publisher;
   private final TransactionTemplate readTx;
+  private final org.springframework.beans.factory.ObjectProvider<TeammateEndpoints> teammates;
+  private final org.springframework.beans.factory.ObjectProvider<com.gaterook.core.connectors.TeamCopies.Access> copyAccess;
   private final Clock clock;
   private final Map<String, EndpointSnapshot> cache = new ConcurrentHashMap<>();
   private final java.util.concurrent.atomic.AtomicLong generation = new java.util.concurrent.atomic.AtomicLong();
@@ -69,7 +72,11 @@ public class EndpointSnapshotService {
   public EndpointSnapshotService(EndpointRepository endpoints, EndpointConnectionRepository wiring,
       EndpointToolRepository tools, EndpointRows rows, ConnectionConfigs connections, ConnectorRegistry registry,
       ToolPairs pairs, IntegrityAlerts alerts, ApplicationEventPublisher publisher,
-      PlatformTransactionManager transactions, Clock clock) {
+      PlatformTransactionManager transactions, Clock clock,
+      org.springframework.beans.factory.ObjectProvider<TeammateEndpoints> teammates,
+      org.springframework.beans.factory.ObjectProvider<com.gaterook.core.connectors.TeamCopies.Access> copyAccess) {
+    this.copyAccess = copyAccess;
+    this.teammates = teammates;
     this.endpoints = endpoints;
     this.wiring = wiring;
     this.tools = tools;
@@ -90,8 +97,32 @@ public class EndpointSnapshotService {
     EndpointSnapshot current = get(endpointId).orElseThrow(() ->
         com.gaterook.connector.api.ConnectorException.unavailable("Endpoint was deleted. Nothing ran.", null));
     String reason = current.disabledReason(connection);
+    var cfg = current.connection(connection).map(EndpointSnapshot.Wired::config).orElse(null);
+    if (com.gaterook.core.connectors.TeamCopies.is(cfg)) {
+      var access = copyAccess.getIfAvailable();
+      if (access == null || !access.usable(com.gaterook.core.connectors.TeamCopies.grant(cfg))) {
+        throw com.gaterook.connector.api.ConnectorException.unavailable("The shared copy has no current lease.", null);
+      }
+    }
     if (reason != null) throw com.gaterook.connector.api.ConnectorException.unavailable(reason, null);
     return true;
+  }
+
+  public Optional<EndpointSnapshot> forCaller(String endpointId, Caller.Kind kind, String principalId) {
+    if (kind != Caller.Kind.TEAM_PEER) return get(endpointId);
+    TeammateEndpoints provider = teammates.getIfAvailable();
+    return provider == null ? Optional.empty() : provider.forGrant(principalId).filter(s -> s.id().equals(endpointId));
+  }
+
+  public boolean requirePair(String endpointId, Caller.Kind kind, String principalId, EndpointSnapshot.Pair pair)
+      throws com.gaterook.connector.api.ConnectorException {
+    if (kind == Caller.Kind.TEAM_PEER && forCaller(endpointId, kind, principalId).stream()
+        .flatMap(s -> s.onPairs().stream()).noneMatch(p -> p.toolKey().equals(pair.toolKey())
+            && p.config().id().equals(pair.config().id()) && p.config().version() == pair.config().version()
+            && p.rowVersion() == pair.rowVersion() && p.mode() == pair.mode() && p.view().equals(pair.view()))) {
+      throw com.gaterook.connector.api.ConnectorException.denied("Access to this shared tool changed. Nothing ran.");
+    }
+    return requireAvailable(endpointId, pair.connectionName());
   }
 
   public Optional<EndpointSnapshot> get(String endpointId) {

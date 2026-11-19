@@ -176,7 +176,7 @@ public class CopyTransfers implements DisposableBean {
         && store.usable(x)).orElse(null);
     TeamShareEntity share = g == null ? null : store.share(g.shareId()).orElse(null);
     Carrier c = carrier;
-    if (g == null || share == null || c == null || !accounts.active() || !undelivered(g)) {
+    if (g == null || share == null || c == null || !accounts.mayServe() || !undelivered(g)) {
       return;
     }
     // A recipient who has to confirm who they are again gets no package, and so no rotated credential (§4): it goes
@@ -271,7 +271,7 @@ public class CopyTransfers implements DisposableBean {
   }
 
   private void stillServed(TeamGrantEntity g) {
-    if (store.grant(g.id()).filter(store::usable).isEmpty() || !accounts.active()) {
+    if (store.grant(g.id()).filter(store::usable).isEmpty() || !accounts.mayServe()) {
       throw new IllegalStateException("The grant ended while its package was sent");
     }
     if (!reconfirmations.current(g, false)) {
@@ -327,7 +327,7 @@ public class CopyTransfers implements DisposableBean {
     }
     // A package stops travelling when its grant ends, is paused or the source signs out, and after five minutes.
     sending.forEach((grantId, s) -> {
-      boolean served = accounts.active() && store.grant(grantId).filter(store::usable).isPresent();
+      boolean served = accounts.mayServe() && store.grant(grantId).filter(store::usable).isPresent();
       if (!served) {
         s.close("This share has ended");
       } else if (s.age().compareTo(SENDING) > 0) {

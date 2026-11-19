@@ -62,10 +62,8 @@ public class DeviceRemoval {
           continue;
         }
         try {
-          ends.end(share, "The computer that shared this was removed from GateRook Teams");
-          if (signedIn) {
-            revocations.tell(share, null, "device-removed");
-          }
+          revocations.ending(share, null, "device-removed",
+              () -> ends.end(share, "The computer that shared this was removed from GateRook Teams"));
         } catch (RuntimeException e) {
           log.warn("Share {} wasn't ended before this computer was removed: {}", share.id(), e.toString());
         }

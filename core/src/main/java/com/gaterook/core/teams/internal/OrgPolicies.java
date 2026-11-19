@@ -119,6 +119,20 @@ public final class OrgPolicies {
     return compare(effective(base, leaves(now)), effective(base, leaves(next)));
   }
 
+  /** Signed settings of one scope, including the built-in defaults and stricter team overrides. */
+  static Map<String, JsonNode> enforced(com.gaterook.teams.protocol.OrgState state, String team) {
+    if (state.deleted() || team != null && !state.teams().containsKey(team)) {
+      return Map.of();
+    }
+    Map<String, JsonNode> base = leaves(complete(state.policy()));
+    Map<String, JsonNode> values = team == null ? base : effective(base, leaves(state.teams().get(team).policy()));
+    for (Setting setting : SETTINGS.values()) {
+      JsonNode value = values.get(setting.path());
+      if (value == null || !setting.takes(value)) return Map.of();
+    }
+    return Map.copyOf(values);
+  }
+
   /** Puts the members of {@code from} into {@code into}: objects member by member, every other value in place. */
   private static void merge(ObjectNode into, JsonNode from) {
     for (var member : from.properties()) {

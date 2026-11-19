@@ -29,7 +29,8 @@ public class GrantGate {
   }
 
   /** A grant that may act, with its share and the endpoint as its teammate sees it. */
-  public record Open(TeamGrantEntity grant, TeamShareEntity share, EndpointSnapshot endpoint) {}
+  public record Open(TeamGrantEntity grant, TeamShareEntity share, EndpointSnapshot endpoint,
+      java.util.Map<String, tools.jackson.databind.JsonNode> policy) {}
 
   /** The gate's answer: a refusal, or the grant with what a call under it needs. Exactly one of them is set. */
   public record Decision(Refusal refusal, Open open) {
@@ -39,7 +40,7 @@ public class GrantGate {
     }
   }
 
-  /** Readings before an answer is given without the guarantee: endings are rare and short. */
+  /** Attempts before telling the caller to retry a contended decision. */
   private static final int ATTEMPTS = 200;
   private static final long PAUSE_NANOS = 1_000_000;
 
@@ -49,10 +50,12 @@ public class GrantGate {
   private final GrantChanges changes;
   private final Reconfirmations reconfirmations;
   private final OrgEndings orgs;
+  private final OrgLogs logs;
   private final Clock clock;
 
   public GrantGate(ShareStore store, TeamAccounts accounts, RestrictedEndpoints endpoints, GrantChanges changes,
-      Reconfirmations reconfirmations, @org.springframework.context.annotation.Lazy OrgEndings orgs, Clock clock) {
+      Reconfirmations reconfirmations, @org.springframework.context.annotation.Lazy OrgEndings orgs, Clock clock, OrgLogs logs) {
+    this.logs = logs;
     this.orgs = orgs;
     this.reconfirmations = reconfirmations;
     this.store = store;
@@ -83,7 +86,7 @@ public class GrantGate {
         return d;
       }
     }
-    return read(grantId, call);
+    return refused(Refusal.SHARE_UNAVAILABLE);
   }
 
   /** Why a call under {@code grantId} may not run now, or empty when it may. */
@@ -97,7 +100,7 @@ public class GrantGate {
   }
 
   private Decision read(String grantId, boolean call) {
-    if (!accounts.active()) {
+    if (!accounts.mayServe()) {
       return refused(Refusal.HOST_SIGNED_OUT);
     }
     Optional<TeamGrantEntity> grant = store.grant(grantId).filter(g -> "source".equals(g.role())
@@ -123,7 +126,10 @@ public class GrantGate {
     if (!orgs.verified(share.orgId(), share.env())) {
       return refused(Refusal.ORG_UNVERIFIED);
     }
-    if (call && "ask".equals(share.access()) && !windowOpen(grant.get())) {
+    var policy = logs.policy(share.orgId(), share.teamId());
+    if (policy.isEmpty()) return refused(Refusal.ORG_UNVERIFIED);
+    if (!orgs.mayServe(share)) return refused(Refusal.SHARE_UNAVAILABLE);
+    if (call && ("ask".equals(share.access()) || "ask".equals(policy.get("remote.access." + share.env()).asString())) && !windowOpen(grant.get())) {
       return refused(Refusal.WINDOW_CLOSED);
     }
     // A teammate whose identity provider hasn't vouched for them in a while is served nothing until it does again
@@ -135,11 +141,17 @@ public class GrantGate {
     if (endpoint.isEmpty()) {
       return refused(Refusal.SHARE_UNAVAILABLE);
     }
-    return new Decision(null, new Open(grant.get(), share, endpoint.get()));
+    return new Decision(null, new Open(grant.get(), share, endpoint.get(), policy));
   }
 
   private static Decision refused(Refusal refusal) {
     return new Decision(refusal, null);
+  }
+
+  public boolean asks(TeamShareEntity share) {
+    var policy = logs.policy(share.orgId(), share.teamId());
+    var access = policy.get("remote.access." + share.env());
+    return "ask".equals(share.access()) || access == null || "ask".equals(access.asString());
   }
 
   /** Whether the host opened access for this grant of an "ask me each time" share, and it hasn't run out. */

@@ -33,16 +33,7 @@ public class FullBackupService {
 
   public synchronized byte[] snapshot(String directory) throws IOException, GeneralSecurityException {
     Path target = directory(directory).resolve("gateway.db");
-    byte[] keyset = masterKey.fullBackupSnapshot(database, target);
-    try {
-      // A restored home is a new team device: its device key and team sign-in never leave in a backup.
-      FullBackupDatabase.stripTeamDevice(target);
-    } catch (IOException | RuntimeException e) {
-      java.util.Arrays.fill(keyset, (byte) 0);
-      Files.deleteIfExists(target);
-      throw e;
-    }
-    return keyset;
+    return masterKey.fullBackupSnapshot(database, target);
   }
 
   public List<PluginFile> pluginFiles(String directory) throws IOException {

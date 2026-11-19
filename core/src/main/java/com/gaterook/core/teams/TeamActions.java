@@ -93,7 +93,7 @@ public class TeamActions {
    * @param text      the rest of the sentence "GateRook is trying to …"
    * @param confirmed what the text stands for; {@link #run} takes it back
    */
-  public record Described(String text, String confirmed) {}
+  public record Described(String text, String confirmed, String comparison) {}
 
   /**
    * The description and the facts an action will be run with. {@code facts}: what else the description stands for,
@@ -142,7 +142,7 @@ public class TeamActions {
    */
   public Described describe(Action a) {
     Prepared p = prepare(a);
-    return new Described(p.text(), digest(a, p));
+    return new Described(p.text(), digest(a, p), p.facts() == null ? null : p.facts().path("comparison").asString(null));
   }
 
   /**
@@ -158,7 +158,7 @@ public class TeamActions {
           + "again, then confirm.");
     }
     return switch (a.kind()) {
-      case "approve-request" -> shares.approve(a.share(), a.request(), p.device(), p.address());
+      case "approve-request" -> shares.approve(a.share(), a.request(), p.device(), p.address(), p.facts().get("head").asString());
       case "open-window" -> shares.allowWindow(a.grant(), WINDOWS.get(a.duration()));
       case "resume-share" -> shares.resume(a.share());
       case "share-settings" -> shares.update(a.share(), a.approvals(), a.access(), a.updates());
@@ -229,6 +229,7 @@ public class TeamActions {
     check(a);
     return switch (a.kind()) {
       case "approve-request" -> {
+        String head = shares.approvalHead(a.share());
         Shares.Request r = shares.requestToApprove(a.share(), a.request());
         if (r.problem() != null) {
           throw ProblemException.conflict("Can't approve", r.problem());
@@ -246,9 +247,12 @@ public class TeamActions {
         if (r.joinsTeam() != null) {
           notes.add("joins the team " + quoted(r.joinsTeam()));
         }
+        ObjectNode facts = TeamsJson.object().put("head", head);
+        if (shares.compareCode(s, r)) facts.put("comparison", "confirm that the code " + r.securityCode()
+            + " matches the code compared with " + label(r.email()));
         yield new Prepared("share " + quoted(s.title()) + " with " + label(r.email())
             + (notes.isEmpty() ? "" : ", who " + String.join(" and ", notes)) + ": "
-            + terms(s, shares.leaseDays(s.id())), r.device(), r.email(), null, null, List.of());
+            + terms(s, shares.leaseDays(s.id())), r.device(), r.email(), null, null, List.of(), facts, null);
       }
       case "open-window" -> {
         Shares.Share s = shareOfGrant(a.grant());

@@ -4,6 +4,7 @@ import com.gaterook.core.connections.ConnectionChanged;
 import com.gaterook.core.endpoints.EndpointChanged;
 import com.gaterook.core.secrets.SecretVersionChanged;
 import com.gaterook.core.teams.internal.persistence.TeamShareEntity;
+import java.util.Optional;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.concurrent.Executors;
@@ -153,7 +154,18 @@ public class CopyVersions implements DisposableBean {
     }
   }
 
-  private void look(TeamShareEntity s) {
+  /** Only return bytes belonging to the published revision, including immediately after an endpoint change. */
+  public synchronized Optional<Catalogs.Catalog> published(TeamShareEntity share) {
+    TeamShareEntity current = store.share(share.id()).orElse(null);
+    if (current == null) return Optional.empty();
+    var catalog = catalogs.current(current, current.shareVersion());
+    if (catalog.isPresent() && catalog.get().hash().equals(current.catalogHash())) return catalog;
+    look(current);
+    return store.share(share.id()).flatMap(s -> catalogs.current(s, s.shareVersion())
+        .filter(c -> c.hash().equals(s.catalogHash())));
+  }
+
+  private synchronized void look(TeamShareEntity s) {
     if ("revoked".equals(s.state()) || !clock.instant().isBefore(s.expiresAt())) {
       return;
     }

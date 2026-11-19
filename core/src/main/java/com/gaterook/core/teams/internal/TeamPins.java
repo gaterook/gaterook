@@ -100,15 +100,14 @@ public class TeamPins {
       if (!pin.accountKey().equals(v.identity().accountKey())) {
         throw new ProtocolException("wrong-account", "This device belongs to another account");
       }
-      if (store && iat.isAfter(pin.tokenIat())) {
-        pin.reconfirmed(v.hash(), iat);
-        save(pin);
-      }
+      if (store) updateEvidence(pin, v);
       return new Pinned(v.deviceId(), v.deviceKey(), v.identity(), false, v.hash());
     }
     if (store) {
-      save(new TeamPinEntity(v.deviceId(), v.identity().accountKey(),
-          TeamsJson.MAPPER.writeValueAsString(EcKeys.jwk(v.deviceKey())), v.hash(), iat, now));
+      TeamPinEntity pin = new TeamPinEntity(v.deviceId(), v.identity().accountKey(),
+          TeamsJson.MAPPER.writeValueAsString(EcKeys.jwk(v.deviceKey())), v.hash(), iat, now);
+      recordAddresses(pin, v.identity());
+      save(pin);
     }
     return new Pinned(v.deviceId(), v.deviceKey(), v.identity(), true, v.hash());
   }
@@ -135,15 +134,46 @@ public class TeamPins {
           || !acceptable.test(v.identity())) {
         return false;
       }
-      TeamPinEntity pin = existing.get();
-      Instant iat = v.identity().issuedAt().truncatedTo(ChronoUnit.SECONDS);
-      if (!iat.isAfter(pin.tokenIat())) {
-        return false;
-      }
-      pin.reconfirmed(v.hash(), iat);
-      save(pin);
-      return true;
+      return updateEvidence(existing.get(), v);
     }
+  }
+
+  private boolean updateEvidence(TeamPinEntity pin, DeviceCertificates.Verified v) {
+    boolean newer = v.identity().issuedAt().isAfter(pin.tokenIat());
+    boolean changed = recordAddresses(pin, v.identity());
+    if (newer) pin.reconfirmed(v.hash(), v.identity().issuedAt().truncatedTo(ChronoUnit.SECONDS));
+    if (newer || changed) save(pin);
+    return newer || changed;
+  }
+
+  private boolean recordAddresses(TeamPinEntity pin, VerifiedIdentity identity) {
+    ObjectNode evidence = pin.addressEvidence() == null ? TeamsJson.object()
+        : (ObjectNode) TeamsJson.MAPPER.readTree(pin.addressEvidence());
+    long oldest = clock.instant().minus(30, ChronoUnit.DAYS).getEpochSecond();
+    evidence.removeIf(value -> value.asLong() < oldest);
+    for (String address : new String[] {identity.email(), identity.username()}) {
+      if (address == null || !identity.vouchesFor(address)) continue;
+      String key = com.gaterook.teams.protocol.Addresses.normalize(address);
+      long issued = identity.issuedAt().getEpochSecond();
+      if (issued >= oldest && issued > evidence.path(key).asLong(0)) evidence.put(key, issued);
+    }
+    String json = TeamsJson.MAPPER.writeValueAsString(evidence);
+    if (json.equals(pin.addressEvidence())) return false;
+    pin.addressEvidence(json);
+    return true;
+  }
+
+  public Optional<Instant> confirmedAt(String device, String account, String address) {
+    if (address == null) return Optional.empty();
+    String normalized = com.gaterook.teams.protocol.Addresses.normalize(address);
+    return repository.findById(device).filter(p -> TeamPinEntity.PINNED.equals(p.state())
+        && account.equals(p.accountKey())).filter(this::verified).map(TeamPinEntity::addressEvidence)
+        .map(TeamsJson.MAPPER::readTree).map(e -> e.get(normalized)).map(e -> Instant.ofEpochSecond(e.asLong()));
+  }
+
+  /** A recorded pin must pass its own checks. Only unknown devices can use an organization attestation. */
+  public boolean recorded(String deviceId) {
+    return repository.existsById(deviceId);
   }
 
   /** The pinned key of {@code deviceId}, when it is pinned, not revoked and its row verifies. */
@@ -222,6 +252,7 @@ public class TeamPins {
     f.put("publicJwk", p.publicJwk());
     f.put("state", p.state());
     f.put("certificateHash", p.certificateHash());
+    if (p.addressEvidence() != null) f.put("addressEvidence", p.addressEvidence());
     f.put("tokenIat", p.tokenIat().getEpochSecond());
     f.put("firstVerifiedAt", p.firstVerifiedAt().getEpochSecond());
     f.put("reconfirmedAt", p.reconfirmedAt() == null ? null : p.reconfirmedAt().getEpochSecond());
