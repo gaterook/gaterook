@@ -2455,6 +2455,13 @@ describe('organizations as signed histories', () => {
     expect(policyLines(el)).toContain('Sharing: Off: nobody makes a new share');
     expect(policyLines(el)).toContain('People outside Acme: Not allowed');
     expect(flat(changed.querySelector('.gw-text-caption'))).toBe('Changed Oct 20 by Alex Morgan.');
+
+    // A change of today says so in the sentence's own case.
+    fixture.destroy();
+    document.body.innerHTML = '';
+    world.history = [{ seq: 5, at: '2026-10-22T11:58:00Z', op: 'policy.set', signedBy: [me.email], fields: { version: 4, policy: {} } }];
+    el = await render();
+    expect(flat(people(el).querySelector('[aria-labelledby="tm-policy-title"] .gw-text-caption'))).toBe('Changed today by Alex Morgan.');
   });
 
   it('nobody but an admin sees the policy, and an admin on a computer that signs nothing can’t open the editor', async () => {

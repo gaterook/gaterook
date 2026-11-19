@@ -1064,7 +1064,7 @@
                       }
                     </dl>
                     @if (policySetBy(); as last) {
-                      <p class="gw-text-caption gw-fg-muted">Changed <time [attr.datetime]="time.iso(last.at)" [attr.title]="time.absolute(last.at, false)">{{ time.date(last.at) }}</time> by {{ last.by }}.</p>
+                      <p class="gw-text-caption gw-fg-muted">Changed <time [attr.datetime]="time.iso(last.at)" [attr.title]="time.absolute(last.at, false)">{{ policyWhen(last.at) }}</time> by {{ last.by }}.</p>
                     } @else if (historyRead()) {
                       <p class="gw-text-caption gw-fg-muted">GateRook's defaults: nobody changed them yet.</p>
                     }

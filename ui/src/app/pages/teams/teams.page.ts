@@ -2551,6 +2551,12 @@ export class TeamsPage {
     this.policyDialog()?.openAfterRender(opener);
   }
 
+  /** When the policy was changed, in the middle of a sentence: "today", or the date. */
+  protected policyWhen(at: string): string {
+    const date = this.time.date(at);
+    return date === 'Today' ? 'today' : date;
+  }
+
   /** A row's name in the editor: "People outside Acme" for the open organization. */
   protected policyRowLabel(row: PolicyRow): string {
     return rowLabel(row, this.open()?.name);
