@@ -234,7 +234,6 @@ public class DeviceRemoval {
 
   static AdminOf adminOf(String org, OrgState s, String device, String name, String here) {
     String o = s.name();
-    String it = name;
     boolean fromHere = here != null && s.roots().containsKey(here);
     String owner = s.roots().get(device).account().key();
     long others = s.roots().values().stream().filter(r -> !r.recovery() && !r.id().equals(device)).count();
@@ -242,7 +241,7 @@ public class DeviceRemoval {
         && !r.id().equals(here) && r.account().key().equals(owner)).count();
     long otherAdmins = s.roots().values().stream().filter(r -> !r.recovery() && !r.account().key().equals(owner))
         .count();
-    String lead = it + " is one of the computers that sign for you as an admin of " + o + ". GateRook doesn't remove "
+    String lead = name + " is one of the computers that sign for you as an admin of " + o + ". GateRook doesn't remove "
         + "an admin computer: " + o + " would still let it sign.";
     String words;
     if (fromHere) {
@@ -255,11 +254,11 @@ public class DeviceRemoval {
       words = lead + " Ask another admin of " + o + " to take it out of the admins under People › Company key, "
           + "then remove it here.";
     } else if (s.recovery().isPresent()) {
-      words = it + " is the only computer that signs as an admin of " + o + ". Recover admin access on this "
-          + "computer with " + o + "'s recovery code (People › Recover admin access), take " + it + " out of "
+      words = name + " is the only computer that signs as an admin of " + o + ". Recover admin access on this "
+          + "computer with " + o + "'s recovery code (People › Recover admin access), take " + name + " out of "
           + o + "'s admins, then remove it here.";
     } else {
-      words = it + " is the only computer that signs as an admin of " + o + ", and " + o + " has no recovery code: "
+      words = name + " is the only computer that signs as an admin of " + o + ", and " + o + " has no recovery code: "
           + "nothing could change " + o + "'s admins without it. Keep it, or delete " + o + " on it first.";
     }
     int k = Math.max(1, Math.min(s.k(), s.roots().size() - 1));
