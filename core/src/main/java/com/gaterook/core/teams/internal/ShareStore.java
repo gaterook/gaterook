@@ -129,6 +129,13 @@ public class ShareStore {
     return true;
   }
 
+  void discardRefusedOffer(String shareId) {
+    if (grantsOf(shareId).isEmpty()) {
+      shares.deleteById(shareId);
+      offeredBy.remove(shareId);
+    }
+  }
+
   /** The id of the device whose key signed the share's offer, or {@code null} when the offer can't be read. */
   public String offeredBy(TeamShareEntity s) {
     String known = offeredBy.get(s.id());

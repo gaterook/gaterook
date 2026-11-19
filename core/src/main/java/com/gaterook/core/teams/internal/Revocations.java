@@ -44,6 +44,8 @@ public class Revocations implements DisposableBean {
   }
 
   public void offer(TeamShareEntity share, Statements.Statement statement) {
+    // An invitation needs the service. Queue only once this device has established a live authenticated session.
+    accounts.call("GET", "/v1/orgs", null);
     writes.run(() -> {
       store.save(share);
       enqueue(share.id(), statement);
@@ -113,10 +115,7 @@ public class Revocations implements DisposableBean {
     } catch (TeamServiceClient.Failure e) {
       if (permanent(e)) {
         writes.run(() -> {
-          store.share(shareId).ifPresent(row -> {
-            row.state("revoked");
-            store.save(row);
-          });
+          store.discardRefusedOffer(shareId);
           delivered(id);
         });
       }

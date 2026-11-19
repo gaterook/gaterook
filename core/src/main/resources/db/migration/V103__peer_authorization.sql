@@ -4,12 +4,12 @@ ALTER TABLE team_pin ADD COLUMN address_evidence TEXT;
 CREATE TABLE team_peer_usage (
     org_id TEXT NOT NULL,
     account_key TEXT NOT NULL,
-    second INTEGER NOT NULL,
+    bucket_ms INTEGER NOT NULL,
     calls INTEGER NOT NULL,
     bytes INTEGER NOT NULL,
-    PRIMARY KEY (org_id, account_key, second)
+    PRIMARY KEY (org_id, account_key, bucket_ms)
 );
-CREATE INDEX idx_team_peer_usage_expiry ON team_peer_usage(second);
+CREATE INDEX idx_team_peer_usage_expiry ON team_peer_usage(bucket_ms);
 
 -- Retried as the signing device. The service deduplicates by signed statement identity.
 CREATE TABLE team_pending_statement (

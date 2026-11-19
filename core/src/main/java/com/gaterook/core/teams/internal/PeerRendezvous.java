@@ -90,6 +90,9 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     final java.util.concurrent.atomic.AtomicInteger signals = new java.util.concurrent.atomic.AtomicInteger();
     /** Why the other side, or the service, declined it before its channel opened; {@code null} while it didn't. */
     volatile String declinedBecause;
+    volatile String org;
+    volatile String team;
+    volatile String route;
 
     Pending(String session, String grant, String peerDevice, boolean initiator, boolean host, Instant expiresAt) {
       this.session = session;
@@ -369,6 +372,12 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       public void open(String localDtls, String remoteDtls, boolean relayed, PeerLink link) {
         // The session that runs over the link takes its closing from here on. A path through the relay lasts as
         // long as the rendezvous' credentials: whoever uses the channel replaces it before then.
+        if (!routeAllowed(p) || "relay-only".equals(p.route) && !relayed || "direct-only".equals(p.route) && relayed) {
+          p.opened.completeExceptionally(new IllegalStateException("The selected path violates the signed transport policy"));
+          link.close("The selected path violates the signed transport policy");
+          pending.remove(p.session);
+          return;
+        }
         open.put(p.session, new Open(p.session, p.grant, p.initiator, p.host, relayed, clock.instant()));
         if (!p.opened.complete(new Channel(p.session, new Watched(link, p.session), localDtls, remoteDtls,
             relayed ? p.expiresAt : null))) {
@@ -440,11 +449,28 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     }
   }
 
+  private boolean routeAllowed(Pending p) {
+    JsonNode policy = logs.policy(p.org, p.team).get("transport.relay");
+    return policy != null && java.util.Set.of("auto", "direct-only", "relay-only").contains(p.route)
+        && ("auto".equals(policy.asString()) || policy.asString().equals(p.route));
+  }
+
+  @org.springframework.context.event.EventListener
+  public void policyChanged(OrgLogs.Changed change) {
+    for (Pending p : pending.values()) {
+      if (p.route != null && change.org().equals(p.org) && !routeAllowed(p)) {
+        p.opened.completeExceptionally(new IllegalStateException("The transport policy changed"));
+        transport.close(p.session, "The transport policy changed");
+      }
+    }
+  }
+
   private void openTransport(Pending pending, TeamGrantEntity grant, JsonNode rendezvous, boolean initiator) {
-    JsonNode signed = logs.policy(grant.orgId(), CopyLeases.team(grant)).get("transport.relay");
+    pending.org = grant.orgId();
+    pending.team = CopyLeases.team(grant);
     String reported = rendezvous.path("transport").asString("");
-    if (signed == null || !java.util.Set.of("auto", "direct-only", "relay-only").contains(reported)
-        || (!"auto".equals(signed.asString()) && !signed.asString().equals(reported))) {
+    pending.route = reported;
+    if (!routeAllowed(pending)) {
       throw new IllegalStateException("The rendezvous disagrees with the signed transport policy");
     }
     ArrayNode servers = iceServers(rendezvous.path("iceServers"));

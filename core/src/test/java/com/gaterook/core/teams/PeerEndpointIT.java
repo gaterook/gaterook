@@ -473,7 +473,7 @@ class PeerEndpointIT {
       assertThat(bob.jdbc().queryForObject("select share_version from team_catalog", Long.class)).isEqualTo(2);
 
       // A catalog edited in this computer's own database brings no tool.
-      bob.jdbc().update("update team_catalog set body = ?", newer.replace("Runs a read", "Runs anything")
+      bob.jdbc().update("update team_catalog set body = ?", (newer + " ")
           .getBytes(java.nio.charset.StandardCharsets.UTF_8));
       TeamFixtures.emptyEndpoint(bob, "my-dev");
       sessions.carrier((g, timeout) -> {

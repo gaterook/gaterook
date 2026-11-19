@@ -1,6 +1,5 @@
 package com.gaterook.core.teams.internal;
 
-import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.mcp.McpGateway;
 import com.gaterook.core.platform.Caller;
 import com.gaterook.core.platform.EventBus;
@@ -35,8 +34,7 @@ import tools.jackson.databind.node.ObjectNode;
 @Component
 public class PeerIngress {
 
-  /** Calls a minute and calls at once per grant (docs/teams.md §7; team policy may lower them later). */
-  static final int CALLS_PER_MINUTE = 60;
+  /** Default parallelism for a receiving connector. The host enforces its signed concurrency limit separately. */
   static final int CONCURRENT_CALLS = 4;
   /** Messages of any kind a minute per grant: listing tools and fetching the catalog cost the host work too. */
   static final int MESSAGES_PER_MINUTE = 240;

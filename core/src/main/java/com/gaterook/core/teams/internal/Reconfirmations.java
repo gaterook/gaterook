@@ -60,9 +60,10 @@ public class Reconfirmations implements DisposableBean {
   private final ReceivedGrants grants;
   private final RemoteSessions sessions;
   private final Clock clock;
-  private final Map<String, Instant> asked = new ConcurrentHashMap<>();
+  private record Evidence(String device, String address) {}
+  private final Map<Evidence, Instant> asked = new ConcurrentHashMap<>();
   /** Devices whose confirmations are being read off a caller's thread. */
-  private final Set<String> askingFor = ConcurrentHashMap.newKeySet();
+  private final Set<Evidence> askingFor = ConcurrentHashMap.newKeySet();
   private volatile Own own;
   /** Rises whenever this device confirmed again: a due date worked out before that is not kept. */
   private final AtomicLong generation = new AtomicLong();
@@ -126,8 +127,9 @@ public class Reconfirmations implements DisposableBean {
   /** Reads a device's confirmations off the caller's thread: one read at a time per device, at most every 5 min. */
   private void askSoon(TeamGrantEntity grant, int days) {
     String device = grant.counterpartDevice();
-    Instant last = asked.get(device);
-    if (last != null && clock.instant().isBefore(last.plus(ASK_EVERY)) || !askingFor.add(device)) {
+    Evidence evidence = new Evidence(device, grant.counterpartEmail());
+    Instant last = asked.get(evidence);
+    if (last != null && clock.instant().isBefore(last.plus(ASK_EVERY)) || !askingFor.add(evidence)) {
       return;
     }
     try {
@@ -135,11 +137,11 @@ public class Reconfirmations implements DisposableBean {
         try {
           ask(grant, days, false);
         } finally {
-          askingFor.remove(device);
+          askingFor.remove(evidence);
         }
       });
     } catch (RejectedExecutionException e) {
-      askingFor.remove(device);
+      askingFor.remove(evidence);
     }
   }
 
@@ -149,12 +151,13 @@ public class Reconfirmations implements DisposableBean {
    */
   private void ask(TeamGrantEntity grant, int days, boolean force) {
     String device = grant.counterpartDevice();
-    Instant last = asked.get(device);
+    Evidence evidence = new Evidence(device, grant.counterpartEmail());
+    Instant last = asked.get(evidence);
     Instant now = clock.instant();
     if (!force && last != null && now.isBefore(last.plus(ASK_EVERY)) || !accounts.active()) {
       return;
     }
-    asked.put(device, now);
+    asked.put(evidence, now);
     if (pins.key(device).isEmpty()) {
       // Only a device this home pinned moves on: a removed one is asked about no more.
       return;
@@ -202,7 +205,7 @@ public class Reconfirmations implements DisposableBean {
 
   /** What was said about a device is read again the next time it is checked. */
   public void forget(String device) {
-    asked.remove(device);
+    asked.keySet().removeIf(key -> device.equals(key.device()));
   }
 
   // ── The recipient ──────────────────────────────────────────────────────────────────────────────────────────

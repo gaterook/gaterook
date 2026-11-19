@@ -315,6 +315,11 @@ public class ToolCallHandler {
     }
     ToolResult result = answers.withTemporaryBypassNotice(outcome.result(), r.snapshot().id(),
         auditCall.toolKey(), request.cfg().id(), r.caller().kind());
+    if (!outcome.ok() && outcome.errorKind() == ConnectorException.Kind.RESOURCE_UNAVAILABLE
+        && com.gaterook.core.connectors.PeerEndpoints.is(request.cfg().type())) {
+      var gone = departed(r, r.env().params().path("name").asString(), null);
+      if (gone.isPresent()) result = ToolResult.error(gone.get());
+    }
     return ResultWriter.callToolResult(r.env(), result, request.callId(), r.span().traceId(), extraMeta);
   }
 
