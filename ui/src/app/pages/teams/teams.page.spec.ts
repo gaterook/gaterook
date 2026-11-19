@@ -716,6 +716,36 @@ describe('TeamsPage', () => {
     expect(toasts()).toEqual(['“dev” is shared | autoluxury@gmail.com is invited to pbtest as well, and gets an email. When they ask from their GateRook, you approve them here.']);
   });
 
+  it('the people a share invites take the role chosen for them: the line says it, and the invitation carries it', async () => {
+    world.orgs = [org({
+      members: [person(me, 'admin')], memberCount: 1,
+      teams: [{ id: PLATFORM, org: ACME, name: 'Platform', role: 'member', access: 'admin', members: [{ person: me, role: 'member' }] }],
+    })];
+    const el = await render();
+    const dialog = await sharing(el, 'dev', 'dana@acme.example');
+    choose(dialog, '#tm-share-team', PLATFORM);
+    await settle();
+    const role = dialog.querySelector<HTMLSelectElement>('#tm-share-role')!;
+    expect(role.value).toBe('client');
+    expect(dialog.querySelector('label[for="tm-share-role"]')?.textContent).toBe('Their role in Acme');
+    choose(dialog, '#tm-share-role', 'host');
+    await settle();
+    expect(flatText(dialog.querySelector('#tm-share-joining'))).toBe('dana@acme.example isn’t in Acme yet: sharing invites them to Acme as a host of Platform.');
+    expect(dialog.querySelector('#tm-share-role-hint')?.textContent).toContain('asked to host Platform');
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['dana@acme.example'], team: PLATFORM, role: 'host' } }]);
+    expect(created).toHaveLength(1);
+  });
+
+  it('nobody new to invite, no role to choose: members keep the roles they have', async () => {
+    world.orgs = [org({ members: [person(me, 'admin'), person(sam)], memberCount: 2 })];
+    const el = await render();
+    const dialog = await sharing(el, 'dev', 'sam@acme.example');
+    expect(dialog.querySelector('#tm-share-role')).toBeNull();
+    expect(dialog.querySelector('#tm-share-joining')).toBeNull();
+  });
+
   it('several people at once, for a team: one line naming them, one prompt, and they join the team with it', async () => {
     world.orgs = [org({
       members: [person(me, 'admin'), person(sam)], memberCount: 2,
@@ -1399,10 +1429,13 @@ describe('copies', () => {
     expect(toasts.at(-1)?.body).toBe('A sealed copy goes to their GateRook and runs there. Revoking their access under Shared deletes it there.');
   });
 
-  it('invitations say that people join as clients: an invitation in the history names no role', async () => {
+  it('Invite people asks for the role they take once they join, a client unless the admin says otherwise', async () => {
     const el = await render();
-    expect(el.querySelector('#tm-invite-role')).toBeNull();
-    expect(el.querySelector('#tm-invite-hint')?.textContent).toContain('They join as clients.');
+    const role = el.querySelector<HTMLSelectElement>('#tm-invite-role')!;
+    expect(role.value).toBe('client');
+    expect(Array.from(role.options).map((o) => o.value)).toEqual(['client', 'host', 'admin']);
+    expect(el.querySelector('#tm-invite-role-hint')?.textContent).toBe('Clients use shared endpoints through a host and never hold credentials.');
+    expect(el.querySelector('#tm-invite-hint')?.textContent).not.toContain('They join as clients.');
   });
 
   it('a member’s role and their host status stand stacked in one cell', async () => {
@@ -1927,6 +1960,44 @@ describe('organizations as signed histories', () => {
     expect(calls).toEqual([]);
     expect(dialog.open).toBe(false);
     expect(toasts()).toEqual(['Invitations sent | They accept in their GateRook after signing in. An admin’s computer then lets them in by itself.']);
+  });
+
+  it('a role named with an invitation goes with the confirmed action, and its hint says when it is given', async () => {
+    rolesWorld();
+    const el = await render();
+    button(el.querySelector('[aria-labelledby="tm-members-title"]') as HTMLElement, 'Invite people').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-invite')!;
+    type(dialog, '#tm-invite-people', 'dana@acme.example');
+    choose(dialog, '#tm-invite-team', PLATFORM);
+    choose(dialog, '#tm-invite-role', 'host');
+    await settle();
+    expect(dialog.querySelector('#tm-invite-role option[value="host"]')?.textContent).toBe('Host: holds what admins give and serves Platform\'s clients');
+    expect(dialog.querySelector('#tm-invite-role-hint')?.textContent).toBe('Once they join, the computer they join from is asked to host Platform, and they accept on it. It then holds what admins give and serves it to clients.');
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['dana@acme.example'], team: PLATFORM, role: 'host' } }]);
+
+    // An admin, for the whole organization; the next opening starts from a client again.
+    button(el.querySelector('[aria-labelledby="tm-members-title"]') as HTMLElement, 'Invite people').click();
+    await settle();
+    expect(dialog.querySelector<HTMLSelectElement>('#tm-invite-role')!.value).toBe('client');
+    type(dialog, '#tm-invite-people', 'eve@acme.example');
+    choose(dialog, '#tm-invite-role', 'admin');
+    await settle();
+    expect(dialog.querySelector('#tm-invite-role-hint')?.textContent).toBe('Once they join, the computer they join from signs for Acme as an admin\'s.');
+    submit(dialog);
+    await settle();
+    expect(actions[1]).toEqual({ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['eve@acme.example'], role: 'admin' } });
+  });
+
+  it('an invitation with a role says, under Members, what they join as', async () => {
+    world.orgs = [org({ memberCount: 2, invitations: [
+      { id: 'invite-op-1', address: 'dana@acme.example', external: false, team: null, until: '2026-11-05T12:30:00Z', invitedBy: me.email, role: 'host' },
+    ] })];
+    const el = await render();
+    const row = Array.from(el.querySelectorAll('[aria-labelledby="tm-members-title"] tbody tr')).find((r) => r.textContent?.includes('dana@acme.example'))!;
+    expect(row.querySelector('td')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Joins as a host · By you · until Nov 5');
   });
 
   it('saying no to the prompt leaves the invitation as it was typed', async () => {

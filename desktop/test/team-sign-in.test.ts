@@ -96,6 +96,15 @@ test('an organization’s action keeps the shapes of its kind and nothing else',
     null);
   assert.equal(teamAction({ kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['a@b.example'],
     team: 'tm_../x' } }), null);
+  // The role the invited take once they join: a host or an admin, and nothing else; without one, clients.
+  for (const role of ['host', 'admin']) {
+    assert.deepEqual(teamAction({ kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['a@b.example'],
+      team: TEAM, role } }), { kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['a@b.example'], team: TEAM, role } });
+  }
+  assert.equal(teamAction({ kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['a@b.example'],
+    role: 'owner' } }), null, 'no other role');
+  assert.deepEqual(teamAction({ kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['a@b.example'],
+    role: null } }), { kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['a@b.example'] } });
   assert.deepEqual(teamAction({ kind: 'org-admit', org: ORG, request: 'jr_abcdef012345', change: { what: 'join' } }),
     { kind: 'org-admit', org: ORG, request: 'jr_abcdef012345', change: { what: 'join' } });
   assert.equal(teamAction({ kind: 'org-admit', org: ORG, request: 'req_abc123def456', change: { what: 'join' } }),

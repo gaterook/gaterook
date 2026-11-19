@@ -221,7 +221,8 @@ const NOOP = (): void => undefined;
  * person typed for the action itself (a new organization's name, addresses to invite, a recovery code).
  * `approve-request` names a share and a request; `open-window` a grant and how long; `resume-share` a share;
  * `share-settings` a share and the settings to change; `share-new-tools` a share. In an organization: `org-create`
- * makes one; `org-admit` invites addresses or admits somebody who asked to join; `org-host` makes a member's computer
+ * makes one; `org-admit` invites addresses (with the role they take once they join, a host or an admin, which this
+ * computer gives then) or admits somebody who asked to join; `org-host` makes a member's computer
  * a host or relay; `accept-host` takes that role on this computer; `org-root` changes who administers (make or
  * unmake an admin, the number of admins a change needs, the recovery code, deleting the organization, signing
  * another admin's proposal); `org-recovery` recovers admin access with the recovery code; `org-widen` lets more
@@ -238,7 +239,8 @@ export type TeamAction =
   | { readonly kind: 'org-create';
       readonly change: { readonly name: string; readonly orgKind: 'company' | 'group'; readonly recovery: boolean } }
   | { readonly kind: 'org-admit'; readonly org: string;
-      readonly change: { readonly what: 'invite'; readonly addresses: readonly string[]; readonly team?: string } }
+      readonly change: { readonly what: 'invite'; readonly addresses: readonly string[]; readonly team?: string;
+        readonly role?: 'host' | 'admin' } }
   | { readonly kind: 'org-admit'; readonly org: string; readonly request: string;
       readonly change: { readonly what: 'join' } }
   | { readonly kind: 'org-admit'; readonly org: string;
