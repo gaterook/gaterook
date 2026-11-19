@@ -1292,9 +1292,16 @@ public class Organizations {
 
   // ── Policy, history and audit ────────────────────────────────────────────────────────────────────────────────
 
-  /** The organization's policy as the Team Service keeps it (docs/teams.md §6). */
+  /**
+   * The organization's policy as the history this computer verified holds it (docs/teams.md §6): every setting, at
+   * the specification's default where the history states none, with the {@code version} the history gives it. Sent
+   * back with that version, a change is refused when the policy changed meanwhile.
+   */
   public JsonNode policy(String org) {
-    return Teams.service(() -> accounts.call("GET", "/v1/orgs/" + Teams.segment(org) + "/policy", null));
+    OrgState s = state(org);
+    ObjectNode out = OrgPolicies.complete(s.policy());
+    out.put("version", s.policyVersion());
+    return out;
   }
 
   /**
@@ -1332,17 +1339,23 @@ public class Organizations {
 
   /**
    * The policy {@code policy} would set, an organization's or with {@code team} a team's overrides, against the one
-   * in force in the history this computer verified now: the version it gets and the settings it loosens.
+   * in force in the history this computer verified now: the version it gets and the settings it loosens. A
+   * {@code version} member names the version it was made from, as {@link #policy} answered it: when the history moved
+   * past that one meanwhile, nothing is set over another admin's change.
    *
    * @throws ProblemException 422 when it isn't a policy: an object at most {@value OrgText#MAX_POLICY_DEPTH} levels
-   *                          deep, of whole numbers, text, switches and further objects
+   *                          deep, of whole numbers, text, switches and further objects; 409 when the policy changed
+   *                          after the version it names
    */
   PolicyChange policyChange(String org, String team, JsonNode policy) {
     if (policy == null || !policy.isObject()) {
       throw ProblemException.unprocessable("Policy needed", "Send the whole policy.", "/policy");
     }
     ObjectNode body = ((ObjectNode) policy).deepCopy();
-    body.remove("version");
+    JsonNode madeFrom = body.remove("version");
+    if (madeFrom != null && !(madeFrom.isIntegralNumber() && madeFrom.canConvertToInt())) {
+      throw ProblemException.unprocessable("Not a policy", "The version is a whole number.", "/version");
+    }
     try {
       Jcs.bytes(body);
     } catch (ProtocolException e) {
@@ -1355,14 +1368,24 @@ public class Organizations {
     }
     OrgState s = state(org);
     if (team == null) {
+      changedSince(madeFrom, s.policyVersion(), s.name(), null);
       return new PolicyChange(null, null, body, s.policyVersion() + 1, OrgPolicies.organization(s.policy(), body));
     }
     OrgState.Team t = s.teams().get(Teams.segment(team));
     if (t == null) {
       throw ProblemException.notFound("No such team", "The organization has no such team.");
     }
+    changedSince(madeFrom, t.policyVersion(), s.name(), t.name());
     return new PolicyChange(t.id(), t.name(), body, t.policyVersion() + 1, OrgPolicies.team(s.policy(), t.policy(),
         body));
+  }
+
+  /** Refuses a policy made from {@code madeFrom} when the history holds a later version of it by now. */
+  private static void changedSince(JsonNode madeFrom, int now, String org, String team) {
+    if (madeFrom != null && madeFrom.intValue() != now) {
+      throw ProblemException.conflict("Changed meanwhile", "The policy of " + (team == null ? org : "the team "
+          + team + " in " + org) + " changed since you opened it. Look at it again, then make your change.");
+    }
   }
 
   /**

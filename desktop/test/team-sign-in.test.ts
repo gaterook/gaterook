@@ -155,6 +155,29 @@ test('an organization’s widening keeps the shape of its change and nothing els
   assert.equal(teamAction({ kind: 'org-widen', org: ORG }), null);
 });
 
+test('the Teams page’s policy editor sends a whole policy with its version, which main passes on as it is', () => {
+  const env = <T>(dev: T, stage: T, prod: T) => ({ dev, stage, prod });
+  // Every setting of the specification's policy, as the core answers it and the editor sends it back.
+  const whole = {
+    sharing: { enabled: true, external: env('allowed', 'allowed', 'not-allowed') },
+    modes: { remote: env('allowed', 'allowed', 'allowed'), copy: env('allowed', 'allowed', 'allowed') },
+    remote: { access: env('anytime', 'anytime', 'ask'), limits: { callsPerMinute: 60, concurrent: 4, bytesPerHour: 67_108_864 } },
+    lease: { days: { dev: { default: 7, max: 30 }, stage: { default: 7, max: 30 }, prod: { default: 1, max: 3 } } },
+    verification: { code: env('never', 'never', 'new-devices') },
+    reconfirm: { days: env(30, 30, 7) },
+    copy: { requireProtection: true }, recipient: { showSettings: false }, transport: { relay: 'direct-only' },
+    invite: { members: true }, join: { auto: false },
+    share: { maxDays: env(365, 365, 120) },
+    updates: { widen: env('auto', 'auto', 'confirm') },
+    proxies: { relay: 'not-allowed', serve: env('allowed', 'allowed', 'not-allowed') },
+    version: 7,
+  };
+  assert.deepEqual(policyOf(whole), whole);
+  assert.deepEqual(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'policy', policy: whole } }),
+    { kind: 'org-widen', org: ORG, change: { what: 'policy', policy: whole } });
+  assert.equal(policyOf({ ...whole, version: 7.5 }), null, 'a version is a whole number');
+});
+
 test('a policy is rebuilt from settings of the forms a policy has, and nothing else', () => {
   const nested = { a: { b: { c: { d: { e: { f: { g: { h: true } } } } } } } };
   assert.deepEqual(policyOf(nested), nested, 'eight levels, the policy itself counted');

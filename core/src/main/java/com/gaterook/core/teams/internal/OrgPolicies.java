@@ -2,6 +2,7 @@ package com.gaterook.core.teams.internal;
 
 import com.gaterook.teams.protocol.Jcs;
 import com.gaterook.teams.protocol.ProtocolException;
+import com.gaterook.teams.protocol.TeamsJson;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -10,17 +11,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Whether a change of an organization's policy, or of a team's, loosens it (docs/teams.md §6): such a change is a
  * confirmed action, while one that keeps every setting as strict or makes it stricter is the page's.
  *
- * <p>A policy is compared with the one in force setting by setting, each by the order of its values that the Team
- * Service applies when it takes a team's policy, which may only be stricter than its organization's: a lower number,
- * a choice further along its list, a switch on its stricter side. Whatever can't be shown to be as strict as before
- * counts as looser: a setting removed, a value of a kind its setting doesn't take, a change of a setting this version
- * doesn't know, and any value of a setting the verified history doesn't hold yet (it is in force at the Team
- * Service's default, which no history states) unless that value is the setting's strictest.
+ * <p>An organization's policy stands for the defaults of the Teams specification with the values it states in their
+ * place, as the Team Service reads it: an empty policy, which every organization starts with, is those defaults, and
+ * a setting it doesn't state is at its default. The defaults are fixed here ({@link #DEFAULTS}), so what is in force
+ * is known from the verified history alone. A policy is compared with the one in force setting by setting, each by
+ * the order of its values that the Team Service applies when it takes a team's policy, which may only be stricter
+ * than its organization's: a lower number, a choice further along its list, a switch on its stricter side. Whatever
+ * can't be shown to be as strict as before counts as looser: a value of a kind its setting doesn't take, and a change
+ * of a setting this version doesn't know.
  */
 public final class OrgPolicies {
 
@@ -78,14 +82,31 @@ public final class OrgPolicies {
   private static final List<String> ALLOWED = List.of("allowed", "not-allowed");
   /** The settings of a policy as the Team Service keeps them, in the order the prompt names them. */
   private static final Map<String, Setting> SETTINGS = settings();
+  /**
+   * The defaults of the Teams specification (§7.7), which the Team Service applies to every setting a policy doesn't
+   * state: an organization's empty policy is exactly these.
+   */
+  private static final ObjectNode DEFAULTS = defaults();
   /** How many loosened settings a prompt names; it says how many more there are. */
   private static final int NAMED = 3;
 
   private OrgPolicies() {}
 
+  /**
+   * An organization's policy as it is in force: the specification's defaults with the values {@code policy} states in
+   * their place, settings this version doesn't know included. Every setting this version knows is in it.
+   */
+  public static ObjectNode complete(JsonNode policy) {
+    ObjectNode out = DEFAULTS.deepCopy();
+    if (policy != null && policy.isObject()) {
+      merge(out, policy);
+    }
+    return out;
+  }
+
   /** The settings {@code next}, an organization's new policy, loosens against {@code now}, the one in force. */
   public static List<Loosened> organization(JsonNode now, JsonNode next) {
-    return compare(leaves(now), leaves(next));
+    return compare(leaves(complete(now)), leaves(complete(next)));
   }
 
   /**
@@ -94,8 +115,20 @@ public final class OrgPolicies {
    * at least as strict as the organization's value, and the organization's value otherwise.
    */
   public static List<Loosened> team(JsonNode org, JsonNode now, JsonNode next) {
-    Map<String, JsonNode> base = leaves(org);
+    Map<String, JsonNode> base = leaves(complete(org));
     return compare(effective(base, leaves(now)), effective(base, leaves(next)));
+  }
+
+  /** Puts the members of {@code from} into {@code into}: objects member by member, every other value in place. */
+  private static void merge(ObjectNode into, JsonNode from) {
+    for (var member : from.properties()) {
+      JsonNode mine = into.get(member.getKey());
+      if (mine instanceof ObjectNode inner && member.getValue().isObject()) {
+        merge(inner, member.getValue());
+      } else {
+        into.set(member.getKey(), member.getValue().deepCopy());
+      }
+    }
   }
 
   /**
@@ -317,5 +350,53 @@ public final class OrgPolicies {
 
   private static void add(Map<String, Setting> m, String path, Kind kind, String... order) {
     m.put(path, new Setting(path, kind, List.of(order)));
+  }
+
+  /** The specification's defaults (§7.7), setting by setting; the Team Service's are the same. */
+  private static ObjectNode defaults() {
+    ObjectNode p = TeamsJson.object();
+    ObjectNode sharing = p.putObject("sharing");
+    sharing.put("enabled", true);
+    perEnv(sharing.putObject("external"), "allowed", "allowed", "not-allowed");
+    ObjectNode modes = p.putObject("modes");
+    perEnv(modes.putObject("remote"), "allowed", "allowed", "allowed");
+    perEnv(modes.putObject("copy"), "allowed", "allowed", "not-allowed");
+    ObjectNode remote = p.putObject("remote");
+    perEnv(remote.putObject("access"), "anytime", "anytime", "ask");
+    ObjectNode limits = remote.putObject("limits");
+    limits.put("callsPerMinute", 60);
+    limits.put("concurrent", 4);
+    limits.put("bytesPerHour", 64L * 1024 * 1024);
+    ObjectNode days = p.putObject("lease").putObject("days");
+    for (String env : ENVS) {
+      ObjectNode d = days.putObject(env);
+      d.put("default", env.equals("prod") ? 1 : 7);
+      d.put("max", env.equals("prod") ? 3 : 30);
+    }
+    perEnv(p.putObject("verification").putObject("code"), "never", "never", "new-devices");
+    ObjectNode reconfirm = p.putObject("reconfirm").putObject("days");
+    reconfirm.put("dev", 30);
+    reconfirm.put("stage", 30);
+    reconfirm.put("prod", 7);
+    p.putObject("copy").put("requireProtection", true);
+    p.putObject("recipient").put("showSettings", false);
+    p.putObject("transport").put("relay", "auto");
+    p.putObject("invite").put("members", true);
+    p.putObject("join").put("auto", false);
+    ObjectNode maxDays = p.putObject("share").putObject("maxDays");
+    maxDays.put("dev", 365);
+    maxDays.put("stage", 365);
+    maxDays.put("prod", 90);
+    perEnv(p.putObject("updates").putObject("widen"), "auto", "auto", "confirm");
+    ObjectNode proxies = p.putObject("proxies");
+    proxies.put("relay", "allowed");
+    perEnv(proxies.putObject("serve"), "allowed", "allowed", "not-allowed");
+    return p;
+  }
+
+  private static void perEnv(ObjectNode node, String dev, String stage, String prod) {
+    node.put("dev", dev);
+    node.put("stage", stage);
+    node.put("prod", prod);
   }
 }

@@ -167,18 +167,17 @@ class OrgWideningIT {
           .isInstanceOf(ProblemException.class).hasMessageContaining("without confirming");
 
       // A policy as strict as the one in force, or stricter, is the page's. The history holds none yet: what is in
-      // force is the Team Service's default, so only a setting's strictest value is as strict for sure.
+      // force is the specification's defaults, and a setting a policy leaves out is at its default.
       page.expect(200, HttpMethod.PUT, "/api/orgs/" + org + "/policy", "{\"sharing\":{\"enabled\":false}}");
       assertThat(canonical(world.logs.state(org).policy())).isEqualTo("{\"sharing\":{\"enabled\":false}}");
+      // Turning sharing on again loosens; a longest production share of 30 days instead of the default 90 doesn't.
       String looser = "{\"sharing\":{\"enabled\":true},\"share\":{\"maxDays\":{\"prod\":30}}}";
       JsonNode looserRefused = page.expect(422, HttpMethod.PUT, "/api/orgs/" + org + "/policy", looser);
       assertThat(looserRefused.path("detail").asString("")).isEqualTo("This policy is looser than the one in force: "
-          + "sharing is on; production shares last up to 30 days. Loosening a policy is confirmed in the GateRook "
-          + "desktop app.");
+          + "sharing is on. Loosening a policy is confirmed in the GateRook desktop app.");
       TeamActions.Action loosening = action("org-widen", org, null, policy(null, looser));
       TeamActions.Described loosen = alices.describe(loosening);
-      assertThat(loosen.text()).isEqualTo("loosen the policy of “Acme”: sharing is on; production shares last up to "
-          + "30 days");
+      assertThat(loosen.text()).isEqualTo("loosen the policy of “Acme”: sharing is on");
       assertThatThrownBy(() -> alices.run(action("org-widen", org, null, policy(null, "{\"sharing\":{\"enabled\":"
           + "true},\"share\":{\"maxDays\":{\"prod\":365}}}")), loosen.confirmed())).isInstanceOf(ProblemException.class)
           .hasMessageContaining(CHANGED);
@@ -222,6 +221,57 @@ class OrgWideningIT {
       // Bob's own domain is bound since the company was made.
       assertThatThrownBy(() -> second.bean(TeamActions.class).describe(action("org-widen", org, null,
           widen("source")))).isInstanceOf(ProblemException.class);
+      assertThat(world.problems).isEmpty();
+    }
+  }
+
+  @Test
+  void thePolicyIsReadFromTheHistoryAndChangedFromWhatWasRead() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore first = world.start("policy-a")) {
+      world.joinOnSignIn = false;
+      world.signIn(first, "alice");
+      TeamActions alices = first.bean(TeamActions.class);
+      AdminMvc page = new AdminMvc(first.context(), first.bean(LocalListener.class).port());
+      String org = ((Organizations.Created) run(alices, action("org-create", null, null, create("Acme")))).org().id();
+
+      // A new organization's history holds an empty policy: the page reads it as the specification's defaults, every
+      // setting of them, with the version the history gives it.
+      JsonNode read = page.expect(200, HttpMethod.GET, "/api/orgs/" + org + "/policy", null);
+      assertThat(read.path("version").intValue()).isEqualTo(1);
+      assertThat(read.path("share").path("maxDays").path("prod").intValue()).isEqualTo(90);
+      assertThat(read.path("modes").path("copy").path("prod").stringValue()).isEqualTo("not-allowed");
+      assertThat(read.path("sharing").path("enabled").booleanValue()).isTrue();
+
+      // What the page read, one setting stricter, is set as it is: the whole policy, at the next version, without the
+      // version it was read at.
+      ObjectNode stricter = (ObjectNode) read.deepCopy();
+      ((ObjectNode) stricter.get("share").get("maxDays")).put("prod", 30);
+      page.expect(200, HttpMethod.PUT, "/api/orgs/" + org + "/policy", stricter.toString());
+      OrgState set = world.logs.state(org);
+      assertThat(set.policyVersion()).isEqualTo(2);
+      assertThat(set.policy().path("share").path("maxDays").path("prod").intValue()).isEqualTo(30);
+      assertThat(set.policy().path("modes").path("copy").path("prod").stringValue()).isEqualTo("not-allowed");
+      assertThat(set.policy().has("version")).isFalse();
+
+      // Sent again from the version it was made from, it is refused: the history moved past that version.
+      JsonNode stale = page.expect(409, HttpMethod.PUT, "/api/orgs/" + org + "/policy", stricter.toString());
+      assertThat(stale.path("title").asString("")).isEqualTo("Changed meanwhile");
+      assertThat(stale.path("detail").asString("")).contains("changed since you opened it");
+      assertThat(world.logs.state(org).seq()).isEqualTo(set.seq());
+      // So is a looser one, before the prompt says anything.
+      ObjectNode looser = stricter.deepCopy();
+      ((ObjectNode) looser.get("share").get("maxDays")).put("prod", 180);
+      assertThatThrownBy(() -> alices.describe(action("org-widen", org, null, policy(null, looser.toString()))))
+          .isInstanceOf(ProblemException.class).hasMessageContaining("changed since you opened it");
+
+      // From the version read now, the looser one is confirmed, and the prompt names what it lets in.
+      looser.put("version", 2);
+      confirm(alices, action("org-widen", org, null, policy(null, looser.toString())), "loosen the policy of “Acme”: "
+          + "production shares last up to 180 days");
+      JsonNode now = page.expect(200, HttpMethod.GET, "/api/orgs/" + org + "/policy", null);
+      assertThat(now.path("version").intValue()).isEqualTo(3);
+      assertThat(now.path("share").path("maxDays").path("prod").intValue()).isEqualTo(180);
+      assertThat(world.logs.state(org).policyVersion()).isEqualTo(3);
       assertThat(world.problems).isEmpty();
     }
   }
