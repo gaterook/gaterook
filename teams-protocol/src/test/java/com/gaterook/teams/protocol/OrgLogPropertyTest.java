@@ -28,7 +28,8 @@ class OrgLogPropertyTest {
   private static final Op[] OPS = {Op.ROOT_CHANGE, Op.ORG_UPDATE, Op.SOURCE_ADD, Op.SOURCE_REMOVE, Op.POLICY_SET,
       Op.MEMBER_INVITE, Op.MEMBER_UNINVITE, Op.MEMBER_ADD, Op.MEMBER_REMOVE, Op.MEMBER_DEVICE, Op.TEAM_CREATE,
       Op.TEAM_UPDATE,
-      Op.TEAM_DELETE, Op.TEAM_ADD, Op.TEAM_REMOVE, Op.HOST_DESIGNATE, Op.HOST_ACCEPT, Op.HOST_END};
+      Op.TEAM_DELETE, Op.TEAM_ADD, Op.TEAM_REMOVE, Op.HOST_DESIGNATE, Op.HOST_ACCEPT, Op.HOST_END,
+      Op.DEVICE_REMOVE};
   private static final String[] TEAMS = {"tm_platform_01", "tm_data_team_02", "tm_mobile_t_03"};
   private static final String[] DOMAINS = {"acme.com", "acme.io", "other.com"};
 
@@ -185,8 +186,18 @@ class OrgLogPropertyTest {
     }
     for (OrgState.Member m : s.members().values()) {
       assertThat(m.device()).isEqualTo(EcKeys.thumbprint(m.key()));
+      if (s.removed(m.device())) {
+        // Taken out: the record still names it, and nothing attests it.
+        continue;
+      }
       assertThat(named.merge(m.device(), m.account().key(), (a, b) -> a.equals(b) ? a : "two accounts"))
           .as("the computer a member was admitted from is theirs alone").isEqualTo(m.account().key());
+    }
+    for (String gone : s.removedDevices()) {
+      assertThat(s.attested(gone, s.headAt())).as("a removed computer signs for nobody").isEmpty();
+      assertThat(s.roots()).as("a removed computer is no root signer").doesNotContainKey(gone);
+      assertThat(s.hosts().values()).as("a removed computer holds no host role")
+          .noneMatch(role -> role.device().equals(gone));
     }
     Set<String> holders = new HashSet<>();
     for (OrgState.HostRole role : s.hosts().values()) {
@@ -379,6 +390,12 @@ class OrgLogPropertyTest {
         }
       }
       case HOST_END -> f = w.account(target);
+      case DEVICE_REMOVE -> {
+        f = w.account(target);
+        // Usually one of the member's own computers; sometimes somebody else's.
+        OrgWorld.Person whose = r.nextInt(8) == 0 ? people.get(r.nextInt(people.size())) : target;
+        f.put("device", whose.devices().get(r.nextInt(2)).id());
+      }
       default -> throw new IllegalStateException();
     }
     return sign(w, op, f, chooseSigners(r, op, s, target, signers, sensible));
@@ -399,7 +416,7 @@ class OrgLogPropertyTest {
       Set<String> chosen = new HashSet<>(pool.subList(0, n));
       return chosen.stream().map(signers::get).toList();
     }
-    boolean own = op == Op.MEMBER_REMOVE || op == Op.TEAM_REMOVE || op == Op.HOST_END;
+    boolean own = op == Op.MEMBER_REMOVE || op == Op.TEAM_REMOVE || op == Op.HOST_END || op == Op.DEVICE_REMOVE;
     int pick = r.nextInt(10);
     if (pick < (own ? 4 : 7)) {
       List<String> pool = sensible ? devices : roots;

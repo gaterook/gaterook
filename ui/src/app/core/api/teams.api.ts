@@ -50,6 +50,31 @@ export interface TeamDevice {
   readonly createdAt: Iso | null;
   readonly lastSeenAt: Iso | null;
   readonly current: boolean;
+  /** The organizations whose verified history has this computer sign for the person, outside their admins. */
+  readonly signsIn: readonly string[];
+  /** The organizations whose verified history keeps it as one of the person's admin computers: it can't be removed. */
+  readonly admin: readonly TeamDeviceAdmin[];
+}
+
+/**
+ * An organization that keeps another computer of the person as an admin computer (docs/teams.md §3): what to do
+ * before it can be removed, in the core's words, and whether this computer can sign that change.
+ */
+export interface TeamDeviceAdmin {
+  readonly org: string;
+  readonly name: string;
+  readonly words: string;
+  readonly fromHere: boolean;
+  /** How many admins' signatures that change takes, when this computer can sign it. */
+  readonly need: string | null;
+}
+
+/** Another computer removed from the account: where this computer took it out of the history, where an admin's will. */
+export interface RemovedTeamDevice {
+  readonly device: string;
+  readonly name: string;
+  readonly takenOut: readonly string[];
+  readonly waiting: readonly string[];
 }
 
 /**
@@ -657,6 +682,11 @@ export class TeamsApi {
 
   devices(): Promise<TeamDevice[]> {
     return this.api.get<TeamDevice[]>('/api/teams/devices');
+  }
+
+  /** Removes another computer of the signed-in account; this one goes with `signOut(true)`. */
+  removeDevice(device: string): Promise<RemovedTeamDevice> {
+    return this.api.delete<RemovedTeamDevice>(`/api/teams/devices/${encodeURIComponent(device)}`);
   }
 
   /** What waits for the person; `fresh` reads the Team Service again instead of the last few seconds' answer. */

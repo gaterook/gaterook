@@ -22,7 +22,8 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>The state also holds every key that may sign the next operation ({@link #attested}): the root signers, the device
  * each member was admitted from or that took its place, and the computer of each host designation until the
- * designation's end. A device id is attested for one account at a time, and one key is one signer.
+ * designation's end. A device id is attested for one account at a time, and one key is one signer. A computer that
+ * {@code device.remove} took out ({@link #removed}) is attested for nobody again in this organization.
  *
  * <p>Beside what the organization is, the state keeps what the order of entries needs: the operations that may still
  * be appended a second time (those whose end hasn't passed), the position of the last change of the root set, for
@@ -59,7 +60,10 @@ public final class OrgState {
    * A member: the account, the address, the Workspace domain or Entra tenant their certificate named ({@code null}
    * for none), the device they were admitted from (or the one an admin put in its place) with its key, and the
    * certificate of that device the signer verified; whether they are external; and how and when they were admitted
-   * ({@code create}, {@code invite}, {@code request} or {@code offer}, by the operation {@code by}).
+   * ({@code create}, {@code invite}, {@code request} or {@code offer}, by the operation {@code by}). Once that device
+   * was {@linkplain #removed removed} the record still names it, and it signs nothing for the member: until an admin
+   * puts another computer in its place, the history names none of theirs but their admin computers and the computer
+   * of their host role.
    */
   public record Member(OrgOperation.Account account, String address, boolean external, String organization,
       String device, ECPublicKey key, String certificate, String how, String by, Instant since) {
@@ -180,6 +184,7 @@ public final class OrgState {
   private final Map<String, Long> applied;
   private final Map<String, Long> taken;
   private final Map<String, Long> narrowed;
+  private final Set<String> removed;
   private final long rootChangedAt;
   private final long seq;
   private final String head;
@@ -215,6 +220,7 @@ public final class OrgState {
     this.applied = Collections.unmodifiableMap(view ? b.applied : new LinkedHashMap<>(b.applied));
     this.taken = Collections.unmodifiableMap(view ? b.taken : new LinkedHashMap<>(b.taken));
     this.narrowed = Collections.unmodifiableMap(view ? b.narrowed : new LinkedHashMap<>(b.narrowed));
+    this.removed = Collections.unmodifiableSet(view ? b.removed : new LinkedHashSet<>(b.removed));
     this.rootChangedAt = b.rootChangedAt;
     this.seq = b.seq;
     this.head = b.head;
@@ -355,6 +361,19 @@ public final class OrgState {
     return rootChangedAt;
   }
 
+  /**
+   * Whether {@code device.remove} took this computer out: it was removed from its account, and the log attests it for
+   * nobody again, whatever an earlier entry named it for.
+   */
+  public boolean removed(String deviceId) {
+    return removed.contains(deviceId);
+  }
+
+  /** The computers {@code device.remove} took out, in the order it did. */
+  public Set<String> removedDevices() {
+    return removed;
+  }
+
   /** Whether a team with this id was ever made. */
   public boolean teamIdUsed(String teamId) {
     return teamIds.contains(teamId);
@@ -460,10 +479,13 @@ public final class OrgState {
   /**
    * The device the log attests under this id at {@code at}, with the account it signs for (docs/teams.md §11): a
    * device of the root set, the device a member was admitted from or that an admin put in its place, or the computer
-   * of an account's host designation until the designation's end. Nothing else signs an operation, and nothing
-   * outside the log adds to it.
+   * of an account's host designation until the designation's end, unless {@code device.remove} took it out. Nothing
+   * else signs an operation, and nothing outside the log adds to it.
    */
   public Optional<Attested> attested(String deviceId, Instant at) {
+    if (removed.contains(deviceId)) {
+      return Optional.empty();
+    }
     Signer root = roots.get(deviceId);
     if (root != null && !root.recovery()) {
       return Optional.of(new Attested(deviceId, root.account().key(), root.key()));
@@ -483,20 +505,20 @@ public final class OrgState {
 
   /**
    * The devices the log attests for the account at {@code at}, by device id: the one it was admitted from, its
-   * devices in the root set, and the computer of its host designation until the designation's end. A member's own
-   * operations are signed by one of them.
+   * devices in the root set, and the computer of its host designation until the designation's end; none that
+   * {@code device.remove} took out. A member's own operations are signed by one of them.
    */
   public Map<String, ECPublicKey> devices(String accountKey, Instant at) {
     Map<String, ECPublicKey> out = new LinkedHashMap<>();
     Member m = members.get(accountKey);
-    if (m != null) {
+    if (m != null && !removed.contains(m.device())) {
       out.put(m.device(), m.key());
     }
     for (Signer s : rootDevices(accountKey)) {
       out.putIfAbsent(s.id(), s.key());
     }
     HostRole r = hosts.get(accountKey);
-    if (r != null && r.stands(at)) {
+    if (r != null && r.stands(at) && !removed.contains(r.device())) {
       out.putIfAbsent(r.device(), r.key());
     }
     return Collections.unmodifiableMap(out);
@@ -583,6 +605,11 @@ public final class OrgState {
     taken.forEach(took::put);
     ObjectNode narrow = o.putObject("narrowed");
     narrowed.forEach(narrow::put);
+    // Written only when a computer was taken out, so that a state of a log without one is what it always was.
+    if (!removed.isEmpty()) {
+      ArrayNode gone = o.putArray("removedDevices");
+      removed.forEach(gone::add);
+    }
     o.put("rootChangedAt", rootChangedAt);
     o.put("seq", seq);
     o.put("head", head);
@@ -650,6 +677,13 @@ public final class OrgState {
       positions(object(o, "applied"), b.applied);
       positions(object(o, "taken"), b.taken);
       positions(object(o, "narrowed"), b.narrowed);
+      if (o.has("removedDevices")) {
+        for (JsonNode d : array(o, "removedDevices")) {
+          if (!d.isString() || !OrgOperation.isDeviceId(d.stringValue()) || !b.removed.add(d.stringValue())) {
+            throw new ProtocolException("malformed", "A removed computer isn't a device id, or appears twice");
+          }
+        }
+      }
       b.rootChangedAt = number(o, "rootChangedAt").longValue();
       b.seq = number(o, "seq").longValue();
       b.head = text(o, "head");
@@ -763,6 +797,7 @@ public final class OrgState {
     final Map<String, Long> applied = new LinkedHashMap<>();
     final Map<String, Long> taken = new LinkedHashMap<>();
     final Map<String, Long> narrowed = new LinkedHashMap<>();
+    final Set<String> removed = new LinkedHashSet<>();
     long rootChangedAt;
     long seq = -1;
     String head;
@@ -792,6 +827,7 @@ public final class OrgState {
       applied.putAll(s.applied);
       taken.putAll(s.taken);
       narrowed.putAll(s.narrowed);
+      removed.addAll(s.removed);
       rootChangedAt = s.rootChangedAt;
       seq = s.seq;
       head = s.head;

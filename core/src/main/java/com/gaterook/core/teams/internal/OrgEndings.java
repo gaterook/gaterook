@@ -14,8 +14,9 @@ import org.springframework.stereotype.Component;
 
 /**
  * What an organization's history ends on this home (docs/teams.md §9, §11). A verified entry that removes a member,
- * takes them out of a share's team, ends a host's role, or deletes the team or the organization ends the grants it
- * concerns at once, as a revocation does: first this home stops honouring the grant ({@link GrantEnds}), then the
+ * takes them out of a share's team, ends a host's role, takes the computer a grant is for out of the history
+ * ({@code device.remove}: it was removed from its account), or deletes the team or the organization ends the grants
+ * it concerns at once, as a revocation does: first this home stops honouring the grant ({@link GrantEnds}), then the
  * Team Service is told. A history that stopped verifying ends nothing, and serves nothing either.
  *
  * <p>The same question is asked by the host's gate for every call ({@link #standing}), so a grant whose recipient
@@ -34,8 +35,8 @@ public class OrgEndings {
 
   /** Why a grant no longer stands by the organization's history; {@code null} when it does. */
   public enum Ended {
-    ORG_DELETED("org-deleted"), MEMBER_REMOVED("member-removed"), TEAM_DELETED("team-deleted"),
-    TEAM_REMOVED("team-removed"), HOST_ENDED("host-ended");
+    ORG_DELETED("org-deleted"), MEMBER_REMOVED("member-removed"), DEVICE_REMOVED("computer-removed"),
+    TEAM_DELETED("team-deleted"), TEAM_REMOVED("team-removed"), HOST_ENDED("host-ended");
 
     private final String code;
 
@@ -130,6 +131,9 @@ public class OrgEndings {
     if (!s.member(account)) {
       return Ended.MEMBER_REMOVED;
     }
+    if (device != null && s.removed(device)) {
+      return Ended.DEVICE_REMOVED;
+    }
     if (team != null && !s.teams().containsKey(team)) {
       return Ended.TEAM_DELETED;
     }
@@ -209,6 +213,7 @@ public class OrgEndings {
     return switch (why) {
       case ORG_DELETED -> "The organization " + title + " was shared in was deleted";
       case MEMBER_REMOVED -> "The person " + title + " was shared with left the organization";
+      case DEVICE_REMOVED -> "The computer " + title + " was shared with was removed from its account";
       case TEAM_DELETED -> "The team " + title + " was shared with was deleted";
       case TEAM_REMOVED -> "The person " + title + " was shared with left the team";
       case HOST_ENDED -> "The computer " + title + " was given to is no longer a host";

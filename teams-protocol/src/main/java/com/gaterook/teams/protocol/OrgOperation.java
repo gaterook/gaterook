@@ -21,7 +21,8 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>Every key that may sign an operation is named in the log by a signer who verified it: a root signer's entry, the
  * device a member was admitted from ({@code member.add}) or that took its place ({@code member.device}), and the
  * computer a host role is for ({@code host.designate}), each written as {@code {"id", "jwk"}}. So a log verifies by
- * itself.
+ * itself. A computer removed from its account leaves the log's attestations by {@code device.remove}, which names it by
+ * its id alone.
  *
  * <p>An operation's id is the base64url SHA-256 of its canonical payload. Nobody chooses it, so nobody can take the
  * id of an operation that waits for its co-signers; a random {@code nonce} in the payload makes two operations that
@@ -89,7 +90,8 @@ public final class OrgOperation {
     TEAM_REMOVE("team.remove", Set.of("team", "account")),
     HOST_DESIGNATE("host.designate", Set.of("account", "team", "device", "certificate", "roles", "until")),
     HOST_ACCEPT("host.accept", Set.of("designation", "device")),
-    HOST_END("host.end", Set.of("account"));
+    HOST_END("host.end", Set.of("account")),
+    DEVICE_REMOVE("device.remove", Set.of("account", "device"));
 
     private final String wire;
     private final Set<String> fields;
@@ -485,6 +487,10 @@ public final class OrgOperation {
         device(p, "device");
       }
       case HOST_END -> account(p.get("account"));
+      case DEVICE_REMOVE -> {
+        account(p.get("account"));
+        device(p, "device");
+      }
       default -> throw new IllegalStateException("Unknown operation " + op);
     }
   }
