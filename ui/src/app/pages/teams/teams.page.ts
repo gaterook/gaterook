@@ -60,6 +60,7 @@ import {
   daysIn,
   loosened,
   numberErrors,
+  rowLabel,
   settingOf,
   settingWords,
   valueAt,
@@ -418,7 +419,8 @@ export class TeamsPage {
   protected readonly policyLooser = computed(() => {
     const base = this.policyBase();
     const next = this.policyNext();
-    return base && next ? loosened(base, next).map(settingWords) : [];
+    const org = this.open()?.name;
+    return base && next ? loosened(base, next).map((s) => settingWords(s, org)) : [];
   });
   /** What the open organization's policy lets shares do, for its card. */
   protected readonly policySummary = computed(() => {
@@ -2547,6 +2549,11 @@ export class TeamsPage {
     this.dialogError.set(null);
     this.editPolicy(policy);
     this.policyDialog()?.openAfterRender(opener);
+  }
+
+  /** A row's name in the editor: "People outside Acme" for the open organization. */
+  protected policyRowLabel(row: PolicyRow): string {
+    return rowLabel(row, this.open()?.name);
   }
 
   /** A choice setting's values, from the loosest to the strictest; none for a switch or a number. */

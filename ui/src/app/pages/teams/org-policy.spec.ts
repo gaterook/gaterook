@@ -18,7 +18,7 @@ const POLICY: PolicyObject = {
   remote: { limits: { callsPerMinute: 60 } },
 };
 
-const looser = (path: string, value: boolean | number | string): string[] => loosened(POLICY, withValue(POLICY, path, value)).map(settingWords);
+const looser = (path: string, value: boolean | number | string): string[] => loosened(POLICY, withValue(POLICY, path, value)).map((s) => settingWords(s));
 
 describe('the policy the Teams screen edits', () => {
   it('reads and writes a setting by its path, copying only the objects on the way', () => {
@@ -31,6 +31,7 @@ describe('the policy the Teams screen edits', () => {
 
   it('compares each setting by the order of its values', () => {
     expect(looser('modes.copy.prod', 'allowed')).toEqual(['Copies (production)']);
+    expect(loosened(POLICY, withValue(POLICY, 'sharing.external.prod', 'allowed')).map((s) => settingWords(s, 'Acme'))).toEqual(['People outside Acme (production)']);
     expect(looser('modes.copy.dev', 'not-allowed')).toEqual([]);
     expect(looser('share.maxDays.prod', 91)).toEqual(['Longest share (production)']);
     expect(looser('share.maxDays.prod', 30)).toEqual([]);
@@ -41,9 +42,9 @@ describe('the policy the Teams screen edits', () => {
     expect(looser('proxies.relay', 'not-allowed')).toEqual([]);
     // A relay only and directly only can't be compared with each other; either is stricter than both ways.
     expect(looser('transport.relay', 'relay-only')).toEqual([]);
-    expect(loosened(withValue(POLICY, 'transport.relay', 'relay-only'), withValue(POLICY, 'transport.relay', 'direct-only')).map(settingWords))
+    expect(loosened(withValue(POLICY, 'transport.relay', 'relay-only'), withValue(POLICY, 'transport.relay', 'direct-only')).map((s) => settingWords(s)))
       .toEqual(['How sessions connect']);
-    expect(loosened(withValue(POLICY, 'sharing.enabled', false), POLICY).map(settingWords)).toEqual(['Members may share endpoints']);
+    expect(loosened(withValue(POLICY, 'sharing.enabled', false), POLICY).map((s) => settingWords(s))).toEqual(['Members may share endpoints']);
   });
 
   it('counts a value of a kind the setting doesn’t take as looser, and ignores settings it doesn’t edit', () => {

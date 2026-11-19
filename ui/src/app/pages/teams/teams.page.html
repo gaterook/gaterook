@@ -1048,7 +1048,7 @@
                    holds it, at GateRook's defaults where nobody changed a setting. Edit policy opens the editor. A
                    change as strict as the policy in force, or stricter, applies at once; one that lets more in is
                    confirmed in the prompt, which says what it lets in. -->
-              <section class="gw-card" aria-labelledby="tm-policy-title">
+              <section class="gw-card" id="policy" aria-labelledby="tm-policy-title">
                 <header class="gw-card__header">
                   <div class="gw-card__heading">
                     <h2 class="gw-card__title" id="tm-policy-title">Policy</h2>
@@ -1863,14 +1863,14 @@
                 <tbody>
                   @for (row of envSettings; track row.id) {
                     <tr>
-                      <th scope="row" [id]="'tm-policy-row-' + row.id">{{ row.id === 'external' ? 'People outside ' + org : row.label }}</th>
+                      <th scope="row" [id]="'tm-policy-row-' + row.id">{{ policyRowLabel(row) }}</th>
                       @for (env of policyEnvs; track env) {
                         @let id = policyId(row, env);
                         @let err = policyError(row, env);
                         <td>
                           @if (row.kind === 'number') {
                             <div class="gw-input-group">
-                              <input class="gw-input" type="text" inputmode="numeric" autocomplete="off" [id]="id" [value]="policyValue(row, env)" [attr.aria-labelledby]="'tm-policy-row-' + row.id + ' tm-policy-col-' + env" [attr.aria-invalid]="err ? 'true' : null" [attr.aria-describedby]="err ? id + '-error' : null" (input)="typePolicy(row, env, value($event))">
+                              <input class="gw-input" type="text" inputmode="numeric" size="3" autocomplete="off" [id]="id" [value]="policyValue(row, env)" [attr.aria-labelledby]="'tm-policy-row-' + row.id + ' tm-policy-col-' + env" [attr.aria-invalid]="err ? 'true' : null" [attr.aria-describedby]="err ? id + '-error' : null" (input)="typePolicy(row, env, value($event))">
                               <span class="gw-input-group__affix">days</span>
                             </div>
                             @if (err) {<p class="gw-field__error" [id]="id + '-error'">{{ err }}</p>}

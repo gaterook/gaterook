@@ -59,7 +59,7 @@ export const ENV_SETTINGS: readonly PolicyRow[] = [
   { id: 'serve', path: 'proxies.serve.{env}', label: 'Hosts serve copies', kind: 'choice', options: ALLOWED },
   { id: 'external', path: 'sharing.external.{env}', label: 'People outside the organization', kind: 'choice', options: ALLOWED },
   { id: 'updates', path: 'updates.widen.{env}', label: 'Tools added later', kind: 'choice',
-    options: [{ value: 'auto', label: 'Join by themselves' }, { value: 'confirm', label: 'Wait for the host' }] },
+    options: [{ value: 'auto', label: 'Join at once' }, { value: 'confirm', label: 'Wait for host' }] },
   { id: 'share-days', path: 'share.maxDays.{env}', label: 'Longest share', kind: 'number', min: 1, max: 365, unit: 'days' },
   { id: 'reconfirm', path: 'reconfirm.days.{env}', label: 'Confirm who they are every', kind: 'number', min: 1, max: 90, unit: 'days' },
   { id: 'lease', path: 'lease.days.{env}.default', label: 'A copy’s lease', kind: 'number', min: 1, max: 30, unit: 'days' },
@@ -142,9 +142,15 @@ export function changed(now: PolicyObject, next: PolicyObject): boolean {
   return POLICY_SETTINGS.some((s) => valueAt(now, s.path) !== valueAt(next, s.path));
 }
 
+/** A row's name, with the organization's name where the row is about it: "People outside Acme". */
+export function rowLabel(row: PolicyRow, org?: string | null): string {
+  return row.id === 'external' && org ? `People outside ${org}` : row.label;
+}
+
 /** A setting by name in a sentence: "Copies (production)". */
-export function settingWords(s: PolicySetting): string {
-  return s.env ? `${s.row.label} (${ENV_NAMES[s.env].toLowerCase()})` : s.row.label;
+export function settingWords(s: PolicySetting, org?: string | null): string {
+  const label = rowLabel(s.row, org);
+  return s.env ? `${label} (${ENV_NAMES[s.env].toLowerCase()})` : label;
 }
 
 /**
