@@ -689,7 +689,7 @@ export class TeamsPage {
   // ── This person and this computer in an organization ─────────────────────────────────────────────────────────
 
   /** This computer's id, as the organizations' histories name it. */
-  private readonly thisDevice = computed(() => this.teams.status()?.device?.id ?? null);
+  protected readonly thisDevice = computed(() => this.teams.status()?.device?.id ?? null);
   /** The addresses the account is known by: what an organization's history holds for the person is one of them. */
   private readonly myAddresses = computed(() => {
     const status = this.teams.status();
@@ -2844,8 +2844,10 @@ export class TeamsPage {
       kind: 'org-host', org: h.org, change: { member: h.member, roles: ['relay', 'serve'], device, ...(h.team ? { team: h.team.id } : {}) },
     }, async () => {
       this.toasts.show({
-        tone: 'success', title: `${h.who} is asked to host for ${h.team?.name ?? this.orgName(h.org)}`,
-        body: `The request waits on ${computer}. ${h.who} stays a client until it is accepted there.`,
+        tone: 'success', title: device === this.thisDevice()
+          ? `This computer now hosts ${h.team?.name ?? this.orgName(h.org)}`
+          : `${h.who} is asked to host for ${h.team?.name ?? this.orgName(h.org)}`,
+        body: device === this.thisDevice() ? undefined : `The request waits on ${computer}. ${h.who} stays a client until it is accepted there.`,
       });
       await this.reloadOrgs();
     });

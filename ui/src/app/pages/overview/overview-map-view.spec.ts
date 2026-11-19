@@ -56,6 +56,17 @@ describe('Overview connection map', () => {
     expect(mapConnections(rows, [], blocked)?.[0]).toEqual(expect.objectContaining({ effectiveOn: false, blockedReason: 'Changed outside GateRook' }));
   });
 
+  it('wires each shared service separately, including a name also used on the client', () => {
+    const share = native('team-share', { type: 'peer-endpoint', sharedServices: [
+      { name: 'db', type: 'postgres', tools: 3 }, { name: 'cache', type: 'redis', tools: 2 },
+    ] });
+    const mapped = mapConnections([native('db'), share], [], dev)!;
+    expect(mapped.map((c) => [c.nodeId, c.name, c.assigned, c.sharedService?.tools])).toEqual([
+      ['db', 'db', true, undefined], ['team-share/db', 'db', true, 3], ['team-share/cache', 'cache', true, 2],
+    ]);
+    expect(mapConnections([share], [], endpoint('other'))).toEqual([]);
+  });
+
   it('uses the newest health and includes external MCP health even when overview omits it', () => {
     const rows = [native('db'), mcp('docs', ['dev'], { health: { state: 'unreachable', latencyMs: null, message: 'Offline', checkedAt: at(14, 31) } })];
     const fresh = health('db', 'unreachable', { checkedAt: at(14, 30) });

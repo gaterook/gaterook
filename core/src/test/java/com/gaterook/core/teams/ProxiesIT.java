@@ -32,6 +32,20 @@ class ProxiesIT {
   }
 
   @Test
+  void designatingThisAdminComputerStartsHostingWithOneConfirmation() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore admin = world.start("self-designation")) {
+      world.signIn(admin, "dave");
+      admin.bean(OrgLogs.class).sync(world.org);
+      TeamActions actions = admin.bean(TeamActions.class);
+      var action = host(world.org, Organizations.memberId("test:dave"), List.of("serve"),
+          admin.bean(Teams.class).status().device().id());
+      actions.run(action, actions.describe(action).confirmed());
+      assertThat(admin.bean(Proxies.class).hosts(world.org, null)).isTrue();
+      assertThat(admin.bean(TeamInbox.class).inbox(true).proxies()).isEmpty();
+    }
+  }
+
+  @Test
   void anAdminNamesAComputerWhichAcceptsAndCarriesSessionsItCantRead() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore core = world.start("team-hosts");
         TestCore admin = world.start("team-hosts-admin")) {

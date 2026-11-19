@@ -92,6 +92,13 @@ public class Catalogs {
       tools.jackson.databind.node.ArrayNode held = body.putArray("recipientApproves");
       RestrictedEndpoints.recipientApproved(share, restricted).forEach(held::add);
     }
+    // Only names, connector types and counts from the restricted snapshot cross the peer channel.
+    var services = body.putArray("services");
+    var counts = restricted.pairs().stream().collect(java.util.stream.Collectors.groupingBy(
+        EndpointSnapshot.Pair::connectionName, java.util.stream.Collectors.counting()));
+    restricted.connections().stream().sorted(java.util.Comparator.comparing(w -> w.config().name()))
+        .forEach(w -> services.addObject().put("name", w.config().name()).put("type", w.config().type())
+            .put("tools", counts.getOrDefault(w.config().name(), 0L)));
     body.set("tools", tools);
     byte[] bytes = TeamsJson.MAPPER.writeValueAsBytes(body);
     if (bytes.length > PeerCatalogs.MAX_BODY) return Optional.empty();

@@ -90,6 +90,8 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     final java.util.concurrent.atomic.AtomicInteger signals = new java.util.concurrent.atomic.AtomicInteger();
     /** Why the other side, or the service, declined it before its channel opened; {@code null} while it didn't. */
     volatile String declinedBecause;
+    volatile boolean localDescription;
+    volatile boolean remoteDescription;
     volatile String org;
     volatile String team;
     volatile String route;
@@ -328,6 +330,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     } catch (RuntimeException e) {
       return;
     }
+    if (isDescription(payload)) p.remoteDescription = true;
     transport.signal(p.session, payload);
   }
 
@@ -364,6 +367,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
           try {
             if (p.routeClosed) return;
             events.signal(p.session, payload);
+            if (isDescription(payload)) p.localDescription = true;
           } catch (IllegalStateException e) {
             log.debug("A signal of rendezvous {} wasn't sent: {}", p.session, e.getMessage());
           }
@@ -412,7 +416,16 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   }
 
   /** Gives up a rendezvous whose channel didn't open: the transport closes it, and the service is told. */
+  private static boolean isDescription(ObjectNode payload) {
+    String kind = payload.path("kind").asString("");
+    return kind.equals("offer") || kind.equals("answer");
+  }
+
   private void give(Pending p, String reason) {
+    if ("timeout".equals(reason)) {
+      log.info("Peer {} timed out opening a data channel (local SDP sent: {}, remote SDP received: {})",
+          p.initiator ? "initiator" : "responder", p.localDescription, p.remoteDescription);
+    }
     pending.remove(p.session);
     transport.close(p.session, "The connection wasn't set up in time");
     decline(p.session, reason);

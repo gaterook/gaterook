@@ -56,6 +56,7 @@ class TeamReactions {
   private final TeamEvents events;
   private final ReceivedShares received;
   private final TeamInbox inbox;
+  private final Proxies proxies;
   private final ShareStore store;
   private final TeamPins pins;
   private final TeamAccounts accounts;
@@ -81,7 +82,8 @@ class TeamReactions {
   TeamReactions(TeamEvents events, ReceivedShares received, TeamInbox inbox, ShareStore store, TeamPins pins,
       TeamAccounts accounts, GrantEnds ends, PeerSessions hostSessions, RemoteSessions remoteSessions,
       Revocations revocations, com.gaterook.core.teams.internal.RemovalEvidence evidence, EventBus bus, Clock clock,
-      com.gaterook.core.teams.internal.OrgLogs logs) {
+      com.gaterook.core.teams.internal.OrgLogs logs, Proxies proxies) {
+    this.proxies = proxies;
     this.logs = logs;
     this.evidence = evidence;
     this.events = events;
@@ -339,6 +341,13 @@ class TeamReactions {
 
   /** After every connection: what was decided or revoked while this home wasn't listening. */
   private void catchUp() {
+    for (var followed : logs.followed()) {
+      try {
+        if (followed.trusted()) proxies.acceptOwnDesignation(followed.org());
+      } catch (RuntimeException e) {
+        log.debug("This computer could not finish its own host designation: {}", e.toString());
+      }
+    }
     try {
       received.sync();
     } catch (RuntimeException e) {

@@ -7,6 +7,8 @@ import com.gaterook.core.playground.PlaygroundService;
 import com.gaterook.core.teams.internal.TeamEvents;
 import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.FakeConnectors;
+import com.gaterook.core.platform.LocalListener;
+import com.gaterook.core.admin.AdminMvc;
 import com.gaterook.testfixtures.TestCore;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -53,6 +55,14 @@ class RemoteAccessTransportIT {
       // rendezvous at the Team Service set up and the two transports carried.
       TeamFixtures.emptyEndpoint(bob, "my-dev");
       ReceivedShares.Added added = received.use(grant.id(), "my-dev", null);
+      var api = new AdminMvc(bob.context(), bob.bean(LocalListener.class).port());
+      JsonNode mapped = api.ok("/api/connections").path("items");
+      assertThat(java.util.stream.StreamSupport.stream(mapped.spliterator(), false)
+          .filter(row -> added.connection().equals(row.path("name").asString()))
+          .findFirst().orElseThrow().path("sharedServices")).singleElement().satisfies(service -> {
+            assertThat(service.path("name").asString()).isEqualTo("stage-db");
+            assertThat(service.path("tools").asInt()).isPositive();
+          });
       assertThat(world.startedSessions).as("a rendezvous was made").isNotEmpty();
       String rendezvous = world.startedSessions.keySet().iterator().next();
       assertThat(world.startedSessions.get(rendezvous)).containsExactly(bobDevice, hostDevice);

@@ -10,6 +10,8 @@ import { appAnchor, tileHealth } from './overview-view';
 export interface MapConnection {
   /** The saved row, with the newest observed health; retains the version for reviewed changes. */
   readonly row: ConnectionRow;
+  readonly nodeId: string;
+  readonly sharedService?: { readonly type: string; readonly tools: number };
   readonly name: string;
   readonly typeLabel: string;
   readonly icon: string;
@@ -45,7 +47,7 @@ export function mapConnections(
 ): MapConnection[] | null {
   if (rows === null) return null;
   return rows.filter((row) => (endpoint !== null && row.usedBy.includes(endpoint.slug))
-    || (row.type === 'mcp-server' && row.usedBy.length === 0)).map((original) => {
+    || (row.type === 'mcp-server' && row.usedBy.length === 0)).flatMap((original): MapConnection[] => {
     const row = { ...original, health: latestHealth(original, health) };
     const mcp = row.type === 'mcp-server';
     const assigned = endpoint !== null && row.usedBy.includes(endpoint.slug);
@@ -62,12 +64,17 @@ export function mapConnections(
       : !enabled ? { tone: 'neutral', label: 'Connection off' }
       : mcp && row.health.state.toLowerCase() === 'healthy' ? { tone: 'success', label: 'Connected' }
       : tileHealth(row.health);
-    return {
-      row, name: row.name, typeLabel: row.typeLabel || row.typeName || connectorName(row.type), icon: connectorIcon(row.type),
+    const base: MapConnection = {
+      row, name: row.name, nodeId: row.name, typeLabel: row.typeLabel || row.typeName || connectorName(row.type), icon: connectorIcon(row.type),
       mcp, assigned, enabled, effectiveOn, blockedReason, state,
       unreachable: effectiveOn && row.health.state.toLowerCase() === 'unreachable',
       route: mcp ? ['/connectors'] : ['/connections', row.name], fragment: mcp ? 'mcp-servers' : null,
     };
+    if (row.type !== 'peer-endpoint' || !row.verified || !row.sharedServices) return [base];
+    return row.sharedServices.map((service) => ({
+      ...base, name: service.name, nodeId: `${row.name}/${service.name}`, sharedService: service,
+      typeLabel: connectorName(service.type), icon: connectorIcon(service.type),
+    }));
   });
 }
 

@@ -209,6 +209,11 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     catalogs.of(grant).ifPresent(c -> {
       ObjectNode metadata = TeamsJson.object().put("catalog", c.hash())
           .put("catalogVersion", String.valueOf(c.version())).put("approvals", c.approvals());
+      if (c.services() != null) {
+        var services = metadata.putArray("sharedServices");
+        c.services().forEach(s -> services.addObject().put("name", s.name()).put("type", s.type())
+            .put("tools", Integer.toString(s.tools())));
+      }
       connections.getObject().recordMetadata(grant.connectionId(), metadata);
       connections.getObject().recordHealth(grant.connectionId(), com.gaterook.connector.api.HealthResult.State.HEALTHY,
           0L, sessions.connected(grant.id()) ? null : "Connects to " + RemoteSessions.who(grant)

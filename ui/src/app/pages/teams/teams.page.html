@@ -2165,7 +2165,7 @@
       <header class="gw-dialog__header">
         <span class="gw-icon-tile"><svg lucideIcon="server" class="gw-icon"></svg></span>
         <h2 class="gw-dialog__title" id="tm-host-title">@if (h.team; as t) {Make {{ h.who }} the host of {{ t.name }}} @else {Make {{ h.who }} a host}</h2>
-        <p class="gw-dialog__description" id="tm-host-desc">One of {{ h.who }}'s computers holds what admins give and serves it to {{ h.team?.name ?? orgName(h.org) }}'s clients. {{ h.who }} accepts on that computer.</p>
+        <p class="gw-dialog__description" id="tm-host-desc">One of {{ h.who }}'s computers holds what admins give and serves it to {{ h.team?.name ?? orgName(h.org) }}'s clients. @if (hostDevice() === thisDevice()) {This computer starts hosting when you confirm.} @else {{{ h.who }} accepts on that computer.}</p>
         <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
       </header>
       <div class="gw-dialog__body">

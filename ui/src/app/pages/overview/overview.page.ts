@@ -140,7 +140,7 @@ export class OverviewPage {
     const trace = this.trace();
     const endpoint = this.endpoint();
     const app = this.apps()?.find((app) => app.client === trace?.app);
-    const service = this.connections()?.find((service) => service.name === trace?.service);
+    const service = this.connections()?.find((service) => service.nodeId === trace?.service);
     return trace && endpoint && app && service ? { app, service, endpoint, sequence: trace.sequence } : null;
   });
   protected readonly assigned = computed(() => this.connections()?.filter((c) => c.assigned) ?? []);
@@ -171,7 +171,7 @@ export class OverviewPage {
       (!this.query().trim() || !this.unassignedMcp().length),
   );
   protected readonly detailConnection = computed(
-    () => this.connections()?.find((c) => `service:${c.name}` === this.selectedNode()) ?? null,
+    () => this.connections()?.find((c) => `service:${c.nodeId}` === this.selectedNode()) ?? null,
   );
   protected readonly detailApp = computed(
     () => this.apps()?.find((a) => `app:${a.client}` === this.selectedNode()) ?? null,
@@ -199,7 +199,7 @@ export class OverviewPage {
   protected readonly visibleConnections = computed(() => this.shown().filter((c) => c.assigned));
   protected readonly wireServices = computed(() =>
     this.visibleConnections().map((c) => ({
-      id: c.name,
+      id: c.nodeId,
       enabled: c.effectiveOn,
       pending: !c.effectiveOn,
     })),
@@ -283,7 +283,7 @@ export class OverviewPage {
   /** The inspected object's own calls in Activity: the service's, the app's, or the selected endpoint's. */
   protected readonly detailActivity = computed<{ readonly q: string } | null>(() => {
     const connection = this.detailConnection();
-    if (connection) return { q: `connection:${connection.name}` };
+    if (connection) return { q: `connection:${connection.row.name}` };
     const app = this.detailApp();
     if (app) return activityQuery(app.client);
     const ep = this.endpoint();
@@ -389,7 +389,7 @@ export class OverviewPage {
       const selected = this.selectedNode();
       const exists =
         !selected ||
-        this.visibleConnections().some((c) => `service:${c.name}` === selected) ||
+        this.visibleConnections().some((c) => `service:${c.nodeId}` === selected) ||
         this.apps()?.some((a) => `app:${a.client}` === selected);
       if (!exists) {
         this.selectedNode.set(null);
@@ -400,7 +400,7 @@ export class OverviewPage {
         this.mutationBlocked() ||
         !this.endpointOn() ||
         (trace &&
-          (!this.visibleConnections().some((c) => c.name === trace.service && c.effectiveOn) ||
+          (!this.visibleConnections().some((c) => c.nodeId === trace.service && c.effectiveOn) ||
             !this.apps()?.some((a) => a.client === trace.app && a.connected)))
       )
         this.trace.set(null);
@@ -420,6 +420,12 @@ export class OverviewPage {
       ? null
       : endpointUnreachable(ep, this.data.connections(), this.overview()?.health ?? []);
   }
+  protected serviceCount(ep: EndpointSummary): number {
+    const rows = this.data.connections();
+    if (!rows) return ep.connections.total;
+    return ep.connections.total + rows.filter((r) => r.verified && r.type === 'peer-endpoint' && r.usedBy.includes(ep.slug))
+      .reduce((extra, r) => extra + (r.sharedServices ? r.sharedServices.length - 1 : 0), 0);
+  }
   protected appCount(ep: EndpointSummary): number | null {
     return (
       mapApps(this.data.clients()?.clients ?? null, ep)?.filter((a) => a.assigned).length ?? null
@@ -435,12 +441,14 @@ export class OverviewPage {
           redis: 'redis',
           opensearch: 'opensearch',
         } as Record<string, string>
-      )[c.row.type] ?? null
+      )[c.sharedService?.type ?? c.row.type] ?? null
     );
   }
   /** A service's type, then its tool count on the selected endpoint when that is known. */
   protected typeLine(c: MapConnection): string {
-    const tools = this.data.connectionToolCount(this.endpoint()?.slug ?? null, c.name);
+    if (c.row.catalogPending) return 'Shared by a teammate · Waiting for the host’s catalog';
+    const tools = c.sharedService?.tools ?? this.data.connectionToolCount(this.endpoint()?.slug ?? null, c.row.name);
+    if (c.sharedService) return `${c.typeLabel} · Shared · ${tools} ${tools === 1 ? 'tool' : 'tools'}`;
     return tools === null ? c.typeLabel : `${c.typeLabel} · ${tools} ${tools === 1 ? 'tool' : 'tools'}`;
   }
   protected resetSelection(): void {
@@ -549,7 +557,7 @@ export class OverviewPage {
     const service =
       this.detailConnection() ?? this.visibleConnections().find((c) => c.effectiveOn)!;
     const app = this.detailApp() ?? this.apps()!.find((a) => a.connected)!;
-    this.trace.set({ service: service.name, app: app.client, sequence: ++this.traceSequence });
+    this.trace.set({ service: service.nodeId, app: app.client, sequence: ++this.traceSequence });
     this.announcer.announce(
       `Example path: ${app.name} through ${this.endpoint()!.slug} to ${service.name}. No request is sent.`,
     );

@@ -70,13 +70,15 @@ public class PeerCatalogs {
   public record Tool(String name, ObjectNode definition, String definitionHash, boolean read,
       boolean recipientApproves) {}
 
+  public record Service(String name, String type, int tools) {}
+
   /**
    * A catalog as this home holds it.
    *
    * @param approvals who approves a call that needs approval: {@code host} or {@code recipient}
    */
   public record Catalog(long version, String hash, String title, String approvals, List<Tool> tools,
-      Instant fetchedAt) {
+      Instant fetchedAt, List<Service> services) {
 
     public Optional<Tool> tool(String name) {
       return tools.stream().filter(t -> t.name().equals(name)).findFirst();
@@ -249,7 +251,29 @@ public class PeerCatalogs {
           declaredRead && !recipientApproves, recipientApproves));
     }
     return new Catalog(version, hash, clip(doc.path("title").asString(grant.title())), approvals,
-        List.copyOf(tools), fetchedAt);
+        List.copyOf(tools), fetchedAt, services(doc.get("services")));
+  }
+
+  /** An older host sent only tools. Keep its aggregate card until it shares the service list. */
+  private static List<Service> services(JsonNode list) {
+    if (list == null) return null;
+    if (!list.isArray() || list.size() > MAX_TOOLS) {
+      throw new ProtocolException("malformed", "Invalid catalog service list");
+    }
+    List<Service> result = new ArrayList<>();
+    Set<String> names = new HashSet<>();
+    for (JsonNode service : list) {
+      String name = service.path("name").asString("");
+      String type = service.path("type").asString("");
+      JsonNode tools = service.path("tools");
+      if (name.length() > 128 || !com.gaterook.core.connections.ConnectionService.NAME.matcher(name).matches()
+          || !names.add(name) || !type.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
+          || !tools.isIntegralNumber() || !tools.canConvertToInt() || tools.intValue() < 0) {
+        throw new ProtocolException("malformed", "Invalid catalog service");
+      }
+      result.add(new Service(name, type, tools.intValue()));
+    }
+    return List.copyOf(result);
   }
 
   private static String clip(String s) {

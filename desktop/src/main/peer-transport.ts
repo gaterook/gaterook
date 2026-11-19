@@ -484,7 +484,8 @@ export class PeerTransportPump {
           const answer = await callCore(core, 'POST', '/internal/peer/transport', { instance: this.instance, messages: batch });
           if (answer.status < 200 || answer.status >= 300) problem = `the core refused a report (HTTP ${answer.status})`;
         } catch (e) {
-          problem = `a report didn't reach the core (${(e as Error).message})`;
+          const kinds = [...new Set(batch.map((message) => message['t']))].join(', ');
+          problem = `a report didn't reach the core (${kinds}: ${(e as Error).message})`;
         }
         // A run that ended meanwhile took its reports with it; what waits now belongs to the next one.
         if (run === this.run && problem) this.restart(problem);

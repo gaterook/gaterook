@@ -211,6 +211,22 @@ public class Proxies {
     } catch (IllegalStateException e) {
       throw ProblemException.conflict("Signed out", "Sign in to team features first.");
     }
+    if (computer.equals(deviceId())) {
+      acceptOwnDesignation(org);
+    }
+  }
+
+  /** A designation this admin signed for this very device already records their consent. */
+  synchronized void acceptOwnDesignation(String org) {
+    var me = accounts.current().orElse(null);
+    var state = logs.trusted(org).orElse(null);
+    if (me == null || state == null || !state.admin(me.accountKey())) return;
+    var role = state.hosts().get(me.accountKey());
+    String device = accounts.key().id();
+    if (role != null && !role.accepted() && role.device().equals(device) && role.designatedBy().equals(device)
+        && clock.instant().isBefore(role.until())) {
+      change(org, Op.HOST_ACCEPT, TeamsJson.object().put("designation", role.designation()).put("device", device));
+    }
   }
 
   /** An admin ends a member's role, or the member ends their own from a computer the history names as theirs. */
@@ -239,7 +255,7 @@ public class Proxies {
         ProblemException.conflict("Signed out", "Sign in to GateRook Teams first."));
     OrgState.HostRole r = s.hosts().get(me.accountKey());
     String device = accounts.key().id();
-    if (r == null || r.accepted() || !r.device().equals(device)) {
+    if (r == null || r.accepted() || !r.device().equals(device) || r.designatedBy().equals(device) && s.admin(me.accountKey())) {
       throw ProblemException.notFound("Nothing to accept", "No admin asked this computer to be a host.");
     }
     if (!clock.instant().isBefore(r.until())) {

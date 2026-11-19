@@ -30,6 +30,8 @@ export function nextHealth(previous: ConnectionHealth | null | undefined, next: 
 
 /** One row of Connections (admin.connections.ConnectionsController.Row). */
 export interface ConnectionRow {
+  readonly sharedServices?: readonly { readonly name: string; readonly type: string; readonly tools: number }[] | null;
+  readonly catalogPending?: boolean;
   readonly setupRequired?: boolean;
   readonly setupMissingFields?: readonly string[];
   readonly setupSources?: readonly JsonObject[];

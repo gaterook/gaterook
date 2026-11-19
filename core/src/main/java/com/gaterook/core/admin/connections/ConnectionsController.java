@@ -144,7 +144,9 @@ class ConnectionsController {
   record Row(String name, String type, String typeName, String env, String host, List<String> badges,
       String secretSource, Health health, List<String> usedBy, boolean verified, long version, String typeLabel,
       String variant, String serverVersion, boolean enabled, boolean setupRequired, List<String> setupMissingFields,
-      List<JsonNode> setupSources) {}
+      List<JsonNode> setupSources, List<SharedService> sharedServices, boolean catalogPending) {}
+
+  record SharedService(String name, String type, int tools) {}
 
   /** A stored secret field: never its value, length or hash. {@code state}: {@code stored}, {@code needs-value}, … */
   record StoredSecret(String field, String secretId, String name, String state, Integer version, String source) {}
@@ -550,7 +552,19 @@ class ConnectionsController {
     }
     return new Row(s.name(), s.type(), s.typeName(), s.env().id(), copy ? null : s.target(), List.copyOf(badges), s.secretSource(),
         health(s.health()), s.usedBy(), s.verified(), s.version(), s.typeLabel(), s.variant(), s.serverVersion(), s.enabled(),
-        setupRequired, setupMissing(setup), setupSources(setup));
+        setupRequired, setupMissing(setup), setupSources(setup), sharedServices(s, setup),
+        com.gaterook.core.connectors.PeerEndpoints.is(s.type()) && (setup == null || !setup.has("catalog")));
+  }
+
+  private static List<SharedService> sharedServices(ConnectionService.Summary s, JsonNode metadata) {
+    if (!s.verified() || !com.gaterook.core.connectors.PeerEndpoints.is(s.type()) || metadata == null
+        || !metadata.path("sharedServices").isArray()) return null;
+    List<SharedService> services = new ArrayList<>();
+    for (JsonNode service : metadata.get("sharedServices")) {
+      services.add(new SharedService(service.path("name").asString(), service.path("type").asString(),
+          service.path("tools").asInt()));
+    }
+    return List.copyOf(services);
   }
 
   private static List<String> setupMissing(JsonNode metadata) {

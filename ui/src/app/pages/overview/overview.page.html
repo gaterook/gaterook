@@ -228,9 +228,9 @@
               <span id="ov-services-scope"
                 >@if (connections() === null || data.endpoints() === null) {Connection data unavailable} @else if (endpoint(); as ep) {{{
                   query() || problemsOnly() ? filtered().length + ' of ' : ''
-                }}{{ assigned().length }} services on {{ ep.slug }}} @else {Start with an endpoint}</span
+                }}{{ assigned().length }} {{ assigned().length === 1 ? 'service' : 'services' }} on {{ ep.slug }}} @else {Start with an endpoint}</span
               >
-              · A connection's switch applies to all endpoints.
+              @if (endpoint()?.holdsShared) {· Calls to shared services run on the host.} @else {· A connection's switch applies to all endpoints.}
             </p>
             <!-- Kept in place while hidden, so the scope line keeps its place beside the search. -->
             <button
@@ -322,7 +322,7 @@
                 }
               </li>
             }
-            @for (connection of shown(); track connection.name) {
+            @for (connection of shown(); track connection.nodeId) {
               <li>
                 <ng-container
                   [ngTemplateOutlet]="connectionRow"
@@ -416,7 +416,7 @@
                   ><span class="gw-choice-card__title" [id]="'ov-endpoint-' + i"
                     ><span class="gw-mono gw-truncate" [title]="ep.slug">{{ ep.slug }}</span></span
                   ><span class="gw-choice-card__description"
-                    >{{ ep.connections.total }} services ·
+                    >{{ serviceCount(ep) }} {{ serviceCount(ep) === 1 ? 'service' : 'services' }} ·
                     {{ appCount(ep) ?? 'Unknown' }} apps</span
                   ><span class="gw-choice-card__meta" [id]="'ov-endpoint-meta-' + i"
                     >@if (ep.holdsShared) {<span class="gw-badge gw-badge--info gw-badge--sm">Shared with you</span> }<span [class]="'gw-env gw-env--sm gw-env--' + ep.env">{{ ep.env }}</span> ·
@@ -684,7 +684,7 @@
             id="ov-manage"
             [routerLink]="c.route"
             [fragment]="c.fragment ?? undefined"
-            >{{ c.mcp ? 'Manage server' : 'Edit connection' }}<svg lucideIcon="arrow-up-right" class="gw-icon gw-icon--sm"></svg
+            >{{ c.sharedService ? 'View shared connection' : c.mcp ? 'Manage server' : 'Edit connection' }}<svg lucideIcon="arrow-up-right" class="gw-icon gw-icon--sm"></svg
           ></a>
         } @else if (detailApp(); as app) {
           <a
@@ -711,13 +711,13 @@
           <button
             class="gw-btn gw-btn--sm"
             type="button"
-            (click)="testAgain(detailConnection()!.name)"
+            (click)="testAgain(detailConnection()!.row.name)"
             [attr.aria-disabled]="
-              mutationBlocked() || testing().includes(detailConnection()!.name) ? 'true' : null
+              mutationBlocked() || testing().includes(detailConnection()!.row.name) ? 'true' : null
             "
-            [attr.aria-busy]="testing().includes(detailConnection()!.name) ? 'true' : null"
+            [attr.aria-busy]="testing().includes(detailConnection()!.row.name) ? 'true' : null"
           >
-            @if (testing().includes(detailConnection()!.name)) {
+            @if (testing().includes(detailConnection()!.row.name)) {
               <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
             }
             Test connection again
@@ -726,12 +726,14 @@
       }
       @if (detailConnection(); as connection) {
         @if (endpoint(); as ep) {
-          <gw-overview-connection-tools
-            [connection]="connection.row"
-            [endpoint]="ep"
-            [blocked]="mutationBlocked()"
-            (changed)="data.refresh()"
-          />
+          @if (!connection.sharedService) {
+            <gw-overview-connection-tools
+              [connection]="connection.row"
+              [endpoint]="ep"
+              [blocked]="mutationBlocked()"
+              (changed)="data.refresh()"
+            />
+          }
         }
       }
       @if (requestPath(); as path) {
@@ -764,19 +766,19 @@
       'gw-card gw-setup-map__network-service' +
       (c.unreachable ? ' gw-card--invalid' : !c.effectiveOn ? ' gw-card--muted' : '')
     "
-    [attr.data-map-service]="c.assigned ? c.name : null"
-    [attr.data-selected]="c.assigned ? selectedNode() === 'service:' + c.name : null"
+    [attr.data-map-service]="c.assigned ? c.nodeId : null"
+    [attr.data-selected]="c.assigned ? selectedNode() === 'service:' + c.nodeId : null"
   >
     @if (c.assigned) {
       <button
         class="gw-card--interactive gw-setup-map__network-node"
         type="button"
-        (click)="inspect('service:' + c.name)"
-        (pointerenter)="hoverNode.set('service:' + c.name)"
+        (click)="inspect('service:' + c.nodeId)"
+        (pointerenter)="hoverNode.set('service:' + c.nodeId)"
         (pointerleave)="hoverNode.set(null)"
-        (focus)="hoverNode.set('service:' + c.name)"
+        (focus)="hoverNode.set('service:' + c.nodeId)"
         (blur)="hoverNode.set(null)"
-        [attr.aria-pressed]="selectedNode() === 'service:' + c.name"
+        [attr.aria-pressed]="selectedNode() === 'service:' + c.nodeId"
         aria-controls="ov-detail"
       >
         <ng-container [ngTemplateOutlet]="serviceLabel" [ngTemplateOutletContext]="{ $implicit: c }" />
@@ -786,46 +788,48 @@
         <ng-container [ngTemplateOutlet]="serviceLabel" [ngTemplateOutletContext]="{ $implicit: c }" />
       </div>
     }
-    <div class="gw-setup-map__network-actions">
-      <span class="gw-tooltip gw-tooltip--end">
-        <a
-          class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-setup-map__network-settings"
-          [routerLink]="['/connections', c.name]"
-          [attr.aria-label]="'Open settings for ' + c.name"
-          [attr.aria-describedby]="'ov-settings-tip-' + c.name"
-        ><svg lucideIcon="settings" class="gw-icon gw-icon--sm" aria-hidden="true"></svg></a>
-        <span class="gw-tooltip__bubble" role="tooltip" [id]="'ov-settings-tip-' + c.name">Open connection settings</span>
-      </span>
-      @if (c.assigned) {
-        <div class="gw-setup-map__network-toggle">
-          <gw-access-switch
-            kind="connection"
-            [name]="c.name"
-            [enabled]="c.enabled"
-            [compact]="true"
-            [blocked]="mutationBlocked() ?? c.blockedReason"
-            [pausedByEndpoint]="endpointOn() ? null : (endpoint()?.slug ?? null)"
-            (changed)="connectionChanged(c.name, $event)"
-          /><span class="gw-text-caption gw-fg-muted" aria-hidden="true">{{
-            c.enabled ? 'On' : 'Off'
-          }}</span>
-        </div>
-      } @else {
-        <button
-          class="gw-btn gw-btn--sm"
-          type="button"
-          (click)="connectService(c, $event)"
-          [attr.aria-label]="'Connect ' + c.name + ' to endpoint ' + endpoint()?.slug"
-          [attr.aria-disabled]="!endpoint() || mutationBlocked() ? 'true' : null"
-          [title]="
-            mutationBlocked() ??
-            (!endpoint() ? 'Create an endpoint first.' : 'Review tool access before connecting.')
-          "
-        >
-          Connect
-        </button>
-      }
-    </div>
+    @if (!c.sharedService) {
+      <div class="gw-setup-map__network-actions">
+        <span class="gw-tooltip gw-tooltip--end">
+          <a
+            class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-setup-map__network-settings"
+            [routerLink]="['/connections', c.name]"
+            [attr.aria-label]="'Open settings for ' + c.name"
+            [attr.aria-describedby]="'ov-settings-tip-' + c.name"
+          ><svg lucideIcon="settings" class="gw-icon gw-icon--sm" aria-hidden="true"></svg></a>
+          <span class="gw-tooltip__bubble" role="tooltip" [id]="'ov-settings-tip-' + c.name">Open connection settings</span>
+        </span>
+        @if (c.assigned) {
+          <div class="gw-setup-map__network-toggle">
+            <gw-access-switch
+              kind="connection"
+              [name]="c.name"
+              [enabled]="c.enabled"
+              [compact]="true"
+              [blocked]="mutationBlocked() ?? c.blockedReason"
+              [pausedByEndpoint]="endpointOn() ? null : (endpoint()?.slug ?? null)"
+              (changed)="connectionChanged(c.name, $event)"
+            /><span class="gw-text-caption gw-fg-muted" aria-hidden="true">{{
+              c.enabled ? 'On' : 'Off'
+            }}</span>
+          </div>
+        } @else {
+          <button
+            class="gw-btn gw-btn--sm"
+            type="button"
+            (click)="connectService(c, $event)"
+            [attr.aria-label]="'Connect ' + c.name + ' to endpoint ' + endpoint()?.slug"
+            [attr.aria-disabled]="!endpoint() || mutationBlocked() ? 'true' : null"
+            [title]="
+              mutationBlocked() ??
+              (!endpoint() ? 'Create an endpoint first.' : 'Review tool access before connecting.')
+            "
+          >
+            Connect
+          </button>
+        }
+      </div>
+    }
   </div>
 </ng-template>
 
