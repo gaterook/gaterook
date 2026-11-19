@@ -192,7 +192,7 @@ public class EndpointConnections implements SmartInitializingSingleton {
       Env env = snapshot.connections().isEmpty() ? c.config().env() : e.getEnv();
       e.setEnv(env);
       boolean readOnly = e.getAccess() == EndpointAccess.READ_ONLY;
-      List<Wiring.Written> written = wiring.wire(e, c, type.manifest(), o -> ToolPairs.initial(o, env, readOnly));
+      List<Wiring.Written> written = wiring.wire(e, c, type.manifest(), o -> ToolPairs.storedInitial(o, env, readOnly));
       e.setEnv(wiring.deriveEnv(e.getId(), env));
       e.touch(clock.instant());
       rows.save(e);
@@ -344,8 +344,8 @@ public class EndpointConnections implements SmartInitializingSingleton {
         if (external && rowCount >= MAX_SERVER_ROWS) {
           continue;
         }
-        Mode mode = ToolPairs.initial(offered, e.getEnv(), readOnly);
-        if (!stored.isEmpty() && com.gaterook.core.connectors.PeerEndpoints.tool(offered.definition())
+        Mode mode = ToolPairs.storedInitial(offered, e.getEnv(), readOnly);
+        if (!stored.isEmpty() && PeerEndpoints.tool(offered.definition())
             && mode != Mode.OFF) {
           // A teammate's tool that appears after their share joined this endpoint waits for the person here first,
           // as a changed one does: a new name is no way past a review.
@@ -403,6 +403,20 @@ public class EndpointConnections implements SmartInitializingSingleton {
     Mode before = row.getMode();
     boolean external = offered.kind() == ConnectorManifest.Kind.MCP_SERVER;
     boolean unattended = before == Mode.READ_ONLY || before == Mode.BYPASS;
+    if (unattended && PeerEndpoints.is(c.type())) {
+      // The signed row records Forward. The snapshot evaluates the current host policy and review binding on
+      // every revision. Keeping the choice also lets the exact reviewed definition resume when a host reverts it.
+      if (!ToolPairs.reviewed(row, offered)) return false;
+      String review = ToolPairs.reviewedDefinition(offered);
+      if (review == null || review.equals(row.getReviewedDefinition())) return false;
+      if (!rows.verify(row)) {
+        alerts.report("endpoint", e.getId(), e.getSlug(), "tool " + row.getToolKey());
+        return false;
+      }
+      row.setReviewedDefinition(review, clock.instant());
+      rows.save(row);
+      return true;
+    }
     boolean changesData = before == Mode.READ_ONLY && !d.readOnlyModeAllowed();
     boolean redefined = unattended && !ToolPairs.reviewed(row, offered);
     boolean falls = changesData || redefined;

@@ -50,7 +50,13 @@ public class ToolPairs {
    * @param template          the template it was compiled from, or {@code null}
    */
   public record Offered(String toolKey, ToolDefinition definition, ConnectorManifest.Kind kind, String declaredBy,
-      String provenanceVersion, TemplateService.Compiled template, TemplateKind.CompiledTool compiled) {
+      String provenanceVersion, TemplateService.Compiled template, TemplateKind.CompiledTool compiled,
+      boolean peerEndpoint) {
+
+    public Offered(String toolKey, ToolDefinition definition, ConnectorManifest.Kind kind, String declaredBy,
+        String provenanceVersion, TemplateService.Compiled template, TemplateKind.CompiledTool compiled) {
+      this(toolKey, definition, kind, declaredBy, provenanceVersion, template, compiled, false);
+    }
 
     /**
      * Tools whose Read only needs the person's confirmation per tool, bound to its definition and version: those of an
@@ -177,7 +183,7 @@ public class ToolPairs {
           continue;
         }
         offered.add(new Offered(key(manifest, cfg, t.name()), t, manifest.kind(),
-            declaredBy(manifest, cfg, connector.orElse(null)), provenance, null, null));
+            declaredBy(manifest, cfg, connector.orElse(null)), provenance, null, null, PeerEndpoints.is(cfg.type())));
       }
       for (TemplateService.Compiled c : compiledById.get(cfg.id())) {
         for (TemplateKind.CompiledTool tool : c.tools()) {
@@ -262,6 +268,10 @@ public class ToolPairs {
     if (offered.kind() != ConnectorManifest.Kind.MCP_SERVER) {
       return null;
     }
+    if (offered.peerEndpoint()) {
+      String review = PeerEndpoints.reviewedDefinition(offered.definition());
+      if (review != null) return review;
+    }
     JsonNode declared = offered.definition().declared();
     if (declared == null || !declared.isObject() || declared.isEmpty()) {
       return definitionHash(offered.definition());
@@ -276,7 +286,12 @@ public class ToolPairs {
    */
   public static boolean reviewed(EndpointToolEntity row, Offered offered) {
     String current = reviewedDefinition(offered);
-    return current == null || row != null && current.equals(row.getReviewedDefinition());
+    if (current == null) return true;
+    if (row == null || row.getReviewedDefinition() == null) return false;
+    if (current.equals(row.getReviewedDefinition())) return true;
+    // An older recipient recorded the complete listing. Upgrade only the exact definition it reviewed.
+    return offered.peerEndpoint()
+        && row.getReviewedDefinition().equals(PeerEndpoints.legacyReviewedDefinition(offered.definition()));
   }
 
   /**
@@ -309,6 +324,12 @@ public class ToolPairs {
       mode = Mode.APPROVAL;
     }
     return readOnlyEndpoint ? clampReadOnly(t.definition(), mode) : mode;
+  }
+
+  /** The signed local choice. Host-delegated approval can suspend Forward while the choice remains in force. */
+  public static Mode storedInitial(Offered offered, Env env, boolean readOnly) {
+    Mode initial = initial(offered, env, readOnly);
+    return initial == Mode.APPROVAL && offered.peerEndpoint() ? Mode.BYPASS : initial;
   }
 
   /** What a read-only endpoint allows of {@code mode}: never Approval, never a tool that only changes data. */

@@ -236,6 +236,52 @@ describe('EndpointDetailData', () => {
     expect(calls).toContain('clients');
   });
 
+  it('updates an open shared endpoint from the latest received catalog, even when the previous read finishes last', async () => {
+    const data = setup();
+    const peer = { ...detail().connections[0], type: 'peer-endpoint', name: 'sam-share' };
+    const shared = (mode: 'APPROVAL' | 'READ_ONLY', description: string): ToolGroup[] => [{
+      group: 'Shared', connection: peer.name, env: peer.env,
+      tools: [tool('shared_query', mode, { shared: true, storedMode: 'READ_ONLY', description })],
+    }];
+    const before = detail({ connections: [peer], endpoint: { description: 'Before' } });
+    const initial = shared('APPROVAL', 'The host asks for approval.');
+    detailAnswer = async () => before;
+    toolsAnswer = async () => initial;
+    await data.open('dev');
+
+    const slowDetail = deferred<EndpointDetail>();
+    const slowTools = deferred<ToolGroup[]>();
+    detailAnswer = () => slowDetail.promise;
+    toolsAnswer = () => slowTools.promise;
+    calls.length = 0;
+    events.emit('team.received', {});
+    await settled();
+    expect(calls).toEqual(['get dev', 'tools dev']);
+
+    const current = shared('READ_ONLY', 'The host runs reads.');
+    detailAnswer = async () => detail({ connections: [peer], endpoint: { description: 'Current' } });
+    toolsAnswer = async () => current;
+    events.emit('team.received', {});
+    await settled();
+    expect(data.groups()).toEqual(current);
+    expect(data.summary()?.description).toBe('Current');
+
+    slowDetail.resolve(before);
+    slowTools.resolve(initial);
+    await settled();
+    expect(data.groups()).toEqual(current);
+    expect(data.summary()?.description).toBe('Current');
+  });
+
+  it('ignores received catalogs on an endpoint with only local connections', async () => {
+    const data = setup();
+    await data.open('dev');
+    calls.length = 0;
+    events.emit('team.received', {});
+    await settled();
+    expect(calls).toEqual([]);
+  });
+
   it('reloads tokens, clients and the header once after a burst of calls on this endpoint', async () => {
     const data = setup();
     await data.open('dev');

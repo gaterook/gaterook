@@ -89,7 +89,7 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     grants.connectionNames(g -> configs.getObject().byId(g.connectionId()).map(ConnectionConfigs.Stored::name));
     grants.onEnding(this::departing);
     grants.onEnded(this::ended);
-    grants.onApproved(id -> store.grant(id).ifPresent(this::prepare));
+    grants.onApproved(id -> store.grant(id).ifPresent(grant -> prepare(grant, false)));
     sessions.onCatalogChanged(this::catalogChanged);
     events.onConnected(this::transportReady);
     transport.onAttached(this::transportReady);
@@ -251,7 +251,7 @@ public class PeerConnections implements ConnectionRemovalParticipant {
   /** Recover approvals received before an upgrade and retry catalogs when a host comes back online. */
   @EventListener(ApplicationReadyEvent.class)
   public void ready() {
-    retry.scheduleWithFixedDelay(this::prepareReceived, 0, 60, TimeUnit.SECONDS);
+    retry.scheduleWithFixedDelay(() -> prepareReceived(false), 0, 60, TimeUnit.SECONDS);
   }
 
   @jakarta.annotation.PreDestroy
@@ -262,25 +262,25 @@ public class PeerConnections implements ConnectionRemovalParticipant {
   @EventListener
   public void organizationChanged(OrgLogs.Changed change) {
     if (change.before() == null && change.problem() == null) {
-      retry.execute(this::prepareReceived);
+      retry.execute(() -> prepareReceived(false));
     }
   }
 
   private void transportReady() {
-    if (!retry.isShutdown()) retry.execute(this::prepareReceived);
+    if (!retry.isShutdown()) retry.execute(() -> prepareReceived(true));
   }
 
-  private void prepareReceived() {
+  private void prepareReceived(boolean reconnected) {
     try {
       if (accounts.active()) {
-        store.grants("recipient").forEach(this::prepare);
+        store.grants("recipient").forEach(grant -> prepare(grant, reconnected));
       }
     } catch (RuntimeException e) {
       log.debug("Received endpoints could not be checked: {}", e.toString());
     }
   }
 
-  private void prepare(TeamGrantEntity grant) {
+  private void prepare(TeamGrantEntity grant, boolean reconnected) {
     if (!"remote".equals(grant.mode()) || !store.usable(grant) || !accounts.active()
         || !accounts.key().id().equals(grants.recipientDevice(grant))) {
       return;
@@ -297,8 +297,12 @@ public class PeerConnections implements ConnectionRemovalParticipant {
         grants.changed();
       }
       grants.followApprovedOrganization(grant);
-      if (catalogs.of(grant).isEmpty() && grants.sourced(grant)) {
-        sessions.refreshSoon(grant);
+      if (grants.sourced(grant)) {
+        if (reconnected || catalogs.of(grant).isEmpty()) {
+          sessions.refreshSoon(grant);
+        } else {
+          sessions.retryCatalog(grant);
+        }
       }
     } catch (RuntimeException e) {
       log.warn("The endpoint of received grant {} could not be prepared: {}", grant.id(), e.toString());

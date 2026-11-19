@@ -132,6 +132,7 @@ export class EndpointDetailData {
   private again = false;
   private stopped = false;
   private grantsRequest = 0;
+  private receivedRevision = 0;
   private liveTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly unsubscribe: (() => void)[] = [];
   private readonly typeCache = new Map<string, Record<string, string>>();
@@ -152,6 +153,7 @@ export class EndpointDetailData {
   open(slug: string): Promise<void> {
     if (this.slugSignal() !== slug) {
       this.grantsRequest++;
+      this.receivedRevision++;
       this.slugSignal.set(slug);
       this.detailSignal.set(null);
       this.groupsSignal.set(null);
@@ -185,11 +187,26 @@ export class EndpointDetailData {
       this.events.on('audit.call', (c) => {
         if (mine(c.endpoint)) this.scheduleLive();
       }),
+      this.events.on('team.received', () => void this.onReceived()),
       this.events.on('clients.drift', () => void this.reloadClients()),
       this.events.on('oauth.grant.changed', (g) => {
         if (mine(g.endpoint)) void Promise.all([this.reloadClients(), this.reloadGrants(), this.reloadDetail()]);
       }),
     );
+  }
+
+  /** A received catalog changed. The event carries no grant id, so refresh only endpoints wired to a peer. */
+  private async onReceived(): Promise<void> {
+    const slug = this.slugSignal();
+    const current = this.detailSignal();
+    if (!slug || (current && !current.connections.some((c) => c.type === 'peer-endpoint'))) return;
+    const revision = ++this.receivedRevision;
+    await this.inFlight;
+    await this.toolChanges;
+    const detail = this.detailSignal();
+    if (this.stopped || this.slugSignal() !== slug || revision !== this.receivedRevision
+      || !detail?.connections.some((c) => c.type === 'peer-endpoint')) return;
+    await Promise.all([this.reloadDetail(), this.reloadTools()]);
   }
 
   /** Reloads everything now; while one runs, one more follows it (a change that came meanwhile is in neither). */
@@ -256,9 +273,10 @@ export class EndpointDetailData {
   async reloadDetail(): Promise<void> {
     const slug = this.slugSignal();
     if (!slug || !this.detailSignal()) return;
+    const revision = this.receivedRevision;
     try {
       const detail = await this.endpoints.get(slug);
-      if (this.slugSignal() === slug) this.detailSignal.set(detail);
+      if (!this.stopped && this.shows(slug) && revision === this.receivedRevision) this.detailSignal.set(detail);
     } catch {
       // The full reload (Try again, the core coming back) says what failed.
     }
@@ -267,9 +285,10 @@ export class EndpointDetailData {
   async reloadTools(): Promise<void> {
     const slug = this.slugSignal();
     if (!slug) return;
+    const revision = this.receivedRevision;
     try {
       const groups = await this.endpoints.tools(slug);
-      if (this.slugSignal() === slug) this.groupsSignal.set(groups);
+      if (!this.stopped && this.shows(slug) && revision === this.receivedRevision) this.groupsSignal.set(groups);
     } catch {
       // As reloadDetail.
     }
@@ -313,7 +332,7 @@ export class EndpointDetailData {
 
   /** Tool sentences from the connector types of the endpoint's connections (cached per type). */
   private async loadDescriptions(detail: EndpointDetail, slug: string): Promise<void> {
-    const types = [...new Set(detail.connections.map((c) => c.type))].filter((t) => !this.typeCache.has(t));
+    const types = [...new Set(detail.connections.map((c) => c.type))].filter((t) => t !== 'peer-endpoint' && !this.typeCache.has(t));
     await Promise.all(
       types.map((t) =>
         this.typesApi

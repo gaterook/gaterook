@@ -17,7 +17,6 @@ import com.gaterook.teams.protocol.Statements;
 import com.gaterook.teams.protocol.TeamsJson;
 import java.security.interfaces.ECPublicKey;
 import java.time.Clock;
-import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -77,7 +76,6 @@ class TeamReactions {
   private final java.util.concurrent.atomic.AtomicBoolean catchingUp = new java.util.concurrent.atomic.AtomicBoolean();
   private final java.util.concurrent.atomic.AtomicBoolean checkingSession =
       new java.util.concurrent.atomic.AtomicBoolean();
-  private final Set<String> refreshing = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
   TeamReactions(TeamEvents events, ReceivedShares received, TeamInbox inbox, ShareStore store, TeamPins pins,
       TeamAccounts accounts, GrantEnds ends, PeerSessions hostSessions, RemoteSessions remoteSessions,
@@ -296,16 +294,8 @@ class TeamReactions {
       // A share in use is read again whenever its version rises (§6), with or without a session open now; one fetch
       // per grant at a time, however often the service announces a version.
       if ("recipient".equals(g.role()) && "live".equals(g.state()) && "remote".equals(g.mode())
-          && (g.connectionId() != null || remoteSessions.connected(g.id())) && refreshing.add(g.id())) {
-        Thread.ofVirtual().name("peer-catalog-" + g.id()).start(() -> {
-          try {
-            remoteSessions.refresh(g.id(), Duration.ofSeconds(20));
-          } catch (RuntimeException e) {
-            log.debug("The new catalog of grant {} wasn't fetched: {}", g.id(), e.getMessage());
-          } finally {
-            refreshing.remove(g.id());
-          }
-        });
+          && (g.connectionId() != null || remoteSessions.connected(g.id()))) {
+        remoteSessions.catalogAnnounced(g, data.path("version").asLong(0));
       }
     }
   }

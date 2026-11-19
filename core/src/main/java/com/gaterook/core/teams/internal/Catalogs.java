@@ -2,6 +2,7 @@ package com.gaterook.core.teams.internal;
 
 import com.gaterook.core.platform.CanonicalJson;
 import com.gaterook.core.endpoints.EndpointSnapshot;
+import com.gaterook.core.endpoints.ToolCatalog;
 import com.gaterook.core.mcp.McpGateway;
 import com.gaterook.core.platform.Caller;
 import com.gaterook.core.platform.CoreBuild;
@@ -35,10 +36,12 @@ public class Catalogs {
 
   private final RestrictedEndpoints endpoints;
   private final McpGateway gateway;
+  private final ToolCatalog toolCatalog;
 
-  public Catalogs(RestrictedEndpoints endpoints, McpGateway gateway) {
+  public Catalogs(RestrictedEndpoints endpoints, McpGateway gateway, ToolCatalog toolCatalog) {
     this.endpoints = endpoints;
     this.gateway = gateway;
+    this.toolCatalog = toolCatalog;
   }
 
   /** The catalog of {@code share} as its endpoint is now, or empty when the endpoint is unavailable. */
@@ -100,8 +103,20 @@ public class Catalogs {
         .forEach(w -> services.addObject().put("name", w.config().name()).put("type", w.config().type())
             .put("tools", counts.getOrDefault(w.config().name(), 0L)));
     body.set("tools", tools);
+    ObjectNode review = body.putObject("toolReview");
+    var published = toolCatalog.forEndpoint(restricted);
+    for (var tool : tools) {
+      String name = tool.path("name").asString();
+      var hints = PeerToolReview.hints(published.tool(name).orElseThrow());
+      if (!hints.isEmpty()) review.set(name, hints);
+    }
     byte[] bytes = TeamsJson.MAPPER.writeValueAsBytes(body);
-    if (bytes.length > PeerCatalogs.MAX_BODY) return Optional.empty();
+    if (bytes.length > PeerCatalogs.MAX_BODY) {
+      // A catalog that fit before review hints were added can still use full-listing review.
+      body.remove("toolReview");
+      bytes = TeamsJson.MAPPER.writeValueAsBytes(body);
+      if (bytes.length > PeerCatalogs.MAX_BODY) return Optional.empty();
+    }
     return Optional.of(new Catalog(bytes, B64.encode(Hashes.sha256(bytes)), version));
   }
 }

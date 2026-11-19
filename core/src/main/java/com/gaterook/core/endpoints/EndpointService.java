@@ -296,7 +296,7 @@ public class EndpointService {
       boolean readOnly = access == EndpointAccess.READ_ONLY;
       for (ConnectionConfigs.Stored c : selected) {
         wiring.wire(e, c, registry.type(c.config().type()).orElseThrow().manifest(),
-            offered -> ToolPairs.initial(offered, startFrom.env, readOnly));
+            offered -> ToolPairs.storedInitial(offered, startFrom.env, readOnly));
       }
       e.setEnv(wiring.deriveEnv(e.getId(), env));
       e = rows.save(e);

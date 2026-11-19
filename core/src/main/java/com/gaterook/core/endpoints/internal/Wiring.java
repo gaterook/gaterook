@@ -7,6 +7,7 @@ import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.connections.ConnectionConfigs;
 import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.connectors.ConnectorRegistry;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.connectors.ConnectorType;
 import com.gaterook.core.endpoints.CoreTools;
 import com.gaterook.core.endpoints.internal.persistence.EndpointConnectionEntity;
@@ -71,7 +72,9 @@ public class Wiring {
       // An external server's tool joins with the definition it has now: the mode is for that one.
       row.setReviewedDefinition(ToolPairs.reviewedDefinition(offered), clock.instant());
       rows.save(row);
-      out.add(new Written(offered.toolKey(), offered.definition().name(), mode));
+      Mode effective = PeerEndpoints.forwarded(offered.definition(), mode) && PeerEndpoints.forward(offered.definition()) == null
+          ? Mode.APPROVAL : mode;
+      out.add(new Written(offered.toolKey(), offered.definition().name(), effective));
     }
     return out;
   }

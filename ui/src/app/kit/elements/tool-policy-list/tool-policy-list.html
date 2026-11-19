@@ -108,10 +108,13 @@
                         <legend class="gw-sr-only">Mode for {{ r.tool.name }}</legend>
                         <label class="gw-segmented__option" data-tone="off"><input class="gw-segmented__input" type="radio" [name]="r.id + '-mode'" value="off" [checked]="r.tool.mode === 'OFF'" (change)="onMode(g, r, 'off')"><span class="gw-segmented__label"><svg lucideIcon="circle-off" class="gw-icon gw-icon--sm"></svg>Off</span></label>
                         <label class="gw-segmented__option" data-tone="read"><input class="gw-segmented__input" type="radio" [name]="r.id + '-mode'" value="forward" [checked]="shownMode(r.tool) === 'FORWARD'" [disabled]="r.tool.forward == null" [attr.aria-describedby]="r.id + '-why'" (change)="onMode(g, r, 'forward')"><span class="gw-segmented__label"><svg lucideIcon="route" class="gw-icon gw-icon--sm"></svg>Forward</span></label>
-                        <label class="gw-segmented__option" data-tone="approval"><input class="gw-segmented__input" type="radio" [name]="r.id + '-mode'" value="approval" [checked]="r.tool.mode === 'APPROVAL'" (change)="onMode(g, r, 'approval')"><span class="gw-segmented__label"><svg lucideIcon="user-check" class="gw-icon gw-icon--sm"></svg>Approval</span></label>
+                        <label class="gw-segmented__option" data-tone="approval"><input class="gw-segmented__input" type="radio" [name]="r.id + '-mode'" value="approval" #localApproval [checked]="r.tool.mode === 'APPROVAL'" (change)="onMode(g, r, 'approval')"><span class="gw-segmented__label"><svg lucideIcon="user-check" class="gw-icon gw-icon--sm"></svg>Approval</span></label>
                       </fieldset>
                       @if (r.note; as n) {
                         <p class="gw-tool-policy-list__mode-note gw-text-caption gw-fg-muted" [id]="r.id + '-why'"><svg [lucideIcon]="n.icon" class="gw-icon gw-icon--xs"></svg>{{ n.text }}</p>
+                      }
+                      @if (r.tool.mode === 'APPROVAL' && r.tool.storedMode !== 'APPROVAL') {
+                        <button class="gw-btn gw-btn--sm" type="button" (click)="onMode(g, r, 'approval'); localApproval.focus()">Always ask here<span class="gw-sr-only"> for {{ r.tool.name }}</span></button>
                       }
                     </div>
                   } @else {

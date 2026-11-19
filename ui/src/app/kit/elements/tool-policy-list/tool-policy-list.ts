@@ -226,13 +226,17 @@ export class GwToolPolicyList {
       const rows: RowView[] = g.group.tools.map((t) => {
         const key = `${connection ?? 'core'}/${t.toolKey}`;
         // Plugin reads require confirmation before onMode picks Read only; eligible MCP reads need no confirmation.
-        const tool = local[key] ? { ...t, mode: local[key], readOnlyConfirmed: t.readOnlyConfirmed || local[key] === 'READ_ONLY' } : t;
+        const picked = local[key];
+        const tool = picked ? {
+          ...t, mode: picked, storedMode: t.shared ? picked : t.storedMode,
+          readOnlyConfirmed: t.readOnlyConfirmed || picked === 'READ_ONLY',
+        } : t;
         const fields = limitFields(g.type);
         return {
           tool,
           key,
           id: `${this.uid}-${(connection ?? 'core').replace(/[^A-Za-z0-9_-]/g, '_')}-${t.toolKey.replace(/[^A-Za-z0-9_-]/g, '_')}`,
-          description: this.descriptions()[t.name] ?? null,
+          description: t.description ?? this.descriptions()[t.name] ?? null,
           note: modeNote(tool, { slug: this.slug(), readOnly: this.readOnly() }),
           fields,
           env,
@@ -333,7 +337,7 @@ export class GwToolPolicyList {
     if (r.tool.shared) {
       // A teammate's tool: Forward is whichever mode stores it for this tool; nothing else but Off and Approval.
       const wanted = value === 'forward' ? (r.tool.forward ?? null) : value === 'off' ? 'OFF' : value === 'approval' ? 'APPROVAL' : null;
-      if (!wanted || wanted === r.tool.mode) return;
+      if (!wanted || (wanted === r.tool.mode && wanted === r.tool.storedMode)) return;
       this.localModes.update((m) => ({ ...m, [r.key]: wanted }));
       this.modeChange.emit({ toolKey: r.tool.toolKey, connection: g.connection, mode: wanted, definitionHash: r.tool.definitionHash, version: r.tool.version });
       return;

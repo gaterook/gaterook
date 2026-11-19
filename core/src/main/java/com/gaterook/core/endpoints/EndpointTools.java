@@ -56,7 +56,8 @@ public class EndpointTools {
   public record ToolRow(String toolKey, String name, ToolDefinition.Annotations annotations, String declaredBy,
       String mode, String storedMode, boolean readOnlyAllowed, String reason, boolean readOnlyConfirmed,
       String definitionHash, JsonNode overrides, String rowId, long version, Instant bypassUntil,
-      boolean temporaryBypassAllowed, String temporaryBypassReason, boolean shared, String forward) {}
+      boolean temporaryBypassAllowed, String temporaryBypassReason, boolean shared, String forward,
+      String description) {}
 
   /**
    * One group: a connection's tools, or the endpoint-wide core tools ({@code connection == null}); a read-only
@@ -107,12 +108,13 @@ public class EndpointTools {
     for (EndpointSnapshot.Pair p : s.pairs()) {
       Optional<String> why = readOnlyRefusal(s, p);
       String bypassRefusal = temporaryBypassRefusal(s, p);
+      boolean shared = PeerEndpoints.is(p.config().type()) && PeerEndpoints.tool(p.tool());
+      Mode forward = shared ? PeerEndpoints.forward(p.tool()) : null;
       byConnection.computeIfAbsent(p.connectionName(), k -> new ArrayList<>()).add(new ToolRow(p.toolKey(),
           p.tool().name(), p.tool().annotations(), p.declaredBy(), label(p.mode()), label(p.storedMode()),
           why.isEmpty(), why.orElse(p.held()), p.readOnlyConfirmed(), ToolPairs.definitionHash(p.tool()), p.overrides(),
           p.rowId(), p.rowVersion(), p.bypassUntil(), bypassRefusal == null, bypassRefusal,
-          PeerEndpoints.tool(p.tool()), PeerEndpoints.tool(p.tool()) && PeerEndpoints.forward(p.tool()) != null
-              ? PeerEndpoints.forward(p.tool()).name() : null));
+          shared, forward == null ? null : forward.name(), shared ? p.tool().description() : null));
     }
     List<Group> out = new ArrayList<>();
     for (EndpointSnapshot.Wired w : s.connections()) {
@@ -124,7 +126,7 @@ public class EndpointTools {
       ToolDefinition d = CoreTools.withMode(c.tool());
       core.add(new ToolRow(c.tool(), c.tool(), d.annotations(), null, label(c.mode()), label(c.storedMode()), true,
           null, true, ToolPairs.definitionHash(d), null, c.rowId(), c.rowVersion(), null, false,
-          "Temporary bypass is available only for a connection's tools.", false, null));
+          "Temporary bypass is available only for a connection's tools.", false, null, null));
     }
     out.add(new Group("Core", null, null, core));
     return out;
@@ -253,7 +255,10 @@ public class EndpointTools {
       }
       EndpointSnapshot.Pair p = pair(s, toolKey, connection);
       Optional<String> refusal = refusal(s, p, mode);
-      if (refusal.isPresent()) {
+      // Saving limits leaves a suspended Forward bound to its original definition and host policy.
+      boolean limitsOnly = PeerEndpoints.is(p.config().type()) && mode == p.storedMode() && overrides != null
+          && definitionHash == null && p.rowId() != null;
+      if (refusal.isPresent() && !limitsOnly) {
         throw ProblemException.unprocessable("Mode not available", refusal.get(), "/mode");
       }
       if (overrides != null) {
@@ -333,6 +338,7 @@ public class EndpointTools {
               ? p.tool().name() + " stays as it is: it changes data" : refusal.get()));
           continue;
         }
+        if ("DEFAULT".equals(mode)) target = ToolPairs.storedInitial(offered(p), s.env(), s.readOnly());
         EndpointToolEntity existing = p.rowId() == null ? null : tools.findById(p.rowId()).orElseThrow();
         String reviewed = ToolPairs.reviewedDefinition(offered(p));
         if (reviewed != null && (target == Mode.READ_ONLY || target == Mode.BYPASS)) {
@@ -500,7 +506,7 @@ public class EndpointTools {
 
   private static ToolPairs.Offered offered(EndpointSnapshot.Pair p) {
     return new ToolPairs.Offered(p.toolKey(), p.tool(), p.manifest().kind(), p.declaredBy(), p.provenanceVersion(),
-        null, null);
+        null, null, PeerEndpoints.is(p.config().type()));
   }
 
   private static Optional<String> readOnlyRefusal(EndpointSnapshot s, EndpointSnapshot.Pair p) {

@@ -409,6 +409,7 @@ final class PeerEndpointConnector implements Connector {
     ObjectNode declared = JsonNodeFactory.instance.objectNode();
     declared.put("definitionHash", t.definitionHash());
     declared.put(PeerEndpoints.APPROVES, t.recipientApproves() ? "recipient" : "host");
+    if (t.reviewHash() != null) declared.put(PeerEndpoints.REVIEW_HASH, t.reviewHash());
     String shownTitle = clean(d.path("title").asString(""), MAX_TITLE, false);
     ToolDefinition.Builder b = ToolDefinition.builder(e.exposed())
         .title(shownTitle.isBlank() ? t.name() : shownTitle)

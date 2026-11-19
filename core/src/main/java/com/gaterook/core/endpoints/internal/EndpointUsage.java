@@ -77,7 +77,7 @@ class EndpointUsage implements ConnectionUsage, ConnectionRemovalParticipant, Co
       var pair = snapshot.pairs().stream().filter(p -> p.config().id().equals(connectionId)
           && p.tool().name().equals(tool)).findFirst();
       if (pair.isPresent() && com.gaterook.core.connectors.PeerEndpoints.tool(pair.get().tool())) {
-        return com.gaterook.core.connectors.PeerEndpoints.label(pair.get().tool(), mode);
+        return com.gaterook.core.connectors.PeerEndpoints.label(pair.get().tool(), pair.get().mode());
       }
     }
     return ToolPairs.label(mode);

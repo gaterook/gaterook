@@ -346,12 +346,14 @@ public class EndpointSnapshotService {
           mode = Mode.BYPASS;
           held = null;
         }
-        if (PeerEndpoints.tool(offered.definition()) && !PeerEndpoints.allows(offered.definition(), mode)) {
-          // A tool of a teammate's share runs unattended here only as its Forward: a mode stored for another
-          // definition of it (the host now leaves its approval to this computer's person) waits for a person.
-          held = offered.definition().name() + " now waits for your approval: the person who shared it left its "
-              + "approval to you.";
-          mode = Mode.APPROVAL;
+        if (PeerEndpoints.is(w.config().type()) && PeerEndpoints.forwarded(offered.definition(), mode)) {
+          Mode forward = PeerEndpoints.forward(offered.definition());
+          if (forward == null) {
+            held = offered.definition().name() + " waits for your approval because the host delegated it to you.";
+            mode = Mode.APPROVAL;
+          } else {
+            mode = forward;
+          }
         }
         Mode ceiling = com.gaterook.core.connectors.TeamCopies.ceiling(w.config(), offered.toolKey());
         if (ceiling != null && !com.gaterook.core.connectors.TeamCopies.within(mode, ceiling)) {

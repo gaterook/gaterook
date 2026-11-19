@@ -262,11 +262,93 @@ class PeerEndpointIT {
       assertThatThrownBy(() -> bob.bean(RemoteSessions.class).request(grant, stale, java.time.Duration.ofSeconds(10)))
           .isInstanceOfSatisfying(PeerUnavailable.class, e -> assertThat(e.code()).isEqualTo("terms-changed"));
       assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 2);
+
+      // With recipient-owned approvals, the host can delegate a read and later return it to unattended reads.
+      TeamFixtures.mode(host, "stage-share", "stage-db", "sql_query", Mode.APPROVAL);
+      TestCore.await(() -> tool(tools(bob, "my-dev", added.connection()), "stage_sql_query").forward() == null,
+          "the recipient to receive the approval rule for a read");
+      var heldRead = call(bob, "my-dev", "stage_sql_query", "stage-db", "select 2");
+      assertThat(heldRead.approval()).isNotNull();
+      assertThat(bob.bean(ApprovalService.class).pending()).extracting(ApprovalView::id)
+          .contains(heldRead.approval().handle());
+      assertThat(host.bean(ApprovalService.class).pending()).isEmpty();
+      TeamFixtures.mode(host, "stage-share", "stage-db", "sql_query", Mode.READ_ONLY);
+      TestCore.await(() -> "Read only".equals(tool(tools(bob, "my-dev", added.connection()), "stage_sql_query").mode()),
+          "the recipient to resume Forward");
+      var resumedRead = call(bob, "my-dev", "stage_sql_query", "stage-db", "select 3");
+      assertThat(resumedRead.approval()).isNull();
+      assertThat(resumedRead.isError()).isFalse();
     }
   }
 
   @Test
-  void aChangedSettingOrDefinitionReachesTheRecipientBeforeTheNextCall() throws Exception {
+  void hostModeChangesReachForwardedToolsWhileExplicitLocalChoicesSurvive() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("peer-rules-host");
+        TestCore bob = world.start("peer-rules-bob")) {
+      String grant = shared(world, host, bob, "host");
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+      String forward = "grshare-stage-analytics";
+      TeamFixtures.emptyEndpoint(bob, "ask-here");
+      String connection = received.use(grant, "ask-here", null).connection();
+      TeamFixtures.emptyEndpoint(bob, "disabled-here");
+      received.use(grant, "disabled-here", null);
+      setMode(bob, "ask-here", connection, "stage_sql_query", Mode.APPROVAL);
+      setMode(bob, "disabled-here", connection, "stage_sql_query", Mode.OFF);
+
+      EndpointTools.ToolRow initial = tool(tools(bob, forward, connection), "stage_sql_query");
+      String initialHash = initial.definitionHash();
+      assertThat(initial.description()).isNotBlank();
+      int before = FakeConnectors.EXECUTIONS.size();
+      assertThat(call(bob, forward, "stage_sql_query", "stage-db", "select 1").approval()).isNull();
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 1);
+      assertThat(received.list().getFirst().connected()).isTrue();
+
+      // A change on the host reaches the already-open session without another call, reconnect or manual refresh.
+      TeamFixtures.mode(host, "stage-share", "stage-db", "sql_query", Mode.APPROVAL);
+      TestCore.await(() -> !initialHash.equals(tool(tools(bob, forward, connection), "stage_sql_query")
+          .definitionHash()), "the host approval rule to arrive");
+      EndpointTools.ToolRow changed = tool(tools(bob, forward, connection), "stage_sql_query");
+      assertThat(changed.description()).isNotEqualTo(initial.description());
+      assertThatThrownBy(() -> bob.bean(EndpointTools.class).setMode(forward, changed.toolKey(), connection,
+          Mode.READ_ONLY, initialHash, null, changed.version(), "test"))
+          .as("a mode edit must still identify the listing the person reviewed").isInstanceOf(ProblemException.class);
+      PlaygroundService.CallResult held = call(bob, forward, "stage_sql_query", "stage-db", "select 2");
+      assertThat(held.approval()).as(held.text()).isNotNull();
+      assertThat(bob.bean(ApprovalService.class).pending()).isEmpty();
+      assertThat(host.bean(ApprovalService.class).pending()).extracting(ApprovalView::id)
+          .containsExactly(held.approval().handle());
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 1);
+      approve(host, held.approval().handle());
+      TestCore.await(() -> status(bob, forward, held.approval().handle()).contains("completed"), "the host to approve");
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 2);
+
+      TeamFixtures.mode(host, "stage-share", "stage-db", "sql_query", Mode.READ_ONLY);
+      TestCore.await(() -> initialHash.equals(tool(tools(bob, forward, connection), "stage_sql_query")
+          .definitionHash()), "the restored read rule to arrive");
+      assertThat(tool(tools(bob, forward, connection), "stage_sql_query").mode()).isEqualTo("Read only");
+      assertThat(tool(tools(bob, "disabled-here", connection), "stage_sql_query").description())
+          .isEqualTo(initial.description());
+      PlaygroundService.CallResult read = call(bob, forward, "stage_sql_query", "stage-db", "select 3");
+      assertThat(read.isError()).as(read.text()).isFalse();
+      assertThat(read.approval()).isNull();
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 3);
+      assertThat(host.bean(ApprovalService.class).pending()).isEmpty();
+      assertThat(bob.bean(ApprovalService.class).pending()).isEmpty();
+
+      assertThat(tool(tools(bob, "disabled-here", connection), "stage_sql_query").mode()).isEqualTo("Off");
+      assertThat(call(bob, "disabled-here", "stage_sql_query", "stage-db", "select 4").isError()).isTrue();
+      assertThat(tool(tools(bob, "ask-here", connection), "stage_sql_query").mode()).isEqualTo("Approval");
+      PlaygroundService.CallResult local = call(bob, "ask-here", "stage_sql_query", "stage-db", "select 5");
+      assertThat(local.approval()).as(local.text()).isNotNull();
+      assertThat(bob.bean(ApprovalService.class).pending()).extracting(ApprovalView::id)
+          .containsExactly(local.approval().handle());
+      assertThat(host.bean(ApprovalService.class).pending()).isEmpty();
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 3);
+    }
+  }
+
+  @Test
+  void movingApprovalToTheRecipientProtectsTheNextCall() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore host = world.start("peer-change-host");
         TestCore bob = world.start("peer-change-bob")) {
       String grant = shared(world, host, bob, "host");
@@ -275,26 +357,6 @@ class PeerEndpointIT {
       ReceivedShares.Added added = received.use(grant, "my-dev", null);
       assertThat(tool(tools(bob, "my-dev", added.connection()), "stage_sql_execute").mode()).isEqualTo("Bypass");
       assertThat(call(bob, "my-dev", "stage_sql_query", "stage-db", "select 1").isError()).isFalse();
-
-      // The host changes what a tool is (it now waits for the host's approval, so it promises no result shape):
-      // the recipient's Forward was set for another definition, and waits for its person until they look again.
-      TeamFixtures.mode(host, "stage-share", "stage-db", "sql_query", Mode.APPROVAL);
-      // A catalog notification may already have applied this revision before the explicit refresh.
-      bob.bean(RemoteSessions.class).refresh(grant, java.time.Duration.ofSeconds(10));
-      TestCore.await(() -> "Approval".equals(tool(tools(bob, "my-dev", added.connection()), "stage_sql_query")
-          .mode()), "the changed tool to wait for a person");
-      EndpointTools.ToolRow changed = tool(tools(bob, "my-dev", added.connection()), "stage_sql_query");
-      assertThat(changed.forward()).isEqualTo("READ_ONLY");
-      assertThatThrownBy(() -> bob.bean(EndpointTools.class).setMode("my-dev", "mcp:" + added.connection()
-          + ":stage_sql_query", added.connection(), Mode.READ_ONLY, "0".repeat(64), null, changed.version(), "test"))
-          .as("not for a definition the person didn't see").isInstanceOf(ProblemException.class);
-      setMode(bob, "my-dev", added.connection(), "stage_sql_query", Mode.READ_ONLY);
-      assertThat(tool(tools(bob, "my-dev", added.connection()), "stage_sql_query").mode()).isEqualTo("Read only");
-      TeamFixtures.mode(host, "stage-share", "stage-db", "sql_query", Mode.READ_ONLY);
-      bob.bean(RemoteSessions.class).refresh(grant, java.time.Duration.ofSeconds(10));
-      TestCore.await(() -> "Approval".equals(tool(tools(bob, "my-dev", added.connection()), "stage_sql_query")
-          .mode()), "the tool changed back to be held again");
-      setMode(bob, "my-dev", added.connection(), "stage_sql_query", Mode.READ_ONLY);
 
       // The host leaves approvals to the recipient: sessions end, and the next one starts with the new catalog.
       String share = host.bean(Shares.class).list().get(0).id();
@@ -313,6 +375,15 @@ class PeerEndpointIT {
       assertThat(again.approval()).as(again.text()).isNotNull();
       assertThat(bob.bean(ApprovalService.class).pending()).hasSize(1);
       assertThat(host.bean(ApprovalService.class).pending()).isEmpty();
+
+      // Both endpoints currently ask here. Only one recipient explicitly wants this to continue.
+      String pinned = "grshare-stage-analytics";
+      setMode(bob, pinned, added.connection(), "stage_sql_execute", Mode.APPROVAL);
+      host.bean(Shares.class).update(share, "host", null, null);
+      bob.bean(RemoteSessions.class).refresh(grant, Duration.ofSeconds(10));
+      TestCore.await(() -> "Bypass".equals(tool(tools(bob, "my-dev", added.connection()), "stage_sql_execute")
+          .mode()), "the unpinned tool to forward to the host again");
+      assertThat(tool(tools(bob, pinned, added.connection()), "stage_sql_execute").mode()).isEqualTo("Approval");
     }
   }
 
@@ -495,11 +566,27 @@ class PeerEndpointIT {
             .as("the catalog this computer holds stays").isEqualTo(hash);
       }
 
-      // A newer version replaces it; the older one never comes back.
-      String newer = body.replace("\"version\":1", "\"version\":2");
+      // A signed schema change still needs review even when the mode and review hints are unchanged.
+      var revision = (ObjectNode) TeamsJson.MAPPER.readTree(body);
+      revision.put("version", 2);
+      for (var entry : revision.path("tools")) {
+        if (entry.path("name").asString().equals("sql_query")) {
+          var properties = (ObjectNode) entry.path("inputSchema").path("properties");
+          properties.putObject("newFilter").put("type", "string");
+        }
+      }
+      String newer = TeamsJson.MAPPER.writeValueAsString(revision);
       sessions.close(grant, "test");
       answer.set(catalog(world.org, alice, share, 2, newer, newer));
       assertThat(sessions.refresh(grant, Duration.ofSeconds(10))).isTrue();
+      String endpoint = "grshare-stage-analytics";
+      String connection = bob.bean(ReceivedShares.class).list().getFirst().connection();
+      TestCore.await(() -> "Approval".equals(tool(tools(bob, endpoint, connection), "stage_sql_query").mode()),
+          "the new input schema to require local review");
+      setMode(bob, endpoint, connection, "stage_sql_query", Mode.READ_ONLY);
+      assertThat(tool(tools(bob, endpoint, connection), "stage_sql_query").mode()).isEqualTo("Read only");
+
+      // The older catalog never comes back.
       sessions.close(grant, "test");
       answer.set(catalog(world.org, alice, share, 1, body, body));
       assertThatThrownBy(() -> sessions.refresh(grant, Duration.ofSeconds(10))).isInstanceOf(PeerUnavailable.class);

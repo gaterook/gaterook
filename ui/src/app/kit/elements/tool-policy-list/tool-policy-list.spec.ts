@@ -267,6 +267,15 @@ describe('tool-policy-list with a teammate\'s tools', () => {
     expect(el.textContent).not.toContain('Temporary bypass');
   });
 
+  it('shows the current description from each shared tool row', async () => {
+    const { fixture, rowOf } = await render({ stage_sql_query: { description: 'The host asks for approval.' } });
+    const description = () => rowOf('stage_sql_query').querySelector('.gw-tool-policy-list__description')?.textContent;
+    expect(description()).toContain('The host asks for approval.');
+    fixture.componentRef.setInput('groups', [shared({ stage_sql_query: { description: 'The host runs reads.' } })]);
+    await fixture.whenStable();
+    expect(description()).toContain('The host runs reads.');
+  });
+
   it('Forward is natively disabled, with the reason, where the teammate left approving to this computer', async () => {
     const { changes, rowOf } = await render();
     const drop = rowOf('stage_sql_drop');
@@ -276,6 +285,27 @@ describe('tool-policy-list with a teammate\'s tools', () => {
     expect(why?.textContent).toContain('left approving this tool to you');
     forward.click();
     expect(changes).toEqual([]);
+  });
+
+  it('can keep approval on this computer when forwarding is temporarily held', async () => {
+    const { fixture, changes, rowOf } = await render({
+      stage_sql_query: { mode: 'APPROVAL', storedMode: 'READ_ONLY', forward: 'READ_ONLY' },
+      stage_sql_drop: { mode: 'APPROVAL', storedMode: 'BYPASS', forward: null },
+    });
+    for (const name of ['stage_sql_query', 'stage_sql_drop']) {
+      const row = rowOf(name);
+      const approval = row.querySelector<HTMLInputElement>('input[value="approval"]')!;
+      expect(approval.checked).toBe(true);
+      const pin = [...row.querySelectorAll('button')].find(b => b.textContent?.includes('Always ask here'))!;
+      expect(pin.textContent).toContain(name);
+      pin.click();
+      await fixture.whenStable();
+      expect(approval.checked).toBe(true);
+      expect(rowOf(name).textContent).not.toContain('Always ask here');
+    }
+    expect(changes.map(c => [c.toolKey, c.mode])).toEqual([
+      ['mcp:priya-stage:stage_sql_query', 'APPROVAL'], ['mcp:priya-stage:stage_sql_drop', 'APPROVAL'],
+    ]);
   });
 
   it('picking Forward stores the mode that means it for that tool', async () => {

@@ -67,7 +67,7 @@ public class PeerCatalogs {
    * @param read              the host's catalog marks it read-only, and nobody else has to approve it
    * @param recipientApproves the host runs its calls without asking its person: this computer asks its own
    */
-  public record Tool(String name, ObjectNode definition, String definitionHash, boolean read,
+  public record Tool(String name, ObjectNode definition, String definitionHash, String reviewHash, boolean read,
       boolean recipientApproves) {}
 
   public record Service(String name, String type, int tools) {}
@@ -229,6 +229,10 @@ public class PeerCatalogs {
       }
     }
     List<Tool> tools = new ArrayList<>();
+    JsonNode review = doc.get("toolReview");
+    if (review != null && (!review.isObject() || review.size() > list.size())) {
+      throw new ProtocolException("malformed", "Invalid catalog tool review data");
+    }
     Set<String> names = new HashSet<>();
     for (JsonNode t : list) {
       if (!t.isObject()) {
@@ -248,6 +252,7 @@ public class PeerCatalogs {
       // leaves every tool that isn't marked read-only.
       boolean recipientApproves = recipient && (held == null ? !declaredRead : held.contains(name));
       tools.add(new Tool(name, (ObjectNode) t, CanonicalJson.sha256Hex(canonical),
+          review == null ? null : PeerToolReview.hash((ObjectNode) t, review.get(name)),
           declaredRead && !recipientApproves, recipientApproves));
     }
     return new Catalog(version, hash, clip(doc.path("title").asString(grant.title())), approvals,

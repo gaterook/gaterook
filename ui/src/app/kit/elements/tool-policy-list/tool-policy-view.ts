@@ -110,9 +110,11 @@ export function mutates(t: ToolRow): boolean {
 export function sharedNote(t: ToolRow): ModeNote {
   const text = t.forward == null
     ? 'Your teammate left approving this tool to you: its calls wait for you here, then run on their computer'
-    : shownMode(t) === 'FORWARD'
-      ? 'Forwarded: it runs on your teammate\'s computer, where their rules decide what waits for approval'
-      : 'A teammate\'s tool: it runs on their computer, never here';
+    : t.mode === 'APPROVAL' && t.storedMode !== 'APPROVAL'
+      ? 'Review the changed tool before forwarding it again.'
+      : shownMode(t) === 'FORWARD'
+        ? 'Forwarded: it runs on your teammate\'s computer, where their rules decide what waits for approval'
+        : 'A teammate\'s tool: it runs on their computer, never here';
   return { icon: t.forward == null ? 'lock' : 'info', text, locked: false, readOnlyDisabled: false, needsConfirmation: false };
 }
 

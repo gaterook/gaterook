@@ -198,9 +198,9 @@ public class RestrictedEndpoints {
           // A definition the host hasn't reviewed since it changed runs for nobody without the host.
           continue;
         }
-        // A tool that only reads, and that the endpoint runs as a read or may: its reads run, and nothing else of
-        // it can. Everything else runs as it arrives: the recipient's GateRook asked its own person.
-        boolean onlyReads = !p.tool().mutating() && (p.mode() == Mode.READ_ONLY || readOnlyHolds(p));
+        // An explicit Approval on a read is delegated too. A temporary bypass belongs only to the host.
+        boolean onlyReads = !p.tool().mutating() && p.bypassUntil() == null
+            && (p.mode() == Mode.READ_ONLY || p.mode() == Mode.BYPASS && readOnlyHolds(p));
         mode = onlyReads ? Mode.READ_ONLY : Mode.BYPASS;
       } else {
         // A temporary Bypass is the host's decision about its own agents for a short while: for teammates the pair

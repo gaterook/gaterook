@@ -157,6 +157,8 @@ export function toolTotal(t: ToolCounts): number {
 }
 
 export interface ToolRow {
+  /** A shared tool’s current catalog description, scoped to this connection. */
+  readonly description?: string | null;
   readonly toolKey: string;
   readonly name: string;
   readonly annotations: ToolAnnotations;

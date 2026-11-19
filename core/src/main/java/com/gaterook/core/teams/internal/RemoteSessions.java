@@ -101,9 +101,14 @@ public class RemoteSessions implements DisposableBean {
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private final Map<String, Entry> byGrant = new ConcurrentHashMap<>();
-  private final java.util.Set<String> refreshing = ConcurrentHashMap.newKeySet();
-  /** When a host's notice last made this home fetch a grant's catalog. */
-  private final Map<String, Instant> noticed = new ConcurrentHashMap<>();
+  /** One background reader per grant. A notice arriving while it reads is considered on the following pass. */
+  private static final class CatalogRefresh {
+    long version;
+    boolean check;
+    boolean running;
+  }
+
+  private final Map<String, CatalogRefresh> catalogRefreshes = new ConcurrentHashMap<>();
   private final List<Consumer<TeamGrantEntity>> catalogListeners = new CopyOnWriteArrayList<>();
   private final List<Runnable> reconfirmationListeners = new CopyOnWriteArrayList<>();
   private volatile PeerCarrier carrier;
@@ -209,7 +214,7 @@ public class RemoteSessions implements DisposableBean {
 
   /** Closes the session of a grant, if one is open. */
   public void close(String grantId, String reason) {
-    noticed.remove(grantId);
+    catalogRefreshes.remove(grantId);
     Entry e = byGrant.remove(grantId);
     if (e == null) {
       return;
@@ -235,6 +240,7 @@ public class RemoteSessions implements DisposableBean {
   }
 
   void closeAll(String reason) {
+    catalogRefreshes.clear();
     List.copyOf(byGrant.keySet()).forEach(grant -> close(grant, reason));
   }
 
@@ -505,37 +511,86 @@ public class RemoteSessions implements DisposableBean {
    * catalog is fetched again at once, and verified as any other. At most one such fetch a second per grant.
    */
   private void noticed(TeamGrantEntity grant, JsonNode notice) {
-    if (!"catalog".equals(notice.path("what").asString("")) || !notice.path("version").canConvertToLong()) {
-      return;
+    if ("catalog".equals(notice.path("what").asString(""))) {
+      catalogAnnounced(grant, notice.path("version").asLong(0));
     }
-    Instant now = clock.instant();
-    Instant last = noticed.get(grant.id());
-    if (last != null && now.isBefore(last.plus(NOTICE_EVERY))) {
-      return;
-    }
-    long held = catalogs.of(grant).map(PeerCatalogs.Catalog::version).orElse(-1L);
-    if (notice.path("version").asLong() <= held) {
-      return;
-    }
-    noticed.put(grant.id(), now);
-    refreshSoon(grant);
   }
 
-  /** Fetches the catalog of {@code grant} again, off the caller's thread, one fetch at a time per grant. */
-  void refreshSoon(TeamGrantEntity grant) {
-    PeerCarrier current = carrier;
-    if (current == null || !current.ready() || !refreshing.add(grant.id())) {
-      return;
+  /** Both announcement channels supply hints. Only a catalog fetched from the host can change the rules. */
+  public void catalogAnnounced(TeamGrantEntity grant, long version) {
+    if (version > 0) {
+      queueCatalog(grant, version, false);
     }
-    Thread.ofVirtual().name("peer-catalog-" + grant.id()).start(() -> {
+  }
+
+  /** Check even a retained catalog when this home reconnects or a host refuses a call made under older terms. */
+  void refreshSoon(TeamGrantEntity grant) {
+    queueCatalog(grant, 0, true);
+  }
+
+  /** Retry a missed or failed check on the next maintenance pass, without keeping an idle peer session open. */
+  void retryCatalog(TeamGrantEntity grant) {
+    if (catalogRefreshes.containsKey(grant.id())) {
+      queueCatalog(grant, 0, false);
+    }
+  }
+
+  private void queueCatalog(TeamGrantEntity grant, long version, boolean check) {
+    CatalogRefresh pending = catalogRefreshes.computeIfAbsent(grant.id(), id -> new CatalogRefresh());
+    synchronized (pending) {
+      pending.version = Math.max(pending.version, version);
+      pending.check |= check;
+      PeerCarrier current = carrier;
+      if (pending.running || (!pending.check && pending.version == 0)
+          || (!connected(grant.id()) && (current == null || !current.ready()))) {
+        return;
+      }
+      pending.running = true;
+    }
+    Thread.ofVirtual().name("peer-catalog-" + grant.id()).start(() -> readCatalog(grant, pending));
+  }
+
+  private void readCatalog(TeamGrantEntity grant, CatalogRefresh pending) {
+    while (catalogRefreshes.get(grant.id()) == pending) {
+      long version;
+      boolean check;
+      synchronized (pending) {
+        version = pending.version;
+        check = pending.check;
+        if (!check && version == 0) {
+          pending.running = false;
+          return;
+        }
+        pending.version = 0;
+        pending.check = false;
+      }
+      boolean failed = false;
       try {
-        refresh(grant.id(), Duration.ofSeconds(20));
+        if (check || catalogs.of(grant).map(PeerCatalogs.Catalog::version).orElse(0L) < version) {
+          refresh(grant.id(), Duration.ofSeconds(20));
+        }
       } catch (RuntimeException e) {
         log.debug("The catalog of grant {} wasn't fetched again: {}", grant.id(), e.getMessage());
-      } finally {
-        refreshing.remove(grant.id());
+        failed = true;
       }
-    });
+      // Coalesce a burst from the peer and Teams. A high version in an untrusted hint costs one check.
+      try {
+        Thread.sleep(NOTICE_EVERY);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        synchronized (pending) {
+          pending.running = false;
+        }
+        return;
+      }
+      if (failed) {
+        synchronized (pending) {
+          pending.check = true;
+          pending.running = false;
+        }
+        return;
+      }
+    }
   }
 
   private void forget(String grantId, PeerSession s) {

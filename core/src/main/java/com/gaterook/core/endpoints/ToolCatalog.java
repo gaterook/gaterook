@@ -560,7 +560,7 @@ public class ToolCatalog {
     ObjectNode client = clientSchema(input, declared, listed
         ? "A connection named in this tool's description, or one added since: list_connections shows the current ones."
         : "A connection named in this tool's description.");
-    return Optional.of(new PublishedTool(name, first.title(), description(first, kept, template, approval), input,
+    return Optional.of(new PublishedTool(name, first.title(), description(first, kept, template), input,
         client, output == null ? null : output.deepCopy(), first.annotations(), List.copyOf(kept), declaredBy, false,
         first.meta() == null ? null : first.meta().deepCopy(), appCallable));
   }
@@ -594,8 +594,7 @@ public class ToolCatalog {
     return out;
   }
 
-  private String description(ToolDefinition t, List<EndpointSnapshot.Pair> pairs, boolean template,
-      boolean approval) {
+  private String description(ToolDefinition t, List<EndpointSnapshot.Pair> pairs, boolean template) {
     StringBuilder out = new StringBuilder(t.description().strip());
     if (!out.isEmpty() && out.charAt(out.length() - 1) != '.') {
       out.append('.');
@@ -628,16 +627,7 @@ public class ToolCatalog {
         }
       }
     }
-    if (approval && !t.mutating() && pairs.stream().allMatch(p -> p.mode() == Mode.APPROVAL)) {
-      out.append(" Every call waits until a person approves it in GateRook; you get a handle to poll with "
-          + "approval_status.");
-    }
-    List<String> bypass = pairs.stream().filter(p -> p.mode() == Mode.BYPASS && !PeerEndpoints.tool(p.tool()))
-        .map(EndpointSnapshot.Pair::connectionName).sorted().toList();
-    if (!bypass.isEmpty()) {
-      out.append(" Bypass on ").append(String.join(", ", bypass))
-          .append(": calls run without approval, including changes; policy limits still apply.");
-    }
+    out.append(ModeNotice.of(pairs).text());
     // A teammate's tool in Forward: what runs and what waits is decided on their computer, not here.
     List<String> forwarded = pairs.stream().filter(p -> PeerEndpoints.forwarded(p.tool(), p.mode()))
         .map(EndpointSnapshot.Pair::connectionName).sorted().toList();
@@ -646,6 +636,24 @@ public class ToolCatalog {
           .append(": runs on a teammate's computer, whose rules decide what waits for approval.");
     }
     return out.toString();
+  }
+
+  /** The part of a tool description that GateRook adds for the host's current modes. */
+  public record ModeNotice(boolean approval, List<String> bypassOn) {
+    public static ModeNotice of(List<EndpointSnapshot.Pair> pairs) {
+      boolean approval = !pairs.isEmpty() && !pairs.getFirst().tool().mutating()
+          && pairs.stream().allMatch(p -> p.mode() == Mode.APPROVAL);
+      return new ModeNotice(approval, pairs.stream().filter(p -> p.mode() == Mode.BYPASS && !PeerEndpoints.tool(p.tool()))
+          .map(EndpointSnapshot.Pair::connectionName).sorted().toList());
+    }
+
+    public String text() {
+      if (approval) {
+        return " Every call waits until a person approves it in GateRook; you get a handle to poll with approval_status.";
+      }
+      return bypassOn.isEmpty() ? "" : " Bypass on " + String.join(", ", bypassOn)
+          + ": calls run without approval, including changes; policy limits still apply.";
+    }
   }
 
   /** The tightest of every limit over the pairs; empty for no pairs. */

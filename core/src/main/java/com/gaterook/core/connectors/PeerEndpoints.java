@@ -3,7 +3,9 @@ package com.gaterook.core.connectors;
 import com.gaterook.connector.api.ConnectorManifest;
 import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolDefinition.Mode;
+import com.gaterook.core.platform.CanonicalJson;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The connection type of a share received from a teammate (docs/teams.md §7): a <b>peer endpoint</b>. Its tools are
@@ -27,6 +29,21 @@ public final class PeerEndpoints {
    * needs approval: {@code host} or {@code recipient}.
    */
   public static final String APPROVES = "approves";
+
+  public static final String REVIEW_HASH = "peerReviewHash";
+
+  /** Policy-independent identity from the verified catalog, when its host supports it. */
+  public static String reviewedDefinition(ToolDefinition tool) {
+    return tool(tool) ? tool.declared().path(REVIEW_HASH).asString(null) : null;
+  }
+
+  /** The binding written before catalogs distinguished the tool definition from current approval rules. */
+  public static String legacyReviewedDefinition(ToolDefinition tool) {
+    if (!tool(tool)) return null;
+    ObjectNode old = ((ObjectNode) tool.declared()).deepCopy();
+    old.remove(REVIEW_HASH);
+    return CanonicalJson.sha256Hex(old);
+  }
 
   private PeerEndpoints() {}
 
