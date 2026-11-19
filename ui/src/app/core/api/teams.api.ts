@@ -104,6 +104,12 @@ export interface OrgMember {
   readonly access?: TeamAccess | null;
   /** The team a team's host serves; null for anybody else. */
   readonly hostTeam?: string | null;
+  /**
+   * The computer the history names for them (the one they joined from, or the one an admin put in its place) was
+   * removed from their account: what they sign themselves counts only from an admin computer or the computer of their
+   * host role until an admin puts another computer of theirs in its place. Absent on older cores.
+   */
+  readonly computerRemoved?: boolean;
 }
 
 export interface OrgTeam {
@@ -146,6 +152,12 @@ export interface OrgKey {
   readonly signsHere: boolean;
   /** Whether the history names this computer as the person's own: they leave or end a host role from such a one. */
   readonly namedHere: boolean;
+  /**
+   * Whether the history names no computer of the person's at all, though they are a member: the one it named was
+   * removed from their account. Only an admin who puts another computer of theirs in its place lets them act. Absent
+   * on older cores.
+   */
+  readonly namedNowhere?: boolean;
 }
 
 /**
@@ -292,15 +304,18 @@ export interface OrgHistoryEntry {
   readonly fields: Readonly<Record<string, unknown>>;
 }
 
-/** A computer of a member, for the admin who chooses which one takes a host role. */
+/**
+ * A computer of a member, for the admin who chooses which one takes a host role, or which one takes the place of the
+ * one the history names for them.
+ */
 export interface OrgComputer {
   readonly id: string;
   readonly name: string;
   readonly platform: string;
   readonly lastSeenAt: Iso | null;
-  /** The history names it for the member already. */
+  /** The history names it for the member already: as theirs, as an admin computer or as their host role's. */
   readonly named: boolean;
-  /** The one the member joined from. */
+  /** The one the history names for the member: the one they joined from, or the one an admin put in its place. */
   readonly admittedFrom: boolean;
 }
 
@@ -752,7 +767,10 @@ export class TeamsApi {
     return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(member)}`);
   }
 
-  /** A member's computers, for the admin who chooses which one takes a host role: the one they joined from first. */
+  /**
+   * A member's active computers, for the admin who chooses which one takes a host role or the place of the one the
+   * history names for them: that one first.
+   */
   computers(org: string, member: string): Promise<OrgComputer[]> {
     return this.api.get<OrgComputer[]>(`/api/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(member)}/computers`);
   }

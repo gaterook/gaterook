@@ -1875,7 +1875,7 @@ describe('organizations as signed histories', () => {
     expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'admin', member: sam.id } }]);
     expect(calls).toEqual([]);
     expect(el.querySelector<HTMLSelectElement>('select[aria-label="Role of Sam Lee"]')!.value).toBe('admin');
-    expect(toasts()).toEqual(['Sam Lee is an admin of Acme | What they change as an admin is signed on the computer they joined Acme from.']);
+    expect(toasts()).toEqual(['Sam Lee is an admin of Acme | What they change as an admin is signed on the computer Acme’s history names for them.']);
   });
 
   it('with more than one admin needed, a change to the admins is a proposal, and the role stays as it is', async () => {
@@ -2884,7 +2884,7 @@ describe('organizations as signed histories', () => {
 
   // ── Hosts, and the computer the history names ────────────────────────────────────────────────────────────────
 
-  it('making someone a host asks which of their computers takes the role: the one they joined from first and chosen', async () => {
+  it('making someone a host asks which of their computers takes the role: the one the history names for them first and chosen', async () => {
     rolesWorld();
     world.computers = { [jonas.id]: [
       { id: JONAS_PAD, name: 'Jonas’s ThinkPad', platform: 'Windows 11', lastSeenAt: '2026-10-22T10:18:00Z', named: true, admittedFrom: true },
@@ -2906,7 +2906,7 @@ describe('organizations as signed histories', () => {
     const radios = (): HTMLInputElement[] => Array.from(dialog.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
     expect(Array.from(dialog.querySelectorAll('.gw-radio__label')).map((l) => l.textContent)).toEqual(['Jonas’s ThinkPad', 'Jonas’s Mac mini']);
     expect(radios().map((r) => r.checked)).toEqual([true, false]);
-    expect(dialog.querySelector('#tm-host-c0-hint')?.textContent).toBe('The computer Jonas Weber joined Acme from · Windows 11 · last seen 2 h ago');
+    expect(dialog.querySelector('#tm-host-c0-hint')?.textContent).toBe('The computer Acme’s history names for Jonas Weber · Windows 11 · last seen 2 h ago');
     expect(dialog.querySelector('#tm-host-c1-hint')?.textContent).toBe('macOS 26 · last seen 4 h ago');
     // Leaving the dialog any other way puts the role back.
     button(dialog, 'Cancel').click();
@@ -2988,6 +2988,146 @@ describe('organizations as signed histories', () => {
     await settle();
     expect(el.querySelector<HTMLDialogElement>('#tm-confirm')!.open).toBe(false);
     expect(calls).toEqual([]);
+  });
+
+  it('a person whose history names none of their computers is told that an admin puts this one in its place', async () => {
+    world.orgs = [org({
+      role: 'member', access: 'client', members: [person(me, 'member', { computerRemoved: true }), person(priya, 'admin')], memberCount: 2,
+      key: key({ signsHere: false, namedHere: false, namedNowhere: true, admins: [signer(priya, PRIYA_AIR)] }),
+    })];
+    const el = await render();
+    const leave = button(people(el), 'Leave Acme');
+    expect(leave.getAttribute('aria-disabled')).toBe('true');
+    expect(leave.getAttribute('aria-describedby')).toBe('tm-leave-elsewhere');
+    expect(el.querySelector('#tm-leave-elsewhere')?.textContent).toBe('Acme\'s history names none of your computers now: the computer you joined from was removed from your account. Ask an admin to put this computer in its place, or to remove you.');
+    // What an admin sees of it isn't the person's: no warning, no mark, no menu.
+    expect(flat(people(el))).not.toContain('Put another computer');
+    expect(people(el).querySelector('[id$="-computer"]')).toBeNull();
+    expect(people(el).querySelector('button[aria-label^="More actions for"]')).toBeNull();
+  });
+
+  it('leaving names another computer of the account that the history names for the person', async () => {
+    world.devices = [...world.devices, { ...miniOfAlex, signsIn: ['Acme'] }];
+    world.orgs = [asMember(false)];
+    const el = await render();
+    expect(el.querySelector('#tm-leave-elsewhere')?.textContent).toBe('Leave from your computer Alex’s Mac mini, which Acme\'s history names for you, or ask an admin to remove you.');
+  });
+
+  it('an admin sees a member whose computer was removed, and puts another computer of theirs in its place as a confirmed action', async () => {
+    const SAM_NEW = computer('sam-new');
+    world.orgs = [org({ members: [person(me, 'admin'), person(sam, 'member', { computerRemoved: true })], memberCount: 2 })];
+    // The core lists Sam's active computers: the removed one isn't among them.
+    world.computers = { [sam.id]: [{ id: SAM_NEW, name: 'Sam’s new laptop', platform: 'Windows 11', lastSeenAt: '2026-10-22T11:30:00Z', named: false, admittedFrom: false }] };
+    confirm = (a) => {
+      if (a.kind === 'org-admit') world.orgs = [withSam()];
+      return Promise.resolve(DONE);
+    };
+    const el = await render();
+    const row = Array.from(people(el).querySelectorAll('[aria-labelledby="tm-members-cap"] tbody tr')).find((r) => r.textContent?.includes('Sam Lee')) as HTMLElement;
+    const status = row.querySelector('#tm-member-1-computer');
+    expect(flat(status)).toBe('Their computer was removed');
+    const select = row.querySelector<HTMLSelectElement>('select[aria-label="Role of Sam Lee"]')!;
+    expect(select.getAttribute('aria-describedby')).toBe('tm-member-1-computer');
+    // An admin signs from the computer the history names for them: Admin waits for another one there.
+    expect(select.querySelector<HTMLOptionElement>('option[value="admin"]')!.disabled).toBe(true);
+    expect(select.querySelector<HTMLOptionElement>('option[value="host"]')!.disabled).toBe(false);
+
+    const alert = Array.from(people(el).querySelectorAll<HTMLElement>('.gw-alert--warning')).find((a) => a.textContent?.includes('Put another computer of Sam Lee')) as HTMLElement;
+    expect(flat(alert.querySelector('.gw-alert__title'))).toBe('Put another computer of Sam Lee in its place.');
+    expect(flat(alert.querySelector('.gw-alert__body'))).toBe('The computer Acme\'s history named for them was removed from their account. Until another one of theirs takes its place, nothing they do in Acme themselves counts, like leaving it.');
+    const put = button(alert, 'Put another computer in its place');
+    expect(put.querySelector('.gw-sr-only')?.textContent).toBe(' for Sam Lee');
+    put.click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-computer')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.getAttribute('aria-labelledby')).toBe('tm-computer-title');
+    expect(flat(dialog.querySelector('#tm-computer-title'))).toBe('Put another computer of Sam Lee in its place');
+    expect(flat(dialog.querySelector('#tm-computer-desc'))).toBe('The computer Acme\'s history named for Sam Lee was removed from their account. What they do in Acme themselves, like leaving it, is signed on the computer you choose.');
+    expect(Array.from(dialog.querySelectorAll('.gw-radio__label')).map((l) => l.textContent)).toEqual(['Sam’s new laptop']);
+    expect(Array.from(dialog.querySelectorAll<HTMLInputElement>('input[type="radio"]')).map((r) => r.checked)).toEqual([true]);
+    expect(dialog.querySelector('#tm-computer-c0-hint')?.textContent).toBe('Windows 11 · last seen 1 h ago');
+    expect(dialog.querySelector('.gw-field__hint')).toBeNull();
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'device', member: sam.id, device: SAM_NEW } }]);
+    expect(dialog.open).toBe(false);
+    expect(toasts()).toEqual(['Sam’s new laptop signs for Sam Lee in Acme | What they do in Acme themselves, like leaving it, is signed there now.']);
+    expect(flat(people(el))).not.toContain('Put another computer of Sam Lee');
+    expect(people(el).querySelector('#tm-member-1-computer')).toBeNull();
+  });
+
+  it('any member’s computer can be put in place from their row, for a new or a lost one; the one the history names isn’t offered', async () => {
+    const SAM_NEW = computer('sam-new');
+    world.orgs = [withSam()];
+    world.computers = { [sam.id]: [
+      { id: SAM_PAD, name: 'Sam’s ThinkPad', platform: 'Windows 11', lastSeenAt: '2026-10-22T10:30:00Z', named: true, admittedFrom: true },
+      { id: SAM_NEW, name: 'Sam’s new laptop', platform: 'macOS 26', lastSeenAt: null, named: false, admittedFrom: false },
+    ] };
+    const el = await render();
+    expect(Array.from(people(el).querySelectorAll('.gw-alert--warning')).some((a) => a.textContent?.includes('Put another computer'))).toBe(false);
+    const row = Array.from(people(el).querySelectorAll('[aria-labelledby="tm-members-cap"] tbody tr')).find((r) => r.textContent?.includes('Sam Lee')) as HTMLElement;
+    expect(people(el).querySelector('button[aria-label="More actions for Alex Morgan"]')).toBeNull();
+    row.querySelector<HTMLButtonElement>('button[aria-label="More actions for Sam Lee"]')!.click();
+    await settle();
+    const item = row.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
+    expect(flat(item)).toBe('Put another computer in its placeFor a new or a lost computer');
+    expect(item.getAttribute('aria-disabled')).toBeNull();
+    item.click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-computer')!;
+    expect(dialog.open).toBe(true);
+    expect(flat(dialog.querySelector('#tm-computer-desc'))).toBe('For a new computer of theirs, or when the one Acme\'s history names for them was lost. What they do in Acme themselves, like leaving it, is signed on the computer you choose.');
+    expect(Array.from(dialog.querySelectorAll('.gw-radio__label')).map((l) => l.textContent)).toEqual(['Sam’s new laptop']);
+    expect(dialog.querySelector('#tm-computer-c0-hint')?.textContent).toBe('macOS 26');
+    expect(flat(dialog.querySelector('.gw-field__hint'))).toBe('The one before stops signing for Sam Lee in Acme, unless it is one of their admin computers or holds their host role.');
+    button(dialog, 'Cancel').click();
+    await settle();
+    expect(dialog.open).toBe(false);
+    expect(actions).toEqual([]);
+
+    // Nobody else's computer is listed: nothing to choose, and nothing is asked.
+    world.computers = { [sam.id]: [world.computers[sam.id][0]] };
+    row.querySelector<HTMLButtonElement>('button[aria-label="More actions for Sam Lee"]')!.click();
+    await settle();
+    row.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click();
+    await settle();
+    expect(flat(dialog.querySelector('.gw-dialog__body'))).toBe('GateRook Teams lists no other computer of Sam Lee. They sign in to GateRook Teams on the computer they want to use, then you choose it here.');
+    expect(button(dialog, 'Put it in its place').getAttribute('aria-disabled')).toBe('true');
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([]);
+  });
+
+  it('a refusal of putting another computer in place stays in its dialog', async () => {
+    const SAM_NEW = computer('sam-new');
+    world.orgs = [org({ members: [person(me, 'admin'), person(sam, 'member', { computerRemoved: true })], memberCount: 2 })];
+    world.computers = { [sam.id]: [{ id: SAM_NEW, name: 'Sam’s new laptop', platform: 'macOS 26', lastSeenAt: null, named: false, admittedFrom: false }] };
+    confirm = () => Promise.reject(new ApiError('conflict', 409, { title: 'Can\'t verify', detail: 'That computer\'s proof of who uses it is too old to check, or doesn\'t verify.' }));
+    const el = await render();
+    button(people(el), 'Put another computer in its place').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-computer')!;
+    submit(dialog);
+    await settle();
+    expect(dialog.open).toBe(true);
+    expect(flat(dialog.querySelector('[role="alert"] .gw-alert__title'))).toBe('No computer was put in its place.');
+    expect(flat(dialog.querySelector('[role="alert"] .gw-alert__body'))).toContain('too old to check');
+  });
+
+  it('in a browser, putting another computer of a member in place is unavailable with its reason', async () => {
+    desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false };
+    world.orgs = [org({ members: [person(me, 'admin'), person(sam, 'member', { computerRemoved: true })], memberCount: 2 })];
+    const el = await render();
+    const put = button(people(el), 'Put another computer in its place');
+    expect(put.getAttribute('aria-disabled')).toBe('true');
+    expect(put.getAttribute('aria-describedby')).toBe('tm-desktop-only');
+    const item = people(el).querySelector<HTMLButtonElement>('[id$="-menu"] [role="menuitem"]')!;
+    expect(item.getAttribute('aria-disabled')).toBe('true');
+    expect(item.getAttribute('aria-describedby')).toBe('tm-desktop-only');
+    put.click();
+    await settle();
+    expect(el.querySelector<HTMLDialogElement>('#tm-computer')!.open).toBe(false);
   });
 
   it('an admin on a computer that signs for nobody can’t change the organization there, and can recover admin access', async () => {

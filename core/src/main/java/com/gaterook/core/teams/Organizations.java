@@ -77,8 +77,13 @@ public class Organizations {
    * A member of an organization. {@code role}: {@code admin} or {@code member}. {@code access}: what they are to the
    * organization (docs/teams.md §6): {@code admin}, {@code host} (an accepted {@code serve} designation) or
    * {@code client}, and {@code hostTeam} the team a host serves ({@code null} for one who hosts for everyone).
+   * {@code computerRemoved}: the computer the history names for them as a member (the one they joined from, or the
+   * one an admin put in its place) was removed from their account and taken out of the history ({@code device.remove},
+   * docs/teams.md §11); what they sign themselves counts only from an admin computer or the computer of their host
+   * role until an admin puts another computer of theirs in its place.
    */
-  public record Member(Person person, String role, boolean external, String state, String access, String hostTeam) {}
+  public record Member(Person person, String role, boolean external, String state, String access, String hostTeam,
+      boolean computerRemoved) {}
 
   /** A Workspace domain or Entra tenant bound to a company. */
   public record Source(String id, String provider, String domain, String tenant) {}
@@ -118,9 +123,12 @@ public class Organizations {
    * @param signsHere    whether this computer is in the root set
    * @param namedHere    whether the history names this computer as the person's own: their own actions (leaving,
    *                     ending a host role) are signed from such a computer
+   * @param namedNowhere whether the history names no computer of the person's at all, though they are a member: the
+   *                     one it named for them was removed from their account, and no admin computer or host role of
+   *                     theirs stands, so only an admin who puts another computer in its place lets them act
    */
   public record Key(String companyCode, int threshold, boolean recovery, List<Signer> admins, Instant verifiedAt,
-      String problem, boolean signsHere, boolean namedHere) {}
+      String problem, boolean signsHere, boolean namedHere, boolean namedNowhere) {}
 
   /**
    * A company or a group. {@code role} is the person's ({@code null}: a company of their domain they may ask to
@@ -350,7 +358,7 @@ public class Organizations {
       OrgState.Signer root = s.rootDevices(key).stream().findFirst().orElse(null);
       members.add(new Member(new Person(memberId(key), names.getOrDefault(key, m.address()), m.address(),
           root == null ? null : root.organization(), m.account().provider()), s.admin(key) ? "admin" : "member",
-          m.external(), "active", access.wire(), access.team()));
+          m.external(), "active", access.wire(), access.team(), s.removed(m.device())));
     }
     List<Team> teams = new ArrayList<>();
     for (OrgState.Team t : s.teams().values()) {
@@ -400,8 +408,10 @@ public class Organizations {
     // organization is marked unconfirmed until the history says either way.
     boolean member = s.member(me);
     boolean unconfirmed = member && served != null && served.has("role") && served.get("role").isNull();
+    Map<String, ECPublicKey> mine = s.devices(me, now);
     Key key = new Key(s.companyCode(), s.k(), s.recovery().isPresent(), admins, f.checkpointAt(), f.problem(),
-        device != null && s.roots().containsKey(device), device != null && s.devices(me, now).containsKey(device));
+        device != null && s.roots().containsKey(device), device != null && mine.containsKey(device),
+        member && mine.isEmpty());
     return new Org(id, s.kind(), s.name(), !member ? null : s.admin(me) ? "admin" : "member",
         !member ? null : s.access(me, now).map(OrgState.Access::wire).orElse(null), s.allowExternal(),
         String.valueOf(s.seq()),
@@ -1011,10 +1021,16 @@ public class Organizations {
   public Org replaceComputer(String org, String member, String device) {
     String id = Teams.segment(org);
     OrgState s = state(id);
-    String key = memberKey(id, member);
-    OrgState.Member m = s.members().get(key);
-    if (!OrgOperation.isDeviceId(device)) {
+    OrgState.Member m = member(s, member);
+    String key = m.account().key();
+    if (device == null || !OrgOperation.isDeviceId(device)) {
       throw ProblemException.unprocessable("Which computer", "Choose one of their computers.", "/device");
+    }
+    if (s.removed(device)) {
+      // The history attests a removed computer for nobody again (docs/teams.md §11), though its record of the member
+      // may still name it as the one they joined from.
+      throw ProblemException.conflict("Removed computer", "That computer was removed from their account. Choose "
+          + "another one of theirs.");
     }
     if (device.equals(m.device())) {
       throw ProblemException.conflict("Already theirs", "The organization's history names that computer for them "

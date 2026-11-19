@@ -384,6 +384,7 @@ export class TeamsPage {
   private readonly copyDialog = viewChild<GwDialog>('copyDialog');
   private readonly contactDialog = viewChild<GwDialog>('contactDialog');
   private readonly hostDialog = viewChild<GwDialog>('hostDialog');
+  private readonly computerDialog = viewChild<GwDialog>('computerDialog');
   private readonly recoveryDialog = viewChild<GwDialog>('recoveryDialog');
   private readonly recoveryCheckDialog = viewChild<GwDialog>('recoveryCheckDialog');
   private readonly recoverDialog = viewChild<GwDialog>('recoverDialog');
@@ -528,6 +529,13 @@ export class TeamsPage {
   /** The role select that opened the host dialog: it shows what the member is again once the dialog closed. */
   private hostFrom: { readonly select: HTMLSelectElement; readonly member: string } | null = null;
   private computersRequest = 0;
+
+  // Putting another computer of a member in the place of the one the history names for them. `removed`: that one was
+  // removed from their account.
+  protected readonly replacing = signal<{ readonly org: string; readonly member: string; readonly who: string; readonly removed: boolean } | null>(null);
+  protected readonly replaceComputers = signal<OrgComputer[] | null>(null);
+  protected readonly replaceFailed = signal<string | null>(null);
+  protected readonly replaceDevice = signal('');
 
   // The recovery code, shown once, and the check that it was written down.
   /**
@@ -676,6 +684,16 @@ export class TeamsPage {
   protected readonly myOrgs = computed(() => this.orgs().filter((o) => o.role !== null));
   protected readonly joinable = computed(() => this.orgs().filter((o) => o.role === null && !this.joining().some((j) => j.org === o.id)));
   protected readonly admin = computed(() => this.open()?.role === 'admin');
+  /**
+   * For an admin, the other members whose computer the history names was removed from their account: until another
+   * computer of theirs takes its place, nothing they sign themselves counts but from an admin computer or their host
+   * role's.
+   */
+  protected readonly withoutComputer = computed(() => {
+    const o = this.open();
+    const me = this.me();
+    return o?.key && this.admin() ? o.members.filter((m) => m.computerRemoved && m.person.id !== me) : [];
+  });
   protected readonly atLimit = computed(() => {
     const o = this.open();
     return !!o && o.memberLimit > 0 && o.memberCount >= o.memberLimit;
@@ -1375,6 +1393,8 @@ export class TeamsPage {
    * client there. Every other choice is confirmed in the desktop app.
    */
   protected roleChoiceOff(m: OrgMember, to: TeamAccess): boolean {
+    // An admin signs from the computer the history names for them, which was removed: another one goes there first.
+    if (to === 'admin' && m.computerRemoved && this.accessOf(m) !== 'admin') return true;
     if (this.canConfirm()) return false;
     const from = this.accessOf(m);
     return to !== from && !(from === 'host' && to === 'client');
@@ -1418,14 +1438,18 @@ export class TeamsPage {
 
   /**
    * A computer of the person that the open organization's history names for them, when the page can tell: one that
-   * signs for them as an admin, or the one that holds their host role. The one they joined from isn't told to them.
+   * signs for them as an admin, another computer of the account that the core lists as signing for them there (the
+   * one they joined from, the one an admin put in its place, or the one of their host role), or the one that holds
+   * their host role. The account's computers name organizations by name, so only one of that name counts.
    */
   protected readonly namedElsewhere = computed(() => {
     const o = this.open();
     const me = this.me();
     const here = this.thisDevice();
-    if (!o?.key || !me) return null;
+    if (!o?.key || !me || o.key.namedNowhere) return null;
+    const one = this.myOrgs().filter((x) => x.name === o.name).length === 1;
     const id = o.key.admins.find((a) => a.member === me && a.device !== here)?.device
+      ?? (one ? this.devices().find((d) => !d.current && d.state === 'active' && d.signsIn.includes(o.name))?.id : undefined)
       ?? this.proxies().find((p) => p.account === me && p.state !== 'ended' && !!p.device && p.device !== here)?.device ?? null;
     return id ? this.myComputer(id) : null;
   });
@@ -2500,7 +2524,7 @@ export class TeamsPage {
       if (to === 'admin') {
         await this.rootChange(o, { what: 'admin', member: m.person.id }, `Making ${who} an admin`, {
           tone: 'success', title: `${who} is an admin of ${o.name}`,
-          body: `What they change as an admin is signed on the computer they joined ${o.name} from.`,
+          body: `What they change as an admin is signed on the computer ${o.name}’s history names for them.`,
         });
       } else if (from === 'admin') {
         const became = await this.rootChange(o, { what: 'member', member: m.person.id }, `Ending ${who}’s admin role`, {
@@ -2844,9 +2868,67 @@ export class TeamsPage {
     if (from) this.showAccess(from.member, from.select);
   }
 
-  /** What tells a computer in the host dialog apart: where it stands in the history, its platform, when it was seen. */
+  /**
+   * Asks which of a member's computers takes the place of the one the history names for them: a new or a lost
+   * computer, or one removed from their account (`m.computerRemoved`). The core lists the member's computers; the one
+   * the history names isn't offered, and the first of the others is chosen until the admin picks another.
+   */
+  protected startReplace(m: OrgMember, opener?: HTMLElement | null): void {
+    const o = this.open();
+    if (!o) return;
+    const request = ++this.computersRequest;
+    this.dialogError.set(null);
+    this.replacing.set({ org: o.id, member: m.person.id, who: m.person.name || m.person.email, removed: !!m.computerRemoved });
+    this.replaceComputers.set(null);
+    this.replaceFailed.set(null);
+    this.replaceDevice.set('');
+    this.computerDialog()?.open(opener);
+    this.api.computers(o.id, m.person.id).then((list) => {
+      if (request !== this.computersRequest) return;
+      const others = list.filter((c) => !c.admittedFrom);
+      this.replaceComputers.set(others);
+      this.replaceDevice.set(others[0]?.id ?? '');
+      afterNextRender(() => {
+        const dialog = this.computerDialog()?.element;
+        const active = dialog?.ownerDocument.activeElement;
+        if (dialog?.open && (active === dialog || active === dialog.ownerDocument.body)) {
+          dialog.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.focus();
+        }
+      }, { injector: this.injector });
+    }, (e: unknown) => {
+      if (request === this.computersRequest) this.replaceFailed.set(text(e));
+    });
+  }
+
+  /** Puts the chosen computer in place: the member acts from it from then on, so the desktop confirms it. */
+  protected async putComputer(event: Event): Promise<void> {
+    event.preventDefault();
+    const r = this.replacing();
+    const device = this.replaceDevice();
+    if (!r || !device) return;
+    const computer = this.replaceComputers()?.find((c) => c.id === device)?.name || 'The computer you chose';
+    const org = this.orgName(r.org);
+    await this.confirmInDialog(this.computerDialog(), 'computer', {
+      kind: 'org-admit', org: r.org, change: { what: 'device', member: r.member, device },
+    }, async () => {
+      this.toasts.show({
+        tone: 'success', title: `${computer} signs for ${r.who} in ${org}`,
+        body: `What they do in ${org} themselves, like leaving it, is signed there now.`,
+      });
+      await this.reloadOrgs();
+    });
+  }
+
+  protected computerClosed(): void {
+    this.replacing.set(null);
+  }
+
+  /**
+   * What tells a computer of a member apart: where it stands in the history (the one it names for them, which is the
+   * one they joined from until an admin put another in its place), its platform, when it was seen.
+   */
   protected computerHint(c: OrgComputer, who: string, org: string): string {
-    const parts = [c.admittedFrom ? `The computer ${who} joined ${org} from` : null, c.platform || null,
+    const parts = [c.admittedFrom ? `The computer ${org}’s history names for ${who}` : null, c.platform || null,
       c.lastSeenAt ? `last seen ${this.time.relative(c.lastSeenAt)}` : null];
     return parts.filter((x) => !!x).join(' · ');
   }

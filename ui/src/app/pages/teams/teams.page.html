@@ -831,6 +831,23 @@
                 }
               </div>
             }
+            @for (m of withoutComputer(); track m.person.id) {
+              <!-- For an admin: a member whose computer the history names was removed from their account. Until
+                   another computer of theirs takes its place, what they sign themselves counts only from an admin
+                   computer or the computer of their host role. Their row says so too; putting another one in its
+                   place is confirmed in the prompt. -->
+              @let who = m.person.name || m.person.email;
+              <div class="gw-alert gw-alert--warning">
+                <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+                <div class="gw-alert__content">
+                  <p class="gw-alert__title">Put another computer of {{ who }} in its place.</p>
+                  <p class="gw-alert__body">The computer {{ o.name }}'s history named for them was removed from their account. Until another one of theirs takes its place, nothing they do in {{ o.name }} themselves counts, like leaving it.</p>
+                </div>
+                <div class="gw-alert__actions">
+                  <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" [attr.aria-disabled]="confirmOff() ? 'true' : null" [attr.aria-describedby]="confirmOff()" (click)="startReplace(m, target($event))"><svg lucideIcon="monitor-smartphone" class="gw-icon gw-icon--sm"></svg>Put another computer in its place<span class="gw-sr-only"> for {{ who }}</span></button>
+                </div>
+              </div>
+            }
 
             <!-- Members -->
             <section class="gw-card gw-card--flush" aria-labelledby="tm-members-title">
@@ -862,7 +879,7 @@
                                 <!-- Admin, or taking it away, is a change to the admins; Host asks which of their computers
                                      takes the role; a host becomes a client at once. In a browser tab only that last
                                      choice stays, since the others are confirmed in the desktop app. -->
-                                <select class="gw-select gw-select--sm" [attr.aria-label]="'Role of ' + (m.person.name || m.person.email)" [attr.aria-describedby]="ids(host && 'tm-member-' + n + '-host', adminOff() ?? (canConfirm() ? null : 'tm-desktop-only'))" [disabled]="!!adminOff()" (change)="setAccess(m, value($event), $any($event.target))">
+                                <select class="gw-select gw-select--sm" [attr.aria-label]="'Role of ' + (m.person.name || m.person.email)" [attr.aria-describedby]="ids(host && 'tm-member-' + n + '-host', m.computerRemoved && 'tm-member-' + n + '-computer', adminOff() ?? (canConfirm() ? null : 'tm-desktop-only'))" [disabled]="!!adminOff()" (change)="setAccess(m, value($event), $any($event.target))">
                                   <option value="admin" [selected]="accessOf(m) === 'admin'" [disabled]="roleChoiceOff(m, 'admin')">Admin</option>
                                   <option value="host" [selected]="accessOf(m) === 'host'" [disabled]="roleChoiceOff(m, 'host')">Host</option>
                                   <option value="client" [selected]="accessOf(m) === 'client'" [disabled]="roleChoiceOff(m, 'client')">Client</option>
@@ -875,12 +892,25 @@
                               } @else if (relayOnly(m); as r) {
                                 <span><span class="gw-status gw-status--neutral"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Relays sessions{{ r.state === 'designated' ? ' · not accepted yet' : '' }}</span></span>@if (admin()) {&ngsp;<button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-disabled]="adminOff() || busy() ? 'true' : null" [attr.aria-describedby]="adminOff()" (click)="withdrawRole(r)">Withdraw<span class="gw-sr-only"> relaying of {{ m.person.name || m.person.email }}</span></button>}</span>
                               }
+                              @if (admin() && !mine && m.computerRemoved) {
+                                <!-- The computer the history names for them was removed from their account: the warning
+                                     above Members asks for another one, and Admin waits for it. -->
+                                <span class="gw-status gw-status--warning" [id]="'tm-member-' + n + '-computer'"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Their computer was removed</span></span>
+                              }
                             </div>
                           </td>
                           <td>@for (t of memberTeams(o, m); track t.id) {<span class="gw-badge gw-badge--outline gw-badge--sm">{{ t.name }}</span>&ngsp;} @empty {<span class="gw-fg-muted">None</span>}</td>
                           <td class="gw-table__cell--actions">
                             @if (admin() && !mine) {
                               <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" aria-haspopup="dialog" [attr.aria-disabled]="adminOff() ? 'true' : null" [attr.aria-describedby]="adminOff()" (click)="askRemoveMember(m, $event)">Remove<span class="gw-sr-only"> {{ m.person.name || m.person.email }}</span></button>
+                              <!-- Another computer of theirs in the place of the one the history names for them: a new or
+                                   a lost computer. It is confirmed in the prompt. -->
+                              <div class="gw-menu-host">
+                                <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [attr.aria-label]="'More actions for ' + (m.person.name || m.person.email)" aria-haspopup="menu" [gwMenuTrigger]="memberMenu"><svg lucideIcon="ellipsis" class="gw-icon"></svg></button>
+                                <div class="gw-menu gw-menu--right gw-menu--wide" gwMenu #memberMenu="gwMenu" [id]="'tm-member-' + n + '-menu'" role="menu" [attr.aria-label]="'More actions for ' + (m.person.name || m.person.email)" hidden>
+                                  <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" [attr.aria-disabled]="confirmOff() ? 'true' : null" [attr.aria-describedby]="confirmOff()" (click)="startReplace(m, target($event))"><svg lucideIcon="monitor-smartphone" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Put another computer in its place<span class="gw-menu__hint">For a new or a lost computer</span></span></button>
+                                </div>
+                              </div>
                             }
                           </td>
                         </tr>
@@ -1305,7 +1335,7 @@
               </div>
             </div>
             @if (!admin() && !key.problem && !key.namedHere) {
-              <p class="gw-text-caption gw-fg-muted" id="tm-leave-elsewhere">@if (namedElsewhere(); as named) {Leave from {{ named }}, which {{ o.name }}'s history names for you, or ask an admin to remove you.} @else {Leave from the computer {{ o.name }}'s history names for you, the one you joined it from, or ask an admin to remove you.}</p>
+              <p class="gw-text-caption gw-fg-muted" id="tm-leave-elsewhere">@if (key.namedNowhere) {{{ o.name }}'s history names none of your computers now: the computer you joined from was removed from your account. Ask an admin to put this computer in its place, or to remove you.} @else if (namedElsewhere(); as named) {Leave from {{ named }}, which {{ o.name }}'s history names for you, or ask an admin to remove you.} @else {Leave from the computer {{ o.name }}'s history names for you, the one you joined it from, or ask an admin to remove you.}</p>
             }
           }
         }
@@ -2205,6 +2235,66 @@
       <footer class="gw-dialog__footer">
         <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
         <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'host' ? 'true' : null" [attr.aria-disabled]="busy() || prompting() || !hostDevice() || !canConfirm() ? 'true' : null" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'">@if (busy() === 'host') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}@if (h.team; as t) {Make {{ h.who }} the host of {{ t.name }}} @else {Make {{ h.who }} a host}</button>
+      </footer>
+    </form>
+  }
+</dialog>
+
+<!-- ═════════════════════════════ Another computer of a member in its place ═════════════════════════════
+     Opens from a member's More actions under Members (a new or a lost computer), and from the warning above Members
+     when the computer the history names for a member was removed from their account. It lists their computers but
+     that one; the first is chosen. What the member does in the organization themselves (leaving it, a team, a host
+     role) is signed on the chosen computer from then on. Confirmed in the prompt. Initial focus: the chosen
+     computer, once the list is there. -->
+<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #computerDialog="gwDialog" id="tm-computer" [attr.aria-labelledby]="replacing() ? 'tm-computer-title' : null" [attr.aria-describedby]="replacing() ? 'tm-computer-desc' : null" (closed)="computerClosed()">
+  @if (replacing(); as r) {
+    <form method="dialog" novalidate (submit)="putComputer($event)">
+      <header class="gw-dialog__header">
+        <span class="gw-icon-tile"><svg lucideIcon="monitor-smartphone" class="gw-icon"></svg></span>
+        <h2 class="gw-dialog__title" id="tm-computer-title">Put another computer of {{ r.who }} in its place</h2>
+        <p class="gw-dialog__description" id="tm-computer-desc">@if (r.removed) {The computer {{ orgName(r.org) }}'s history named for {{ r.who }} was removed from their account.} @else {For a new computer of theirs, or when the one {{ orgName(r.org) }}'s history names for them was lost.} What they do in {{ orgName(r.org) }} themselves, like leaving it, is signed on the computer you choose.</p>
+        <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+      </header>
+      <div class="gw-dialog__body">
+        <div class="gw-stack">
+          @if (replaceComputers(); as computers) {
+            @if (computers.length > 0) {
+              <fieldset class="gw-field">
+                <legend class="gw-field__label">Computer that takes its place</legend>
+                @for (c of computers; track c.id; let n = $index) {
+                  <div class="gw-radio">
+                    <input class="gw-radio__input" type="radio" name="tm-computer-choice" [id]="'tm-computer-c' + n" [value]="c.id" [checked]="c.id === replaceDevice()" [attr.aria-describedby]="'tm-computer-c' + n + '-hint'" (change)="replaceDevice.set(c.id)">
+                    <span class="gw-radio__control" aria-hidden="true"></span>
+                    <label class="gw-radio__label" [for]="'tm-computer-c' + n">{{ c.name || 'Unnamed computer' }}</label>
+                    <p class="gw-radio__hint" [id]="'tm-computer-c' + n + '-hint'">{{ computerHint(c, r.who, orgName(r.org)) }}</p>
+                  </div>
+                }
+                @if (!r.removed) {
+                  <p class="gw-field__hint">The one before stops signing for {{ r.who }} in {{ orgName(r.org) }}, unless it is one of their admin computers or holds their host role.</p>
+                }
+              </fieldset>
+            } @else {
+              <p class="gw-text-small">GateRook Teams lists no other computer of {{ r.who }}. They sign in to GateRook Teams on the computer they want to use, then you choose it here.</p>
+            }
+          } @else if (replaceFailed(); as failed) {
+            <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+              <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content"><p class="gw-alert__title">Their computers can't be listed.</p><p class="gw-alert__body">{{ failed }}</p></div>
+            </div>
+          } @else {
+            <p class="gw-field__hint" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> Reading {{ r.who }}'s computers</p>
+          }
+          @if (dialogError(); as err) {
+            <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+              <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content"><p class="gw-alert__title">No computer was put in its place.</p><p class="gw-alert__body">{{ err }}</p></div>
+            </div>
+          }
+        </div>
+      </div>
+      <footer class="gw-dialog__footer">
+        <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
+        <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'computer' ? 'true' : null" [attr.aria-disabled]="busy() || prompting() || !replaceDevice() || !canConfirm() ? 'true' : null" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'">@if (busy() === 'computer') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Put it in its place</button>
       </footer>
     </form>
   }
