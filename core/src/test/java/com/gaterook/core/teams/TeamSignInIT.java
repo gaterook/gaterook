@@ -235,7 +235,7 @@ class TeamSignInIT {
     assertThat(page.toString()).startsWith(idp.url("/authorize").toString());
     Map<String, String> q = LoopbackCallback.query(page.getRawQuery());
     assertThat(q).containsEntry("client_id", CLIENT).containsEntry("code_challenge_method", "S256")
-        .containsEntry("response_type", "code");
+        .containsEntry("response_type", "code").containsEntry("prompt", "select_account");
     nonce.set(q.get("nonce"));
     codeChallenge.set(q.get("code_challenge"));
     URI back = URI.create(q.get("redirect_uri") + "?code=code-" + subject.get() + "&state="

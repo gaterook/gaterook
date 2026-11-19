@@ -1139,6 +1139,9 @@ describe('what a teammate shares with the person', () => {
     expect(waiting.textContent).toContain('this computer gets no credentials');
     expect(waiting.textContent).toContain('Calls that change data wait for your own approval here.');
     expect(waiting.textContent).toContain('They are asked before each use.');
+    const hint = button(el, 'Accept').getAttribute('aria-describedby')!;
+    expect(el.querySelector('#' + hint)?.textContent)
+      .toContain('Accept opens your browser so Google can verify your identity for this request.');
     expect(Array.from(waiting.querySelectorAll('.gw-btn--primary')).map((b) => b.textContent?.trim().split(/\s+/)[0])).toEqual(['Accept']);
   });
 

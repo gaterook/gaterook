@@ -3,12 +3,14 @@ package com.gaterook.core.teams;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gaterook.core.platform.LoopbackCallback;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.TeamAccounts;
 import com.gaterook.teams.protocol.DeviceKey;
 import com.gaterook.teams.protocol.Statements;
 import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.TestCore;
+import java.net.URI;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -68,6 +70,9 @@ class ReceivedSharesIT {
       Teams.SignIn flow = received.accept(offer.invitation(), offer.device(), offer.offer(), offer.certificate());
       assertThat(flow.kind()).isEqualTo("confirm");
       assertThat(flow.state()).isEqualTo("waiting");
+      URI page = URI.create(bob.bean(Teams.class).signInPage(flow.id()));
+      assertThat(LoopbackCallback.query(page.getRawQuery()))
+          .containsEntry("login_hint", "bob@acme.test").doesNotContainKey("prompt");
       assertThat(world.requests).as("nothing is sent before the person confirmed").isEmpty();
       Teams.SignIn done = world.confirm(bob, "bob", flow);
       assertThat(done.state()).as(String.valueOf(done.message())).isEqualTo("confirmed");

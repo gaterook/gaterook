@@ -273,9 +273,10 @@
                 <p class="gw-alert__body">{{ o.host }}@if (o.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>} · Its tools run on their computer; this computer gets no credentials. @if (o.approvals === 'recipient') {Calls that change data wait for your own approval here.} @else {Calls that need approval wait for theirs.}@if (o.access === 'ask') { They are asked before each use.}</p>
               }
               <p class="gw-alert__body gw-text-caption">Security code <code class="gw-code">{{ o.securityCode }}</code>. Their GateRook shows the same digits when you ask: compare them if you didn't expect this share.</p>
+              <p class="gw-alert__body gw-text-caption" [id]="'tm-accept-hint-' + o.invitation">Accept opens your browser so {{ providerName(teams.account()?.provider) }} can verify your identity for this request.</p>
             </div>
             <div class="gw-alert__actions">
-              <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="canConfirm() && !busy() && !accepting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="accept(o)">Accept<span class="gw-sr-only"> {{ o.title }} from {{ o.host }}</span></button>
+              <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="canConfirm() && !busy() && !accepting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? 'tm-accept-hint-' + o.invitation : 'tm-desktop-only'" (click)="accept(o)">Accept<span class="gw-sr-only"> {{ o.title }} from {{ o.host }}</span></button>
               <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="declineOffer(o)">Decline<span class="gw-sr-only"> {{ o.title }} from {{ o.host }}</span></button>
             </div>
           </li>

@@ -208,7 +208,10 @@ public class TeamSignIns implements DisposableBean {
     q.put("nonce", Cic.nonce(cic));
     q.put("code_challenge", B64.encode(Hashes.sha256(verifier)));
     q.put("code_challenge_method", "S256");
-    q.put("prompt", "select_account");
+    // A share request already names the recipient. Let the provider use that account's browser session.
+    if (purpose != Cic.Purpose.ACCEPT) {
+      q.put("prompt", "select_account");
+    }
     if (loginHint != null) {
       q.put("login_hint", loginHint);
     }
