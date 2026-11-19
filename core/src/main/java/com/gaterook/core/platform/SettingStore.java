@@ -35,10 +35,12 @@ public class SettingStore {
   /**
    * The keys whose rows carry a MAC: {@code audit}, the audit retention (an edit could make retention delete history
    * without any record); {@code catalog.last-good} and {@code catalog.sequence}, the catalog's last good index and the
-   * highest sequence the core accepted (an edit could lower what counts as a rollback).
+   * highest sequence the core accepted (an edit could lower what counts as a rollback); {@code teams.invite-roles},
+   * the roles admins gave invitations, which this computer signs by itself once their people join (an edit could
+   * make it sign a host role or the admin role for somebody nobody named).
    */
   public static final Set<String> SIGNED = Set.of("audit", "catalog.last-good", "catalog.sequence",
-      "modules.last-good", "modules.sequence");
+      "modules.last-good", "modules.sequence", "teams.invite-roles");
 
   /** The kind of the integrity alert of a signed key whose row doesn't verify; its id is the key. */
   public static final String ALERT_KIND = "setting";
