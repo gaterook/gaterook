@@ -18,7 +18,6 @@ import com.gaterook.core.invocation.ToolGuard;
 import com.gaterook.core.platform.Ids;
 import com.gaterook.core.platform.MaskPolicy;
 import com.gaterook.core.platform.Masker;
-import com.gaterook.core.platform.PrincipalStatus;
 import com.gaterook.core.platform.Taint;
 import com.gaterook.core.policy.PolicyEngine;
 import com.gaterook.core.policy.PolicyService;
@@ -55,12 +54,9 @@ public class CoreToolsHandler {
   private final Masker masker;
   private final Calls calls;
   private final EndpointSnapshotService snapshots;
-  private final List<PrincipalStatus> principals;
 
   public CoreToolsHandler(PolicyEngine engine, PolicyService policies, ToolGuard guard, AuditWriter audit,
-      ConnectorInvoker invoker, Masker masker, Calls calls, EndpointSnapshotService snapshots,
-      List<PrincipalStatus> principals) {
-    this.principals = List.copyOf(principals);
+      ConnectorInvoker invoker, Masker masker, Calls calls, EndpointSnapshotService snapshots) {
     this.engine = engine;
     this.policies = policies;
     this.guard = guard;

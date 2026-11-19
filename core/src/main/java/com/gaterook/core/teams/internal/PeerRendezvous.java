@@ -93,6 +93,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     volatile String org;
     volatile String team;
     volatile String route;
+    volatile boolean routeClosed;
 
     Pending(String session, String grant, String peerDevice, boolean initiator, boolean host, Instant expiresAt) {
       this.session = session;
@@ -361,6 +362,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       public void signal(ObjectNode payload) {
         signalling.execute(() -> {
           try {
+            if (p.routeClosed) return;
             events.signal(p.session, payload);
           } catch (IllegalStateException e) {
             log.debug("A signal of rendezvous {} wasn't sent: {}", p.session, e.getMessage());
@@ -458,9 +460,12 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   @org.springframework.context.event.EventListener
   public void policyChanged(OrgLogs.Changed change) {
     for (Pending p : pending.values()) {
-      if (p.route != null && change.org().equals(p.org) && !routeAllowed(p)) {
-        p.opened.completeExceptionally(new IllegalStateException("The transport policy changed"));
-        transport.close(p.session, "The transport policy changed");
+      synchronized (p) {
+        if (p.route != null && change.org().equals(p.org) && !routeAllowed(p)) {
+          p.routeClosed = true;
+          p.opened.completeExceptionally(new IllegalStateException("The transport policy changed"));
+          transport.close(p.session, "The transport policy changed");
+        }
       }
     }
   }
@@ -480,7 +485,10 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       }
       servers.removeIf(server -> server.path("urls").isEmpty());
     }
-    transport.open(pending.session, initiator, servers, "relay-only".equals(reported), listener(pending));
+    synchronized (pending) {
+      if (pending.routeClosed || !routeAllowed(pending)) throw new IllegalStateException("The transport policy changed");
+      transport.open(pending.session, initiator, servers, "relay-only".equals(reported), listener(pending));
+    }
   }
 
   /**

@@ -71,7 +71,7 @@ public class PeerSessions implements DisposableBean {
    * @throws IllegalStateException when this home holds no such usable grant, or has too many sessions already
    */
   public PeerSession respond(String session, String grantId, String localDtls, String remoteDtls, PeerLink link) {
-    if (!accounts.active()) {
+    if (!accounts.mayServe()) {
       throw new IllegalStateException("This computer isn't signed in to GateRook Teams");
     }
     TeamGrantEntity g = store.grant(grantId).filter(x -> "source".equals(x.role()) && "remote".equals(x.mode())
@@ -115,7 +115,7 @@ public class PeerSessions implements DisposableBean {
       sessions.remove(s);
       return sessions.isEmpty() ? null : sessions;
     }));
-    if (!accounts.active() || store.grant(g.id()).filter(store::usable).isEmpty()) {
+    if (!accounts.mayServe() || store.grant(g.id()).filter(store::usable).isEmpty()) {
       s.close("This share has ended");
       throw new IllegalStateException("No live grant " + grantId);
     }

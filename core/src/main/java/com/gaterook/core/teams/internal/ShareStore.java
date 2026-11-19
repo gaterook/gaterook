@@ -129,6 +129,10 @@ public class ShareStore {
     return true;
   }
 
+  public <T> T write(java.util.function.Supplier<T> change) {
+    return writes.write(change);
+  }
+
   void discardRefusedOffer(String shareId) {
     if (grantsOf(shareId).isEmpty()) {
       shares.deleteById(shareId);

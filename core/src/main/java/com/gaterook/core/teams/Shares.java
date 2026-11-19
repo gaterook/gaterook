@@ -390,16 +390,7 @@ public class Shares {
       throw ProblemException.conflict("Changed meanwhile", "This request changed while you were confirming it. "
           + "Look at it again, then approve.");
     }
-    Verified v;
-    try {
-      v = verify(s, r, true);
-    } catch (ProtocolException | IllegalArgumentException e) {
-      throw ProblemException.conflict("Can't approve", "This request doesn't verify: " + e.getMessage());
-    }
-    if (v.problem() != null || !device.equals(v.device()) || !address.equals(v.address())) {
-      throw ProblemException.conflict("Can't approve", v.problem() != null ? v.problem()
-          : "This request changed while you were confirming it.");
-    }
+    Verified v = shown;
     // Who is in the organization is what its history says (docs/teams.md §11): somebody who isn't a member yet is
     // admitted now, by an operation this computer may sign, or the approval waits for an admin.
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
@@ -440,21 +431,30 @@ public class Shares {
     body.set("terms", terms);
     Statements.Statement approval = Statements.sign(accounts.key(), Statements.Type.APPROVAL, s.orgId(), s.teamId(),
         body, now, random);
-    logs.atHead(s.orgId(), head, () -> {
-      try {
-        admit(s, v);
-      } catch (RuntimeException failure) {
-        throw ProblemException.conflict("Admission incomplete", failure.getMessage()
-            + " Check organization and team membership before retrying.");
-      }
-      return null;
-    });
-    // The grant exists here first, so the id the service is told can't be one this home doesn't know.
-    TeamGrantEntity row = store.save(new TeamGrantEntity(grantId, s.id(), "source", s.mode(), s.orgId(), s.env(),
-        s.title(), who.accountKey(), v.device(), who.name(), v.address(), v.external(), requestId, approval.jws(),
-        catalogHash, grantVersion, s.expiresAt(), now));
     String membership = v.admission().orgName() != null || v.admission().teamName() != null
         ? " Membership changes already signed remain in the organization history." : "";
+    TeamGrantEntity candidate = new TeamGrantEntity(grantId, s.id(), "source", s.mode(), s.orgId(), s.env(),
+        s.title(), who.accountKey(), v.device(), who.name(), v.address(), v.external(), requestId, approval.jws(),
+        catalogHash, grantVersion, s.expiresAt(), now);
+    TeamGrantEntity row = logs.atHead(s.orgId(), head, () -> {
+      if (!logs.sharingAllowed(s.orgId(), s.teamId(), s.mode(), s.env(), v.external())) {
+        throw ProblemException.conflict("Sharing unavailable", "The signed sharing policy does not permit this grant.");
+      }
+      try {
+        admit(s, v);
+        // Pinning identifies a known device on later confirmations. Commit it with the local grant only after
+        // the confirmed organization head, share material and membership decision have been checked.
+        return store.write(() -> {
+          Verified pinned = verify(s, r, true, false);
+          if (pinned.problem() != null || !device.equals(pinned.device()) || !address.equals(pinned.address())) {
+            throw ProblemException.conflict("Changed meanwhile", "The recipient changed. Review the request again.");
+          }
+          return store.save(candidate);
+        });
+      } catch (RuntimeException failure) {
+        throw ProblemException.conflict("Admission incomplete", failure.getMessage() + membership);
+      }
+    });
     try {
       accounts.call("POST", "/v1/requests/" + Teams.segment(requestId) + "/approval",
           TeamsJson.object().put("approval", approval.jws()));
@@ -810,7 +810,7 @@ public class Shares {
 
   // ── Internals ──────────────────────────────────────────────────────────────────────────────────────────────
 
-  private record Verified(VerifiedIdentity identity, String device, String address, String certificateHash,
+  private record Verified(VerifiedIdentity identity, String device, ECPublicKey key, String address, String certificateHash,
       boolean external, boolean newDevice, String problem, Admission admission) {}
 
   /**
@@ -882,8 +882,6 @@ public class Shares {
       com.gaterook.teams.protocol.OrgState state = logs.trusted(s.orgId()).orElseThrow(() ->
           ProblemException.conflict("History can't be trusted", "This computer can't verify the organization's "
               + "history right now, so it gives nobody access in it."));
-      ECPublicKey deviceKey = pins.key(v.device()).orElseThrow(() -> ProblemException.conflict("Can't approve",
-          "The requester's device isn't verified."));
       ObjectNode f = TeamsJson.object().put("address", v.address())
           .put("external", state.company() && !a.ofCompany()).put("certificate", v.certificateHash())
           .put("offer", s.id());
@@ -892,7 +890,7 @@ public class Shares {
         f.put("organization", com.gaterook.teams.protocol.OrgText.lowerAscii(v.identity().ownOrganization()));
       }
       f.set("account", com.gaterook.teams.protocol.OrgOperation.account(v.identity().provider(), key));
-      f.set("device", com.gaterook.teams.protocol.OrgOperation.device(deviceKey));
+      f.set("device", com.gaterook.teams.protocol.OrgOperation.device(v.key()));
       change(s.orgId(), com.gaterook.teams.protocol.OrgOperation.Op.MEMBER_ADD, f);
     }
     if (a.teamName() != null) {
@@ -1023,7 +1021,7 @@ public class Shares {
       }
       problem = admission.problem();
     }
-    return new Verified(who, pinned.deviceId(), address, pinned.certificateHash(),
+    return new Verified(who, pinned.deviceId(), pinned.key(), address, pinned.certificateHash(),
         relation != VerifiedIdentity.Relation.INTERNAL, pinned.newDevice(), problem, admission);
   }
 
@@ -1044,7 +1042,11 @@ public class Shares {
           + (o.name().isEmpty() ? "this organization" : o.name()) + ", so it can't tell what you may share there. "
           + "Open it under Teams, People.");
     }
-    String me = accounts.current().map(a -> Organizations.memberId(a.accountKey())).orElse("");
+    var owner = accounts.current().orElseThrow(() -> ProblemException.conflict("Role unavailable", "Sign in before sharing."));
+    if (logs.trusted(org).filter(state -> !state.deleted() && !state.removed(owner.deviceId())).isEmpty()) {
+      throw ProblemException.conflict("Device unavailable", "This computer cannot share in the organization.");
+    }
+    String me = Organizations.memberId(owner.accountKey());
     String access = o.access();
     String hostTeam = o.members().stream().filter(m -> me.equals(m.person().id())).findFirst()
         .map(Organizations.Member::hostTeam).orElse(null);

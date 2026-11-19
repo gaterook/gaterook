@@ -194,6 +194,11 @@ class TeamReactions {
       }
       return;
     }
+    String signer = s.signer();
+    if (logs.trusted(s.org()).filter(state -> state.removed(signer)).isPresent()) {
+      unverifiedRevocation(data);
+      return;
+    }
     JsonNode named = s.payload().path("grants");
     boolean all = named.isString() && "all".equals(named.stringValue());
     if (all) {
@@ -233,7 +238,7 @@ class TeamReactions {
     String team = com.gaterook.core.teams.internal.CopyLeases.team(grant);
     if (!java.util.Objects.equals(team, s.team())) return false;
     var state = logs.trusted(grant.orgId()).orElse(null);
-    if (state == null) return false;
+    if (state == null || state.removed(s.signer())) return false;
     String actor = state.attested(s.signer(), clock.instant()).map(a -> a.account())
         .orElseGet(() -> pins.account(s.signer()).orElse(null));
     if (actor == null) return false;

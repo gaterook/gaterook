@@ -5,8 +5,6 @@ import com.gaterook.core.teams.internal.persistence.TeamShareEntity;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * What deleting an endpoint means for what was shared from it (docs/teams.md §9): its shares end in the deleting

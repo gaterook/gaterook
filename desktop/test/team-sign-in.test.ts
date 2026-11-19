@@ -218,7 +218,7 @@ test('the prompt shows one plain line of the core’s words', () => {
 });
 
 /** A core that describes and runs team actions, and records what main asked it. */
-async function fakeCore(t: TestContext, answer: { text?: unknown; confirmed?: unknown; refuse?: number;
+async function fakeCore(t: TestContext, answer: { text?: unknown; confirmed?: unknown; comparison?: string; refuse?: number;
     refuseRun?: number; stallRun?: boolean; page?: unknown; ran?: unknown } = {}) {
   const calls: Array<{ path: string; body: unknown }> = [];
   const server = createServer(async (req, res) => {
@@ -236,7 +236,7 @@ async function fakeCore(t: TestContext, answer: { text?: unknown; confirmed?: un
         return;
       }
       res.end(JSON.stringify({ text: 'text' in answer ? answer.text : 'share “Stage” with bob@acme.example',
-        confirmed: 'confirmed' in answer ? answer.confirmed : DIGEST }));
+        confirmed: 'confirmed' in answer ? answer.confirmed : DIGEST, comparison: answer.comparison }));
     } else if (req.url === '/internal/teams/actions') {
       if (answer.stallRun) return;
       if (answer.refuseRun) {
@@ -263,6 +263,16 @@ async function fakeCore(t: TestContext, answer: { text?: unknown; confirmed?: un
 }
 
 const approve = { kind: 'approve-request', share: SHARE, request: 'req_abc123def456' };
+
+test('a required device comparison must be confirmed before the grant is approved', async (t) => {
+  const comparison = 'confirm that the device code matches the one compared with Bob';
+  const { core, calls } = await fakeCore(t, { comparison });
+  const asked: string[] = [];
+  const outcome = await runTeamAction(core, async (reason) => { asked.push(reason); return false; }, approve);
+  assert.equal(outcome, 'cancelled');
+  assert.deepEqual(asked, [comparison]);
+  assert.deepEqual(calls.map((c) => c.path), ['/internal/teams/actions/description']);
+});
 
 test('main shows the core’s description, and runs only what the person confirmed', async (t) => {
   const { core, calls } = await fakeCore(t);

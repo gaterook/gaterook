@@ -203,6 +203,15 @@ public class Reconfirmations implements DisposableBean {
     return period == null ? 0 : Math.min(period.asInt(), "prod".equals(env) ? PROD_DAYS : DAYS);
   }
 
+  @org.springframework.context.event.EventListener
+  public void policyChanged(OrgLogs.Changed event) {
+    if (event.problem() != null || event.before() == null || event.after() == null
+        || !event.before().head().equals(event.after().head())) {
+      generation.incrementAndGet();
+      own = null;
+    }
+  }
+
   /** What was said about a device is read again the next time it is checked. */
   public void forget(String device) {
     asked.keySet().removeIf(key -> device.equals(key.device()));

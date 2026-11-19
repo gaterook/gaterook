@@ -19,7 +19,8 @@ public final class TeamBackup {
    * restored home is a new device, so none of them comes back; the pins of other people's devices stay, since a
    * device that was revoked must stay revoked.
    */
-  private static final List<String> TEAM_DEVICE_TABLES = List.of("team_pending_statement", "team_peer_usage", "team_copy", "team_catalog", "team_request",
+  private static final List<String> TEAM_DEVICE_TABLES = List.of("team_pending_statement", "team_peer_usage",
+      "team_proxy", "team_copy", "team_catalog", "team_request",
       "team_grant", "team_share", "team_org", "team_org_entry", "team_account", "team_device");
 
   /**
@@ -34,6 +35,7 @@ public final class TeamBackup {
       while (rows.next()) existing.add(rows.getString(1));
     }
     if (!existing.contains("team_device")) return;
+    if (existing.contains("setting")) update(c, "DELETE FROM setting WHERE key = ?", "teams.invite-roles");
     for (String table : TEAM_DEVICE_TABLES) {
       if (existing.contains(table)) update(c, "DELETE FROM " + table);
     }
@@ -68,38 +70,37 @@ public final class TeamBackup {
   public static void write(Connection source, Path target) throws IOException, SQLException {
     Path absolute = target.toAbsolutePath();
     Path staging = Files.createTempFile(absolute.getParent(), ".gateway-snapshot-", ".tmp");
-    try {
+    // SQLite owns the unnamed working database and removes it on close. Only sanitized pages reach the destination
+    // directory, including if the process stops before publishing the final file.
+    try (var working = org.sqlite.JDBC.createConnection("jdbc:sqlite:", new java.util.Properties())) {
       GatewayPaths.ownerOnlyFile(staging);
-      try (Statement statement = source.createStatement()) {
-        statement.execute("VACUUM INTO '" + staging.toString().replace("'", "''") + "'");
+      String file = null;
+      try (Statement sql = source.createStatement(); var databases = sql.executeQuery("PRAGMA database_list")) {
+        while (databases.next()) {
+          if ("main".equals(databases.getString("name"))) file = databases.getString("file");
+        }
       }
-      stripTeamDevice(staging);
+      if (file == null) throw new SQLException("The source has no main database");
+      if (file.isEmpty()) {
+        working.deserialize("main", source.unwrap(org.sqlite.SQLiteConnection.class).serialize("main"));
+      } else {
+        int result = working.getDatabase().restore("main", file, null);
+        if (result != org.sqlite.SQLiteErrorCode.SQLITE_OK.code) {
+          throw org.sqlite.core.DB.newSQLException(result, "Cannot snapshot the live database");
+        }
+      }
+      try (Statement sql = working.createStatement()) {
+        sql.execute("PRAGMA trusted_schema=OFF");
+        sql.execute("PRAGMA secure_delete=ON");
+        working.setAutoCommit(false);
+        removeTeamDevice(working);
+        working.commit();
+        working.setAutoCommit(true);
+        sql.execute("VACUUM INTO '" + staging.toString().replace("'", "''") + "'");
+      }
       Files.move(staging, absolute);
     } finally {
       Files.deleteIfExists(staging);
-    }
-  }
-
-  private static void stripTeamDevice(Path snapshot) throws IOException {
-    try (Connection c = org.sqlite.JDBC.createConnection("jdbc:sqlite:" + snapshot.toAbsolutePath(), new java.util.Properties())) {
-      try (Statement s = c.createStatement()) {
-        s.execute("PRAGMA trusted_schema=OFF");
-        s.execute("PRAGMA secure_delete=ON");
-      }
-      c.setAutoCommit(false);
-      try {
-        removeTeamDevice(c);
-        c.commit();
-      } catch (SQLException e) {
-        c.rollback();
-        throw e;
-      }
-      c.setAutoCommit(true);
-      try (Statement s = c.createStatement()) {
-        s.execute("VACUUM");
-      }
-    } catch (SQLException e) {
-      throw new IOException("The backup snapshot couldn't be prepared.", e);
     }
   }
 

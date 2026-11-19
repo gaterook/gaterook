@@ -116,6 +116,11 @@ public class EndpointSnapshotService {
 
   public boolean requirePair(String endpointId, Caller.Kind kind, String principalId, EndpointSnapshot.Pair pair)
       throws com.gaterook.connector.api.ConnectorException {
+    if (com.gaterook.core.connectors.TeamCopies.is(pair.config()) && get(endpointId)
+        .flatMap(s -> s.connection(pair.connectionName())).filter(w -> w.config().id().equals(pair.config().id())
+            && w.config().version() == pair.config().version()).isEmpty()) {
+      throw com.gaterook.connector.api.ConnectorException.unavailable("The shared copy left this endpoint. Nothing ran.", null);
+    }
     if (kind == Caller.Kind.TEAM_PEER && forCaller(endpointId, kind, principalId).stream()
         .flatMap(s -> s.onPairs().stream()).noneMatch(p -> p.toolKey().equals(pair.toolKey())
             && p.config().id().equals(pair.config().id()) && p.config().version() == pair.config().version()

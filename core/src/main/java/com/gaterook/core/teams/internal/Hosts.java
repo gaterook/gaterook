@@ -83,7 +83,8 @@ public class Hosts {
 
   /** {@link #admin} for the account signed in on this home. */
   public boolean adminHere(String org) {
-    return accounts.current().map(a -> admin(org, a.accountKey())).orElse(false);
+    return accounts.current().filter(a -> logs.trusted(org).filter(s -> !s.deleted() && !s.removed(a.deviceId())
+        && s.admin(a.accountKey())).isPresent()).isPresent();
   }
 
   /** Kept for callers that told this class to read again: the history is the one place it reads from now. */

@@ -45,6 +45,23 @@ class ReconfirmationsTest {
   }
 
   @Test
+  void twoAddressesOnTheSameDeviceKeepSeparateDeadlines() {
+    TeamPins pins = mock(TeamPins.class);
+    when(pins.confirmedAt("dev_bob", "test:bob", "old@acme.test")).thenReturn(Optional.of(NOW.minus(Duration.ofDays(30))));
+    when(pins.confirmedAt("dev_bob", "test:bob", "new@acme.test")).thenReturn(Optional.of(NOW));
+    Reconfirmations r = reconfirmations(signedOut(), pins);
+    try {
+      TeamGrantEntity old = grant("gr_old", "dev", "old@acme.test");
+      TeamGrantEntity current = grant("gr_new", "dev", "new@acme.test");
+      assertThat(r.current(current, false)).isTrue();
+      assertThat(r.current(old, false)).isFalse();
+      assertThat(r.current(current, false)).isTrue();
+    } finally {
+      r.destroy();
+    }
+  }
+
+  @Test
   void anUnsignedResponseCannotOverrideTheVerifiedPolicy() {
     TeamAccounts accounts = mock(TeamAccounts.class);
     when(accounts.active()).thenReturn(true);
@@ -97,8 +114,12 @@ class ReconfirmationsTest {
   }
 
   private static TeamGrantEntity grant(String id, String env) {
+    return grant(id, env, "bob@acme.test");
+  }
+
+  private static TeamGrantEntity grant(String id, String env, String address) {
     return new TeamGrantEntity(id, "sh_share", "source", "remote", "og_acme", env, "Analytics", "test:bob", "dev_bob",
-        "Bob", "bob@acme.test", false, "req_" + id, "not-a-statement", null, 1, NOW.plus(Duration.ofDays(30)),
+        "Bob", address, false, "req_" + id, "not-a-statement", null, 1, NOW.plus(Duration.ofDays(30)),
         NOW.minus(Duration.ofDays(40)));
   }
 }

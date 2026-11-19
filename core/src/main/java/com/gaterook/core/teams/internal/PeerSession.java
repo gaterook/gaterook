@@ -264,11 +264,7 @@ public final class PeerSession implements AutoCloseable {
     CompletableFuture<JsonNode> answer = new CompletableFuture<>();
     pending.put(id, answer);
     try {
-      try {
-        send(message.deepCopy().put("id", id), id, System.nanoTime() + timeout.toNanos());
-      } catch (IllegalStateException e) {
-        throw new NotSent(e.getMessage());
-      }
+      send(message.deepCopy().put("id", id), id, System.nanoTime() + timeout.toNanos());
       return answer.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
     } catch (ExecutionException e) {
       if (e.getCause() instanceof UnsentDeadline unsent) throw unsent;
@@ -302,12 +298,12 @@ public final class PeerSession implements AutoCloseable {
     byte[] bytes = TeamsJson.MAPPER.writeValueAsBytes(message);
     synchronized (this) {
       if (state != State.OPEN) {
-        throw new IllegalStateException(closedReason != null ? closedReason : "The peer session isn't open");
+        throw new NotSent(closedReason != null ? closedReason : "The peer session isn't open");
       }
       if (session.rekeyPending()) {
         // Nothing is sealed between a rekey and its acknowledgement: the message goes out under the new keys.
         if (held.size() >= HELD_MESSAGES) {
-          throw new IllegalStateException("Too many messages wait for the session's new keys");
+          throw new NotSent("Too many messages wait for the session's new keys");
         }
         held.add(new Held(bytes, id, deadline));
         return;

@@ -160,7 +160,8 @@ public class CopyLeases implements DisposableBean, com.gaterook.core.connectors.
     if (!"copy".equals(grant.mode()) || !"source".equals(grant.role()) || !accounts.mayServe()) {
       return false;
     }
-    if (!hosts.adminHere(grant.orgId())) {
+    if (!logs.sharingAllowed(grant.orgId(), share.teamId(), "copy", grant.env(), grant.external())
+        || !hosts.adminHere(grant.orgId())) {
       // Only an admin gives a copy: one who no longer is one leases none, and the copy stops with its last lease.
       log.info("No lease of grant {}: this account isn't an admin of its organization by the history held here",
           grant.id());
@@ -324,8 +325,20 @@ public class CopyLeases implements DisposableBean, com.gaterook.core.connectors.
     Instant now = now();
     return store.grant(grantId).filter(g -> "recipient".equals(g.role()) && "copy".equals(g.mode())
         && "live".equals(g.state()) && now.isBefore(g.expiresAt())
-        && g.leaseUntil() != null && now.isBefore(g.leaseUntil()) && hosts.admin(g.orgId(), g.counterpartAccount()))
-        .isPresent();
+        && g.leaseUntil() != null && now.isBefore(g.leaseUntil())).filter(g -> {
+          String team = team(g);
+          var state = logs.trusted(g.orgId()).orElse(null);
+          if (state == null || state.removed(g.counterpartDevice()) || !state.admin(g.counterpartAccount())
+              || !OrgPolicies.permits(OrgPolicies.enforced(state, team), "copy", g.env(), g.external())) return false;
+          String device;
+          try {
+            device = accounts.key().id();
+          } catch (IllegalStateException unavailable) {
+            return false;
+          }
+          return state.heldBy(device, now)
+              .filter(role -> role.serves(now) && (role.team() == null || role.team().equals(team))).isPresent();
+        }).isPresent();
   }
 
   /** Whether {@code grant}'s lease holds now, by trusted time. */

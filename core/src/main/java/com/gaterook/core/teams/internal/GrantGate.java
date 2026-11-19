@@ -128,7 +128,9 @@ public class GrantGate {
     }
     var policy = logs.policy(share.orgId(), share.teamId());
     if (policy.isEmpty()) return refused(Refusal.ORG_UNVERIFIED);
-    if (!orgs.mayServe(share)) return refused(Refusal.SHARE_UNAVAILABLE);
+    if (!orgs.mayServe(share) || !OrgPolicies.permits(policy, share.mode(), share.env(), grant.get().external())) {
+      return refused(Refusal.SHARE_UNAVAILABLE);
+    }
     if (call && ("ask".equals(share.access()) || "ask".equals(policy.get("remote.access." + share.env()).asString())) && !windowOpen(grant.get())) {
       return refused(Refusal.WINDOW_CLOSED);
     }

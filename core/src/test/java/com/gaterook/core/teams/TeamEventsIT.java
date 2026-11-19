@@ -158,6 +158,53 @@ class TeamEventsIT {
   }
 
   @Test
+  void anOpenSessionStopsServingAtTheHostsProviderDeadline() throws Exception {
+    try (Pair p = Pair.start("events-host-deadline")) {
+      assertThat(p.call("select 1")).isTrue();
+      p.world.revalidationRequired.set(true);
+      p.world.revalidation = Duration.ofSeconds(2);
+      p.host.bean(Organizations.class).list();
+      var hostAccount = p.host.bean(TeamAccounts.class);
+      TestCore.await(() -> !hostAccount.mayServe(), "the host identity deadline");
+      int before = FakeConnectors.EXECUTIONS.size();
+      assertThat(p.call("select 2")).isFalse();
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
+      assertThat(p.hostState()).isEqualTo("live");
+    }
+  }
+
+  @Test
+  void disablingSharingSuspendsAnAlreadyOpenGrantWithoutExecutingOrEndingIt() throws Exception {
+    try (Pair p = Pair.start("events-policy-suspension")) {
+      assertThat(p.call("select 1")).isTrue();
+      p.host.bean(Organizations.class).setPolicy(p.world.org, TestCore.json("{\"sharing\":{\"enabled\":false}}"));
+      int before = FakeConnectors.EXECUTIONS.size();
+      assertThat(p.call("select 2")).isFalse();
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
+      assertThat(p.hostState()).isEqualTo("live");
+    }
+  }
+
+  @Test
+  void databaseBackupDropsTheDeviceAndOutstandingInvitationRoles(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+      throws Exception {
+    try (Pair p = Pair.start("events-backup")) {
+      p.host.jdbc().update("INSERT OR REPLACE INTO setting(key, value, version, updated_at) VALUES (?, ?, 0, CURRENT_TIMESTAMP)",
+          "teams.invite-roles", "[]");
+      var copy = dir.resolve("manual.db");
+      p.host.bean(com.gaterook.core.platform.GatewayDatabase.class).backupInto(copy);
+      var backup = new org.sqlite.SQLiteDataSource();
+      backup.setUrl("jdbc:sqlite:" + copy);
+      var db = new org.springframework.jdbc.core.JdbcTemplate(backup);
+      assertThat(db.queryForObject("SELECT count(*) FROM team_device", Integer.class)).isZero();
+      assertThat(db.queryForObject("SELECT count(*) FROM team_grant", Integer.class)).isZero();
+      assertThat(db.queryForObject("SELECT count(*) FROM setting WHERE key='teams.invite-roles'", Integer.class)).isZero();
+      assertThat(db.queryForObject("SELECT count(*) FROM endpoint", Integer.class)).isPositive();
+      assertThat(p.hostState()).isEqualTo("live");
+    }
+  }
+
+  @Test
   void anOrganizationAdminRevokesAnAlreadyServingSession() throws Exception {
     try (Pair p = Pair.start("events-admin-revocation")) {
       assertThat(p.call("select 1")).isTrue();

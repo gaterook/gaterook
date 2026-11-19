@@ -167,6 +167,11 @@ public class OrgLogs {
     return followed(org).filter(Followed::trusted).map(Followed::state);
   }
 
+  /** Whether verified policy permits this mode and recipient in this environment right now. */
+  public boolean sharingAllowed(String org, String team, String mode, String env, boolean external) {
+    return OrgPolicies.permits(policy(org, team), mode, env, external);
+  }
+
   public Map<String, JsonNode> policy(String org, String team) {
     return trusted(org).map(state -> OrgPolicies.enforced(state, team)).orElseGet(Map::of);
   }

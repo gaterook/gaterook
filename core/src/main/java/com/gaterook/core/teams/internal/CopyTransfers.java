@@ -181,7 +181,8 @@ public class CopyTransfers implements DisposableBean {
     }
     // A recipient who has to confirm who they are again gets no package, and so no rotated credential (§4): it goes
     // out once a newer confirmation verifies.
-    if (!reconfirmations.current(g, true)) {
+    if (!logs.sharingAllowed(g.orgId(), share.teamId(), "copy", g.env(), g.external())
+        || !reconfirmations.current(g, true)) {
       return;
     }
     // Credentials go only to a host of the share's team or organization (§6), as this home verifies it now. One who
@@ -274,7 +275,8 @@ public class CopyTransfers implements DisposableBean {
     if (store.grant(g.id()).filter(store::usable).isEmpty() || !accounts.mayServe()) {
       throw new IllegalStateException("The grant ended while its package was sent");
     }
-    if (!reconfirmations.current(g, false)) {
+    if (!logs.sharingAllowed(g.orgId(), CopyLeases.team(g), "copy", g.env(), g.external())
+        || !reconfirmations.current(g, false)) {
       throw new IllegalStateException("The recipient has to confirm who they are again");
     }
   }

@@ -120,6 +120,15 @@ public final class OrgPolicies {
   }
 
   /** Signed settings of one scope, including the built-in defaults and stricter team overrides. */
+  static boolean permits(Map<String, JsonNode> policy, String mode, String env, boolean external) {
+    if (policy.isEmpty()) return false;
+    JsonNode enabled = policy.get("sharing.enabled");
+    JsonNode selected = policy.get("modes." + mode + "." + env);
+    JsonNode outside = policy.get("sharing.external." + env);
+    return enabled != null && enabled.asBoolean(false) && selected != null && "allowed".equals(selected.asString())
+        && (!external || outside != null && "allowed".equals(outside.asString()));
+  }
+
   static Map<String, JsonNode> enforced(com.gaterook.teams.protocol.OrgState state, String team) {
     if (state.deleted() || team != null && !state.teams().containsKey(team)) {
       return Map.of();

@@ -123,7 +123,7 @@ public class Revocations implements DisposableBean {
     }
   }
 
-  private synchronized void retry() {
+  synchronized void retry() {
     try {
       if (!accounts.active()) return;
       String device = accounts.key().id();

@@ -117,7 +117,8 @@ public class OrgEndings {
 
   private boolean mayServe(OrgState state, TeamShareEntity share) {
     var owner = accounts.current().orElse(null);
-    if (owner == null || !owner.deviceId().equals(store.offeredBy(share))) return false;
+    if (owner == null || state.deleted() || state.removed(owner.deviceId())
+        || !owner.deviceId().equals(store.offeredBy(share))) return false;
     if (state.admin(owner.accountKey())) return true;
     return "remote".equals(share.mode()) && state.heldBy(owner.deviceId(), clock.instant())
         .filter(r -> r.serves(clock.instant()) && r.account().equals(owner.accountKey())
