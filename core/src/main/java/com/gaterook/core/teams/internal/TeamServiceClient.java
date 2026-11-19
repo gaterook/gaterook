@@ -31,17 +31,31 @@ public class TeamServiceClient {
     private final String code;
     private final String title;
     private final Duration retryAfter;
+    private final java.util.List<String> orgs;
 
     Failure(int status, String code, String title, String detail) {
       this(status, code, title, detail, Duration.ZERO);
     }
 
     Failure(int status, String code, String title, String detail, Duration retryAfter) {
+      this(status, code, title, detail, retryAfter, java.util.List.of());
+    }
+
+    Failure(int status, String code, String title, String detail, Duration retryAfter, java.util.List<String> orgs) {
       super(detail == null || detail.isBlank() ? title : detail);
       this.status = status;
       this.code = code == null ? "" : code;
       this.title = title == null ? "" : title;
       this.retryAfter = retryAfter == null ? Duration.ZERO : retryAfter;
+      this.orgs = java.util.List.copyOf(orgs);
+    }
+
+    /**
+     * The names of the organizations a refusal names, as the Team Service gives them ({@code root-device}): shown in
+     * GateRook's own words, never decided on.
+     */
+    public java.util.List<String> orgs() {
+      return orgs;
     }
 
     /** How long the service asked to be left alone ({@code Retry-After}), or zero. */
@@ -241,8 +255,15 @@ public class TeamServiceClient {
   private static Failure failure(int status, byte[] bytes) {
     try {
       JsonNode p = TeamsJson.MAPPER.readTree(bytes);
+      java.util.List<String> orgs = new java.util.ArrayList<>();
+      for (JsonNode o : p.path("orgs")) {
+        String name = o.path("name").asString("");
+        if (!name.isBlank() && orgs.size() < 20) {
+          orgs.add(name.length() > 100 ? name.substring(0, 100) : name);
+        }
+      }
       return new Failure(status, p.path("code").asString(""), p.path("title").asString(""),
-          p.path("detail").asString(""));
+          p.path("detail").asString(""), Duration.ZERO, orgs);
     } catch (JacksonException e) {
       String text = new String(bytes, 0, Math.min(bytes.length, 200), StandardCharsets.UTF_8);
       return new Failure(status, "", "Team Service error " + status, text.isBlank() ? null : text);

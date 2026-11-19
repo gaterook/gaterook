@@ -110,6 +110,8 @@ public final class TeamServiceWords {
           + "Contact " + com.gaterook.core.teams.Organizations.SUPPORT + " to add more.")),
       Map.entry("device-revoked", new Words("Computer removed", "This computer was removed from GateRook Teams. Sign "
           + "in again to use it as a new computer.")),
+      Map.entry("root-device", new Words("An admin computer", "That computer signs as an admin of an organization. "
+          + "Take it out of the organization's admins first, under People › Company key, then remove it.")),
       Map.entry("guest-not-supported", new Words("Guest accounts can't sign in", "Sign in with the account of your "
           + "own organization, not as a guest of another.")),
       Map.entry("no-organization", new Words("Work account needed", "A company needs a work account: sign in with "

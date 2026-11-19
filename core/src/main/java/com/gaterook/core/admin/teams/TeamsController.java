@@ -22,7 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RegisterReflectionForBinding({Teams.Status.class, Teams.Account.class, Teams.ThisDevice.class, Teams.SignIn.class,
-    Teams.Device.class, TeamInbox.Inbox.class, TeamInbox.Join.class, TeamInbox.ProxyAsk.class,
+    Teams.Device.class, Teams.AdminOf.class, Teams.Removed.class, TeamInbox.Inbox.class, TeamInbox.Join.class, TeamInbox.ProxyAsk.class,
     com.gaterook.core.teams.ReceivedShares.Offer.class,
     TeamsController.StartSignIn.class, TeamsController.SignOut.class, TeamsController.AuthorizationPage.class})
 class TeamsController {
@@ -95,5 +95,11 @@ class TeamsController {
   @GetMapping("/api/teams/devices")
   List<Teams.Device> devices() {
     return teams.devices();
+  }
+
+  /** Removes another computer of the signed-in account; this one is removed with sign-out. */
+  @DeleteMapping("/api/teams/devices/{id}")
+  Teams.Removed removeDevice(@PathVariable String id) {
+    return teams.removeDevice(id);
   }
 }

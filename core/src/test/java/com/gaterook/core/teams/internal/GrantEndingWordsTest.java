@@ -55,6 +55,8 @@ class GrantEndingWordsTest {
     }
     assertThat(ReceivedGrants.ending(ended("team-deleted", alice, "Alice")))
         .isEqualTo("“Stage analytics” ended because the team it was shared with was deleted");
+    assertThat(ReceivedGrants.ending(ended("computer-removed", alice, "Alice")))
+        .isEqualTo("“Stage analytics” ended because this computer was removed from your account");
     for (String reason : new String[] {"team-removed", "team-left"}) {
       assertThat(ReceivedGrants.ending(ended(reason, alice, "Alice"))).isEqualTo("“Stage analytics” ended because "
           + "the person at this computer is no longer in the team it was shared with");

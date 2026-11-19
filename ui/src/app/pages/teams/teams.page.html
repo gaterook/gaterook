@@ -1347,14 +1347,16 @@
             <header class="gw-card__header">
               <div class="gw-card__heading">
                 <h2 class="gw-card__title" id="tm-devices-title">Devices</h2>
-                <p class="gw-card__description">Computers signed in to this account. Each has its own key; teammates approve a device, not just the account.</p>
+                <p class="gw-card__description">Computers signed in to this account. Each has its own key; teammates approve a device, not just the account. Remove one you no longer use or don't recognize.</p>
               </div>
             </header>
             <div class="gw-card__body">
+              <!-- Another active computer is removed here, after the dialog; this one with the account menu's "Sign out
+                   and remove this computer". -->
               <div class="gw-table-wrap" role="region" aria-labelledby="tm-devices-cap" tabindex="0">
                 <table class="gw-table gw-table--dense">
                   <caption class="gw-sr-only" id="tm-devices-cap">Devices of your account</caption>
-                  <thead><tr><th scope="col">Device</th><th scope="col">Platform</th><th scope="col">GateRook</th><th scope="col">Last seen</th><th scope="col">Status</th></tr></thead>
+                  <thead><tr><th scope="col">Device</th><th scope="col">Platform</th><th scope="col">GateRook</th><th scope="col">Last seen</th><th scope="col">Status</th><th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th></tr></thead>
                   <tbody>
                     @for (d of devices(); track d.id) {
                       <tr>
@@ -1363,9 +1365,10 @@
                         <td class="gw-table__cell--mono">{{ d.appVersion }}</td>
                         <td>@if (d.lastSeenAt) {<time [attr.datetime]="time.iso(d.lastSeenAt)" [attr.title]="time.absolute(d.lastSeenAt, false)">{{ time.relative(d.lastSeenAt) }}</time>} @else {<span class="gw-fg-muted">Unknown</span>}</td>
                         <td>@if (d.state === 'active') {<span class="gw-badge gw-badge--success"><svg lucideIcon="check" class="gw-icon gw-badge__icon"></svg>Active</span>} @else {<span class="gw-badge"><svg lucideIcon="ban" class="gw-icon gw-badge__icon"></svg>{{ d.state === 'revoked' ? 'Removed' : d.state }}</span>}</td>
+                        <td class="gw-table__cell--actions">@if (!d.current && d.state === 'active') {<button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" aria-haspopup="dialog" [attr.aria-disabled]="busy() ? 'true' : null" (click)="askRemoveDevice(d, $event)">Remove<span class="gw-sr-only"> {{ d.name || 'Unnamed device' }}</span></button>}</td>
                       </tr>
                     } @empty {
-                      <tr><td colspan="5"><span class="gw-fg-muted">The list of devices didn't load.</span></td></tr>
+                      <tr><td colspan="6"><span class="gw-fg-muted">The list of devices didn't load.</span></td></tr>
                     }
                   </tbody>
                 </table>
@@ -2346,6 +2349,69 @@
         <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'recover' ? 'true' : null" [attr.aria-disabled]="busy() || prompting() ? 'true' : null">@if (busy() === 'recover') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Recover admin access</button>
       </footer>
     </form>
+  }
+</dialog>
+
+<!-- ═════════════════════════════ Remove another computer ═════════════════════════════
+     Another computer of the account (docs/teams.md §3): what stops working, then Remove computer, a narrowing that
+     the dialog confirms. A computer an organization keeps as one of the person's admin computers isn't removed: the
+     dialog says, per organization, what to change first, and offers that change where this computer can sign it. -->
+<dialog class="gw-dialog gw-dialog--sm" [class.gw-dialog--danger]="!deviceToRemove()?.admin?.length" gwDialog #deviceRemoveDialog="gwDialog" id="tm-device-remove" [attr.aria-labelledby]="deviceToRemove() ? 'tm-device-remove-title' : null" [attr.aria-describedby]="deviceToRemove() ? (deviceToRemove()!.admin.length ? 'tm-device-admin-title tm-device-admin-body' : 'tm-device-remove-desc') : null" (closed)="removingDevice.set(null)">
+  @if (deviceToRemove(); as d) {
+    @let label = deviceLabel(d);
+    <header class="gw-dialog__header">
+      <span class="gw-icon-tile"><svg lucideIcon="monitor-smartphone" class="gw-icon"></svg></span>
+      @if (d.admin.length > 0) {
+        <h2 class="gw-dialog__title" id="tm-device-remove-title">{{ label }} signs as an admin</h2>
+      } @else {
+        <h2 class="gw-dialog__title" id="tm-device-remove-title">Remove {{ label }}?</h2>
+        <p class="gw-dialog__description" id="tm-device-remove-desc">It is signed out of GateRook Teams for good: its key never signs in again.</p>
+      }
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+    </header>
+    <div class="gw-dialog__body">
+      <div class="gw-stack gw-stack--sm">
+        @if (d.admin.length > 0) {
+          @for (a of d.admin; track a.org; let first = $first) {
+            <div class="gw-alert gw-alert--warning gw-alert--compact">
+              <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content">
+                <p class="gw-alert__title" [attr.id]="first ? 'tm-device-admin-title' : null">Take it out of {{ a.name }}'s admins first.</p>
+                <p class="gw-alert__body" [attr.id]="first ? 'tm-device-admin-body' : null">{{ a.words }}</p>
+                <!-- Under the text, not at the end of the row: a narrow dialog would squeeze the text beside it. -->
+                @if (a.fromHere) {
+                  <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-busy]="prompting() ? 'true' : null" [attr.aria-disabled]="canConfirm() && !prompting() && !busy() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? 'tm-device-admin-need-' + a.org : 'tm-device-remove-desktop'" (click)="takeOutOfAdmins(a, d)">Take it out of {{ a.name }}'s admins</button></div>
+                }
+              </div>
+            </div>
+            @if (a.fromHere && a.need) {<p class="gw-text-caption gw-fg-muted" [attr.id]="'tm-device-admin-need-' + a.org">{{ a.need }}</p>}
+          }
+          @if (!canConfirm() && hasFromHere(d)) {<p class="gw-text-caption gw-fg-muted" id="tm-device-remove-desktop">Changes to admins are confirmed in the GateRook desktop app.</p>}
+        } @else {
+          <h3 class="gw-text-h3" id="tm-device-remove-ends">What stops working</h3>
+          <ul class="gw-stack gw-stack--sm" aria-labelledby="tm-device-remove-ends">
+            <li>Its sessions end at once.</li>
+            <li>Everything teammates share with it ends, and so does everything it shared.</li>
+            @if (d.signsIn.length > 0) {<li>It no longer signs for you in {{ listOf(d.signsIn) }}.</li>}
+          </ul>
+          <p class="gw-text-caption gw-fg-muted">If you didn't sign in on it yourself, remove it, then change your {{ providerName(teams.account()?.provider) }} password and tell your team admin.</p>
+        }
+        @if (dialogError(); as err) {
+          <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+            <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content"><p class="gw-alert__title">{{ d.admin.length > 0 ? "That didn't work." : "It wasn't removed." }}</p><p class="gw-alert__body">{{ err }}</p></div>
+          </div>
+        }
+      </div>
+    </div>
+    <footer class="gw-dialog__footer">
+      @if (d.admin.length > 0) {
+        <button class="gw-btn" type="button" gwDialogClose autofocus>Close</button>
+      } @else {
+        <button class="gw-btn" type="button" gwDialogClose autofocus>Cancel</button>
+        <button class="gw-btn gw-btn--danger" type="button" (click)="removeDevice()" [attr.aria-busy]="busy() === 'device-remove' ? 'true' : null" [attr.aria-disabled]="busy() ? 'true' : null">@if (busy() === 'device-remove') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Remove computer</button>
+      }
+    </footer>
   }
 </dialog>
 

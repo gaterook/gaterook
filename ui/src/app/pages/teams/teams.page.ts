@@ -29,8 +29,10 @@ import {
   ShareInvitation,
   ShareOffer,
   ShareRequest,
+  RemovedTeamDevice,
   TeamAccess,
   TeamDevice,
+  TeamDeviceAdmin,
   TeamsApi,
   WindowRequest,
 } from '../../core/api/teams.api';
@@ -245,6 +247,7 @@ export function endedBecause(r: Pick<ReceivedShare, 'state' | 'reason' | 'host'>
     case 'host-ended': return 'This computer is no longer a host of the team it was given for';
     case 'account-deleted': return `${who} deleted their GateRook Teams account`;
     case 'device-revoked': return 'A computer it needs was removed from GateRook Teams';
+    case 'computer-removed': return 'This computer was removed from your account';
     default: return 'It ended';
   }
 }
@@ -303,6 +306,18 @@ export function domainOf(address: string | null | undefined): string {
 }
 
 /** Addresses in a sentence: `a`, `a and b`, `a, b and c`, then `a, b and 3 more`. */
+/**
+ * What the page says once another computer was removed: where it stopped signing for the person, or where it stops
+ * once an admin's computer takes it out of the history.
+ */
+export function removedBody(r: Pick<RemovedTeamDevice, 'takenOut' | 'waiting'>): string {
+  if (r.waiting.length > 0) {
+    return `Its sessions ended. It stops signing for you in ${listOf(r.waiting)} once an admin’s computer there takes it out of the history.`;
+  }
+  return r.takenOut.length > 0 ? `Its sessions ended, and it no longer signs for you in ${listOf(r.takenOut)}.`
+    : 'Its sessions ended, and its key never signs in again.';
+}
+
 export function listOf(items: readonly string[]): string {
   if (items.length <= 1) return items[0] ?? '';
   if (items.length <= 3) return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
@@ -372,6 +387,7 @@ export class TeamsPage {
   private readonly recoveryDialog = viewChild<GwDialog>('recoveryDialog');
   private readonly recoveryCheckDialog = viewChild<GwDialog>('recoveryCheckDialog');
   private readonly recoverDialog = viewChild<GwDialog>('recoverDialog');
+  private readonly deviceRemoveDialog = viewChild<GwDialog>('deviceRemoveDialog');
   private readonly policyDialog = viewChild<GwDialog>('policyDialog');
 
   // What the page shows.
@@ -453,6 +469,12 @@ export class TeamsPage {
   protected readonly received = signal<ReceivedShare[]>([]);
   protected readonly endpoints = signal<EndpointSummary[]>([]);
   protected readonly devices = signal<TeamDevice[]>([]);
+  /**
+   * The other computer of the account the Remove dialog is about, by id: what the dialog shows is read from
+   * `devices`, so it follows a change to the admins made from the dialog.
+   */
+  protected readonly removingDevice = signal<string | null>(null);
+  protected readonly deviceToRemove = computed(() => this.devices().find((d) => d.id === this.removingDevice()) ?? null);
   protected readonly proxyRoles = signal<ProxyRole[]>([]);
   protected readonly relayed = signal<RelayedSession[]>([]);
   protected readonly loaded = signal(false);
@@ -3126,6 +3148,61 @@ export class TeamsPage {
       this.relayed.set(await this.api.relays());
       await this.reloadOrgs();
     });
+  }
+
+  protected readonly listOf = listOf;
+
+  /** Whether this computer can sign the change an organization's removal of `d` waits for. */
+  protected hasFromHere(d: Pick<TeamDevice, 'admin'>): boolean {
+    return d.admin.some((a) => a.fromHere);
+  }
+
+  /** One of the account's computers in a sentence: its name in quotes, or that it has none. */
+  protected deviceLabel(d: Pick<TeamDevice, 'name'>): string {
+    return d.name ? `“${d.name}”` : 'The unnamed computer';
+  }
+
+  /**
+   * Opens the dialog that removes another computer of the account (docs/teams.md §3), or that says what has to
+   * change first when an organization keeps it as an admin computer. This computer is removed with sign-out.
+   */
+  protected askRemoveDevice(d: TeamDevice, opener: Event): void {
+    if (d.current || d.state !== 'active') return;
+    this.dialogError.set(null);
+    this.removingDevice.set(d.id);
+    this.deviceRemoveDialog()?.open(this.target(opener));
+  }
+
+  /** Removes the computer the dialog is about: a narrowing, confirmed in the dialog, not in the desktop's prompt. */
+  protected async removeDevice(): Promise<void> {
+    const d = this.deviceToRemove();
+    if (!d || d.admin.length > 0 || this.busy()) return;
+    await this.inDialog(this.deviceRemoveDialog(), 'device-remove', async () => {
+      const removed = await this.api.removeDevice(d.id);
+      this.devices.set(await this.api.devices());
+      this.toasts.show({ tone: 'success', title: `${removed.name} removed from your account`, body: removedBody(removed) });
+    });
+  }
+
+  /**
+   * Takes the computer the dialog is about out of an organization's admins, the change its removal waits for: a
+   * change to the admins like any other, confirmed in the desktop's prompt, which may wait for more admins.
+   */
+  protected async takeOutOfAdmins(a: TeamDeviceAdmin, d: TeamDevice): Promise<void> {
+    const o = this.orgs().find((x) => x.id === a.org);
+    if (!o || !a.fromHere || !this.canConfirm() || this.prompting() || this.busy()) return;
+    this.dialogError.set(null);
+    const label = this.deviceLabel(d);
+    const became = await this.rootChange(o, { what: 'computer', device: d.id }, `Taking ${label} out of ${a.name}’s admins`, {
+      tone: 'success', title: `${label} no longer signs for ${a.name}`, body: `You can remove ${label} now.`,
+    });
+    // The dialog stays open: what went wrong shows in it, and what changed is read again.
+    const problem = this.problem();
+    if (became === null && problem) {
+      this.dialogError.set(problem);
+      this.problem.set(null);
+    }
+    this.devices.set(await this.api.devices());
   }
 
   protected askSignOutEverywhere(opener: Event): void {
