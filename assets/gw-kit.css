@@ -10736,6 +10736,15 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
   z-index: auto;
   overflow: visible;
 }
+.gw-status-screen--page {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  overflow: visible;
+  overscroll-behavior: auto;
+  min-block-size: 100vh;
+  min-block-size: 100dvh;
+}
 .gw-status-screen__drag {
   position: absolute;
   inset-block-start: 0;
@@ -10795,6 +10804,9 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
   min-block-size: calc(var(--gw-size-row) * 15);
   min-width: 0;
   overflow: hidden;
+}
+.gw-status-screen__frame > .gw-status-screen--page {
+  min-block-size: 0;
 }
 
 .gw-command-palette {

@@ -1,33 +1,17 @@
 package com.gaterook.core.oauth.internal;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.Base64;
+import com.gaterook.core.platform.BrowserPage;
 
 /**
  * The browser pages of {@code /oauth/authorize} (report 02 §6.7): the waiting page with the code to compare, and the
  * error pages that never redirect (an invalid {@code client_id} or {@code redirect_uri} must not become an open
- * redirect). No external resource: the one style and the one script are inline and allowed by their SHA-256 in the
- * CSP {@code default-src 'none'; script-src 'sha256-…'; style-src 'sha256-…'; connect-src 'self'; frame-ancestors
- * 'none'; base-uri 'none'; form-action 'none'}. The page decides nothing: the person allows the sign-in in the app,
- * the page only polls {@code /oauth/authorize/status} with its HttpOnly cookie and follows the location it gets once.
+ * redirect). They are {@link BrowserPage}s: no external resource, the one style and the one script inline and allowed
+ * by their SHA-256 in the CSP {@code default-src 'none'; script-src 'sha256-…'; style-src 'sha256-…'; connect-src
+ * 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'}. The page decides nothing: the person allows
+ * the sign-in in the app, the page only polls {@code /oauth/authorize/status} with its HttpOnly cookie and follows the
+ * location it gets once.
  */
 final class ConsentPages {
-
-  static final String STYLE = """
-      :root{color-scheme:light dark;--fg:#1d1d1f;--muted:#5f6368;--bg:#f6f7f9;--card:#fff;--line:#d9dce1;\
-      --accent:#2f6fde;--warn:#9a5b00}
-      @media (prefers-color-scheme:dark){:root{--fg:#ececf1;--muted:#a0a4ab;--bg:#16171a;--card:#202226;\
-      --line:#33363c;--accent:#7aa7ff;--warn:#f0b35a}}
-      *{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;\
-      background:var(--bg);color:var(--fg);display:grid;place-items:center;min-height:100vh;padding:24px}
-      main{background:var(--card);border:1px solid var(--line);border-radius:12px;max-width:440px;width:100%;\
-      padding:28px}h1{font-size:18px;margin:0 0 12px}p{margin:8px 0;color:var(--muted)}
-      .code{font:600 28px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.12em;color:var(--fg);\
-      margin:16px 0;text-align:center}dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:16px 0}
-      dt{color:var(--muted)}dd{margin:0;word-break:break-all}.warn{color:var(--warn)}.status{font-weight:600;\
-      color:var(--accent)}""";
 
   static final String SCRIPT = """
       (function(){var m=document.querySelector('main[data-rid]');if(!m){return;}var rid=m.getAttribute('data-rid');
@@ -38,60 +22,64 @@ final class ConsentPages {
       window.location.replace(j.location);return;}if(j.status==='pending'){setTimeout(poll,2000);}})
       .catch(function(){setTimeout(poll,4000);});}setTimeout(poll,1500);})();""";
 
-  static final String CSP = "default-src 'none'; script-src '" + hash(SCRIPT) + "'; style-src '" + hash(STYLE)
-      + "'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+  static final String CSP = "default-src 'none'; script-src 'sha256-" + BrowserPage.sha256(SCRIPT) + "'; style-src "
+      + BrowserPage.STYLE_SOURCE + "; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+      + "form-action 'none'";
 
   private ConsentPages() {}
 
   /**
-   * The page the browser waits on while the person decides in the app.
+   * The page the browser waits on while the person decides in the app. The code and the facts beside it are laid out
+   * as the app's sign-in dialog shows them, so the two read alike; the status line is the one the script rewrites.
    *
    * @param client who asks, as the app's dialog names it ({@code OAuthServer.consentName})
    */
   static String waiting(String rid, String code, String client, String redirectHost, String endpoint,
       long secondsLeft) {
-    return page("Confirm on your computer", "<main data-rid=\"" + esc(rid) + "\">"
-        + "<h1>Confirm in GateRook on your computer</h1>"
-        + "<p>" + esc(client) + " asks to sign in to endpoint <b>" + esc(endpoint) + "</b>. GateRook shows "
-        + "the same code. Allow it there only if you started this sign-in and the codes match.</p>"
-        + "<div class=\"code\" aria-label=\"Code\">" + esc(code) + "</div>"
-        + "<dl><dt>Client</dt><dd>" + esc(client) + "</dd><dt>Returns to</dt><dd>" + esc(redirectHost)
-        + "</dd><dt>Endpoint</dt><dd>" + esc(endpoint) + "</dd></dl>"
-        + "<p class=\"status\" id=\"status\" role=\"status\">Waiting for you to allow it… (" + secondsLeft / 60
-        + " min left)</p><p class=\"warn\">If you didn't start this, deny it in GateRook.</p></main>", true);
+    return BrowserPage.titled("Confirm on your computer")
+        .attribute("data-rid", rid)
+        .tile(new BrowserPage.Tile("brand", "log-in"))
+        .heading("Confirm in GateRook on your computer")
+        .textHtml(esc(client) + " asks to sign in to endpoint <span class=\"gw-mono\">" + esc(endpoint) + "</span>. "
+            + "GateRook shows the same code. Allow it there only if you started this sign-in and the codes match.")
+        .html("<dl class=\"gw-kv\">"
+            + fact("Code", "", "<span class=\"gw-mono gw-text-h2\" id=\"code\">" + esc(code) + "</span>")
+            + fact("Client", "", esc(client))
+            + fact("Returns to", " gw-mono", esc(redirectHost))
+            + fact("Endpoint", " gw-mono", esc(endpoint)) + "</dl>")
+        .html("<p class=\"gw-status gw-status--checking\" id=\"status\" role=\"status\"><span class=\"gw-spinner "
+            + "gw-spinner--sm\" aria-hidden=\"true\"></span><span class=\"gw-status__label\">Waiting for you to allow "
+            + "it… (" + secondsLeft / 60 + " min left)</span></p>")
+        .html("<div class=\"gw-alert gw-alert--warning gw-alert--compact\">"
+            + BrowserPage.icon("triangle-alert", "gw-icon gw-alert__icon") + "<div class=\"gw-alert__content\"><p "
+            + "class=\"gw-alert__body\">If you didn't start this, deny it in GateRook.</p></div></div>")
+        .script(SCRIPT)
+        .render();
   }
 
-  /** A refusal shown in the browser, without a redirect. */
+  /** A refusal shown in the browser, without a redirect: this request can't be signed in to. */
   static String error(String title, String message) {
-    return page(title, "<main><h1>" + esc(title) + "</h1><p>" + esc(message) + "</p>"
-        + "<p>Nothing was shared. You can close this tab.</p></main>", false);
+    return refusal(BrowserPage.Tile.FAILED, title, message);
   }
 
-  private static String page(String title, String main, boolean script) {
-    return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-        + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        + "<meta name=\"referrer\" content=\"no-referrer\"><title>" + esc(title) + " · GateRook</title>"
-        + "<style>" + STYLE + "</style></head><body>" + main + (script ? "<script>" + SCRIPT + "</script>" : "")
-        + "</body></html>";
+  /** A refusal shown in the browser, without a redirect, of a request that may come again later. */
+  static String later(String title, String message) {
+    return refusal(BrowserPage.Tile.ATTENTION, title, message);
+  }
+
+  private static String refusal(BrowserPage.Tile tile, String title, String message) {
+    return BrowserPage.titled(title).tile(tile).heading(title).text(message)
+        .paragraph("Nothing was shared. You can close this tab.").render();
+  }
+
+  private static String fact(String key, String valueClass, String valueHtml) {
+    return "<div class=\"gw-kv__row\"><dt class=\"gw-kv__key\">" + key + "</dt><dd class=\"gw-kv__value" + valueClass
+        + "\">" + valueHtml + "</dd></div>";
   }
 
   /** Text for HTML: {@code & < > " '} escaped. */
   static String esc(String s) {
-    if (s == null) {
-      return "";
-    }
-    StringBuilder out = new StringBuilder(s.length());
-    for (char c : s.toCharArray()) {
-      switch (c) {
-        case '&' -> out.append("&amp;");
-        case '<' -> out.append("&lt;");
-        case '>' -> out.append("&gt;");
-        case '"' -> out.append("&quot;");
-        case '\'' -> out.append("&#39;");
-        default -> out.append(c);
-      }
-    }
-    return out.toString();
+    return BrowserPage.esc(s);
   }
 
   /**
@@ -113,14 +101,5 @@ final class ConsentPages {
     });
     String t = out.toString().replaceAll(" {2,}", " ").strip();
     return t.length() > max ? t.substring(0, max) : t;
-  }
-
-  private static String hash(String inline) {
-    try {
-      byte[] d = MessageDigest.getInstance("SHA-256").digest(inline.getBytes(StandardCharsets.UTF_8));
-      return "sha256-" + Base64.getEncoder().encodeToString(d);
-    } catch (NoSuchAlgorithmException e) {
-      throw new IllegalStateException(e);
-    }
   }
 }

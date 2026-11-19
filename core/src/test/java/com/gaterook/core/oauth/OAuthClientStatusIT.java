@@ -96,7 +96,8 @@ class OAuthClientStatusIT {
     assertThat(local.consent(waiting).path("clientHost").asString()).isEqualTo("insiders.vscode.dev");
     // The browser names the app that registered, not the host of its first callback.
     assertThat(waiting.page().body()).contains("Visual Studio Code asks to sign in to endpoint")
-        .contains("<dt>Client</dt><dd>Visual Studio Code</dd>").doesNotContain("insiders.vscode.dev");
+        .contains("<dt class=\"gw-kv__key\">Client</dt><dd class=\"gw-kv__value\">Visual Studio Code</dd>")
+        .doesNotContain("insiders.vscode.dev");
     String code = local.allow(waiting).get("code");
     assertThat(vscode().path("links")).isEmpty();
     var exchanged = local.exchange(client, redirect, code, pkce, target);
