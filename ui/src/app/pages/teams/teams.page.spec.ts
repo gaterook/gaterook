@@ -77,7 +77,7 @@ function org(over: Partial<Org> = {}): Org {
   };
 }
 
-/** Acme's policy as the core answers it: the specification's defaults, at the history's first version. */
+/** Acme's policy as the core answers it: GateRook's defaults, at the history's first version. */
 function policy(): OrgPolicy {
   const env = <T,>(dev: T, stage: T, prod: T) => ({ dev, stage, prod });
   return {

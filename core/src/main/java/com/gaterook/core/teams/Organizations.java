@@ -1294,7 +1294,7 @@ public class Organizations {
 
   /**
    * The organization's policy as the history this computer verified holds it (docs/teams.md §6): every setting, at
-   * the specification's default where the history states none, with the {@code version} the history gives it. Sent
+   * its default where the history states none, with the {@code version} the history gives it. Sent
    * back with that version, a change is refused when the policy changed meanwhile.
    */
   public JsonNode policy(String org) {

@@ -167,7 +167,7 @@ class OrgWideningIT {
           .isInstanceOf(ProblemException.class).hasMessageContaining("without confirming");
 
       // A policy as strict as the one in force, or stricter, is the page's. The history holds none yet: what is in
-      // force is the specification's defaults, and a setting a policy leaves out is at its default.
+      // force is GateRook's defaults, and a setting a policy leaves out is at its default.
       page.expect(200, HttpMethod.PUT, "/api/orgs/" + org + "/policy", "{\"sharing\":{\"enabled\":false}}");
       assertThat(canonical(world.logs.state(org).policy())).isEqualTo("{\"sharing\":{\"enabled\":false}}");
       // Turning sharing on again loosens; a longest production share of 30 days instead of the default 90 doesn't.
@@ -234,7 +234,7 @@ class OrgWideningIT {
       AdminMvc page = new AdminMvc(first.context(), first.bean(LocalListener.class).port());
       String org = ((Organizations.Created) run(alices, action("org-create", null, null, create("Acme")))).org().id();
 
-      // A new organization's history holds an empty policy: the page reads it as the specification's defaults, every
+      // A new organization's history holds an empty policy: the page reads it as GateRook's defaults, every
       // setting of them, with the version the history gives it.
       JsonNode read = page.expect(200, HttpMethod.GET, "/api/orgs/" + org + "/policy", null);
       assertThat(read.path("version").intValue()).isEqualTo(1);

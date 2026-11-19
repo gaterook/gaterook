@@ -157,7 +157,7 @@ test('an organization’s widening keeps the shape of its change and nothing els
 
 test('the Teams page’s policy editor sends a whole policy with its version, which main passes on as it is', () => {
   const env = <T>(dev: T, stage: T, prod: T) => ({ dev, stage, prod });
-  // Every setting of the specification's policy, as the core answers it and the editor sends it back.
+  // Every setting of GateRook's default policy, as the core answers it and the editor sends it back.
   const whole = {
     sharing: { enabled: true, external: env('allowed', 'allowed', 'not-allowed') },
     modes: { remote: env('allowed', 'allowed', 'allowed'), copy: env('allowed', 'allowed', 'allowed') },

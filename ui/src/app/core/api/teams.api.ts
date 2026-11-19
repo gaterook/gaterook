@@ -169,7 +169,7 @@ export interface Org {
 
 /**
  * An organization's policy as the history this computer verified holds it (docs/teams.md §6): every setting, at the
- * Teams specification's default where the history states none, and the `version` the history gives it.
+ * default where the history states none, and the `version` the history gives it.
  */
 export interface OrgPolicy extends PolicySettings {
   readonly version: number;

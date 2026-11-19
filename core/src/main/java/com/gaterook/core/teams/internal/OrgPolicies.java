@@ -17,14 +17,14 @@ import tools.jackson.databind.node.ObjectNode;
  * Whether a change of an organization's policy, or of a team's, loosens it (docs/teams.md §6): such a change is a
  * confirmed action, while one that keeps every setting as strict or makes it stricter is the page's.
  *
- * <p>An organization's policy stands for the defaults of the Teams specification with the values it states in their
- * place, as the Team Service reads it: an empty policy, which every organization starts with, is those defaults, and
- * a setting it doesn't state is at its default. The defaults are fixed here ({@link #DEFAULTS}), so what is in force
- * is known from the verified history alone. A policy is compared with the one in force setting by setting, each by
- * the order of its values that the Team Service applies when it takes a team's policy, which may only be stricter
- * than its organization's: a lower number, a choice further along its list, a switch on its stricter side. Whatever
- * can't be shown to be as strict as before counts as looser: a value of a kind its setting doesn't take, and a change
- * of a setting this version doesn't know.
+ * <p>An organization's policy stands for GateRook's default policy with the values it states in their place, as the
+ * Team Service reads it: an empty policy, which every organization starts with, is those defaults, and a setting it
+ * doesn't state is at its default. The defaults are fixed here ({@link #DEFAULTS}), the same as the Team Service's, so
+ * what is in force is known from the verified history alone. A policy is compared with the one in force setting by
+ * setting, each by the order of its values that the Team Service applies when it takes a team's policy, which may only
+ * be stricter than its organization's: a lower number, a choice further along its list, a switch on its stricter
+ * side. Whatever can't be shown to be as strict as before counts as looser: a value of a kind its setting doesn't
+ * take, and a change of a setting this version doesn't know.
  */
 public final class OrgPolicies {
 
@@ -83,7 +83,7 @@ public final class OrgPolicies {
   /** The settings of a policy as the Team Service keeps them, in the order the prompt names them. */
   private static final Map<String, Setting> SETTINGS = settings();
   /**
-   * The defaults of the Teams specification (§7.7), which the Team Service applies to every setting a policy doesn't
+   * GateRook's default policy, which the Team Service applies to every setting a policy doesn't
    * state: an organization's empty policy is exactly these.
    */
   private static final ObjectNode DEFAULTS = defaults();
@@ -93,7 +93,7 @@ public final class OrgPolicies {
   private OrgPolicies() {}
 
   /**
-   * An organization's policy as it is in force: the specification's defaults with the values {@code policy} states in
+   * An organization's policy as it is in force: the defaults with the values {@code policy} states in
    * their place, settings this version doesn't know included. Every setting this version knows is in it.
    */
   public static ObjectNode complete(JsonNode policy) {
@@ -352,7 +352,7 @@ public final class OrgPolicies {
     m.put(path, new Setting(path, kind, List.of(order)));
   }
 
-  /** The specification's defaults (§7.7), setting by setting; the Team Service's are the same. */
+  /** GateRook's default policy, setting by setting; the Team Service's is the same. */
   private static ObjectNode defaults() {
     ObjectNode p = TeamsJson.object();
     ObjectNode sharing = p.putObject("sharing");

@@ -42,7 +42,7 @@ class OrgPoliciesTest {
   }
 
   @Test
-  void anEmptyPolicyIsTheSpecificationsDefaults() {
+  void anEmptyPolicyIsTheDefaults() {
     var defaults = OrgPolicies.complete(TestCore.json("{}"));
     assertThat(defaults.path("share").path("maxDays").path("prod").intValue()).isEqualTo(90);
     assertThat(defaults.path("modes").path("copy").path("prod").stringValue()).isEqualTo("not-allowed");
@@ -50,7 +50,8 @@ class OrgPoliciesTest {
     assertThat(defaults.path("remote").path("limits").path("bytesPerHour").longValue()).isEqualTo(64L * 1024 * 1024);
     // Every setting this version knows, and nothing else.
     assertThat(defaults.toString()).doesNotContain("version");
-    var stated = OrgPolicies.complete(TestCore.json("{\"share\":{\"maxDays\":{\"prod\":30}},\"later\":{\"setting\":1}}"));
+    var stated = OrgPolicies.complete(TestCore.json("{\"share\":{\"maxDays\":{\"prod\":30}},"
+        + "\"later\":{\"setting\":1}}"));
     assertThat(stated.path("share").path("maxDays").path("prod").intValue()).isEqualTo(30);
     assertThat(stated.path("share").path("maxDays").path("dev").intValue()).isEqualTo(365);
     assertThat(stated.path("later").path("setting").intValue()).isEqualTo(1);
