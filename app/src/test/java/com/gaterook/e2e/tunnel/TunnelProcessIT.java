@@ -193,7 +193,7 @@ class TunnelProcessIT {
     HttpResponse<String> page = edge("203.0.113.24", "GET", "/oauth/authorize?" + form(q), Map.of(), null, null);
     assertThat(page.statusCode()).as(page.body()).isEqualTo(200);
     String rid = page.body().replaceAll("(?s).*data-rid=\"(ar_[A-Za-z0-9]+)\".*", "$1");
-    String code = page.body().replaceAll("(?s).*aria-label=\"Code\">([2-9A-Z]{3}-[2-9A-Z]{3})<.*", "$1");
+    String code = page.body().replaceAll("(?s).*id=\"code\">([2-9A-Z]{3}-[2-9A-Z]{3})<.*", "$1");
     String cookie = page.headers().firstValue("Set-Cookie").orElseThrow();
     cookie = cookie.substring(0, cookie.indexOf(';'));
 

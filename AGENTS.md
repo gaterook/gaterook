@@ -41,7 +41,7 @@ Preserve runtime behavior, dependency relationships, resources, and third-party 
 
 ## Design and documentation
 
-Read `ui/README.md` and the UI architecture before changing the interface. Reuse existing Angular components, semantic CSS variables, and bundled runtime assets. Preserve keyboard behavior, accessible names, focus handling, and all four themes. Treat the compiled styles and bundled assets in `assets/` as a read-only distribution; do not introduce a second editable styling system.
+Read `ui/README.md` and the UI architecture before changing the interface. Reuse existing Angular components, semantic CSS variables, and bundled runtime assets. Preserve keyboard behavior, accessible names, focus handling, and all four themes. Treat the compiled styles and bundled assets in `assets/` as a read-only distribution, and the browser-page stylesheet and SVG in `core/src/main/resources/com/gaterook/core/platform/browser-page/` too; do not introduce a second editable styling system.
 
 Website page templates, marketing compositions, website guide content, and static-site generators are outside this application repository.
 

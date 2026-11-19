@@ -1411,8 +1411,10 @@ class McpIT {
         core.bean(LocalListener.class).origin() + "/approvals/" + a.id())).build(),
         java.net.http.HttpResponse.BodyHandlers.ofString());
     assertThat(response.statusCode()).isEqualTo(200);
-    assertThat(response.headers().firstValue("Content-Security-Policy").orElseThrow())
-        .startsWith("default-src 'none'; frame-ancestors 'none'");
+    String csp = response.headers().firstValue("Content-Security-Policy").orElseThrow();
+    assertThat(csp).startsWith("default-src 'none'; style-src 'sha256-").contains("frame-ancestors 'none'")
+        .doesNotContain("script-src");
+    com.gaterook.core.platform.BrowserPageAssertions.assertPage(response.body(), csp);
     assertThat(response.body()).contains("gaterook://approvals/" + a.id()).doesNotContain("UPDATE orders");
     approvals.decide(a.id(), ApprovalService.Decision.DENY, "app", null, null);
   }

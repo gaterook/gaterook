@@ -103,6 +103,9 @@ class ClaudeAiSignInIT {
     OAuthFlow.Waiting w = claude.waiting(OAuthFlow.params(world.clientId(), REDIRECT, pkce, resource, "st-1"));
     assertThat(w.page().header("content-security-policy")).startsWith("default-src 'none'; script-src 'sha256-")
         .contains("frame-ancestors 'none'").contains("form-action 'none'");
+    // The style and the script the browser got are the ones the CSP allows by hash, and nothing loads.
+    com.gaterook.core.platform.BrowserPageAssertions.assertPage(w.page().body(),
+        w.page().header("content-security-policy"));
     assertThat(w.page().header("x-frame-options")).isEqualTo("DENY");
     assertThat(w.page().header("referrer-policy")).isEqualTo("no-referrer");
     assertThat(w.page().header("cache-control")).isEqualTo("no-store");

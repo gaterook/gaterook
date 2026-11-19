@@ -29,7 +29,7 @@ public final class OAuthFlow {
 
   private static final SecureRandom RANDOM = new SecureRandom();
   private static final Pattern RID = Pattern.compile("data-rid=\"(ar_[A-Za-z0-9]+)\"");
-  private static final Pattern CODE = Pattern.compile("aria-label=\"Code\">([2-9A-Z]{3}-[2-9A-Z]{3})<");
+  private static final Pattern CODE = Pattern.compile("id=\"code\">([2-9A-Z]{3}-[2-9A-Z]{3})<");
 
   /** Whether requests go through the tunnel (true) or to the local listener. */
   private final boolean tunnel;
