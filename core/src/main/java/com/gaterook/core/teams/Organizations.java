@@ -815,6 +815,10 @@ public class Organizations {
       if (s.admin(key)) {
         return null;
       }
+      if (s.removed(m.device())) {
+        throw ProblemException.conflict("No computer of theirs", "The computer " + m.address() + " joined from was "
+            + "removed from their account. Put another computer of theirs in its place first.");
+      }
       add.add(attest(org, key, m.device(), m.key()).rootEntry());
     } else {
       List<OrgState.Signer> theirs = s.rootDevices(key);
@@ -938,6 +942,12 @@ public class Organizations {
     Map<String, ECPublicKey> theirs = s.devices(accountKey, clock.instant());
     if (device != null && theirs.containsKey(device)) {
       return;
+    }
+    OrgState.Member m = s.members().get(accountKey);
+    if (theirs.isEmpty() && m != null && s.removed(m.device())) {
+      throw ProblemException.conflict("Not from this computer", "To " + what + ", " + s.name() + "'s history has to "
+          + "name this computer as yours, and it names none of yours now: the computer you joined from was removed "
+          + "from your account. Ask an admin to put this computer in its place, or to remove you.");
     }
     String which = theirs.isEmpty() ? "" : " (its id starts with " + theirs.keySet().iterator().next()
         .substring(0, 8) + ")";

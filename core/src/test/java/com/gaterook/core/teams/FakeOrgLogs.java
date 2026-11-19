@@ -107,6 +107,43 @@ final class FakeOrgLogs {
     return "ac_" + accountKey.replace(":", "_");
   }
 
+  /** The active organizations whose root set holds {@code device}, as the service names them in {@code root-device}. */
+  tools.jackson.databind.node.ArrayNode rootOrgs(String device) {
+    tools.jackson.databind.node.ArrayNode out = TeamsJson.MAPPER.createArrayNode();
+    orgs.values().stream().filter(o -> !o.state.deleted() && o.state.roots().containsKey(device))
+        .forEach(o -> out.addObject().put("id", o.id).put("name", o.state.name()));
+    return out;
+  }
+
+  /**
+   * The admins (by account key) of the organizations whose log attests {@code device} for {@code account} outside
+   * the root set: whom the service tells that it was removed.
+   */
+  java.util.Set<String> adminsAttesting(String device, String account) {
+    java.util.Set<String> out = new java.util.LinkedHashSet<>();
+    for (Org o : orgs.values()) {
+      OrgState s = o.state;
+      if (!s.deleted() && s.member(account) && !s.roots().containsKey(device)
+          && s.devices(account, now()).containsKey(device)) {
+        out.addAll(s.admins());
+      }
+    }
+    return out;
+  }
+
+  /** The organizations of {@code account}, as {@code GET /v1/me} lists them. */
+  tools.jackson.databind.node.ArrayNode memberships(String account) {
+    tools.jackson.databind.node.ArrayNode out = TeamsJson.MAPPER.createArrayNode();
+    for (Org o : orgs.values()) {
+      if (o.state.member(account) && !hiddenFrom.contains(account)) {
+        out.addObject().put("id", o.id).put("name", o.state.name()).put("kind", o.state.kind())
+            .put("role", o.state.admin(account) ? "admin" : "member")
+            .put("access", o.state.access(account, now()).orElseThrow().wire());
+      }
+    }
+    return out;
+  }
+
   // ── What a test does as the service, or as another person's computer ─────────────────────────────────────────
 
   /** A company whose only admin is {@code sub} on the computer of {@code root}, made as its genesis says. */
@@ -426,6 +463,10 @@ final class FakeOrgLogs {
 
   /** What the service checks of its own before it appends an attestation (docs/teams.md §11). */
   private MockResponse serviceChecks(Org o, OrgOperation.Parsed op) {
+    // A computer leaves a log once it was removed from its account, never before.
+    if (op.op() == OrgOperation.Op.DEVICE_REMOVE && !world.removedDevices.contains(op.text("device"))) {
+      return problem(409, "wrong-device", "The operation names a computer that wasn't removed from its account");
+    }
     if (op.op() == OrgOperation.Op.MEMBER_ADD || op.op() == OrgOperation.Op.HOST_DESIGNATE
         || op.op() == OrgOperation.Op.MEMBER_DEVICE) {
       String device = op.get("device").get("id").stringValue();
@@ -588,6 +629,25 @@ final class FakeOrgLogs {
     }
     ArrayNode removed = org.putArray("removedRootDevices");
     s.roots().keySet().stream().filter(removedDevices::contains).forEach(removed::add);
+    if (s.admin(account)) {
+      // The members' other attested computers that were removed, with the revocation that removed each.
+      ArrayNode gone = org.putArray("removedDevices");
+      java.util.Set<String> listed = new java.util.HashSet<>();
+      for (OrgState.Member m : s.members().values()) {
+        for (String d : s.devices(m.account().key(), now).keySet()) {
+          String[] revocation = world.revocationOf.get(d);
+          if (s.roots().containsKey(d) || revocation == null || !listed.add(d)) {
+            continue;
+          }
+          ObjectNode r = gone.addObject().put("device", d).put("statement", revocation[0]);
+          if (!revocation[1].equals(d)) {
+            ObjectNode certificates = r.putObject("certificates");
+            certificates.set("enroll", world.enrollCertificates.get(revocation[1]));
+            certificates.set("reconfirm", world.reconfirmCertificates.get(revocation[1]));
+          }
+        }
+      }
+    }
     ArrayNode sources = org.putArray("sources");
     s.sources().forEach(src -> sources.addObject().put("id", src.provider() + "-" + src.value())
         .put("provider", src.provider()).put(OrgOperation.sourceMember(src.provider()), src.value()));

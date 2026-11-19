@@ -50,9 +50,29 @@ public class Teams {
    */
   public record SignIn(String id, String state, String provider, String message, String email, String kind) {}
 
-  /** A device of the signed-in account. */
+  /**
+   * A device of the signed-in account.
+   *
+   * @param signsIn the organizations whose verified history attests it for the person, outside their admins: what
+   *                it stops doing there when it is removed
+   * @param admin   the organizations whose verified history keeps it as one of the person's admin computers: it
+   *                isn't removed from here until it is taken out of their admins
+   */
   public record Device(String id, String name, String platform, String appVersion, String state, Instant createdAt,
-      Instant lastSeenAt, boolean current) {}
+      Instant lastSeenAt, boolean current, List<String> signsIn, List<AdminOf> admin) {}
+
+  /**
+   * An organization whose verified history keeps another computer of the person's as an admin computer: what to do
+   * before it can be removed, and whether this computer can sign that change ({@code fromHere}, with how many
+   * admins' signatures it needs in {@code need}).
+   */
+  public record AdminOf(String org, String name, String words, boolean fromHere, String need) {}
+
+  /**
+   * Another computer removed from the account: the organizations whose history this computer took it out of, and
+   * those where an admin's computer will.
+   */
+  public record Removed(String device, String name, List<String> takenOut, List<String> waiting) {}
 
   private final TeamsConfig config;
   private final TeamAccounts accounts;
@@ -128,11 +148,46 @@ public class Teams {
     String current = devices.stored().map(s -> s.key().id()).orElse("");
     List<Device> out = new ArrayList<>();
     if (me != null && me.path("devices").isArray()) {
-      me.get("devices").forEach(d -> out.add(new Device(d.path("id").asString(""), d.path("name").asString(""),
-          d.path("platform").asString(""), d.path("appVersion").asString(""), d.path("state").asString(""),
-          time(d, "createdAt"), time(d, "lastSeenAt"), current.equals(d.path("id").asString("")))));
+      List<com.gaterook.core.teams.internal.OrgLogs.Followed> followed = removal.followed();
+      for (JsonNode d : me.get("devices")) {
+        String id = d.path("id").asString("");
+        boolean here = current.equals(id);
+        boolean other = !here && "active".equals(d.path("state").asString(""));
+        List<String> signsIn = other ? removal.signsIn(id, followed) : List.of();
+        List<AdminOf> admin = other ? removal.adminOf(id, DeviceRemoval.name(d), followed).stream()
+            .map(a -> new AdminOf(a.org(), a.name(), a.words(), a.fromHere(), a.need())).toList() : List.of();
+        out.add(new Device(id, d.path("name").asString(""), d.path("platform").asString(""),
+            d.path("appVersion").asString(""), d.path("state").asString(""), time(d, "createdAt"),
+            time(d, "lastSeenAt"), here, signsIn, admin));
+      }
     }
     return out;
+  }
+
+  /**
+   * Removes another computer of the signed-in account (docs/teams.md §3): its sessions end, what was shared with it
+   * and what it shared ends, and it stops signing for the person in the organizations' histories. A computer that
+   * signs as an admin of an organization is refused, with what to do first.
+   */
+  public Removed removeDevice(String device) {
+    if (device == null || !com.gaterook.teams.protocol.OrgOperation.isDeviceId(device)) {
+      throw ProblemException.notFound("No such computer", "That computer isn't signed in to your account.");
+    }
+    try {
+      DeviceRemoval.Removed r = removal.removeOther(device);
+      return new Removed(r.device(), r.name(), r.takenOut(), r.waiting());
+    } catch (TeamServiceClient.Failure f) {
+      if ("root-device".equals(f.code())) {
+        // An organization this computer doesn't follow yet: the service names it, and nothing was changed.
+        String orgs = String.join(", ", f.orgs());
+        throw ProblemException.conflict("An admin computer", "That computer signs as an admin of "
+            + (orgs.isEmpty() ? "one of your organizations" : orgs) + ". Take it out of the admins first, under "
+            + "People › Company key, then remove it here.");
+      }
+      throw problem(f);
+    } catch (IllegalStateException e) {
+      throw ProblemException.conflict("Signed out", "Sign in to team features first.");
+    }
   }
 
   private static Instant time(JsonNode n, String name) {

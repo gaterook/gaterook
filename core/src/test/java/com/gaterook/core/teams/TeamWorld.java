@@ -97,6 +97,8 @@ final class TeamWorld implements AutoCloseable {
   /** Account keys of members an admin removed, and devices their owners removed. */
   final List<String> removedMembers = new CopyOnWriteArrayList<>();
   final List<String> removedDevices = new CopyOnWriteArrayList<>();
+  /** The revocation that removed each device, and the device that signed it. */
+  final Map<String, String[]> revocationOf = new ConcurrentHashMap<>();
   /** The signed-in person's role in the organization. */
   volatile String role = "member";
   /** What each account (by the identity provider's key) is to the organization, as the service says it. */
@@ -303,6 +305,25 @@ final class TeamWorld implements AutoCloseable {
   /** The account that offered {@code share}. */
   private String sourceOf(String share) {
     return accountOfDevice.get(originOfShare.get(share));
+  }
+
+  /** The accounts that have a grant with {@code device}, either way round. */
+  private java.util.Set<String> counterparts(String device) {
+    java.util.Set<String> out = new java.util.LinkedHashSet<>();
+    for (String approval : approvals.values()) {
+      ObjectNode p = TeamsJson.parseObject(com.gaterook.teams.protocol.Jws.parse(approval, 16384).payload(), 16384,
+          "approval");
+      String share = p.path("share").asString("");
+      if (device.equals(p.path("recipient").path("device").asString(""))) {
+        out.add(sourceOf(share));
+      }
+      if (device.equals(originOfShare.get(share))) {
+        out.add(p.path("recipient").path("account").asString(""));
+      }
+    }
+    out.remove(null);
+    out.remove("");
+    return out;
   }
 
   /** The id of the invitation of {@code address} to {@code share}. */
@@ -965,13 +986,61 @@ final class TeamWorld implements AutoCloseable {
       JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
       Statements.Statement revocation = Statements.verify(body.get("statement").asString(),
           Statements.Type.DEVICE_REVOCATION, id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
-      if (!device.equals(revocation.payload().path("device").asString("")) || !org.equals(revocation.org())
-          || !revocation.payload().path("reason").asString("").matches("[a-z][a-z0-9-]{1,39}")) {
+      // As the service: an organization of the account, or none for an account in none.
+      ArrayNode memberships = logs.memberships(caller);
+      boolean ofItsOwn = memberships.isEmpty() && "no-organization".equals(revocation.org());
+      for (JsonNode o : memberships) {
+        ofItsOwn |= o.path("id").asString("").equals(revocation.org());
+      }
+      if (!device.equals(revocation.payload().path("device").asString("")) || !ofItsOwn
+          || !revocation.payload().path("reason").asString("").matches("[a-z][a-z0-9-]{1,39}")
+          || !caller.equals(accountOfDevice.get(device))) {
         throw new IllegalStateException("The statement revokes another device, or names no organization of the "
             + "account");
       }
+      boolean other = !device.equals(proof.jkt());
+      ArrayNode rootOf = logs.rootOrgs(device);
+      if (other && !rootOf.isEmpty()) {
+        ObjectNode refusal = TeamsJson.object().put("code", "root-device").put("title", "An admin computer")
+            .put("detail", "The device signs as an admin of an organization");
+        refusal.set("orgs", rootOf);
+        return json(409, refusal);
+      }
+      if (removedDevices.contains(device)) {
+        return new MockResponse.Builder().code(204).build();
+      }
       removedDevices.add(device);
+      logs.removedDevices.add(device);
+      revocationOf.put(device, new String[] {revocation.jws(), proof.jkt()});
+      ObjectNode data = TeamsJson.object().put("device", device).put("account", "ac_" + caller.replace(":", "_"))
+          .put("statement", revocation.jws());
+      if (other) {
+        ObjectNode certificates = data.putObject("certificates");
+        certificates.set("enroll", enrollCertificates.get(proof.jkt()));
+        certificates.set("reconfirm", reconfirmCertificates.get(proof.jkt()));
+      }
+      // Its peers, the account's computers, and the admins whose logs attest it.
+      java.util.Set<String> told = new java.util.LinkedHashSet<>(List.of(caller));
+      told.addAll(counterparts(device));
+      told.addAll(logs.adminsAttesting(device, caller));
+      told.forEach(a -> pushAccount(a, "device.revoked", data));
       return new MockResponse.Builder().code(204).build();
+    }
+    if (method.equals("GET") && target.equals("/v1/me")) {
+      ObjectNode answer = TeamsJson.object();
+      answer.set("account", TeamsJson.object().put("id", "ac_" + caller.replace(":", "_")).put("provider", "test")
+          .put("accountKey", caller).put("email", addressOfAccount.get(caller)));
+      ArrayNode devices = answer.putArray("devices");
+      accountOfDevice.forEach((d, a) -> {
+        if (a.equals(caller)) {
+          devices.addObject().put("id", d).put("name", deviceNames.getOrDefault(d, "")).put("platform", "darwin")
+              .put("appVersion", "2.0.0").put("state", removedDevices.contains(d) ? "revoked" : "active")
+              .put("createdAt", Instant.now().toString()).put("lastSeenAt", Instant.now().toString());
+        }
+      });
+      answer.set("orgs", logs.memberships(caller));
+      answer.putArray("teams");
+      return json(200, answer);
     }
     if (method.equals("GET") && target.matches("/v1/devices/[A-Za-z0-9_-]{8,64}/certificates")) {
       ObjectNode cert = enrollCertificates.get(target.split("/")[3]);

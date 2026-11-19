@@ -49,7 +49,6 @@ class TeamReactions {
   /** The event that makes the app's page read what waits for the person again. */
   static final String INBOX = "team.inbox";
   private static final Set<String> REVOCATION_MEMBERS = Set.of("share", "reason", "grants");
-  private static final Set<String> DEVICE_REVOCATION_MEMBERS = Set.of("device", "reason");
   /** Pages of revocations read at one connection: enough for years of them, and an end for a list that never ends. */
   private static final int MAX_CATCH_UP = 100;
 
@@ -63,6 +62,7 @@ class TeamReactions {
   private final PeerSessions hostSessions;
   private final RemoteSessions remoteSessions;
   private final Revocations revocations;
+  private final com.gaterook.core.teams.internal.RemovalEvidence evidence;
   private final EventBus bus;
   private final Clock clock;
   private volatile long revocationCursor;
@@ -79,7 +79,8 @@ class TeamReactions {
 
   TeamReactions(TeamEvents events, ReceivedShares received, TeamInbox inbox, ShareStore store, TeamPins pins,
       TeamAccounts accounts, GrantEnds ends, PeerSessions hostSessions, RemoteSessions remoteSessions,
-      Revocations revocations, EventBus bus, Clock clock) {
+      Revocations revocations, com.gaterook.core.teams.internal.RemovalEvidence evidence, EventBus bus, Clock clock) {
+    this.evidence = evidence;
     this.events = events;
     this.received = received;
     this.inbox = inbox;
@@ -217,26 +218,18 @@ class TeamReactions {
   }
 
   /**
-   * A device was removed from its account. It counts when the device says so itself, or when another device this
-   * home pinned for the same account does: then nothing that device signs is trusted here again, and the grants
-   * with it end.
+   * A device was removed from its account. It counts when the device says so itself, or when another device of the
+   * same account does: one this home pinned for that account, or one whose certificate came with the notice and
+   * verifies with the identity provider's keys ({@link com.gaterook.core.teams.internal.RemovalEvidence}). Then
+   * nothing that device signs is trusted here again, and the grants with it end. A device this home never pinned has
+   * nothing here to end.
    */
   private void deviceRevoked(JsonNode data) {
-    Statements.Statement s;
-    try {
-      s = verified(data.path("statement").asString(""), Statements.Type.DEVICE_REVOCATION,
-          DEVICE_REVOCATION_MEMBERS);
-    } catch (ProtocolException | IllegalArgumentException e) {
-      s = null;
-    }
-    if (s == null) {
-      look();
-      return;
-    }
-    String device = s.payload().path("device").asString("");
+    String device = data.path("device").asString("");
     Optional<String> account = pins.account(device);
-    boolean vouched = s.signer().equals(device) || (account.isPresent() && account.equals(pins.account(s.signer())));
-    if (!vouched || !pins.revokePinned(device)) {
+    Statements.Statement s = account.flatMap(a -> evidence.removal(data.path("statement").asString(""), device, a,
+        pins.key(device).orElse(null), data.get("certificates"))).orElse(null);
+    if (s == null || !pins.revokePinned(device)) {
       look();
       return;
     }
