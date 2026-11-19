@@ -1027,6 +1027,57 @@
                       <label class="gw-switch__label" for="tm-external">Allow external members</label>
                       <p class="gw-switch__hint" id="tm-external-hint">Admins may invite addresses outside these domains. Production endpoints are never shared with them.</p>
                     </div>
+                    <div class="gw-switch">
+                      <!-- Who may admit people: the admins only, or also the hosts, for colleagues of these domains who
+                           ask for a host's share. Turning it on lets people in, which the desktop confirms; turning it
+                           off is the page's. -->
+                      @let admits = o.admissionHosts === 'internal';
+                      @let admissionLocked = admits ? adminOff() : confirmOff();
+                      <input class="gw-switch__input" type="checkbox" role="switch" id="tm-admission" [checked]="admits" [disabled]="!!admissionLocked || prompting()" [attr.aria-describedby]="ids('tm-admission-hint', admissionLocked)" (change)="setAdmission(o, checked($event), $any($event.target))">
+                      <span class="gw-switch__control" aria-hidden="true"></span>
+                      <label class="gw-switch__label" for="tm-admission">Hosts admit colleagues</label>
+                      <p class="gw-switch__hint" id="tm-admission-hint">When someone of these domains asks for a host's share, approving them makes them a member of {{ o.name }}. Anyone else joins through an admin.</p>
+                    </div>
+                  }
+                </div>
+              </section>
+            }
+
+            @if (admin()) {
+              <!-- The organization's policy (admins only): what its shares may do, as the history this computer verified
+                   holds it, at GateRook's defaults where nobody changed a setting. Edit policy opens the editor. A
+                   change as strict as the policy in force, or stricter, applies at once; one that lets more in is
+                   confirmed in the prompt, which says what it lets in. -->
+              <section class="gw-card" id="policy" aria-labelledby="tm-policy-title">
+                <header class="gw-card__header">
+                  <div class="gw-card__heading">
+                    <h2 class="gw-card__title" id="tm-policy-title">Policy</h2>
+                    <p class="gw-card__description">What shares in {{ o.name }} may do. GateRook's team service and every host apply it, and a team can only make it stricter.</p>
+                  </div>
+                  <div class="gw-card__actions"><button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" [attr.aria-disabled]="adminOff() || !policyShown() ? 'true' : null" [attr.aria-describedby]="adminOff()" (click)="startPolicy(target($event))"><svg lucideIcon="sliders-horizontal" class="gw-icon gw-icon--sm"></svg>Edit policy</button></div>
+                </header>
+                <div class="gw-card__body gw-stack">
+                  @if (policyShown()) {
+                    <dl class="gw-kv gw-kv--dense" [attr.aria-label]="'Policy of ' + o.name">
+                      @for (line of policySummary(); track line.key) {
+                        <div class="gw-kv__row"><dt class="gw-kv__key">{{ line.key }}</dt><dd class="gw-kv__value">{{ line.value }}</dd></div>
+                      }
+                    </dl>
+                    @if (policySetBy(); as last) {
+                      <p class="gw-text-caption gw-fg-muted">Changed <time [attr.datetime]="time.iso(last.at)" [attr.title]="time.absolute(last.at, false)">{{ policyWhen(last.at) }}</time> by {{ last.by }}.</p>
+                    } @else if (historyRead()) {
+                      <p class="gw-text-caption gw-fg-muted">GateRook's defaults: nobody changed them yet.</p>
+                    }
+                  } @else if (policyFailed(); as failed) {
+                    <div class="gw-alert gw-alert--warning gw-alert--compact">
+                      <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+                      <div class="gw-alert__content">
+                        <p class="gw-alert__title">The policy couldn't be read.</p>
+                        <p class="gw-alert__body">{{ failed }}</p>
+                      </div>
+                    </div>
+                  } @else {
+                    <div class="gw-skeleton gw-skeleton--text" aria-hidden="true"></div>
                   }
                 </div>
               </section>
@@ -1763,6 +1814,118 @@
     <footer class="gw-dialog__footer">
       <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
       <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'team' ? 'true' : null" [attr.aria-disabled]="!newTeamName().trim() || busy() ? 'true' : null">@if (busy() === 'team') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Create team</button>
+    </footer>
+  </form>
+</dialog>
+
+<!-- ═════════════════════════════ The organization's policy ═════════════════════════════
+     Every setting this build applies: who may share, each environment's settings in one table, and how members'
+     computers carry sessions. Settings it doesn't show keep their values. While a change loosens a setting, a warning
+     names it and says that saving is confirmed in a prompt; in a browser tab Save is then unavailable, with that line
+     as the reason, and a stricter policy still saves. -->
+<dialog class="gw-dialog gw-dialog--lg" gwDialog gwDialogStatic #policyDialog="gwDialog" id="tm-policy" aria-labelledby="tm-policy-dialog-title" aria-describedby="tm-policy-dialog-desc">
+  <form method="dialog" novalidate (submit)="savePolicy($event)">
+    <header class="gw-dialog__header">
+      <span class="gw-icon-tile"><svg lucideIcon="sliders-horizontal" class="gw-icon"></svg></span>
+      <h2 class="gw-dialog__title" id="tm-policy-dialog-title">Policy of {{ open()?.name }}</h2>
+      <p class="gw-dialog__description" id="tm-policy-dialog-desc">Every share in {{ open()?.name }} follows it. A change that lets more in is confirmed in a prompt that says what it lets in.</p>
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+    </header>
+    <div class="gw-dialog__body">
+      @if (policyDraft()) {
+        @let org = open()?.name ?? 'the organization';
+        <div class="gw-stack gw-stack--lg">
+          <div class="gw-stack gw-stack--sm" role="group" aria-labelledby="tm-policy-sharing-title">
+            <h3 class="gw-text-h3" id="tm-policy-sharing-title">Sharing</h3>
+            @for (row of orgSettings; track row.id) {
+              <div class="gw-switch">
+                <input class="gw-switch__input" type="checkbox" role="switch" [id]="policyId(row, null)" [checked]="policyValue(row, null) === 'true'" [attr.aria-describedby]="policyId(row, null) + '-hint'" [attr.autofocus]="$first ? '' : null" (change)="choosePolicy(row, null, checked($event))">
+                <span class="gw-switch__control" aria-hidden="true"></span>
+                <label class="gw-switch__label" [for]="policyId(row, null)">{{ row.label }}</label>
+                <p class="gw-switch__hint" [id]="policyId(row, null) + '-hint'">@if (row.id === 'sharing') {Off: nobody in {{ org }} makes a new share.} @else {A share can name people who aren't members of {{ org }} yet, who are invited with it. Off: only an admin's share can, so hosts admit nobody either.}</p>
+              </div>
+            }
+          </div>
+
+          <div class="gw-stack gw-stack--sm">
+            <h3 class="gw-text-h3" id="tm-policy-envs-title">By environment</h3>
+            <div class="gw-table-wrap" role="region" aria-labelledby="tm-policy-envs-title" tabindex="0">
+              <table class="gw-table">
+                <caption class="gw-sr-only">Settings of {{ org }} by environment</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Setting</th>
+                    @for (env of policyEnvs; track env) {
+                      <th scope="col" [id]="'tm-policy-col-' + env"><span class="gw-env gw-env--sm" [class.gw-env--dev]="env === 'dev'" [class.gw-env--stage]="env === 'stage'" [class.gw-env--prod]="env === 'prod'" aria-hidden="true">{{ env }}</span> {{ envNames[env] }}</th>
+                    }
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (row of envSettings; track row.id) {
+                    <tr>
+                      <th scope="row" [id]="'tm-policy-row-' + row.id">{{ policyRowLabel(row) }}</th>
+                      @for (env of policyEnvs; track env) {
+                        @let id = policyId(row, env);
+                        @let err = policyError(row, env);
+                        <td>
+                          @if (row.kind === 'number') {
+                            <div class="gw-input-group">
+                              <input class="gw-input" type="text" inputmode="numeric" size="3" autocomplete="off" [id]="id" [value]="policyValue(row, env)" [attr.aria-labelledby]="'tm-policy-row-' + row.id + ' tm-policy-col-' + env" [attr.aria-invalid]="err ? 'true' : null" [attr.aria-describedby]="err ? id + '-error' : null" (input)="typePolicy(row, env, value($event))">
+                              <span class="gw-input-group__affix">days</span>
+                            </div>
+                            @if (err) {<p class="gw-field__error" [id]="id + '-error'">{{ err }}</p>}
+                          } @else {
+                            <select class="gw-select" [id]="id" [attr.aria-labelledby]="'tm-policy-row-' + row.id + ' tm-policy-col-' + env" (change)="choosePolicy(row, env, value($event))">
+                              @for (option of policyOptions(row); track option.value) {<option [value]="option.value" [selected]="policyValue(row, env) === option.value">{{ option.label }}</option>}
+                            </select>
+                          }
+                        </td>
+                      }
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+            <p class="gw-text-small gw-fg-muted">A share lasts at most the longest share. A copy runs for one lease at a time, which its host renews, and no longer than the longest lease without a renewal.</p>
+          </div>
+
+          <div class="gw-stack gw-stack--sm" role="group" aria-labelledby="tm-policy-sessions-title">
+            <h3 class="gw-text-h3" id="tm-policy-sessions-title">Hosts and sessions</h3>
+            <div class="gw-grid gw-grid--2">
+              @for (row of sessionSettings; track row.id) {
+                <div class="gw-field">
+                  <label class="gw-field__label" [for]="policyId(row, null)">{{ row.label }}</label>
+                  <select class="gw-select" [id]="policyId(row, null)" [attr.aria-describedby]="policyId(row, null) + '-hint'" (change)="choosePolicy(row, null, value($event))">
+                    @for (option of policyOptions(row); track option.value) {<option [value]="option.value" [selected]="policyValue(row, null) === option.value">{{ option.label }}</option>}
+                  </select>
+                  <p class="gw-field__hint" [id]="policyId(row, null) + '-hint'">@if (row.id === 'relays') {A relay passes on the encrypted sessions of two members who can't reach each other. It can't read them.} @else {Through a relay only, members never learn each other's network addresses.}</p>
+                </div>
+              }
+            </div>
+          </div>
+
+          @if (policyLooser().length > 0) {
+            <div class="gw-alert gw-alert--warning gw-alert--compact" role="status">
+              <svg lucideIcon="shield-alert" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content">
+                <p class="gw-alert__title">This lets more in: {{ policyLooserWords() }}.</p>
+                <p class="gw-alert__body" id="tm-policy-looser">@if (canConfirm()) {Saving asks you to confirm in a prompt that says what it lets in.} @else {Saving it is confirmed in the GateRook desktop app. Here you can make the policy stricter.}</p>
+              </div>
+            </div>
+          }
+          @if (dialogError(); as err) {
+            <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+              <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content"><p class="gw-alert__title">The policy wasn't changed.</p><p class="gw-alert__body">{{ err }}</p></div>
+            </div>
+          }
+        </div>
+      }
+    </div>
+    <footer class="gw-dialog__footer">
+      <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
+      @let saveOff = policyLooser().length > 0 && !canConfirm();
+      <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'policy' ? 'true' : null" [attr.aria-disabled]="saveOff || busy() || prompting() ? 'true' : null" [attr.aria-describedby]="saveOff ? 'tm-policy-looser' : null">@if (busy() === 'policy') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Save policy</button>
     </footer>
   </form>
 </dialog>

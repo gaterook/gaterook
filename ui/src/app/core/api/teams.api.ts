@@ -168,6 +168,19 @@ export interface Org {
 }
 
 /**
+ * An organization's policy as the history this computer verified holds it (docs/teams.md §6): every setting, at the
+ * default where the history states none, and the `version` the history gives it.
+ */
+export interface OrgPolicy extends PolicySettings {
+  readonly version: number;
+}
+
+/** A policy's settings: further settings by name, or a value (a switch, a whole number, one of a setting's words). */
+export interface PolicySettings {
+  readonly [name: string]: PolicySettings | boolean | number | string;
+}
+
+/**
  * What a person sees of an organization before this computer follows it (docs/teams.md §6): who administers it and
  * its company code. `genesis` is what following pins: accepting and following name it, so what was shown is what is
  * followed.
@@ -669,6 +682,28 @@ export class TeamsApi {
    */
   externalOff(org: string): Promise<Org> {
     return this.api.patch<Org>(`/api/orgs/${encodeURIComponent(org)}`, { allowExternal: false });
+  }
+
+  /**
+   * Keeps admissions to the admins: hosts no longer admit colleagues through their shares. It narrows, so it applies
+   * at once; letting hosts admit again is a team action the person confirms in the desktop app.
+   */
+  admissionOff(org: string): Promise<Org> {
+    return this.api.patch<Org>(`/api/orgs/${encodeURIComponent(org)}`, { admissionHosts: 'none' });
+  }
+
+  /** The organization's policy as this computer verified it: every setting, and the version it has. */
+  orgPolicy(org: string): Promise<OrgPolicy> {
+    return this.api.get<OrgPolicy>(`/api/orgs/${encodeURIComponent(org)}/policy`);
+  }
+
+  /**
+   * Sets a policy as strict as the one in force, or stricter: the whole policy, with the `version` it was made from,
+   * so that one made from an older version is refused. A looser one is a team action the person confirms in the
+   * desktop app.
+   */
+  setOrgPolicy(org: string, policy: OrgPolicy): Promise<OrgPolicy> {
+    return this.api.put<OrgPolicy>(`/api/orgs/${encodeURIComponent(org)}/policy`, policy);
   }
 
   /** Withdraws an invitation that waits. Inviting is a team action the person confirms in the desktop app. */
