@@ -357,14 +357,21 @@ public class TeamActions {
       case "org-admit" -> {
         if ("device".equals(c.what())) {
           // Another computer of a member in the place of the one the history names for them: the computer is the
-          // admin's choice among theirs, and the prompt names the person by the address the history holds.
+          // admin's choice among theirs, and the prompt names the person by the address the history holds and both
+          // computers by the names they are listed with, as the admin chose among them; the one the history names
+          // may have been removed from their account, and then it says so.
           Organizations.Member m = member(org, c.member());
-          String computer = proxies.computers(a.org(), c.member()).stream().filter(x -> x.id().equals(c.device())
-              && !x.admittedFrom()).findFirst().orElseThrow(() -> ProblemException.notFound("No such computer",
-                  "That isn't another computer of theirs.")).id();
-          yield new Prepared("let " + label(m.person().email()) + " act in " + name + " from another computer of "
-              + "theirs, in place of the one they joined from", computer, m.person().email(), null, null,
-              List.of());
+          List<Proxies.Computer> theirs = proxies.computers(a.org(), c.member());
+          Proxies.Computer computer = theirs.stream().filter(x -> x.id().equals(c.device()) && !x.admittedFrom())
+              .findFirst().orElseThrow(() -> ProblemException.notFound("No such computer",
+                  "That isn't another computer of theirs."));
+          Proxies.Computer before = theirs.stream().filter(Proxies.Computer::admittedFrom).findFirst().orElse(null);
+          String place = m.computerRemoved() ? "the one that was removed from their account"
+              : before != null && named(before) ? "their computer " + quoted(before.name())
+              : "the one its history names for them";
+          yield new Prepared("let " + label(m.person().email()) + " act in " + name + " from " + (named(computer)
+              ? "their computer " + quoted(computer.name()) : "another computer of theirs") + ", in place of "
+              + place, computer.id(), m.person().email(), null, null, List.of());
         }
         if ("join".equals(c.what())) {
           // The person as the certificate that the admission will name says, never as the Team Service lists the
@@ -645,6 +652,11 @@ public class TeamActions {
 
   private static String quoted(String name) {
     return "“" + label(name) + "”";
+  }
+
+  /** Whether a computer was listed with a name the prompt can show. */
+  private static boolean named(Proxies.Computer c) {
+    return c.name() != null && !c.name().isBlank();
   }
 
   /**

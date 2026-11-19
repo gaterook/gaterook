@@ -12,7 +12,8 @@ import org.junit.jupiter.api.Test;
 /**
  * Removing another computer of one's own (docs/teams.md §3, §11): the Team Service is told, a host ends what it gave
  * that computer on a revocation it verified itself, an admin's computer takes it out of the organization's history,
- * and a computer that signs as an admin is refused with what to do first.
+ * and a computer that signs as an admin is refused with what to do first. A member whose computer was taken out is
+ * marked for the admins until one of them puts another computer of theirs in its place.
  */
 class DeviceRemovalIT {
 
@@ -66,6 +67,82 @@ class DeviceRemovalIT {
       assertThat(world.revocations).as("the host tells the service the grant ended").isNotEmpty();
       assertThatThrownBy(() -> bobNew.bean(Teams.class).removeDevice(old)).isInstanceOf(ProblemException.class)
           .hasMessageContaining("removed already");
+      assertThat(world.problems).isEmpty();
+    }
+  }
+
+  private static Organizations.Member member(Organizations.Org org, String id) {
+    return org.members().stream().filter(m -> m.person().id().equals(id)).findFirst().orElseThrow();
+  }
+
+  @Test
+  void anAdminPutsAnotherComputerInThePlaceOfARemovedOne() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore admin = world.start("put-admin");
+        TestCore bobOld = world.start("put-bob-old"); TestCore bobNew = world.start("put-bob-new")) {
+      // Alice is Acme's admin; Bob, a client, joined from his old laptop and signs in on a new one too.
+      world.signIn(admin, "alice");
+      world.signIn(bobOld, "bob");
+      world.makeClient("bob");
+      String old = id(bobOld);
+      world.deviceNames.put(old, "Old laptop");
+      world.signIn(bobNew, "bob");
+      bobNew.bean(OrgLogs.class).follow(world.org, world.genesis());
+      String fresh = id(bobNew);
+      world.deviceNames.put(fresh, "New laptop");
+      String bob = Organizations.memberId("test:bob");
+      Organizations alices = admin.bean(Organizations.class);
+      Organizations bobs = bobNew.bean(Organizations.class);
+      admin.bean(OrgLogs.class).sync(world.org);
+      assertThat(member(alices.get(world.org), bob).computerRemoved()).isFalse();
+      Organizations.Key before = bobs.get(world.org).key();
+      assertThat(before.namedHere()).as("the history names his old laptop, not this one").isFalse();
+      assertThat(before.namedNowhere()).isFalse();
+
+      // He removes the old laptop; Alice's computer takes it out of Acme's history.
+      bobNew.bean(Teams.class).removeDevice(old);
+      TestCore.await(() -> world.logs.state(world.org).removed(old), "an admin's computer to take it out");
+      admin.bean(OrgLogs.class).sync(world.org);
+      bobNew.bean(OrgLogs.class).sync(world.org);
+
+      // Alice's People tab marks him, and Admin waits for another computer of his: an admin signs from it.
+      assertThat(member(alices.get(world.org), bob).computerRemoved()).isTrue();
+      assertThatThrownBy(() -> alices.setRole(world.org, bob, "admin")).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("Put another computer of theirs in its place first");
+      // His own computer says the history names none of his computers, and his own acts are refused in those words.
+      Organizations.Org his = bobs.get(world.org);
+      assertThat(his.key().namedNowhere()).isTrue();
+      assertThat(his.key().namedHere()).isFalse();
+      assertThat(member(his, bob).computerRemoved()).isTrue();
+      assertThatThrownBy(() -> bobs.leave(world.org)).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("names none of yours now")
+          .hasMessageContaining("Ask an admin to put this computer in its place");
+
+      // The page lists the computers he has now: the new one, never the removed one.
+      java.util.List<Proxies.Computer> listed = admin.bean(Proxies.class).computers(world.org, bob);
+      assertThat(listed).extracting(Proxies.Computer::id).containsExactly(fresh);
+      assertThat(listed).noneMatch(Proxies.Computer::admittedFrom);
+      assertThatThrownBy(() -> alices.replaceComputer(world.org, bob, old)).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("was removed from their account");
+
+      // Alice confirms the computer she chose, by its name and why, and the history names it for him.
+      TeamActions actions = admin.bean(TeamActions.class);
+      TeamActions.OrgChange removedOne = new TeamActions.OrgChange("device", null, null, null, null, null, bob, null,
+          old, null, null, null, null);
+      assertThatThrownBy(() -> actions.describe(new TeamActions.Action("org-admit", null, null, world.org, null, null,
+          null, null, null, removedOne))).as("the removed computer isn't one of his any more")
+          .isInstanceOf(ProblemException.class);
+      TeamActions.Action put = new TeamActions.Action("org-admit", null, null, world.org, null, null, null, null, null,
+          new TeamActions.OrgChange("device", null, null, null, null, null, bob, null, fresh, null, null, null, null));
+      TeamActions.Described shown = actions.describe(put);
+      assertThat(shown.text()).isEqualTo("let bob@acme.test act in “Acme” from their computer “New laptop”, in place "
+          + "of the one that was removed from their account");
+      actions.run(put, shown.confirmed());
+      assertThat(world.logs.state(world.org).members().get("test:bob").device()).isEqualTo(fresh);
+      assertThat(member(alices.get(world.org), bob).computerRemoved()).isFalse();
+      bobNew.bean(OrgLogs.class).sync(world.org);
+      Organizations.Key after = bobs.get(world.org).key();
+      assertThat(after.namedHere()).isTrue();
+      assertThat(after.namedNowhere()).isFalse();
       assertThat(world.problems).isEmpty();
     }
   }

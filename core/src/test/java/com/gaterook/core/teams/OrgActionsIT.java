@@ -115,10 +115,12 @@ class OrgActionsIT {
       // address, the computer is her choice among his, and the one confirmed is the one that is signed in.
       com.gaterook.teams.protocol.DeviceKey laptop = com.gaterook.teams.protocol.DeviceKey.generate(world.random);
       world.enroll(laptop, "bob");
+      world.deviceNames.put(laptop.id(), "Bob's laptop");
+      world.deviceNames.put(bobsDevice, "Bob's desk");
       TeamActions.Action replace = action("org-admit", org, null, computer(bob, laptop.id()));
       TeamActions.Described replacing = alices.describe(replace);
-      assertThat(replacing.text()).isEqualTo("let bob@acme.test act in “Acme” from another computer of theirs, in "
-          + "place of the one they joined from");
+      assertThat(replacing.text()).isEqualTo("let bob@acme.test act in “Acme” from their computer “Bob's laptop”, in "
+          + "place of their computer “Bob's desk”");
       assertThatThrownBy(() -> alices.describe(action("org-admit", org, null, computer(bob, bobsDevice))))
           .as("the computer the history names for him already").isInstanceOf(ProblemException.class);
       assertThatThrownBy(() -> alices.run(action("org-admit", org, null, computer(alice, laptop.id())),
@@ -128,7 +130,8 @@ class OrgActionsIT {
       assertThat(world.logs.state(org).attested(bobsDevice, java.time.Instant.now())).as("the lost computer signs "
           + "nothing for him").isEmpty();
       // Found again, it is put back the same way.
-      confirm(alices, action("org-admit", org, null, computer(bob, bobsDevice)), replacing.text());
+      confirm(alices, action("org-admit", org, null, computer(bob, bobsDevice)), "let bob@acme.test act in “Acme” "
+          + "from their computer “Bob's desk”, in place of their computer “Bob's laptop”");
       assertThat(world.logs.state(org).members().get("test:bob").device()).isEqualTo(bobsDevice);
 
       // Admins: with a threshold of one the change is made at once.
