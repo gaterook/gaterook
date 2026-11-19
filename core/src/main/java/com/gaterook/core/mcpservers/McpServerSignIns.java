@@ -782,7 +782,7 @@ public class McpServerSignIns {
     synchronized LoopbackCallback.Page handle(Map<String, String> query) {
       if (!phase.equals("waiting")) {
         return new LoopbackCallback.Page(400, "Sign-in over", "This sign-in has ended already. Go back to GateRook.",
-            true);
+            true, LoopbackCallback.Tone.ATTENTION);
       }
       String given = query.get("state");
       if (given == null || !MessageDigest.isEqual(given.getBytes(StandardCharsets.UTF_8),

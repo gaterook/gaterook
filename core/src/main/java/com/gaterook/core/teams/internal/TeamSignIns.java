@@ -352,7 +352,7 @@ public class TeamSignIns implements DisposableBean {
       synchronized (this) {
         if (!phase.equals("waiting") || finishing) {
           return new LoopbackCallback.Page(400, "Sign-in over", "This sign-in has ended already. Go back to "
-              + "GateRook.", true);
+              + "GateRook.", true, LoopbackCallback.Tone.ATTENTION);
         }
         String got = query.getOrDefault("state", "");
         if (!MessageDigest.isEqual(got.getBytes(StandardCharsets.UTF_8), state.getBytes(StandardCharsets.UTF_8))) {

@@ -18,6 +18,8 @@ public final class CoreHints implements RuntimeHintsRegistrar {
     // CoreBuild.VERSION: the filtered build version.
     hints.resources().registerPattern("com/gaterook/core/platform/core.properties");
     hints.resources().registerPattern("com/gaterook/core/mcp/apps/*");
+    // BrowserPage: the stylesheet and inline SVG of the pages shown in a browser tab of their own.
+    hints.resources().registerPattern("com/gaterook/core/platform/browser-page/*");
     hints.resources().registerPattern("com/gaterook/core/connectors/plugin-runtimes.json");
     // The core's policy sections (Masking, Limits, Approvals).
     hints.resources().registerPattern("com/gaterook/core/policy/*.schema.json");

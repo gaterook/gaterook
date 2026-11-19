@@ -12,14 +12,12 @@ import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -35,8 +33,25 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class LoopbackCallback implements AutoCloseable {
 
-  /** What the page shows and whether the listener is done. */
-  public record Page(int status, String title, String text, boolean done) {}
+  /** How a page reads: it worked; nothing failed, but this isn't it; it didn't work. */
+  public enum Tone { DONE, ATTENTION, FAILED }
+
+  /**
+   * What the page shows, whether the listener is done, and how the page reads ({@link BrowserPage}). Without a tone,
+   * the rest says it: a success is {@link Tone#DONE}; a refusal that keeps the listener open (another sign-in's state,
+   * another path, Host or method) is {@link Tone#ATTENTION}, since the right redirect can still come; one that ends
+   * the sign-in is {@link Tone#FAILED}.
+   */
+  public record Page(int status, String title, String text, boolean done, Tone tone) {
+
+    public Page {
+      Objects.requireNonNull(tone, "tone");
+    }
+
+    public Page(int status, String title, String text, boolean done) {
+      this(status, title, text, done, status < 400 ? Tone.DONE : done ? Tone.FAILED : Tone.ATTENTION);
+    }
+  }
 
   /** Decides about one callback with its decoded query parameters. */
   public interface Handler {
@@ -45,11 +60,9 @@ public final class LoopbackCallback implements AutoCloseable {
 
   private static final int MAX_REQUEST = 16 * 1024;
   private static final int READ_TIMEOUT_MS = 10_000;
-  private static final String STYLE = "body{font:15px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;"
-      + "margin:0;min-height:100vh;display:grid;place-items:center;background:#f6f6f8;color:#1b1b1f}"
-      + "main{max-width:28rem;padding:2rem}h1{font-size:1.25rem;margin:0 0 .5rem}p{margin:0;color:#4a4a55}"
-      + "@media(prefers-color-scheme:dark){body{background:#151518;color:#ececf1}p{color:#b4b4c0}}";
-  private static final String STYLE_HASH = sha256(STYLE);
+  /** No script, no frame, no form, no base: only the page's own inline style. */
+  static final String CSP = "default-src 'none'; style-src " + BrowserPage.STYLE_SOURCE + "; "
+      + "frame-ancestors 'none'; form-action 'none'; base-uri 'none'";
 
   private final String host;
   private final String path;
@@ -250,12 +263,18 @@ public final class LoopbackCallback implements AutoCloseable {
     return false;
   }
 
+  /** The page of {@code page}: its title is the heading, its tone the tile beside it. */
+  static String html(Page page) {
+    BrowserPage.Tile tile = switch (page.tone()) {
+      case DONE -> BrowserPage.Tile.DONE;
+      case ATTENTION -> BrowserPage.Tile.ATTENTION;
+      case FAILED -> BrowserPage.Tile.FAILED;
+    };
+    return BrowserPage.titled(page.title()).tile(tile).heading(page.title()).text(page.text()).render();
+  }
+
   private static void write(OutputStream out, Page page) throws IOException {
-    String html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" "
-        + "content=\"width=device-width,initial-scale=1\"><title>" + escape(page.title()) + " · GateRook</title><style>"
-        + STYLE + "</style></head><body><main><h1>" + escape(page.title()) + "</h1><p>" + escape(page.text())
-        + "</p></main></body></html>";
-    byte[] body = html.getBytes(StandardCharsets.UTF_8);
+    byte[] body = html(page).getBytes(StandardCharsets.UTF_8);
     String reason = switch (page.status()) {
       case 200 -> "OK";
       case 400 -> "Bad Request";
@@ -270,37 +289,12 @@ public final class LoopbackCallback implements AutoCloseable {
         + "Cache-Control: no-store\r\n"
         // The address bar holds the code: no page this one could lead to may see it.
         + "Referrer-Policy: no-referrer\r\n"
-        + "Content-Security-Policy: default-src 'none'; style-src 'sha256-" + STYLE_HASH + "'; "
-        + "frame-ancestors 'none'; form-action 'none'; base-uri 'none'\r\n"
+        + "Content-Security-Policy: " + CSP + "\r\n"
         + "X-Content-Type-Options: nosniff\r\n"
         + "Connection: close\r\n\r\n";
     out.write(headers.getBytes(StandardCharsets.ISO_8859_1));
     out.write(body);
     out.flush();
-  }
-
-  static String escape(String s) {
-    StringBuilder out = new StringBuilder(s.length());
-    for (char c : s.toCharArray()) {
-      switch (c) {
-        case '<' -> out.append("&lt;");
-        case '>' -> out.append("&gt;");
-        case '&' -> out.append("&amp;");
-        case '"' -> out.append("&quot;");
-        case '\'' -> out.append("&#39;");
-        default -> out.append(c);
-      }
-    }
-    return out.toString();
-  }
-
-  private static String sha256(String s) {
-    try {
-      return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(
-          s.getBytes(StandardCharsets.UTF_8)));
-    } catch (NoSuchAlgorithmException e) {
-      throw new IllegalStateException(e);
-    }
   }
 
   private static void closeQuietly(Socket s) {
