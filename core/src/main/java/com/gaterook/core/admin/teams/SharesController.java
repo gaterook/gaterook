@@ -82,6 +82,19 @@ class SharesController {
     return shares.requests(share);
   }
 
+  /** The invitations of the shares offered from this computer that wait for their people, read from GateRook Teams. */
+  @GetMapping("/api/teams/shares/invitations")
+  List<Shares.Invitation> invitations() {
+    return shares.invitations();
+  }
+
+  /** Withdraws an invitation to a share that waits: it narrows who may ask, so it applies at once. */
+  @DeleteMapping("/api/teams/shares/{share}/invitations/{invitation}")
+  ResponseEntity<Void> withdraw(@PathVariable String share, @PathVariable String invitation) {
+    shares.withdraw(share, invitation);
+    return ResponseEntity.noContent().build();
+  }
+
   /** Electron main: what an action will do, in the core's own words, for the system's verification prompt. */
   @PostMapping("/internal/teams/actions/description")
   TeamActions.Described describe(@RequestBody TeamActions.Action action) {

@@ -5,7 +5,7 @@ import { vi } from 'vitest';
 import { ApiError } from '../../core/api/api-error';
 import { EndpointsApi } from '../../core/api/endpoints.api';
 import {
-  CopyPreview, FirstContact, NewShare, Org, OrgComputer, OrgHistoryEntry, OrgKey, OrgMember, OrgPerson, OrgProposal, OrgProxy, ProxyRole, ReceivedShare, Share, ShareOffer,
+  CopyPreview, FirstContact, NewShare, Org, OrgComputer, OrgHistoryEntry, OrgKey, OrgMember, OrgPerson, OrgProposal, OrgProxy, ProxyRole, ReceivedShare, Share, ShareInvitation, ShareOffer,
   TeamDevice, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus,
 } from '../../core/api/teams.api';
 import { DesktopBridge, IncomingAnswer, IncomingConnections, TeamAction, TeamActionResult } from '../../core/desktop/desktop-bridge';
@@ -17,7 +17,7 @@ import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import {
-  INCOMING_WATCH, Offerable, TeamsPage, addedTitle, addresses, ceilingAllowed, domainOf, endedBecause, groupsToCheck, looksLikeRecoveryCode, offer, recoveryCodeIn,
+  INCOMING_WATCH, Offerable, TeamsPage, addedTitle, addresses, ceilingAllowed, domainOf, endedBecause, groupsToCheck, listOf, looksLikeRecoveryCode, offer, recoveryCodeIn,
   rememberedJoins, validPrefix, writtenRecoveryCode,
 } from './teams.page';
 
@@ -178,6 +178,8 @@ let world: {
   invitedTo: Org[];
   history: OrgHistoryEntry[]; proposals: OrgProposal[]; computers: Record<string, OrgComputer[]>; contact: FirstContact; devices: TeamDevice[]; roles: ProxyRole[];
   endpoints: { slug: string; env: string }[]; connections: Record<string, { name: string; type: string }[]>;
+  /** The invitations of the shares offered from here that wait for their people. */
+  shareInvitations: ShareInvitation[];
 };
 let desktop: { teamActionResult?: (a: TeamAction) => Promise<TeamActionResult>; confirmsTeamActions: boolean; openTeamSignIn: (id: string) => Promise<void>;
   incomingConnections: () => Promise<IncomingConnections | null>; allowIncomingConnections: () => Promise<IncomingAnswer> };
@@ -206,7 +208,7 @@ function configure(): void {
     allow: () => Promise.resolve({ state: 'not-asked', system: 'macos', asked: true, settings: false }), proxies: [],
     invitedTo: [], history: [], proposals: [], computers: {}, contact: CONTACT, roles: [],
     devices: [{ id: MBP, name: 'Alex’s MacBook Pro', platform: 'macOS 26', appVersion: '2.1.0', state: 'active', createdAt: null, lastSeenAt: '2026-10-22T12:29:00Z', current: true }],
-    endpoints: [{ slug: 'dev', env: 'dev' }, { slug: 'incident-prod', env: 'prod' }], connections: {},
+    endpoints: [{ slug: 'dev', env: 'dev' }, { slug: 'incident-prod', env: 'prod' }], connections: {}, shareInvitations: [],
   };
   events = new FakeEvents();
   confirm = () => Promise.resolve(DONE);
@@ -277,6 +279,12 @@ function configure(): void {
     leave: (o) => (calls.push(`leave ${o}`), Promise.resolve()),
     denyJoin: (id) => (calls.push(`deny-join ${id}`), Promise.resolve()),
     shares: () => Promise.resolve(world.shares),
+    shareInvitations: () => Promise.resolve(world.shareInvitations),
+    withdrawShareInvitation: (s, id) => {
+      calls.push(`withdraw-share-invitation ${s} ${id}`);
+      world.shareInvitations = world.shareInvitations.filter((i) => i.id !== id);
+      return Promise.resolve();
+    },
     received: () => Promise.resolve(world.received),
     acceptOffer: (o) => {
       calls.push(`accept ${o.invitation} ${o.device} ${o.offer} ${o.certificate}`);
@@ -426,6 +434,14 @@ describe('addresses a person typed', () => {
     expect(domainOf('Sam@Acme.Example')).toBe('acme.example');
     expect(domainOf('sam')).toBe('');
     expect(domainOf(null)).toBe('');
+  });
+
+  it('names addresses in a sentence, and counts the rest beyond three', () => {
+    expect(listOf(['a@x.example'])).toBe('a@x.example');
+    expect(listOf(['a@x.example', 'b@x.example'])).toBe('a@x.example and b@x.example');
+    expect(listOf(['a@x.example', 'b@x.example', 'c@x.example'])).toBe('a@x.example, b@x.example and c@x.example');
+    expect(listOf(['a@x.example', 'b@x.example', 'c@x.example', 'd@x.example', 'e@x.example'])).toBe('a@x.example, b@x.example and 3 more');
+    expect(listOf([])).toBe('');
   });
 });
 
@@ -621,7 +637,10 @@ describe('TeamsPage', () => {
   });
 
   it('a company that lets no external people in: says so before sharing, and shares with people inside', async () => {
-    world.orgs = [org({ allowExternal: false })];
+    // Both are members already (Jonas from before external members were turned off): whom Acme doesn't name yet
+    // would be invited first, which a company without external members can't do for him.
+    const partner: OrgPerson = { ...jonas, id: member('jonas-partner'), email: 'jonas@partner.example', organization: 'partner.example' };
+    world.orgs = [org({ allowExternal: false, members: [person(me, 'admin'), person(sam), person(partner, 'member', { external: true })], memberCount: 3 })];
     const el = await render();
     const dialog = await sharing(el, 'dev', 'sam@acme.example, jonas@partner.example');
     dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
@@ -633,6 +652,210 @@ describe('TeamsPage', () => {
     dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
     await settle();
     expect(created[0].invitees).toEqual([{ address: 'sam@acme.example', external: false }, { address: 'jonas@partner.example', external: false }]);
+  });
+
+  // ── Sharing with people the organization doesn't name yet ──────────────────────────────────────────────────
+  // Only members use a share (docs/teams.md §6): an admin's GateRook invites them first, by Invite people's
+  // confirmed action, so that they show under People as Invited; a member who isn't an admin can't.
+
+  const flatText = (node: Element | null | undefined): string => (node?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const pbtest = (over: Partial<Org> = {}): Org => org({ kind: 'group', name: 'pbtest', sources: [], ...over });
+
+  it('says who isn’t in the group yet, and invites them in one prompt before it shares', async () => {
+    world.orgs = [pbtest()];
+    const el = await render();
+    const dialog = await sharing(el, 'dev', 'autoluxury@gmail.com');
+    const line = dialog.querySelector('#tm-share-joining');
+    expect(flatText(line)).toBe('autoluxury@gmail.com isn’t in pbtest yet: sharing invites them to pbtest as a client.');
+    expect(dialog.querySelector('#tm-share-people')!.getAttribute('aria-describedby')).toContain('tm-share-joining');
+    // The invitation comes first: when the person confirms it, nothing is shared yet.
+    confirm = () => {
+      expect(created).toEqual([]);
+      return Promise.resolve(DONE);
+    };
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['autoluxury@gmail.com'] } }]);
+    expect(created).toHaveLength(1);
+    expect(created[0].invitees).toEqual([{ address: 'autoluxury@gmail.com', external: true }]);
+    expect(dialog.open).toBe(false);
+    expect(toasts()).toEqual(['“dev” is shared | autoluxury@gmail.com is invited to pbtest as well, and gets an email. When they ask from their GateRook, you approve them here.']);
+  });
+
+  it('several people at once, for a team: one line naming them, one prompt, and they join the team with it', async () => {
+    world.orgs = [org({
+      members: [person(me, 'admin'), person(sam)], memberCount: 2,
+      teams: [{ id: PLATFORM, org: ACME, name: 'Platform', role: 'member', access: 'admin', members: [{ person: me, role: 'member' }, { person: sam, role: 'member' }] }],
+    })];
+    const el = await render();
+    const dialog = await sharing(el, 'dev', 'dana@acme.example, sam@acme.example, eve@acme.example');
+    choose(dialog, '#tm-share-team', PLATFORM);
+    await settle();
+    // Sam is a member: only who Acme doesn't name yet is invited.
+    expect(flatText(dialog.querySelector('#tm-share-joining'))).toBe('dana@acme.example and eve@acme.example aren’t in Acme yet: sharing invites them to Acme as clients, in its team Platform.');
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['dana@acme.example', 'eve@acme.example'], team: PLATFORM } }]);
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ team: PLATFORM, invitees: [{ address: 'dana@acme.example' }, { address: 'sam@acme.example' }, { address: 'eve@acme.example' }] });
+    expect(toasts()).toEqual(['“dev” is shared | 2 of them are invited to Acme as well. The people you invited get an email. When they ask from their GateRook, you approve them here.']);
+  });
+
+  it('somebody already invited to the group gets no line and no second invitation', async () => {
+    world.orgs = [pbtest({ memberCount: 2, invitations: [{ id: 'invite-op-1', address: 'autoluxury@gmail.com', external: false, team: null, until: '2026-11-04T12:00:00Z', invitedBy: me.email }] })];
+    const el = await render();
+    const dialog = await sharing(el, 'dev', 'autoluxury@gmail.com');
+    expect(dialog.querySelector('#tm-share-joining')).toBeNull();
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([]);
+    expect(created).toHaveLength(1);
+  });
+
+  it('saying no to the invitation shares nothing, and the dialog stays as it was', async () => {
+    world.orgs = [pbtest()];
+    confirm = () => Promise.resolve({ done: false, answer: null });
+    const el = await render();
+    const dialog = await sharing(el, 'dev', 'autoluxury@gmail.com');
+    submit(dialog);
+    await settle();
+    expect(actions).toHaveLength(1);
+    expect(created).toEqual([]);
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value).toBe('autoluxury@gmail.com');
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    expect(toasts()).toEqual([]);
+  });
+
+  it('when sharing fails after the invitation, says that they are invited all the same', async () => {
+    world.orgs = [pbtest()];
+    const el = await render();
+    const dialog = await sharing(el, 'dev', 'autoluxury@gmail.com');
+    const api = TestBed.inject(TeamsApi);
+    api.createShare = () => Promise.reject(new ApiError('conflict', 409, { title: 'Refused', detail: 'GateRook Teams refused the share.' }));
+    submit(dialog);
+    await settle();
+    expect(actions).toHaveLength(1);
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('autoluxury@gmail.com is invited to pbtest all the same. GateRook Teams refused the share.');
+  });
+
+  it('in a browser, where the invitation can’t be confirmed, Share is unavailable with its reason', async () => {
+    world.orgs = [pbtest()];
+    desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false };
+    const el = await render();
+    const dialog = await sharing(el, 'dev', 'autoluxury@gmail.com');
+    const share = button(dialog, 'Share with');
+    expect(share.getAttribute('aria-disabled')).toBe('true');
+    expect(share.getAttribute('aria-describedby')).toBe('tm-desktop-only');
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([]);
+    expect(created).toEqual([]);
+  });
+
+  it('a member who isn’t an admin can’t invite: People says that an admin invites them', async () => {
+    world.orgs = [org({ role: 'member', access: 'host', members: [person(me, 'member', { access: 'host' }), person(priya, 'admin')], memberCount: 2, key: key({ signsHere: false }) })];
+    const el = await render();
+    const dialog = await sharing(el, 'dev', 'autoluxury@gmail.com');
+    expect(dialog.querySelector('#tm-share-joining')).toBeNull();
+    submit(dialog);
+    await settle();
+    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('autoluxury@gmail.com isn’t in Acme. An admin invites them under People.');
+    expect(actions).toEqual([]);
+    expect(created).toEqual([]);
+    type(dialog, '#tm-share-people', 'autoluxury@gmail.com, lena@partner.example, priya@acme.example');
+    await settle();
+    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('autoluxury@gmail.com and lena@partner.example aren’t in Acme. An admin invites them under People.');
+  });
+
+  it('a host of a company that lets hosts admit shares with a colleague, whom approving admits', async () => {
+    world.orgs = [org({ role: 'member', access: 'host', admissionHosts: 'internal', members: [person(me, 'member', { access: 'host' }), person(priya, 'admin')], memberCount: 2, key: key({ signsHere: false }) })];
+    const el = await render();
+    const dialog = await sharing(el, 'dev', 'dana@acme.example');
+    expect(flatText(dialog.querySelector('#tm-share-joining'))).toBe('dana@acme.example isn’t in Acme yet: approving their request makes them a member of Acme.');
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([]);
+    expect(created).toHaveLength(1);
+    // Somebody outside the company's domains is an admin's to invite, whatever hosts may do.
+    created.length = 0;
+    const again = await sharing(el, 'dev', 'dana@acme.example, autoluxury@gmail.com');
+    submit(again);
+    await settle();
+    expect(again.querySelector('#tm-share-people-err')?.textContent).toContain('autoluxury@gmail.com isn’t in Acme. An admin invites them under People.');
+    expect(created).toEqual([]);
+  });
+
+  it('an admin whose admin computer is another one invites from there', async () => {
+    world.orgs = [org({ key: key({ signsHere: false }) })];
+    const el = await render();
+    const dialog = await sharing(el, 'dev', 'dana@acme.example');
+    submit(dialog);
+    await settle();
+    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('dana@acme.example isn’t in Acme. Invite them under People, on the computer you administer Acme from.');
+    expect(actions).toEqual([]);
+  });
+
+  it('as Invite people does: a company invites people outside its domains only with external members on, within its member limit', async () => {
+    world.orgs = [org({ allowExternal: false })];
+    const el = await render();
+    const dialog = await sharing(el, 'dev', 'jonas@partner.example');
+    // Outsiders may accept by default here; with that off, it is the invitation that Acme can't make.
+    dialog.querySelector<HTMLInputElement>('#tm-share-outside')!.click();
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('jonas@partner.example is outside Acme’s domains, and Acme doesn’t allow external members. Turn on Allow external members under People first.');
+    expect(actions).toEqual([]);
+    expect(created).toEqual([]);
+
+    world.orgs = [org({ memberCount: 4 })];
+    const el2 = await render();
+    const crowded = await sharing(el2, 'dev', 'dana@acme.example, eve@acme.example');
+    submit(crowded);
+    await settle();
+    expect(crowded.querySelector('#tm-share-people-err')?.textContent).toContain('Acme has room for 1 more member, counting the invitations that wait: sharing would invite 2.');
+    expect(actions).toEqual([]);
+  });
+
+  it('the share’s card lists who was invited and hasn’t asked yet, until when, and Withdraw applies at once', async () => {
+    world.shareInvitations = [
+      { id: 'inv_000000000001', share: SHARE, address: 'dana@acme.example', external: false, expiresAt: '2026-11-05T12:00:00Z' },
+      { id: 'inv_000000000002', share: SHARE, address: 'eve@elsewhere.example', external: true, expiresAt: '2026-11-05T12:00:00Z' },
+      { id: 'inv_000000000003', share: 'sh_ZZZZZZZZZZZZZZZZZZZZZZ', address: 'zed@acme.example', external: false, expiresAt: '2026-11-05T12:00:00Z' },
+    ];
+    const el = await render();
+    const table = el.querySelector('#tm-share-0-cap')!.closest('table')!;
+    expect(flatText(el.querySelector('#tm-share-0-cap'))).toBe('People invited to Dev databases, and who can use it');
+    const rows = Array.from(table.querySelectorAll<HTMLElement>('tbody tr')).map((r) => flatText(r));
+    expect(rows).toEqual([
+      `DA dana@acme.example Invited · until ${shortDate('2026-11-05T12:00:00Z', NOW, true)} Withdraw the invitation of dana@acme.example`,
+      `EV eve@elsewhere.example External Invited · until ${shortDate('2026-11-05T12:00:00Z', NOW, true)} Withdraw the invitation of eve@elsewhere.example`,
+    ]);
+    // Nobody asked yet: their requests would wait at the top of the page.
+    expect(el.textContent).toContain('Nobody has access yet');
+
+    button(table.querySelector('tbody tr') as HTMLElement, 'Withdraw').click();
+    await settle();
+    expect(calls).toEqual([`withdraw-share-invitation ${SHARE} inv_000000000001`]);
+    expect(actions).toEqual([]);
+    expect(table.textContent).not.toContain('dana@acme.example');
+    expect(toasts()).toEqual(['Invitation of dana@acme.example withdrawn | dana@acme.example can no longer ask for “Dev databases”.']);
+  });
+
+  it('withdrawing an invitation to a share says when the one to the organization still waits', async () => {
+    world.orgs = [org({ memberCount: 2, invitations: [{ id: 'invite-op-1', address: 'dana@acme.example', external: false, team: null, until: '2026-11-04T12:00:00Z', invitedBy: me.email }] })];
+    world.shareInvitations = [{ id: 'inv_000000000001', share: SHARE, address: 'dana@acme.example', external: false, expiresAt: '2026-11-05T12:00:00Z' }];
+    world.shares = [share({ grants: [{ id: 'gr_CCCCCCCCCCCCCCCCCCCCCC', share: SHARE, person: 'Sam Lee', email: 'sam@acme.example', external: false, state: 'live', expiresAt: '2027-01-10T00:00:00Z', windowOpen: false, windowUntil: null, sessions: 0 }] })];
+    const el = await render();
+    const table = el.querySelector('#tm-share-0-cap')!.closest('table')!;
+    // Who was invited comes first, then who can use it.
+    expect(Array.from(table.querySelectorAll<HTMLElement>('tbody tr')).map((r) => flatText(r.querySelector('th')))).toEqual(['DA dana@acme.example', 'SL Sam Lee sam@acme.example']);
+    expect(el.textContent).not.toContain('Nobody has access yet');
+    button(table.querySelector('tbody tr') as HTMLElement, 'Withdraw').click();
+    await settle();
+    expect(toasts()).toEqual(['Invitation of dana@acme.example withdrawn | dana@acme.example is still invited to Acme: withdraw that under People.']);
   });
 
   it('a personal account: everyone it shares with is outside its organization, and production isn’t shared at all', async () => {

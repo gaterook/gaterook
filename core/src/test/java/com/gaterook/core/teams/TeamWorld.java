@@ -119,6 +119,8 @@ final class TeamWorld implements AutoCloseable {
   final Map<String, ObjectNode> invitations = new ConcurrentHashMap<>();
   /** The device that offered each share. */
   final Map<String, String> originOfShare = new ConcurrentHashMap<>();
+  /** The shares whose offer their source replaced, once for each replacement. */
+  final List<String> offerUpdates = new CopyOnWriteArrayList<>();
   /** Grants the service no longer serves, with the state it reports for them ({@code revoked}, {@code ended}). */
   final Map<String, String> endedGrants = new ConcurrentHashMap<>();
   /** What the service answers instead of taking an acceptance, when set: a problem code. */
@@ -631,6 +633,76 @@ final class TeamWorld implements AutoCloseable {
       }
       return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
           .body(list.toString()).build();
+    }
+    if (method.equals("GET") && target.equals("/v1/shares?role=source")) {
+      // The caller's own shares, each with every invitation it made, in every state.
+      ArrayNode list = TeamsJson.MAPPER.createArrayNode();
+      for (Map.Entry<String, String> offer : offers.entrySet()) {
+        if (!caller.equals(sourceOf(offer.getKey()))) {
+          continue;
+        }
+        ArrayNode all = TeamsJson.MAPPER.createArrayNode();
+        invitations.values().stream().filter(i -> offer.getKey().equals(i.path("share").asString()))
+            .forEach(all::add);
+        ObjectNode view = TeamsJson.object().put("id", offer.getKey())
+            .put("originDevice", originOfShare.get(offer.getKey())).put("state", "active").put("offer", offer.getValue());
+        view.set("invitations", all);
+        list.add(view);
+      }
+      return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
+          .body(list.toString()).build();
+    }
+    if (method.equals("PUT") && target.matches("/v1/shares/sh_[A-Za-z0-9_-]{22}/offer")) {
+      // As the service replaces an offer: from the origin device, for the same share, organization, team, mode and
+      // environment, and newer than the one it holds. Added addresses are invited, removed ones cancelled with their
+      // pending requests.
+      String share = target.split("/")[3];
+      if (!proof.jkt().equals(originOfShare.get(share))) {
+        return json(403, TeamsJson.object().put("code", "not-origin-device").put("title", "Refused"));
+      }
+      JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
+      Statements.Statement offer = Statements.verify(body.get("offer").asString(), Statements.Type.OFFER,
+          id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
+      Statements.Statement before = Statements.verify(offers.get(share), Statements.Type.OFFER, deviceKeys::get);
+      if (!share.equals(offer.payload().path("share").asString("")) || !offer.org().equals(before.org())
+          || !java.util.Objects.equals(offer.team(), before.team())
+          || !before.payload().path("mode").equals(offer.payload().path("mode"))
+          || !before.payload().path("env").equals(offer.payload().path("env"))) {
+        return json(400, TeamsJson.object().put("code", "wrong-scope").put("title", "Refused"));
+      }
+      if (!offer.issuedAt().isAfter(before.issuedAt())) {
+        return json(409, TeamsJson.object().put("code", "stale-offer").put("title", "Conflict")
+            .put("detail", "The offer is not newer than the share's current one"));
+      }
+      offers.put(share, offer.jws());
+      offerUpdates.add(share);
+      java.util.Set<String> invited = new java.util.HashSet<>();
+      for (JsonNode invitee : offer.payload().path("invitees")) {
+        String address = invitee.path("address").asString();
+        invited.add(address);
+        boolean known = invitations.values().stream().anyMatch(i -> share.equals(i.path("share").asString())
+            && address.equals(i.path("address").asString()) && !"cancelled".equals(i.path("state").asString()));
+        if (!known) {
+          String id = String.format("inv_%012d", invitationIds.incrementAndGet());
+          invitations.put(id, TeamsJson.object().put("id", id).put("share", share).put("address", address)
+              .put("external", invitee.path("external").asBoolean()).put("state", "sent").put("emailState", "sent")
+              .put("expiresAt", Instant.now().plus(Duration.ofDays(14)).toString()));
+        }
+      }
+      for (ObjectNode i : invitations.values()) {
+        String state = i.path("state").asString();
+        if (share.equals(i.path("share").asString()) && !invited.contains(i.path("address").asString())
+            && (state.equals("sent") || state.equals("accepted"))) {
+          i.put("state", "cancelled");
+          requests.getOrDefault(share, TeamsJson.MAPPER.createArrayNode()).forEach(x -> {
+            if (i.path("id").asString().equals(x.path("invitation").asString(""))
+                && "pending".equals(x.path("state").asString(""))) {
+              ((ObjectNode) x).put("state", "lapsed");
+            }
+          });
+        }
+      }
+      return json(200, TeamsJson.object().put("id", share));
     }
     if (method.equals("POST") && target.matches("/v1/invitations/inv_[a-z0-9]{12}/acceptance")) {
       String problem = refuseAcceptance;

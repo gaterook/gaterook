@@ -340,6 +340,19 @@ export interface ShareRequest {
   readonly joinsTeam?: string | null;
 }
 
+/**
+ * An invitation to a share this computer offers that waits for its person: they haven't asked from their GateRook yet.
+ * Read from GateRook Teams each time, for the addresses this computer's own signed offer names.
+ */
+export interface ShareInvitation {
+  readonly id: string;
+  readonly share: string;
+  readonly address: string;
+  /** The share's own word that the person may be outside the sharer's organization. */
+  readonly external: boolean;
+  readonly expiresAt: Iso;
+}
+
 export interface NewShare {
   readonly endpoint: string;
   readonly org: string;
@@ -794,6 +807,16 @@ export class TeamsApi {
 
   requests(share: string): Promise<ShareRequest[]> {
     return this.api.get<ShareRequest[]>(`/api/teams/shares/${encodeURIComponent(share)}/requests`);
+  }
+
+  /** The invitations of the shares offered from this computer that wait for their people. */
+  shareInvitations(): Promise<ShareInvitation[]> {
+    return this.api.get<ShareInvitation[]>('/api/teams/shares/invitations');
+  }
+
+  /** Withdraws an invitation to a share that waits: it narrows who may ask, so it applies at once. */
+  withdrawShareInvitation(share: string, invitation: string): Promise<void> {
+    return this.api.delete<void>(`/api/teams/shares/${encodeURIComponent(share)}/invitations/${encodeURIComponent(invitation)}`);
   }
 
   deny(request: string): Promise<void> {

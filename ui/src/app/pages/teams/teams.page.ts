@@ -25,6 +25,7 @@ import {
   RelayedSession,
   Share,
   ShareGrant,
+  ShareInvitation,
   ShareOffer,
   ShareRequest,
   TeamAccess,
@@ -279,6 +280,23 @@ export function domainOf(address: string | null | undefined): string {
   return at >= 0 ? address!.slice(at + 1).toLowerCase() : '';
 }
 
+/** Addresses in a sentence: `a`, `a and b`, `a, b and c`, then `a, b and 3 more`. */
+export function listOf(items: readonly string[]): string {
+  if (items.length <= 1) return items[0] ?? '';
+  if (items.length <= 3) return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+  return `${items.slice(0, 2).join(', ')} and ${items.length - 2} more`;
+}
+
+/**
+ * Whether a company would invite `address` as external: the company names domains, and not the address's. One bound
+ * only to Entra tenants can't tell from an address; the person's certificate says it when they join.
+ */
+function outsideCompany(o: Org, address: string): boolean {
+  if (o.kind !== 'company') return false;
+  const domains = o.sources.map((s) => s.domain?.toLowerCase()).filter((d): d is string => !!d);
+  return domains.length > 0 && !domains.includes(domainOf(address));
+}
+
 /**
  * Teams (docs/teams.md): signing in to GateRook Teams, what waits for the person's decision, the endpoints shared
  * from this computer, the companies and groups the person belongs to and administers, and the account's devices.
@@ -352,6 +370,8 @@ export class TeamsPage {
   /** Invitations the person accepted that wait for an admin's computer. */
   protected readonly joining = signal<PendingJoin[]>([]);
   protected readonly shares = signal<Share[]>([]);
+  /** The invitations of those shares that wait for their people: who was invited and hasn't asked yet. */
+  protected readonly shareInvitations = signal<ShareInvitation[]>([]);
   /** What this computer asked for and received from teammates. */
   protected readonly received = signal<ReceivedShare[]>([]);
   protected readonly endpoints = signal<EndpointSummary[]>([]);
@@ -805,6 +825,57 @@ export class TeamsPage {
     if (this.personal()) return true;
     return this.shareOutsideChoice() ?? this.outside().length > 0;
   });
+  /**
+   * The addresses named to share with whom the chosen organization's history doesn't name: neither members nor
+   * invited. Only members use a share, so they join the organization first.
+   */
+  protected readonly shareJoining = computed(() => {
+    const o = this.shareIn();
+    if (!o?.followed) return [];
+    const now = this.time.now();
+    const known = new Set([
+      ...o.members.map((m) => m.person.email.toLowerCase()),
+      ...o.invitations.filter((w) => Date.parse(w.until) > now).map((w) => w.address.toLowerCase()),
+    ]);
+    return this.shareAddresses().filter(looksLikeAddress).filter((a) => !known.has(a.toLowerCase()));
+  });
+  /**
+   * How they join (docs/teams.md §6): an admin's computer invites them first, in the same confirmed action as Invite
+   * people (`invite`); a host's computer admits a colleague of the company's own domains when it approves their
+   * request, while the organization lets hosts admit (`admit`). Nobody else brings people in (`refused`), and an
+   * admin whose admin computer is another one invites from there (`elsewhere`).
+   */
+  protected readonly shareJoins = computed(() => {
+    const o = this.shareIn();
+    const joining = this.shareJoining();
+    const none: readonly string[] = [];
+    if (!o || joining.length === 0) return { invite: none, admit: none, refused: none, elsewhere: false };
+    if (o.role === 'admin') {
+      return o.key?.signsHere && !o.key.problem
+        ? { invite: joining, admit: none, refused: none, elsewhere: false }
+        : { invite: none, admit: none, refused: joining, elsewhere: true };
+    }
+    const hostAdmits = o.kind === 'company' && o.admissionHosts === 'internal' && this.shareAccess() === 'host';
+    const admit = hostAdmits ? joining.filter((a) => o.sources.some((s) => s.domain?.toLowerCase() === domainOf(a))) : none;
+    return { invite: none, admit, refused: joining.filter((a) => !admit.includes(a)), elsewhere: false };
+  });
+  /** The line under People about the people sharing brings into the organization, or null. */
+  protected readonly shareJoinLine = computed<string | null>(() => {
+    if (this.shareErrors().people) return null;
+    const joins = this.shareJoins();
+    const o = this.shareIn();
+    if (!o) return null;
+    const team = this.shareTeams().find((t) => t.id === this.shareTeam())?.name;
+    if (joins.invite.length > 0) {
+      const one = joins.invite.length === 1;
+      return `${listOf(joins.invite)} ${one ? 'isn’t' : 'aren’t'} in ${o.name} yet: sharing invites them to ${o.name} as ${one ? 'a client' : 'clients'}${team ? `, in its team ${team}` : ''}.`;
+    }
+    if (joins.admit.length > 0) {
+      const one = joins.admit.length === 1;
+      return `${listOf(joins.admit)} ${one ? 'isn’t' : 'aren’t'} in ${o.name} yet: approving ${one ? 'their request makes them a member' : 'their requests makes them members'} of ${o.name}.`;
+    }
+    return null;
+  });
   protected readonly shareErrors = computed(() => {
     const errors: { endpoint?: string; org?: string; people?: string; tools?: string } = {};
     if (!this.shareEndpoint()) errors.endpoint = 'Choose the endpoint to share.';
@@ -823,6 +894,21 @@ export class TeamsPage {
     else if (bad) errors.people = `“${bad}” isn’t an email address.`;
     else if (this.shareOutside() && org?.kind === 'company' && !org.allowExternal) {
       errors.people = `${org.name} doesn’t allow people outside its domains. An admin turns on Allow external members under People, or share with people inside only.`;
+    }
+    const joins = this.shareJoins();
+    if (!errors.people && org && joins.refused.length > 0) {
+      const who = `${listOf(joins.refused)} ${joins.refused.length === 1 ? 'isn’t' : 'aren’t'} in ${org.name}.`;
+      errors.people = joins.elsewhere ? `${who} Invite them under People, on the computer you administer ${org.name} from.` : `${who} An admin invites them under People.`;
+    } else if (!errors.people && org && joins.invite.length > 0) {
+      // As Invite people does: a company invites people outside its domains only with external members on, and
+      // every invitation holds a place of the member limit.
+      const outsiders = org.allowExternal ? [] : joins.invite.filter((a) => outsideCompany(org, a));
+      const room = org.memberLimit - org.memberCount;
+      if (outsiders.length > 0) {
+        errors.people = `${listOf(outsiders)} ${outsiders.length === 1 ? 'is' : 'are'} outside ${org.name}’s domains, and ${org.name} doesn’t allow external members. Turn on Allow external members under People first.`;
+      } else if (org.memberLimit > 0 && joins.invite.length > room) {
+        errors.people = `${org.name} has room for ${Math.max(room, 0)} more ${room === 1 ? 'member' : 'members'}, counting the invitations that wait: sharing would invite ${joins.invite.length}.`;
+      }
     }
     if (this.shareEndpoint()) {
       if (this.toolsLoading()) errors.tools = 'Wait until the endpoint’s tools are loaded.';
@@ -857,6 +943,7 @@ export class TeamsPage {
         this.computersAsked.clear();
         this.joining.set(account ? rememberedJoins(account) : []);
         this.shares.set([]);
+        this.shareInvitations.set([]);
         this.received.set([]);
         this.devices.set([]);
         this.proxyRoles.set([]);
@@ -938,6 +1025,10 @@ export class TeamsPage {
     await Promise.all([
       part(() => this.api.orgs(), (v) => this.orgs.set(v)),
       part(() => this.api.shares(), (v) => this.shares.set(v)),
+      // Who waits is read from GateRook Teams: when that fails, the shares show without it.
+      part(() => this.api.shareInvitations().catch(() => null), (v) => {
+        if (v) this.shareInvitations.set(v);
+      }),
       part(() => this.api.received(), (v) => this.received.set(v)),
       part(() => this.endpointsApi.list(), (v) => this.endpoints.set(v)),
       part(() => this.api.devices(), (v) => this.devices.set(v)),
@@ -1073,8 +1164,10 @@ export class TeamsPage {
 
   private async reloadShares(): Promise<void> {
     const generation = this.generation;
-    const shares = await this.api.shares();
-    if (generation === this.generation) this.shares.set(shares);
+    const [shares, invitations] = await Promise.all([this.api.shares(), this.api.shareInvitations().catch(() => null)]);
+    if (generation !== this.generation) return;
+    this.shares.set(shares);
+    if (invitations) this.shareInvitations.set(invitations);
   }
 
   private async reloadReceived(): Promise<void> {
@@ -1997,7 +2090,7 @@ export class TeamsPage {
   protected async createShare(event: Event): Promise<void> {
     event.preventDefault();
     this.shareTried.set(true);
-    if (!this.shareValid() || this.busy()) return;
+    if (!this.shareValid() || this.busy() || this.prompting()) return;
     // One answer for everyone named: whether people outside the person's own organization may accept. The core
     // sorts each person by what their identity provider says when they ask, and the prompt says who is external.
     const external = this.shareOutside();
@@ -2005,20 +2098,43 @@ export class TeamsPage {
     const tools = this.offered().filter((r) => r.ceiling !== 'OFF').map((r) => ({ connection: r.connection, tool: r.tool, ceiling: r.ceiling }));
     const days = ACCESS_ENDS.find((e) => e.value === this.shareEnds())?.days ?? 90;
     const title = this.shareTitle().trim() || this.shareEndpoint();
+    const org = this.shareIn();
+    const team = this.shareTeam() || null;
+    // Only members use a share: whom the organization doesn't name yet is invited to it first, by the same confirmed
+    // action as Invite people, and joins the share's team with it.
+    const joining = this.shareJoins().invite;
     this.dialogError.set(null);
+    if (joining.length > 0 && !this.canConfirm()) {
+      this.dialogError.set(`Inviting ${listOf(joining)} to ${org?.name ?? 'the organization'} is confirmed in the GateRook desktop app.`);
+      return;
+    }
     this.busy.set('share');
+    let invited = false;
     try {
+      if (joining.length > 0) {
+        const result = await this.prompt({ kind: 'org-admit', org: this.shareOrg(), change: { what: 'invite', addresses: [...joining], ...(team ? { team } : {}) } });
+        // Saying no to the invitation shares nothing: the dialog stays as it was.
+        if (!result.done) return;
+        invited = true;
+      }
       await this.api.createShare({
-        endpoint: this.shareEndpoint(), org: this.shareOrg(), team: this.shareTeam() || null, title,
+        endpoint: this.shareEndpoint(), org: this.shareOrg(), team, title,
         mode: this.shareCopy() ? 'copy' : 'remote', invitees, tools,
         access: this.shareAsk() && !this.shareCopy() ? 'ask' : 'anytime', updates: this.shareAuto() && !this.shareProd() ? 'auto' : 'confirm',
         approvals: this.shareCopy() ? 'host' : this.shareApprovals(), expiresAt: new Date(this.time.now() + days * 86_400_000).toISOString(),
       });
       this.shareDialog()?.element.close();
-      this.toasts.show({ tone: 'success', title: `“${title}” is shared`, body: `${invitees.length === 1 ? invitees[0].address + ' gets' : 'The people you invited get'} an email. When they ask from their GateRook, you approve them here.` });
-      await this.reloadShares();
+      const name = org?.name ?? 'the organization';
+      const emailed = `${invitees.length === 1 ? invitees[0].address + ' gets' : 'The people you invited get'} an email. When they ask from their GateRook, you approve them here.`;
+      const body = !invited ? emailed
+        : invitees.length === 1 ? `${invitees[0].address} is invited to ${name} as well, and gets an email. When they ask from their GateRook, you approve them here.`
+        : `${joining.length === 1 ? joining[0] + ' is' : `${joining.length} of them are`} invited to ${name} as well. ${emailed}`;
+      this.toasts.show({ tone: 'success', title: `“${title}” is shared`, body });
+      await Promise.all([this.reloadShares(), invited ? this.reloadOrgs().catch(() => undefined) : Promise.resolve()]);
     } catch (e) {
-      this.dialogError.set(text(e));
+      // The invitation stands even when the share then failed: sharing again shares only.
+      this.dialogError.set(invited ? `${listOf(joining)} ${joining.length === 1 ? 'is' : 'are'} invited to ${org?.name ?? 'the organization'} all the same. ${text(e)}` : text(e));
+      if (invited) void this.reloadOrgs().catch(() => undefined);
     } finally {
       this.busy.set(null);
     }
@@ -2068,6 +2184,28 @@ export class TeamsPage {
   /** Resuming gives everyone approved before their access back, so the desktop confirms it. */
   protected resume(s: Share): Promise<void> {
     return this.confirmed({ kind: 'resume-share', share: s.id }, () => this.reloadShares());
+  }
+
+  /** The invitations of share `s` that wait for their people. */
+  protected invitedTo(s: Share): ShareInvitation[] {
+    return this.shareInvitations().filter((i) => i.share === s.id);
+  }
+
+  /** Withdraws an invitation to a share that waits: it narrows who may ask, so it applies at once. */
+  protected withdrawShareInvitation(s: Share, i: ShareInvitation): Promise<void> {
+    return this.act('share-invitation', async () => {
+      await this.api.withdrawShareInvitation(s.id, i.id);
+      this.shareInvitations.update((list) => list.filter((x) => x.id !== i.id));
+      // The invitation to the organization that sharing made is another one: it waits under People.
+      const org = this.orgs().find((o) => o.id === s.org);
+      const now = this.time.now();
+      const stillInvited = !!org?.invitations.some((w) => w.address.toLowerCase() === i.address.toLowerCase() && Date.parse(w.until) > now);
+      this.toasts.show({
+        tone: 'success', title: `Invitation of ${i.address} withdrawn`,
+        body: stillInvited && org ? `${i.address} is still invited to ${org.name}: withdraw that under People.` : `${i.address} can no longer ask for “${s.title}”.`,
+      });
+      await this.reloadShares();
+    });
   }
 
   protected closeAccess(g: ShareGrant): Promise<void> {
