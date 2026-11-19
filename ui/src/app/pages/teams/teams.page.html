@@ -891,7 +891,7 @@
                         @let team = invitationTeam(o, w);
                         <tr>
                           <th scope="row"><span class="gw-avatar gw-avatar--sm" aria-hidden="true">{{ initialsOf(null, w.address) }}</span> {{ w.address }}&ngsp;<span class="gw-badge gw-badge--outline gw-badge--sm">Invited</span>@if (w.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>}</th>
-                          <td><span class="gw-fg-muted">By {{ invitedBy(o, w) }} · until <time [attr.datetime]="time.iso(w.until)" [attr.title]="time.absolute(w.until, false)">{{ time.date(w.until) }}</time></span></td>
+                          <td><span class="gw-fg-muted">@if (w.role === 'host' || w.role === 'admin') {Joins as {{ w.role === 'admin' ? 'an admin' : 'a host' }} · }By {{ invitedBy(o, w) }} · until <time [attr.datetime]="time.iso(w.until)" [attr.title]="time.absolute(w.until, false)">{{ time.date(w.until) }}</time></span></td>
                           <td>@if (team) {<span class="gw-badge gw-badge--outline gw-badge--sm">{{ team }}</span>} @else {<span class="gw-fg-muted">None</span>}</td>
                           <td class="gw-table__cell--actions">
                             @if (admin()) {
@@ -1535,6 +1535,20 @@
             <div class="gw-alert__content"><p class="gw-alert__body">{{ line }}</p></div>
           </div>
         }
+        @if (shareJoins().invite.length > 0 && !shareErrors().people) {
+          <!-- The role the people the share invites take once they join, as in Invite people: one answer for all of
+               them, given by this computer once each joins. -->
+          @let shareTeamName = shareTeamLabel();
+          <div class="gw-field">
+            <label class="gw-field__label" for="tm-share-role">Their role in {{ shareIn()?.name }}</label>
+            <select class="gw-select" id="tm-share-role" aria-describedby="tm-share-role-hint" (change)="shareRole.set($any(value($event)))">
+              <option value="client" [selected]="shareRole() === 'client'">Client: uses shared endpoints through a host</option>
+              <option value="host" [selected]="shareRole() === 'host'">Host: holds what admins give and serves {{ shareTeamName }}'s clients</option>
+              <option value="admin" [selected]="shareRole() === 'admin'">Admin: manages people, teams and policy</option>
+            </select>
+            <p class="gw-field__hint" id="tm-share-role-hint">{{ roleHint(shareRole(), shareTeamName, shareIn()) }}</p>
+          </div>
+        }
         <!-- Who may accept: people of the sharer's own organization always; anyone else only when the share says so.
              Whether someone is inside is decided when they ask, by what their identity provider says about them. -->
         @if (shareAddresses().length > 0) {
@@ -1765,7 +1779,7 @@
           <label class="gw-field__label" for="tm-invite-people">Email addresses</label>
           <textarea class="gw-textarea gw-textarea--wrap" id="tm-invite-people" rows="2" spellcheck="false" autocapitalize="off" autofocus placeholder="name@company.com, another@company.com" [value]="inviteText()" [attr.aria-invalid]="wrong ? 'true' : null" [attr.aria-describedby]="(wrong ? 'tm-invite-err ' : '') + 'tm-invite-hint'" (input)="inviteText.set(value($event))"></textarea>
           @if (wrong) {<p class="gw-field__error" id="tm-invite-err"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ wrong }}</p>}
-          <p class="gw-field__hint" id="tm-invite-hint">Separated by commas or spaces. They join as clients.@if (open()?.kind === 'company' && !open()?.allowExternal) { Only addresses of your company's domains: external members are off.}</p>
+          <p class="gw-field__hint" id="tm-invite-hint">Separated by commas or spaces.@if (open()?.kind === 'company' && !open()?.allowExternal) { Only addresses of your company's domains: external members are off.}</p>
         </div>
         @if (open()?.teams?.length) {
           <div class="gw-field">
@@ -1777,6 +1791,19 @@
             <p class="gw-field__hint" id="tm-invite-team-hint">They are added to this team as they join.</p>
           </div>
         }
+        <div class="gw-field">
+          <!-- The role they take once they join. A host's or an admin's is given by this computer then, as the
+               invitation's prompt says: the computer they join from is asked to host, which they accept there, or
+               signs for the organization as an admin's. -->
+          @let inviteTeamName = inviteTeamLabel();
+          <label class="gw-field__label" for="tm-invite-role">Role</label>
+          <select class="gw-select" id="tm-invite-role" aria-describedby="tm-invite-role-hint" (change)="inviteRole.set($any(value($event)))">
+            <option value="client" [selected]="inviteRole() === 'client'">Client: uses shared endpoints through a host</option>
+            <option value="host" [selected]="inviteRole() === 'host'">Host: holds what admins give and serves {{ inviteTeamName }}'s clients</option>
+            <option value="admin" [selected]="inviteRole() === 'admin'">Admin: manages people, teams and policy</option>
+          </select>
+          <p class="gw-field__hint" id="tm-invite-role-hint">{{ roleHint(inviteRole(), inviteTeamName, open()) }}</p>
+        </div>
         @if (dialogError(); as err) {
           <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
             <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
