@@ -350,6 +350,12 @@ export function historyLines(newestFirst: readonly OrgHistoryEntry[], org: Pick<
           : `${who} ended ${person(f['account'])}’s ${!role || role.serve ? `host role${role ? ` for ${scope(role.team)}` : ''}` : 'relaying'}`;
         break;
       }
+      case 'device.remove':
+        // A computer that was removed from its account signs for its person no longer; a host role on it ends.
+        line = self(f['account'])
+          ? `${person(f['account'])} took one of their computers out: it was removed from their account`
+          : `${who} took a computer of ${person(f['account'])} out: it was removed from their account`;
+        break;
       default:
         line = `${who} made a change this version of GateRook doesn’t describe (${e.op})`;
     }

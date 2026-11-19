@@ -17,7 +17,7 @@ import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import {
-  INCOMING_WATCH, Offerable, TeamsPage, addedTitle, addresses, ceilingAllowed, domainOf, endedBecause, groupsToCheck, listOf, looksLikeRecoveryCode, offer, recoveryCodeIn,
+  INCOMING_WATCH, Offerable, TeamsPage, addedTitle, addresses, ceilingAllowed, domainOf, endedBecause, groupsToCheck, listOf, looksLikeRecoveryCode, offer, recoveryCodeIn, removedBody,
   rememberedJoins, validPrefix, writtenRecoveryCode,
 } from './teams.page';
 
@@ -207,7 +207,7 @@ function configure(): void {
     status: status(), shares: [share()], inbox: inbox(), orgs: [org()], received: [], flows: {}, incoming: null,
     allow: () => Promise.resolve({ state: 'not-asked', system: 'macos', asked: true, settings: false }), proxies: [],
     invitedTo: [], history: [], proposals: [], computers: {}, contact: CONTACT, roles: [],
-    devices: [{ id: MBP, name: 'Alex’s MacBook Pro', platform: 'macOS 26', appVersion: '2.1.0', state: 'active', createdAt: null, lastSeenAt: '2026-10-22T12:29:00Z', current: true }],
+    devices: [{ id: MBP, name: 'Alex’s MacBook Pro', platform: 'macOS 26', appVersion: '2.1.0', state: 'active', createdAt: null, lastSeenAt: '2026-10-22T12:29:00Z', current: true, signsIn: [], admin: [] }],
     endpoints: [{ slug: 'dev', env: 'dev' }, { slug: 'incident-prod', env: 'prod' }], connections: {}, shareInvitations: [],
   };
   events = new FakeEvents();
@@ -319,6 +319,12 @@ function configure(): void {
     signIn: (id) => Promise.resolve(world.flows[id]),
     cancelSignIn: (id) => (calls.push(`cancel ${id}`), Promise.resolve()),
     devices: () => Promise.resolve(world.devices),
+    removeDevice: (id) => {
+      calls.push(`remove-device ${id}`);
+      const d = world.devices.find((x) => x.id === id)!;
+      world.devices = world.devices.map((x) => (x.id === id ? { ...x, state: 'revoked', signsIn: [], admin: [] } : x));
+      return Promise.resolve({ device: id, name: `“${d.name}”`, takenOut: [], waiting: [...d.signsIn] });
+    },
     proxyRoles: () => Promise.resolve(world.roles),
     relays: () => Promise.resolve([]),
     startSignIn: (provider, account) => (calls.push(`sign-in ${provider} ${account}`), Promise.resolve({ id: 'tsi_abc123def456', state: 'waiting', provider, message: null, email: null })),
@@ -1757,7 +1763,7 @@ describe('organizations as signed histories', () => {
   const alexKey = { provider: 'google', key: 'google:alex' };
   const samKey = { provider: 'google', key: 'google:sam' };
   const signer = (p: OrgPerson, device: string, thisComputer = false) => ({ device, member: p.id, address: p.email, thisComputer });
-  const miniOfAlex: TeamDevice = { id: MAC_MINI, name: 'Alex’s Mac mini', platform: 'macOS 26', appVersion: '2.1.0', state: 'active', createdAt: null, lastSeenAt: '2026-10-22T10:31:00Z', current: false };
+  const miniOfAlex: TeamDevice = { id: MAC_MINI, name: 'Alex’s Mac mini', platform: 'macOS 26', appVersion: '2.1.0', state: 'active', createdAt: null, lastSeenAt: '2026-10-22T10:31:00Z', current: false, signsIn: [], admin: [] };
   /** Acme's history, newest first as the core answers it: created with a recovery code, Sam invited and let in, a team, its host. */
   const HISTORY: OrgHistoryEntry[] = [
     { seq: 5, at: '2026-10-22T09:05:00Z', op: 'host.designate', signedBy: [me.email], fields: { account: samKey, team: DATA, device: { id: SAM_PAD, jwk: {} }, certificate: 'c', roles: ['relay', 'serve'], until: 1_800_000_000 } },
@@ -2878,5 +2884,123 @@ describe('organizations as signed histories', () => {
     const send = button(el.querySelector('#tm-invite') as HTMLElement, 'Send invitations');
     expect(send.getAttribute('aria-disabled')).toBe('true');
     expect(send.getAttribute('aria-describedby')).toBe('tm-desktop-only');
+  });
+});
+
+
+describe('removing another computer of the account', () => {
+  const THINKPAD = computer('alex-thinkpad');
+  const thinkpad: TeamDevice = { id: THINKPAD, name: 'Alex’s ThinkPad', platform: 'Windows 11', appVersion: '2.1.0', state: 'active', createdAt: null, lastSeenAt: '2026-10-17T07:40:00Z', current: false, signsIn: ['Acme'], admin: [] };
+  const flat = (node: Element | null | undefined): string => (node?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const rows = (el: HTMLElement): string[][] => Array.from(el.querySelectorAll('[aria-labelledby="tm-devices-cap"] tbody tr'))
+    .map((r) => [flat(r.querySelector('th')), Array.from(r.querySelectorAll('button')).map(flat).join(' ')]);
+  const dialog = (el: HTMLElement): HTMLDialogElement => el.querySelector<HTMLDialogElement>('#tm-device-remove')!;
+
+  it('another active computer has Remove; this one and a removed one have none', async () => {
+    world.devices = [...world.devices, thinkpad, { ...thinkpad, id: computer('old-imac'), name: 'Office iMac', state: 'revoked', signsIn: [] }];
+    const el = await render();
+    expect(rows(el)).toEqual([
+      ['Alex’s MacBook Pro This computer', ''],
+      ['Alex’s ThinkPad', 'Remove Alex’s ThinkPad'],
+      ['Office iMac', ''],
+    ]);
+    const remove = button(el, 'Remove Alex’s ThinkPad');
+    expect(remove.classList).toContain('gw-btn--danger-ghost');
+    expect(remove.getAttribute('aria-haspopup')).toBe('dialog');
+  });
+
+  it('removing says what stops working, then removes it at once, without the desktop’s prompt', async () => {
+    world.devices = [...world.devices, thinkpad];
+    const el = await render();
+    button(el, 'Remove Alex’s ThinkPad').click();
+    await settle();
+    const d = dialog(el);
+    expect(d.open).toBe(true);
+    expect(d.classList).toContain('gw-dialog--danger');
+    expect(flat(d.querySelector('#tm-device-remove-title'))).toBe('Remove “Alex’s ThinkPad”?');
+    expect(d.getAttribute('aria-describedby')).toBe('tm-device-remove-desc');
+    expect(Array.from(d.querySelectorAll('li')).map(flat)).toEqual([
+      'Its sessions end at once.',
+      'Everything teammates share with it ends, and so does everything it shared.',
+      'It no longer signs for you in Acme.',
+    ]);
+    expect(flat(d)).toContain('change your Google password and tell your team admin');
+    const footer = Array.from(d.querySelectorAll('.gw-dialog__footer button')).map(flat);
+    expect(footer).toEqual(['Cancel', 'Remove computer']);
+
+    button(d, 'Remove computer').click();
+    await settle();
+    expect(calls).toEqual([`remove-device ${THINKPAD}`]);
+    expect(actions).toEqual([]);
+    expect(d.open).toBe(false);
+    expect(toasts()).toEqual(['“Alex’s ThinkPad” removed from your account | Its sessions ended. It stops signing for you in Acme once an admin’s computer there takes it out of the history.']);
+    expect(rows(el)[1]).toEqual(['Alex’s ThinkPad', '']);
+  });
+
+  it('a removal the core refuses is said in the dialog, which stays open', async () => {
+    world.devices = [...world.devices, thinkpad];
+    (TestBed.inject(TeamsApi) as { removeDevice: TeamsApi['removeDevice'] }).removeDevice = () =>
+      Promise.reject(new ApiError('conflict', 409, { title: 'An admin computer', detail: 'That computer signs as an admin of Beta. Take it out of the admins first, under People › Company key, then remove it here.' }));
+    const el = await render();
+    button(el, 'Remove Alex’s ThinkPad').click();
+    await settle();
+    button(dialog(el), 'Remove computer').click();
+    await settle();
+    expect(dialog(el).open).toBe(true);
+    expect(flat(dialog(el).querySelector('[role="alert"]'))).toContain('signs as an admin of Beta');
+  });
+
+  it('an admin computer isn’t removed: the dialog says what to change first, and makes that change from here', async () => {
+    const admin = { org: ACME, name: 'Acme', fromHere: true, need: 'Acme needs one admin’s signature for that change: this computer’s.',
+      words: '“Alex’s ThinkPad” is one of the computers that sign for you as an admin of Acme. GateRook doesn’t remove an admin computer: Acme would still let it sign. Take it out of Acme’s admins, then remove it here.' };
+    world.devices = [...world.devices, { ...thinkpad, signsIn: [], admin: [admin] }];
+    world.orgs = [org({ key: key({ admins: [{ device: MBP, member: me.id, address: me.email, thisComputer: true }, { device: THINKPAD, member: me.id, address: me.email, thisComputer: false }] }) })];
+    confirm = (a) => {
+      if (a.kind === 'org-root' && a.change.what === 'computer') {
+        world.devices = world.devices.map((x) => (x.id === THINKPAD ? { ...x, admin: [], signsIn: ['Acme'] } : x));
+      }
+      return Promise.resolve(DONE);
+    };
+    const el = await render();
+    button(el, 'Remove Alex’s ThinkPad').click();
+    await settle();
+    const d = dialog(el);
+    expect(d.classList).not.toContain('gw-dialog--danger');
+    expect(flat(d.querySelector('#tm-device-remove-title'))).toBe('“Alex’s ThinkPad” signs as an admin');
+    expect(d.getAttribute('aria-describedby')).toBe('tm-device-admin-title tm-device-admin-body');
+    expect(flat(d.querySelector('#tm-device-admin-title'))).toBe("Take it out of Acme's admins first.");
+    expect(flat(d.querySelector('#tm-device-admin-body'))).toBe(admin.words);
+    expect(flat(d)).toContain(admin.need);
+    expect(d.querySelectorAll('li').length).toBe(0);
+    expect(Array.from(d.querySelectorAll('.gw-dialog__footer button')).map(flat)).toEqual(['Close']);
+
+    button(d, 'Take it out of Acme').click();
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'computer', device: THINKPAD } }]);
+    expect(calls).toEqual([]);
+    // What changed is read again: now the same dialog removes it.
+    expect(d.open).toBe(true);
+    expect(flat(d.querySelector('#tm-device-remove-title'))).toBe('Remove “Alex’s ThinkPad”?');
+    expect(toasts()).toEqual(['“Alex’s ThinkPad” no longer signs for Acme | You can remove “Alex’s ThinkPad” now.']);
+  });
+
+  it('in a browser the change to the admins is unavailable, with the reason in the dialog', async () => {
+    const admin = { org: ACME, name: 'Acme', fromHere: true, need: 'Acme needs one admin’s signature for that change: this computer’s.', words: 'Take it out of Acme’s admins, then remove it here.' };
+    world.devices = [...world.devices, { ...thinkpad, admin: [admin] }];
+    desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false };
+    const el = await render();
+    button(el, 'Remove Alex’s ThinkPad').click();
+    await settle();
+    const take = button(dialog(el), 'Take it out of Acme');
+    expect(take.getAttribute('aria-disabled')).toBe('true');
+    expect(take.getAttribute('aria-describedby')).toBe('tm-device-remove-desktop');
+    expect(flat(dialog(el).querySelector('#tm-device-remove-desktop'))).toBe('Changes to admins are confirmed in the GateRook desktop app.');
+  });
+
+  it('says where a removed computer stops signing', () => {
+    expect(removedBody({ takenOut: ['Acme'], waiting: [] })).toBe('Its sessions ended, and it no longer signs for you in Acme.');
+    expect(removedBody({ takenOut: [], waiting: ['Acme', 'Beta'] })).toBe('Its sessions ended. It stops signing for you in Acme and Beta once an admin’s computer there takes it out of the history.');
+    expect(removedBody({ takenOut: [], waiting: [] })).toBe('Its sessions ended, and its key never signs in again.');
+    expect(endedBecause({ state: 'revoked', reason: 'computer-removed', host: 'priya@acme.example' })).toBe('This computer was removed from your account');
   });
 });
