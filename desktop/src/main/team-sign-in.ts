@@ -156,6 +156,9 @@ const ANSWERED: ReadonlySet<TeamAction['kind']> = new Set(['org-create', 'org-ro
 /** The members of the core's answer that {@link TeamActionAnswer} names, each of its own form; null for none. */
 export function actionAnswer(kind: TeamAction['kind'], raw: unknown): TeamActionAnswer | null {
   const r = record(raw);
+  if (kind === 'org-share-participant') {
+    return r && (r['state'] === 'approved' || r['state'] === 'pending') ? { state: r['state'] } : null;
+  }
   if (!ANSWERED.has(kind) || !r) return null;
   const state = typeof r['state'] === 'string' && /^[a-z]{1,20}$/.test(r['state']) ? r['state'] : undefined;
   const code = typeof r['recoveryCode'] === 'string' && /^[A-Z2-7]{5}( [A-Z2-7]{1,5}){1,15}$/.test(r['recoveryCode'])
@@ -208,9 +211,13 @@ export interface PolicySettings {
 
 /** A team action as the core takes it (`TeamActions.Action`): ids and settings, never words of the page's own. */
 export interface TeamAction {
-  readonly kind: 'approve-request' | 'open-window' | 'resume-share' | 'share-settings' | 'share-new-tools'
-    | 'org-create' | 'org-admit' | 'org-host' | 'accept-host' | 'org-root' | 'org-recovery' | 'org-widen';
+  readonly kind: 'approve-request' | 'open-window' | 'resume-share' | 'share-settings' | 'share-new-tools' | 'share-participant'
+    | 'org-share-participant' | 'share-role-approve' | 'share-create-hosts' | 'org-create' | 'org-admit' | 'org-host' | 'accept-host'
+    | 'org-root' | 'org-recovery' | 'org-widen';
   readonly share?: string;
+  readonly address?: string;
+  readonly role?: 'host' | 'client';
+  readonly revision?: number;
   readonly request?: string;
   readonly org?: string;
   readonly approvals?: string;
@@ -219,6 +226,7 @@ export interface TeamAction {
   readonly grant?: string;
   readonly duration?: string;
   readonly change?: OrgChange;
+  readonly create?: Record<string, unknown>;
 }
 
 const HOST_ROLES: ReadonlySet<string> = new Set(['relay', 'serve']);
@@ -294,11 +302,67 @@ const SETTINGS: ReadonlyArray<readonly ['approvals' | 'access' | 'updates', Read
   ['updates', new Set(['auto', 'confirm'])],
 ];
 
+/** Copies the wizard input, validating only the fields needed for native credential-sharing consent. */
+function hostCreation(org: string, raw: unknown): Record<string, unknown> | null {
+  const change = record(raw);
+  if (!change || change['org'] !== org || change['mode'] !== 'remote' || change['approvals'] !== 'host') return null;
+  const strings = <T>(value: unknown, limit: number, clean: (item: unknown) => T | null): T[] | null => {
+    if (!Array.isArray(value) || value.length > limit) return null;
+    const items: T[] = [];
+    for (const item of value) {
+      const checked = clean(item);
+      if (checked === null) return null;
+      items.push(checked);
+    }
+    return items;
+  };
+  const email = (value: unknown) => addressList([value])?.[0] ?? null;
+  const endpoint = typed(change['endpoint'], 128);
+  const title = typed(change['title'], 80);
+  const team = change['team'] == null ? null : teamId(change['team']);
+  const who = record(change['audience']);
+  const kind = who?.['kind'];
+  const teams = strings(who?.['teams'], 51, teamId);
+  const addresses = strings(who?.['addresses'], 51, email);
+  const invitees = strings(change['invitees'], 50, item => {
+    const row = record(item);
+    const address = email(row?.['address']);
+    return address && typeof row?.['external'] === 'boolean' ? { address, external: row['external'] } : null;
+  });
+  const participants = strings(change['participants'], 51, item => {
+    const row = record(item);
+    const address = email(row?.['address']);
+    const role = row?.['role'];
+    return address && (role === 'client' || role === 'host') ? { address, role } : null;
+  });
+  const tools = strings(change['tools'], 16384, item => {
+    const row = record(item);
+    const connection = typed(row?.['connection'], 256);
+    const tool = typed(row?.['tool'], 512);
+    const ceiling = row?.['ceiling'];
+    return connection && tool && (ceiling === 'READ_ONLY' || ceiling === 'APPROVAL' || ceiling === 'BYPASS')
+      ? { connection, tool, ceiling } : null;
+  });
+  const access = change['access'], updates = change['updates'], expiresAt = change['expiresAt'];
+  if (!endpoint || !title || (!team && change['team'] != null) || !invitees || !participants?.length || !tools?.length
+      || !teams || !addresses || !['organization', 'teams', 'people'].includes(String(kind))
+      || (access !== 'ask' && access !== 'anytime') || (updates !== 'auto' && updates !== 'confirm')
+      || (expiresAt != null && (typeof expiresAt !== 'string' || expiresAt.length > 64 || !Number.isFinite(Date.parse(expiresAt))))
+      || (change['hostExchange'] != null && typeof change['hostExchange'] !== 'boolean')) return null;
+  return { endpoint, org, team, title, mode: 'remote', invitees, tools, access, updates, approvals: 'host',
+    expiresAt: expiresAt ?? null, audience: { kind, teams, addresses }, participants, hostExchange: change['hostExchange'] === true };
+}
+
 /** The action the page asked for, rebuilt with only the members its kind has and the shapes the core gives them. */
 export function teamAction(raw: unknown): TeamAction | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   switch (r['kind']) {
+    case 'share-create-hosts': {
+      const org = orgId(r['org']);
+      const create = org && hostCreation(org, r['change']);
+      return org && create ? { kind: 'share-create-hosts', org, create } : null;
+    }
     case 'approve-request': {
       const share = shareId(r['share']);
       const request = requestId(r['request']);
@@ -425,6 +489,26 @@ export function teamAction(raw: unknown): TeamAction | null {
           return null;
       }
     }
+    case 'share-role-approve': {
+      const org = orgId(r['org']);
+      const request = r['request'];
+      return org && typeof request === 'string' && /^[A-Za-z0-9_-]{22}$/.test(request)
+        ? { kind: 'share-role-approve', org, request } : null;
+    }
+    case 'org-share-participant':
+    case 'share-participant': {
+      const share = shareId(r['share']);
+      const address = addressList([r['address']])?.[0];
+      const role = r['role'];
+      const revision = r['revision'];
+      if (!share || !address || (role !== 'host' && role !== 'client')
+        || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) return null;
+      if (r['kind'] === 'org-share-participant') {
+        const org = orgId(r['org']);
+        return org && revision > 0 ? { kind: 'org-share-participant', org, share, address, role, revision } : null;
+      }
+      return { kind: 'share-participant', share, address, role, revision };
+    }
     case 'share-settings': {
       const share = shareId(r['share']);
       if (!share) return null;
@@ -462,13 +546,13 @@ export function promptText(raw: unknown): string | null {
  * what happens. Resolves `'cancelled'` when the person said no in the prompt, and nothing ran.
  */
 export async function runTeamAction(core: CoreEndpoint | null, verify: UserVerification, raw: unknown,
-    timeoutMs = TEAM_ACTION_TIMEOUT_MS): Promise<TeamActionOutcome> {
+    timeoutMs = TEAM_ACTION_TIMEOUT_MS, reviewDetails?: (text: string) => Promise<boolean>): Promise<TeamActionOutcome> {
   const action = teamAction(raw);
   if (!action) throw new Error('Unknown action');
   if (!core) throw new Error('The core isn’t running. Wait for it to start, then try again.');
-  let described: { text?: unknown; confirmed?: unknown; comparison?: unknown } | null;
+  let described: { text?: unknown; confirmed?: unknown; comparison?: unknown; detail?: unknown } | null;
   try {
-    described = await callCoreOk<{ text?: unknown; confirmed?: unknown; comparison?: unknown } | null>(core, 'POST',
+    described = await callCoreOk<{ text?: unknown; confirmed?: unknown; comparison?: unknown; detail?: unknown } | null>(core, 'POST',
       '/internal/teams/actions/description', action, timeoutMs);
   } catch (e) {
     throw new Error(coreProblem(e, 'GateRook’s core didn’t answer. Nothing was changed; try again.'));
@@ -477,6 +561,14 @@ export async function runTeamAction(core: CoreEndpoint | null, verify: UserVerif
   const confirmed = described?.confirmed;
   if (!text || typeof confirmed !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(confirmed)) {
     throw new Error('GateRook couldn’t describe this action.');
+  }
+  if (described?.detail != null) {
+    const detail = described.detail;
+    if (action.kind !== 'share-create-hosts' || typeof detail !== 'string' || detail.length > 1024 * 1024
+        || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(detail) || !reviewDetails) {
+      throw new Error('GateRook could not display the services and hosts for this share.');
+    }
+    if (!(await reviewDetails(detail))) return 'cancelled';
   }
   if (described?.comparison != null) {
     const comparison = promptText(described.comparison);

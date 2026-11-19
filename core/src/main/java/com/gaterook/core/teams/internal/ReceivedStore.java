@@ -124,6 +124,7 @@ public class ReceivedStore {
     f.put("external", r.external());
     f.put("deviceId", r.deviceId());
     f.put("offerHash", r.offerHash());
+    if (r.distributionHash() != null) f.put("distributionHash", r.distributionHash());
     f.put("requestJws", r.requestJws());
     if (r.identityIssuedAt() != null) f.put("identityIssuedAt", r.identityIssuedAt().getEpochSecond());
     f.put("state", r.state());

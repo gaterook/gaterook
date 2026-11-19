@@ -6,7 +6,7 @@ import { ActivityApi } from '../../core/api/activity.api';
 import { ApiError } from '../../core/api/api-error';
 import { EndpointsApi } from '../../core/api/endpoints.api';
 import {
-  CopyPreview, FirstContact, NewShare, Org, OrgComputer, OrgHistoryEntry, OrgKey, OrgMember, OrgPerson, OrgPolicy, OrgProposal, OrgProxy, ProxyRole, ReceivedShare, Share, ShareInvitation, ShareOffer,
+  CopyPreview, DirectoryShare, FirstContact, ManagedShare, NewShare, Org, OrgComputer, OrgHistoryEntry, OrgKey, OrgMember, OrgPerson, OrgPolicy, OrgProposal, OrgProxy, PeerPath, ProxyRole, ReceivedShare, Share, ShareInvitation, ShareOffer, ShareRoleRequest,
   TeamDevice, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus,
 } from '../../core/api/teams.api';
 import { DesktopBridge, IncomingAnswer, IncomingConnections, TeamAction, TeamActionResult } from '../../core/desktop/desktop-bridge';
@@ -74,7 +74,7 @@ function org(over: Partial<Org> = {}): Org {
   return {
     id: ACME, kind: 'company', name: 'Acme', role: 'admin', access: 'admin', allowExternal: true, version: '7',
     sources: [{ id: 'google:acme.example', provider: 'google', domain: 'acme.example', tenant: null }],
-    members: [person(me, 'admin')], teams: [], memberLimit: 5, memberCount: 1, followed: true, key: key(), invitations: [], admissionHosts: 'none', ...over,
+    members: [person(me, 'admin')], teams: [], memberLimit: 5, memberCount: 1, followed: true, key: key(), invitations: [], admissionHosts: 'none', hostApproval: 'owner', ...over,
   };
 }
 
@@ -83,6 +83,7 @@ function policy(): OrgPolicy {
   const env = <T,>(dev: T, stage: T, prod: T) => ({ dev, stage, prod });
   return {
     sharing: { enabled: true, external: env('allowed', 'allowed', 'not-allowed') },
+    hosting: { approval: 'owner' },
     modes: { remote: env('allowed', 'allowed', 'allowed'), copy: env('allowed', 'allowed', 'not-allowed') },
     remote: { access: env('anytime', 'anytime', 'ask'), limits: { callsPerMinute: 60, concurrent: 4, bytesPerHour: 67_108_864 } },
     lease: { days: { dev: { default: 7, max: 30 }, stage: { default: 7, max: 30 }, prod: { default: 1, max: 3 } } },
@@ -192,6 +193,7 @@ let actions: TeamAction[];
 let created: NewShare[];
 let events: FakeEvents;
 let lastIncomingAt: string | null;
+let paths: PeerPath[];
 let world: {
   status: TeamsStatus; shares: Share[]; inbox: TeamInbox; orgs: Org[]; received: ReceivedShare[]; flows: Record<string, TeamSignIn>;
   incoming: IncomingConnections | null; allow: () => Promise<IncomingAnswer>; proxies: OrgProxy[];
@@ -201,6 +203,9 @@ let world: {
   endpoints: { slug: string; env: string }[]; connections: Record<string, { name: string; type: string }[]>;
   /** The invitations of the shares offered from here that wait for their people. */
   shareInvitations: ShareInvitation[];
+  directory?: (org: string) => Promise<DirectoryShare[]>;
+  managed?: ManagedShare[];
+  shareRoles?: ShareRoleRequest[];
   /** The open organization's policy, and every policy the page set from its own route. */
   policy: OrgPolicy; policiesSet: OrgPolicy[];
 };
@@ -224,6 +229,7 @@ const fakeTime: Partial<TimeService> = {
 
 function configure(): void {
   lastIncomingAt = null;
+  paths = [];
   calls = [];
   actions = [];
   created = [];
@@ -254,6 +260,15 @@ function configure(): void {
     allowIncomingConnections: () => (calls.push('allow incoming'), world.allow()),
   };
   const api: Partial<TeamsApi> = {
+    shareDirectory: id => world.directory?.(id) ?? Promise.resolve([]),
+    managedShares: async () => world.managed ?? [],
+    shareRoleRequests: async org => world.shareRoles?.filter(r => r.org === org) ?? [],
+    declineShareRole: async (org, id) => {
+      calls.push('decline role ' + id);
+      world.shareRoles = world.shareRoles?.filter(r => r.org !== org || r.id !== id);
+      world.inbox = { ...world.inbox, roleRequests: world.inbox.roleRequests?.filter(r => r.org !== org || r.id !== id) };
+    },
+    peerPaths: async () => [...paths],
     status: () => Promise.resolve(world.status),
     // Each reading is a new object, as over HTTP: whoever follows what waits hears of every reading.
     inbox: () => Promise.resolve({ ...world.inbox }),
@@ -416,8 +431,9 @@ async function settle(): Promise<void> {
   fixture.detectChanges();
 }
 
-async function render(): Promise<HTMLElement> {
+async function render(scope?: { company: string; companyView: 'people' | 'shares' | 'detail'; shareId?: string }): Promise<HTMLElement> {
   fixture = TestBed.createComponent(TeamsPage);
+  if (scope) for (const [key, value] of Object.entries(scope)) fixture.componentRef.setInput(key, value);
   document.body.appendChild(fixture.nativeElement);
   fixture.detectChanges();
   await settle();
@@ -793,9 +809,9 @@ describe('TeamsPage', () => {
   it('says who isn’t in the group yet, and invites them in one prompt before it shares', async () => {
     world.orgs = [pbtest()];
     const el = await render();
-    const dialog = await sharing(el, 'dev', 'autoluxury@gmail.com');
+    const dialog = await sharing(el, 'dev', 'jules@outside.example');
     const line = dialog.querySelector('#tm-share-joining');
-    expect(flatText(line)).toBe('autoluxury@gmail.com isn’t in pbtest yet: sharing invites them to pbtest as a client.');
+    expect(flatText(line)).toBe('jules@outside.example isn’t in pbtest yet: sharing invites them to pbtest as a client.');
     expect(dialog.querySelector('#tm-share-people')!.getAttribute('aria-describedby')).toContain('tm-share-joining');
     // The invitation comes first: when the person confirms it, nothing is shared yet.
     confirm = () => {
@@ -804,11 +820,11 @@ describe('TeamsPage', () => {
     };
     submit(dialog);
     await settle();
-    expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['autoluxury@gmail.com'] } }]);
+    expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['jules@outside.example'] } }]);
     expect(created).toHaveLength(1);
-    expect(created[0].invitees).toEqual([{ address: 'autoluxury@gmail.com', external: true }]);
+    expect(created[0].invitees).toEqual([{ address: 'jules@outside.example', external: true }]);
     expect(dialog.open).toBe(false);
-    expect(toasts()).toEqual(['“dev” is shared | autoluxury@gmail.com is invited to pbtest as well, and gets an email. When they ask from their GateRook, you approve them here.']);
+    expect(toasts()).toEqual(['“dev” is shared | jules@outside.example is invited to pbtest as well, and gets an email. When they ask from their GateRook, you approve them here.']);
   });
 
   it('the people a share invites take the role chosen for them: the line says it, and the invitation carries it', async () => {
@@ -861,9 +877,9 @@ describe('TeamsPage', () => {
   });
 
   it('somebody already invited to the group gets no line and no second invitation', async () => {
-    world.orgs = [pbtest({ memberCount: 2, invitations: [{ id: 'invite-op-1', address: 'autoluxury@gmail.com', external: false, team: null, until: '2026-11-04T12:00:00Z', invitedBy: me.email }] })];
+    world.orgs = [pbtest({ memberCount: 2, invitations: [{ id: 'invite-op-1', address: 'jules@outside.example', external: false, team: null, until: '2026-11-04T12:00:00Z', invitedBy: me.email }] })];
     const el = await render();
-    const dialog = await sharing(el, 'dev', 'autoluxury@gmail.com');
+    const dialog = await sharing(el, 'dev', 'jules@outside.example');
     expect(dialog.querySelector('#tm-share-joining')).toBeNull();
     submit(dialog);
     await settle();
@@ -875,13 +891,13 @@ describe('TeamsPage', () => {
     world.orgs = [pbtest()];
     confirm = () => Promise.resolve({ done: false, answer: null });
     const el = await render();
-    const dialog = await sharing(el, 'dev', 'autoluxury@gmail.com');
+    const dialog = await sharing(el, 'dev', 'jules@outside.example');
     submit(dialog);
     await settle();
     expect(actions).toHaveLength(1);
     expect(created).toEqual([]);
     expect(dialog.open).toBe(true);
-    expect(dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value).toBe('autoluxury@gmail.com');
+    expect(dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value).toBe('jules@outside.example');
     expect(el.querySelector('[role="alert"]')).toBeNull();
     expect(toasts()).toEqual([]);
   });
@@ -889,21 +905,21 @@ describe('TeamsPage', () => {
   it('when sharing fails after the invitation, says that they are invited all the same', async () => {
     world.orgs = [pbtest()];
     const el = await render();
-    const dialog = await sharing(el, 'dev', 'autoluxury@gmail.com');
+    const dialog = await sharing(el, 'dev', 'jules@outside.example');
     const api = TestBed.inject(TeamsApi);
     api.createShare = () => Promise.reject(new ApiError('conflict', 409, { title: 'Refused', detail: 'GateRook Teams refused the share.' }));
     submit(dialog);
     await settle();
     expect(actions).toHaveLength(1);
     expect(dialog.open).toBe(true);
-    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('autoluxury@gmail.com is invited to pbtest all the same. GateRook Teams refused the share.');
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('jules@outside.example is invited to pbtest all the same. GateRook Teams refused the share.');
   });
 
   it('in a browser, where the invitation can’t be confirmed, Share is unavailable with its reason', async () => {
     world.orgs = [pbtest()];
     desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false };
     const el = await render();
-    const dialog = await sharing(el, 'dev', 'autoluxury@gmail.com');
+    const dialog = await sharing(el, 'dev', 'jules@outside.example');
     const share = button(dialog, 'Share with');
     expect(share.getAttribute('aria-disabled')).toBe('true');
     expect(share.getAttribute('aria-describedby')).toBe('tm-desktop-only');
@@ -916,16 +932,16 @@ describe('TeamsPage', () => {
   it('a member who isn’t an admin can’t invite: People says that an admin invites them', async () => {
     world.orgs = [org({ role: 'member', access: 'host', members: [person(me, 'member', { access: 'host' }), person(priya, 'admin')], memberCount: 2, key: key({ signsHere: false }) })];
     const el = await render();
-    const dialog = await sharing(el, 'dev', 'autoluxury@gmail.com');
+    const dialog = await sharing(el, 'dev', 'jules@outside.example');
     expect(dialog.querySelector('#tm-share-joining')).toBeNull();
     submit(dialog);
     await settle();
-    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('autoluxury@gmail.com isn’t in Acme. An admin invites them under People.');
+    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('jules@outside.example isn’t in Acme. An admin invites them under People.');
     expect(actions).toEqual([]);
     expect(created).toEqual([]);
-    type(dialog, '#tm-share-people', 'autoluxury@gmail.com, lena@partner.example, priya@acme.example');
+    type(dialog, '#tm-share-people', 'jules@outside.example, lena@partner.example, priya@acme.example');
     await settle();
-    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('autoluxury@gmail.com and lena@partner.example aren’t in Acme. An admin invites them under People.');
+    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('jules@outside.example and lena@partner.example aren’t in Acme. An admin invites them under People.');
   });
 
   it('a host of a company that lets hosts admit shares with a colleague, whom approving admits', async () => {
@@ -939,10 +955,10 @@ describe('TeamsPage', () => {
     expect(created).toHaveLength(1);
     // Somebody outside the company's domains is an admin's to invite, whatever hosts may do.
     created.length = 0;
-    const again = await sharing(el, 'dev', 'dana@acme.example, autoluxury@gmail.com');
+    const again = await sharing(el, 'dev', 'dana@acme.example, jules@outside.example');
     submit(again);
     await settle();
-    expect(again.querySelector('#tm-share-people-err')?.textContent).toContain('autoluxury@gmail.com isn’t in Acme. An admin invites them under People.');
+    expect(again.querySelector('#tm-share-people-err')?.textContent).toContain('jules@outside.example isn’t in Acme. An admin invites them under People.');
     expect(created).toEqual([]);
   });
 
@@ -1458,6 +1474,228 @@ describe('what a teammate shares with the person', () => {
   });
 });
 
+describe('share audience wizard', () => {
+  const invitation = (address: string, team: string | null, until = '2026-12-01T00:00:00Z'): Org['invitations'][number] => ({
+    id: 'inv-' + address, address, team, external: false, until, invitedBy: me.email,
+  });
+  async function openWizard(endpoint = 'dev'): Promise<HTMLDialogElement> {
+    world.status = { ...world.status, participantRoles: true };
+    const el = await render();
+    button(el, 'Share an endpoint').click();
+    await settle();
+    const dlg = el.querySelector<HTMLDialogElement>('#tm-share')!;
+    choose(dlg, '#tm-share-endpoint', endpoint);
+    await settle();
+    return dlg;
+  }
+  async function pick(dlg: HTMLElement, control: string, value: string): Promise<void> {
+    const summary = dlg.querySelector<HTMLElement>('#' + control)!;
+    const details = summary.closest('details')!;
+    if (!details.open) summary.click();
+    await settle();
+    details.querySelector<HTMLInputElement>(`input[value="${value}"]`)!.click();
+    await settle();
+  }
+  const rows = (dlg: HTMLElement) => [...dlg.querySelectorAll<HTMLTableRowElement>('[aria-labelledby="tm-share-participants-title"] tbody tr')];
+  const row = (dlg: HTMLElement, address: string) => rows(dlg).find((r) => r.textContent?.includes(address))!;
+  const role = (dlg: HTMLElement, address: string, value: string) => row(dlg, address).querySelector<HTMLInputElement>('input[value="' + value + '"]')!;
+
+  it.each([false, true])('a sole source host explicitly chooses whether additional hosts may receive credentials (opted in: %s)', async allow => {
+    rolesWorld();
+    world.orgs = [{ ...world.orgs[0], hostApproval: 'admins' }];
+    const dlg = await openWizard();
+    button(dlg, 'Next').click();
+    await settle();
+    role(dlg, priya.email, 'client').click();
+    role(dlg, me.email, 'host').click();
+    await settle();
+    const toggle = dlg.querySelector<HTMLInputElement>('#tm-share-exchange')!;
+    expect(toggle.checked).toBe(false);
+    expect(dlg.querySelector('#tm-share-exchange-hint')?.textContent).toContain('The first copy comes from this computer.');
+    if (allow) {
+      toggle.click();
+      await settle();
+      confirm = async () => ({ done: false, answer: null });
+      button(dlg, 'Share endpoint').click();
+      await settle();
+      expect(created).toHaveLength(0);
+      expect(dlg.open).toBe(true);
+      confirm = async () => DONE;
+    }
+    button(dlg, 'Share endpoint').click();
+    await settle();
+    if (allow) {
+      expect(actions.at(-1)).toMatchObject({ kind: 'share-create-hosts', org: ACME,
+        change: { org: ACME, endpoint: 'dev', hostExchange: true, approvals: 'host' } });
+      expect(created).toHaveLength(0);
+    } else {
+      expect(actions).not.toContainEqual(expect.objectContaining({ kind: 'share-create-hosts' }));
+      expect(created).toHaveLength(1);
+      expect(created[0].hostExchange).toBeUndefined();
+    }
+    expect(dlg.open).toBe(false);
+  });
+
+  it('confirms credential delivery once when creating a share with another assigned host under administrator approval', async () => {
+    rolesWorld();
+    world.orgs = [{ ...world.orgs[0], hostApproval: 'admins' }];
+    const dlg = await openWizard();
+    button(dlg, 'Next').click();
+    await settle();
+    expect(dlg.querySelector('#tm-share-exchange')).toBeNull();
+    expect(dlg.textContent).toContain('deliver the same credentials to them while you’re offline');
+    button(dlg, 'Share endpoint').click();
+    await settle();
+    expect(actions).toContainEqual(expect.objectContaining({ kind: 'share-create-hosts', org: ACME,
+      change: expect.objectContaining({ participants: expect.arrayContaining([{ address: priya.email, role: 'host' }]) }) }));
+    expect(created).toHaveLength(0);
+  });
+
+  it('reviews the full organization before creating, includes current invites and keeps the source out of invitees', async () => {
+    rolesWorld();
+    world.orgs = [{ ...world.orgs[0], invitations: [invitation('waiting@acme.example', null), invitation('expired@acme.example', null, '2025-12-01T00:00:00Z')] }];
+    const dlg = await openWizard();
+    expect(dlg.textContent).toContain('join this organization later receive the share as clients');
+    button(dlg, 'Next').click();
+    await settle();
+    expect(created).toEqual([]);
+    expect(rows(dlg)).toHaveLength(4);
+    expect(role(dlg, me.email, 'client').checked).toBe(true);
+    expect(role(dlg, priya.email, 'host').checked).toBe(true);
+    expect(row(dlg, 'waiting@acme.example').textContent).toContain('Invited');
+    expect(row(dlg, 'expired@acme.example')).toBeUndefined();
+    role(dlg, priya.email, 'client').click();
+    await settle();
+    expect(button(dlg, 'Share endpoint').disabled).toBe(true);
+    submit(dlg);
+    await settle();
+    expect(created).toEqual([]);
+    role(dlg, me.email, 'host').click();
+    await settle();
+    button(dlg, 'Share endpoint').click();
+    await settle();
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({
+      mode: 'remote', team: null, audience: { kind: 'organization', teams: [], addresses: [] },
+      participants: [
+        { address: me.email, role: 'host' }, { address: priya.email, role: 'client' }, { address: jonas.email, role: 'client' },
+        { address: 'waiting@acme.example', role: 'client' },
+      ],
+    });
+    expect(created[0].invitees.map((i) => i.address)).toEqual([priya.email, jonas.email, 'waiting@acme.example']);
+  });
+
+  it('combines selected teams, scoped invitations and the creator once each and retains role changes when going back', async () => {
+    rolesWorld();
+    const other = 'tm_support';
+    const base = world.orgs[0];
+    world.orgs = [{ ...base, members: [...base.members, person(sam)], teams: [
+      { ...base.teams[0], members: base.teams[0].members.filter((m) => m.person.id !== me.id) },
+      { ...base.teams[0], id: other, name: 'Support', members: [{ person: jonas, role: 'member' }, { person: sam, role: 'member' }] },
+    ], invitations: [invitation('waiting@acme.example', other), invitation('outside@acme.example', null)] }];
+    const dlg = await openWizard();
+    await pick(dlg, 'tm-share-audience', 'teams');
+    button(dlg, 'Next').click();
+    await settle();
+    expect(dlg.querySelector('#tm-share-people-err')?.textContent).toContain('Choose at least one team');
+    await pick(dlg, 'tm-share-teams', PLATFORM);
+    await pick(dlg, 'tm-share-teams', other);
+    button(dlg, 'Next').click();
+    await settle();
+    expect(rows(dlg)).toHaveLength(5);
+    expect(row(dlg, 'outside@acme.example')).toBeUndefined();
+    role(dlg, sam.email, 'host').click();
+    await settle();
+    expect(dlg.textContent).toContain('A host receives the endpoint’s credentials');
+    button(dlg, 'Back').click();
+    await settle();
+    expect(dlg.querySelector('#tm-share-teams')?.textContent).toContain('Support');
+    button(dlg, 'Next').click();
+    await settle();
+    expect(role(dlg, sam.email, 'host').checked).toBe(true);
+    button(dlg, 'Share endpoint').click();
+    await settle();
+    expect(created[0].audience).toEqual({ kind: 'teams', teams: [PLATFORM, other], addresses: [] });
+    expect(created[0].team).toBeNull();
+    expect(created[0].participants?.filter((p) => p.role === 'host').map((p) => p.address)).toEqual([priya.email, sam.email]);
+  });
+
+  it('selects from the organization roster by search and allows only this computer to host production', async () => {
+    rolesWorld();
+    world.orgs = [{ ...world.orgs[0], invitations: [invitation('waiting@acme.example', null)] }];
+    const dlg = await openWizard('incident-prod');
+    await pick(dlg, 'tm-share-audience', 'people');
+    const summary = dlg.querySelector<HTMLElement>('#tm-share-people')!;
+    summary.click();
+    await settle();
+    const details = summary.closest('details')!;
+    const search = details.querySelector<HTMLInputElement>('input[type="search"]')!;
+    type(details, 'input[type="search"]', 'no-such@unknown.example');
+    await settle();
+    expect(details.querySelector('label input')).toBeNull();
+    type(details, 'input[type="search"]', 'WAITING');
+    await settle();
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await settle();
+    type(details, 'input[type="search"]', 'NAIR');
+    await settle();
+    expect(details.querySelectorAll('label input')).toHaveLength(1);
+    await pick(dlg, 'tm-share-people', priya.email);
+    button(dlg, 'Next').click();
+    await settle();
+    expect(rows(dlg)).toHaveLength(3);
+    expect(role(dlg, priya.email, 'host').disabled).toBe(true);
+    expect(role(dlg, priya.email, 'client').checked).toBe(true);
+    role(dlg, me.email, 'host').click();
+    await settle();
+    button(dlg, 'Share endpoint').click();
+    await settle();
+    expect(created[0].audience).toEqual({ kind: 'people', teams: [], addresses: ['waiting@acme.example', priya.email] });
+    expect(created[0].participants?.map((p) => p.address)).toEqual([me.email, priya.email, 'waiting@acme.example']);
+  });
+
+  it('switches review to the serving host when a selected client becomes a host on the second step', async () => {
+    rolesWorld();
+    const dlg = await openWizard();
+    await pick(dlg, 'tm-share-audience', 'people');
+    await pick(dlg, 'tm-share-people', jonas.email);
+    const approvals = (value: string) => dlg.querySelector<HTMLInputElement>(`input[name="tm-share-approvals"][value="${value}"]`)!;
+    approvals('recipient').click();
+    await settle();
+    expect(approvals('recipient').checked).toBe(true);
+    button(dlg, 'Next').click();
+    await settle();
+    role(dlg, jonas.email, 'host').click();
+    await settle();
+    expect(dlg.textContent).toContain('stored Vault KV values');
+    expect(dlg.textContent).toContain('Clients receive tool results');
+    button(dlg, 'Back').click();
+    await settle();
+    expect(approvals('host').checked).toBe(true);
+    expect(approvals('recipient').disabled).toBe(true);
+    button(dlg, 'Next').click();
+    await settle();
+    button(dlg, 'Share endpoint').click();
+    await settle();
+    expect(created[0]).toMatchObject({ mode: 'remote', approvals: 'host', participants: [
+      { address: me.email, role: 'client' }, { address: jonas.email, role: 'host' },
+    ] });
+  });
+
+  it('can create an organization share with just the source host and no self-invitation', async () => {
+    const dlg = await openWizard();
+    button(dlg, 'Next').click();
+    await settle();
+    expect(rows(dlg)).toHaveLength(1);
+    role(dlg, me.email, 'host').click();
+    await settle();
+    button(dlg, 'Share endpoint').click();
+    await settle();
+    expect(created[0].invitees).toEqual([]);
+    expect(created[0].participants).toEqual([{ address: me.email, role: 'host' }]);
+  });
+});
+
 describe('copies', () => {
   it('a copy is offered as a copy: its credentials come sealed and it runs on this computer', async () => {
     world.inbox = inbox({ offers: [{ ...OFFER, mode: 'copy', approvals: 'recipient' }], count: 1 });
@@ -1770,6 +2008,246 @@ describe('copies', () => {
     expect(card.textContent).toContain('Copy on its way');
     expect(card.textContent).not.toContain('I approve their calls');
     expect(card.textContent).not.toContain('Ask me before each use');
+  });
+});
+
+describe('company workspace', () => {
+  const remote: DirectoryShare = {
+    id: 'sh_root', root: 'sh_root', org: ACME, title: 'Remote reports', env: 'stage', mode: 'copy', state: 'active',
+    source: { name: 'Administrator', email: 'admin@acme.example' },
+    participants: [{ address: priya.email, role: 'host' }, { address: jonas.email, role: 'client' }],
+    recipients: [{ address: priya.email, state: 'granted' }],
+  };
+
+  it('lists a remote share once, maps a delegated host’s clients, and separates third-party routes from local observations', async () => {
+    world.shares = [];
+    world.directory = async () => [
+      { ...remote, id: 'sh_delegate', mode: 'remote', source: { name: priya.name!, email: priya.email },
+        recipients: [{ address: jonas.email, state: 'granted' }] },
+      remote,
+      { ...remote, id: 'other-root', root: 'other-root', org: PARTNER, title: 'Other company report' },
+    ];
+    const el = await render({ company: ACME, companyView: 'shares' });
+    const list = el.querySelector('[aria-label="Company shares"]')!;
+    expect(list.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(list.textContent).toContain('Remote reports');
+    expect(list.textContent).toContain('Administrator');
+    fixture.componentRef.setInput('shareId', remote.root);
+    fixture.componentRef.setInput('companyView', 'detail');
+    await settle();
+    expect(el.querySelector('h1')?.textContent).toContain('Remote reports');
+    const map = el.querySelector('gw-company-share-map')!;
+    expect(map.querySelectorAll('.route')).toHaveLength(2);
+    expect(map.querySelector('.route')?.textContent).toContain(jonas.email);
+    expect(map.querySelector('.route')?.textContent).toContain(priya.name!);
+    expect(map.textContent).toContain('Path not observed on this computer');
+    expect(map.textContent).toContain('Service list unavailable');
+    expect(map.textContent).not.toContain('Offline');
+    expect(map.querySelector('[role="switch"],button')).toBeNull();
+    expect(el.querySelector('#shared, #received')).toBeNull();
+  });
+
+  it('drops late directory replies when switching to an organization without administrator access', async () => {
+    let resolve!: (rows: DirectoryShare[]) => void;
+    const requested: string[] = [];
+    world.directory = id => { requested.push(id); return new Promise(done => { resolve = done; }); };
+    world.shares = [];
+    world.orgs = [org(), org({ id: PARTNER, name: 'Partner', role: 'member' })];
+    const el = await render({ company: ACME, companyView: 'shares' });
+    expect(el.textContent).toContain('Loading the organization’s shares');
+    fixture.componentRef.setInput('company', PARTNER);
+    await settle();
+    resolve([remote]);
+    await settle();
+    expect(requested).toContain(ACME);
+    expect(requested).not.toContain(PARTNER);
+    expect(el.textContent).not.toContain('Remote reports');
+    expect(el.textContent).toContain('No shares in Partner yet');
+  });
+
+  it('lets an admin on a named computer propose a remote promotion and shows the immediate suspension of a second host', async () => {
+    world.orgs = [org({ key: key({ signsHere: false, namedHere: true }) })];
+    world.shares = [];
+    world.directory = async () => [remote];
+    world.managed = [{ id: remote.root, title: remote.title, env: 'stage', revision: 4,
+      audience: { kind: 'organization', teams: [], addresses: [] }, owner: 'admin@acme.example', ownedHere: false,
+      expiresAt: '2027-05-01T00:00:00Z', participants: [...remote.participants, { address: sam.email, role: 'host' }] }];
+    confirm = async action => {
+      if (action.kind === 'org-share-participant') {
+        (world.shareRoles ??= []).push({ id: 'request-' + action.address, org: action.org, root: action.share,
+          address: action.address, role: action.role, revision: action.revision, state: 'pending', requester: me.email });
+      }
+      return DONE;
+    };
+    const el = await render({ company: ACME, companyView: 'detail', shareId: remote.root });
+    const toggle = (address: string) => el.querySelector<HTMLInputElement>(`[aria-label="Host access for ${address}"]`)!;
+    toggle(jonas.email).click();
+    await settle();
+    expect(actions).toContainEqual({ kind: 'org-share-participant', org: ACME, share: remote.root, address: jonas.email, role: 'host', revision: 4 });
+    expect(toggle(jonas.email).checked).toBe(false);
+    expect(toggle(jonas.email).disabled).toBe(true);
+    expect(toggle(jonas.email).closest('td')?.textContent).toContain('Awaiting owner approval');
+    toggle(sam.email).click();
+    await settle();
+    expect(actions).toContainEqual({ kind: 'org-share-participant', org: ACME, share: remote.root, address: sam.email, role: 'client', revision: 4 });
+    expect(toggle(sam.email).disabled).toBe(true);
+    expect(toggle(sam.email).checked).toBe(false);
+    expect(toggle(sam.email).closest('td')?.textContent).toContain('Hosting suspended');
+    expect(toggle(priya.email).disabled).toBe(true);
+  });
+
+  it('shows only the source owner’s pending promotions for this share and supports approval and decline', async () => {
+    const pending: ShareRoleRequest = { id: 'request1', org: ACME, root: SHARE, address: priya.email, role: 'host',
+      revision: 1, state: 'pending', requester: jonas.email };
+    world.managed = [{ id: SHARE, title: 'Dev databases', env: 'dev', revision: 1, audience: { kind: 'organization', teams: [], addresses: [] },
+      participants: [{ address: me.email, role: 'host' }], owner: me.email, ownedHere: true, expiresAt: '2027-05-01T00:00:00Z' }];
+    world.shareRoles = [pending, { ...pending, id: 'request2', address: sam.email }];
+    world.inbox = inbox({ count: 2, roleRequests: [pending,
+      { ...pending, id: 'elsewhere', root: 'elsewhere', address: 'another@acme.example' }] });
+    confirm = async action => {
+      if (action.kind === 'share-role-approve') {
+        world.shareRoles = world.shareRoles?.filter(r => r.id !== action.request);
+        world.inbox = { ...world.inbox, roleRequests: world.inbox.roleRequests?.filter(r => r.id !== action.request) };
+      }
+      return DONE;
+    };
+    const el = await render({ company: ACME, companyView: 'detail', shareId: SHARE });
+    const box = el.querySelector('[aria-label="Waiting for you"]') as HTMLElement;
+    expect(box.textContent).toContain(priya.email);
+    expect(box.textContent).not.toContain('another@acme.example');
+    button(box, 'Approve host access for ' + priya.email).click();
+    await settle();
+    expect(actions).toContainEqual({ kind: 'share-role-approve', org: ACME, request: pending.id });
+    button(box, 'Decline host access for ' + sam.email).click();
+    await settle();
+    expect(calls).toContain('decline role request2');
+    expect(el.querySelector('[aria-label="Waiting for you"]')).toBeNull();
+  });
+
+  it.each([false, true])('authorizes a host through the signed organization policy (source-owned: %s)', async ownedHere => {
+    world.orgs = [org({ hostApproval: 'admins' })];
+    const audience = { kind: 'organization' as const, teams: [], addresses: [] };
+    world.shares = ownedHere ? [share({ id: remote.id, root: remote.id, revision: 5, audience, participants: remote.participants })] : [];
+    world.directory = async () => [remote];
+    world.managed = [{ id: remote.id, title: remote.title, env: remote.env, revision: 5,
+      audience, owner: ownedHere ? me.email : remote.source.email, ownedHere, hostExchange: true,
+      expiresAt: '2027-05-01T00:00:00Z', participants: remote.participants }];
+    world.shareRoles = [{ id: 'earlier-request', org: ACME, root: remote.root, address: jonas.email, role: 'host',
+      revision: 5, state: 'pending', requester: sam.email }];
+    confirm = async a => {
+      if (a.kind === 'org-share-participant') {
+        world.managed = world.managed!.map(s => ({ ...s, participants: s.participants.map(p => p.address === a.address ? { ...p, role: a.role } : p) }));
+        world.shareRoles = [];
+      }
+      return { done: true, answer: { state: 'approved' } };
+    };
+    const el = await render({ company: ACME, companyView: 'detail', shareId: remote.id });
+    const toggle = () => el.querySelector<HTMLInputElement>(`[aria-label="Host access for ${jonas.email}"]`)!;
+    expect(el.textContent).toContain('Choosing Host authorizes that participant');
+    expect(toggle().disabled).toBe(false);
+    toggle().click();
+    await settle();
+    expect(actions.at(-1)).toMatchObject({ kind: 'org-share-participant', share: remote.root, revision: 5 });
+    expect(toggle().checked).toBe(true);
+    expect(toasts().at(-1)).toContain('Host access authorized');
+    expect(el.textContent).not.toContain('Awaiting owner approval');
+  });
+
+  it('explains where an administrator can sign a delegated host assignment when using their other computer', async () => {
+    world.orgs = [org({ hostApproval: 'admins', key: key({ signsHere: false, namedHere: true }) })];
+    world.shares = [];
+    world.directory = async () => [remote];
+    world.managed = [{ id: remote.id, title: remote.title, env: remote.env, revision: 5,
+      audience: { kind: 'organization', teams: [], addresses: [] }, owner: remote.source.email, ownedHere: false,
+      expiresAt: '2027-05-01T00:00:00Z', participants: remote.participants }];
+    const el = await render({ company: ACME, companyView: 'detail', shareId: remote.id });
+    expect(el.querySelector('gw-company-share-map [role="switch"]')).toBeNull();
+    expect(el.textContent).toContain('use a computer that signs for Acme');
+  });
+
+  it.each([false, true])('keeps first credential delivery under owner confirmation for a remote-only existing share (owned here: %s)', async ownedHere => {
+    world.orgs = [org({ hostApproval: 'admins' })];
+    const audience = { kind: 'organization' as const, teams: [], addresses: [] };
+    world.shares = ownedHere ? [share({ id: remote.id, root: remote.id, revision: 5, audience, participants: remote.participants })] : [];
+    world.directory = async () => [remote];
+    world.managed = [{ id: remote.id, title: remote.title, env: remote.env, revision: 5,
+      audience, owner: ownedHere ? me.email : remote.source.email, ownedHere, hostExchange: false,
+      expiresAt: '2027-05-01T00:00:00Z', participants: remote.participants }];
+    const el = await render({ company: ACME, companyView: 'detail', shareId: remote.id });
+    expect(el.textContent).toContain(ownedHere ? 'Choosing the first additional host' : 'Choosing Host sends a request to the endpoint owner');
+    el.querySelector<HTMLInputElement>(`[aria-label="Host access for ${jonas.email}"]`)!.click();
+    await settle();
+    expect(actions.at(-1)).toMatchObject({ kind: ownedHere ? 'share-participant' : 'org-share-participant', share: remote.root, revision: 5 });
+    if (!ownedHere) expect(toasts().at(-1)).toContain('Host access requested');
+  });
+
+  it('scopes people and share links to the chosen company and rejects a missing membership', async () => {
+    world.orgs = [org(), org({ id: PARTNER, name: 'Partner', members: [person(sam)] })];
+    world.shares = [share(), share({ id: 'partner-share', title: 'Partner service', org: PARTNER })];
+    world.received = [receivedShare({ org: ACME, share: 'incoming' })];
+    const el = await render({ company: ACME, companyView: 'shares' });
+    const links = el.querySelector('section[aria-label="Company shares"]')!;
+    expect(links.querySelector('a[href$="/shares/incoming"]')?.textContent).toContain('Stage analytics');
+    expect(links.querySelector('a[href$="/shares/' + SHARE + '"]')?.textContent).toContain('Dev databases');
+    expect(links.textContent).not.toContain('Partner service');
+    fixture.componentRef.setInput('companyView', 'people');
+    fixture.componentRef.setInput('company', PARTNER);
+    await settle();
+    expect(el.querySelector('#people')?.hasAttribute('hidden')).toBe(false);
+    expect(el.querySelector('#people')?.textContent).toContain(sam.email);
+    expect(el.querySelector('#tm-org')).toBeNull();
+    expect(el.querySelector('[role="tablist"]')).toBeNull();
+    fixture.componentRef.setInput('company', 'missing-company');
+    await settle();
+    expect(el.textContent).toContain('This company or group is unavailable');
+    expect(el.querySelector('#people')).toBeNull();
+  });
+
+  it('maps only this share’s grant routes and restricted services, including direct, relay and offline peers', async () => {
+    const grant = { id: 'ga', share: SHARE, person: 'First client', email: 'first@example.org', external: false,
+      state: 'live', expiresAt: '2027-01-10T00:00:00Z', windowOpen: false, windowUntil: null, sessions: 1 };
+    world.shares = [share({ services: ['mysql-demo'], grants: [grant,
+      { ...grant, id: 'gb', person: 'Second client' }, { ...grant, id: 'gc', sessions: 0, person: 'Third client' }] })];
+    paths = [{ grant: 'ga', role: 'host', path: 'direct', since: new Date(NOW).toISOString() },
+      { grant: 'gb', role: 'host', path: 'relay', since: new Date(NOW).toISOString() },
+      { grant: 'other', role: 'host', path: 'unknown', since: new Date(NOW).toISOString() }];
+    const el = await render({ company: ACME, companyView: 'detail', shareId: SHARE });
+    const map = el.querySelector('gw-company-share-map') as HTMLElement;
+    const rows = () => Array.from(map.querySelectorAll('.route')).map(row => row.textContent);
+    expect(rows()).toHaveLength(3);
+    expect(rows()[0]).toContain('Direct P2P');
+    expect(rows()[1]).toContain('TURN relay');
+    expect(rows()[2]).toContain('Offline');
+    expect(rows().every(row => row?.includes('mysql-demo'))).toBe(true);
+    paths[0] = { ...paths[0], path: 'unknown' };
+    button(map, 'Check connection').click();
+    await settle();
+    expect(rows()[0]).toContain('Connected · path unknown');
+    expect(rows()[1]).toContain('TURN relay');
+    expect(el.querySelector('#account')).toBeNull();
+  });
+
+  it('lets only a signing administrator change a role and keeps the last host', async () => {
+    const root = share({ root: SHARE, revision: 0, audience: { kind: 'organization', addresses: [], teams: [] },
+      participants: [{ address: me.email, role: 'host' }, { address: sam.email, role: 'client' }] });
+    world.shares = [root];
+    const el = await render({ company: ACME, companyView: 'detail', shareId: SHARE });
+    const role = (address: string) => el.querySelector<HTMLInputElement>('[aria-label="Host access for ' + address + '"]');
+    expect(role(me.email)?.disabled).toBe(true);
+    expect(role(sam.email)?.checked).toBe(false);
+    confirm = async () => {
+      world.shares = [{ ...root, revision: 1, participants: [{ address: me.email, role: 'host' }, { address: sam.email, role: 'host' }] }];
+      return DONE;
+    };
+    role(sam.email)!.click();
+    await settle();
+    expect(actions).toContainEqual({ kind: 'share-participant', share: SHARE, address: sam.email, role: 'host', revision: 0 });
+    expect(role(sam.email)?.checked).toBe(true);
+    expect(role(me.email)?.disabled).toBe(false);
+    fixture.destroy();
+    world.orgs = [org({ role: 'member', key: key({ signsHere: false }) })];
+    const memberPage = await render({ company: ACME, companyView: 'detail', shareId: SHARE });
+    expect(memberPage.querySelector('gw-company-share-map [role="switch"]')).toBeNull();
   });
 });
 
@@ -2712,7 +3190,7 @@ describe('organizations as signed histories', () => {
     let el = await render();
     const card = people(el).querySelector('[aria-labelledby="tm-policy-title"]')!;
     expect(policyLines(el)).toEqual([
-      'Sharing: On', 'Remote access: Every environment', 'Copies: Development and staging', 'People outside Acme: Development and staging',
+      'Sharing: On', 'Remote access: Every environment', 'Copies: Development and staging', 'New share hosts approved by: Endpoint owner', 'People outside Acme: Development and staging',
       'Longest share: 365 days; production 90',
     ]);
     expect(flat(card.querySelector('.gw-text-caption'))).toBe('GateRook\'s defaults: nobody changed them yet.');
@@ -2840,6 +3318,36 @@ describe('organizations as signed histories', () => {
     await settle();
     expect(calls).toEqual([`set-policy ${ACME}`]);
     expect(world.policiesSet[0]['updates']).toEqual({ widen: { dev: 'confirm', stage: 'auto', prod: 'confirm' } });
+  });
+
+  it('requires native confirmation to delegate host approvals, and switching back uses the narrowing route', async () => {
+    confirm = async a => {
+      if (a.kind === 'org-widen' && a.change.what === 'policy') world.policy = { ...(a.change.policy as OrgPolicy), version: 2 };
+      return DONE;
+    };
+    const el = await render();
+    button(people(el), 'Edit policy').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-policy')!;
+    const control = '#tm-policy-host-approval';
+    expect(dialog.querySelector<HTMLSelectElement>(control)?.value).toBe('owner');
+    choose(dialog, control, 'admins');
+    await settle();
+    expect(dialog.querySelector(control + '-hint')?.textContent).toContain('owner is offline');
+    expect(dialog.querySelector('#tm-policy-looser')).not.toBeNull();
+    submit(dialog);
+    await settle();
+    expect(actions).toContainEqual(expect.objectContaining({ kind: 'org-widen', org: ACME,
+      change: expect.objectContaining({ what: 'policy', policy: expect.objectContaining({ hosting: { approval: 'admins' } }) }) }));
+    button(people(el), 'Edit policy').click();
+    await settle();
+    choose(dialog, control, 'owner');
+    await settle();
+    expect(dialog.querySelector('#tm-policy-looser')).toBeNull();
+    submit(dialog);
+    await settle();
+    expect(world.policiesSet.at(-1)?.['hosting']).toEqual({ approval: 'owner' });
+    expect(actions).toHaveLength(1);
   });
 
   it('numbers are checked before anything is sent, a lease no longer than the longest one', async () => {

@@ -1,0 +1,272 @@
+package com.gaterook.core.teams;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.gaterook.core.endpoints.EndpointSnapshotService;
+import com.gaterook.core.playground.PlaygroundService;
+import com.gaterook.core.teams.internal.OrgLogs;
+import com.gaterook.core.teams.internal.ReceivedGrants;
+import com.gaterook.core.teams.internal.ShareStore;
+import com.gaterook.teams.protocol.Distribution;
+import com.gaterook.teams.protocol.TeamsJson;
+import com.gaterook.testfixtures.TestCore;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class DistributedShareIT {
+  @Test
+  void aRemoteOnlyRootNeedsOwnerConsentBeforeCompanyAdminsCanCreateAHostCopy() throws Exception {
+    try (var world = new TeamWorld(); var alice = world.start("authority-owner"); var bob = world.start("authority-admin")) {
+      world.signIn(alice, "alice");
+      world.signIn(bob, "bob");
+      var policy = TeamsJson.object().put("version", 2);
+      policy.putObject("policy").putObject("hosting").put("approval", "admins");
+      world.logs.append(world.org, world.logs.sign(world.org, com.gaterook.teams.protocol.OrgOperation.Op.POLICY_SET,
+          policy, com.gaterook.teams.protocol.OrgSigner.of(world.rootKey)));
+      for (var home : List.of(alice, bob)) home.bean(OrgLogs.class).sync(world.org);
+      TeamFixtures.endpoint(alice, "local-data", "dev-db");
+      var shares = alice.bean(Shares.class);
+      var people = new Distribution.Audience("people", List.of(), List.of("bob@acme.test"));
+      var roles = List.of(new Distribution.Participant("alice@acme.test", "host"), new Distribution.Participant("bob@acme.test", "client"));
+      var tools = List.of(new Shares.Offered("dev-db", "sql_query", "READ_ONLY"));
+      var unconfirmed = new Shares.Create("local-data", world.org, null, "Development", "remote", List.of(), tools,
+          "anytime", "confirm", "host", null, people, roles, true);
+      assertThatThrownBy(() -> shares.createFromRenderer(unconfirmed, null)).hasMessageContaining("Desktop");
+      assertThatThrownBy(() -> shares.createFromRenderer(new Shares.Create("local-data", world.org, null, "Development", "remote",
+          List.of(), tools, "anytime", "confirm", "host", null, people,
+          List.of(roles.getFirst(), new Distribution.Participant("bob@acme.test", "host")), false), null)).hasMessageContaining("Desktop");
+      var old = shares.create("local-data", world.org, null, "Development", "remote", List.of(), tools,
+          "anytime", "confirm", "host", null, people, roles);
+      var admin = bob.bean(ShareRoleRequests.class);
+      var request = admin.submit(world.org, old.id(), "bob@acme.test", "host", old.revision());
+      assertThat(request.state()).isEqualTo("pending");
+      assertThat(alice.bean(ShareRoleRequests.class).forOwner(world.org)).extracting(ShareRoleRequests.Request::id).contains(request.id());
+      var consent = shares.create("local-data", world.org, null, "Development", "remote", List.of(), tools,
+          "anytime", "confirm", "host", null, people, roles, true);
+      assertThat(admin.describe(world.org, consent.id()).hostExchange()).isTrue();
+      assertThat(admin.submit(world.org, consent.id(), "bob@acme.test", "host", 1, 0).state()).isEqualTo("approved");
+      assertThatThrownBy(() -> admin.submit(world.org, consent.id(), "alice@acme.test", "client", 1, 0)).hasMessageContaining("current");
+      alice.bean(OrgLogs.class).sync(world.org);
+      shares.reconcileAudience(consent.id());
+      assertThat(alice.bean(com.gaterook.core.teams.internal.ShareStore.class).shares()).anyMatch(row -> {
+        var body = com.gaterook.core.teams.internal.ShareAssignments.payload(row.offerJws());
+        return "copy".equals(row.mode()) && body.has("hostAuthority") && !body.path("hostAuthority").has("donorGrant")
+            && consent.id().equals(body.path("distribution").path("root").asString(""));
+      });
+    }
+  }
+
+  @Test
+  void aSelfHostedCompanyShareDiscoversLaterClientsWithoutSelfApproval() throws Exception {
+    try (var world = new TeamWorld(); var alice = world.start("assignment-self"); var bob = world.start("assignment-later")) {
+      world.signIn(alice, "alice");
+      var logs = alice.bean(OrgLogs.class);
+      logs.sync(world.org);
+      var shares = alice.bean(Shares.class);
+      TeamFixtures.endpoint(alice, "local-data", "dev-db");
+      var signedRoster = logs.trusted(world.org).orElseThrow().members().values().stream()
+          .map(m -> new Distribution.Participant(m.address(), m.address().equals("alice@acme.test") ? "host" : "client")).toList();
+      var root = shares.create("local-data", world.org, null, "Development", "remote", List.of(),
+          List.of(new Shares.Offered("dev-db", "sql_query", "READ_ONLY")), "anytime", "confirm", "host", null,
+          new Distribution.Audience("organization", List.of(), List.of()), signedRoster);
+      assertThat(root.mode()).isEqualTo("remote");
+      assertThat(root.grants()).isEmpty();
+      assertThat(world.invitations.values()).noneMatch(i -> i.path("address").asString().equals("alice@acme.test"));
+      world.signIn(bob, "bob");
+      logs.sync(world.org);
+      shares.reconcileAudience(root.id());
+      assertThat(world.invitation(root.id(), "bob@acme.test")).isNotBlank();
+      var shown = shares.list().stream().filter(s -> s.id().equals(root.id())).findFirst().orElseThrow();
+      assertThat(shown.participants()).contains(new Distribution.Participant("bob@acme.test", "client"));
+      assertThat(shown.revision()).isOne();
+    }
+  }
+
+  @Test
+  void adoptsAnExistingAdminShareAtItsFirstConfirmedRoleChange() throws Exception {
+    try (var world = new TeamWorld(); var alice = world.start("assignment-adoption"); var bob = world.start("assignment-adoptee")) {
+      world.signIn(alice, "alice");
+      world.signIn(bob, "bob");
+      alice.bean(OrgLogs.class).sync(world.org);
+      TeamFixtures.endpoint(alice, "local-data", "dev-db");
+      var shares = alice.bean(Shares.class);
+      var legacy = shares.create("local-data", world.org, null, "Development", "remote",
+          List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("dev-db", "sql_query", "READ_ONLY")),
+          "anytime", "confirm", "host", null);
+      assertThat(legacy.revision()).isZero();
+      assertThat(legacy.participants()).contains(new Distribution.Participant("alice@acme.test", "host"));
+      world.offerUpdateStatus = 403;
+      assertThatThrownBy(() -> shares.participant(legacy.id(), "bob@acme.test", "host", 0))
+          .isInstanceOf(com.gaterook.core.platform.ProblemException.class);
+      assertThat(shares.list().stream().filter(s -> s.id().equals(legacy.id())).findFirst().orElseThrow().revision()).isZero();
+      world.offerUpdateStatus = 503;
+      var queued = shares.participant(legacy.id(), "bob@acme.test", "host", 0);
+      assertThat(queued.deliveryPending()).isTrue();
+      world.offerUpdateStatus = 403;
+      org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+          alice.bean(com.gaterook.core.teams.internal.Revocations.class), "retry");
+      var refused = shares.list().stream().filter(s -> s.id().equals(legacy.id())).findFirst().orElseThrow();
+      assertThat(refused.deliveryRejected()).isTrue();
+      assertThat(refused.deliveryPending()).isFalse();
+      assertThat(refused.revision()).isZero();
+      world.offerUpdateStatus = 0;
+      var adopted = shares.participant(legacy.id(), "bob@acme.test", "host", 0);
+      assertThat(adopted.id()).isEqualTo(legacy.id());
+      assertThat(adopted.revision()).isOne();
+      assertThat(adopted.mode()).isEqualTo("copy");
+      assertThat(adopted.deliveryPending()).isFalse();
+      assertThat(adopted.participants()).contains(new Distribution.Participant("bob@acme.test", "host"));
+    }
+  }
+
+  @Test
+  void aSecondAdministratorCanDemoteButOnlyTheSourceConfirmsAPromotion() throws Exception {
+    try (var world = new TeamWorld(); var alice = world.start("assignment-owner"); var bob = world.start("assignment-admin-two")) {
+      world.signIn(alice, "alice");
+      world.signIn(bob, "bob");
+      alice.bean(OrgLogs.class).sync(world.org);
+      bob.bean(OrgLogs.class).sync(world.org);
+      TeamFixtures.endpoint(alice, "local-data", "dev-db");
+      var shares = alice.bean(Shares.class);
+      var root = shares.create("local-data", world.org, null, "Development", "remote", List.of(),
+          List.of(new Shares.Offered("dev-db", "sql_query", "READ_ONLY")), "anytime", "confirm", "host", null,
+          new Distribution.Audience("people", List.of(), List.of("bob@acme.test")),
+          List.of(new Distribution.Participant("alice@acme.test", "host"), new Distribution.Participant("bob@acme.test", "client")));
+      var author = alice.bean(ShareRoleRequests.class);
+      var other = bob.bean(ShareRoleRequests.class);
+      assertThat(other.describe(world.org, root.id()).ownedHere()).isFalse();
+      assertThatThrownBy(() -> other.submit(world.org, root.id(), "alice@acme.test", "client", 1)).hasMessageContaining("one host");
+      var proposal = other.submit(world.org, root.id(), "bob@acme.test", "host", 1);
+      assertThat(author.forOwner(world.org)).extracting(ShareRoleRequests.Request::id).contains(proposal.id());
+      assertThat(other.forOwner(world.org)).isEmpty();
+      author.decline(world.org, proposal.id());
+      assertThat(author.forOwner(world.org)).isEmpty();
+      proposal = other.submit(world.org, root.id(), "bob@acme.test", "host", 1);
+      assertThat(author.approve(world.org, proposal.id()).revision()).isEqualTo(2);
+      var demotion = other.submit(world.org, root.id(), "bob@acme.test", "client", 2);
+      var real = world.roleRequests.get(demotion.id());
+      var altered = real.deepCopy().put("address", "alice@acme.test");
+      world.roleRequests.put(demotion.id(), altered);
+      assertThat(author.list(world.org)).isEmpty();
+      world.roleRequests.put(demotion.id(), real);
+      org.springframework.test.util.ReflectionTestUtils.invokeMethod(author, "reconcile");
+      assertThat(shares.list().stream().filter(s -> root.id().equals(s.id())).findFirst().orElseThrow().participants())
+          .contains(new Distribution.Participant("bob@acme.test", "client"));
+      assertThat(author.forOwner(world.org)).isEmpty();
+    }
+  }
+
+  @Test
+  void aSignedDemotionStopsTheDelegatedComputerWhileTheSourceIsOffline() throws Exception {
+    var air = new FakeDesktop.Air();
+    try (var world = new TeamWorld(); var source = world.start("offline-role-source");
+        var host = world.start("offline-role-host"); var admin = world.start("offline-role-admin");
+        var a = new FakeDesktop(source, air, 'A'); var b = new FakeDesktop(host, air, 'B')) {
+      a.attached(source);
+      b.attached(host);
+      world.signIn(source, "alice");
+      world.signIn(host, "bob");
+      world.signIn(admin, "carol");
+      world.makeClient("bob");
+      for (var home : List.of(source, host, admin)) home.bean(OrgLogs.class).sync(world.org);
+      TeamFixtures.endpoint(source, "local-data", "dev-db");
+      var shares = source.bean(Shares.class);
+      var root = shares.create("local-data", world.org, null, "Development", "remote", List.of(),
+          List.of(new Shares.Offered("dev-db", "sql_query", "READ_ONLY")), "anytime", "confirm", "host", null,
+          new Distribution.Audience("people", List.of(), List.of("bob@acme.test", "carol@acme.test")),
+          List.of(new Distribution.Participant("alice@acme.test", "host"), new Distribution.Participant("bob@acme.test", "host"),
+              new Distribution.Participant("carol@acme.test", "client")));
+      var grant = TeamFixtures.approve(source, root.id(), TeamFixtures.accept(world, host, "bob"));
+      var received = host.bean(ReceivedShares.class);
+      TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id()) && r.copy() != null),
+          "the sealed host copy");
+      source.bean(ShareRoleRequests.class).destroy();
+      var adminRoles = admin.bean(ShareRoleRequests.class);
+      var change = adminRoles.submit(world.org, root.id(), "bob@acme.test", "client", 1);
+      var row = world.roleRequests.get(change.id());
+      var hostRoles = host.bean(ShareRoleRequests.class);
+      org.springframework.test.util.ReflectionTestUtils.invokeMethod(hostRoles, "receivedDemotion", world.org,
+          row.deepCopy().put("id", "different-signature-id"));
+      assertThat(host.bean(ShareStore.class).grant(grant.id()).orElseThrow().state()).isEqualTo("live");
+      org.springframework.test.util.ReflectionTestUtils.invokeMethod(hostRoles, "reconcile");
+      assertThat(host.bean(ShareStore.class).grant(grant.id()).orElseThrow().state()).isEqualTo("revoked");
+      assertThat(shares.list().stream().filter(s -> s.id().equals(root.id())).findFirst().orElseThrow().revision()).isOne();
+    }
+  }
+
+  @Test
+  void anAssignedHostServesExactlyItsCopyWithoutAnOrganizationHostRole() throws Exception {
+    FakeDesktop.Air air = new FakeDesktop.Air();
+    try (var world = new TeamWorld(); var alice = world.start("assignment-admin");
+        var bob = world.start("assignment-host"); var carol = world.start("assignment-client");
+        var a = new FakeDesktop(alice, air, 'A'); var b = new FakeDesktop(bob, air, 'B');
+        var c = new FakeDesktop(carol, air, 'C')) {
+      a.attached(alice);
+      b.attached(bob);
+      c.attached(carol);
+      world.signIn(alice, "alice");
+      world.signIn(bob, "bob");
+      world.signIn(carol, "carol");
+      world.makeClient("bob");
+      world.makeClient("carol");
+      for (var home : List.of(alice, bob, carol)) home.bean(OrgLogs.class).sync(world.org);
+      var shares = alice.bean(Shares.class);
+      TeamFixtures.endpoint(alice, "shared-data", "dev-db");
+      var audience = new Distribution.Audience("people", List.of(), List.of("bob@acme.test", "carol@acme.test"));
+      var participants = List.of(new Distribution.Participant("alice@acme.test", "client"),
+          new Distribution.Participant("bob@acme.test", "host"), new Distribution.Participant("carol@acme.test", "client"));
+      var root = shares.create("shared-data", world.org, null, "Development", "remote", List.of(),
+          List.of(new Shares.Offered("dev-db", "sql_query", "READ_ONLY")), "anytime", "confirm", "host", null,
+          audience, participants);
+      assertThat(root.mode()).isEqualTo("copy");
+      assertThat(root.revision()).isEqualTo(1);
+      assertThat(world.invitations.values()).allSatisfy(i -> assertThat(i.path("address").asString()).isEqualTo("bob@acme.test"));
+      String request = TeamFixtures.accept(world, bob, "bob");
+      var grant = TeamFixtures.approve(alice, root.id(), request);
+      var received = bob.bean(ReceivedShares.class);
+      TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id())
+          && (r.copy() != null && r.copy().endpoint() != null || "ready".equals(r.state()))), "the copy to arrive");
+      var local = received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst().orElseThrow();
+      if (local.copy().endpoint() == null) {
+        var preview = received.copyPreview(grant.id());
+        received.addCopy(grant.id(), "assigned-data", preview.path("version").asLong(), preview.path("hash").asString());
+      }
+      var held = bob.bean(ShareStore.class).grant(grant.id()).orElseThrow();
+      var plan = bob.bean(ReceivedGrants.class).distribution(held);
+      String endpoint = received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst().orElseThrow().copy().endpoint();
+      var child = bob.bean(Shares.class).publishAssignedRoute(endpoint, world.org, root.id(), grant.id(), plan, held.expiresAt());
+      assertThat(child.root()).isEqualTo(root.id());
+      assertThat(child.mode()).isEqualTo("remote");
+      assertThat(child.tools()).isPositive();
+      var carolsRequest = TeamFixtures.accept(world, carol, "carol");
+      var remote = TeamFixtures.approve(bob, child.id(), carolsRequest);
+      TestCore.await(() -> carol.bean(ReceivedGrants.class).usable(remote.id()).isPresent(), "the delegated remote grant");
+      TeamFixtures.emptyEndpoint(carol, "caller");
+      assertThat(carol.bean(ReceivedShares.class).use(remote.id(), "caller", "dev_").tools()).isPositive();
+      String connection = bob.bean(EndpointSnapshotService.class).bySlug(endpoint).orElseThrow().connections().getFirst().config().name();
+      String tool = carol.bean(EndpointSnapshotService.class).bySlug("caller").orElseThrow().pairs().stream()
+          .map(p -> p.tool().name()).filter(n -> n.endsWith("sql_query")).findFirst().orElseThrow();
+      var result = carol.bean(PlaygroundService.class).call("caller", tool,
+          TeamsJson.object().put("host_connection", connection).put("sql", "select 1"), PlaygroundService.LEGACY);
+      assertThat(result.isError()).as(result.text()).isFalse();
+      assertThat(carol.jdbc().queryForObject("select count(*) from team_copy", Integer.class)).isZero();
+      var sourceStore = alice.bean(ShareStore.class);
+      var lease = alice.bean(com.gaterook.core.teams.internal.CopyLeases.class);
+      var sourceGrant = sourceStore.grant(grant.id()).orElseThrow();
+      var sourceShare = sourceStore.share(root.id()).orElseThrow();
+      TestCore.await(() -> sourceStore.grant(grant.id()).orElseThrow().deliveredVersion() != null, "the host's delivery receipt");
+      assertThat(lease.issue(sourceShare, sourceGrant)).isTrue();
+      TeamFixtures.mode(alice, "shared-data", "dev-db", "sql_query", com.gaterook.connector.api.ToolDefinition.Mode.OFF);
+      assertThat(lease.issue(sourceShare, sourceGrant)).as("a removed tool cannot renew an old credential package").isFalse();
+      TeamFixtures.mode(alice, "shared-data", "dev-db", "sql_query", com.gaterook.connector.api.ToolDefinition.Mode.READ_ONLY);
+      assertThatThrownBy(() -> shares.participant(root.id(), "bob@acme.test", "client", 1))
+          .hasMessageContaining("at least one host");
+      var revised = shares.participant(root.id(), "alice@acme.test", "host", 1);
+      assertThat(revised.revision()).isEqualTo(2);
+      assertThatThrownBy(() -> shares.participant(root.id(), "bob@acme.test", "client", 1)).hasMessageContaining("latest");
+      assertThat(shares.list().stream().filter(s -> s.id().equals(root.id())).findFirst().orElseThrow().grants())
+          .noneMatch(g -> "live".equals(g.state()));
+    }
+  }
+}

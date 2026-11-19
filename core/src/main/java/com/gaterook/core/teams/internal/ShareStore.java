@@ -124,7 +124,8 @@ public class ShareStore {
     if ("source".equals(g.role())) {
       String device = devices.stored().map(d -> d.key().id()).orElse(null);
       return device != null && share(g.shareId()).filter(s -> "active".equals(s.state())
-          && now.isBefore(s.expiresAt()) && device.equals(offeredBy(s))).isPresent();
+          && now.isBefore(s.expiresAt()) && device.equals(offeredBy(s))
+          && java.util.Objects.equals(ShareAssignments.offer(s), ShareAssignments.grant(g))).isPresent();
     }
     return true;
   }
@@ -226,6 +227,7 @@ public class ShareStore {
     }
     f.put("pairs", s.pairs());
     f.put("offerJws", s.offerJws());
+    if (s.lastPromotions() != null) f.put("lastPromotions", s.lastPromotions());
     f.put("shareVersion", s.shareVersion());
     f.put("catalogHash", s.catalogHash());
     f.put("state", s.state());
@@ -273,6 +275,7 @@ public class ShareStore {
     if (g.deliveredVersion() != null) {
       f.put("deliveredVersion", g.deliveredVersion());
     }
+    if (g.archiveDeliveredVersion() != null) f.put("archiveDeliveredVersion", g.archiveDeliveredVersion());
     return f;
   }
 }

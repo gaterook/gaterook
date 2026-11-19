@@ -28,8 +28,12 @@ public class Hosts {
   private final TeamAccounts accounts;
   private final TeamPins pins;
   private final Clock clock;
+  private final AssignedAuthorities authorities;
+  private final ShareStore store;
 
-  public Hosts(OrgLogs logs, TeamAccounts accounts, TeamPins pins, Clock clock) {
+  public Hosts(OrgLogs logs, TeamAccounts accounts, TeamPins pins, Clock clock, AssignedAuthorities authorities, ShareStore store) {
+    this.authorities = authorities;
+    this.store = store;
     this.logs = logs;
     this.accounts = accounts;
     this.pins = pins;
@@ -68,6 +72,26 @@ public class Hosts {
 
   /** {@link #verdict} for the recipient of a copy grant this home is the source of, from its pin. */
   public Verdict ofGrant(com.gaterook.core.teams.internal.persistence.TeamGrantEntity grant, boolean fresh) {
+    var assignment = ShareAssignments.grant(grant);
+    if (assignment != null) {
+      if (fresh) logs.refresh(grant.orgId(), java.time.Duration.ofSeconds(5));
+      var state = logs.trusted(grant.orgId()).orElse(null);
+      if (state == null) return Verdict.UNKNOWN;
+      var approval = ShareAssignments.payload(grant.approvalJws());
+      if (approval.path("terms").has("hostAuthority")) {
+        return pins.key(grant.counterpartDevice()).isPresent() && store.share(grant.shareId()).flatMap(s -> authorities.sending(s, grant)).isPresent()
+            ? Verdict.HOST : Verdict.NOT_HOST;
+      }
+      var who = approval.path("recipient");
+      var member = state.members().get(grant.counterpartAccount());
+      return member != null && !state.deleted() && state.attested(grant.counterpartDevice(), clock.instant())
+          .filter(attested -> grant.counterpartAccount().equals(attested.account())).isPresent()
+          && assignment.assigned(member.address(), "host") && AssignedAuthorities.hostAddress(state, assignment, member.address())
+          && assignment.roster(state, accounts.current().map(TeamAccounts.Account::email).orElse(""), clock.instant()).containsKey(member.address())
+          && grant.counterpartAccount().equals(who.path("account").asString(""))
+          && grant.counterpartDevice().equals(who.path("device").asString(""))
+          && pins.key(grant.counterpartDevice()).isPresent() ? Verdict.HOST : Verdict.NOT_HOST;
+    }
     return pins.key(grant.counterpartDevice()).map(k -> verdict(grant.orgId(), CopyLeases.team(grant),
         grant.counterpartAccount(), grant.counterpartDevice(), k, fresh)).orElse(Verdict.NOT_HOST);
   }

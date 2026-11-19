@@ -68,6 +68,7 @@ final class PeerEndpointConnector implements Connector {
 
   private final RemoteSessions sessions;
   private final String grantId;
+  private final boolean assigned;
   private final String host;
   private final String title;
   private final String prefix;
@@ -82,6 +83,7 @@ final class PeerEndpointConnector implements Connector {
       PeerCatalogs.Catalog catalog, RemoteSessions sessions, Function<String, Optional<String>> reserved) {
     this.sessions = sessions;
     this.grantId = grant.id();
+    this.assigned = ShareAssignments.grant(grant) != null;
     this.host = clean(RemoteSessions.who(grant), 254, false);
     this.title = clean(grant.title(), 80, false);
     this.prefix = cfg.string("/toolPrefix");
@@ -171,6 +173,7 @@ final class PeerEndpointConnector implements Connector {
     request.set("arguments", forHost(e, call.arguments()));
     String text = request.toPrettyString();
     ObjectNode payload = JsonNodeFactory.instance.objectNode();
+    payload.put("grant", grantId);
     payload.put("tool", call.tool());
     payload.put("original", e.tool().name());
     payload.set("arguments", call.arguments() == null ? JsonNodeFactory.instance.objectNode()
@@ -229,8 +232,14 @@ final class PeerEndpointConnector implements Connector {
     }
     ObjectNode arguments = call.arguments() == null ? JsonNodeFactory.instance.objectNode() : call.arguments();
     Optional<JsonNode> approved = ctx.approvedPayload();
+    if (assigned && ctx.approvalId().isPresent() && approved.isEmpty()) {
+      throw ConnectorException.denied("This approval does not identify the host of this share. Ask again.");
+    }
     if (approved.isPresent()) {
       JsonNode p = approved.get();
+      if ((assigned || p.has("grant")) && !grantId.equals(p.path("grant").asString(""))) {
+        throw ConnectorException.denied("This share now uses a different host. Ask again before running the call.");
+      }
       if (!tool.definitionHash().equals(p.path("definitionHash").asString("")) || !call.tool().equals(p.path("tool")
           .asString("")) || !(tool.recipientApproves() ? "recipient" : "host").equals(p.path("approves").asString(""))) {
         throw ConnectorException.denied(host + " changed " + tool.name() + " after the call was approved, so the "

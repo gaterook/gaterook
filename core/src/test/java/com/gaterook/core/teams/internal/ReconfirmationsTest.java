@@ -105,10 +105,12 @@ class ReconfirmationsTest {
 
   private static Reconfirmations reconfirmations(TeamAccounts accounts, TeamPins pins) {
     OrgLogs logs = mock(OrgLogs.class);
-    when(logs.policy("og_acme", null)).thenReturn(java.util.Map.of(
+    var policy = java.util.Map.<String, tools.jackson.databind.JsonNode>of(
         "reconfirm.days.prod", com.gaterook.teams.protocol.TeamsJson.MAPPER.valueToTree(7),
         "reconfirm.days.stage", com.gaterook.teams.protocol.TeamsJson.MAPPER.valueToTree(30),
-        "reconfirm.days.dev", com.gaterook.teams.protocol.TeamsJson.MAPPER.valueToTree(30)));
+        "reconfirm.days.dev", com.gaterook.teams.protocol.TeamsJson.MAPPER.valueToTree(30));
+    when(logs.policy("og_acme", null)).thenReturn(policy);
+    when(logs.policy(any(TeamGrantEntity.class))).thenReturn(policy);
     return new Reconfirmations(accounts, pins, mock(ShareStore.class), mock(ReceivedStore.class),
         mock(ReceivedGrants.class), mock(RemoteSessions.class), Clock.fixed(NOW, ZoneOffset.UTC), logs);
   }

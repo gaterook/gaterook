@@ -76,6 +76,9 @@ public class TeamRequestEntity {
   @Column(name = "offer_hash", length = 43, nullable = false, updatable = false)
   private String offerHash;
 
+  @Column(name = "distribution_hash", length = 43, updatable = false)
+  private String distributionHash;
+
   @Column(name = "request_jws", length = 16384, nullable = false, updatable = false)
   private String requestJws;
 
@@ -146,6 +149,8 @@ public class TeamRequestEntity {
   public boolean external() { return external; }
   public String deviceId() { return deviceId; }
   public String offerHash() { return offerHash; }
+  public String distributionHash() { return distributionHash; }
+  public void distributionHash(String hash) { this.distributionHash = hash; }
   public String requestJws() { return requestJws; }
   public String state() { return state; }
   public String grantId() { return grantId; }

@@ -68,6 +68,8 @@ public class CopyTransfers implements DisposableBean {
   private final ShareStore store;
   private final TeamPins pins;
   private final CopyPackages packages;
+  private final AssignedAuthorities authorities;
+  private final HostArchives archives;
   private final CopyStore copies;
   private final ReceivedGrants grants;
   private final TrustedTime time;
@@ -99,7 +101,9 @@ public class CopyTransfers implements DisposableBean {
 
   public CopyTransfers(TeamAccounts accounts, ShareStore store, TeamPins pins, CopyPackages packages,
       CopyStore copies, ReceivedGrants grants, TrustedTime time, Reconfirmations reconfirmations, Hosts hosts,
-      OrgLogs logs, Clock clock) {
+      OrgLogs logs, AssignedAuthorities authorities, HostArchives archives, Clock clock) {
+    this.authorities = authorities;
+    this.archives = archives;
     this.hosts = hosts;
     this.logs = logs;
     this.reconfirmations = reconfirmations;
@@ -162,8 +166,25 @@ public class CopyTransfers implements DisposableBean {
 
   /** Whether the recipient of {@code g} still waits for the share's current package. */
   public boolean undelivered(TeamGrantEntity g) {
-    return "copy".equals(g.mode()) && "source".equals(g.role()) && store.share(g.shareId())
-        .filter(s -> g.deliveredVersion() == null || g.deliveredVersion() < s.shareVersion()).isPresent();
+    return needsDelivery(g, false);
+  }
+
+  private boolean needsDelivery(TeamGrantEntity g, boolean includeArchiveProof) {
+    if (!"copy".equals(g.mode()) || !"source".equals(g.role())) return false;
+    return store.share(g.shareId()).filter(s -> {
+      var body = ShareAssignments.payload(s.offerJws());
+      long version;
+      if (body.path("hostAuthority").path("donorGrant").isString()) {
+        version = authorities.sending(s, g).flatMap(a -> copies.copy(a.donorGrant()))
+            .filter(c -> !c.suspended() && java.util.Objects.equals(c.appliedVersion(), c.shareVersion()))
+            .map(c -> c.shareVersion()).orElse(0L);
+      } else {
+        version = packages.ownerVersion(s);
+      }
+      boolean unconfirmed = includeArchiveProof && body.has("distribution") && !"prod".equals(s.env())
+          && (g.archiveDeliveredVersion() == null || g.archiveDeliveredVersion() < version);
+      return version > 0 && (g.deliveredVersion() == null || g.deliveredVersion() < version || unconfirmed);
+    }).isPresent();
   }
 
   /** When the next delivery of {@code grantId} is tried, while it waits for one. */
@@ -176,18 +197,20 @@ public class CopyTransfers implements DisposableBean {
         && store.usable(x)).orElse(null);
     TeamShareEntity share = g == null ? null : store.share(g.shareId()).orElse(null);
     Carrier c = carrier;
-    if (g == null || share == null || c == null || !accounts.mayServe() || !undelivered(g)) {
+    if (g == null || share == null || c == null || !accounts.mayServe() || !needsDelivery(g, true)) {
       return;
     }
     // A recipient who has to confirm who they are again gets no package, and so no rotated credential (§4): it goes
     // out once a newer confirmation verifies.
-    if (!logs.sharingAllowed(g.orgId(), share.teamId(), "copy", g.env(), g.external())
+    if (!logs.sharingAllowed(share, g.external())
         || !reconfirmations.current(g, true)) {
       return;
     }
     // Credentials go only to a host of the share's team or organization (§6), as this home verifies it now. One who
     // isn't one is tried again in half an hour; while the service can't be read, sooner.
-    if (!hosts.adminHere(g.orgId())) {
+    boolean delegated = ShareAssignments.payload(share.offerJws()).has("hostAuthority");
+    var authority = delegated ? authorities.sending(share, g).orElse(null) : null;
+    if (delegated ? authority == null : !hosts.adminHere(g.orgId())) {
       // Only an admin gives a copy: one who no longer is one by this home's history delivers no package.
       retryLater(g.id(), LONGEST_RETRY);
       return;
@@ -200,7 +223,15 @@ public class CopyTransfers implements DisposableBean {
     PeerSession session = null;
     CopyPackages.Built built = null;
     try {
-      built = packages.build(share, g);
+      if (authority == null || authority.donorGrant() == null) {
+        built = packages.build(share, g);
+      } else {
+        var row = copies.copy(authority.donorGrant()).filter(r -> !r.suspended()
+            && java.util.Objects.equals(r.appliedVersion(), r.shareVersion())).orElseThrow();
+        byte[] original = copies.open(row);
+        try { built = packages.forward(share, g, authority, row.shareVersion(), original); }
+        finally { Arrays.fill(original, (byte) 0); }
+      }
       PeerCarrier.Channel channel = c.openTransfer(g, OPENING);
       session = PeerSession.initiate(logs.showing(new Gsp.Params(accounts.key(), null, channel.session(), g.id(),
           Gsp.Purpose.TRANSFER, g.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
@@ -222,8 +253,10 @@ public class CopyTransfers implements DisposableBean {
       }
       stillServed(g);
       int parts = (built.bytes().length + PART - 1) / PART;
-      JsonNode answer = session.request(TeamsJson.object().put("type", "package.begin")
-          .put("statement", built.statement().jws()).put("parts", parts), ANSWER);
+      ObjectNode begin = TeamsJson.object().put("type", "package.begin").put("statement", built.statement().jws())
+          .put("parts", parts);
+      if (built.archive() != null) begin.set("archive", built.archive().json());
+      JsonNode answer = session.request(begin, ANSWER);
       if (!answer.has("receipt")) {
         refusedOrFailed(answer);
         for (int i = 0; i < parts; i++) {
@@ -237,20 +270,28 @@ public class CopyTransfers implements DisposableBean {
         answer = session.request(TeamsJson.object().put("type", "package.end"), ANSWER);
       }
       Statements.Statement receipt = receipt(g, answer.path("receipt").asString(""), built);
+      String directory = directoryReceipt(g, built, receipt, answer);
       String result = receipt.payload().path("result").asString("");
       if ("received".equals(result)) {
-        TeamGrantEntity fresh = store.grant(g.id()).orElse(g);
+        TeamGrantEntity fresh = store.grant(g.id()).orElse(null);
+        if (fresh == null || !store.usable(fresh)) return;
         fresh.delivered(built.version());
+        if (built.archive() != null && directory != null) fresh.archiveDelivered(built.version());
         store.save(fresh);
-        nextTry.remove(g.id());
-        waited.remove(g.id());
+        if (built.archive() != null && directory == null) {
+          // The legacy recipient can use the copy. Retry the private manifest after it upgrades.
+          retryLater(g.id(), LONGEST_RETRY);
+        } else {
+          nextTry.remove(g.id());
+          waited.remove(g.id());
+        }
       } else {
         // The recipient's GateRook refused this package: it isn't sent again until the share's version rises.
         log.warn("The recipient of grant {} refused version {} of its package: {}", g.id(), built.version(), result);
         retryLater(g.id(), LONGEST_RETRY);
       }
       try {
-        accounts.call("POST", "/v1/receipts", TeamsJson.object().put("receipt", receipt.jws()));
+        if (directory != null) accounts.call("POST", "/v1/receipts", TeamsJson.object().put("receipt", directory));
       } catch (RuntimeException e) {
         log.debug("The receipt of grant {} wasn't passed on: {}", g.id(), e.toString());
       }
@@ -275,10 +316,31 @@ public class CopyTransfers implements DisposableBean {
     if (store.grant(g.id()).filter(store::usable).isEmpty() || !accounts.mayServe()) {
       throw new IllegalStateException("The grant ended while its package was sent");
     }
-    if (!logs.sharingAllowed(g.orgId(), CopyLeases.team(g), "copy", g.env(), g.external())
+    var share = store.share(g.shareId()).orElseThrow();
+    if (ShareAssignments.payload(share.offerJws()).has("hostAuthority") ? authorities.sending(share, g).isEmpty()
+        : !hosts.adminHere(g.orgId()) || hosts.ofGrant(g, false) != Hosts.Verdict.HOST) {
+      throw new IllegalStateException("The current company history no longer authorizes this host transfer");
+    }
+    if (!OrgPolicies.permits(logs.policy(g), "copy", g.env(), g.external())
         || !reconfirmations.current(g, false)) {
       throw new IllegalStateException("The recipient has to confirm who they are again");
     }
+  }
+
+  /** The version receipt the directory may see. An unupgraded recipient acknowledges the private bytes only. */
+  private String directoryReceipt(TeamGrantEntity g, CopyPackages.Built built, Statements.Statement peer, JsonNode answer) {
+    if (built.archive() == null) return peer.jws();
+    String directory = answer.path("deliveryReceipt").asString(null);
+    if (directory == null) return null;
+    var redacted = Statements.verify(directory, Statements.Type.RECEIPT,
+        id -> id.equals(g.counterpartDevice()) ? pins.key(id).orElse(null) : null,
+        Set.of("refers", "grant", "device", "result", "version"), clock.instant());
+    for (String field : List.of("refers", "grant", "device", "result", "version")) {
+      if (!peer.payload().path(field).equals(redacted.payload().path(field))) throw new IllegalStateException("Mismatched delivery receipt");
+    }
+    if (!g.orgId().equals(redacted.org()) || !java.util.Objects.equals(grants.team(g), redacted.team()))
+      throw new IllegalStateException("Mismatched delivery receipt context");
+    return directory;
   }
 
   /** An answer that is neither a go-ahead nor a receipt ends the delivery. */
@@ -342,7 +404,7 @@ public class CopyTransfers implements DisposableBean {
       }
       Instant now = clock.instant();
       for (TeamGrantEntity g : store.grants("source")) {
-        if (!"copy".equals(g.mode()) || !store.usable(g) || !undelivered(g)) {
+        if (!"copy".equals(g.mode()) || !store.usable(g) || !needsDelivery(g, true)) {
           continue;
         }
         Instant at = nextTry.get(g.id());
@@ -406,7 +468,14 @@ public class CopyTransfers implements DisposableBean {
     // A package comes only from a source that is an admin by this home's verified history: only an admin gives a copy.
     return store.grant(grantId).filter(g -> "recipient".equals(g.role()) && "copy".equals(g.mode())
         && "live".equals(g.state()) && clock.instant().isBefore(g.expiresAt())
-        && device.equals(grants.recipientDevice(g)) && hosts.admin(g.orgId(), g.counterpartAccount()));
+        && device.equals(grants.recipientDevice(g)) && authorizedSource(g));
+  }
+
+  boolean authorizedSource(TeamGrantEntity g) {
+    var terms = ShareAssignments.payload(g.approvalJws()).path("terms");
+    if (terms.has("hostAuthority")) return authorities.receiving(g).isPresent();
+    if (terms.has("distribution") && !"prod".equals(g.env())) return authorities.origin(g).isPresent();
+    return hosts.admin(g.orgId(), g.counterpartAccount());
   }
 
   /** What one transfer session brings: the statement first, then every part in order, then the end. */
@@ -414,6 +483,7 @@ public class CopyTransfers implements DisposableBean {
     private final String grantId;
     private final long startedNanos = System.nanoTime();
     private Statements.Statement statement;
+    private HostArchives.Proof archive;
     private ByteArrayOutputStream bytes;
     private int parts;
     private int next;
@@ -472,6 +542,10 @@ public class CopyTransfers implements DisposableBean {
       if (!java.util.Objects.equals(s.team(), grants.team(g))) {
         throw new ProtocolException("wrong-context", "The package is for another team");
       }
+      archive = message.has("archive") ? HostArchives.Proof.parse(message.get("archive")) : null;
+      if (archive == null && ShareAssignments.payload(g.approvalJws()).path("terms").has("hostAuthority")) {
+        throw new ProtocolException("missing-archive", "A delegated host must present the original owner's archive");
+      }
       long version = s.payload().path("version").asLong();
       long size = s.payload().path("size").asLong();
       int expected = (int) ((size + PART - 1) / PART);
@@ -487,9 +561,12 @@ public class CopyTransfers implements DisposableBean {
           // One version, one package: what the person may be reviewing doesn't change under them.
           throw new ProtocolException("stale", "This computer holds other bytes of this version");
         }
+        byte[] existing = copies.open(held.get());
+        try { verifyArchive(g, version, CopyPackages.content(existing), () -> {}); }
+        finally { Arrays.fill(existing, (byte) 0); }
         // Already here: the receipt again, for the statement just sent, nothing sent.
         done = true;
-        return TeamsJson.object().put("receipt", receipt(g, "received", s.id(), version, held.get().hash()));
+        return acknowledged(g, s.id(), version, held.get().hash());
       }
       statement = s;
       parts = expected;
@@ -522,10 +599,11 @@ public class CopyTransfers implements DisposableBean {
       bytes = null;
       CopyPackages.Verified v = packages.verify(g, statement, all);
       Instant at = clock.instant().truncatedTo(ChronoUnit.SECONDS);
-      copies.store(g.id(), v.version(), all, statement.jws(), at);
-      Arrays.fill(all, (byte) 0);
+      try {
+        verifyArchive(g, v.version(), v.content(), () -> copies.store(g.id(), v.version(), all, statement.jws(), at));
+      } finally { Arrays.fill(all, (byte) 0); }
       time.observe(statement.issuedAt());
-      String receipt = receipt(g, "received", statement.id(), v.version(), v.hash());
+      ObjectNode answer = acknowledged(g, statement.id(), v.version(), v.hash());
       onReceived.forEach(l -> {
         try {
           l.accept(g.id());
@@ -533,16 +611,36 @@ public class CopyTransfers implements DisposableBean {
           log.warn("A package of grant {} was stored, but not looked at: {}", g.id(), e.toString());
         }
       });
-      return TeamsJson.object().put("receipt", receipt);
+      return answer;
+    }
+
+    private void verifyArchive(TeamGrantEntity g, long version, JsonNode content, Runnable save) {
+      boolean delegated = ShareAssignments.payload(g.approvalJws()).path("terms").has("hostAuthority");
+      var authority = delegated ? authorities.receiving(g) : authorities.origin(g);
+      if (authority.isPresent()) {
+        var a = authority.get();
+        archives.accept(new HostArchives.Context(g.orgId(), grants.team(g), a.root(), a.ownerDevice(), a.ownerKey(),
+            a.env(), a.expiresAt()), archive, version, content, save);
+      } else {
+        if (delegated || archive != null) throw new ProtocolException("wrong-context", "No host archive is authorized for this grant");
+        save.run();
+      }
     }
 
     /**
      * The receipt of a package: it {@code refers} to the package's statement, the one this transfer brought, and
      * binds the grant, the version and the hash it took.
      */
+    private ObjectNode acknowledged(TeamGrantEntity grant, String refers, long version, String hash) {
+      var answer = TeamsJson.object().put("receipt", receipt(grant, "received", refers, version, hash));
+      if (archive != null) answer.put("deliveryReceipt", receipt(grant, "received", refers, version, null));
+      return answer;
+    }
+
     private String receipt(TeamGrantEntity g, String result, String refers, long version, String hash) {
       ObjectNode body = TeamsJson.object().put("refers", refers).put("grant", g.id()).put("result", result)
-          .put("device", accounts.key().id()).put("version", version).put("hash", hash);
+          .put("device", accounts.key().id()).put("version", version);
+      if (hash != null) body.put("hash", hash);
       return Statements.sign(accounts.key(), Statements.Type.RECEIPT, g.orgId(), grants.team(g), body,
           clock.instant().truncatedTo(ChronoUnit.SECONDS), random).jws();
     }

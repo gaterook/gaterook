@@ -186,6 +186,11 @@ public class PolicyEngine {
     }
     narrow(schemas, sections, pair.endpointLimits());
     narrow(schemas, sections, pair.overrides());
+    var source = com.gaterook.core.connectors.TeamCopies.sourcePolicy(cfg);
+    if (source != null) {
+      narrow(schemas, sections, source.path("limits"));
+      narrow(schemas, sections, source.path("tools").path(pair.toolKey()));
+    }
     return sections;
   }
 

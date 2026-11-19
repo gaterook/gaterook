@@ -57,9 +57,39 @@ public class Revocations implements DisposableBean {
     }
   }
 
+  /** Persists a new signed offer and its local access changes together; replays the update after a disconnect. */
+  public synchronized void replaceOffer(TeamShareEntity share, Statements.Statement statement, Runnable afterStore) {
+    // A definitive server refusal leaves the prior assignment in effect. If the outcome is unknown, persist the
+    // change with its outbox entry: old grants close locally and the exact same signed statement is safe to replay.
+    boolean queued = pending(share.id());
+    if (!queued) {
+      try {
+        accounts.call("PUT", "/v1/shares/" + share.id() + "/offer", TeamsJson.object().put("offer", statement.jws()));
+      } catch (TeamServiceClient.Failure failure) {
+        if (permanent(failure)) throw failure;
+        queued = true;
+      }
+    }
+    boolean needsDelivery = queued;
+    writes.run(() -> {
+      store.save(share);
+      jdbc.update("DELETE FROM team_pending_statement WHERE share_id = ? AND kind = 'OFFER_REJECTED'", share.id());
+      afterStore.run();
+      if (needsDelivery) {
+        jdbc.update("INSERT INTO team_pending_statement(id, device, share_id, kind, statement) VALUES (?, ?, ?, ?, ?)",
+            statement.id(), statement.signer(), share.id(), "OFFER_UPDATE", statement.jws());
+      }
+    });
+  }
+
+  public boolean rejected(String share) {
+    return Boolean.TRUE.equals(jdbc.queryForObject(
+        "SELECT EXISTS(SELECT 1 FROM team_pending_statement WHERE share_id = ? AND kind = 'OFFER_REJECTED')", Boolean.class, share));
+  }
+
   public boolean pending(String share) {
     return Boolean.TRUE.equals(jdbc.queryForObject(
-        "SELECT EXISTS(SELECT 1 FROM team_pending_statement WHERE share_id = ?)", Boolean.class, share));
+        "SELECT EXISTS(SELECT 1 FROM team_pending_statement WHERE share_id = ? AND kind != 'OFFER_REJECTED')", Boolean.class, share));
   }
 
   public void tell(TeamShareEntity share, String grantId, String reason) {
@@ -71,7 +101,7 @@ public class Revocations implements DisposableBean {
     writes.run(() -> {
       end.run();
       if (grantId == null) {
-        jdbc.update("DELETE FROM team_pending_statement WHERE share_id = ? AND kind = 'OFFER'", share.id());
+        jdbc.update("DELETE FROM team_pending_statement WHERE share_id = ? AND kind IN ('OFFER', 'OFFER_UPDATE', 'OFFER_REJECTED')", share.id());
       }
       // After device removal this home can still enforce a local ending but has no authority to sign as that device.
       if (key.isEmpty()) return;
@@ -123,26 +153,68 @@ public class Revocations implements DisposableBean {
     }
   }
 
+  /** Restores the last offer the directory acknowledges, authenticated by the same originating device. */
+  private void rejectedUpdate(String id, String shareId) {
+    var listed = accounts.call("GET", "/v1/shares?role=source", null);
+    if (listed == null || !listed.isArray()) return;
+    for (var entry : listed) {
+      if (!shareId.equals(entry.path("id").asString(""))) continue;
+      var key = accounts.key();
+      var accepted = Statements.verify(entry.path("offer").asString(""), Statements.Type.OFFER,
+          d -> key.id().equals(d) ? key.publicKey() : null);
+      var body = accepted.payload();
+      writes.run(() -> {
+        var row = store.share(shareId).orElseThrow();
+        if (!key.id().equals(store.offeredBy(row)) || !row.id().equals(body.path("share").asString(""))
+            || !row.orgId().equals(accepted.org()) || !java.util.Objects.equals(row.teamId(), accepted.team())
+            || !row.env().equals(body.path("env").asString("")) || !row.title().equals(body.path("title").asString(""))
+            || row.expiresAt().getEpochSecond() != body.path("expiresAt").asLong()) return;
+        var current = ShareAssignments.offer(row);
+        var restored = ShareAssignments.of(body);
+        if (current == null || restored != null && (!restored.root().equals(current.root())
+            || !java.util.Objects.equals(restored.parentGrant(), current.parentGrant()))) return;
+        row.offer(accepted.jws());
+        row.mode(body.path("mode").asString());
+        row.access(body.path("access").asString());
+        row.approvals(body.path("approvals").asString());
+        row.catalog(null, row.shareVersion() + 1);
+        store.save(row);
+        jdbc.update("UPDATE team_pending_statement SET kind = 'OFFER_REJECTED' WHERE id = ?", id);
+        jdbc.update("DELETE FROM team_pending_statement WHERE share_id = ? AND kind = 'OFFER_UPDATE'", shareId);
+      });
+      return;
+    }
+  }
+
   synchronized void retry() {
     try {
       if (!accounts.active()) return;
       String device = accounts.key().id();
-      var pending = jdbc.queryForList("SELECT id, share_id, kind, statement FROM team_pending_statement "
-          + "WHERE device = ? ORDER BY attempted, rowid LIMIT 128", device);
+      // A role change and a later edit of the same root must reach the service in revision order.
+      var pending = jdbc.queryForList("SELECT p.id, p.share_id, p.kind, p.statement FROM team_pending_statement p "
+          + "WHERE p.device = ? AND p.kind != 'OFFER_REJECTED' AND (p.kind != 'OFFER_UPDATE' OR NOT EXISTS "
+          + "(SELECT 1 FROM team_pending_statement older WHERE older.device = p.device AND older.share_id = p.share_id "
+          + "AND older.kind IN ('OFFER', 'OFFER_UPDATE') AND older.rowid < p.rowid)) ORDER BY p.attempted, p.rowid LIMIT 128", device);
       for (var row : pending) {
         String id = (String) row.get("id");
         String statement = (String) row.get("statement");
         boolean offer = "OFFER".equals(row.get("kind"));
         try {
           jdbc.update("UPDATE team_pending_statement SET attempted = ? WHERE id = ?", clock.millis(), id);
-          if (offer) {
+          if ("OFFER_UPDATE".equals(row.get("kind"))) {
+            accounts.call("PUT", "/v1/shares/" + row.get("share_id") + "/offer", TeamsJson.object().put("offer", statement));
+            delivered(id);
+          } else if (offer) {
             deliverOffer(id, (String) row.get("share_id"), statement);
           } else {
             accounts.call("POST", "/v1/revocations", TeamsJson.object().put("revocation", statement));
             delivered(id);
           }
         } catch (TeamServiceClient.Failure e) {
-          if (!offer && e.status() == 404) delivered(id);
+          if ("OFFER_UPDATE".equals(row.get("kind")) && permanent(e)) {
+            rejectedUpdate(id, (String) row.get("share_id"));
+          }
+          if ("REVOCATION".equals(row.get("kind")) && e.status() == 404) delivered(id);
         }
       }
     } catch (RuntimeException e) {

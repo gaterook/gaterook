@@ -159,7 +159,7 @@ export class App {
   protected readonly desktop = inject(DesktopBridge);
   protected readonly history = inject(NavigationHistory);
   protected readonly updates = inject(UpdatesStore);
-  private readonly teams = inject(TeamsStore);
+  protected readonly teams = inject(TeamsStore);
 
   protected readonly nav = NAV;
   protected readonly importTasks = computed(() => this.imports.tasks().map(task => {

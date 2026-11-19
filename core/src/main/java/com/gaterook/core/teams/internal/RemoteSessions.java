@@ -109,6 +109,7 @@ public class RemoteSessions implements DisposableBean {
   }
 
   private final Map<String, CatalogRefresh> catalogRefreshes = new ConcurrentHashMap<>();
+  private final List<Consumer<TeamGrantEntity>> offlineListeners = new CopyOnWriteArrayList<>();
   private final List<Consumer<TeamGrantEntity>> catalogListeners = new CopyOnWriteArrayList<>();
   private final List<Runnable> reconfirmationListeners = new CopyOnWriteArrayList<>();
   private volatile PeerCarrier carrier;
@@ -133,6 +134,11 @@ public class RemoteSessions implements DisposableBean {
   /** Who hears that the catalog of a grant changed (the connection that brings its tools). */
   public void onCatalogChanged(Consumer<TeamGrantEntity> listener) {
     catalogListeners.add(listener);
+  }
+
+  /** The host could not establish a session. No tool request has been sent on this attempt. */
+  void onOffline(Consumer<TeamGrantEntity> listener) {
+    offlineListeners.add(listener);
   }
 
   /** Who hears that a host asked this person to confirm who they are again. */
@@ -319,6 +325,7 @@ public class RemoteSessions implements DisposableBean {
           return new Opened(old, false, false);
         }
         e.failed = new Failed(ex, System.nanoTime(), callBy);
+        if ("host-offline".equals(ex.code())) offlineListeners.forEach(listener -> listener.accept(grant));
         throw ex;
       }
       PeerSession s = carried.session();

@@ -39,7 +39,8 @@ import tools.jackson.databind.JsonNode;
     Organizations.Proposal.class, Organizations.HistoryEntry.class, Organizations.Created.class,
     OrganizationsController.OrgChange.class, OrganizationsController.Pin.class,
     OrganizationsController.Acceptance.class, OrganizationsController.Role.class,
-    OrganizationsController.Name.class, OrganizationsController.Decision.class})
+    OrganizationsController.Name.class, OrganizationsController.Decision.class, Organizations.DirectoryShare.class,
+    Organizations.DirectorySource.class, Organizations.DirectoryRole.class, Organizations.DirectoryRecipient.class})
 class OrganizationsController {
 
   /** {@code admissionHosts}: {@code none} or {@code internal}. */
@@ -71,6 +72,11 @@ class OrganizationsController {
   @GetMapping("/api/orgs/{org}")
   Organizations.Org get(@PathVariable String org) {
     return orgs.get(org);
+  }
+
+  @GetMapping("/api/orgs/{org}/shares")
+  List<Organizations.DirectoryShare> shares(@PathVariable String org) {
+    return orgs.shareDirectory(org);
   }
 
   /** Who administers the organization and its company code, before this computer follows it. */

@@ -57,9 +57,11 @@ public class OrgEndings {
   private final ReceivedGrants received;
   private final TeamAccounts accounts;
   private final Clock clock;
+  private final AssignedAuthorities authorities;
 
   public OrgEndings(OrgLogs logs, ShareStore store, GrantEnds ends, Revocations revocations,
-      ReceivedGrants received, TeamAccounts accounts, Clock clock) {
+      ReceivedGrants received, TeamAccounts accounts, Clock clock, AssignedAuthorities authorities) {
+    this.authorities = authorities;
     this.logs = logs;
     this.store = store;
     this.ends = ends;
@@ -107,8 +109,39 @@ public class OrgEndings {
 
   private Ended why(TeamShareEntity share, TeamGrantEntity grant) {
     OrgState s = logs.trusted(share.orgId()).orElse(null);
-    return s == null ? null : why(s, share.teamId(), grant.mode(), grant.counterpartAccount(),
+    return s == null ? null : standing(s, share, grant);
+  }
+
+  private Ended standing(OrgState state, TeamShareEntity share, TeamGrantEntity grant) {
+    var plan = ShareAssignments.offer(share);
+    if (plan == null) return why(state, share.teamId(), grant.mode(), grant.counterpartAccount(),
         grant.counterpartDevice(), clock.instant());
+    String creator = plan.parentGrant() == null ? accounts.current().map(TeamAccounts.Account::email).orElse("")
+        : store.grant(plan.parentGrant()).map(TeamGrantEntity::counterpartEmail).orElse("");
+    var offer = ShareAssignments.payload(share.offerJws());
+    if (offer.has("hostAuthority")) {
+      Ended membership = why(state, null, "remote", grant.counterpartAccount(), grant.counterpartDevice(), clock.instant());
+      if (membership != null) return membership;
+      try {
+        var me = accounts.current().orElseThrow();
+        AssignedAuthorities.verify(state, plan, offer.get("hostAuthority"), share.orgId(), share.teamId(), share.env(),
+            share.mode(), me.accountKey(), me.deviceId(), grant.counterpartAccount(), grant.counterpartDevice(), grant.counterpartEmail(),
+            grant.expiresAt(), clock.instant());
+        return null;
+      } catch (RuntimeException denied) {
+        return Ended.HOST_ENDED;
+      }
+    }
+    return assigned(state, plan, grant.mode(), grant.counterpartAccount(), grant.counterpartDevice(), creator);
+  }
+
+  private Ended assigned(OrgState state, com.gaterook.teams.protocol.Distribution plan, String mode, String account,
+      String device, String creator) {
+    Ended membership = why(state, null, "remote", account, device, clock.instant());
+    if (membership != null) return membership;
+    String address = state.members().get(account).address();
+    if (!plan.roster(state, creator, clock.instant()).containsKey(address)) return Ended.TEAM_REMOVED;
+    return AssignedAuthorities.hostAddress(state, plan, address) == "copy".equals(mode) ? null : Ended.HOST_ENDED;
   }
 
   public boolean mayServe(TeamShareEntity share) {
@@ -119,6 +152,23 @@ public class OrgEndings {
     var owner = accounts.current().orElse(null);
     if (owner == null || state.deleted() || state.removed(owner.deviceId())
         || !owner.deviceId().equals(store.offeredBy(share))) return false;
+    var assignment = ShareAssignments.offer(share);
+    if (assignment != null) {
+      if (ShareAssignments.payload(share.offerJws()).has("hostAuthority")) return authorities.source(share);
+      if ("copy".equals(share.mode())) return assignment.root().equals(share.id()) && state.admin(owner.accountKey());
+      try {
+        ShareAssignments.authority(state, assignment, ShareAssignments.payload(share.offerJws()).path("parentApproval").asString(""),
+            share.orgId(), share.teamId(), owner.accountKey(), owner.deviceId(), share.expiresAt(), clock.instant());
+        if (assignment.parentGrant() != null) {
+          return store.grant(assignment.parentGrant()).filter(store::usable)
+              .filter(g -> g.leaseUntil() != null && clock.instant().isBefore(g.leaseUntil())).isPresent();
+        }
+        return share.id().equals(assignment.root()) || store.share(assignment.root()).filter(r -> "active".equals(r.state())
+            && assignment.equals(ShareAssignments.offer(r))).isPresent();
+      } catch (RuntimeException unavailable) {
+        return false;
+      }
+    }
     if (state.admin(owner.accountKey())) return true;
     return "remote".equals(share.mode()) && state.heldBy(owner.deviceId(), clock.instant())
         .filter(r -> r.serves(clock.instant()) && r.account().equals(owner.accountKey())
@@ -172,7 +222,7 @@ public class OrgEndings {
           ends.stop(share, g, "The organization's history stopped verifying on the computer that shares this");
           continue;
         }
-        Ended why = why(s, share.teamId(), g.mode(), g.counterpartAccount(), g.counterpartDevice(), now);
+        Ended why = standing(s, share, g);
         if (why == null && !mayServe(s, share)) {
           ends.stop(share, g, "This device is no longer allowed to serve the share");
           continue;
@@ -198,7 +248,25 @@ public class OrgEndings {
         continue;
       }
       // What this home was given goes when its own person left, or its own role ended.
-      Ended why = why(s, received.team(g), g.mode(), me, device, now);
+      var plan = ShareAssignments.grant(g);
+      String creator = g.counterpartEmail();
+      var terms = ShareAssignments.payload(g.approvalJws()).path("terms");
+      if (terms.has("hostAuthority")) {
+        if (!received.sourced(g)) received.end(g, Ended.HOST_ENDED.code());
+        continue;
+      }
+      if (plan != null && plan.parentGrant() != null) {
+        try {
+          var proof = ShareAssignments.payload(g.approvalJws()).path("terms").path("parentApproval").asString("");
+          creator = ShareAssignments.authority(s, plan, proof, g.orgId(), received.team(g), g.counterpartAccount(),
+              g.counterpartDevice(), g.expiresAt(), now);
+        } catch (RuntimeException denied) {
+          received.end(g, Ended.HOST_ENDED.code());
+          continue;
+        }
+      }
+      Ended why = plan == null ? why(s, received.team(g), g.mode(), me, device, now)
+          : assigned(s, plan, g.mode(), me, device, creator);
       if (why != null) {
         try {
           received.end(g, why.code());

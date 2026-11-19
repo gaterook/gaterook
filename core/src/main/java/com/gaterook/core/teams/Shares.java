@@ -18,6 +18,10 @@ import com.gaterook.core.teams.internal.PeerSessions;
 import com.gaterook.core.teams.internal.RestrictedEndpoints;
 import com.gaterook.core.teams.internal.Revocations;
 import com.gaterook.core.teams.internal.ShareStore;
+import com.gaterook.core.teams.internal.ShareAssignments;
+import com.gaterook.core.teams.internal.AssignedAuthorities;
+import com.gaterook.teams.protocol.Distribution;
+import com.gaterook.teams.protocol.OrgState;
 import com.gaterook.core.teams.internal.TeamAccounts;
 import com.gaterook.core.teams.internal.TeamPins;
 import com.gaterook.core.teams.internal.TeamServiceClient;
@@ -92,9 +96,14 @@ public class Shares {
    *                  the Team Service no longer lists; {@code null} when this home holds none
    * @param orgDeleted whether that history says the organization was deleted
    */
+  public record Create(String endpoint, String org, String team, String title, String mode, List<Invitee> invitees,
+      List<Offered> tools, String access, String updates, String approvals, String expiresAt,
+      Distribution.Audience audience, List<Distribution.Participant> participants, boolean hostExchange) {}
+
   public record Share(String id, String org, String team, String endpointId, String endpoint, String mode, String env,
       String title, String access, String updates, String approvals, String state, Instant expiresAt, long version,
-      List<Grant> grants, List<String> newTools, int tools, int bypass, String orgName, boolean orgDeleted, boolean deliveryPending, List<String> services) {}
+      List<Grant> grants, List<String> newTools, int tools, int bypass, String orgName, boolean orgDeleted, boolean deliveryPending, List<String> services,
+      Distribution.Audience audience, List<Distribution.Participant> participants, long revision, String root, boolean deliveryRejected) {}
 
   /**
    * A request to a share, as this home verified it.
@@ -155,6 +164,7 @@ public class Shares {
   private final CopyVersions versions;
   private final CopyStore copies;
   private final Hosts hosts;
+  private final AssignedAuthorities authorities;
   private final Proxies proxies;
   private final Organizations orgs;
   private final com.gaterook.core.teams.internal.OrgLogs logs;
@@ -167,11 +177,12 @@ public class Shares {
       PeerIngress ingress, GrantEnds ends, Revocations revocations, GrantChanges changes,
       EndpointSnapshotService snapshots, CopyLeases leases, CopyTransfers transfers, CopyPackages packages,
       CopyVersions versions, CopyStore copies, Hosts hosts, Proxies proxies, Organizations orgs,
-      RestrictedEndpoints restricted, com.gaterook.core.teams.internal.OrgLogs logs, Clock clock) {
+      RestrictedEndpoints restricted, com.gaterook.core.teams.internal.OrgLogs logs, AssignedAuthorities authorities, Clock clock) {
     this.logs = logs;
     this.orgs = orgs;
     this.copies = copies;
     this.hosts = hosts;
+    this.authorities = authorities;
     this.proxies = proxies;
     this.leases = leases;
     this.transfers = transfers;
@@ -201,9 +212,93 @@ public class Shares {
    * @param approvals {@code host} (the default) or {@code recipient}; a copy's calls are always approved on the
    *                  recipient's computer
    */
+  /** The renderer can invite people, but enabling credential exchange requires a native confirmation. */
+  public Share createFromRenderer(Create r, Instant expiry) {
+    return create(r.endpoint(), r.org(), r.team(), r.title(), r.mode(), r.invitees(), r.tools(), r.access(),
+        r.updates(), r.approvals(), expiry, r.audience(), r.participants(), r.hostExchange(), false);
+  }
+
   public Share create(String endpointSlug, String org, String team, String title, String mode,
       List<Invitee> invitees, List<Offered> offered, String access, String updates, String approvals,
       Instant expiresAt) {
+    return createPhysical(endpointSlug, org, team, title, mode, invitees, offered, access, updates, approvals,
+        expiresAt, null, null, null, null, false);
+  }
+
+  public Share create(String endpointSlug, String org, String team, String title, String mode, List<Invitee> invitees,
+      List<Offered> offered, String access, String updates, String approvals, Instant expiry,
+      Distribution.Audience audience, List<Distribution.Participant> participants) {
+    return create(endpointSlug, org, team, title, mode, invitees, offered, access, updates, approvals, expiry,
+        audience, participants, false);
+  }
+
+  public Share create(String endpointSlug, String org, String team, String title, String mode, List<Invitee> invitees,
+      List<Offered> offered, String access, String updates, String approvals, Instant expiry,
+      Distribution.Audience audience, List<Distribution.Participant> participants, boolean hostExchange) {
+    return create(endpointSlug, org, team, title, mode, invitees, offered, access, updates, approvals, expiry,
+        audience, participants, hostExchange, true);
+  }
+
+  private Share create(String endpointSlug, String org, String team, String title, String mode, List<Invitee> invitees,
+      List<Offered> offered, String access, String updates, String approvals, Instant expiry,
+      Distribution.Audience audience, List<Distribution.Participant> participants, boolean hostExchange, boolean verifiedByDesktop) {
+    if (!verifiedByDesktop && hostExchange) throw invalidRoster("Confirm host credential exchange in GateRook Desktop");
+    if (audience == null && participants == null) {
+      if (hostExchange) throw invalidRoster("Choose a signed audience before authorizing host exchange");
+      return create(endpointSlug, org, team, title, mode, invitees, offered, access, updates, approvals, expiry);
+    }
+    synchronized (offering) {
+      var owner = accounts.current().orElseThrow(() -> ProblemException.conflict("Signed out", "Sign in to share."));
+      if (audience == null || !java.util.Objects.equals(team, audience.team()) || !"remote".equals(mode)
+          || !hosts.adminHere(org)) throw invalidRoster("An administrator must choose the audience for this share");
+      OrgState state = trusted(org);
+      String id = "sh_" + B64.encode(randomBytes(16));
+      try {
+        Distribution plan = new Distribution(id, audience, participants, access == null ? "anytime" : access,
+            approvals == null ? "host" : approvals, null, 1);
+        var roster = plan.resolve(state, owner.accountKey(), clock.instant());
+        String creator = state.members().get(owner.accountKey()).address();
+        boolean copy = otherHosts(plan, creator);
+        if (copy && !verifiedByDesktop && state.adminsApproveHosts()) throw invalidRoster("Confirm host credential exchange in GateRook Desktop");
+        if (copy && !"host".equals(plan.approvals())) {
+          throw invalidRoster("A host running a sealed copy must approve calls that its tools hold for approval");
+        }
+        Share root = createPhysical(endpointSlug, org, audience.team(), title, copy ? "copy" : "remote",
+            targets(plan, creator, roster, copy), offered, copy ? "anytime" : plan.access(), updates,
+            copy ? "recipient" : plan.approvals(), expiry, id, plan, null, null, hostExchange);
+        if (copy && plan.assigned(creator, "host") && !plan.clients(state, creator, clock.instant()).isEmpty()) {
+          publishAssignedRoute(endpointSlug, org, id, null, plan.toJson(), root.expiresAt());
+        }
+        return root;
+      } catch (ProtocolException e) {
+        throw invalidRoster(e.getMessage());
+      }
+    }
+  }
+
+  private OrgState trusted(String org) {
+    return logs.trusted(org).orElseThrow(() -> ProblemException.conflict("Company unavailable",
+        "This computer needs the verified company history to share an endpoint."));
+  }
+
+  private static boolean otherHosts(Distribution plan, String creator) {
+    return plan.participants().stream().anyMatch(p -> "host".equals(p.role()) && !Addresses.same(p.address(), creator));
+  }
+
+  private static List<Invitee> targets(Distribution plan, String creator, java.util.Map<String, Boolean> roster,
+      boolean hostsOnly) {
+    return roster.entrySet().stream().filter(e -> !Addresses.same(creator, e.getKey()) || !hostsOnly)
+        .filter(e -> plan.assigned(e.getKey(), "host") == hostsOnly)
+        .sorted(java.util.Map.Entry.comparingByKey()).map(e -> new Invitee(e.getKey(), e.getValue())).toList();
+  }
+
+  private static ProblemException invalidRoster(String message) {
+    return ProblemException.unprocessable("Review share participants", message, "/participants");
+  }
+
+  private Share createPhysical(String endpointSlug, String org, String team, String title, String mode,
+      List<Invitee> invitees, List<Offered> offered, String access, String updates, String approvals, Instant expiresAt,
+      String physicalId, Distribution plan, String parentApproval, ObjectNode hostAuthority, boolean hostExchange) {
     if (!accounts.active()) {
       throw ProblemException.conflict("Signed out", "Sign in to GateRook Teams first.");
     }
@@ -246,14 +341,18 @@ public class Shares {
       throw ProblemException.unprocessable("Remote access in production", "Production endpoints are shared by "
           + "remote access only: a copy would put production credentials on a teammate's computer.", "/mode");
     }
-    mayOffer(org, team == null || team.isBlank() ? null : team, copy);
+    boolean delegated = plan != null && plan.parentGrant() != null;
+    if (!delegated) mayOffer(org, team == null || team.isBlank() ? null : team, copy);
+    if (plan != null && !logs.distributionAllowed(org, plan, mode, env, invitees.stream().anyMatch(Invitee::external))) {
+      throw invalidRoster("The company or a selected team does not permit this share");
+    }
     if (copy && "ask".equals(access)) {
       throw ProblemException.unprocessable("Nothing to open", "A copy runs on the teammate's computer, so there is "
           + "no access to open before each use.", "/access");
     }
     // A host serves what an admin gave it to the team it hosts, by remote access: the copy's credentials stay on this
     // computer (docs/teams.md §6). Nothing else passes a copy on.
-    if (endpoint.holdsCopies() && (copy || !hosting(endpoint, org, team == null || team.isBlank() ? null : team))) {
+    if (endpoint.holdsCopies() && !delegated && (copy || !hosting(endpoint, org, team == null || team.isBlank() ? null : team))) {
       throw ProblemException.unprocessable("Shared with you", endpoint.slug() + " holds a copy an admin gave this "
           + "computer. Only its host shares it on, by remote access, with the team the copy is for.", "/endpoint");
     }
@@ -275,10 +374,10 @@ public class Shares {
     if (prod && who.equals("recipient")) {
       throw ProblemException.unprocessable("You approve in production", PROD_APPROVALS, "/approvals");
     }
-    if (who.equals("recipient") && endpoint.holdsCopies()) {
+    if (who.equals("recipient") && endpoint.holdsCopies() && !(copy && hostAuthority != null)) {
       throw ProblemException.unprocessable("You approve here", COPY_APPROVALS, "/approvals");
     }
-    if (endpoint.holdsCopies()) {
+    if (endpoint.holdsCopies() && !delegated) {
       servedTo(org, team == null || team.isBlank() ? null : team, invitees);
     }
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
@@ -289,12 +388,20 @@ public class Shares {
           "/expiresAt");
     }
     List<ShareStore.Pair> pairs = pairs(endpoint, offered, prod);
-    ArrayNode list = invitees(invitees, prod);
-    String id = "sh_" + B64.encode(randomBytes(16));
+    ArrayNode list = plan != null && invitees.isEmpty() ? TeamsJson.NODES.arrayNode() : invitees(invitees, prod);
+    String id = physicalId == null ? "sh_" + B64.encode(randomBytes(16)) : physicalId;
     ObjectNode body = TeamsJson.object().put("share", id).put("mode", copy ? "copy" : "remote").put("env", env)
         .put("title", t)
         .put("access", a).put("updates", u).put("approvals", who).put("expiresAt", until.getEpochSecond());
     body.set("invitees", list);
+    if (hostExchange) {
+      if (plan == null || !id.equals(plan.root()) || prod || !trusted(org).adminsApproveHosts()
+          || !"host".equals(plan.approvals()) || endpoint.holdsCopies()) throw invalidRoster("This endpoint cannot authorize host exchange");
+      body.put("hostExchange", true);
+    }
+    if (plan != null) body.set("distribution", plan.toJson());
+    if (parentApproval != null) body.put("parentApproval", parentApproval);
+    if (hostAuthority != null) body.set("hostAuthority", hostAuthority);
     Statements.Statement offer;
     try {
       offer = Statements.sign(accounts.key(), Statements.Type.OFFER, org, team == null || team.isBlank() ? null
@@ -308,6 +415,9 @@ public class Shares {
     // What teammates get now (a copy's package, or the remote catalog): a later change of the endpoint, its
     // connections or their secrets is a new version.
     String offeredNow = versions.hash(row, row.shareVersion());
+    if (copy && plan != null && offeredNow == null) {
+      throw invalidRoster("This endpoint cannot provide the selected services to a host. Choose the original computer as host or review the selected services.");
+    }
     if (offeredNow != null) {
       row.catalog(offeredNow, row.shareVersion());
     }
@@ -316,6 +426,330 @@ public class Shares {
       return null;
     });
     return view(row);
+  }
+
+  private List<Distribution.Participant> visibleParticipants(TeamShareEntity s, Distribution plan) {
+    return logs.trusted(s.orgId()).map(state -> {
+      String creator = plan.parentGrant() == null
+          ? state.attested(store.offeredBy(s), clock.instant()).map(a -> state.members().get(a.account()))
+              .map(OrgState.Member::address).orElse("")
+          : store.grant(plan.parentGrant()).map(TeamGrantEntity::counterpartEmail).orElse("");
+      return plan.roster(state, creator, clock.instant()).keySet().stream().sorted()
+          .map(a -> new Distribution.Participant(a, AssignedAuthorities.hostAddress(state, plan, a) ? "host" : "client")).toList();
+    }).orElse(plan.participants());
+  }
+
+  /** The existing source host and the explicitly invited people of an administrator's legacy remote share. */
+  private Distribution adoptable(TeamShareEntity s) {
+    if (!"remote".equals(s.mode()) || s.teamId() != null || !"active".equals(s.state()) || s.endpointId() == null
+        || !clock.instant().isBefore(s.expiresAt()) || !hosts.adminHere(s.orgId())
+        || snapshots.get(s.endpointId()).filter(e -> !e.holdsCopies() && !e.holdsPeerTools()).isEmpty()) return null;
+    var owner = accounts.current().orElse(null);
+    if (owner == null || !owner.deviceId().equals(store.offeredBy(s))) return null;
+    OrgState state = trusted(s.orgId());
+    String creator = state.members().get(owner.accountKey()).address();
+    Set<String> addresses = new java.util.TreeSet<>(offeredTo(s).keySet());
+    store.grantsOf(s.id()).stream().filter(g -> "source".equals(g.role()) && store.usable(g))
+        .map(TeamGrantEntity::counterpartEmail).filter(java.util.Objects::nonNull)
+        .map(Addresses::normalize).forEach(addresses::add);
+    addresses.add(creator);
+    try {
+      var audience = new Distribution.Audience("people", List.of(), List.copyOf(addresses));
+      var participants = addresses.stream().map(a -> new Distribution.Participant(a, a.equals(creator) ? "host" : "client")).toList();
+      var plan = new Distribution(s.id(), audience, participants, s.access(), s.approvals(), null, 1);
+      plan.resolve(state, owner.accountKey(), clock.instant());
+      return plan;
+    } catch (ProtocolException unavailable) {
+      return null;
+    }
+  }
+
+  private static ObjectNode lastPromotions(TeamShareEntity share) {
+    return share.lastPromotions() == null ? TeamsJson.object()
+        : (ObjectNode) TeamsJson.MAPPER.readTree(share.lastPromotions());
+  }
+
+  /** A pending demotion predating a later confirmed promotion of this person belonged to an earlier host grant. */
+  boolean demotable(String root, String address, long revision) {
+    return lastPromotions(share(root)).path(address).asLong(0) <= revision;
+  }
+
+  /** Changes one member's assignment in a logical share, bound to the revision the administrator confirmed. */
+  public Share participant(String shareId, String address, String role, long expectedRevision) {
+    synchronized (offering) {
+      TeamShareEntity s = share(shareId);
+      var owner = accounts.current().orElseThrow(() -> invalidRoster("Sign in before changing participants"));
+      Statements.Statement current = ownOffer(s);
+      Distribution signed = ShareAssignments.of(current.payload());
+      Distribution plan = signed == null ? adoptable(s) : signed;
+      if (plan == null || !s.id().equals(plan.root()) || !hosts.adminHere(s.orgId())
+          || !"active".equals(s.state()) || !clock.instant().isBefore(s.expiresAt())) {
+        throw invalidRoster("Only the source administrator may change an active share's participants");
+      }
+      if ((signed == null ? 0 : plan.revision()) != expectedRevision) {
+        throw ProblemException.conflict("Roles changed", "Review the latest participant roles and try again.");
+      }
+      try {
+        Distribution.Participant next = new Distribution.Participant(address, role);
+        var currentRoster = visibleParticipants(s, plan);
+        var previous = currentRoster.stream().filter(p -> p.address().equals(next.address())).findFirst()
+            .orElseThrow(() -> invalidRoster("This person is outside the current audience"));
+        if (previous.equals(next)) return view(s);
+        var updated = currentRoster.stream().map(p -> p.equals(previous) ? next : p).toList();
+        var amended = new Distribution(s.id(), plan.audience(), updated, plan.access(), plan.approvals(), null,
+            Math.incrementExact(expectedRevision));
+        OrgState state = trusted(s.orgId());
+        String creator = state.members().get(owner.accountKey()).address();
+        boolean copy = otherHosts(amended, creator);
+        if (copy && ("prod".equals(s.env()) || !"host".equals(amended.approvals()))) {
+          throw invalidRoster("This endpoint's settings require it to run on the original host");
+        }
+        var targets = targets(amended, creator, amended.roster(state, creator, clock.instant()), copy);
+        String mode = copy ? "copy" : "remote";
+        if (!logs.distributionAllowed(s.orgId(), amended, mode, s.env(), targets.stream().anyMatch(Invitee::external))) {
+          throw invalidRoster("The company or a selected team does not permit this change");
+        }
+        var body = current.payload().deepCopy();
+        for (String name : List.of("v", "id", "iat", "type", "team", "org")) body.remove(name);
+        body.put("mode", mode).put("access", copy ? "anytime" : amended.access())
+            .put("approvals", copy ? "recipient" : amended.approvals());
+        body.set("invitees", targets.isEmpty() ? TeamsJson.NODES.arrayNode() : invitees(targets, "prod".equals(s.env())));
+        body.set("distribution", amended.toJson());
+        Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+        Instant at = now.isAfter(current.issuedAt()) ? now : current.issuedAt().plusSeconds(1);
+        Statements.Statement offer = Statements.sign(accounts.key(), Statements.Type.OFFER, s.orgId(), s.teamId(),
+            body, at, random);
+        if ("host".equals(next.role())) {
+          ObjectNode history = lastPromotions(s);
+          var kept = TeamsJson.object();
+          for (var person : updated) {
+            if (history.has(person.address())) kept.set(person.address(), history.get(person.address()));
+          }
+          kept.put(next.address(), amended.revision());
+          s.lastPromotions(kept.toString());
+        }
+        s.mode(mode);
+        s.access(body.get("access").asString());
+        s.approvals(body.get("approvals").asString());
+        s.offer(offer.jws());
+        String hash = versions.hash(s, s.shareVersion() + 1);
+        if (copy && hash == null) throw invalidRoster("This endpoint cannot provide the selected services to the assigned host");
+        s.catalog(hash, s.shareVersion() + 1);
+        Teams.service(() -> {
+          revocations.replaceOffer(s, offer, () -> {
+            for (TeamGrantEntity grant : store.grantsOf(s.id())) {
+              if ("source".equals(grant.role()) && "live".equals(grant.state())) {
+                ends.end(s, grant, "The administrator changed the share's host assignments");
+              }
+            }
+            for (TeamShareEntity child : store.shares()) {
+              if (s.id().equals(child.id()) || "revoked".equals(child.state())) continue;
+              Distribution assignment = ShareAssignments.offer(child);
+              if (assignment != null && s.id().equals(assignment.root())) {
+                ends.end(child, "The administrator changed the share's host assignments");
+              }
+            }
+          });
+          return null;
+        });
+        return view(s);
+      } catch (ProtocolException e) {
+        throw invalidRoster(e.getMessage());
+      }
+    }
+  }
+
+  /** Publishes the remote side of an assigned host, once for this device and root revision. */
+  public Share publishAssignedRoute(String endpointSlug, String org, String root, String parentGrant,
+      ObjectNode distribution, Instant expiresAt) {
+    synchronized (offering) {
+      Distribution plan = Distribution.parse(distribution).withParent(parentGrant);
+      if (!root.equals(plan.root())) throw invalidRoster("The chosen share has a different root");
+      EndpointSnapshot endpoint = snapshots.bySlug(endpointSlug).orElseThrow(() -> invalidRoster("The endpoint is unavailable"));
+      var owner = accounts.current().orElseThrow(() -> invalidRoster("Sign in before hosting a share"));
+      OrgState state = trusted(org);
+      String creator;
+      List<Offered> offered;
+      String title;
+      String updates;
+      String proof = null;
+      ObjectNode hostAuthority = null;
+      Instant end;
+      if (parentGrant == null) {
+        TeamShareEntity source = share(root);
+        if (!org.equals(source.orgId()) || !endpoint.id().equals(source.endpointId()) || !"active".equals(source.state())
+            || !"copy".equals(source.mode()) || !plan.equals(ShareAssignments.of(ownOffer(source).payload()))
+            || !hosts.adminHere(org) || !plan.assigned(owner.email(), "host")) throw invalidRoster("This root is not hosted here");
+        creator = owner.email();
+        var choices = ShareStore.pairs(source.pairs());
+        offered = endpoint.pairs().stream().filter(EndpointSnapshot.Pair::on).flatMap(p -> choices.stream()
+            .filter(c -> c.connectionId().equals(p.config().id()) && c.tool().equals(p.tool().name()) && c.ceiling() != Mode.OFF)
+            .map(c -> new Offered(p.connectionName(), p.tool().name(), c.ceiling().name()))).toList();
+        end = source.expiresAt();
+        title = source.title();
+        updates = source.updates();
+      } else {
+        TeamGrantEntity parent = requireParent(plan, org, endpoint.id());
+        creator = parent.counterpartEmail();
+        end = parent.expiresAt();
+        proof = parent.approvalJws();
+        title = parent.title();
+        if (ShareAssignments.payload(parent.approvalJws()).path("terms").has("hostAuthority")) {
+          hostAuthority = authorities.proof(parent, owner.email());
+          creator = AssignedAuthorities.anchor(state, hostAuthority.get("anchor").asString(), clock.instant()).address();
+        }
+        updates = ShareAssignments.payload(proof).path("terms").path("updates").asString("confirm");
+        offered = endpoint.pairs().stream().filter(EndpointSnapshot.Pair::on)
+            .filter(p -> parentGrant.equals(com.gaterook.core.connectors.TeamCopies.grant(p.config())))
+            .map(p -> new Offered(p.connectionName(), p.tool().name(), p.mode().name())).toList();
+      }
+      if (expiresAt == null || expiresAt.isAfter(end)) throw invalidRoster("This route outlives its source");
+      String material = root + "/" + plan.revision() + "/" + owner.deviceId() + "/" + (parentGrant == null ? "" : parentGrant);
+      String id = "sh_" + B64.encode(java.util.Arrays.copyOf(com.gaterook.teams.protocol.Hashes.sha256(material), 16));
+      var existing = store.share(id);
+      if (existing.isPresent()) return view(existing.get());
+      var clients = plan.roster(state, creator, clock.instant()).entrySet().stream()
+          .filter(e -> !AssignedAuthorities.hostAddress(state, plan, e.getKey()))
+          .sorted(java.util.Map.Entry.comparingByKey()).map(e -> new Invitee(e.getKey(), e.getValue())).toList();
+      return createPhysical(endpointSlug, org, plan.audience().team(), title, "remote", clients,
+          offered, plan.access(), updates, plan.approvals(), expiresAt, id, plan, hostAuthority == null ? proof : null, hostAuthority, false);
+    }
+  }
+
+  /** Offers an immutable, owner-authenticated archive only to the computer assigned by the signed company log. */
+  public Share offerAssignedHost(TeamGrantEntity donor, String recipient) {
+    synchronized (offering) {
+      if (!authorities.targets(donor).contains(recipient)) throw invalidRoster("This member is not an assigned host");
+      var state = authorities.trusted(donor.orgId());
+      var target = state.members().values().stream().filter(m -> m.address().equals(recipient)).findFirst().orElseThrow();
+      var assignment = state.shareHosts(ShareAssignments.grant(donor).root()).orElseThrow().members().get(target.account().key());
+      String device = assignment.device();
+      String id = hostOfferId(donor.id(), assignment);
+      var existing = store.share(id);
+      if (existing.isPresent()) return view(existing.get());
+      var proof = authorities.proof(donor, recipient);
+      var anchor = AssignedAuthorities.anchor(state, proof.path("anchor").asString(), clock.instant());
+      var plan = anchor.plan().withParent(donor.id());
+      var owner = accounts.current().orElseThrow();
+      AssignedAuthorities.verify(state, plan, proof, donor.orgId(), plan.audience().team(), donor.env(), "copy",
+          owner.accountKey(), owner.deviceId(), target.account().key(), device, recipient, donor.expiresAt(), clock.instant());
+      var endpoint = copies.copy(donor.id()).flatMap(c -> snapshots.get(c.endpointId())).orElseThrow();
+      var offered = endpoint.pairs().stream().filter(EndpointSnapshot.Pair::on)
+          .filter(p -> donor.id().equals(com.gaterook.core.connectors.TeamCopies.grant(p.config())))
+          .map(p -> new Offered(p.connectionName(), p.tool().name(), p.mode().name())).toList();
+      var update = anchor.offer().payload().path("updates").asString("confirm");
+      return createPhysical(endpoint.slug(), donor.orgId(), plan.audience().team(), donor.title(), "copy",
+          List.of(new Invitee(recipient, target.external())), offered, "anytime", update, "recipient",
+          donor.expiresAt(), id, plan, null, proof, false);
+    }
+  }
+
+  private void offerOwnerCopies(TeamShareEntity source, Distribution plan, OrgState state, String ownerAddress) {
+    if (!state.adminsApproveHosts() || "prod".equals(source.env())) return;
+    var group = state.shareHosts(plan.root()).filter(g -> g.baseRevision() == plan.revision()).orElse(null);
+    if (group == null) return;
+    var targets = group.members().values().stream().filter(h -> "host".equals(h.role()) && !h.address().equals(ownerAddress)
+        && store.share(hostOfferId(source.id(), h)).isEmpty()).toList();
+    if (targets.isEmpty()) return;
+    String original = authorities.original(source.orgId(), source.id(), group.anchor());
+    var root = AssignedAuthorities.anchor(state, original, clock.instant());
+    if (!AssignedAuthorities.exchangeAllowed(root) || !root.plan().equals(plan)) return;
+    var endpoint = snapshots.get(source.endpointId()).orElseThrow();
+    if (endpoint.holdsCopies() || endpoint.holdsPeerTools()) throw invalidRoster("Only the original endpoint can issue an owner archive");
+    var choices = ShareStore.pairs(source.pairs());
+    var offered = endpoint.pairs().stream().filter(EndpointSnapshot.Pair::on).flatMap(p -> choices.stream()
+        .filter(c -> c.connectionId().equals(p.config().id()) && c.tool().equals(p.tool().name()) && c.ceiling() != Mode.OFF)
+        .map(c -> new Offered(p.connectionName(), p.tool().name(), c.ceiling().name()))).toList();
+    for (var target : targets) {
+      String id = hostOfferId(source.id(), target);
+      var proof = TeamsJson.object().put("anchor", original).put("assignment", target.assignment());
+      AssignedAuthorities.verify(state, plan, proof, source.orgId(), source.teamId(), source.env(), "copy",
+          root.owner().account(), root.owner().device(), target.account(), target.device(), target.address(), source.expiresAt(), clock.instant());
+      var member = state.members().get(target.account());
+      createPhysical(endpoint.slug(), source.orgId(), source.teamId(), source.title(), "copy",
+          List.of(new Invitee(member.address(), member.external())), offered, "anytime", source.updates(), "recipient",
+          source.expiresAt(), id, plan, null, proof, false);
+    }
+  }
+
+  private static String hostOfferId(String source, OrgState.ShareHost target) {
+    String material = source + "/" + target.assignment() + "/" + target.device();
+    return "sh_" + B64.encode(java.util.Arrays.copyOf(com.gaterook.teams.protocol.Hashes.sha256(material), 16));
+  }
+
+  private TeamGrantEntity requireParent(Distribution plan, String org, String endpointId) {
+    TeamGrantEntity parent = store.grant(plan.parentGrant()).filter(g -> given(g, org, plan.audience().team()) && leases.holds(g))
+        .filter(g -> ShareAssignments.grant(g) != null && plan.withParent(null).equals(ShareAssignments.grant(g).withParent(null)))
+        .filter(g -> copies.copy(g.id()).filter(c -> endpointId.equals(c.endpointId())).isPresent())
+        .orElseThrow(() -> invalidRoster("This computer has no current assigned copy of this share"));
+    if (ShareAssignments.payload(parent.approvalJws()).path("terms").has("hostAuthority")) {
+      if (authorities.receiving(parent).isEmpty()) throw invalidRoster("The company no longer authorizes this host");
+    } else {
+      var owner = accounts.current().orElseThrow(() -> invalidRoster("The host is signed out"));
+      ShareAssignments.authority(trusted(org), plan, parent.approvalJws(), org, plan.audience().team(),
+          owner.accountKey(), owner.deviceId(), parent.expiresAt(), clock.instant());
+      if (!AssignedAuthorities.hostAddress(trusted(org), plan, owner.email())) throw invalidRoster("This host was removed");
+    }
+    return parent;
+  }
+
+  /** Refreshes invitations from the current signed membership without changing anyone's assigned role. */
+  public void reconcileAudience(String id) {
+    synchronized (offering) {
+      TeamShareEntity s = store.share(id).orElse(null);
+      if (s == null || !"active".equals(s.state()) || !clock.instant().isBefore(s.expiresAt())
+          || !accounts.current().map(a -> a.deviceId().equals(store.offeredBy(s))).orElse(false)) return;
+      Statements.Statement current = ownOffer(s);
+      Distribution plan = ShareAssignments.of(current.payload());
+      if (plan == null) return;
+      if ("copy".equals(s.mode()) && current.payload().has("hostAuthority")) {
+        boolean delivered = store.grantsOf(id).stream().anyMatch(store::usable);
+        if (!delivered && authorities.source(s)) {
+          requests(id).stream().filter(r -> "pending".equals(r.state()) && r.problem() == null
+              && r.joinsOrg() == null && r.joinsTeam() == null).findFirst()
+              .ifPresent(r -> approve(id, r.id(), r.device(), r.email()));
+        }
+        return;
+      }
+      var state = trusted(s.orgId());
+      var owner = accounts.current().orElseThrow();
+      boolean root = s.id().equals(plan.root());
+      String creator;
+      if (plan.parentGrant() != null) {
+        creator = requireParent(plan, s.orgId(), s.endpointId()).counterpartEmail();
+        if (current.payload().has("hostAuthority")) creator = AssignedAuthorities.anchor(state,
+            current.payload().path("hostAuthority").path("anchor").asString(""), clock.instant()).address();
+      } else {
+        creator = state.members().get(owner.accountKey()).address();
+        if (!hosts.adminHere(s.orgId())) return;
+        if (!root) {
+          var original = store.share(plan.root()).orElse(null);
+          if (original == null || !"active".equals(original.state())
+              || !plan.equals(ShareAssignments.of(ownOffer(original).payload()))) return;
+        }
+      }
+      boolean copy = "copy".equals(s.mode());
+      if (root) offerOwnerCopies(s, plan, state, creator);
+      var roster = plan.roster(state, creator, clock.instant());
+      var recipients = copy ? targets(plan, creator, roster, true) : roster.entrySet().stream()
+          .filter(e -> !AssignedAuthorities.hostAddress(state, plan, e.getKey())).sorted(java.util.Map.Entry.comparingByKey())
+          .map(e -> new Invitee(e.getKey(), e.getValue())).toList();
+      var fresh = recipients.isEmpty() ? TeamsJson.NODES.arrayNode() : invitees(recipients, "prod".equals(s.env()));
+      if (!fresh.equals(current.payload().path("invitees"))) {
+        var body = current.payload().deepCopy();
+        for (String field : List.of("v", "id", "type", "iat", "org", "team")) body.remove(field);
+        body.set("invitees", fresh);
+        var now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+        var at = now.isAfter(current.issuedAt()) ? now : current.issuedAt().plusSeconds(1);
+        var offer = Statements.sign(accounts.key(), Statements.Type.OFFER, s.orgId(), s.teamId(), body, at, random);
+        s.offer(offer.jws());
+        revocations.replaceOffer(s, offer, () -> {});
+      }
+      if (root && copy && plan.assigned(creator, "host") && AssignedAuthorities.hostAddress(state, plan, creator)) {
+        snapshots.get(s.endpointId()).ifPresent(ep ->
+            publishAssignedRoute(ep.slug(), s.orgId(), s.id(), null, plan.toJson(), s.expiresAt()));
+      }
+    }
   }
 
   /** The shares this home offers. */
@@ -363,13 +797,18 @@ public class Shares {
     if (!"active".equals(s.state()) || !clock.instant().isBefore(s.expiresAt())) {
       throw ProblemException.conflict("Share ended", "“" + s.title() + "” is paused, revoked or expired.");
     }
-    if ("copy".equals(s.mode()) && !hosts.adminHere(s.orgId())) {
+    if ("copy".equals(s.mode()) && !hosts.adminHere(s.orgId()) && !ownOffer(s).payload().has("hostAuthority")) {
       // Only an admin gives a copy, by the organization's history as this computer verified it.
       throw ProblemException.conflict("Only an admin gives a copy", "A copy puts credentials on a host's computer, "
           + "so only an admin approves one, and the organization's history doesn't name you as one now.");
     }
     if (!accounts.mayServe()) throw ProblemException.conflict("Sign-in required", "Confirm your identity before sharing.");
-    mayOffer(s.orgId(), s.teamId(), "copy".equals(s.mode()));
+    Distribution assignment = ShareAssignments.offer(s);
+    if (assignment != null && assignment.parentGrant() != null) {
+      requireParent(assignment, s.orgId(), s.endpointId());
+    } else {
+      mayOffer(s.orgId(), s.teamId(), "copy".equals(s.mode()));
+    }
     JsonNode r = find(s, requestId);
     if (store.grantsOf(s.id()).stream().anyMatch(g -> g.requestId().equals(requestId))) {
       throw ProblemException.conflict("Already decided", "This request was approved before. A new request is needed "
@@ -428,6 +867,10 @@ public class Shares {
       // How long one lease lets the copy run while this computer doesn't renew it.
       terms.put("lease", leases.days(s));
     }
+    JsonNode offer = ownOffer(s).payload();
+    if (offer.has("distribution")) terms.set("distribution", offer.get("distribution"));
+    if (offer.has("parentApproval")) terms.set("parentApproval", offer.get("parentApproval"));
+    if (offer.has("hostAuthority")) terms.set("hostAuthority", offer.get("hostAuthority"));
     body.set("terms", terms);
     Statements.Statement approval = Statements.sign(accounts.key(), Statements.Type.APPROVAL, s.orgId(), s.teamId(),
         body, now, random);
@@ -437,7 +880,7 @@ public class Shares {
         s.title(), who.accountKey(), v.device(), who.name(), v.address(), v.external(), requestId, approval.jws(),
         catalogHash, grantVersion, s.expiresAt(), now);
     TeamGrantEntity row = logs.atHead(s.orgId(), head, () -> {
-      if (!logs.sharingAllowed(s.orgId(), s.teamId(), s.mode(), s.env(), v.external())) {
+      if (!logs.sharingAllowed(s, v.external())) {
         throw ProblemException.conflict("Sharing unavailable", "The signed sharing policy does not permit this grant.");
       }
       try {
@@ -445,6 +888,10 @@ public class Shares {
         // Pinning identifies a known device on later confirmations. Commit it with the local grant only after
         // the confirmed organization head, share material and membership decision have been checked.
         return store.write(() -> {
+          TeamShareEntity active = share(s.id());
+          if (!"active".equals(active.state()) || !java.util.Objects.equals(assignment, ShareAssignments.offer(active))) {
+            throw ProblemException.conflict("Assignments changed", "Review the current share before approving.");
+          }
           Verified pinned = verify(s, r, true, false);
           if (pinned.problem() != null || !device.equals(pinned.device()) || !address.equals(pinned.address())) {
             throw ProblemException.conflict("Changed meanwhile", "The recipient changed. Review the request again.");
@@ -504,7 +951,7 @@ public class Shares {
   }
 
   boolean compareCode(Share share, Request request) {
-    JsonNode value = logs.policy(share.org(), share.team()).get("verification.code." + share.env());
+    JsonNode value = logs.policy(share(share.id())).get("verification.code." + share.env());
     if (value == null) throw ProblemException.conflict("Policy unavailable", "Verify the signed sharing policy first.");
     return "always".equals(value.asString()) || request.newDevice() && "new-devices".equals(value.asString());
   }
@@ -572,6 +1019,12 @@ public class Shares {
     }
     boolean prod = "prod".equals(s.env());
     String before = s.approvals();
+    Distribution plan = ShareAssignments.offer(s);
+    if (plan != null && !plan.root().equals(s.id())
+        && ("ask".equals(plan.access()) && "anytime".equals(access)
+            || "host".equals(plan.approvals()) && "recipient".equals(approvals))) {
+      throw invalidRoster("A serving route must keep the access rules set by its source administrator");
+    }
     if ("copy".equals(s.mode()) && (approvals != null && !approvals.equals(s.approvals())
         || "ask".equals(access))) {
       throw ProblemException.unprocessable("A copy runs there", "A copy's calls run on the teammate's computer, "
@@ -853,7 +1306,11 @@ public class Shares {
       orgName = state.name();
     }
     String teamName = null;
-    if (s.teamId() != null && state.teamRole(s.teamId(), key) == null) {
+    Distribution distribution = ShareAssignments.offer(s);
+    boolean creator = distribution != null && (distribution.parentGrant() == null
+        ? accounts.current().map(a -> Addresses.same(a.email(), address)).orElse(false)
+        : store.grant(distribution.parentGrant()).filter(g -> Addresses.same(g.counterpartEmail(), address)).isPresent());
+    if (!creator && s.teamId() != null && state.teamRole(s.teamId(), key) == null) {
       String me = accounts.current().map(TeamAccounts.Account::accountKey).orElse("");
       boolean teamAdmin = "admin".equals(state.teamRole(s.teamId(), me))
           && state.devices(me, now).containsKey(here);
@@ -991,7 +1448,18 @@ public class Shares {
     VerifiedIdentity who = pinned.identity();
     VerifiedIdentity.Relation relation = who.relationTo(address, own);
     String problem = null;
-    if (relation == VerifiedIdentity.Relation.NO_MATCH) {
+    Distribution distribution = ShareAssignments.offer(s);
+    String creator = distribution == null || distribution.parentGrant() == null
+        ? accounts.current().map(TeamAccounts.Account::email).orElse("")
+        : store.grant(distribution.parentGrant()).map(TeamGrantEntity::counterpartEmail).orElse("");
+    var physicalOffer = ownOffer(s).payload();
+    if (physicalOffer.has("hostAuthority")) {
+      creator = AssignedAuthorities.anchor(authorities.trusted(s.orgId()), physicalOffer.path("hostAuthority").path("anchor").asString(""),
+          clock.instant()).address();
+    }
+    if (distribution != null && !distribution.roster(trusted(s.orgId()), creator, clock.instant()).containsKey(address)) {
+      problem = "This person is no longer in the share's selected audience.";
+    } else if (relation == VerifiedIdentity.Relation.NO_MATCH) {
       problem = "The identity provider doesn't vouch for " + address + " as this person's address.";
     } else if (!invited(s, address, relation == VerifiedIdentity.Relation.EXTERNAL)) {
       problem = relation == VerifiedIdentity.Relation.EXTERNAL
@@ -1000,10 +1468,45 @@ public class Shares {
           : address + " wasn't invited to this share.";
     } else if (relation == VerifiedIdentity.Relation.EXTERNAL && s.env().equals("prod")) {
       problem = "Production endpoints aren't shared with people outside your organization.";
+    } else if ("remote".equals(s.mode()) && distribution != null) {
+      var state = trusted(s.orgId());
+      if (AssignedAuthorities.hostAddress(state, distribution, address)) {
+        problem = "This invitation is for a client. The company now assigns this person as a host.";
+      } else if (physicalOffer.has("hostAuthority")) {
+        var me = accounts.current().orElseThrow();
+        try {
+          AssignedAuthorities.verify(authorities.trusted(s.orgId()), distribution, physicalOffer.get("hostAuthority"), s.orgId(),
+              s.teamId(), s.env(), s.mode(), me.accountKey(), me.deviceId(), who.accountKey(), pinned.deviceId(), address,
+              s.expiresAt(), authorities.now());
+        } catch (ProtocolException denied) {
+          problem = "The company's current host assignment could not be verified.";
+        }
+      }
     } else if ("copy".equals(s.mode())) {
       // A copy goes only to a host of the share's team or organization, on the computer that accepted the role.
-      Hosts.Verdict host = hosts.verdict(s.orgId(), s.teamId(), who.accountKey(), pinned.deviceId(), pinned.key(),
-          freshHosts);
+      Distribution assignment = ShareAssignments.offer(s);
+      var physical = ownOffer(s).payload();
+      Hosts.Verdict host;
+      if (physical.has("hostAuthority")) {
+        var me = accounts.current().orElseThrow();
+        try {
+          AssignedAuthorities.verify(authorities.trusted(s.orgId()), assignment, physical.get("hostAuthority"), s.orgId(),
+              s.teamId(), s.env(), s.mode(), me.accountKey(), me.deviceId(), who.accountKey(), pinned.deviceId(), address,
+              s.expiresAt(), clock.instant());
+          host = Hosts.Verdict.HOST;
+        } catch (ProtocolException denied) {
+          host = Hosts.Verdict.NOT_HOST;
+        }
+      } else if (assignment == null) {
+        host = hosts.verdict(s.orgId(), s.teamId(), who.accountKey(), pinned.deviceId(), pinned.key(), freshHosts);
+      } else {
+        var state = trusted(s.orgId());
+        var member = state.members().get(who.accountKey());
+        boolean enrolledHere = member == null || state.attested(pinned.deviceId(), clock.instant())
+            .filter(d -> who.accountKey().equals(d.account())).isPresent();
+        host = assignment.assigned(address, "host") && AssignedAuthorities.hostAddress(state, assignment, address)
+            && !state.removed(pinned.deviceId()) && enrolledHere ? Hosts.Verdict.HOST : Hosts.Verdict.NOT_HOST;
+      }
       if (host == Hosts.Verdict.UNKNOWN) {
         problem = "Whether " + address + " hosts " + scope(s) + " couldn't be read from GateRook Teams. Try again in "
             + "a moment.";
@@ -1102,7 +1605,7 @@ public class Shares {
       return false;
     }
     for (TeamGrantEntity g : held) {
-      if (!given(g, org, team)) {
+      if (!given(g, org, team) || ShareAssignments.grant(g) != null) {
         return false;
       }
     }
@@ -1127,8 +1630,17 @@ public class Shares {
   private boolean servesCopy(TeamShareEntity share, com.gaterook.connector.api.ConnectionConfig config) {
     String grantId = com.gaterook.core.connectors.TeamCopies.grant(config);
     TeamGrantEntity g = grantId == null ? null : store.grant(grantId).orElse(null);
-    return "remote".equals(share.mode()) && given(g, share.orgId(), share.teamId())
-        && proxies.hosts(share.orgId(), share.teamId());
+    if (!"remote".equals(share.mode()) || !given(g, share.orgId(), share.teamId())) return false;
+    Distribution parent = ShareAssignments.grant(g);
+    if (parent == null) return proxies.hosts(share.orgId(), share.teamId());
+    Distribution child = ShareAssignments.offer(share);
+    if (child == null || !g.id().equals(child.parentGrant()) || !parent.withParent(null).equals(child.withParent(null))) return false;
+    try {
+      requireParent(child, share.orgId(), share.endpointId());
+      return true;
+    } catch (RuntimeException unavailable) {
+      return false;
+    }
   }
 
   /**
@@ -1295,6 +1807,8 @@ public class Shares {
     }
     Optional<com.gaterook.teams.protocol.OrgState> history = logs.followed(s.orgId())
         .map(com.gaterook.core.teams.internal.OrgLogs.Followed::state);
+    Distribution signed = ShareAssignments.offer(s);
+    Distribution plan = signed == null ? adoptable(s) : signed;
     return new Share(s.id(), s.orgId(), s.teamId(), s.endpointId(), endpoint == null ? null : endpoint.slug(),
         s.mode(), s.env(), s.title(), "remote".equals(s.mode()) && ingress.requiresWindow(s) ? "ask" : s.access(),
         s.updates(), s.approvals(), s.state(), s.expiresAt(),
@@ -1302,7 +1816,8 @@ public class Shares {
         tools, bypass, history.map(com.gaterook.teams.protocol.OrgState::name).orElse(null),
         history.map(com.gaterook.teams.protocol.OrgState::deleted).orElse(false), revocations.pending(s.id()),
         restricted.stream().flatMap(snapshot -> snapshot.connections().stream()).map(wired -> wired.config().name())
-            .distinct().sorted().toList());
+            .distinct().sorted().toList(), plan == null ? null : plan.audience(),
+        plan == null ? List.of() : visibleParticipants(s, plan), signed == null ? 0 : signed.revision(), plan == null ? null : plan.root(), revocations.rejected(s.id()));
   }
 
   private Grant grant(TeamGrantEntity g) {

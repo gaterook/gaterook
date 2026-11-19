@@ -60,12 +60,12 @@ public class TeamInbox {
    */
   public record Inbox(List<Shares.Request> requests, List<Shares.WindowRequest> windows,
       List<ReceivedShares.Offer> offers, List<Organizations.Invitation> invitations, List<Join> joins,
-      List<ProxyAsk> proxies, List<Proposed> proposals, int count, boolean complete) {}
+      List<ProxyAsk> proxies, List<Proposed> proposals, List<ShareRoleRequests.Request> roleRequests, int count, boolean complete) {}
 
   private static final Logger log = LoggerFactory.getLogger(TeamInbox.class);
   private static final Duration KEPT = Duration.ofSeconds(15);
   private static final Inbox EMPTY = new Inbox(List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
-      List.of(), 0, true);
+      List.of(), List.of(), 0, true);
 
   private record Kept(String device, Instant at, Inbox inbox) {}
 
@@ -80,6 +80,7 @@ public class TeamInbox {
   private final Organizations orgs;
   private final Proxies proxies;
   private final ReceivedShares received;
+  private final ShareRoleRequests roleRequests;
   private final Clock clock;
   private final ApplicationEventPublisher events;
   private final Set<String> announced = new HashSet<>();
@@ -87,7 +88,7 @@ public class TeamInbox {
   private volatile Kept kept;
   private final AtomicReference<Reading> reading = new AtomicReference<>();
 
-  public TeamInbox(Teams teams, Shares shares, Organizations orgs, Proxies proxies, ReceivedShares received,
+  public TeamInbox(Teams teams, Shares shares, Organizations orgs, Proxies proxies, ReceivedShares received, ShareRoleRequests roleRequests,
       Clock clock, ApplicationEventPublisher events) {
     this.events = events;
     this.teams = teams;
@@ -95,6 +96,7 @@ public class TeamInbox {
     this.orgs = orgs;
     this.proxies = proxies;
     this.received = received;
+    this.roleRequests = roleRequests;
     this.clock = clock;
   }
 
@@ -165,7 +167,7 @@ public class TeamInbox {
     Kept k = kept;
     Inbox last = k != null && k.device().equals(device) ? k.inbox() : EMPTY;
     return new Inbox(last.requests(), last.windows(), last.offers(), last.invitations(), last.joins(),
-        last.proxies(), last.proposals(), last.count(), false);
+        last.proxies(), last.proposals(), last.roleRequests(), last.count(), false);
   }
 
   @EventListener
@@ -185,6 +187,7 @@ public class TeamInbox {
     inbox.invitations().forEach(i -> pending.add("invite/" + i.id()));
     inbox.proxies().forEach(p -> pending.add("proxy/" + p.org() + "/" + p.team() + "/" + p.until()));
     inbox.proposals().forEach(p -> pending.add("proposal/" + p.id()));
+    inbox.roleRequests().forEach(r -> pending.add("share-role/" + r.id()));
     boolean newItems = !announced.containsAll(pending);
     if (pending.isEmpty() && inbox.complete() && !announced.isEmpty()) dismissNotice();
     if (inbox.complete()) announced.clear();
@@ -208,6 +211,8 @@ public class TeamInbox {
     List<Join> joins = new ArrayList<>();
     List<ProxyAsk> asks = new ArrayList<>();
     List<Proposed> proposed = new ArrayList<>();
+    List<ShareRoleRequests.Request> promotions = new ArrayList<>();
+    Set<String> managedHere = new HashSet<>();
     Instant now = clock.instant();
     try {
       windows = shares.windowRequests();
@@ -215,6 +220,7 @@ public class TeamInbox {
         if (!"active".equals(s.state()) || !now.isBefore(s.expiresAt())) {
           continue;
         }
+        if (s.id().equals(s.root()) && s.revision() > 0) managedHere.add(s.org());
         try {
           shares.requests(s.id()).stream().filter(r -> "pending".equals(r.state())).forEach(requests::add);
         } catch (ProblemException e) {
@@ -244,6 +250,14 @@ public class TeamInbox {
         if (++looked > MAX_ORGS) {
           complete = false;
           break;
+        }
+        if (managedHere.contains(o.id()) && "admin".equals(o.role()) && o.key() != null && o.key().problem() == null
+            && (o.key().namedHere() || o.key().signsHere())) {
+          try {
+            promotions.addAll(roleRequests.forOwner(o.id()));
+          } catch (RuntimeException e) {
+            complete = false;
+          }
         }
         if (o.role().equals("admin")) {
           try {
@@ -283,8 +297,8 @@ public class TeamInbox {
     }
     int count = (int) requests.stream().filter(r -> r.problem() == null).count() + windows.size()
         + (int) offers.stream().filter(o -> o.problem() == null).count() + invitations.size()
-        + (int) joins.stream().filter(j -> j.problem() == null).count() + asks.size() + proposed.size();
+        + (int) joins.stream().filter(j -> j.problem() == null).count() + asks.size() + proposed.size() + promotions.size();
     return new Inbox(List.copyOf(requests), List.copyOf(windows), List.copyOf(offers), List.copyOf(invitations),
-        List.copyOf(joins), List.copyOf(asks), List.copyOf(proposed), count, complete);
+        List.copyOf(joins), List.copyOf(asks), List.copyOf(proposed), List.copyOf(promotions), count, complete);
   }
 }

@@ -74,6 +74,16 @@ public final class OrgState {
     }
   }
 
+  /** One administrator's device-bound assignment for an endpoint share. */
+  public record ShareHost(String assignment, String account, String address, String device, String role) {}
+
+  /** The role changes on top of one owner-signed root revision, keyed by the affected account. */
+  public record ShareHosts(String owner, String anchor, long baseRevision, long revision, Map<String, ShareHost> members) {
+    public ShareHosts {
+      members = Collections.unmodifiableMap(new LinkedHashMap<>(members));
+    }
+  }
+
   /** A team: its name, policy and members by account key, each {@code member} or {@code admin}. */
   public record Team(String id, String name, ObjectNode policy, int policyVersion, Map<String, String> members) {
 
@@ -180,6 +190,7 @@ public final class OrgState {
   private final Map<String, Team> teams;
   private final Set<String> teamIds;
   private final Map<String, HostRole> hosts;
+  private final Map<String, ShareHosts> shareHosts;
   private final Map<String, Invitation> invitations;
   private final Map<String, Long> applied;
   private final Map<String, Long> taken;
@@ -215,6 +226,7 @@ public final class OrgState {
     this.members = Collections.unmodifiableMap(view ? b.members : new LinkedHashMap<>(b.members));
     this.teams = Collections.unmodifiableMap(view ? b.teams : new LinkedHashMap<>(b.teams));
     this.teamIds = Collections.unmodifiableSet(view ? b.teamIds : new LinkedHashSet<>(b.teamIds));
+    this.shareHosts = Collections.unmodifiableMap(view ? b.shareHosts : new LinkedHashMap<>(b.shareHosts));
     this.hosts = Collections.unmodifiableMap(view ? b.hosts : new LinkedHashMap<>(b.hosts));
     this.invitations = Collections.unmodifiableMap(view ? b.invitations : new LinkedHashMap<>(b.invitations));
     this.applied = Collections.unmodifiableMap(view ? b.applied : new LinkedHashMap<>(b.applied));
@@ -279,6 +291,11 @@ public final class OrgState {
     return policy.deepCopy();
   }
 
+  /** Only a signed organization policy can authorize its administrators to grant host access for an endpoint owner. */
+  public boolean adminsApproveHosts() {
+    return "admins".equals(policy.path("hosting").path("approval").asString(""));
+  }
+
   public int policyVersion() {
     return policyVersion;
   }
@@ -294,6 +311,10 @@ public final class OrgState {
   }
 
   /** The host roles, designated or accepted, by account key. */
+  public Optional<ShareHosts> shareHosts(String root) {
+    return Optional.ofNullable(shareHosts.get(root));
+  }
+
   public Map<String, HostRole> hosts() {
     return hosts;
   }
@@ -573,6 +594,16 @@ public final class OrgState {
     });
     ArrayNode ids = o.putArray("teamIds");
     teamIds.forEach(ids::add);
+    if (!shareHosts.isEmpty()) {
+      var all = o.putObject("shareHosts");
+      shareHosts.forEach((id, group) -> {
+        var row = all.putObject(id).put("owner", group.owner()).put("anchor", group.anchor())
+            .put("baseRevision", group.baseRevision()).put("revision", group.revision());
+        var people = row.putObject("members");
+        group.members().forEach((account, member) -> people.putObject(account).put("assignment", member.assignment())
+            .put("address", member.address()).put("device", member.device()).put("role", member.role()));
+      });
+    }
     ArrayNode h = o.putArray("hosts");
     hosts.values().forEach(x -> {
       ObjectNode e = h.addObject();
@@ -660,6 +691,19 @@ public final class OrgState {
       }
       for (JsonNode id : array(o, "teamIds")) {
         b.teamIds.add(id.stringValue());
+      }
+      if (o.has("shareHosts")) {
+        object(o, "shareHosts").properties().forEach(group -> {
+          var row = group.getValue();
+          Map<String, ShareHost> people = new LinkedHashMap<>();
+          object(row, "members").properties().forEach(entry -> {
+            var member = entry.getValue();
+            people.put(entry.getKey(), new ShareHost(text(member, "assignment"), entry.getKey(),
+                text(member, "address"), text(member, "device"), text(member, "role")));
+          });
+          b.shareHosts.put(group.getKey(), new ShareHosts(text(row, "owner"), text(row, "anchor"),
+              number(row, "baseRevision").longValue(), number(row, "revision").longValue(), people));
+        });
       }
       for (JsonNode h : array(o, "hosts")) {
         List<String> roles = new ArrayList<>();
@@ -792,6 +836,7 @@ public final class OrgState {
     final Map<String, Member> members = new LinkedHashMap<>();
     final Map<String, Team> teams = new LinkedHashMap<>();
     final Set<String> teamIds = new LinkedHashSet<>();
+    final Map<String, ShareHosts> shareHosts = new LinkedHashMap<>();
     final Map<String, HostRole> hosts = new LinkedHashMap<>();
     final Map<String, Invitation> invitations = new LinkedHashMap<>();
     final Map<String, Long> applied = new LinkedHashMap<>();
@@ -823,6 +868,7 @@ public final class OrgState {
       teams.putAll(s.teams);
       teamIds.addAll(s.teamIds);
       hosts.putAll(s.hosts);
+      shareHosts.putAll(s.shareHosts);
       invitations.putAll(s.invitations);
       applied.putAll(s.applied);
       taken.putAll(s.taken);

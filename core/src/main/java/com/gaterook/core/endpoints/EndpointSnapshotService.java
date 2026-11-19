@@ -11,6 +11,7 @@ import com.gaterook.core.connectors.ConnectorRegistry;
 import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.connectors.ConnectorType;
 import com.gaterook.core.connectors.ConnectorTypeChanged;
+import com.gaterook.core.connectors.TeamCopies;
 import com.gaterook.core.endpoints.internal.EndpointRows;
 import com.gaterook.core.endpoints.internal.TemporaryBypass;
 import com.gaterook.core.endpoints.internal.ToolPairs;
@@ -100,7 +101,7 @@ public class EndpointSnapshotService {
     var cfg = current.connection(connection).map(EndpointSnapshot.Wired::config).orElse(null);
     if (com.gaterook.core.connectors.TeamCopies.is(cfg)) {
       var access = copyAccess.getIfAvailable();
-      if (access == null || !access.usable(com.gaterook.core.connectors.TeamCopies.grant(cfg))) {
+      if (access == null || !access.usable(TeamCopies.grant(cfg), TeamCopies.sourcePolicy(cfg).isObject())) {
         throw com.gaterook.connector.api.ConnectorException.unavailable("The shared copy has no current lease.", null);
       }
     }
@@ -276,15 +277,14 @@ public class EndpointSnapshotService {
     boolean readOnly = e.getAccess() == EndpointAccess.READ_ONLY;
     Map<String, EndpointToolEntity> byKey = new HashMap<>();
     List<EndpointSnapshot.CorePair> core = new ArrayList<>();
+    List<EndpointToolEntity> coreRows = new ArrayList<>();
     for (EndpointToolEntity t : tools.findByEndpointId(e.getId())) {
       if (blocked == null && !rows.verify(t)) {
         blocked = "tool " + t.getToolKey();
       }
       if (t.getConnectionId() == null) {
         if (CoreTools.WITH_MODE.contains(t.getToolKey())) {
-          Mode mode = readOnly ? ToolPairs.clampReadOnly(CoreTools.withMode(t.getToolKey()), t.getMode())
-              : t.getMode();
-          core.add(new EndpointSnapshot.CorePair(t.getId(), t.getVersion(), t.getToolKey(), mode, t.getMode()));
+          coreRows.add(t);
         }
       } else {
         byKey.put(t.getConnectionId() + "\0" + t.getToolKey(), t);
@@ -313,6 +313,18 @@ public class EndpointSnapshotService {
       wired.add(new EndpointSnapshot.Wired(stored.get().config(), manifest, problem, stored.get().enabled()
           && !com.gaterook.core.connectors.TeamCopies.suspended(stored.get().config())));
       members.add(new ToolPairs.Member(stored.get().config(), manifest, problem == null));
+    }
+    var sourcePolicies = wired.stream().map(w -> TeamCopies.sourcePolicy(w.config()))
+        .filter(p -> p != null && p.isObject()).toList();
+    readOnly |= sourcePolicies.stream().anyMatch(p -> p.path("readOnly").asBoolean(false));
+    for (EndpointToolEntity t : coreRows) {
+      Mode mode = t.getMode();
+      for (JsonNode policy : sourcePolicies) {
+        var ceiling = Mode.valueOf(policy.path("core").path(t.getToolKey()).asString("OFF"));
+        if (!TeamCopies.within(mode, ceiling)) mode = ceiling;
+      }
+      if (readOnly) mode = ToolPairs.clampReadOnly(CoreTools.withMode(t.getToolKey()), mode);
+      core.add(new EndpointSnapshot.CorePair(t.getId(), t.getVersion(), t.getToolKey(), mode, t.getMode()));
     }
     // One EndpointView per connector type: same-named pairs of one type carry one definition (report 06 §3.1).
     Map<String, List<ToolPairs.Offered>> offeredById = pairs.offered(members, e.getSlug(), e.getEnv());

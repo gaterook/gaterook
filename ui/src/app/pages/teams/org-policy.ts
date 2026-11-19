@@ -68,6 +68,8 @@ export const ENV_SETTINGS: readonly PolicyRow[] = [
 
 /** How members' computers carry each other's sessions. */
 export const SESSION_SETTINGS: readonly PolicyRow[] = [
+  { id: 'host-approval', path: 'hosting.approval', label: 'Who can approve new share hosts', kind: 'choice',
+    options: [{ value: 'admins', label: 'Any organization administrator' }, { value: 'owner', label: 'Endpoint owner' }] },
   { id: 'relays', path: 'proxies.relay', label: 'Relays', kind: 'choice',
     options: [{ value: 'allowed', label: 'Members’ computers may relay' }, { value: 'not-allowed', label: 'No relays' }] },
   { id: 'transport', path: 'transport.relay', label: 'How sessions connect', kind: 'relay',

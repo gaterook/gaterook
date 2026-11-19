@@ -68,6 +68,7 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
   private final ShareStore store;
   private final TeamAccounts accounts;
   private final TrustedTime time;
+  private final com.gaterook.core.policy.PolicyService policies;
   private final TeamsConfig config;
   private final TeamDeviceFacts facts;
   private final CopyStore copies;
@@ -89,10 +90,13 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
   private final java.security.SecureRandom random = new java.security.SecureRandom();
   /** One change of copies at a time: an add, an update, a suspension, a wipe. */
   private final ReentrantLock changing = new ReentrantLock();
+  /** Previously applied copies are upgraded once per process, under changing. */
+  private final java.util.Set<String> policyChecked = new java.util.HashSet<>();
   private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual()
       .name("received-copies").factory());
 
-  private final Hosts hosts;
+  private final AssignedAuthorities authorities;
+  private final HostArchives archives;
 
   public ReceivedCopies(ShareStore store, TeamAccounts accounts, TrustedTime time, TeamsConfig config,
       TeamDeviceFacts facts, CopyStore copies,
@@ -103,8 +107,11 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
       ObjectProvider<ConnectionConfigs> configs, ObjectProvider<SecretService> secrets,
       EndpointSnapshotService snapshots, ObjectProvider<EndpointTools> tools, PlatformTransactionManager transactions,
       TeamEvents events, ObjectProvider<com.gaterook.core.endpoints.DepartedTools> departed,
-      ObjectProvider<com.gaterook.core.teams.Proxies> proxies, Hosts hosts, Clock clock) {
-    this.hosts = hosts;
+      ObjectProvider<com.gaterook.core.teams.Proxies> proxies, AssignedAuthorities authorities, HostArchives archives,
+      com.gaterook.core.policy.PolicyService policies, Clock clock) {
+    this.policies = policies;
+    this.archives = archives;
+    this.authorities = authorities;
     this.tools = tools;
     this.proxies = proxies;
     this.departed = departed;
@@ -165,8 +172,11 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     String endpoint = c.endpointId() == null ? null : snapshots.get(c.endpointId()).map(EndpointSnapshot::slug)
         .orElse(null);
     // Held as a host of what it was given for: this computer serves it to those clients (the host's rule, §6).
-    boolean hosted = proxies.getObject().hosts(g.orgId(), CopyLeases.team(g));
-    return Optional.of(new TeamCopy.State(c.shareVersion(), c.hash(), c.appliedVersion(), endpoint, c.suspended(),
+    var assignment = ShareAssignments.grant(g);
+    boolean hosted = assignment == null ? proxies.getObject().hosts(g.orgId(), CopyLeases.team(g))
+        : authorities.origin(g).isPresent() || authorities.receiving(g).isPresent();
+    boolean suspended = c.suspended() || assignment != null && c.appliedVersion() != null && !archives.current(g, c);
+    return Optional.of(new TeamCopy.State(c.shareVersion(), c.hash(), c.appliedVersion(), endpoint, suspended,
         g.leaseUntil(), c.appliedVersion() != null && c.appliedVersion() < c.shareVersion(), hosted));
   }
 
@@ -286,11 +296,23 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
       content.path("connections").forEach(c -> ids.add(c.path("id").asString("")));
       String reason = "Update of the copy of “" + g.title() + "” shared by " + RemoteSessions.who(g);
       TeamCopy.Added added = tx.execute(status -> {
+        var choices = new LinkedHashMap<String, Map<String, EndpointShareService.CopyToolChoice>>();
+        var paused = new java.util.HashSet<String>();
         for (ConnectionConfigs.Stored c : own(g.id())) {
+          if (ShareAssignments.grant(g) != null) {
+            String source = c.config().metadata().path(TeamCopies.KEY).path("source").asString();
+            choices.put(source, shareService.getObject().copyChoices(row.endpointId(), c));
+            if (!c.enabled()) paused.add(source);
+          }
           connections.getObject().removeTeamCopy(c.name(), reason);
         }
         ObjectNode result = shareService.getObject().importInto(content, ids, endpointSlug, reason);
         List<String> names = mark(g, content, result.path("connections"));
+        for (JsonNode replacement : result.path("connections")) {
+          String source = replacement.path("source").asString();
+          shareService.getObject().restoreCopyChoices(row.endpointId(), replacement, choices.getOrDefault(source, Map.of()));
+          if (paused.contains(source)) connections.getObject().setEnabled(replacement.path("name").asString(), false, reason);
+        }
         TeamCopyEntity fresh = copies.copy(g.id()).orElseThrow();
         fresh.applied(row.shareVersion(), fresh.endpointId());
         fresh.connections(ids(result.path("connections")));
@@ -314,7 +336,7 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
    */
   private TeamCopyEntity shown(TeamGrantEntity g, long version, String hash) {
     TeamCopyEntity row = copies.copy(g.id()).orElseThrow();
-    if (row.shareVersion() != version || hash == null || !hash.equals(row.hash())) {
+    if (!archives.materializable(g, row) || row.shareVersion() != version || hash == null || !hash.equals(row.hash())) {
       throw ProblemException.conflict("Changed meanwhile", "A newer version of “" + g.title() + "” arrived while "
           + "you were looking at it. Look at it again.");
     }
@@ -355,6 +377,7 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
           .put("settings", settingsHash(entries.get(source))).put("suspended", false);
       marker.set("templates", c.path("templates").isObject() ? c.path("templates").deepCopy() : TeamsJson.object());
       marker.set("ceilings", c.path("modes").isObject() ? c.path("modes").deepCopy() : TeamsJson.object());
+      if (ShareAssignments.grant(g) != null) marker.set("sourcePolicy", sourcePolicy(marker, content, entries.get(source)));
       connections.getObject().markTeamCopy(c.path("id").asString(), marker);
       names.add(c.path("name").asString());
     }
@@ -363,6 +386,39 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
 
   private String endpointId(String slug) {
     return endpoints.getObject().get(slug).id();
+  }
+
+  /** Stores only the owner's authorization limits, keyed by tool names after the template import. */
+  private static ObjectNode sourcePolicy(JsonNode marker, JsonNode content, JsonNode entry) {
+    var endpoint = content.path("endpoint");
+    var policy = TeamsJson.object().put("readOnly", "read-only".equals(endpoint.path("access").asString()));
+    policy.set("limits", endpoint.path("settings").path("limits").deepCopy());
+    var core = policy.putObject("core");
+    for (var tool : content.path("coreTools")) {
+      Mode m = mode(tool.path("mode").asString(""));
+      core.put(tool.path("toolKey").asString(), m == Mode.BYPASS ? Mode.APPROVAL.name() : m.name());
+    }
+    var overrides = policy.putObject("tools");
+    for (var tool : entry.path("tools")) {
+      String key = local(marker, tool.path("toolKey").asString(""));
+      if (key != null && mode(tool.path("mode").asString("")) != Mode.OFF) {
+        overrides.set(key, tool.path("overrides").isObject() ? tool.get("overrides").deepCopy() : TeamsJson.object());
+      }
+    }
+    return policy;
+  }
+
+  private boolean preservesSourcePolicy(JsonNode previous, JsonNode next) {
+    if (!previous.isObject() || previous.path("readOnly").asBoolean() && !next.path("readOnly").asBoolean()
+        || !policies.retainsLimits(previous.path("limits"), next.path("limits"))) return false;
+    for (var tool : next.path("core").properties()) {
+      if (!TeamCopies.within(mode(tool.getValue().asString()), mode(previous.path("core").path(tool.getKey()).asString("OFF")))) return false;
+    }
+    for (var entry : previous.path("tools").properties()) {
+      var limits = next.path("tools").get(entry.getKey());
+      if (limits != null && !policies.retainsLimits(entry.getValue(), limits)) return false;
+    }
+    return true;
   }
 
   /**
@@ -419,7 +475,7 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     try {
       TeamGrantEntity g = transfers.receivable(grantId).orElse(null);
       TeamCopyEntity row = g == null ? null : copies.copy(grantId).orElse(null);
-      if (row == null || row.appliedVersion() == null || row.appliedVersion() >= row.shareVersion()) {
+      if (row == null || !archives.materializable(g, row) || row.appliedVersion() == null || row.appliedVersion() >= row.shareVersion()) {
         return;
       }
       JsonNode content = content(g, row);
@@ -452,12 +508,21 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     }
     Map<String, JsonNode> incoming = new LinkedHashMap<>();
     content.path("connections").forEach(c -> incoming.put(c.path("id").asString(""), c));
+    // A tighter authorization takes effect even when the same package also contains changes awaiting review.
+    tx.executeWithoutResult(status -> local.forEach((source, mine) -> {
+      JsonNode entry = incoming.get(source);
+      var dropped = new java.util.HashSet<>(mine.secretIds().keySet());
+      if (entry != null) dropped.removeAll(entry.path("secrets").propertyNames());
+      connections.getObject().removeCopyCredentials(mine.id(), g.id(), dropped);
+    }));
     for (Map.Entry<String, JsonNode> e : incoming.entrySet()) {
       ConnectionConfigs.Stored mine = local.get(e.getKey());
       if (mine == null || !mine.config().type().equals(e.getValue().path("type").asString(""))) {
         return false;
       }
       JsonNode marker = mine.config().metadata().path(TeamCopies.KEY);
+      if (ShareAssignments.grant(g) != null
+          && !preservesSourcePolicy(marker.path("sourcePolicy"), sourcePolicy(marker, content, e.getValue()))) return false;
       if (!settingsHash(e.getValue()).equals(marker.path("settings").asString(""))) {
         return false;
       }
@@ -494,12 +559,17 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
         }
         ObjectNode marker = (ObjectNode) mine.config().metadata().path(TeamCopies.KEY).deepCopy();
         ObjectNode ceilings = marker.path("ceilings") instanceof ObjectNode o ? o : marker.putObject("ceilings");
+        var nextCeilings = TeamsJson.object();
         for (JsonNode tool : entry.path("tools")) {
           String key = local(marker, tool.path("toolKey").asString(""));
           if (key != null && ceilings.has(key)) {
-            ceilings.put(key, mode(tool.path("mode").asString("")).name());
+            nextCeilings.put(key, mode(tool.path("mode").asString("")).name());
           }
         }
+        if (ShareAssignments.grant(g) != null) {
+          marker.set("ceilings", nextCeilings);
+          marker.set("sourcePolicy", sourcePolicy(marker, content, entry));
+        } else ceilings.setAll(nextCeilings);
         marker.put("settings", settingsHash(entry));
         connections.getObject().markTeamCopy(mine.config().id(), marker);
       }
@@ -566,6 +636,7 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     changing.lock();
     try {
       String reason = "The copy of “" + grant.title() + "” ended";
+      policyChecked.remove(grant.id());
       Optional<TeamCopyEntity> row = copies.copy(grant.id());
       List<ConnectionConfigs.Stored> own = own(grant.id());
       tx.executeWithoutResult(status -> {
@@ -727,7 +798,7 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
       return;
     }
     if (leases.holds(g)) {
-      suspend(g, !hosts.admin(g.orgId(), g.counterpartAccount()));
+      suspend(g, !transfers.authorizedSource(g));
       return;
     }
     Instant out = g.leaseUntil() == null ? g.createdAt() : g.leaseUntil();
@@ -751,6 +822,11 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     changing.lock();
     try {
       TeamCopyEntity row = copies.copy(g.id()).orElse(null);
+      if (!suspended && !policyChecked.contains(g.id()) && row != null && row.appliedVersion() != null
+          && row.appliedVersion() == row.shareVersion() && ShareAssignments.grant(g) != null && archives.materializable(g, row)) {
+        restoreSourcePolicies(g, row);
+        policyChecked.add(g.id());
+      }
       if (row == null || row.appliedVersion() == null || row.suspended() == suspended) {
         return;
       }
@@ -770,6 +846,34 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     } finally {
       changing.unlock();
     }
+  }
+
+  /** Upgrades pre-policy markers using the exact locally authenticated package that was applied to the endpoint. */
+  private void restoreSourcePolicies(TeamGrantEntity g, TeamCopyEntity row) {
+    var missing = own(g.id()).stream().filter(c -> c.verified() && TeamCopies.is(c.config())
+        && !TeamCopies.sourcePolicy(c.config()).isObject()).toList();
+    if (missing.isEmpty()) return;
+    var bundle = content(g, row);
+    tx.executeWithoutResult(status -> {
+      for (var c : missing) {
+        var marker = (ObjectNode) c.config().metadata().path(TeamCopies.KEY).deepCopy();
+        for (var entry : bundle.path("connections")) {
+          if (!entry.path("id").equals(marker.path("source"))) continue;
+          var ceilings = (ObjectNode) marker.path("ceilings");
+          var narrowed = TeamsJson.object();
+          for (var tool : entry.path("tools")) {
+            String key = local(marker, tool.path("toolKey").asString());
+            if (key == null || !ceilings.has(key)) continue;
+            var current = mode(ceilings.path(key).asString());
+            var source = mode(tool.path("mode").asString());
+            narrowed.put(key, (TeamCopies.within(current, source) ? current : source).name());
+          }
+          marker.set("ceilings", narrowed);
+          marker.set("sourcePolicy", sourcePolicy(marker, bundle, entry));
+          connections.getObject().markTeamCopy(c.id(), marker);
+        }
+      }
+    });
   }
 
   /**

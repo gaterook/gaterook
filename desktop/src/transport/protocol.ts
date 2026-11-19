@@ -58,6 +58,8 @@ export type TransportCommand =
    */
   | { readonly t: 'probe' };
 
+export type PeerPath = 'direct' | 'relay' | 'unknown';
+
 export type TransportReport =
   /** The renderer listens: commands may come. */
   | { readonly t: 'ready' }
@@ -67,7 +69,7 @@ export type TransportReport =
    * run out; true as well when the stack doesn't say which path it took.
    */
   | { readonly t: 'open'; readonly session: string; readonly localDtls: string; readonly remoteDtls: string;
-      readonly relayed: boolean }
+      readonly relayed: boolean; readonly path: PeerPath }
   | { readonly t: 'frame'; readonly session: string; readonly data: Uint8Array }
   | { readonly t: 'closed'; readonly session: string; readonly reason: CloseCode }
   /** A probe ended; `candidates` is how many addresses of this computer it found. */

@@ -841,7 +841,13 @@ export class Desktop {
       await shell.openExternal(await teamSignInUrl(this.supervisor.endpoint(), id, DEV_BUILD && !app.isPackaged));
     });
     handle(IPC.teamAction, (action) =>
-      runTeamAction(this.supervisor.endpoint(), (reason) => this.verification.verify(reason), action));
+      runTeamAction(this.supervisor.endpoint(), (reason) => this.verification.verify(reason), action, undefined,
+        async detail => {
+          const options = { type: 'question' as const, title: 'Share credentials with hosts', message: 'Review the services and hosts',
+            detail, buttons: ['Cancel', 'Continue'], defaultId: 0, cancelId: 0 };
+          const answer = this.window ? await dialog.showMessageBox(this.window.win, options) : await dialog.showMessageBox(options);
+          return answer.response === 1;
+        }));
     handle(IPC.incomingConnections, () => this.incoming.status());
     handle(IPC.allowIncomingConnections, () => {
       // It may bring up a window of the operating system: only for someone who is at GateRook's own window.

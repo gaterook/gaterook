@@ -19,6 +19,12 @@ class OrgPoliciesTest {
 
   @Test
   void eachSettingIsComparedByTheOrderOfItsValues() {
+    var admins = TestCore.json("{\"hosting\":{\"approval\":\"admins\"}}");
+    var absent = TestCore.json("{}");
+    assertThat(OrgPolicies.complete(absent).path("hosting").path("approval").asString()).isEqualTo("owner");
+    assertThat(OrgPolicies.organization(admins, absent)).isEmpty();
+    assertThat(OrgPolicies.words(OrgPolicies.organization(absent, admins)))
+        .contains("administrator", "credentials", "owner is offline");
     assertThat(loosened("{\"sharing\":{\"enabled\":false}}", "{\"sharing\":{\"enabled\":true}}"))
         .containsExactly("sharing.enabled");
     assertThat(loosened("{\"sharing\":{\"enabled\":true}}", "{\"sharing\":{\"enabled\":false}}")).isEmpty();

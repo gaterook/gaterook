@@ -70,6 +70,9 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
      */
     void open(String localDtls, String remoteDtls, boolean relayed, PeerLink link);
 
+    /** Whether the established channel can continue on its newly selected ICE pair. */
+    boolean pathChanged(boolean relayed, String path);
+
     /** The channel closed before it opened, or couldn't be opened. */
     void failed(String reason);
   }
@@ -78,6 +81,7 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
   private record Out(ObjectNode message, Channel channel, int size) {}
 
   private final Map<String, Channel> channels = new ConcurrentHashMap<>();
+
   private final LinkedBlockingDeque<Out> outbound = new LinkedBlockingDeque<>();
   /** Taking the stream and letting it go happen one at a time. */
   private final Object streamLock = new Object();
@@ -96,6 +100,12 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
   /** Whether a desktop transport reads the stream now. */
   public boolean attached() {
     return instance != null;
+  }
+
+  /** The selected ICE pair of a live channel. No addresses or signaling reach the application UI. */
+  public String path(String session) {
+    Channel channel = channels.get(session);
+    return channel == null ? "unknown" : channel.path;
   }
 
   /**
@@ -140,6 +150,12 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
     if (c != null) {
       c.close(reason);
     }
+  }
+
+  /** Ends an established link from the transport side so its session also hears why it closed. */
+  void interrupt(String session, String reason) {
+    Channel channel = channels.get(session);
+    if (channel != null) channel.remoteClosed(reason);
   }
 
   // ── The stream and its reader (the internal routes) ─────────────────────────────────────────────────────────
@@ -229,8 +245,15 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
         c.listener.signal(payload);
       }
       // Anything but a plain "no" counts as relayed: such a session is replaced before the relay stops.
-      case "open" -> c.opened(message.path("localDtls").asString(""), message.path("remoteDtls").asString(""),
-          !message.path("relayed").isBoolean() || message.path("relayed").booleanValue());
+      case "open" -> {
+        boolean relay = !message.path("relayed").isBoolean() || message.path("relayed").booleanValue();
+        String path = switch (message.path("path").asString("")) {
+          case "direct" -> relay ? "unknown" : "direct";
+          case "relay" -> relay ? "relay" : "unknown";
+          default -> "unknown";
+        };
+        c.opened(message.path("localDtls").asString(""), message.path("remoteDtls").asString(""), relay, path);
+      }
       case "frame" -> {
         byte[] data;
         try {
@@ -296,6 +319,7 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
     private volatile Consumer<byte[]> receiver;
     private volatile Consumer<String> closed;
     private volatile boolean open;
+    private volatile String path = "unknown";
     private volatile boolean done;
 
     Channel(String session, Listener listener) {
@@ -354,10 +378,14 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
       }
     }
 
-    void opened(String localDtls, String remoteDtls, boolean relayed) {
-      if (done || open) {
+    void opened(String localDtls, String remoteDtls, boolean relayed, String selected) {
+      if (done) return;
+      if (open) {
+        if (!listener.pathChanged(relayed, selected)) remoteClosed("The new ICE path violates the transport policy or has expired");
+        else path = selected;
         return;
       }
+      path = selected;
       open = true;
       listener.open(localDtls, remoteDtls, relayed, this);
     }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test, type TestContext } from 'node:test';
 import type { CoreEndpoint } from '../src/main/proxy.ts';
-import { VerificationGate, grantId, orgId, policyOf, promptText, requestId, runTeamAction, shareId, teamAction, teamSignInId, teamSignInPage, teamSignInUrl } from '../src/main/team-sign-in.ts';
+import { VerificationGate, actionAnswer, grantId, orgId, policyOf, promptText, requestId, runTeamAction, shareId, teamAction, teamSignInId, teamSignInPage, teamSignInUrl } from '../src/main/team-sign-in.ts';
 
 test('only sign-in ids the core makes are accepted', () => {
   assert.equal(teamSignInId('tsi_abc123def456'), 'tsi_abc123def456');
@@ -50,11 +50,48 @@ const MEMBER = 'M'.repeat(43);
 const TEAM = 'tm_' + 'T'.repeat(22);
 const DIGEST = 'd'.repeat(43);
 
+test('host creation binds only the selected services and roles, including explicit permission to deliver credentials', () => {
+  const change = { endpoint: 'dev-db', org: ORG, team: null, title: 'Reports', mode: 'remote', access: 'anytime', updates: 'confirm',
+    approvals: 'host', expiresAt: null, invitees: [], tools: [{ connection: 'db', tool: 'query', ceiling: 'READ_ONLY' }],
+    audience: { kind: 'people', teams: [], addresses: ['lee@company.example'] },
+    participants: [{ address: 'lee@company.example', role: 'client' }, { address: 'sam@company.example', role: 'host' }],
+    hostExchange: true };
+  const action = { kind: 'share-create-hosts', org: ORG, change };
+  assert.deepEqual(teamAction({ ...action, change: { ...change, label: 'builder supplied', secret: 'ignored' } }),
+    { kind: 'share-create-hosts', org: ORG, create: change });
+  assert.equal(teamAction({ ...action, change: { ...change, org: 'another' } }), null);
+  assert.equal(teamAction({ ...action, change: { ...change, hostExchange: 'yes' } }), null);
+  assert.equal(teamAction({ ...action, change: { ...change, tools: [{ connection: 'db', tool: 'query', ceiling: 'ALL' }] } }), null);
+});
+
+test('a remote role change returns only its confirmed or pending state', () => {
+  for (const state of ['approved', 'pending']) {
+    assert.deepEqual(actionAnswer('org-share-participant', { state, recoveryCode: 'IGNORED', org: { id: ORG } }), { state });
+  }
+  assert.equal(actionAnswer('org-share-participant', { state: 'other' }), null);
+});
+
 test('a team action keeps only the members its kind has, in the core’s shapes', () => {
   assert.deepEqual(teamAction({ kind: 'approve-request', share: SHARE, request: 'req_abc123def456', who: 'Mallory',
     approvals: 'recipient' }), { kind: 'approve-request', share: SHARE, request: 'req_abc123def456' });
   assert.deepEqual(teamAction({ kind: 'accept-host', org: ORG, share: SHARE }), { kind: 'accept-host', org: ORG });
   assert.equal(teamAction({ kind: 'accept-proxy', org: ORG }), null, 'the action of before the organization log');
+  const participant = { kind: 'share-participant', share: SHARE, address: 'sam@company.example', role: 'host', revision: 2 };
+  assert.deepEqual(teamAction({ ...participant, text: 'page-supplied reason' }), participant);
+  const remote = { ...participant, kind: 'org-share-participant', org: ORG };
+  assert.deepEqual(teamAction({ ...remote, text: 'made up', ownerDevice: 'wrong' }), remote);
+  assert.equal(teamAction({ ...remote, org: 'wrong' }), null);
+  assert.equal(teamAction({ ...remote, revision: 0 }), null);
+  const approveRole = { kind: 'share-role-approve', org: ORG, request: 'Aa12345678901234567890' };
+  assert.deepEqual(teamAction({ ...approveRole, share: SHARE, role: 'host' }), approveRole);
+  assert.equal(teamAction({ ...approveRole, request: 'req_123456789012' }), null);
+  assert.equal(teamAction({ ...approveRole, org: undefined }), null);
+  assert.equal(teamAction({ ...participant, share: 'another' }), null);
+  assert.equal(teamAction({ ...participant, address: 'somebody' }), null);
+  assert.equal(teamAction({ ...participant, role: 'admin' }), null);
+  assert.deepEqual(teamAction({ ...participant, revision: 0 }), { ...participant, revision: 0 });
+  assert.equal(teamAction({ ...participant, revision: -1 }), null);
+  assert.equal(teamAction({ ...participant, revision: 1.5 }), null);
   assert.deepEqual(teamAction({ kind: 'share-settings', share: SHARE, approvals: 'recipient', updates: null }),
     { kind: 'share-settings', share: SHARE, approvals: 'recipient' });
   assert.deepEqual(teamAction({ kind: 'share-new-tools', share: SHARE, tools: ['sql_execute'] }),
@@ -218,7 +255,7 @@ test('the prompt shows one plain line of the core’s words', () => {
 });
 
 /** A core that describes and runs team actions, and records what main asked it. */
-async function fakeCore(t: TestContext, answer: { text?: unknown; confirmed?: unknown; comparison?: string; refuse?: number;
+async function fakeCore(t: TestContext, answer: { text?: unknown; confirmed?: unknown; comparison?: string; detail?: string; refuse?: number;
     refuseRun?: number; stallRun?: boolean; page?: unknown; ran?: unknown } = {}) {
   const calls: Array<{ path: string; body: unknown }> = [];
   const server = createServer(async (req, res) => {
@@ -236,7 +273,7 @@ async function fakeCore(t: TestContext, answer: { text?: unknown; confirmed?: un
         return;
       }
       res.end(JSON.stringify({ text: 'text' in answer ? answer.text : 'share “Stage” with bob@acme.example',
-        confirmed: 'confirmed' in answer ? answer.confirmed : DIGEST, comparison: answer.comparison }));
+        confirmed: 'confirmed' in answer ? answer.confirmed : DIGEST, comparison: answer.comparison, detail: answer.detail }));
     } else if (req.url === '/internal/teams/actions') {
       if (answer.stallRun) return;
       if (answer.refuseRun) {
@@ -263,6 +300,21 @@ async function fakeCore(t: TestContext, answer: { text?: unknown; confirmed?: un
 }
 
 const approve = { kind: 'approve-request', share: SHARE, request: 'req_abc123def456' };
+
+test('a long native host roster must be shown and accepted before confirmation can create the share', async t => {
+  const detail = 'This share includes two services and three named hosts.';
+  const { core, calls } = await fakeCore(t, { detail });
+  const change = { endpoint: 'dev', org: ORG, team: null, title: 'Data', mode: 'remote', access: 'anytime',
+    updates: 'confirm', approvals: 'host', hostExchange: true, expiresAt: null, invitees: [],
+    tools: [{ connection: 'db', tool: 'query', ceiling: 'READ_ONLY' }],
+    audience: { kind: 'organization', teams: [], addresses: [] }, participants: [{ address: 'sam@company.example', role: 'host' }] };
+  const action = { kind: 'share-create-hosts', org: ORG, change };
+  const shown: string[] = [];
+  assert.equal(await runTeamAction(core, async () => assert.fail('An unreviewed share cannot be verified'), action,
+    1000, async text => { shown.push(text); return false; }), 'cancelled');
+  assert.deepEqual(shown, [detail]);
+  assert.deepEqual(calls.map(c => c.path), ['/internal/teams/actions/description']);
+});
 
 test('a required device comparison must be confirmed before the grant is approved', async (t) => {
   const comparison = 'confirm that the device code matches the one compared with Bob';

@@ -126,7 +126,7 @@ public class GrantGate {
     if (!orgs.verified(share.orgId(), share.env())) {
       return refused(Refusal.ORG_UNVERIFIED);
     }
-    var policy = logs.policy(share.orgId(), share.teamId());
+    var policy = logs.policy(share);
     if (policy.isEmpty()) return refused(Refusal.ORG_UNVERIFIED);
     if (!orgs.mayServe(share) || !OrgPolicies.permits(policy, share.mode(), share.env(), grant.get().external())) {
       return refused(Refusal.SHARE_UNAVAILABLE);
@@ -151,7 +151,7 @@ public class GrantGate {
   }
 
   public boolean asks(TeamShareEntity share) {
-    var policy = logs.policy(share.orgId(), share.teamId());
+    var policy = logs.policy(share);
     var access = policy.get("remote.access." + share.env());
     return "ask".equals(share.access()) || access == null || "ask".equals(access.asString());
   }

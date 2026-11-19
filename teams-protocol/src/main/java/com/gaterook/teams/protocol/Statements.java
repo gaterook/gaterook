@@ -24,9 +24,11 @@ public final class Statements {
   public enum Type {
     OFFER("offer"),
     ACCESS_REQUEST("access-request"),
+    SHARE_ROLE("share-role"),
     APPROVAL("approval"),
     CATALOG("catalog"),
     PACKAGE("package"),
+    HOST_ARCHIVE("host-archive"),
     LEASE("lease"),
     REVOCATION("revocation"),
     RECEIPT("receipt"),

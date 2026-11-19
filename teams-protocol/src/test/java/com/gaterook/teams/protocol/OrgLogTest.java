@@ -19,6 +19,7 @@ import static com.gaterook.teams.protocol.OrgOperation.Op.TEAM_DELETE;
 import static com.gaterook.teams.protocol.OrgOperation.Op.TEAM_REMOVE;
 import static com.gaterook.teams.protocol.OrgOperation.Op.TEAM_UPDATE;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gaterook.teams.protocol.OrgLog.Rule;
 import java.time.Duration;
@@ -317,6 +318,59 @@ class OrgLogTest {
     team.put("team", "tm_nowhere_0001");
     team.put("version", 2);
     rule(Rule.PRECONDITION, w.op(POLICY_SET, team, alex.signer()));
+  }
+
+  @Test
+  void anOrganizationOptsIntoAdministratorHostApprovalInItsSignedPolicy() {
+    assertThat(w.state.policy().has("hosting")).isFalse();
+    assertThat(w.state.adminsApproveHosts()).isFalse();
+    ObjectNode change = w.fields().put("version", 2);
+    var policy = change.putObject("policy").putObject("hosting");
+    policy.put("approval", "admins");
+    w.append(w.op(POLICY_SET, change, alex.signer()));
+    assertThat(OrgState.fromJson(w.state.toJson()).adminsApproveHosts()).isTrue();
+    change.put("version", 3);
+    change.put("team", "tm_platform_01");
+    assertThatThrownBy(() -> w.op(POLICY_SET, change, alex.signer())).isInstanceOf(ProtocolException.class);
+    change.remove("team");
+    policy.put("approval", "unknown");
+    assertThatThrownBy(() -> w.op(POLICY_SET, change, alex.signer())).isInstanceOf(ProtocolException.class);
+    policy.put("approval", "owner");
+    w.append(w.op(POLICY_SET, change, alex.signer()));
+    assertThat(w.state.adminsApproveHosts()).isFalse();
+  }
+
+  @Test
+  void shareHostAssignmentsBindAnEnrolledDeviceAndKeepDemotionsWhenTheCompanyOptsOut() {
+    var op = OrgOperation.Op.SHARE_HOST;
+    w.admit(alex, priya);
+    w.admit(alex, sam);
+    String root = "sh_demo_0123456";
+    var choice = w.fields().put("share", root).put("owner", alex.device().id())
+        .put("anchor", B64.encode(Hashes.sha256("root-offer"))).put("baseRevision", 1).put("revision", 1)
+        .put("address", priya.address()).put("device", priya.device().id()).put("role", "host");
+    choice.set("account", priya.account().toJson());
+    rule(Rule.PRECONDITION, w.op(op, choice, alex.signer()));
+    var change = w.fields().put("version", 2);
+    var hosting = change.putObject("policy").putObject("hosting");
+    hosting.put("approval", "admins");
+    w.append(w.op(POLICY_SET, change, alex.signer()));
+    rule(Rule.PRECONDITION, w.op(op, choice.deepCopy().put("device", sam.device().id()), alex.signer()));
+    w.append(w.op(op, choice, alex.signer()));
+    rule(Rule.PRECONDITION, w.op(op, choice, alex.signer()));
+    var second = choice.deepCopy().put("revision", 2).put("device", sam.device().id()).put("address", sam.address()).put("role", "client");
+    second.set("account", sam.account().toJson());
+    rule(Rule.PRECONDITION, w.op(op, second.deepCopy().put("anchor", B64.encode(Hashes.sha256("other"))), alex.signer()));
+    w.append(w.op(op, second, alex.signer()));
+    assertThat(OrgState.fromJson(w.state.toJson()).shareHosts(root).orElseThrow().members().get(priya.key()).role()).isEqualTo("host");
+    change.put("version", 3);
+    hosting.put("approval", "owner");
+    w.append(w.op(POLICY_SET, change, alex.signer()));
+    var remaining = w.state.shareHosts(root).orElseThrow();
+    assertThat(remaining.members()).containsOnlyKeys(sam.key());
+    assertThat(remaining.members().get(sam.key()).role()).isEqualTo("client");
+    assertThat(remaining.revision()).isEqualTo(2);
+    rule(Rule.PRECONDITION, w.op(op, choice.deepCopy().put("revision", 3), alex.signer()));
   }
 
   // --- Members -------------------------------------------------------------------------------------------------

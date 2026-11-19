@@ -8,7 +8,9 @@ import com.gaterook.core.teams.internal.ReceivedCopies;
 import com.gaterook.core.teams.internal.ReceivedGrants;
 import com.gaterook.core.teams.internal.ReceivedStore;
 import com.gaterook.core.teams.internal.RemoteSessions;
+import com.gaterook.teams.protocol.Distribution;
 import com.gaterook.core.teams.internal.ShareStore;
+import com.gaterook.core.teams.internal.ShareAssignments;
 import com.gaterook.core.teams.internal.TeamAccounts;
 import com.gaterook.core.teams.internal.TeamPins;
 import com.gaterook.core.teams.internal.TeamServiceClient;
@@ -100,7 +102,16 @@ public class ReceivedShares {
   public record Received(String id, String request, String grant, String share, String title, String env,
       String host, String hostName, boolean external, String state, String reason, String securityCode,
       String approvals, String access, Instant expiresAt, Instant at, Instant endedAt, String connection,
-      List<String> endpoints, boolean connected, String mode, TeamCopy.State copy, String hostDevice) {}
+      List<String> endpoints, boolean connected, String mode, TeamCopy.State copy, String hostDevice, String org,
+      List<String> services, Assignment assignment) {}
+
+  /** The roster that this computer received in its signed approval. Older grants have none. */
+  public record Assignment(String root, long revision, Distribution.Audience audience, List<Distribution.Participant> participants) {
+    static Assignment of(TeamGrantEntity grant) {
+      Distribution d = ShareAssignments.grant(grant);
+      return d == null ? null : new Assignment(d.root(), d.revision(), d.audience(), d.participants());
+    }
+  }
 
   /**
    * What adding a received share to an endpoint did: its connection, how many tools it brought, of which
@@ -117,7 +128,7 @@ public class ReceivedShares {
   private static final Logger log = LoggerFactory.getLogger(ReceivedShares.class);
   /** What an offer says (docs/teams.md §6); an offer with anything else is shown as one this version can't read. */
   private static final Set<String> OFFER_MEMBERS = Set.of("share", "mode", "env", "title", "access", "updates",
-      "approvals", "expiresAt", "invitees");
+      "approvals", "expiresAt", "invitees", "distribution", "parentApproval", "hostAuthority", "hostExchange");
   /** What an approval says; an approval with anything else is refused. */
   private static final Set<String> APPROVAL_MEMBERS = Set.of("share", "request", "grant", "mode", "version",
       "expiresAt", "catalogHash", "recipient", "terms");
@@ -343,7 +354,7 @@ public class ReceivedShares {
       String reason = gone != null ? gone : refused.get(r.id());
       out.add(new Received(r.id(), r.id(), null, r.shareId(), r.title(), r.env(), r.hostEmail(), r.hostName(),
           r.external(), state, reason, code(device, r.hostDevice()), null, null, null, r.createdAt(),
-          r.decidedAt(), null, List.of(), false, r.mode(), null, r.hostDevice()));
+          r.decidedAt(), null, List.of(), false, r.mode(), null, r.hostDevice(), r.orgId(), null, null));
     }
     for (TeamGrantEntity g : store.grants("recipient")) {
       if (!device.equals(grants.recipientDevice(g))) {
@@ -364,19 +375,22 @@ public class ReceivedShares {
             terms.approvals(), terms.access(), g.expiresAt(), g.createdAt(), g.revokedAt(), null,
             copy == null || copy.endpoint() == null ? List.of() : List.of(copy.endpoint()), false, "copy",
             copy == null && "live".equals(g.state()) ? new TeamCopy.State(0, null, null, null, false,
-                g.leaseUntil(), false) : copy, g.counterpartDevice()));
+                g.leaseUntil(), false) : copy, g.counterpartDevice(), g.orgId(), null, Assignment.of(g)));
         continue;
       }
       String connection = "live".equals(g.state()) ? grants.connectionName(g).orElse(null) : null;
-      List<String> endpoints = connection == null ? List.of() : usedBy(connection);
+      var standby = peers.standbyEndpoint(g);
+      List<String> endpoints = connection != null ? usedBy(connection) : standby.stream().toList();
       String state = "revoked".equals(g.state()) ? ("expired".equals(g.endReason()) ? "expired" : "revoked")
-          : connection == null || endpoints.isEmpty() ? "ready" : "added";
+          : standby.isPresent() ? "standby" : connection == null || endpoints.isEmpty() ? "ready" : "added";
       // Who approves is what the host's catalog says now, once this computer holds one.
-      String approvals = peers.approvals(g).orElse(terms.approvals());
+      var catalog = peers.catalog(g);
+      String approvals = catalog.map(c -> c.approvals()).orElse(terms.approvals());
+      List<String> services = catalog.map(c -> c.services()).map(list -> list.stream().map(s -> s.name()).toList()).orElse(null);
       out.add(new Received(g.id(), g.requestId(), g.id(), g.shareId(), g.title(), g.env(), g.counterpartEmail(),
           g.counterpartName(), g.external(), state, g.endReason(), code(device, g.counterpartDevice()),
           approvals, terms.access(), g.expiresAt(), g.createdAt(), g.revokedAt(), connection, endpoints,
-          sessions.connected(g.id()), "remote", null, g.counterpartDevice()));
+          sessions.connected(g.id()), "remote", null, g.counterpartDevice(), g.orgId(), services, Assignment.of(g)));
     }
     out.sort(Comparator.comparing(Received::at).reversed());
     return out;
@@ -601,11 +615,13 @@ public class ReceivedShares {
     Statements.Statement request = Statements.sign(key, Statements.Type.ACCESS_REQUEST, c.offer().org(),
         c.offer().team(), body, now, random);
     // The request exists here first: an approval that comes back at once finds what it answers.
-    TeamRequestEntity row = requests.save(new TeamRequestEntity(requestId, invitationId,
+    TeamRequestEntity row = new TeamRequestEntity(requestId, invitationId,
         offer.get("share").asString(), c.offer().org(), c.offer().team(), offer.get("mode").asString(),
         offer.get("env").asString(), offer.get("title").asString(), c.address(), c.host().accountKey(),
         c.hostDevice(), clip(c.host().name(), 200), c.hostAddress(), outside(c.host()), key.id(),
-        hash(c.offer().jws()), request.jws(), now, me.issuedAt()));
+        hash(c.offer().jws()), request.jws(), now, me.issuedAt());
+    row.distributionHash(ShareAssignments.hash(offer));
+    requests.save(row);
     ObjectNode acceptance = TeamsJson.object().put("request", request.jws());
     acceptance.set("certificate", certificate.toJson());
     try {
@@ -659,8 +675,11 @@ public class ReceivedShares {
     }
     boolean copy = "copy".equals(row.mode());
     JsonNode terms = p.path("terms");
-    TeamsJson.onlyMembers(terms, copy ? Set.of("access", "approvals", "updates", "lease")
-        : Set.of("access", "approvals", "updates"), "The approval's terms");
+    TeamsJson.onlyMembers(terms, copy ? Set.of("access", "approvals", "updates", "lease", "distribution", "parentApproval", "hostAuthority")
+        : Set.of("access", "approvals", "updates", "distribution", "parentApproval", "hostAuthority"), "The approval's terms");
+    if (!Objects.equals(row.distributionHash(), ShareAssignments.hash(terms))) {
+      throw new ProtocolException("wrong-context", "The approved host assignments differ from the accepted offer");
+    }
     if (!ACCESS.contains(terms.path("access").asString("")) || !APPROVALS.contains(terms.path("approvals")
         .asString("")) || !UPDATES.contains(terms.path("updates").asString(""))) {
       throw new ProtocolException("malformed", "The approval's terms are unknown");
@@ -808,7 +827,9 @@ public class ReceivedShares {
       return "This computer shares it itself.";
     }
     // Who may share in an organization is what its history says, as this computer verified it.
-    String role = grants.offerProblem(c.offer().org(), c.offer().team(), "copy".equals(o.get("mode").asString()),
+    String role = o.has("distribution") || o.has("parentApproval") || o.has("hostAuthority")
+        ? grants.assignmentProblem(o, c.offer().org(), c.offer().team(), c.host().accountKey(), c.hostDevice(), c.address())
+        : grants.offerProblem(c.offer().org(), c.offer().team(), "copy".equals(o.get("mode").asString()),
         c.host().accountKey(), c.hostDevice(), c.hostAddress());
     if (role != null) {
       return role;

@@ -142,6 +142,22 @@ public final class OrgPolicies {
     return Map.copyOf(values);
   }
 
+  static Map<String, JsonNode> enforced(com.gaterook.teams.protocol.OrgState state, String team,
+      com.gaterook.teams.protocol.Distribution plan) {
+    Map<String, JsonNode> values = enforced(state, team);
+    if (plan == null) return values;
+    for (String scope : plan.audience().teams()) {
+      Map<String, JsonNode> limits = enforced(state, scope);
+      if (limits.isEmpty() || values.isEmpty()) return Map.of();
+      var route = SETTINGS.get("transport.relay");
+      JsonNode a = values.get(route.path());
+      JsonNode b = limits.get(route.path());
+      if (!route.asStrict(a, b) && !route.asStrict(b, a)) return Map.of();
+      values = effective(values, limits);
+    }
+    return Map.copyOf(values);
+  }
+
   /** Puts the members of {@code from} into {@code into}: objects member by member, every other value in place. */
   private static void merge(ObjectNode into, JsonNode from) {
     for (var member : from.properties()) {
@@ -277,6 +293,9 @@ public final class OrgPolicies {
     long n = v.isIntegralNumber() ? v.longValue() : 0;
     String setting = env == null ? path : path.replace("." + envKey(path), "");
     return switch (setting) {
+      case "hosting.approval" -> "admins".equals(choice)
+          ? "any organization administrator can authorize a host to receive credentials from an assigned host while the endpoint owner is offline"
+          : "the endpoint owner approves new hosts";
       case "sharing.enabled" -> v.booleanValue() ? "sharing is on" : "sharing is off";
       case "sharing.external" -> allowed ? env + " shares may go to people outside the organization"
           : env + " shares go to the organization's own people only";
@@ -345,6 +364,7 @@ public final class OrgPolicies {
 
   private static Map<String, Setting> settings() {
     Map<String, Setting> m = new LinkedHashMap<>();
+    add(m, "hosting.approval", Kind.CHOICE, "admins", "owner");
     add(m, "sharing.enabled", Kind.SWITCH, "true", "false");
     for (String env : ENVS) {
       add(m, "sharing.external." + env, Kind.CHOICE, ALLOWED.toArray(String[]::new));
@@ -378,6 +398,7 @@ public final class OrgPolicies {
   /** GateRook's default policy, setting by setting; the Team Service's is the same. */
   private static ObjectNode defaults() {
     ObjectNode p = TeamsJson.object();
+    p.putObject("hosting").put("approval", "owner");
     ObjectNode sharing = p.putObject("sharing");
     sharing.put("enabled", true);
     perEnv(sharing.putObject("external"), "allowed", "allowed", "not-allowed");

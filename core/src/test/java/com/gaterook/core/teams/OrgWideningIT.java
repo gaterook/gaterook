@@ -272,6 +272,17 @@ class OrgWideningIT {
       assertThat(now.path("version").intValue()).isEqualTo(3);
       assertThat(now.path("share").path("maxDays").path("prod").intValue()).isEqualTo(180);
       assertThat(world.logs.state(org).policyVersion()).isEqualTo(3);
+      String path = "/api/orgs/" + org + "/policy";
+      ObjectNode delegate = (ObjectNode) now.deepCopy();
+      delegate.putObject("hosting").put("approval", "admins");
+      assertThat(page.expect(422, HttpMethod.PUT, path, delegate.toString()).path("title").asString()).isEqualTo("Confirm in the desktop app");
+      confirm(alices, action("org-widen", org, null, policy(null, delegate.toString())), "loosen the policy of “Acme”: "
+          + "any organization administrator can authorize a host to receive credentials from an assigned host while the endpoint owner is offline");
+      assertThat(first.bean(Organizations.class).get(org).hostApproval()).isEqualTo("admins");
+      ObjectNode owner = (ObjectNode) page.expect(200, HttpMethod.GET, path, null).deepCopy();
+      owner.putObject("hosting").put("approval", "owner");
+      page.expect(200, HttpMethod.PUT, path, owner.toString());
+      assertThat(world.logs.state(org).adminsApproveHosts()).isFalse();
       assertThat(world.problems).isEmpty();
     }
   }

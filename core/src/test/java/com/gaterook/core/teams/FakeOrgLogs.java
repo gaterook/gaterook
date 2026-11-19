@@ -38,6 +38,7 @@ final class FakeOrgLogs {
   /** One organization: its log and what the service keeps beside it. */
   static final class Org {
     final String id;
+    final ArrayNode shareDirectory = TeamsJson.MAPPER.createArrayNode();
     final List<OrgEntry> entries = new CopyOnWriteArrayList<>();
     volatile OrgState state;
     /** Accepted invitations: the {@code member.invite} operation's id, and the account and device that accepted. */
@@ -336,6 +337,10 @@ final class FakeOrgLogs {
       return problem(404, "not-found", "Not found");
     }
     boolean member = o.state.member(account) && !hiddenFrom.contains(account);
+    if (method.equals("GET") && rest.equals("/shares?view=directory")) {
+      return member && o.state.admin(account) ? TeamWorld.json(200, o.shareDirectory)
+          : problem(404, "not-found", "Not found");
+    }
     if (method.equals("GET") && (rest.equals("/log/root") || rest.startsWith("/log/root?"))) {
       if (!member && !invited(o, account)) {
         return problem(404, "not-found", "Not found");

@@ -1,0 +1,63 @@
+<section class="gw-card" aria-labelledby="company-share-map-title">
+  <header class="gw-card__header">
+    <div class="gw-card__heading"><h2 class="gw-card__title" id="company-share-map-title">Connection map</h2>
+      <p class="gw-card__description">@if (directory().length) {The organization’s directory shows share access. This computer reports the network path of its own sessions.} @else {Live peer paths observed by this computer.}</p>
+    </div>
+    @if (localRoutes()) {<div class="gw-card__actions"><button class="gw-btn gw-btn--sm" type="button" [disabled]="refreshing()" (click)="refresh()"><svg lucideIcon="refresh-cw" class="gw-icon gw-icon--sm"></svg>Check connection</button></div>}
+  </header>
+  <div class="gw-card__body">
+    @for (r of routes(); track r.id) {
+      <div class="route">
+        <div class="node"><span class="gw-text-caption gw-fg-muted">{{ r.copy ? 'Copy recipient' : 'Client' }}</span><strong>{{ r.client }}</strong>
+          <div>@for (p of r.paths; track $index) {<span class="gw-badge gw-badge--sm path">{{ p }}</span>}</div>
+        </div>
+        <svg lucideIcon="arrow-right" class="gw-icon" aria-hidden="true"></svg>
+        <div class="node"><span class="gw-text-caption gw-fg-muted">{{ r.copy ? 'Copy source' : 'Host' }}</span><strong>{{ r.host }}</strong></div>
+        <svg lucideIcon="arrow-right" class="gw-icon" aria-hidden="true"></svg>
+        <div class="node"><span class="gw-text-caption gw-fg-muted">Shared services</span>
+          @if (r.services === null) {<span>Service list unavailable</span>}
+          @else { @for (service of r.services; track service) {<span>{{ service }}</span>} @empty {<span>No services</span>} }
+        </div>
+      </div>
+    }
+  </div>
+</section>
+@if (audience() || participants().length) {
+    <section class="gw-card" aria-labelledby="company-share-access-title">
+      <header class="gw-card__header"><h2 class="gw-card__title" id="company-share-access-title">Share access</h2></header>
+      <div class="gw-card__body gw-stack">
+        @if (audience(); as a) {<p><strong>Audience</strong> · {{ a }}</p>}
+        @if (canEdit() && !production() && exchange()) {
+          <p class="gw-field__hint">Choosing Host authorizes that participant to receive the endpoint’s credentials. An assigned host can deliver the package while the owner is offline.</p>
+        } @else if (canEdit() && !production() && company().hostApproval === 'admins' && managed()?.ownedHere) {
+          <p class="gw-field__hint">Choosing the first additional host authorizes a copy of the selected services and credentials. Other administrators can then assign hosts for this share.</p>
+        } @else if (canEdit() && !production() && managed() && !managed()?.ownedHere) {<p class="gw-field__hint">Choosing Host sends a request to the endpoint owner for approval.</p>}
+        @if (managed() && company().hostApproval === 'admins' && !company().key?.signsHere) {
+          <p class="gw-field__hint">To authorize a host, use a computer that signs for {{ company().name }}.</p>
+        }
+        @if (participants().length) {
+          <table class="gw-table gw-table--dense"><caption class="gw-sr-only">Share participants</caption>
+            <thead><tr><th scope="col">Participant</th><th scope="col">Share role</th></tr></thead>
+            <tbody>@for (p of participants(); track p.address) {
+              <tr><th scope="row">{{ p.address }}</th><td>
+                @let request = pendingByAddress().get(p.address.toLowerCase());
+                @let canAuthorizeRequest = request?.role === 'host' && exchange();
+                @if (canEdit()) {
+                  @let lastHost = p.role === 'host' && hostCount() === 1;
+                  <label class="gw-switch">
+                    <input class="gw-switch__input" type="checkbox" role="switch" [attr.aria-label]="'Host access for ' + p.address"
+                      [checked]="p.role === 'host'" [disabled]="!!pending() || (!!request && !canAuthorizeRequest) || lastHost || (production() && p.role === 'client')" [attr.aria-describedby]="lastHost ? 'company-last-host' : null"
+                      (click)="$event.preventDefault(); roleChange.emit({address: p.address, role: p.role === 'host' ? 'client' : 'host'})">
+                    <span class="gw-switch__control" aria-hidden="true"></span><span class="gw-switch__label">{{ p.role === 'host' ? 'Host' : 'Client' }}</span>
+                  </label>
+                  @if (pending() === p.address) {<span role="status">Updating…</span>}
+                  @if (lastHost) {<span class="gw-text-caption gw-fg-muted" id="company-last-host">Assign another host first.</span>}
+                } @else { {{ p.role === 'host' ? 'Host' : 'Client' }} }
+                @if (request) {<span class="gw-badge gw-badge--sm" role="status">{{ canAuthorizeRequest ? 'Host requested' : request.role === 'host' ? 'Awaiting owner approval' : 'Hosting suspended · syncing with owner' }}</span>}
+              </td></tr>
+            }</tbody>
+          </table>
+        }
+      </div>
+    </section>
+}

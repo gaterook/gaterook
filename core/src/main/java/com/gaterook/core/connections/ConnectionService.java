@@ -271,6 +271,24 @@ public class ConnectionService {
     });
   }
 
+  /** Removes bindings the source withdrew from this specific copy and shreds their stored secret versions. */
+  public void removeCopyCredentials(String connectionId, String grantId, Set<String> fields) {
+    if (fields.isEmpty()) return;
+    writeTx.executeWithoutResult(status -> {
+      var stored = configs.byId(connectionId).orElseThrow();
+      if (!stored.verified() || !grantId.equals(TeamCopies.grant(stored.config()))
+          || !stored.secretIds().keySet().containsAll(fields)) throw new IllegalStateException("The copy's bindings changed");
+      var row = repository.findById(connectionId).orElseThrow();
+      var config = rows.storedConfig(row);
+      for (String field : fields) ConnectionShares.remove(config, field);
+      row.reconfigure(row.getEnv(), rows.map(config), clock.instant());
+      row = repository.saveAndFlush(row);
+      rows.sign(row);
+      secrets.deleteForOwnerFields(SecretOwner.connection(connectionId), fields);
+      publisher.publishEvent(new ConnectionChanged(row.getId(), row.getName(), row.getEnv(), row.getVersion()));
+    });
+  }
+
   /**
    * Removes a connection a teammate's copy brought, as {@link #delete} does: its tools leave every endpoint and its
    * secrets are destroyed. Only for the copy itself (its grant ended, the person removed it, or an update dropped the

@@ -6,7 +6,7 @@
 //
 // No DOM is touched here: the WebRTC stack comes in as `RtcRuntime`, so the unit tests run this file with a fake one.
 import { FINGERPRINT, iceServers, MAX_FRAME, MAX_INLINE_CANDIDATES, MAX_SDP, MAX_SESSIONS, SESSION_ID, signalPayload,
-  usableCandidate, type CloseCode, type IceServer, type SignalPayload, type TransportReport } from './protocol.ts';
+  usableCandidate, type CloseCode, type IceServer, type PeerPath, type SignalPayload, type TransportReport } from './protocol.ts';
 
 /** Candidates of the other side taken per session: a path is found with a handful. */
 export const MAX_REMOTE_CANDIDATES = 64;
@@ -47,7 +47,8 @@ export interface RtcCandidateLike {
 export interface RtcConnectionLike {
   readonly connectionState: string;
   /** The SCTP transport of the data channel, once there is one: its DTLS transport shows the other end's certificate. */
-  readonly sctp: { readonly transport: { getRemoteCertificates(): ArrayBuffer[] } } | null;
+  readonly sctp: { readonly transport: { getRemoteCertificates(): ArrayBuffer[];
+    readonly iceTransport?: { addEventListener(type: 'selectedcandidatepairchange', listener: () => void): void } } } | null;
   onicecandidate: ((event: { candidate: RtcCandidateLike | null }) => void) | null;
   onconnectionstatechange: (() => void) | null;
   /** The other side opened a channel of its own: this app's sessions have exactly the one both sides make. */
@@ -272,10 +273,18 @@ export class TransportPeers {
     const local = certificateFingerprint(peer.certificate) ?? sdpFingerprint(peer.localSdp);
     const remote = await this.remoteFingerprint(peer.pc) ?? sdpFingerprint(peer.remoteSdp);
     if (!local || !remote) throw new Error('the channel\'s certificates can\'t be read');
-    const relayed = await isRelayed(peer.pc);
+    const pc = peer.pc;
+    let lastPath: PeerPath | null = null;
+    const reportPath = async () => {
+      const path = await selectedPath(pc);
+      if (peer.done || path === lastPath) return;
+      lastPath = path;
+      this.say(peer, { t: 'open', session: peer.session, localDtls: local, remoteDtls: remote, relayed: path !== 'direct', path });
+    };
+    pc.sctp?.transport.iceTransport?.addEventListener('selectedcandidatepairchange', () => this.run(peer, reportPath));
+    await reportPath();
     if (peer.done) return;
     peer.opened = true;
-    this.say(peer, { t: 'open', session: peer.session, localDtls: local, remoteDtls: remote, relayed });
     for (const data of peer.early.splice(0)) this.say(peer, { t: 'frame', session: peer.session, data });
   }
 
@@ -396,22 +405,24 @@ async function addCandidate(pc: RtcConnectionLike, c: Extract<SignalPayload, { k
  * Whether the path in use goes through a TURN relay at either end. A relayed path stops when the relay's short-lived
  * credentials run out, so the core replaces such a session in time; a stack that doesn't say counts as relayed.
  */
-async function isRelayed(pc: RtcConnectionLike): Promise<boolean> {
-  if (!pc.getStats) return true;
+async function selectedPath(pc: RtcConnectionLike): Promise<PeerPath> {
+  if (!pc.getStats) return 'unknown';
   try {
     const stats: Record<string, unknown>[] = [];
     (await pc.getStats()).forEach((stat) => stats.push(stat));
     const byId = new Map(stats.map((s) => [String(s['id']), s]));
     const transport = stats.find((s) => s['type'] === 'transport' && typeof s['selectedCandidatePairId'] === 'string');
+    const nominated = stats.filter((s) => s['type'] === 'candidate-pair' && s['state'] === 'succeeded' && s['nominated'] === true);
     const pair = transport ? byId.get(String(transport['selectedCandidatePairId']))
-      : stats.find((s) => s['type'] === 'candidate-pair' && s['state'] === 'succeeded' && s['nominated'] === true);
-    if (!pair) return true;
+      : nominated.length === 1 ? nominated[0] : undefined;
+    if (!pair) return 'unknown';
     const local = byId.get(String(pair['localCandidateId']));
     const remote = byId.get(String(pair['remoteCandidateId']));
-    if (!local || !remote) return true;
-    return local['candidateType'] === 'relay' || remote['candidateType'] === 'relay';
+    const types = [local?.['candidateType'], remote?.['candidateType']];
+    if (types.includes('relay')) return 'relay';
+    return types.every(t => t === 'host' || t === 'srflx' || t === 'prflx') ? 'direct' : 'unknown';
   } catch {
-    return true;
+    return 'unknown';
   }
 }
 

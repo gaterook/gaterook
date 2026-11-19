@@ -74,6 +74,7 @@ final class TeamWorld implements AutoCloseable {
   final List<String> problems = new CopyOnWriteArrayList<>();
   final Map<String, ECPublicKey> deviceKeys = new ConcurrentHashMap<>();
   final Map<String, String> offers = new ConcurrentHashMap<>();
+  private final Map<String, String> anchoredOffers = new ConcurrentHashMap<>();
   final Map<String, ArrayNode> requests = new ConcurrentHashMap<>();
   final Map<String, String> approvals = new ConcurrentHashMap<>();
   final List<String> revocations = new CopyOnWriteArrayList<>();
@@ -142,6 +143,8 @@ final class TeamWorld implements AutoCloseable {
   final List<String> sessionEnds = new CopyOnWriteArrayList<>();
   /** Open sessions one device may have started at once, as the service's limit per account counts them. */
   volatile int openSessionLimit = Integer.MAX_VALUE;
+  /** Transport policy returned for new rendezvous. */
+  volatile String peerTransport = "auto";
   /** How long a rendezvous, and with it its TURN credentials, lasts. */
   volatile Duration peerSessionLife = Duration.ofMinutes(10);
   /** While set, the service takes no rendezvous: the account has too many open. */
@@ -165,6 +168,8 @@ final class TeamWorld implements AutoCloseable {
   final FakeOrgLogs logs = new FakeOrgLogs(this);
   /** How many members an organization may have. */
   volatile int memberLimit = 5;
+  volatile int offerUpdateStatus;
+  final Map<String, ObjectNode> roleRequests = new ConcurrentHashMap<>();
   /** The hashes of the accept certificates each device posted with its requests. */
   final Map<String, List<String>> acceptCertificateHashes = new ConcurrentHashMap<>();
   /** Organization invitations their people declined, by the id of the operation that invited them. */
@@ -234,10 +239,18 @@ final class TeamWorld implements AutoCloseable {
   }
 
   TestCore start(String name) {
-    return TestCore.start(name, "--gateway.teams.url=" + service.url("/"), "--gateway.teams.test.enabled=true",
+    return TestCore.start(name, coreArgs());
+  }
+
+  TestCore reopen(java.nio.file.Path home) {
+    return TestCore.reopen(home, coreArgs());
+  }
+
+  private String[] coreArgs() {
+    return new String[]{"--gateway.teams.url=" + service.url("/"), "--gateway.teams.test.enabled=true",
         "--gateway.teams.test.issuer=" + ISSUER, "--gateway.teams.test.client-id=" + CLIENT,
         "--gateway.teams.test.key-set=" + idp.url("/jwks"), "--gateway.teams.test.authorize=" + idp.url("/authorize"),
-        "--gateway.teams.test.token=" + idp.url("/token"), "--gateway.teams.checkpoint-keys=" + logs.pin());
+        "--gateway.teams.test.token=" + idp.url("/token"), "--gateway.teams.checkpoint-keys=" + logs.pin()};
   }
 
   /** Signs {@code core} in as {@code sub}@acme.test, the browser's part included. */
@@ -573,7 +586,7 @@ final class TeamWorld implements AutoCloseable {
       ice.addObject().putArray("urls").add("stun:elsewhere.example:3478");
       ObjectNode mine = TeamsJson.object().put("id", id).put("grant", grant).put("share", p.path("share").asString())
           .put("purpose", purpose).put("peerDevice", responder).put("role", "initiator").putNull("via")
-          .put("expiresAt", expires).put("transport", "auto");
+          .put("expiresAt", expires).put("transport", peerTransport);
       mine.set("iceServers", ice);
       ObjectNode theirs = mine.deepCopy().put("peerDevice", proof.jkt()).put("role", "responder");
       push(responder, "peer-session.requested", theirs);
@@ -612,6 +625,46 @@ final class TeamWorld implements AutoCloseable {
     }
     // Who calls is the account of the device whose key signed the proof, as at the Team Service.
     String caller = accountOfDevice.getOrDefault(proof.jkt(), "test:" + subject);
+    if (method.equals("GET") && target.matches("/v1/shares/sh_[A-Za-z0-9_-]+/anchors/[A-Za-z0-9_-]+")) {
+      String[] path = target.split("/");
+      String offer = anchoredOffers.get(path[3] + "/" + path[5]);
+      if (offer == null)
+        return json(404, TeamsJson.object());
+      return json(200, TeamsJson.object().put("offer", offer));
+    }
+    if (method.equals("GET") && target.equals("/v1/orgs/" + org + "/shares?view=directory")) {
+      var list = TeamsJson.NODES.arrayNode();
+      offers.forEach((id, jws) -> {
+        var offer = Statements.verify(jws, Statements.Type.OFFER, deviceKeys::get);
+        var d = com.gaterook.core.teams.internal.ShareAssignments.of(offer.payload());
+        if (d != null && id.equals(d.root())) list.addObject().put("id", id).put("root", id)
+            .put("rootOffer", jws).put("state", "active");
+      });
+      return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body(list.toString()).build();
+    }
+    if (method.equals("GET") && target.equals("/v1/share-role-requests?org=" + org)) {
+      var list = TeamsJson.NODES.arrayNode();
+      roleRequests.values().stream().filter(x -> "pending".equals(x.path("state").asString())).forEach(list::add);
+      return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body(list.toString()).build();
+    }
+    if (method.equals("POST") && target.endsWith("/role-requests") && target.startsWith("/v1/shares/")) {
+      var json = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "request");
+      var intent = Statements.verify(json.path("request").asString(), Statements.Type.SHARE_ROLE,
+          d -> proof.jkt().equals(d) ? deviceKeys.get(d) : null);
+      var p = intent.payload();
+      var request = TeamsJson.object().put("id", intent.id()).put("root", p.path("share").asString())
+          .put("role", p.path("role").asString()).put("address", p.path("address").asString())
+          .put("revision", p.path("revision").asLong()).put("request", intent.jws()).put("requester", caller)
+          .put("state", "pending");
+      roleRequests.put(intent.id(), request);
+      return json(201, request);
+    }
+    if (method.equals("POST") && target.startsWith("/v1/share-role-requests/") && target.endsWith("/decision")) {
+      var request = roleRequests.get(target.split("/")[3]);
+      if (request == null) return json(404, TeamsJson.object());
+      request.put("state", "denied");
+      return json(200, request);
+    }
     MockResponse logged = logs.handle(method, target, r.getBody() == null ? new byte[0] : r.getBody().toByteArray(),
         proof.jkt(), caller);
     if (logged != null) {
@@ -623,6 +676,7 @@ final class TeamWorld implements AutoCloseable {
           id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
       String share = offer.payload().get("share").asString();
       offers.put(share, offer.jws());
+      anchoredOffers.put(share + "/" + com.gaterook.core.teams.internal.AssignedAuthorities.hash(offer.jws()), offer.jws());
       originOfShare.put(share, proof.jkt());
       for (JsonNode invitee : offer.payload().path("invitees")) {
         String id = String.format("inv_%012d", invitationIds.incrementAndGet());
@@ -678,6 +732,7 @@ final class TeamWorld implements AutoCloseable {
       // environment, and newer than the one it holds. Added addresses are invited, removed ones cancelled with their
       // pending requests.
       String share = target.split("/")[3];
+      if (offerUpdateStatus != 0) return json(offerUpdateStatus, TeamsJson.object().put("code", "update-refused"));
       if (!proof.jkt().equals(originOfShare.get(share))) {
         return json(403, TeamsJson.object().put("code", "not-origin-device").put("title", "Refused"));
       }
@@ -685,9 +740,13 @@ final class TeamWorld implements AutoCloseable {
       Statements.Statement offer = Statements.verify(body.get("offer").asString(), Statements.Type.OFFER,
           id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
       Statements.Statement before = Statements.verify(offers.get(share), Statements.Type.OFFER, deviceKeys::get);
+      if (offer.jws().equals(before.jws())) return json(200, TeamsJson.object());
+      var distribution = com.gaterook.core.teams.internal.ShareAssignments.of(offer.payload());
+      boolean assignmentEdit = distribution != null && share.equals(distribution.root())
+          && logs.state(offer.org()).admin(caller);
       if (!share.equals(offer.payload().path("share").asString("")) || !offer.org().equals(before.org())
           || !java.util.Objects.equals(offer.team(), before.team())
-          || !before.payload().path("mode").equals(offer.payload().path("mode"))
+          || !assignmentEdit && !before.payload().path("mode").equals(offer.payload().path("mode"))
           || !before.payload().path("env").equals(offer.payload().path("env"))) {
         return json(400, TeamsJson.object().put("code", "wrong-scope").put("title", "Refused"));
       }
@@ -696,7 +755,13 @@ final class TeamWorld implements AutoCloseable {
             .put("detail", "The offer is not newer than the share's current one"));
       }
       offers.put(share, offer.jws());
+      anchoredOffers.put(share + "/" + com.gaterook.core.teams.internal.AssignedAuthorities.hash(offer.jws()), offer.jws());
       offerUpdates.add(share);
+      if (distribution != null) {
+        roleRequests.values().stream().filter(q -> share.equals(q.path("root").asString())
+            && "pending".equals(q.path("state").asString()) && distribution.assigned(q.path("address").asString(),
+                q.path("role").asString())).forEach(q -> q.put("state", "approved"));
+      }
       java.util.Set<String> invited = new java.util.HashSet<>();
       for (JsonNode invitee : offer.payload().path("invitees")) {
         String address = invitee.path("address").asString();

@@ -1,6 +1,6 @@
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { isApiError } from '../api/api-error';
-import { TeamInbox, TeamSignIn, TeamsApi, TeamsStatus } from '../api/teams.api';
+import { Org, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus } from '../api/teams.api';
 import { DesktopBridge } from '../desktop/desktop-bridge';
 import { EventStream } from '../events/event-stream';
 import { CoreStore } from './core.store';
@@ -52,6 +52,19 @@ export class TeamsStore {
     readonly about: { readonly title: string; readonly host: string } | null } | null>(null);
   /** Counts the changes of what this computer received from teammates: whoever shows it reads it again. */
   readonly receivedChanges = signal(0);
+  private readonly directory = signal<{ account: string; companies: readonly Pick<Org, 'id' | 'name'>[] } | null>(null);
+  private directoryRead = 0;
+  readonly companies = computed(() => {
+    const directory = this.directory();
+    return this.signedIn() && directory?.account === this.account()?.id ? directory?.companies ?? [] : [];
+  });
+
+  rememberCompanies(account: string, orgs: readonly Org[]): void {
+    if (this.signedIn() && account === this.account()?.id) {
+      ++this.directoryRead;
+      this.directory.set({ account, companies: orgs.filter(o => o.role !== null).map(({ id, name }) => ({ id, name })) });
+    }
+  }
 
   readonly account = computed(() => this.status()?.account ?? null);
   /**
@@ -84,6 +97,13 @@ export class TeamsStore {
   readonly waiting = computed(() => this.inbox()?.count ?? 0);
 
   constructor() {
+    effect(() => {
+      const account = this.signedIn() ? this.account()?.id : null;
+      this.inbox();
+      const read = ++this.directoryRead;
+      if (!account) { this.directory.set(null); return; }
+      void this.readCompanies(account, read);
+    });
     this.events.on('team.sign-in', (e) => {
       if (e.id === this.signIn()?.id) void this.follow(e.id);
       else if (e.id === this.confirmation()?.id) void this.followConfirmation(e.id);
@@ -112,6 +132,15 @@ export class TeamsStore {
       const timer = setInterval(() => void this.refresh().then(() => this.refreshInbox()), INBOX_REFRESH_MS);
       onCleanup(() => clearInterval(timer));
     });
+  }
+
+  private async readCompanies(account: string, read: number): Promise<void> {
+    try {
+      const orgs = await this.api.orgs();
+      if (read === this.directoryRead) this.rememberCompanies(account, orgs);
+    } catch {
+      // Keep the last list for the current account while its directory is unavailable.
+    }
   }
 
   /** Reads who is signed in. True when the core answered; a failed read keeps what was known and says why. */

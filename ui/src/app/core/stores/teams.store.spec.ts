@@ -1,7 +1,7 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TeamInbox, TeamsApi, TeamsStatus } from '../api/teams.api';
+import { Org, TeamInbox, TeamsApi, TeamsStatus } from '../api/teams.api';
 import { DesktopBridge } from '../desktop/desktop-bridge';
 import { EventStream } from '../events/event-stream';
 import { CoreStore } from './core.store';
@@ -63,6 +63,7 @@ describe('TeamsStore', () => {
     const api: Partial<TeamsApi> = {
       status: () => (world.reads++, Promise.resolve(world.status)),
       inbox: () => Promise.resolve(world.inbox),
+      orgs: () => Promise.resolve([]),
       signOut: () => world.signOut(),
       startSignIn: (provider) => Promise.resolve({ id: 'tsi_abc123def456', state: 'waiting', provider, message: null, email: null }),
     };
@@ -91,6 +92,24 @@ describe('TeamsStore', () => {
     const reads = world.reads;
     await vi.advanceTimersByTimeAsync(INBOX_REFRESH_MS * 2);
     expect(world.reads).toBe(reads);
+  });
+
+  it('publishes newly joined companies in the sidebar and discards older reads and former accounts', async () => {
+    const store = TestBed.inject(TeamsStore);
+    const api = TestBed.inject(TeamsApi);
+    let finish: (companies: Org[]) => void = () => {};
+    vi.spyOn(api, 'orgs').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    await settle();
+    const org: Org = { id: 'org-one', name: 'Engineering', kind: 'group', role: 'admin', allowExternal: false,
+      version: '1', sources: [], members: [], teams: [], memberCount: 1, memberLimit: 5, followed: true, key: null, invitations: [] };
+    store.rememberCompanies('ac_alex', [org, { ...org, id: 'discoverable', role: null }]);
+    finish([]);
+    await settle();
+    expect(store.companies()).toEqual([{ id: org.id, name: org.name }]);
+    world.status = { ...world.status, account: { ...world.status.account!, id: 'ac_sam' } };
+    await store.refresh();
+    store.rememberCompanies('ac_alex', [org]);
+    expect(store.companies()).toEqual([]);
   });
 
   it('an account its identity provider no longer confirms still shares until its deadline', async () => {

@@ -3,6 +3,7 @@ package com.gaterook.core.admin.teams;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.Shares;
 import com.gaterook.core.teams.TeamActions;
+import com.gaterook.teams.protocol.Distribution;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.List;
@@ -30,14 +31,10 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RegisterReflectionForBinding({Shares.Share.class, Shares.Grant.class, Shares.Request.class, Shares.Invitee.class,
     Shares.Offered.class, Shares.WindowRequest.class, TeamActions.Action.class, TeamActions.OrgChange.class,
-    SharesController.NewShare.class,
+    Distribution.Audience.class, Distribution.Participant.class, Shares.Create.class,
     SharesController.Confirmed.class,
     SharesController.Stricter.class, TeamActions.Described.class})
 class SharesController {
-
-  /** {@code access}: {@code anytime} or {@code ask}; {@code approvals}: {@code host} or {@code recipient}. */
-  record NewShare(String endpoint, String org, String team, String title, String mode, List<Shares.Invitee> invitees,
-      List<Shares.Offered> tools, String access, String updates, String approvals, String expiresAt) {}
 
   /** An action and what the person confirmed about it ({@link TeamActions.Described#confirmed}). */
   record Confirmed(TeamActions.Action action, String confirmed) {}
@@ -60,7 +57,7 @@ class SharesController {
 
   /** Offers an endpoint: nobody gets access before the person approves their request (through main). */
   @PostMapping("/api/teams/shares")
-  ResponseEntity<Shares.Share> create(@RequestBody NewShare r) {
+  ResponseEntity<Shares.Share> create(@RequestBody Shares.Create r) {
     if (r == null) {
       throw ProblemException.unprocessable("Nothing to share", "Choose an endpoint and the people to share with.",
           null);
@@ -73,8 +70,7 @@ class SharesController {
         throw ProblemException.unprocessable("Expiry", "The expiry isn't a time.", "/expiresAt");
       }
     }
-    return ResponseEntity.status(HttpStatus.CREATED).body(shares.create(r.endpoint(), r.org(), r.team(), r.title(),
-        r.mode(), r.invitees(), r.tools(), r.access(), r.updates(), r.approvals(), expires));
+    return ResponseEntity.status(HttpStatus.CREATED).body(shares.createFromRenderer(r, expires));
   }
 
   @GetMapping("/api/teams/shares/{share}/requests")

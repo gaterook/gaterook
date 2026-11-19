@@ -65,7 +65,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
    * @param initiator whether this home asked for it or answered
    * @param host      whether this home is the source of the grant (it serves a share, or sends a copy's package) or
    *                  its recipient
-   * @param relayed   whether its path ran through the TURN relay when it opened (or the transport didn't say)
+   * @param relayed   whether its current path uses the TURN relay (or the transport did not classify the path)
    */
   public record Open(String session, String grant, boolean initiator, boolean host, boolean relayed, Instant since) {}
 
@@ -383,7 +383,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       public void open(String localDtls, String remoteDtls, boolean relayed, PeerLink link) {
         // The session that runs over the link takes its closing from here on. A path through the relay lasts as
         // long as the rendezvous' credentials: whoever uses the channel replaces it before then.
-        if (!routeAllowed(p) || "relay-only".equals(p.route) && !relayed || "direct-only".equals(p.route) && relayed) {
+        if (!allowsPath(p, relayed, transport.path(p.session))) {
           p.opened.completeExceptionally(new IllegalStateException("The selected path violates the signed transport policy"));
           link.close("The selected path violates the signed transport policy");
           pending.remove(p.session);
@@ -396,6 +396,13 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
           link.close("Nobody waited for this connection any more");
           decline(p.session, "closed");
         }
+      }
+
+      @Override
+      public boolean pathChanged(boolean relayed, String path) {
+        if (!allowsPath(p, relayed, path)) return false;
+        open.computeIfPresent(p.session, (id, c) -> new Open(id, c.grant(), c.initiator(), c.host(), relayed, c.since()));
+        return true;
       }
 
       @Override
@@ -463,14 +470,25 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
         if (!p.opened.isDone() && late && !p.initiator) {
           give(p, "timeout");
         }
+        var active = open.get(p.session);
+        if (active != null && active.relayed() && !clock.instant().isBefore(p.expiresAt)) {
+          transport.interrupt(p.session, "The relay credentials expired");
+        }
       }
     } catch (RuntimeException e) {
       log.debug("Rendezvous weren't swept: {}", e.toString());
     }
   }
 
+  private boolean allowsPath(Pending p, boolean relayed, String path) {
+    return routeAllowed(p) && ("auto".equals(p.route)
+        || "direct-only".equals(p.route) && "direct".equals(path)
+        || "relay-only".equals(p.route) && "relay".equals(path))
+        && (!relayed || clock.instant().isBefore(p.expiresAt));
+  }
+
   private boolean routeAllowed(Pending p) {
-    JsonNode policy = logs.policy(p.org, p.team).get("transport.relay");
+    JsonNode policy = store.grant(p.grant).map(g -> logs.policy(g).get("transport.relay")).orElse(null);
     return policy != null && java.util.Set.of("auto", "direct-only", "relay-only").contains(p.route)
         && ("auto".equals(policy.asString()) || policy.asString().equals(p.route));
   }
@@ -482,7 +500,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
         if (p.route != null && change.org().equals(p.org) && !routeAllowed(p)) {
           p.routeClosed = true;
           p.opened.completeExceptionally(new IllegalStateException("The transport policy changed"));
-          transport.close(p.session, "The transport policy changed");
+          transport.interrupt(p.session, "The transport policy changed");
         }
       }
     }

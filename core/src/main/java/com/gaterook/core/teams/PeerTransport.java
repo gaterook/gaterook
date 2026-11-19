@@ -29,9 +29,16 @@ public class PeerTransport {
    *
    * @param grant   the grant it carries sessions of
    * @param role    {@code host}: this computer serves the grant; {@code recipient}: it uses a teammate's share
-   * @param relayed whether its path ran through the TURN relay when it opened; a path can change while it lives
+   * @param relayed whether the most recently selected path uses TURN, including unclassified paths for relay lease expiry
    */
   public record Channel(String session, String grant, String role, boolean relayed, Instant since) {}
+
+  /** A live path for the signed local application's share view. Only its grant, side and ICE classification leave here. */
+  public record Path(String grant, String role, String path, Instant since) {}
+
+  public List<Path> paths() {
+    return channels().stream().map(c -> new Path(c.grant(), c.role(), transport.path(c.session()), c.since())).toList();
+  }
 
   private static final Pattern INSTANCE = Pattern.compile("[A-Za-z0-9_-]{8,64}");
   /** Messages one report may carry. */

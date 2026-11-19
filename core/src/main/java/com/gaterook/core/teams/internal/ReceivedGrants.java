@@ -7,6 +7,8 @@ import com.gaterook.teams.protocol.Statements;
 import com.gaterook.teams.protocol.OrgState;
 import com.gaterook.teams.protocol.TeamsJson;
 import java.time.Clock;
+import java.time.Instant;
+import tools.jackson.databind.JsonNode;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +49,7 @@ public class ReceivedGrants {
   private final OrgLogs logs;
   private final EventBus events;
   private final Clock clock;
+  private final AssignedAuthorities authorities;
   private final Map<String, Read> read = new ConcurrentHashMap<>();
   private final List<Consumer<String>> onApproved = new CopyOnWriteArrayList<>();
   private final List<Consumer<TeamGrantEntity>> onEnded = new CopyOnWriteArrayList<>();
@@ -56,7 +59,8 @@ public class ReceivedGrants {
   private volatile java.util.function.Function<TeamGrantEntity, Optional<String>> connectionNames = g ->
       Optional.empty();
 
-  public ReceivedGrants(ShareStore store, TeamAccounts accounts, OrgLogs logs, EventBus events, Clock clock) {
+  public ReceivedGrants(ShareStore store, TeamAccounts accounts, OrgLogs logs, EventBus events, Clock clock, AssignedAuthorities authorities) {
+    this.authorities = authorities;
     this.store = store;
     this.accounts = accounts;
     this.logs = logs;
@@ -176,6 +180,52 @@ public class ReceivedGrants {
     return read(g).team();
   }
 
+  /** The distribution accepted on this computer, from the locally authenticated grant row. */
+  public ObjectNode distribution(TeamGrantEntity g) {
+    var plan = ShareAssignments.grant(g);
+    return plan == null ? null : plan.toJson();
+  }
+
+  public String assignmentProblem(JsonNode body, String org, String team, String account, String device, String address) {
+    try {
+      var plan = ShareAssignments.of(body);
+      String mode = body.path("mode").asString("");
+      String id = body.path("share").asString("");
+      if (body.has("hostAuthority")) {
+        if (plan == null || body.has("parentApproval")) return "The signed host authority is incomplete.";
+        var me = accounts.current().orElseThrow();
+        var state = authorities.trusted(org);
+        AssignedAuthorities.verify(state, plan, body.get("hostAuthority"), org, team, body.path("env").asString(""),
+            mode, account, device, me.accountKey(), me.deviceId(), address,
+            Instant.ofEpochSecond(body.path("expiresAt").asLong()), authorities.now());
+        var original = ShareAssignments.payload(body.path("hostAuthority").path("anchor").asString());
+        if ("confirm".equals(original.path("updates").asString()) && !"confirm".equals(body.path("updates").asString())) {
+          return "The original owner requires confirmation for updates to this share.";
+        }
+        if ("remote".equals(mode) && ("ask".equals(plan.access()) && !"ask".equals(body.path("access").asString(""))
+            || "host".equals(plan.approvals()) && !"host".equals(body.path("approvals").asString("")))) {
+          return "The host's offer exceeds the share's access settings.";
+        }
+        return null;
+      }
+      if (plan == null || !java.util.Objects.equals(team, plan.audience().team())
+          || body.has("parentApproval") != (plan.parentGrant() != null)
+          || "copy".equals(mode) && (!plan.root().equals(id) || plan.parentGrant() != null || !plan.assigned(address, "host"))
+          || "remote".equals(mode) && ("ask".equals(plan.access()) && !"ask".equals(body.path("access").asString(""))
+              || "host".equals(plan.approvals()) && !"host".equals(body.path("approvals").asString("")))) {
+        return "The share does not authorize this participant or host.";
+      }
+      var state = logs.trusted(org).orElse(null);
+      if (state == null) return null;
+      if ("copy".equals(mode)) return state.admin(account) && !state.removed(device) && AssignedAuthorities.hostAddress(state, plan, address) ? null : "Only an administrator assigns a host.";
+      String creator = ShareAssignments.authority(state, plan, body.path("parentApproval").asString(""), org, team,
+          account, device, Instant.ofEpochSecond(body.path("expiresAt").asLong()), clock.instant());
+      return plan.roster(state, creator, clock.instant()).containsKey(address) && !AssignedAuthorities.hostAddress(state, plan, address) ? null : "This recipient is outside the share's audience.";
+    } catch (RuntimeException denied) {
+      return "The administrator's assignment of this host cannot be verified.";
+    }
+  }
+
   /** The share's terms as the approval states them; the strictest when the approval can't be read. */
   public Terms terms(TeamGrantEntity g) {
     return read(g).terms();
@@ -228,6 +278,23 @@ public class ReceivedGrants {
     OrgState s = logs.trusted(g.orgId()).orElse(null);
     if (s == null) {
       return false;
+    }
+    var approval = ShareAssignments.payload(g.approvalJws());
+    JsonNode terms = approval.path("terms");
+    if (terms.has("distribution") || terms.has("parentApproval") || terms.has("hostAuthority")) {
+      if (terms.has("hostAuthority")) {
+        var me = accounts.current().orElse(null);
+        if (me == null || !s.member(me.accountKey()) || s.removed(me.deviceId())) return false;
+      }
+      var body = approval.deepCopy().put("env", g.env());
+      if (terms.has("hostAuthority")) body.set("hostAuthority", terms.get("hostAuthority"));
+      body.set("distribution", terms.get("distribution"));
+      body.set("access", terms.get("access"));
+      body.set("approvals", terms.get("approvals"));
+      body.set("updates", terms.get("updates"));
+      if (terms.has("parentApproval")) body.set("parentApproval", terms.get("parentApproval"));
+      return assignmentProblem(body, g.orgId(), team(g), g.counterpartAccount(), g.counterpartDevice(),
+          approval.path("recipient").path("address").asString("")) == null;
     }
     if (s.admin(g.counterpartAccount())) {
       return true;

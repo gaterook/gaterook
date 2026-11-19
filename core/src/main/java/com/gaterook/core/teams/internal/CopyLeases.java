@@ -55,6 +55,10 @@ public class CopyLeases implements DisposableBean, com.gaterook.core.connectors.
   private final TrustedTime time;
   private final Reconfirmations reconfirmations;
   private final Hosts hosts;
+  private final AssignedAuthorities authorities;
+  private final HostArchives archives;
+  private final CopyStore copies;
+  private final org.springframework.beans.factory.ObjectProvider<CopyPackages> packages;
   private final OrgLogs logs;
   private final TeamsConfig config;
   private final Clock clock;
@@ -66,7 +70,12 @@ public class CopyLeases implements DisposableBean, com.gaterook.core.connectors.
   private volatile Instant fetchedAt = Instant.EPOCH;
 
   public CopyLeases(TeamAccounts accounts, ShareStore store, TeamPins pins, TrustedTime time,
-      Reconfirmations reconfirmations, Hosts hosts, TeamsConfig config, Clock clock, OrgLogs logs) {
+      Reconfirmations reconfirmations, Hosts hosts, TeamsConfig config, Clock clock, OrgLogs logs, AssignedAuthorities authorities, HostArchives archives, CopyStore copies,
+      org.springframework.beans.factory.ObjectProvider<CopyPackages> packages) {
+    this.packages = packages;
+    this.archives = archives;
+    this.copies = copies;
+    this.authorities = authorities;
     this.logs = logs;
     this.hosts = hosts;
     this.config = config;
@@ -121,7 +130,7 @@ public class CopyLeases implements DisposableBean, com.gaterook.core.connectors.
    */
   public int days(TeamShareEntity share) {
     int longest = "prod".equals(share.env()) ? MAX_PROD_DAYS : MAX_DAYS;
-    var policy = logs.policy(share.orgId(), share.teamId());
+    var policy = logs.policy(share);
     JsonNode usual = policy.get("lease.days." + share.env() + ".default");
     JsonNode max = policy.get("lease.days." + share.env() + ".max");
     if (usual == null || max == null) throw new IllegalStateException("The signed lease policy is unavailable");
@@ -160,8 +169,9 @@ public class CopyLeases implements DisposableBean, com.gaterook.core.connectors.
     if (!"copy".equals(grant.mode()) || !"source".equals(grant.role()) || !accounts.mayServe()) {
       return false;
     }
-    if (!logs.sharingAllowed(grant.orgId(), share.teamId(), "copy", grant.env(), grant.external())
-        || !hosts.adminHere(grant.orgId())) {
+    boolean scoped = ShareAssignments.payload(share.offerJws()).has("hostAuthority");
+    if (!logs.sharingAllowed(share, grant.external())
+        || !scoped && !hosts.adminHere(grant.orgId())) {
       // Only an admin gives a copy: one who no longer is one leases none, and the copy stops with its last lease.
       log.info("No lease of grant {}: this account isn't an admin of its organization by the history held here",
           grant.id());
@@ -174,12 +184,29 @@ public class CopyLeases implements DisposableBean, com.gaterook.core.connectors.
       if (g == null || days < 1) {
         return false;
       }
+      if (ShareAssignments.grant(g) != null) {
+        var packager = packages.getObject();
+        if (share.catalogHash() == null || !share.catalogHash().equals(packager.contentHash(share))) return false;
+        if (g.leaseSeq() != null) {
+          var offer = ShareAssignments.payload(share.offerJws());
+          var donor = offer.path("hostAuthority").path("donorGrant").asString(null);
+          long current = donor == null ? packager.ownerVersion(share)
+              : copies.copy(donor).filter(c -> !c.suspended() && java.util.Objects.equals(c.appliedVersion(), c.shareVersion()))
+                  .map(c -> c.shareVersion()).orElse(0L);
+          if (current < 1 || g.deliveredVersion() == null || g.deliveredVersion() < current) return false;
+        }
+      }
       long seq = g.leaseSeq() == null ? 1 : g.leaseSeq() + 1;
       for (int attempt = 0; attempt < 2; attempt++) {
         Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
         Duration agreed = term(g);
         Duration allowed = Duration.ofDays(days(share));
         Instant until = now.plus(agreed.compareTo(allowed) <= 0 ? agreed : allowed);
+        if (scoped) {
+          var source = authorities.sending(share, g);
+          if (source.isEmpty()) return false;
+          if (until.isAfter(source.get().expiresAt())) until = source.get().expiresAt();
+        }
         if (until.isAfter(g.expiresAt())) {
           until = g.expiresAt();
         }
@@ -244,8 +271,7 @@ public class CopyLeases implements DisposableBean, com.gaterook.core.connectors.
       if (g.leaseUntil() == null || Duration.between(now, g.leaseUntil()).compareTo(half) < 0) {
         // A recipient who hasn't confirmed who they are in a while gets no new lease until they do (§4), and one who
         // no longer hosts the share's team gets none at all (§6): the copy stops when its last lease runs out.
-        if (!reconfirmations.current(g, true) || hosts.ofGrant(g, true) != Hosts.Verdict.HOST
-            || !hosts.adminHere(g.orgId())) {
+        if (!reconfirmations.current(g, true) || hosts.ofGrant(g, true) != Hosts.Verdict.HOST) {
           continue;
         }
         // The last lease runs to the grant's end: nothing longer can be issued.
@@ -279,7 +305,8 @@ public class CopyLeases implements DisposableBean, com.gaterook.core.connectors.
         || !java.util.Objects.equals(lease.team(), team(g))) {
       throw new ProtocolException("wrong-context", "The lease is for another grant");
     }
-    if (!hosts.admin(g.orgId(), g.counterpartAccount())) {
+    boolean scoped = ShareAssignments.payload(g.approvalJws()).path("terms").has("hostAuthority");
+    if (scoped ? authorities.receiving(g).isEmpty() : !hosts.admin(g.orgId(), g.counterpartAccount())) {
       // A lease from somebody who isn't an admin by this home's history renews nothing: only an admin gives a copy.
       return false;
     }
@@ -321,20 +348,40 @@ public class CopyLeases implements DisposableBean, com.gaterook.core.connectors.
 
   @Override
   public boolean usable(String grantId) {
+    return usable(grantId, true);
+  }
+
+  @Override
+  public boolean usable(String grantId, boolean sourcePolicyRecorded) {
     if (grantId == null) return false;
     Instant now = now();
     return store.grant(grantId).filter(g -> "recipient".equals(g.role()) && "copy".equals(g.mode())
         && "live".equals(g.state()) && now.isBefore(g.expiresAt())
         && g.leaseUntil() != null && now.isBefore(g.leaseUntil())).filter(g -> {
+          var copy = copies.copy(g.id()).orElse(null);
+          if (ShareAssignments.grant(g) != null && (!sourcePolicyRecorded || copy == null || !archives.current(g, copy))) return false;
           String team = team(g);
           var state = logs.trusted(g.orgId()).orElse(null);
-          if (state == null || state.removed(g.counterpartDevice()) || !state.admin(g.counterpartAccount())
-              || !OrgPolicies.permits(OrgPolicies.enforced(state, team), "copy", g.env(), g.external())) return false;
+          if (state == null || state.removed(g.counterpartDevice())
+              || !OrgPolicies.permits(logs.policy(g), "copy", g.env(), g.external())) return false;
+          if (ShareAssignments.payload(g.approvalJws()).path("terms").has("hostAuthority")) return authorities.receiving(g).isPresent();
+          if (!state.admin(g.counterpartAccount())) return false;
           String device;
           try {
             device = accounts.key().id();
           } catch (IllegalStateException unavailable) {
             return false;
+          }
+          var distribution = ShareAssignments.grant(g);
+          if (distribution != null) {
+            var me = accounts.current().orElse(null);
+            var member = me == null ? null : state.members().get(me.accountKey());
+            var recipient = ShareAssignments.payload(g.approvalJws()).path("recipient");
+            return member != null && state.attested(device, now).filter(a -> me.accountKey().equals(a.account())).isPresent()
+                && device.equals(recipient.path("device").asString(""))
+                && me.accountKey().equals(recipient.path("account").asString(""))
+                && distribution.assigned(member.address(), "host") && AssignedAuthorities.hostAddress(state, distribution, member.address())
+                && distribution.roster(state, g.counterpartEmail(), now).containsKey(member.address());
           }
           return state.heldBy(device, now)
               .filter(role -> role.serves(now) && (role.team() == null || role.team().equals(team))).isPresent();

@@ -197,6 +197,17 @@ class CopiesIT {
       assertThat(received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst().orElseThrow().copy()
           .update()).as("nothing waits for review").isFalse();
 
+      // The package update can remove a previously imported binding only within this exact grant.
+      var passwordField = java.util.Set.of("/credentials/password");
+      assertThatThrownBy(() -> connections.removeCopyCredentials(stored.id(), "another-grant", passwordField))
+          .isInstanceOf(IllegalStateException.class);
+      assertThat(bob.bean(ConnectionConfigs.class).byId(stored.id()).orElseThrow().secretIds())
+          .containsKey("/credentials/password");
+      connections.removeCopyCredentials(stored.id(), grant.id(), passwordField);
+      assertThat(bob.bean(ConnectionConfigs.class).byId(stored.id()).orElseThrow().secretIds())
+          .doesNotContainKey("/credentials/password");
+      assertThat(secrets.listForOwner(SecretOwner.connection(stored.id()))).isEmpty();
+
       // Revocation wipes it: connection, secret, endpoint, package, and the host hears a receipt.
       host.bean(Shares.class).revokeGrant(grant.id());
       TestCore.await(() -> "revoked".equals(received.list().stream().filter(r -> r.id().equals(grant.id()))

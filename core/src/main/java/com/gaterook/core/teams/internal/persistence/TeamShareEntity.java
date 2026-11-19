@@ -26,7 +26,7 @@ public class TeamShareEntity {
   @Column(name = "endpoint_id", length = 36)
   private String endpointId;
 
-  @Column(name = "mode", length = 8, nullable = false, updatable = false)
+  @Column(name = "mode", length = 8, nullable = false)
   private String mode;
 
   @Column(name = "env", length = 8, nullable = false, updatable = false)
@@ -52,6 +52,9 @@ public class TeamShareEntity {
 
   @Column(name = "share_version", nullable = false)
   private long shareVersion;
+
+  @Column(name = "last_promotions", length = 16384)
+  private String lastPromotions;
 
   @Column(name = "catalog_hash", length = 43)
   private String catalogHash;
@@ -100,6 +103,7 @@ public class TeamShareEntity {
   public String teamId() { return teamId; }
   public String endpointId() { return endpointId; }
   public String mode() { return mode; }
+  public void mode(String mode) { this.mode = mode; }
   public String env() { return env; }
   public String title() { return title; }
   public String access() { return access; }
@@ -111,6 +115,8 @@ public class TeamShareEntity {
   public String pairs() { return pairs; }
   public String offerJws() { return offerJws; }
   public long shareVersion() { return shareVersion; }
+  public String lastPromotions() { return lastPromotions; }
+  public void lastPromotions(String value) { this.lastPromotions = value; }
   public String catalogHash() { return catalogHash; }
   public String state() { return state; }
   public Instant expiresAt() { return expiresAt; }

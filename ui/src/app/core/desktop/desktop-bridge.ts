@@ -1,4 +1,5 @@
 import { Injectable } from '@angular/core';
+import type { NewShare } from '../api/teams.api';
 import { EndpointShareExport, EndpointShareImport, EndpointShareImportOutcome, EndpointShareReview } from './endpoint-share';
 
 /**
@@ -236,6 +237,10 @@ export type TeamAction =
   | { readonly kind: 'resume-share'; readonly share: string }
   | { readonly kind: 'share-settings'; readonly share: string; readonly approvals?: 'host' | 'recipient';
       readonly access?: 'anytime' | 'ask'; readonly updates?: 'auto' | 'confirm' }
+  | { readonly kind: 'share-participant'; readonly share: string; readonly address: string; readonly role: 'host' | 'client'; readonly revision: number }
+  | { readonly kind: 'share-create-hosts'; readonly org: string; readonly change: NewShare }
+  | { readonly kind: 'org-share-participant'; readonly org: string; readonly share: string; readonly address: string; readonly role: 'host' | 'client'; readonly revision: number }
+  | { readonly kind: 'share-role-approve'; readonly org: string; readonly request: string }
   | { readonly kind: 'share-new-tools'; readonly share: string }
   | { readonly kind: 'org-create';
       readonly change: { readonly name: string; readonly orgKind: 'company' | 'group'; readonly recovery: boolean } }

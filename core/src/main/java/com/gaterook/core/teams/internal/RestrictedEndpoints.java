@@ -45,12 +45,14 @@ public class RestrictedEndpoints {
   private record Cached(EndpointSnapshot source, long shareVersion, EndpointSnapshot restricted) {}
 
   private final EndpointSnapshotService snapshots;
+  private final ShareStore shares;
   private final Map<String, Cached> cache = new ConcurrentHashMap<>();
   /** Whether a copy this home received is served on for a share: the host's rule (docs/teams.md §6). */
   private volatile BiPredicate<TeamShareEntity, ConnectionConfig> servesCopy = (s, c) -> false;
 
-  public RestrictedEndpoints(EndpointSnapshotService snapshots) {
+  public RestrictedEndpoints(EndpointSnapshotService snapshots, ShareStore shares) {
     this.snapshots = snapshots;
+    this.shares = shares;
   }
 
   /** Who decides whether a copy this home received is served on for a share: the host's rule. */
@@ -69,6 +71,12 @@ public class RestrictedEndpoints {
     if (source.isEmpty()) {
       cache.remove(share.id());
       return Optional.empty();
+    }
+    var assignment = ShareAssignments.offer(share);
+    if (assignment != null && assignment.parentGrant() == null && !share.id().equals(assignment.root())) {
+      var root = shares.share(assignment.root()).filter(r -> "active".equals(r.state())
+          && share.endpointId().equals(r.endpointId()) && assignment.equals(ShareAssignments.offer(r)));
+      return root.flatMap(r -> restrict(source.get(), r, servesCopy)).flatMap(s -> restrict(s, share, servesCopy));
     }
     Cached c = cache.get(share.id());
     if (c != null && c.source() == source.get() && c.shareVersion() == share.version()) {
@@ -164,12 +172,14 @@ public class RestrictedEndpoints {
     boolean recipientApproves = recipientApproves(share, s);
     // Outside production, a share that follows its endpoint takes in tools and connections added later.
     boolean follows = "auto".equals(share.updates()) && !prod;
+    var distribution = ShareAssignments.offer(share);
+    String parent = distribution == null ? null : distribution.parentGrant();
     List<ShareStore.Pair> decided = ShareStore.pairs(share.pairs());
     Map<String, Boolean> served = new java.util.HashMap<>();
     List<EndpointSnapshot.Pair> pairs = new ArrayList<>();
     Set<String> connections = new HashSet<>();
     for (EndpointSnapshot.Pair p : s.pairs()) {
-      if (p.mode() == Mode.OFF) {
+      if (p.mode() == Mode.OFF || parent != null && !parent.equals(com.gaterook.core.connectors.TeamCopies.grant(p.config()))) {
         continue;
       }
       if (PeerEndpoints.is(p.config().type()) || com.gaterook.core.connectors.TeamCopies.is(p.config())

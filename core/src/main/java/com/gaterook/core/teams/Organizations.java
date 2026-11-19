@@ -97,6 +97,13 @@ public class Organizations {
    */
   public record Team(String id, String org, String name, String role, String access, List<TeamMember> members) {}
 
+  /** Display data for an administrator's directory. It cannot authorize a peer or establish a network path. */
+  public record DirectorySource(String name, String email) {}
+  public record DirectoryRecipient(String address, String state) {}
+  public record DirectoryRole(String address, String role) {}
+  public record DirectoryShare(String id, String root, String org, String title, String env, String mode, String state,
+      DirectorySource source, List<DirectoryRole> participants, List<DirectoryRecipient> recipients) {}
+
   /**
    * A computer in the root set: one an admin signs the organization's changes from. {@code removed}: the Team
    * Service says the computer was removed from its account; the history names it until the admins take it out.
@@ -142,7 +149,7 @@ public class Organizations {
   public record Org(String id, String kind, String name, String role, String access, boolean allowExternal,
       String version, List<Source> sources, List<Member> members, List<Team> teams, int memberLimit,
       int memberCount, boolean followed, Key key, List<Waiting> invitations, String admissionHosts,
-      boolean unconfirmed) {}
+      boolean unconfirmed, String hostApproval) {}
 
   /** A new organization, with the recovery code that is shown this once ({@code null} when none was asked for). */
   public record Created(Org org, String recoveryCode) {}
@@ -344,7 +351,7 @@ public class Organizations {
       return new Org(id, text(served, "kind"), text(served, "name"), role == null || role.isNull() ? null
           : role(role.asString("")), null, false, "", List.of(), List.of(), List.of(), limit,
           served != null && served.path("memberCount").isIntegralNumber() ? served.get("memberCount").asInt() : 0,
-          false, null, List.of(), null, false);
+          false, null, List.of(), null, false, null);
     }
     OrgState s = f.state();
     Instant now = clock.instant();
@@ -416,7 +423,7 @@ public class Organizations {
         !member ? null : s.access(me, now).map(OrgState.Access::wire).orElse(null), s.allowExternal(),
         String.valueOf(s.seq()),
         sources, members, teams, limit, s.members().size() + waiting.size(), true, key, waiting,
-        s.admissionHosts(), unconfirmed);
+        s.admissionHosts(), unconfirmed, f.trusted() && s.adminsApproveHosts() ? "admins" : "owner");
   }
 
   /** What this home holds of the organization, read again from the service when that was a while ago. */
@@ -1439,6 +1446,11 @@ public class Organizations {
       throw ProblemException.unprocessable("Not a policy", "A policy is at most " + OrgText.MAX_POLICY_DEPTH
           + " levels deep.", "/policy");
     }
+    try {
+      OrgOperation.checkHostingApproval(body, team != null);
+    } catch (ProtocolException e) {
+      throw ProblemException.unprocessable("Not a policy", e.getMessage(), "/policy/hosting/approval");
+    }
     OrgState s = state(org);
     if (team == null) {
       changedSince(madeFrom, s.policyVersion(), s.name(), null);
@@ -1524,6 +1536,35 @@ public class Organizations {
       out.add(new HistoryEntry(e.seq(), e.at(), step.applied().op().op().wire(), by, fields));
     }
     return out.reversed();
+  }
+
+  public List<DirectoryShare> shareDirectory(String org) {
+    String id = Teams.segment(org);
+    OrgState state = state(id);
+    if (state.deleted() || !state.admin(me().accountKey())) {
+      throw ProblemException.notFound("Share directory unavailable", "Only administrators can view all shares in this organization.");
+    }
+    JsonNode list = Teams.service(() -> accounts.call("GET", "/v1/orgs/" + id + "/shares?view=directory", null));
+    if (list == null || !list.isArray()) {
+      throw ProblemException.conflict("Share directory unavailable", "The organization’s share directory could not be read.");
+    }
+    List<DirectoryShare> shares = new ArrayList<>();
+    for (JsonNode item : list) {
+      if (!id.equals(text(item, "org"))) continue;
+      if (!item.path("source").isObject() || !item.path("recipients").isArray() || !item.path("participants").isArray()) {
+        throw ProblemException.conflict("Share directory unavailable", "The team service did not return the organization’s share directory.");
+      }
+      String share = Teams.segment(text(item, "id"));
+      String root = text(item, "root");
+      JsonNode source = item.path("source");
+      shares.add(new DirectoryShare(share, root.isEmpty() ? share : Teams.segment(root), id, text(item, "title"),
+          text(item, "env"), text(item, "mode"), text(item, "state"), new DirectorySource(text(source, "name"), text(source, "email")),
+          each(item.path("participants"), p -> new DirectoryRole(text(p, "address"), text(p, "role"))).stream()
+              .filter(p -> !p.address().isBlank() && ("host".equals(p.role()) || "client".equals(p.role()))).toList(),
+          each(item.path("recipients"), r -> new DirectoryRecipient(text(r, "address"), text(r, "state"))).stream()
+              .filter(r -> !r.address().isBlank()).toList()));
+    }
+    return List.copyOf(shares);
   }
 
   public AuditPage audit(String org, String after) {

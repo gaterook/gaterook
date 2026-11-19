@@ -104,6 +104,17 @@
                 </ul>
               </div>
             }
+            @if (group.id === 'gw-nav-enterprise') {
+              @for (company of teams.companies(); track company.id) {
+                <div class="gw-nav__group" role="group" [attr.aria-labelledby]="'gw-nav-company-' + company.id">
+                  <p class="gw-nav__group-label" [id]="'gw-nav-company-' + company.id">{{ company.name }}</p>
+                  <ul class="gw-nav__list">
+                    <li><a class="gw-nav__item" [routerLink]="['/companies', company.id, 'people']" routerLinkActive ariaCurrentWhenActive="page" [attr.aria-label]="company.name + ' · People and teams'"><svg lucideIcon="users" class="gw-icon gw-nav__icon"></svg><span class="gw-nav__label">People and teams</span></a></li>
+                    <li><a class="gw-nav__item" [routerLink]="['/companies', company.id, 'shares']" routerLinkActive ariaCurrentWhenActive="page" [attr.aria-label]="company.name + ' · Shares'"><svg lucideIcon="send" class="gw-icon gw-nav__icon"></svg><span class="gw-nav__label">Shares</span></a></li>
+                  </ul>
+                </div>
+              }
+            }
           }
         </nav>
 

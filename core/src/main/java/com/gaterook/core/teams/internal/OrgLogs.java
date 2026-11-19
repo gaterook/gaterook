@@ -176,6 +176,26 @@ public class OrgLogs {
     return trusted(org).map(state -> OrgPolicies.enforced(state, team)).orElseGet(Map::of);
   }
 
+  public boolean distributionAllowed(String org, com.gaterook.teams.protocol.Distribution plan, String mode, String env,
+      boolean external) {
+    return trusted(org).map(s -> OrgPolicies.permits(OrgPolicies.enforced(s, plan.audience().team(), plan),
+        mode, env, external)).orElse(false);
+  }
+
+  public Map<String, JsonNode> policy(com.gaterook.core.teams.internal.persistence.TeamShareEntity share) {
+    return trusted(share.orgId()).map(s -> OrgPolicies.enforced(s, share.teamId(), ShareAssignments.offer(share)))
+        .orElseGet(Map::of);
+  }
+
+  public Map<String, JsonNode> policy(com.gaterook.core.teams.internal.persistence.TeamGrantEntity grant) {
+    return trusted(grant.orgId()).map(s -> OrgPolicies.enforced(s, CopyLeases.team(grant), ShareAssignments.grant(grant)))
+        .orElseGet(Map::of);
+  }
+
+  public boolean sharingAllowed(com.gaterook.core.teams.internal.persistence.TeamShareEntity share, boolean external) {
+    return OrgPolicies.permits(policy(share), share.mode(), share.env(), external);
+  }
+
   /**
    * Whether this home trusts the organization's log and verified it up to a checkpoint the Team Service signed
    * within {@code within}: what a host asks before it serves (docs/teams.md §7).

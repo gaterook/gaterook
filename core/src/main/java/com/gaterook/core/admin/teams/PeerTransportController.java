@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,11 +23,11 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The desktop app's peer transport (docs/teams.md §10, §13): Electron main reads the core's commands for its hidden
- * transport renderer as a stream of server-sent events and posts back what the renderer reports. Internal routes
- * only: the app's page can't reach them, and neither carries anything but ciphertext and signaling.
+ * transport renderer as a stream of server-sent events and posts back what the renderer reports. Signaling and
+ * frames use internal routes. The application's read-only view exposes just the classification of each live path.
  */
 @RestController
-@RegisterReflectionForBinding(PeerTransportController.Report.class)
+@RegisterReflectionForBinding({PeerTransportController.Report.class, PeerTransport.Path.class})
 class PeerTransportController {
 
   /** What one run of the transport reports: its id and its messages, in order. */
@@ -41,6 +42,11 @@ class PeerTransportController {
     this.transport = transport;
     this.json = json;
     this.heartbeat = heartbeat;
+  }
+
+  @GetMapping("/api/teams/peer-paths")
+  List<PeerTransport.Path> paths() {
+    return transport.paths();
   }
 
   /**

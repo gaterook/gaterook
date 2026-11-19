@@ -3,9 +3,12 @@ package com.gaterook.core.teams;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gaterook.core.admin.AdminMvc;
+import com.gaterook.core.platform.LocalListener;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.teams.protocol.OrgRecovery;
 import com.gaterook.teams.protocol.OrgState;
+import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.TestCore;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -104,6 +107,23 @@ class OrganizationsIT {
       assertThat(asBob.key().signsHere()).isFalse();
       assertThat(asBob.key().namedHere()).isTrue();
       assertThat(asBob.key().companyCode()).isEqualTo(org.key().companyCode());
+
+      // The admin sees display fields from the directory across computers. A regular member cannot read it.
+      var listing = world.logs.org(org.id()).shareDirectory;
+      var elsewhere = TeamsJson.object().put("id", "sh_remote").put("root", "sh_root").put("org", org.id())
+          .put("title", "Remote reports").put("env", "dev").put("mode", "remote").put("state", "active")
+          .put("offer", "unexposed-proof");
+      elsewhere.putObject("source").put("name", "Remote host").put("email", "host@acme.test").put("device", "unexposed-device");
+      elsewhere.putArray("participants").addObject().put("address", "host@acme.test").put("role", "host");
+      elsewhere.putArray("recipients").addObject().put("address", "bob@acme.test").put("state", "granted");
+      listing.add(elsewhere);
+      listing.add(elsewhere.deepCopy().put("org", "other").put("title", "unexposed-other-company"));
+      String directory = "/api/orgs/" + org.id() + "/shares";
+      var response = new AdminMvc(admin.context(), admin.bean(LocalListener.class).port()).get(directory);
+      assertThat(response.status()).isEqualTo(200);
+      assertThat(response.body()).contains("sh_root", "Remote reports", "host@acme.test", "bob@acme.test", "granted")
+          .doesNotContain("unexposed");
+      assertThat(new AdminMvc(joiner.context(), joiner.bean(LocalListener.class).port()).get(directory).status()).isEqualTo(404);
 
       // Teams, by signed operations; a plain member signs none of them. Putting somebody in a team gives them what
       // the team is given: a confirmed action, which the page's own route refuses.

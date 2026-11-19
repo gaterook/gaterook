@@ -12,8 +12,11 @@ import com.gaterook.core.endpoints.EndpointService;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
+import com.gaterook.teams.protocol.Jws;
+import com.gaterook.teams.protocol.Statements;
 import com.gaterook.teams.protocol.TeamsJson;
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -33,9 +36,8 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The peer endpoint connection of each grant this home received (docs/teams.md §7): wired to its own endpoint on
- * approval, kept in step with the host's catalog, and removed when the grant ends. Nobody
- * makes or edits one by hand: its settings name the grant and nothing else.
+ * Connects approved remote shares to local endpoints (docs/teams.md §7). One accepted grant backs the endpoint;
+ * additional authenticated hosts of the same share stand by. Its tool catalog and calls always use one grant.
  */
 @Component
 public class PeerConnections implements ConnectionRemovalParticipant {
@@ -65,6 +67,7 @@ public class PeerConnections implements ConnectionRemovalParticipant {
   private final ObjectProvider<DepartedTools> departed;
   /** Grants whose connection this class is deleting itself: their removal isn't the person's. */
   private final Map<String, Boolean> removing = new ConcurrentHashMap<>();
+  private final Set<String> probing = ConcurrentHashMap.newKeySet();
   private final ScheduledExecutorService retry = Executors.newSingleThreadScheduledExecutor(
       Thread.ofVirtual().name("received-share-endpoints").factory());
 
@@ -91,6 +94,7 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     grants.onEnded(this::ended);
     grants.onApproved(id -> store.grant(id).ifPresent(grant -> prepare(grant, false)));
     sessions.onCatalogChanged(this::catalogChanged);
+    sessions.onOffline(this::primaryOffline);
     events.onConnected(this::transportReady);
     transport.onAttached(this::transportReady);
   }
@@ -134,6 +138,9 @@ public class PeerConnections implements ConnectionRemovalParticipant {
   }
 
   private Added addToEndpoint(TeamGrantEntity grant, String slug, String prefix) {
+    if (standbyEndpoint(grant).isPresent()) {
+      throw ProblemException.conflict("Standby host", "This host is a standby for this share. Add the tools using the current host.");
+    }
     if (catalogs.of(grant).isEmpty()) {
       throw ProblemException.conflict("Nothing listed yet", RemoteSessions.who(grant) + "'s GateRook hasn't sent "
           + "what “" + grant.title() + "” shares yet. Try again in a moment.");
@@ -216,14 +223,17 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     }
   }
 
-  /** Who approves a call of the grant that needs approval, as the catalog this home holds says. */
-  public Optional<String> approvals(TeamGrantEntity grant) {
-    return catalogs.of(grant).map(PeerCatalogs.Catalog::approvals);
+  /** The restricted catalog this home last verified for the grant. */
+  public Optional<PeerCatalogs.Catalog> catalog(TeamGrantEntity grant) {
+    return catalogs.of(grant);
   }
 
   /** The host's catalog of a grant changed: its connection gets a new version, and endpoints bring its tools in line. */
   private void catalogChanged(TeamGrantEntity grant) {
-    store.grant(grant.id()).filter(g -> g.connectionId() != null).ifPresent(this::stamp);
+    store.write(() -> {
+      store.grant(grant.id()).filter(g -> g.connectionId() != null).ifPresent(this::stamp);
+      return null;
+    });
     grants.changed();
   }
 
@@ -273,7 +283,11 @@ public class PeerConnections implements ConnectionRemovalParticipant {
   private void prepareReceived(boolean reconnected) {
     try {
       if (accounts.active()) {
-        store.grants("recipient").forEach(grant -> prepare(grant, reconnected));
+        for (var grant : store.grants("recipient")) {
+          if ("revoked".equals(grant.state()) && grant.connectionId() != null
+              && accounts.key().id().equals(grants.recipientDevice(grant))) ended(grant);
+          else prepare(grant, reconnected);
+        }
       }
     } catch (RuntimeException e) {
       log.debug("Received endpoints could not be checked: {}", e.toString());
@@ -286,6 +300,11 @@ public class PeerConnections implements ConnectionRemovalParticipant {
       return;
     }
     try {
+      boolean assigned = ShareAssignments.grant(grant) != null;
+      if (assigned) {
+        grants.followApprovedOrganization(grant);
+        if (!grants.sourced(grant)) return;
+      }
       if (grant.receivedEndpointId() == null) {
         store.write(() -> {
           TeamGrantEntity current = store.grant(grant.id()).orElseThrow();
@@ -296,7 +315,7 @@ public class PeerConnections implements ConnectionRemovalParticipant {
         });
         grants.changed();
       }
-      grants.followApprovedOrganization(grant);
+      if (!assigned) grants.followApprovedOrganization(grant);
       if (grants.sourced(grant)) {
         if (reconnected || catalogs.of(grant).isEmpty()) {
           sessions.refreshSoon(grant);
@@ -309,8 +328,54 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     }
   }
 
+  /** Only a grant from the same administrator to the same account and device can back this local endpoint. */
+  private record RouteGroup(String org, String root, String administrator, String account, String device, String env) {
+    static RouteGroup of(TeamGrantEntity grant) {
+      if (!"remote".equals(grant.mode())) return null;
+      var approval = ShareAssignments.payload(grant.approvalJws());
+      var assignment = ShareAssignments.of(approval.path("terms"));
+      if (assignment == null) return null;
+      var terms = approval.path("terms");
+      String administrator = grant.counterpartDevice();
+      if (terms.has("hostAuthority") || assignment.parentGrant() != null) {
+        // ReceivedGrants verified the original owner signature when it accepted these exact grant terms.
+        String evidence = terms.has("hostAuthority") ? terms.path("hostAuthority").path("anchor").asString("")
+            : terms.path("parentApproval").asString("");
+        if (evidence.isBlank()) return null;
+        administrator = Jws.parse(evidence, Statements.MAX_CHARS).kid();
+      }
+      var recipient = approval.path("recipient");
+      return new RouteGroup(grant.orgId(), assignment.root(), administrator, recipient.path("account").asString(),
+          recipient.path("device").asString(), grant.env());
+    }
+  }
+
+  private List<TeamGrantEntity> sameRoutes(TeamGrantEntity grant) {
+    var group = RouteGroup.of(grant);
+    if (group == null) return List.of();
+    return store.grants("recipient").stream()
+        .filter(g -> !g.id().equals(grant.id()) && g.orgId().equals(grant.orgId()) && "remote".equals(g.mode()))
+        .filter(g -> group.equals(RouteGroup.of(g)))
+        .sorted(Comparator.comparing(TeamGrantEntity::createdAt).thenComparing(TeamGrantEntity::id)).toList();
+  }
+
+  /** Endpoint occupied by another accepted host of this share. A standby contributes no duplicate tools. */
+  public Optional<String> standbyEndpoint(TeamGrantEntity grant) {
+    if (grant.connectionId() != null || grant.receivedEndpointId() == null || !"live".equals(grant.state())) return Optional.empty();
+    return sameRoutes(grant).stream().filter(g -> g.connectionId() != null
+        && grant.receivedEndpointId().equals(g.receivedEndpointId())).findFirst()
+        .flatMap(g -> snapshots.getObject().get(g.receivedEndpointId())).map(s -> s.slug());
+  }
+
   /** The endpoint, wiring and grant's ownership record commit together, even when the host is offline. */
   private void createEndpoint(TeamGrantEntity grant) {
+    var existing = sameRoutes(grant).stream().filter(g -> g.receivedEndpointId() != null && store.usable(g))
+        .filter(g -> snapshots.getObject().uncached(g.receivedEndpointId()).isPresent()).findFirst();
+    if (existing.isPresent()) {
+      grant.receivedEndpoint(existing.get().receivedEndpointId());
+      store.save(grant);
+      return;
+    }
     String title = slug(grant.title());
     String base = "grshare-" + (title.isEmpty() ? "endpoint" : title);
     base = base.substring(0, Math.min(50, base.length())).replaceAll("-+$", "");
@@ -340,16 +405,33 @@ public class PeerConnections implements ConnectionRemovalParticipant {
         stored.name(), ReceivedGrants.ending(grant, reason)));
   }
 
-  /** A received grant ended: its connection leaves every endpoint and goes, with the catalog. */
+  /** Release an ended route, retaining its connection while an accepted host can take it over. */
   private void ended(TeamGrantEntity grant) {
     catalogs.forget(grant.id());
-    if (grant.connectionId() == null) {
+    String connectionId = grant.connectionId();
+    if (connectionId == null) {
+      if (grant.receivedEndpointId() != null) {
+        sameRoutes(grant).stream().filter(g -> g.connectionId() != null && "revoked".equals(g.state())
+            && grant.receivedEndpointId().equals(g.receivedEndpointId())).findFirst().ifPresent(this::ended);
+      }
       return;
     }
     removing.put(grant.id(), Boolean.TRUE);
     try {
       store.write(() -> {
+        var current = store.grant(grant.id()).orElse(null);
+        if (current == null || current.connectionId() == null) return null;
         String reason = "“" + grant.title() + "” is no longer shared with you";
+        if (current.receivedEndpointId() != null) {
+          var remaining = sameRoutes(current).stream().filter(store::usable)
+              .filter(g -> current.receivedEndpointId().equals(g.receivedEndpointId())).toList();
+          if (!remaining.isEmpty()) {
+            // Keep the address, its ACL and tool overrides even if local organization trust is temporarily unavailable.
+            remaining.stream().filter(grants::sourced).filter(g -> g.connectionId() == null).findFirst()
+                .ifPresent(next -> transfer(current, next));
+            return null;
+          }
+        }
         if (grant.receivedEndpointId() != null) {
           snapshots.getObject().uncached(grant.receivedEndpointId())
               .filter(s -> s.connections().size() == 1
@@ -369,7 +451,66 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     } finally {
       removing.remove(grant.id());
     }
-    source.forget(grant.connectionId());
+    source.forget(connectionId);
+  }
+
+  private void primaryOffline(TeamGrantEntity primary) {
+    if (primary.receivedEndpointId() == null || primary.connectionId() == null || retry.isShutdown()
+        || !probing.add(primary.id())) return;
+    retry.execute(() -> {
+      try {
+        selectReachableHost(primary);
+      } catch (RuntimeException e) {
+        log.debug("The standby hosts for grant {} could not be checked: {}", primary.id(), e.getClass().getSimpleName());
+      } finally {
+        probing.remove(primary.id());
+      }
+    });
+  }
+
+  /** Probe with an authenticated catalog read. Existing calls and approvals stay bound to their original host. */
+  private void selectReachableHost(TeamGrantEntity primary) {
+    var distribution = ShareAssignments.grant(primary);
+    if (distribution == null || sessions.connected(primary.id())) return;
+    for (var route : sameRoutes(primary)) {
+      if (route.connectionId() != null || !primary.receivedEndpointId().equals(route.receivedEndpointId())
+          || !store.usable(route) || !grants.sourced(route)
+          || !distribution.withParent(null).equals(ShareAssignments.grant(route).withParent(null))) continue;
+      try {
+        sessions.refresh(route.id(), Duration.ofSeconds(8));
+      } catch (PeerUnavailable e) {
+        continue;
+      }
+      store.write(() -> {
+        var old = store.grant(primary.id()).filter(store::usable).orElse(null);
+        var next = store.grant(route.id()).filter(store::usable).orElse(null);
+        if (old != null && next != null && old.connectionId() != null && next.connectionId() == null
+            && old.receivedEndpointId() != null && old.receivedEndpointId().equals(next.receivedEndpointId())
+            && !sessions.connected(old.id()) && sessions.connected(next.id()) && grants.sourced(next)) transfer(old, next);
+        return null;
+      });
+      grants.changed();
+      return;
+    }
+  }
+
+  /** Move the local connection to another authenticated host. */
+  private void transfer(TeamGrantEntity previous, TeamGrantEntity next) {
+    var connection = configs.getObject().byId(previous.connectionId()).filter(c -> c.verified()
+        && PeerEndpoints.is(c.config().type()) && previous.id().equals(c.config().string("/grant"))).orElseThrow();
+    var config = (ObjectNode) connection.config().config().deepCopy();
+    config.put("share", next.shareId()).put("grant", next.id());
+    if (next.counterpartEmail() == null) config.remove("host");
+    else config.put("host", next.counterpartEmail());
+    previous.connection(null);
+    store.save(previous);
+    next.connection(connection.id());
+    store.save(next);
+    connections.getObject().update(connection.name(), connection.config().env(), config, connection.config().version(),
+        "Share host changed to " + RemoteSessions.who(next), ConnectionService.CONFIRM_DANGER);
+    source.forget(connection.id());
+    if (catalogs.of(next).isPresent()) stamp(next);
+    else connections.getObject().recordMetadata(connection.id(), TeamsJson.object());
   }
 
   /**

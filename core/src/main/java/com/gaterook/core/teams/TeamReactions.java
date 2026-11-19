@@ -99,7 +99,7 @@ class TeamReactions {
     for (String type : List.of("request.created", "invitation.created", "invitation.updated",
         "org-invitation.created", "org-invitation.updated", "member.changed", "org.changed", "team.changed",
         "policy.changed",
-        "proxy.designated", "proxy.changed", "share.updated", "org.proposal", "org.admission", "org.abandoned")) {
+        "proxy.designated", "proxy.changed", "share.updated", "share.role-request", "org.proposal", "org.admission", "org.abandoned")) {
       events.on(type, data -> look());
     }
     events.on("request.decided", this::requestDecided);

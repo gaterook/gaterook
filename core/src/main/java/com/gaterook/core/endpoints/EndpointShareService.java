@@ -6,6 +6,7 @@ import com.gaterook.core.connections.ConnectionConfigs;
 import com.gaterook.core.connections.ConnectionShares;
 import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.connectors.ConnectorRegistry;
+import com.gaterook.core.connectors.TeamCopies;
 import com.gaterook.core.endpoints.internal.EndpointRows;
 import com.gaterook.core.endpoints.internal.ToolPairs;
 import com.gaterook.core.endpoints.internal.Wiring;
@@ -83,6 +84,16 @@ public class EndpointShareService {
    * (docs/teams.md §8) carries the secrets sealed, while a template's definition is text its recipient reads.
    */
   public ObjectNode export(String slug, List<String> selected, boolean includeSecrets, boolean templateSecrets) {
+    return export(slug, selected, includeSecrets, templateSecrets, false);
+  }
+
+  /** The contents of an encrypted package for an explicitly assigned host. */
+  public ObjectNode forAssignedHost(String slug, List<String> selected) {
+    return export(slug, selected, true, false, true);
+  }
+
+  private ObjectNode export(String slug, List<String> selected, boolean includeSecrets, boolean templateSecrets,
+      boolean assignedHost) {
     return tx.execute(status -> {
       EndpointSnapshot snapshot = endpoints.uncachedSnapshot(slug);
       if (snapshot.blocked()) throw invalid("Review the endpoint's integrity before sharing it.");
@@ -102,7 +113,8 @@ public class EndpointShareService {
       endpoint.set("settings", snapshot.settings().deepCopy());
       ArrayNode entries = out.putArray("connections");
       for (var wired : snapshot.connections()) if (names.contains(wired.config().name())) {
-        ObjectNode entry = connections.export(wired.config().id(), includeSecrets);
+        ObjectNode entry = assignedHost ? connections.forAssignedHost(wired.config().id())
+            : connections.export(wired.config().id(), includeSecrets);
         var sharedTemplates = connections.supported(wired.config().type()) ? templates.exportFor(wired.config().id(), templateSecrets)
             : new TemplateShares.Exported(JsonNodeFactory.instance.arrayNode(), List.of());
         entry.set("templates", sharedTemplates.templates());
@@ -191,6 +203,39 @@ public class EndpointShareService {
    */
   public ObjectNode importInto(JsonNode bundle, List<String> selected, String endpointSlug, String reason) {
     return importBundle(bundle, selected, false, true, null, reason, null, endpointSlug);
+  }
+
+  public record CopyToolChoice(Mode mode, Map<String, Object> overrides) {}
+
+  /** Local choices for reviewed replacements, indexed by stable source tool keys across template imports. */
+  public Map<String, CopyToolChoice> copyChoices(String endpoint, ConnectionConfigs.Stored c) {
+    if (!c.verified() || !TeamCopies.is(c.config())) throw invalid("The copy's settings have changed.");
+    var keys = new LinkedHashMap<String, String>();
+    c.config().metadata().path(TeamCopies.KEY).path("templates").properties()
+        .forEach(e -> keys.put(e.getValue().asString(), e.getKey()));
+    var choices = new LinkedHashMap<String, CopyToolChoice>();
+    for (var row : toolRows.findByEndpointIdAndConnectionId(endpoint, c.id())) {
+      if (!rows.verify(row)) throw invalid("The copy's tool settings have changed.");
+      String original = remapTool(row.getToolKey(), keys);
+      if (original != null) choices.put(original, new CopyToolChoice(row.getMode(), row.getOverrides()));
+    }
+    return choices;
+  }
+
+  /** Restores stricter local decisions on newly imported rows. The source's limits are enforced independently. */
+  public void restoreCopyChoices(String endpoint, JsonNode imported, Map<String, CopyToolChoice> choices) {
+    if (choices.isEmpty()) return;
+    var keys = new LinkedHashMap<String, String>();
+    imported.path("templates").properties().forEach(e -> keys.put(e.getValue().asString(), e.getKey()));
+    for (var row : toolRows.findByEndpointIdAndConnectionId(endpoint, imported.path("id").asString())) {
+      var original = remapTool(row.getToolKey(), keys);
+      var keep = original == null ? null : choices.get(original);
+      if (keep == null) continue;
+      if (!TeamCopies.within(row.getMode(), keep.mode())) row.setMode(keep.mode(), clock.instant());
+      // Overrides in this row belong to the host. Its source limits remain in the authenticated copy marker.
+      row.setOverrides(keep.overrides(), clock.instant());
+      rows.save(row);
+    }
   }
 
   private ObjectNode importBundle(JsonNode bundle, List<String> selected, boolean includeEndpoint,

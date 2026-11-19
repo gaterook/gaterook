@@ -107,7 +107,7 @@ public class Reconfirmations implements DisposableBean {
   }
 
   private boolean current(TeamGrantEntity grant, boolean mayAsk, boolean force) {
-    int days = days(grant.orgId(), CopyLeases.team(grant), grant.env());
+    int days = days(grant);
     if (days <= 0) return false;
     boolean current = fresh(grant, days);
     if (!current && mayAsk) {
@@ -198,6 +198,11 @@ public class Reconfirmations implements DisposableBean {
   }
 
   /** How many days one confirmation lasts in {@code env} of organization {@code org} (and {@code team}). */
+  private int days(TeamGrantEntity grant) {
+    var setting = logs.policy(grant).get("reconfirm.days." + grant.env());
+    return setting == null ? 0 : Math.min(setting.asInt(), "prod".equals(grant.env()) ? PROD_DAYS : DAYS);
+  }
+
   public int days(String org, String team, String env) {
     JsonNode period = logs.policy(org, team).get("reconfirm.days." + env);
     return period == null ? 0 : Math.min(period.asInt(), "prod".equals(env) ? PROD_DAYS : DAYS);
@@ -340,7 +345,7 @@ public class Reconfirmations implements DisposableBean {
         if (seen == null) {
           continue;
         }
-        int period = days(g.orgId(), grants.team(g), g.env());
+        int period = days(g);
         if (period <= 0) {
           // Until the approved organization's policy is available the deadline is unknown.
           continue;

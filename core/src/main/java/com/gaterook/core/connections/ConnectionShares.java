@@ -29,7 +29,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Portable connection settings, with explicit local-secret consent and no external credential resolution.
+ * Portable connection settings for exports and sealed deliveries to assigned hosts.
  *
  * <p>Trust settings never travel: what a connector marks {@code x-person-only} (a trusted host key, certificate,
  * cluster or credential command, an account pin, the opt-in to run a local command) records a decision the person made
@@ -117,6 +117,15 @@ public class ConnectionShares {
   }
 
   public ObjectNode export(String id, boolean includeSecrets) {
+    return export(id, includeSecrets, false);
+  }
+
+  /** Only the sealed copy of a share may resolve credentials for the assigned host. */
+  public ObjectNode forAssignedHost(String id) {
+    return export(id, true, true);
+  }
+
+  private ObjectNode export(String id, boolean includeSecrets, boolean assignedHost) {
     var stored = configs.byId(id).orElseThrow(() -> invalid("The selected connection no longer exists."));
     if (!stored.verified()) throw invalid("Review connections changed outside GateRook before sharing them.");
     var config = stored.config();
@@ -146,9 +155,36 @@ public class ConnectionShares {
           // A credential of a trust setting stays with that setting: neither shared nor asked for.
           Optional<String> ofTrust = trustOf(field.getKey(), schema);
           if (ofTrust.isPresent()) { trust.add(ofTrust.get()); continue; }
+          if (!includeSecrets) {
+            omitted.add(field.getKey());
+            continue;
+          }
           SecretInfo info = secrets.get(field.getValue());
-          if (includeSecrets && "local".equals(info.source()) && "stored".equals(info.state())
-              && SecretOwner.connection(id).equals(info.owner()) && field.getKey().equals(info.field())) {
+          boolean bound = SecretOwner.connection(id).equals(info.owner()) && field.getKey().equals(info.field());
+          if (assignedHost && bound && "vault".equals(info.source()) && !info.dynamicReference()) {
+            if (!"reference".equals(info.state())) {
+              throw invalid("A credential from an external store is unavailable for delivery to this host.");
+            }
+            try {
+              if (SecretFields.matches(SecretFields.textTemplates(schema), field.getKey())
+                  && !SecretFields.matches(SecretFields.templates(schema), field.getKey())) {
+                String text = resolver.text(field.getKey());
+                ConnectionTexts.check(schema, field.getKey(), text);
+                if (!SecretFields.set(clean, field.getKey(), JsonNodeFactory.instance.stringNode(text))) {
+                  throw invalid("A text field from an external store cannot be packaged for this host.");
+                }
+              } else {
+                try (var credential = resolver.secret(field.getKey())) {
+                  if (credential.chars().length == 0 && credential.bytes().length != 0) {
+                    throw invalid("This binary credential cannot be packaged for the host.");
+                  }
+                  values.put(field.getKey(), credential.unsafeString());
+                }
+              }
+            } catch (com.gaterook.connector.api.SecretUnavailableException e) {
+              throw invalid("A selected connection credential could not be read from its external store.");
+            }
+          } else if ("local".equals(info.source()) && "stored".equals(info.state()) && bound) {
             try (var secret = resolver.secret(field.getKey())) { values.put(field.getKey(), secret.unsafeString()); }
             catch (com.gaterook.connector.api.SecretUnavailableException e) {
               throw invalid("A selected local secret is unavailable. Restore it or export without secrets.");
@@ -404,7 +440,7 @@ public class ConnectionShares {
     else if (node.isArray()) for (int i = 0; i < node.size(); i++) collectLocal(node.get(i), path + "/" + i, out);
   }
 
-  private static void remove(JsonNode root, String path) {
+  static void remove(JsonNode root, String path) {
     int slash = path.lastIndexOf('/');
     JsonNode parent = root.at(path.substring(0, slash));
     String key = SecretFields.unescape(path.substring(slash + 1));

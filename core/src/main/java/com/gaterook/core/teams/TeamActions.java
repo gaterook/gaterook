@@ -43,12 +43,25 @@ public class TeamActions {
    * One action. {@code kind}: {@code approve-request} ({@code share}, {@code request}), {@code open-window}
    * ({@code grant}, {@code duration}: {@code 1h}, {@code 8h} or {@code forever}), {@code resume-share}
    * ({@code share}), {@code share-settings} ({@code share} and the settings to change), {@code share-new-tools}
-   * ({@code share}), and the organization's: {@code org-create}, {@code org-admit}, {@code org-host},
+   * ({@code share}), {@code share-participant} and {@code org-share-participant} (participant, role and share revision),
+   * {@code share-role-approve} (the source approves an administrator's signed promotion request), and the
+   * organization's: {@code org-create}, {@code org-admit}, {@code org-host},
    * {@code accept-host}, {@code org-root}, {@code org-recovery} and {@code org-widen} ({@code org}, with
    * {@code change}).
    */
   public record Action(String kind, String share, String request, String org, String approvals, String access,
-      String updates, String grant, String duration, OrgChange change) {
+      String updates, String grant, String duration, OrgChange change, String address, String role, Long revision,
+      Shares.Create create) {
+
+    public Action(String kind, String share, String request, String org, String approvals, String access,
+        String updates, String grant, String duration, OrgChange change, String address, String role, Long revision) {
+      this(kind, share, request, org, approvals, access, updates, grant, duration, change, address, role, revision, null);
+    }
+
+    public Action(String kind, String share, String request, String org, String approvals, String access,
+        String updates, String grant, String duration, OrgChange change) {
+      this(kind, share, request, org, approvals, access, updates, grant, duration, change, null, null, null);
+    }
 
     public Action(String kind, String share, String request, String org, String approvals, String access,
         String updates, String grant, String duration) {
@@ -94,7 +107,7 @@ public class TeamActions {
    * @param text      the rest of the sentence "GateRook is trying to …"
    * @param confirmed what the text stands for; {@link #run} takes it back
    */
-  public record Described(String text, String confirmed, String comparison) {}
+  public record Described(String text, String confirmed, String comparison, String detail) {}
 
   /**
    * The description and the facts an action will be run with. {@code facts}: what else the description stands for,
@@ -111,8 +124,8 @@ public class TeamActions {
   }
 
   private static final Set<String> KINDS = Set.of("approve-request", "open-window", "resume-share",
-      "share-settings", "share-new-tools", "org-create", "org-admit", "org-host", "accept-host", "org-root",
-      "org-recovery", "org-widen");
+      "share-settings", "share-new-tools", "share-participant", "org-share-participant", "share-role-approve", "share-create-hosts",
+      "org-create", "org-admit", "org-host", "accept-host", "org-root", "org-recovery", "org-widen");
   private static final Set<String> ORG_KINDS = Set.of("org-create", "org-admit", "org-host", "accept-host",
       "org-root", "org-recovery", "org-widen");
   private static final Set<String> WIDENINGS = Set.of("external", "admission", "source", "policy", "team");
@@ -128,12 +141,21 @@ public class TeamActions {
   private final Shares shares;
   private final Proxies proxies;
   private final Organizations orgs;
+  private final ShareRoleRequests roles;
+  private final HostCreation hostCreation;
 
-  public TeamActions(Teams teams, Shares shares, Proxies proxies, Organizations orgs) {
+  public TeamActions(Teams teams, Shares shares, Proxies proxies, Organizations orgs, ShareRoleRequests roles) {
+    this(teams, shares, proxies, orgs, roles, null);
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  public TeamActions(Teams teams, Shares shares, Proxies proxies, Organizations orgs, ShareRoleRequests roles, HostCreation hostCreation) {
+    this.hostCreation = hostCreation;
     this.teams = teams;
     this.shares = shares;
     this.proxies = proxies;
     this.orgs = orgs;
+    this.roles = roles;
   }
 
   /**
@@ -143,7 +165,8 @@ public class TeamActions {
    */
   public Described describe(Action a) {
     Prepared p = prepare(a);
-    return new Described(p.text(), digest(a, p), p.facts() == null ? null : p.facts().path("comparison").asString(null));
+    return new Described(p.text(), digest(a, p), p.facts() == null ? null : p.facts().path("comparison").asString(null),
+        p.facts() == null ? null : p.facts().path("detail").asString(null));
   }
 
   /**
@@ -163,6 +186,11 @@ public class TeamActions {
       case "open-window" -> shares.allowWindow(a.grant(), WINDOWS.get(a.duration()));
       case "resume-share" -> shares.resume(a.share());
       case "share-settings" -> shares.update(a.share(), a.approvals(), a.access(), a.updates());
+      case "share-participant" -> shares.participant(a.share(), p.address(), a.role(), a.revision());
+      case "org-share-participant" -> roles.submit(a.org(), a.share(), p.address(), a.role(), a.revision(),
+          p.facts().path("assignmentRevision").asLong());
+      case "share-role-approve" -> roles.approve(a.org(), a.request());
+      case "share-create-hosts" -> hostCreation.create(a.create());
       case "share-new-tools" -> shares.shareNewTools(a.share(), p.tools());
       case "accept-host" -> proxies.accept(a.org(), p.designation());
       default -> runOrg(a, p);
@@ -278,6 +306,28 @@ public class TeamActions {
         long people = live(s);
         yield new Prepared("resume " + quoted(s.title()) + (people == 0 ? "" : " for " + people
             + (people == 1 ? " person" : " people")) + ": " + terms(s), null, null, null, null, List.of());
+      }
+      case "org-share-participant", "share-role-approve" -> remoteRole(a);
+      case "share-create-hosts" -> {
+        var preview = hostCreation.preview(a.org(), a.create());
+        yield new Prepared(preview.text(), null, null, null, null, List.of(), preview.facts(), null);
+      }
+      case "share-participant" -> {
+        Shares.Share s = share(a.share());
+        if (s.audience() == null || !s.id().equals(s.root()) || s.revision() != a.revision()) {
+          throw ProblemException.conflict("Participants changed", "Open the current share roles before changing one.");
+        }
+        String who = address(a.address());
+        var participant = s.participants().stream().filter(p -> who.equals(p.address())).findFirst().orElseThrow(() ->
+            ProblemException.notFound("No such participant", "This person no longer participates in the share."));
+        boolean host = "host".equals(a.role());
+        ObjectNode facts = TeamsJson.object().put("revision", s.revision()).put("version", s.version())
+            .put("org", s.org()).put("endpoint", s.endpointId()).put("from", participant.role()).put("to", a.role());
+        String detail = host
+            ? "a host can receive a sealed copy of the endpoint’s credentials and serve its tools to clients"
+            : "their computer will stop hosting this share";
+        yield new Prepared("make " + who + " a " + a.role() + " of " + quoted(s.title()) + ": " + detail,
+            null, who, null, null, List.of(), facts, null);
       }
       case "share-settings" -> {
         Shares.Share s = share(a.share());
@@ -563,6 +613,55 @@ public class TeamActions {
     }
   }
 
+  /** Signed participant and owner identities, re-read before running either half of a remote role change. */
+  private Prepared remoteRole(Action a) {
+    boolean ownerApproval = "share-role-approve".equals(a.kind());
+    var request = ownerApproval ? roles.get(a.org(), a.request()) : null;
+    if (ownerApproval && (!a.org().equals(request.org()) || !a.request().equals(request.id())
+        || !"pending".equals(request.state()) || !"host".equals(request.role()))) {
+      throw ProblemException.conflict("Request changed", "This request no longer awaits the share owner's approval.");
+    }
+    String share = ownerApproval ? request.root() : a.share();
+    String who = address(ownerApproval ? request.address() : a.address());
+    String role = ownerApproval ? request.role() : a.role();
+    long revision = ownerApproval ? request.revision() : a.revision();
+    var root = roles.describe(a.org(), share);
+    var organization = orgs.get(a.org());
+    boolean delegated = !ownerApproval && organization.followed() && "admins".equals(organization.hostApproval());
+    if (!share.equals(root.id()) || ownerApproval != root.ownedHere() && !delegated || root.revision() != revision) {
+      throw ProblemException.conflict("Share changed", "Open the current share roles before confirming this change.");
+    }
+    var participant = root.participants().stream().filter(p -> who.equals(p.address())).findFirst().orElseThrow(() ->
+        ProblemException.conflict("Participant changed", "This person no longer participates in the share."));
+    if (role.equals(participant.role()) || "client".equals(role)
+        && root.participants().stream().noneMatch(p -> "host".equals(p.role()) && !p.address().equals(who))) {
+      throw ProblemException.conflict("Role unavailable", "Choose a different role and keep at least one host.");
+    }
+    var facts = TeamsJson.object().put("org", a.org()).put("share", share).put("revision", revision)
+        .put("owner", root.owner()).put("ownerDevice", root.ownerDevice()).put("from", participant.role()).put("to", role);
+    facts.put("adminsApproveHosts", delegated).put("assignmentRevision", root.assignmentRevision());
+    String shareName = quoted(root.title()) + " in " + quoted(organization.name());
+    String text;
+    if (ownerApproval) {
+      facts.put("request", request.id()).put("requester", request.requester());
+      text = "approve " + label(request.requester()) + "’s request to make " + label(who) + " a host of " + shareName;
+    } else if (delegated && "host".equals(role)) {
+      text = "authorize " + label(who) + " to host " + shareName
+          + ". Current hosts may send the original owner's signed credential package even while the owner is offline";
+    } else if (delegated) {
+      text = "remove host access for " + label(who) + " on " + shareName;
+    } else if ("client".equals(role)) {
+      text = "suspend hosting by " + label(who) + " on " + shareName + " and ask " + label(root.owner())
+          + " to change their role to client";
+    } else {
+      text = "request that " + label(root.owner()) + " change " + label(who) + " from " + participant.role() + " to "
+          + role + " on " + shareName;
+    }
+    text += "host".equals(role) ? ". A host can receive a sealed copy of the endpoint’s credentials and serve its tools to clients."
+        : ". Their computer will stop hosting this share.";
+    return new Prepared(text, null, who, null, null, List.of(), facts, null);
+  }
+
   /**
    * A share's terms as the prompt says them: how many tools of which endpoint, how many run without approval, when
    * people connect, and whether tools added later join.
@@ -692,9 +791,27 @@ public class TeamActions {
     if (a == null || a.kind() == null || !KINDS.contains(a.kind())) {
       throw ProblemException.unprocessable("Unknown action", "GateRook doesn't know this action.", "/kind");
     }
-    boolean needsShare = !ORG_KINDS.contains(a.kind()) && !a.kind().equals("open-window");
+    boolean approveRole = "share-role-approve".equals(a.kind());
+    boolean remoteParticipant = "org-share-participant".equals(a.kind());
+    boolean creation = "share-create-hosts".equals(a.kind());
+    if ((remoteParticipant || approveRole || creation) && (a.org() == null || a.org().isBlank())) {
+      throw ProblemException.unprocessable("Organization needed", "Name the organization.", "/org");
+    }
+    if (approveRole && (a.request() == null || !a.request().matches("[A-Za-z0-9_-]{22}"))) {
+      throw ProblemException.unprocessable("Request needed", "Name the signed role request.", "/request");
+    }
+    boolean needsShare = !ORG_KINDS.contains(a.kind()) && !a.kind().equals("open-window") && !approveRole && !creation;
     if (needsShare && (a.share() == null || a.share().isBlank())) {
       throw ProblemException.unprocessable("Share needed", "Name the share.", "/share");
+    }
+    if (a.kind().equals("share-participant") || remoteParticipant) {
+      if (!"host".equals(a.role()) && !"client".equals(a.role())) {
+        throw ProblemException.unprocessable("Unknown share role", "Choose host or client.", "/role");
+      }
+      if (a.revision() == null || a.revision() < (remoteParticipant ? 1 : 0)) {
+        throw ProblemException.unprocessable("Revision needed", "Use the current share revision.", "/revision");
+      }
+      address(a.address());
     }
     if (a.kind().equals("approve-request") && (a.request() == null || a.request().isBlank())) {
       throw ProblemException.unprocessable("Request needed", "Name the request.", "/request");

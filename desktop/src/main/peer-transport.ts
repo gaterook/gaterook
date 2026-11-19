@@ -405,7 +405,9 @@ export class PeerTransportPump {
           // Anything but a plain "no" counts as relayed: the core then replaces the session before the relay stops.
           known.direct = r['relayed'] === false;
           this.updateIncoming();
-          this.enqueue({ t: 'open', session, localDtls: local, remoteDtls: remote, relayed: r['relayed'] !== false }, 0, session);
+          const path = r['path'];
+          this.enqueue({ t: 'open', session, localDtls: local, remoteDtls: remote, relayed: r['relayed'] !== false,
+            ...(path === 'direct' || path === 'relay' || path === 'unknown' ? { path } : {}) }, 0, session);
         }
         break;
       }

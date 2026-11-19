@@ -105,6 +105,14 @@ class RemoteAccessTransportIT {
         assertThat(event.toString()).doesNotContain("needle-in-the-call");
       }
       assertThat(received.list().get(0).connected()).isTrue();
+      assertThat(received.list().get(0).services()).contains("stage-db");
+      assertThat(received.list().get(0).org()).isEqualTo(share.org());
+      assertThat(api.ok("/api/teams/peer-paths")).singleElement().satisfies(path -> {
+        assertThat(path.path("path").asString()).isEqualTo("direct");
+        assertThat(path.path("role").asString()).isEqualTo("recipient");
+        assertThat(path.path("grant").asString()).isEqualTo(grant.id());
+        assertThat(path.propertyNames()).containsExactlyInAnyOrder("role", "path", "grant", "since");
+      });
       assertThat(host.bean(Shares.class).list().get(0).grants().get(0).sessions()).isEqualTo(1);
       // Each side knows the channel it holds: whose grant, which side it is, and which path it took.
       assertThat(bob.bean(PeerTransport.class).channels()).singleElement().satisfies(c -> {
@@ -117,6 +125,18 @@ class RemoteAccessTransportIT {
         assertThat(c.role()).isEqualTo("host");
       });
 
+      var localPath = bob.bean(PeerTransport.class);
+      var channel = localPath.channels().getFirst();
+      bobDesktop.switchPath(channel.session(), true);
+      TestCore.await(() -> localPath.paths().stream().anyMatch(p -> p.grant().equals(grant.id()) && "relay".equals(p.path())),
+          "the selected TURN pair on the existing session");
+      assertThat(localPath.channels()).singleElement().satisfies(c -> {
+        assertThat(c.relayed()).isTrue();
+        assertThat(c.since()).isEqualTo(channel.since());
+      });
+      bobDesktop.switchPath(channel.session(), false);
+      TestCore.await(() -> localPath.paths().stream().anyMatch(p -> "direct".equals(p.path())), "the selected direct pair");
+
       // The host turns a shared tool off: a new version a few seconds later. The host says so over the open session
       // itself (the Team Service's event is held back here), and the recipient fetches the new catalog at once.
       world.versionEvents = false;
@@ -127,6 +147,16 @@ class RemoteAccessTransportIT {
       TestCore.await(() -> bob.bean(EndpointTools.class).list("my-dev").stream()
           .filter(g -> added.connection().equals(g.connection())).flatMap(g -> g.tools().stream())
           .noneMatch(t -> t.name().equals("stage_sql_execute")), "the tool to leave the recipient's endpoint");
+
+      // A direct-only rendezvous cannot continue on a TURN pair after Chromium migrates the existing channel.
+      world.peerTransport = "direct-only";
+      bob.bean(com.gaterook.core.teams.internal.RemoteSessions.class).close(grant.id(), "Renew the test route");
+      assertThat(api.ok(healthRoute).path("stage-db").asString()).isEqualTo("healthy");
+      var directOnly = localPath.channels().getFirst();
+      assertThat(directOnly.session()).isNotEqualTo(channel.session());
+      bobDesktop.switchPath(directOnly.session(), true);
+      TestCore.await(() -> localPath.channels().stream().noneMatch(c -> c.session().equals(directOnly.session())),
+          "the disallowed TURN path to close");
 
       // Revocation: the host's own table decides at once and its session closes. The signed statement reaches the
       // recipient through the Team Service, which verifies it against the device it pinned: the share ends there

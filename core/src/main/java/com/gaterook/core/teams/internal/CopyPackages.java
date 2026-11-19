@@ -66,10 +66,10 @@ public class CopyPackages {
       .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
       .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(64).maxNumberLength(64)
           .maxStringLength(MAX_BYTES).maxTokenCount(MAX_TOKENS).build())
-      .build()).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
+      .build()).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
 
   /** A package the source built: its bytes, their hash, and the statement that names them. */
-  public record Built(long version, byte[] bytes, String hash, Statements.Statement statement) {}
+  public record Built(long version, byte[] bytes, String hash, Statements.Statement statement, HostArchives.Proof archive) {}
 
   /** A package that verified: what the statement names, and the endpoint-share payload it holds. */
   public record Verified(long version, String hash, long size, Statements.Statement statement, JsonNode content) {}
@@ -79,13 +79,19 @@ public class CopyPackages {
   private final EndpointSnapshotService snapshots;
   private final TeamAccounts accounts;
   private final com.gaterook.core.platform.HmacKeys keys;
+  private final HostArchives archives;
+  private final CopyStore copies;
+  private final ShareStore store;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
 
   public CopyPackages(ObjectProvider<EndpointShareService> shareService,
       ObjectProvider<com.gaterook.core.connections.ConnectionShares> connectionShares,
       EndpointSnapshotService snapshots, TeamAccounts accounts, com.gaterook.core.platform.HmacKeys keys,
-      Clock clock) {
+      HostArchives archives, CopyStore copies, ShareStore store, Clock clock) {
+    this.archives = archives;
+    this.copies = copies;
+    this.store = store;
     this.keys = keys;
     this.shareService = shareService;
     this.connectionShares = connectionShares;
@@ -103,10 +109,55 @@ public class CopyPackages {
    *
    * @throws IllegalStateException when the share's endpoint is gone or moved to another environment
    */
-  public Built build(TeamShareEntity share, TeamGrantEntity grant) {
-    ObjectNode content = content(share);
+  public synchronized Built build(TeamShareEntity share, TeamGrantEntity grant) {
+    var root = archiveSource(share);
+    if (root == null) return wrap(share, grant, share.shareVersion(), content(share, false), null);
+    ObjectNode content = archiveContent(root);
+    var issued = archives.issue(root, content, store.share(root.id()).isPresent());
+    return wrap(share, grant, issued.version(), content, issued.proof());
+  }
+
+  private ObjectNode archiveContent(TeamShareEntity root) {
+    ObjectNode content = content(root, true);
+    content.put("createdAt", root.createdAt().toString());
+    // Export and parse through the recipient's exact numeric codec once. Subsequent donors can serialize these
+    // canonical bytes again without losing decimal precision or changing the owner's commitment.
+    byte[] bytes = TeamsJson.MAPPER.writeValueAsBytes(ReceivedCopies.sorted(content));
+    try { return read(bytes); }
+    finally { java.util.Arrays.fill(bytes, (byte) 0); }
+  }
+
+  /** For a delegated physical offer only the root owner may produce an archive from the original endpoint. */
+  private TeamShareEntity archiveSource(TeamShareEntity share) {
+    var offer = ShareAssignments.payload(share.offerJws());
+    var d = ShareAssignments.of(offer);
+    if (d == null || !"copy".equals(share.mode()) || "prod".equals(share.env())) return null;
+    if (share.id().equals(d.root()) && d.parentGrant() == null) return share;
+    if (!offer.has("hostAuthority") || d.parentGrant() != null) return null;
+    return store.share(d.root()).filter(s -> s.orgId().equals(share.orgId()) && s.env().equals(share.env())
+        && java.util.Objects.equals(s.teamId(), share.teamId()) && s.endpointId().equals(share.endpointId())
+        && ("copy".equals(s.mode()) || ShareAssignments.payload(s.offerJws()).path("hostExchange").asBoolean(false))
+        && "active".equals(s.state()) && clock.instant().isBefore(s.expiresAt())).orElseThrow();
+  }
+
+  long ownerVersion(TeamShareEntity share) {
+    var root = archiveSource(share);
+    return root == null ? share.shareVersion() : archives.known(root);
+  }
+
+  /** Wraps the donor's original bytes for this recipient; a copied endpoint is never re-exported. */
+  public Built forward(TeamShareEntity share, TeamGrantEntity grant, AssignedAuthorities.Authority auth,
+      long version, byte[] original) {
+    JsonNode content = content(original);
+    var context = new HostArchives.Context(grant.orgId(), share.teamId(), auth.root(), auth.ownerDevice(),
+        auth.ownerKey(), auth.env(), auth.expiresAt());
+    return wrap(share, grant, version, content, archives.forward(context, version, content));
+  }
+
+  private Built wrap(TeamShareEntity share, TeamGrantEntity grant, long version, JsonNode content,
+      HostArchives.Proof proof) {
     ObjectNode wrapper = TeamsJson.object().put("format", FORMAT).put("version", 1);
-    wrapper.set("share", TeamsJson.object().put("id", share.id()).put("version", share.shareVersion())
+    wrapper.set("share", TeamsJson.object().put("id", share.id()).put("version", version)
         .put("env", share.env()).put("title", share.title()));
     wrapper.put("grant", grant.id());
     wrapper.set("content", content);
@@ -116,18 +167,33 @@ public class CopyPackages {
     }
     String hash = B64.encode(Hashes.sha256(bytes));
     ObjectNode body = TeamsJson.object().put("share", share.id()).put("grant", grant.id())
-        .put("version", share.shareVersion()).put("hash", hash).put("size", bytes.length);
+        .put("version", version).put("hash", hash).put("size", bytes.length);
     Statements.Statement statement = Statements.sign(accounts.key(), Statements.Type.PACKAGE, share.orgId(),
         share.teamId(), body, clock.instant().truncatedTo(ChronoUnit.SECONDS), random);
-    return new Built(share.shareVersion(), bytes, hash, statement);
+    return new Built(version, bytes, hash, statement, proof);
   }
 
   /**
    * The SHA-256 of what a package of {@code share} holds now, whoever it is for and whenever it is made: a new version
    * of the share when it changes ({@link CopyVersions}).
    */
-  public String contentHash(TeamShareEntity share) {
-    ObjectNode content = content(share);
+  public synchronized String contentHash(TeamShareEntity share) {
+    var offer = ShareAssignments.payload(share.offerJws());
+    if (offer.path("hostAuthority").path("donorGrant").isString()) {
+      String donor = offer.path("hostAuthority").path("donorGrant").asString("");
+      var row = copies.copy(donor).filter(r -> !r.suspended() && java.util.Objects.equals(r.appliedVersion(), r.shareVersion()))
+          .orElseThrow(() -> new IllegalStateException("An applied original host package is required"));
+      // This is a salted, owner-authenticated input under a local row MAC. No credential copy is exported.
+      return B64.encode(keys.mac(com.gaterook.core.platform.HmacKeys.Purpose.TEAM_SEAL,
+          ("gaterook.host-route-content.v1/" + donor + "/" + row.hash()).getBytes(StandardCharsets.US_ASCII)));
+    }
+    var root = archiveSource(share);
+    ObjectNode content = root == null ? content(share, false) : archiveContent(root);
+    if (root != null) {
+      // Publish all physical owner routes at the same monotonically increasing content revision.
+      var issued = archives.issue(root, content, store.share(root.id()).isPresent());
+      content.put("ownerArchiveVersion", issued.version());
+    }
     content.remove("createdAt");
     // Keyed: the content holds the connections' secrets, and a plain hash of it in the database would let someone
     // with the file test guesses of them.
@@ -140,7 +206,7 @@ public class CopyPackages {
     return B64.encode(keys.mac(com.gaterook.core.platform.HmacKeys.Purpose.TEAM_SEAL, input));
   }
 
-  private ObjectNode content(TeamShareEntity share) {
+  private ObjectNode content(TeamShareEntity share, boolean assigned) {
     EndpointSnapshot endpoint = share.endpointId() == null ? null : snapshots.get(share.endpointId()).orElse(null);
     EndpointSnapshot restricted = endpoint == null ? null
         : RestrictedEndpoints.restrict(endpoint, share).orElse(null);
@@ -158,7 +224,11 @@ public class CopyPackages {
     if (names.isEmpty()) {
       throw new IllegalStateException("None of the shared connections can be copied");
     }
-    ObjectNode content = shareService.getObject().export(endpoint.slug(), names, true, false);
+    if (assigned && names.size() != restricted.connections().size()) {
+      throw new IllegalStateException("A selected service cannot be run on another computer");
+    }
+    ObjectNode content = assigned ? shareService.getObject().forAssignedHost(endpoint.slug(), names)
+        : shareService.getObject().export(endpoint.slug(), names, true, false);
     for (JsonNode entry : content.path("connections")) {
       String connection = entry.path("name").asString("");
       for (JsonNode tool : entry.path("tools")) {

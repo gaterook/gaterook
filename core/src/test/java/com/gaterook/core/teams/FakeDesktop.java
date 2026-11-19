@@ -120,7 +120,7 @@ final class FakeDesktop implements AutoCloseable {
               TeamsJson.object().put("kind", "answer").put("sdp", "v=0 a=fingerprint:" + fingerprint)));
         }
         report(TeamsJson.object().put("t", "open").put("session", session).put("localDtls", fingerprint)
-            .put("remoteDtls", theirs).put("relayed", relayed));
+            .put("remoteDtls", theirs).put("relayed", relayed).put("path", relayed ? "relay" : "direct"));
       }
       case "frame" -> {
         byte[] data = Base64.getDecoder().decode(c.path("data").asString(""));
@@ -141,6 +141,13 @@ final class FakeDesktop implements AutoCloseable {
       }
       default -> { }
     }
+  }
+
+  /** Chromium reports the currently selected pair again when ICE migrates an established channel. */
+  void switchPath(String session, boolean relay) {
+    var other = air.other(session, this);
+    report(TeamsJson.object().put("t", "open").put("session", session).put("localDtls", fingerprint)
+        .put("remoteDtls", other.fingerprint).put("relayed", relay).put("path", relay ? "relay" : "direct"));
   }
 
   /** Reports one message to this desktop's core, after the ones reported before it. */

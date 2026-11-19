@@ -383,7 +383,7 @@ public final class OrgLog {
           }
         }
         case ORG_UPDATE, SOURCE_REMOVE, POLICY_SET, MEMBER_INVITE, MEMBER_UNINVITE, MEMBER_DEVICE, TEAM_CREATE,
-             TEAM_UPDATE, TEAM_DELETE, HOST_DESIGNATE -> admin();
+             TEAM_UPDATE, TEAM_DELETE, HOST_DESIGNATE, SHARE_HOST -> admin();
         case SOURCE_ADD -> {
           Signer s = admin();
           OrgState.Signer root = before.roots().get(s.id());
@@ -555,7 +555,7 @@ public final class OrgLog {
         }
       }
       List<String> given = switch (op.op()) {
-        case MEMBER_ADD, MEMBER_DEVICE, TEAM_ADD, HOST_DESIGNATE -> List.of(op.account().key());
+        case MEMBER_ADD, MEMBER_DEVICE, TEAM_ADD, HOST_DESIGNATE, SHARE_HOST -> List.of(op.account().key());
         case ROOT_CHANGE -> {
           List<String> accounts = new ArrayList<>();
           for (JsonNode added : op.get("add")) {
@@ -645,6 +645,13 @@ public final class OrgLog {
             b.teams.put(team.id(), new OrgState.Team(team.id(), team.name(), policy, version, team.members()));
           } else {
             require(version == before.policyVersion() + 1, "The policy's version isn't the next one");
+            if (before.adminsApproveHosts() && !"admins".equals(policy.path("hosting").path("approval").asString(""))) {
+              b.shareHosts.replaceAll((root, group) -> {
+                var retained = new java.util.LinkedHashMap<>(group.members());
+                retained.values().removeIf(change -> "host".equals(change.role()));
+                return new OrgState.ShareHosts(group.owner(), group.anchor(), group.baseRevision(), group.revision(), retained);
+              });
+            }
             b.policy = policy.deepCopy();
             b.policyVersion = version;
           }
@@ -665,6 +672,7 @@ public final class OrgLog {
           String address = before.members().get(account).address();
           b.members.remove(account);
           b.hosts.remove(account);
+          endShareDevice(b, account, null, op.id());
           for (OrgState.Team t : List.copyOf(b.teams.values())) {
             if (t.members().containsKey(account)) {
               b.teams.put(t.id(), withoutMember(t, account));
@@ -685,6 +693,7 @@ public final class OrgLog {
           require(!device.equals(member.device()), "This is the member's computer already");
           free(device, account);
           b.members.put(account, member.on(device, key, p.get("certificate").stringValue()));
+          endShareDevice(b, account, member.device(), op.id());
           // The computer before is the account's no longer: an operation signed before this one doesn't bring it
           // back.
           b.taken.put(account, entry.seq());
@@ -736,6 +745,32 @@ public final class OrgLog {
           }
           b.taken.put(account, entry.seq());
         }
+        case SHARE_HOST -> {
+          require(before.adminsApproveHosts(), "This organization's policy reserves hosting decisions for the source");
+          require(op.base() == before.seq(), "Review the current organization history before assigning a share host");
+          String account = op.account().key();
+          String root = op.text("share");
+          String owner = op.text("owner");
+          String anchor = op.text("anchor");
+          long base = p.get("baseRevision").asLong();
+          long revision = p.get("revision").asLong();
+          var member = before.members().get(account);
+          require(member != null && member.address().equals(op.text("address")), "The target is not an active member with this address");
+          require(before.attested(op.text("device"), at).filter(d -> account.equals(d.account())).isPresent(),
+              "The organization does not attest this device for the target");
+          require(before.attested(owner, at).filter(d -> before.admin(d.account())).isPresent(),
+              "The organization does not attest the share owner");
+          var previous = before.shareHosts(root).orElse(null);
+          require(previous == null || owner.equals(previous.owner()) && base >= previous.baseRevision(),
+              "The assignment belongs to another owner or an earlier root revision");
+          boolean renewed = previous == null || base > previous.baseRevision();
+          require(renewed ? revision == 1 : anchor.equals(previous.anchor()) && revision == previous.revision() + 1,
+              "The assignment does not extend the current signed root and roles");
+          var people = new java.util.LinkedHashMap<String, OrgState.ShareHost>();
+          if (!renewed) people.putAll(previous.members());
+          people.put(account, new OrgState.ShareHost(op.id(), account, member.address(), op.text("device"), op.text("role")));
+          b.shareHosts.put(root, new OrgState.ShareHosts(owner, anchor, base, revision, people));
+        }
         case HOST_DESIGNATE -> {
           String account = op.account().key();
           require(before.member(account), "Hosts are members");
@@ -779,6 +814,7 @@ public final class OrgLog {
           require(!before.roots().containsKey(device), "An admin's computer leaves the root set first");
           require(before.devices(account, at).containsKey(device), "The log names no such computer of the member");
           b.removed.add(device);
+          endShareDevice(b, account, device, op.id());
           OrgState.HostRole role = b.hosts.get(account);
           if (role != null && role.device().equals(device)) {
             // The role was that computer's: it ends with it.
@@ -790,6 +826,16 @@ public final class OrgLog {
         }
         default -> throw new IllegalStateException("Unknown operation " + op.op());
       }
+    }
+
+    private static void endShareDevice(OrgState.Builder b, String account, String device, String operation) {
+      b.shareHosts.replaceAll((root, group) -> {
+        var previous = group.members().get(account);
+        if (previous == null || !"host".equals(previous.role()) || device != null && !device.equals(previous.device())) return group;
+        var kept = new java.util.LinkedHashMap<>(group.members());
+        kept.put(account, new OrgState.ShareHost(operation, account, previous.address(), previous.device(), "client"));
+        return new OrgState.ShareHosts(group.owner(), group.anchor(), group.baseRevision(), group.revision(), kept);
+      });
     }
 
     private void genesis(OrgState.Builder b, ObjectNode p) {

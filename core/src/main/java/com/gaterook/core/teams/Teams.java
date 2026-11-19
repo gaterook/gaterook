@@ -42,7 +42,7 @@ public class Teams {
    * @param confirmBy by when the person has to confirm who they are again so that what teammates share with this
    *                  computer keeps working, or {@code null} while nothing is due
    */
-  public record Status(List<String> providers, Account account, ThisDevice device, Instant confirmBy) {}
+  public record Status(List<String> providers, Account account, ThisDevice device, Instant confirmBy, boolean participantRoles) {}
 
   /**
    * One sign-in, or one confirmation of the signed-in person ({@code kind} {@code confirm}): {@code waiting},
@@ -102,7 +102,7 @@ public class Teams {
     ThisDevice device = devices.stored().map(s -> new ThisDevice(s.key().id(), s.accountLabel(),
         s.accountKey() == null || !s.accountKey().contains(":") ? null
             : s.accountKey().substring(0, s.accountKey().indexOf(':')))).orElse(null);
-    return new Status(config.offered(), account, device, account == null ? null : reconfirmations.ownDue());
+    return new Status(config.offered(), account, device, account == null ? null : reconfirmations.ownDue(), true);
   }
 
   /**

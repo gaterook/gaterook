@@ -101,6 +101,9 @@ public class TeamGrantEntity {
   @Column(name = "delivered_version")
   private Long deliveredVersion;
 
+  @Column(name = "archive_delivered_version")
+  private Long archiveDeliveredVersion;
+
   @OptimisticLock(excluded = true)
   @Column(name = "mac")
   private byte[] mac;
@@ -167,6 +170,7 @@ public class TeamGrantEntity {
   public Instant leaseIat() { return leaseIat; }
   /** On the source's side: the share version whose package the recipient confirmed with a signed receipt. */
   public Long deliveredVersion() { return deliveredVersion; }
+  public Long archiveDeliveredVersion() { return archiveDeliveredVersion; }
   public byte[] mac() { return mac; }
   public long version() { return version; }
 
@@ -202,6 +206,7 @@ public class TeamGrantEntity {
     this.leaseIat = iat;
   }
   public void delivered(long version) { this.deliveredVersion = version; }
+  public void archiveDelivered(long version) { this.archiveDeliveredVersion = version; }
   public void connection(String connectionId) { this.connectionId = connectionId; }
   public void receivedEndpoint(String id) { this.receivedEndpointId = id; }
 }

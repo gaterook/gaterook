@@ -89,6 +89,7 @@ public final class OrgOperation {
     TEAM_ADD("team.add", Set.of("team", "account", "role")),
     TEAM_REMOVE("team.remove", Set.of("team", "account")),
     HOST_DESIGNATE("host.designate", Set.of("account", "team", "device", "certificate", "roles", "until")),
+    SHARE_HOST("share.host", Set.of("share", "owner", "anchor", "baseRevision", "revision", "account", "address", "device", "role")),
     HOST_ACCEPT("host.accept", Set.of("designation", "device")),
     HOST_END("host.end", Set.of("account")),
     DEVICE_REMOVE("device.remove", Set.of("account", "device"));
@@ -482,6 +483,20 @@ public final class OrgOperation {
         }
         until(p, iat, DESIGNATION_TTL);
       }
+      case SHARE_HOST -> {
+        String root = TeamsJson.id(p, "share", "The share assignment");
+        device(p, "owner");
+        hash(p, "anchor");
+        account(p.get("account"));
+        address(p, "address");
+        device(p, "device");
+        String role = TeamsJson.text(p, "role", 6, "The share assignment");
+        if (!root.startsWith("sh_") || !("host".equals(role) || "client".equals(role))
+            || TeamsJson.integer(p, "revision", "The share assignment") < 1
+            || TeamsJson.integer(p, "baseRevision", "The share assignment") < 1) {
+          throw new ProtocolException("malformed", "The share role, root or revision is invalid");
+        }
+      }
       case HOST_ACCEPT -> {
         opId(p, "designation");
         device(p, "device");
@@ -676,6 +691,20 @@ public final class OrgOperation {
     object(p, "policy");
     if (deeper(p.get("policy"), OrgText.MAX_POLICY_DEPTH)) {
       throw new ProtocolException("malformed", "The operation's policy is nested too deeply");
+    }
+    checkHostingApproval(p.get("policy"), p.has("team"));
+  }
+
+  /** Checks the organization-wide setting that permits credential delivery without the endpoint owner online. */
+  public static void checkHostingApproval(JsonNode policy, boolean team) {
+    JsonNode hosting = policy.get("hosting");
+    if (hosting == null) return;
+    if (!hosting.isObject()) throw new ProtocolException("malformed", "The hosting policy must be an object");
+    JsonNode approval = hosting.get("approval");
+    if (approval == null) return;
+    if (team) throw new ProtocolException("malformed", "Only the organization can set who approves share hosts");
+    if (!approval.isString() || !Set.of("owner", "admins").contains(approval.stringValue())) {
+      throw new ProtocolException("malformed", "Host approval must be owner or admins");
     }
   }
 

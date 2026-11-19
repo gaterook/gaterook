@@ -18,6 +18,8 @@ export interface TeamAccount {
 
 /** `GET /api/teams/status`. */
 export interface TeamsStatus {
+  /** The core accepts audience-based shares and enforces each participant’s host or client role. */
+  readonly participantRoles?: boolean;
   /** The identity providers this build signs in with: `google`, `entra`, and `test` in development. */
   readonly providers: readonly string[];
   readonly account: TeamAccount | null;
@@ -202,6 +204,8 @@ export interface Org {
   readonly invitations: readonly OrgWaiting[];
   /** Whom hosts admit: `none` or `internal`. */
   readonly admissionHosts?: string | null;
+  /** From this computer's verified organization history. Older cores use endpoint-owner approval. */
+  readonly hostApproval?: 'owner' | 'admins' | null;
   /**
    * The history this computer verified names the person as a member, but the Team Service no longer serves them as
    * one and no entry that removed them could be verified: nothing changes on the service's word. Absent on older cores.
@@ -336,8 +340,65 @@ export interface ShareGrant {
   readonly delivered?: boolean;
 }
 
+/** Roster selection at creation. Team IDs and email addresses name the selected subset for that kind. */
+export interface ShareAudience {
+  readonly kind: 'organization' | 'teams' | 'people';
+  readonly teams: readonly string[];
+  readonly addresses: readonly string[];
+}
+
+export interface ShareParticipant {
+  readonly address: string;
+  readonly role: 'host' | 'client';
+}
+
+/** Organization-wide display data for administrators, including shares managed from another computer. */
+export interface DirectoryShare {
+  readonly id: string;
+  readonly root: string;
+  readonly org: string;
+  readonly title: string;
+  readonly env: string;
+  readonly mode: string;
+  readonly state: string;
+  readonly source: { readonly name: string; readonly email: string };
+  readonly participants: readonly ShareParticipant[];
+  readonly recipients: readonly { readonly address: string; readonly state: string }[];
+}
+
+export interface ManagedShare {
+  readonly id: string;
+  readonly title: string;
+  readonly env: string;
+  readonly revision: number;
+  readonly assignmentRevision?: number;
+  readonly audience: ShareAudience;
+  readonly participants: readonly ShareParticipant[];
+  readonly owner: string;
+  readonly ownedHere: boolean;
+  /** Whether the endpoint owner authorized credential delivery to hosts assigned under company policy. */
+  readonly hostExchange?: boolean;
+  readonly expiresAt: Iso;
+}
+
+export interface ShareRoleRequest {
+  readonly id: string;
+  readonly org: string;
+  readonly root: string;
+  readonly address: string;
+  readonly role: ShareParticipant['role'];
+  readonly revision: number;
+  readonly state: string;
+  readonly requester: string;
+  readonly title?: string;
+}
+
 /** A share this computer offers. */
 export interface Share {
+  readonly root?: string | null;
+  readonly revision?: number;
+  readonly audience?: ShareAudience;
+  readonly participants?: readonly ShareParticipant[];
   readonly services?: readonly string[];
   readonly id: string;
   readonly org: string;
@@ -375,6 +436,7 @@ export interface Share {
   readonly orgName?: string | null;
   readonly orgDeleted?: boolean;
   readonly deliveryPending?: boolean;
+  readonly deliveryRejected?: boolean;
 }
 
 /** A request to a share, as this computer verified it. */
@@ -414,6 +476,9 @@ export interface ShareInvitation {
 }
 
 export interface NewShare {
+  readonly audience?: ShareAudience;
+  readonly participants?: readonly ShareParticipant[];
+  readonly hostExchange?: boolean;
   readonly endpoint: string;
   readonly org: string;
   readonly team: string | null;
@@ -501,6 +566,10 @@ export interface ShareOffer {
 
 /** A share this computer asked for or received (`GET /api/teams/received`). */
 export interface ReceivedShare {
+  readonly assignment?: { readonly root: string; readonly revision: number; readonly audience: ShareAudience; readonly participants: readonly ShareParticipant[] } | null;
+  readonly org?: string;
+  readonly share?: string;
+  readonly services?: readonly string[] | null;
   readonly hostDevice?: string | null;
   /** The grant's id once approved, the request's before. */
   readonly id: string;
@@ -512,7 +581,7 @@ export interface ReceivedShare {
   readonly external: boolean;
   /**
    * `waiting` (the host hasn't answered), `denied`, `unanswered`, `failed` (the request never left), `ready`
-   * (approved, in no endpoint yet), `added` (its tools are in an endpoint), `revoked` or `expired`.
+   * (approved, in no endpoint yet), `added` (its tools are in an endpoint), `standby` (an alternate host), `revoked` or `expired`.
    */
   readonly state: string;
   /** Why it ended: `source-revoked`, `removed-here`, `device-removed`, `expired`, or null. */
@@ -535,6 +604,14 @@ export interface ReceivedShare {
    * `added`.
    */
   readonly copy?: CopyState | null;
+}
+
+/** Classification of a live WebRTC channel. It never carries candidate addresses or credentials. */
+export interface PeerPath {
+  readonly grant: string;
+  readonly role: 'host' | 'recipient';
+  readonly path: 'direct' | 'relay' | 'unknown';
+  readonly since: Iso;
 }
 
 /** What became of a copy this computer received. */
@@ -604,6 +681,7 @@ export interface AddedShare {
 
 /** `GET /api/teams/inbox`: everything that waits for the person's decision. */
 export interface TeamInbox {
+  readonly roleRequests?: readonly ShareRoleRequest[];
   /** Requests to shares; one with a `problem` can only be declined. */
   readonly requests: readonly ShareRequest[];
   readonly windows: readonly WindowRequest[];
@@ -717,6 +795,22 @@ export class TeamsApi {
 
   org(id: string): Promise<Org> {
     return this.api.get<Org>(`/api/orgs/${encodeURIComponent(id)}`);
+  }
+
+  shareDirectory(org: string): Promise<DirectoryShare[]> {
+    return this.api.get<DirectoryShare[]>(`/api/orgs/${encodeURIComponent(org)}/shares`);
+  }
+
+  managedShares(org: string): Promise<ManagedShare[]> {
+    return this.api.get<ManagedShare[]>(`/api/teams/orgs/${encodeURIComponent(org)}/managed-shares`);
+  }
+
+  shareRoleRequests(org: string): Promise<ShareRoleRequest[]> {
+    return this.api.get<ShareRoleRequest[]>(`/api/teams/orgs/${encodeURIComponent(org)}/share-role-requests`);
+  }
+
+  declineShareRole(org: string, id: string): Promise<void> {
+    return this.api.post<void>(`/api/teams/orgs/${encodeURIComponent(org)}/share-role-requests/${encodeURIComponent(id)}/decline`, {});
   }
 
   /** Who administers an organization and its company code, before this computer follows it. Nothing is kept. */
@@ -849,6 +943,10 @@ export class TeamsApi {
   /** What this computer asked for and received from teammates. */
   received(): Promise<ReceivedShare[]> {
     return this.api.get<ReceivedShare[]>('/api/teams/received');
+  }
+
+  peerPaths(): Promise<PeerPath[]> {
+    return this.api.get('/api/teams/peer-paths');
   }
 
   /**

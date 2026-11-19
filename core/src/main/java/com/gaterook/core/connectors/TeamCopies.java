@@ -22,6 +22,8 @@ public final class TeamCopies {
   /** Trusted-time admission for a grant that placed credentials on this home. */
   public interface Access {
     boolean usable(String grantId);
+
+    default boolean usable(String grantId, boolean sourcePolicyRecorded) { return usable(grantId); }
   }
 
   /** Whether {@code config} is a connection a teammate's copy brought. */
@@ -57,6 +59,11 @@ public final class TeamCopies {
     } catch (IllegalArgumentException e) {
       return Mode.OFF;
     }
+  }
+
+  /** The source's restrictions on an assigned host. Its locally editable endpoint can narrow them further. */
+  public static JsonNode sourcePolicy(ConnectionConfig config) {
+    return is(config) ? config.metadata().path(KEY).path("sourcePolicy") : null;
   }
 
   /**

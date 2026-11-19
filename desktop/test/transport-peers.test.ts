@@ -56,7 +56,8 @@ class FakeChannel implements RtcChannelLike {
 
 class FakeConnection implements RtcConnectionLike {
   connectionState = 'new';
-  sctp: { readonly transport: { getRemoteCertificates(): ArrayBuffer[] } } | null = null;
+  sctp: RtcConnectionLike['sctp'] = null;
+  readonly ice = new EventTarget();
   onicecandidate: ((event: { candidate: RtcCandidateLike | null }) => void) | null = null;
   onconnectionstatechange: (() => void) | null = null;
   ondatachannel: ((event: unknown) => void) | null = null;
@@ -131,6 +132,10 @@ class FakeConnection implements RtcConnectionLike {
       { id: 'L1', type: 'local-candidate', candidateType: this.net.localType },
       { id: 'R1', type: 'remote-candidate', candidateType: this.net.remoteType },
     ];
+    if (this.net.ambiguousStats) {
+      stats.shift();
+      stats.push({ id: 'P2', type: 'candidate-pair', state: 'succeeded', nominated: true, localCandidateId: 'L0', remoteCandidateId: 'R1' });
+    }
     return Promise.resolve({ forEach: (callback) => stats.forEach(callback) });
   }
 
@@ -145,6 +150,7 @@ class FakeNet {
   localType = 'host';
   remoteType = 'srflx';
   silentStats = false;
+  ambiguousStats = false;
   readonly connections = new Map<string, FakeConnection>();
   /** Stacks that can't show the other end's certificate, nor their own certificate's fingerprints. */
   bare = false;
@@ -175,7 +181,7 @@ class FakeNet {
       one.connectionState = 'connected';
       if (!this.bare) {
         const der = two.certificate.der;
-        one.sctp = { transport: { getRemoteCertificates: () => [der.buffer.slice(der.byteOffset, der.byteOffset + der.byteLength) as ArrayBuffer] } };
+        one.sctp = { transport: { getRemoteCertificates: () => [der.buffer.slice(der.byteOffset, der.byteOffset + der.byteLength) as ArrayBuffer], iceTransport: one.ice } };
       }
       const channel = one.channel as FakeChannel;
       channel.other = two.channel;
@@ -266,6 +272,10 @@ describe('the transport renderer\'s connections', () => {
     const direct = new Pair();
     direct.open('ps_direct');
     assert.equal((await direct.opened('ps_direct')).a.relayed, false);
+    assert.equal((await direct.opened('ps_direct')).a.path, 'direct');
+    direct.net.remoteType = 'relay';
+    for (const pc of direct.net.connections.values()) pc.ice.dispatchEvent(new Event('selectedcandidatepairchange'));
+    await waitFor('the new selected pair', () => direct.reportsA.some(r => r.t === 'open' && r.path === 'relay'));
 
     const far = new Pair();
     far.net.remoteType = 'relay';
@@ -277,10 +287,16 @@ describe('the transport renderer\'s connections', () => {
     near.open('ps_near');
     assert.equal((await near.opened('ps_near')).b.relayed, true);
 
+    const ambiguous = new Pair();
+    ambiguous.net.ambiguousStats = true;
+    ambiguous.open('ps_ambiguous');
+    assert.equal((await ambiguous.opened('ps_ambiguous')).a.path, 'unknown');
+
     const silent = new Pair();
     silent.net.silentStats = true;
     silent.open('ps_silent');
     assert.equal((await silent.opened('ps_silent')).a.relayed, true);
+    assert.equal((await silent.opened('ps_silent')).a.path, 'unknown');
   });
 
   it('uses only relayed paths when told to', async () => {
