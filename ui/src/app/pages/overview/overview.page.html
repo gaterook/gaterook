@@ -706,7 +706,9 @@
     </header>
     <div class="gw-card__body gw-stack gw-stack--sm">
       <p class="gw-text-small" id="ov-detail-rules">{{ detailRules() }}</p>
-      @if (detailConnection()?.unreachable) {
+      @if (detailConnection()?.sharedService) {
+        <button class="gw-btn gw-btn--sm" type="button" (click)="refreshHostStatus()">Refresh host status</button>
+      } @else if (detailConnection()?.unreachable) {
         <div>
           <button
             class="gw-btn gw-btn--sm"

@@ -1,5 +1,6 @@
 package com.gaterook.core.teams.internal;
 
+import com.gaterook.core.connections.ConnectionConfigs;
 import com.gaterook.core.mcp.McpGateway;
 import com.gaterook.core.platform.Caller;
 import com.gaterook.core.platform.EventBus;
@@ -43,6 +44,7 @@ public class PeerIngress {
   private final GrantGate gate;
   private final McpGateway gateway;
   private final Catalogs catalogs;
+  private final ConnectionConfigs connections;
   private final CopyVersions versions;
   private final TeamAccounts accounts;
   private final EventBus events;
@@ -61,7 +63,8 @@ public class PeerIngress {
   static final Duration DECLINE_HOLDS = Duration.ofSeconds(10);
 
   public PeerIngress(ShareStore store, GrantGate gate, McpGateway gateway, @org.springframework.context.annotation.Lazy CopyVersions versions,
-      TeamAccounts accounts, EventBus events, Clock clock, PeerBudgets budgets, Catalogs catalogs) {
+      TeamAccounts accounts, EventBus events, Clock clock, PeerBudgets budgets, Catalogs catalogs, ConnectionConfigs connections) {
+    this.connections = connections;
     this.catalogs = catalogs;
     this.budgets = budgets;
     this.store = store;
@@ -135,7 +138,7 @@ public class PeerIngress {
   public ObjectNode handle(String grantId, JsonNode message) {
     long id = message.path("id").asLong(0);
     String type = message.path("t").asString("");
-    if (!type.equals("rpc") && !type.equals("catalog.get") && !type.equals("window.request")) {
+    if (!type.equals("rpc") && !type.equals("catalog.get") && !type.equals("health.get") && !type.equals("window.request")) {
       return error(id, "bad-message", "GateRook doesn't understand this message.");
     }
     if (type.equals("rpc") && !message.path("request").isObject()) {
@@ -172,6 +175,20 @@ public class PeerIngress {
         && catalogs.current(share, share.shareVersion(), open.endpoint()).filter(c -> c.hash().equals(share.catalogHash())
             && c.hash().equals(message.path("catalogHash").asString(""))).isEmpty()) {
       return error(id, "terms-changed", "The approved catalog changed. Review the tool again.");
+    }
+    if (type.equals("health.get")) {
+      ObjectNode response = TeamsJson.object().put("t", "health").put("id", id);
+      ObjectNode services = response.putObject("services");
+      for (var wired : open.endpoint().connections()) {
+        connections.byId(wired.config().id()).filter(ConnectionConfigs.Stored::verified)
+            .filter(stored -> stored.name().equals(wired.config().name())).ifPresent(stored -> {
+              var health = stored.health();
+              if (health != null && health.state() != null) {
+                services.put(stored.name(), health.state().name().toLowerCase(java.util.Locale.ROOT));
+              }
+            });
+      }
+      return limited(id, subject, byteLimit, response);
     }
     if (type.equals("catalog.get")) {
       return limited(id, subject, byteLimit, catalog(id, share));

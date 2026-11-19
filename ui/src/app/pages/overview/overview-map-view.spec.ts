@@ -67,6 +67,17 @@ describe('Overview connection map', () => {
     expect(mapConnections([share], [], endpoint('other'))).toEqual([]);
   });
 
+  it('uses each host service check independently of a healthy shared connection', () => {
+    const share = native('team-share', { type: 'peer-endpoint', sharedServices: [
+      { name: 'db', type: 'mysql', tools: 2 }, { name: 'cluster', type: 'kubernetes', tools: 3 },
+    ] });
+    const health = new Map([['team-share', { db: 'unreachable', cluster: 'healthy' }]]);
+    expect(mapConnections([share], [], dev, health)?.map((c) => c.state.label)).toEqual(['Unreachable', 'Healthy']);
+    expect(endpointUnreachable(dev, [share], [], health)).toBe(1);
+    expect(mapConnections([share], [], dev)?.[0].state.label).toBe('Waiting for host status');
+    expect(mapConnections([share], [], dev, new Map([['team-share', null]]))?.[0].state.label).toBe('Share unavailable');
+  });
+
   it('uses the newest health and includes external MCP health even when overview omits it', () => {
     const rows = [native('db'), mcp('docs', ['dev'], { health: { state: 'unreachable', latencyMs: null, message: 'Offline', checkedAt: at(14, 31) } })];
     const fresh = health('db', 'unreachable', { checkedAt: at(14, 30) });

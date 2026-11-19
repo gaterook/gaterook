@@ -523,7 +523,8 @@ public class RemoteSessions implements DisposableBean {
 
   /** Fetches the catalog of {@code grant} again, off the caller's thread, one fetch at a time per grant. */
   void refreshSoon(TeamGrantEntity grant) {
-    if (!refreshing.add(grant.id())) {
+    PeerCarrier current = carrier;
+    if (current == null || !current.ready() || !refreshing.add(grant.id())) {
       return;
     }
     Thread.ofVirtual().name("peer-catalog-" + grant.id()).start(() -> {

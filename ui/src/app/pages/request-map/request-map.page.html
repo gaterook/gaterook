@@ -2,7 +2,7 @@
   <div class="gw-page-header__row">
     <div class="gw-page-header__heading">
       <h1 class="gw-page-header__title">Request map</h1>
-      <p class="gw-page-header__description">Every request passes the gateway on this computer. See who asks, your AI apps and your teammates, and what they reach.</p>
+      <p class="gw-page-header__description">Follow requests from your AI apps and teammates to the hosts, shares and services they reach.</p>
     </div>
     <div class="gw-page-header__actions">
       <a class="gw-btn" routerLink="/activity"><svg lucideIcon="history" class="gw-icon"></svg> Open Activity</a>
@@ -43,7 +43,7 @@
         }
       </select>
     </div>
-    <div class="gw-toolbar__end" [hidden]="narrow()">
+    <div class="gw-toolbar__end">
       <fieldset class="gw-segmented gw-segmented--sm">
         <legend class="gw-sr-only">View</legend>
         <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="rm-view" value="map" [checked]="view() === 'map'" (change)="view.set('map')"><span class="gw-segmented__label"><svg lucideIcon="network" class="gw-icon gw-icon--sm"></svg> Map</span></label>
@@ -66,117 +66,38 @@
       <h2 class="gw-sr-only" id="rm-map-title">Map</h2>
       <p class="gw-sr-only" id="rm-summary">{{ summary() }}</p>
 
-      <div class="gw-stage gw-stage--flush">
-        <div class="gw-scene" id="rm-scene" aria-describedby="rm-summary">
-          <svg #picture class="gw-scene__picture" [attr.viewBox]="'0 0 ' + scene().view.width + ' ' + scene().view.height" aria-hidden="true" focusable="false">
-            <defs>
-              <linearGradient id="rm-front" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="gw-scene__stop gw-scene__stop--front-top" /><stop offset="1" class="gw-scene__stop gw-scene__stop--front-foot" /></linearGradient>
-              <radialGradient id="rm-light"><stop offset="0" class="gw-scene__stop gw-scene__stop--light" /><stop offset="0.45" class="gw-scene__stop gw-scene__stop--light-mid" /><stop offset="1" class="gw-scene__stop gw-scene__stop--light-edge" /></radialGradient>
-              <radialGradient id="rm-ground"><stop offset="0" class="gw-scene__stop gw-scene__stop--ground" /><stop offset="1" class="gw-scene__stop gw-scene__stop--ground-edge" /></radialGradient>
-              <linearGradient id="rm-fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="gw-scene__stop gw-scene__stop--fade-far" /><stop offset="0.4" class="gw-scene__stop gw-scene__stop--fade-near" /><stop offset="1" class="gw-scene__stop gw-scene__stop--fade-front" /></linearGradient>
-              <mask id="rm-floor"><rect [attr.width]="scene().view.width" [attr.height]="scene().view.height" fill="url(#rm-fade)" /></mask>
-            </defs>
-            <path class="gw-scene__floor" [attr.d]="scene().floor" mask="url(#rm-floor)" />
-            <ellipse class="gw-scene__ground" [attr.cx]="scene().gate.ground[0]" [attr.cy]="scene().gate.ground[1]" rx="330" ry="72" fill="url(#rm-ground)" />
-            <g class="gw-scene__fibres">
-              @for (tile of tiles(); track tile.node.key) {
-                <path class="gw-scene__fibre" [attr.d]="tile.place.fibre" [attr.data-node]="tile.node.key" [attr.data-weight]="weight(tile.node.key)" [attr.data-state]="tile.node.off ? 'off' : null" [attr.data-active]="active(tile.node.key)" [attr.data-muted]="muted(tile.node.key)" />
-              }
-              @for (tile of remoteTiles(); track tile.node.key) {
-                <path class="gw-scene__fibre" [attr.d]="tile.place.fibre" [attr.data-node]="tile.node.key" [attr.data-weight]="weight(tile.node.key)" [attr.data-state]="tile.node.off ? 'off' : null" [attr.data-active]="active(tile.node.key)" [attr.data-muted]="muted(tile.node.key)" />
-              }
-            </g>
-            <g class="gw-scene__tiles">
-              @for (tile of tiles(); track tile.node.key) {
-                <g class="gw-scene__tile" [attr.transform]="tile.place.matrix" [attr.data-node]="tile.node.key" [attr.data-active]="active(tile.node.key)" [attr.data-muted]="muted(tile.node.key)" [attr.data-flash]="flashed().has(tile.node.key) ? 'true' : null">
-                  <rect class="gw-scene__plate" width="100" height="100" rx="20" />
-                  @if (tile.node.mark; as mark) {
-                    <image [attr.href]="mark" x="22" y="22" width="56" height="56" preserveAspectRatio="xMidYMid meet" />
-                  }
-                </g>
-              }
-              @for (tile of remoteTiles(); track tile.node.key) {
-                <g class="gw-scene__tile" [attr.transform]="tile.place.matrix" [attr.data-node]="tile.node.key" [attr.data-active]="active(tile.node.key)" [attr.data-muted]="muted(tile.node.key)" [attr.data-flash]="flashed().has(tile.node.key) ? 'true' : null">
-                  <rect class="gw-scene__plate" width="100" height="100" rx="20" />
-                </g>
-              }
-            </g>
-            <polygon class="gw-scene__deck-side" [attr.points]="scene().deck.side" />
-            <polygon class="gw-scene__deck" [attr.points]="scene().deck.top" />
-            @for (key of scene().deck.keys; track $index) {
-              <polygon class="gw-scene__key" [attr.points]="key" />
+      <div class="gw-stage gw-stage--flush topology-scroll" tabindex="0" role="region" aria-label="Request topology">
+        <div class="topology" id="rm-scene" aria-describedby="rm-summary" [style.min-width.px]="scene().width" [style.height.px]="scene().height">
+          @for (heading of scene().headings; track heading.label) {
+            <span class="topology-heading" [style.left.%]="100 * heading.x / scene().width">{{ heading.label }}</span>
+          }
+          <svg #picture class="topology-wires" [attr.viewBox]="'0 0 ' + scene().width + ' ' + scene().height" preserveAspectRatio="none" aria-hidden="true">
+            @for (edge of scene().edges; track edge.to + '/' + edge.from) {
+              <path class="gw-scene__fibre" [attr.d]="edge.path" [attr.data-node]="edge.route"
+                [attr.data-weight]="edge.route ? weight(edge.route) : 0" [attr.data-active]="edge.route && active(edge.route)"
+                [attr.data-muted]="edge.route && muted(edge.route)" />
             }
-            <polygon class="gw-scene__key" [attr.points]="scene().deck.pad" />
-            @for (face of scene().rook.faces; track $index) {
-              <polygon [attr.class]="'gw-scene__face gw-scene__face--' + face.tone" [attr.points]="face.points" />
-            }
-            <ellipse class="gw-scene__light" [attr.cx]="scene().gate.light[0]" [attr.cy]="scene().gate.light[1] - 8" rx="46" ry="52" fill="url(#rm-light)" />
-            <polygon class="gw-scene__face gw-scene__face--front" [attr.points]="scene().rook.front" fill="url(#rm-front)" />
-            <g class="gw-scene__fibres">
-              @for (caller of callers(); track caller.node.key) {
-                <path class="gw-scene__fibre" [attr.d]="caller.place.fibre" [attr.data-node]="caller.node.key" [attr.data-weight]="weight(caller.node.key)" [attr.data-state]="caller.node.off && !calls(caller.node.key) ? 'off' : null" [attr.data-active]="active(caller.node.key)" [attr.data-muted]="muted(caller.node.key)" />
-              }
-            </g>
             <g class="gw-scene__pulses"></g>
           </svg>
-
-          @if (tiles().length) {
-            <p class="gw-scene__caption" [style.--gw-scene-x]="scene().captions.services.x" [style.--gw-scene-y]="scene().captions.services.y">Services on this computer</p>
+          @for (card of scene().cards; track card.id) {
+            <div class="topology-card" [attr.title]="card.name + ' · ' + card.detail" [class.topology-gate]="card.id === 'gate'" [attr.data-node]="card.id" [attr.data-kind]="card.node?.kind"
+              [attr.data-muted]="card.node && muted(card.node.key)" [attr.data-flash]="flashed().has(card.id) ? 'true' : null"
+              [style.left.%]="100 * card.x / scene().width" [style.top.px]="card.y" [style.width.%]="100 * scene().cardWidth / scene().width">
+              @if (card.node?.kind === 'app') {
+                <span [gwClientMark]="card.node.client ?? ''" size="sm"></span>
+              } @else if (card.node?.mark; as mark) {
+                <img [src]="mark" width="20" height="20" alt="">
+              } @else {
+                <svg [lucideIcon]="card.icon" class="gw-icon" aria-hidden="true"></svg>
+              }
+              <span class="topology-label"><strong [title]="card.name">{{ card.name }}</strong><small [title]="card.detail">{{ card.detail }}</small></span>
+              @if (card.node; as node) {
+                <button class="topology-hit" type="button" [attr.data-rm-node]="node.key" [attr.aria-label]="accessibleName(node)" [attr.aria-pressed]="chosen() === node.key" (click)="choose(node.key)"></button>
+              } @else if (card.id === 'gate') {
+                <button class="topology-hit" type="button" id="rm-gate-hit" aria-label="This computer. GateRook runs here." [attr.aria-pressed]="chosen() === 'gate'" (click)="choose('gate')"></button>
+              }
+            </div>
           }
-          @if (remoteTiles().length) {
-            <p class="gw-scene__caption" id="rm-caption-remotes" [style.--gw-scene-x]="scene().captions.remotes.x" [style.--gw-scene-y]="scene().captions.remotes.y">Shared with you</p>
-          }
-          @if (captions().apps; as at) {
-            <p class="gw-scene__caption gw-scene__caption--under" [style.--gw-scene-x]="at.x" [style.--gw-scene-y]="at.y">Your AI apps</p>
-          }
-          @if (captions().peers; as at) {
-            <p class="gw-scene__caption gw-scene__caption--under" [style.--gw-scene-x]="at.x" [style.--gw-scene-y]="at.y">Teammates using this computer</p>
-          }
-
-          <div class="gw-scene__gate" [style.--gw-scene-x]="scene().gate.x" [style.--gw-scene-y]="scene().gate.y" [style.--gw-scene-w]="scene().gate.width" [style.--gw-scene-h]="scene().gate.height">
-            <button class="gw-scene__gate-hit" id="rm-gate-hit" type="button" [attr.aria-pressed]="chosen() === 'gate'" aria-label="This computer. GateRook runs here." (click)="choose('gate')"></button>
-            <p class="gw-scene__gate-label" aria-hidden="true"><span class="gw-scene__gate-title">This computer</span><span class="gw-scene__gate-name">GateRook</span></p>
-            @if (waiting(); as count) {
-              <p class="gw-scene__gate-note"><a class="gw-badge gw-badge--warning" routerLink="/approvals" id="rm-gate-waiting"><svg lucideIcon="user-check" class="gw-icon gw-badge__icon"></svg>{{ count }} waiting for you</a></p>
-            }
-          </div>
-
-          <ul class="gw-scene__nodes" id="rm-nodes" aria-label="AI apps, teammates, services and shared endpoints on the map">
-            @for (tile of tiles(); track tile.node.key) {
-              <li class="gw-scene__node gw-scene__node--tile" [attr.data-named]="scene().named.services" [style.--gw-scene-x]="tile.place.x" [style.--gw-scene-y]="tile.place.y" [style.--gw-scene-w]="tile.place.width" [style.--gw-scene-h]="tile.place.height">
-                <button class="gw-scene__hit" type="button" [attr.data-rm-node]="tile.node.key" [attr.aria-pressed]="chosen() === tile.node.key" [attr.aria-label]="tile.node.name + ', ' + tile.node.title + '. ' + figure(tile.node.key) + '.'" (click)="choose(tile.node.key)">
-                  @if (!tile.node.mark) {
-                    <svg [lucideIcon]="tile.node.icon ?? 'plug'" class="gw-icon"></svg>
-                  }
-                </button>
-                <span class="gw-scene__name" aria-hidden="true">{{ tile.node.name }}</span>
-              </li>
-            }
-            @for (tile of remoteTiles(); track tile.node.key) {
-              <li class="gw-scene__node gw-scene__node--tile" [attr.data-named]="scene().named.remotes" [style.--gw-scene-x]="tile.place.x" [style.--gw-scene-y]="tile.place.y" [style.--gw-scene-w]="tile.place.width" [style.--gw-scene-h]="tile.place.height">
-                <button class="gw-scene__hit" type="button" [attr.data-rm-node]="tile.node.key" [attr.aria-pressed]="chosen() === tile.node.key" [attr.aria-label]="tile.node.name + ', shared by ' + tile.node.person + (tile.node.live ? ', connected now' : '') + '. ' + figure(tile.node.key) + '.'" (click)="choose(tile.node.key)">
-                  <span class="gw-avatar gw-avatar--sm" aria-hidden="true">{{ tile.node.initials }}</span>
-                </button>
-                <span class="gw-scene__name" aria-hidden="true">{{ tile.node.name }}</span>
-              </li>
-            }
-            @for (caller of callers(); track caller.node.key) {
-              <li class="gw-scene__node gw-scene__node--chip" [style.--gw-scene-x]="caller.place.x" [style.--gw-scene-y]="caller.place.y">
-                <button class="gw-scene__chip" type="button" [attr.data-rm-node]="caller.node.key" [attr.aria-pressed]="chosen() === caller.node.key" [attr.data-muted]="muted(caller.node.key)"
-                  [attr.aria-label]="caller.node.name + (caller.node.kind === 'peer' ? ', teammate, ' + (caller.node.live ? 'connected now' : 'not connected') : ', AI app') + '. ' + figure(caller.node.key) + '.'" (click)="choose(caller.node.key)">
-                  @if (caller.node.kind === 'peer') {
-                    <span class="gw-avatar gw-avatar--sm" aria-hidden="true">{{ caller.node.initials }}</span>
-                  } @else {
-                    <span [gwClientMark]="caller.node.client ?? ''" size="sm"></span>
-                  }
-                  <span class="gw-scene__chip-name">{{ caller.node.name }}</span>
-                  @if (caller.node.live) {
-                    <span class="gw-status gw-status--live" aria-hidden="true"><span class="gw-status__dot"></span></span>
-                  }
-                </button>
-              </li>
-            }
-          </ul>
         </div>
       </div>
 
@@ -198,8 +119,8 @@
           }
         </div>
       </div>
-      @if (hidden(); as note) {
-        <p class="gw-text-caption gw-fg-muted" id="rm-hidden">{{ note }}</p>
+      @if (waiting(); as count) {
+        <a class="gw-badge gw-badge--warning" routerLink="/approvals" id="rm-gate-waiting">{{ count }} waiting for you</a>
       }
     </section>
 

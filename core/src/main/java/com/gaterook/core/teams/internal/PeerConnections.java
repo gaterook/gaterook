@@ -14,10 +14,12 @@ import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
 import com.gaterook.teams.protocol.TeamsJson;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -70,7 +72,7 @@ public class PeerConnections implements ConnectionRemovalParticipant {
       ObjectProvider<EndpointConnections> endpoints, ObjectProvider<ConnectorRegistry> registry, ShareStore store,
       ReceivedGrants grants, PeerCatalogs catalogs, RemoteSessions sessions, PeerEndpointSource source,
       ObjectProvider<DepartedTools> departed, ObjectProvider<EndpointService> endpointService,
-      ObjectProvider<EndpointSnapshotService> snapshots, TeamAccounts accounts) {
+      ObjectProvider<EndpointSnapshotService> snapshots, TeamAccounts accounts, TeamEvents events, DesktopTransport transport) {
     this.connections = connections;
     this.departed = departed;
     this.configs = configs;
@@ -89,6 +91,8 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     grants.onEnded(this::ended);
     grants.onApproved(id -> store.grant(id).ifPresent(this::prepare));
     sessions.onCatalogChanged(this::catalogChanged);
+    events.onConnected(this::transportReady);
+    transport.onAttached(this::transportReady);
   }
 
   /**
@@ -189,6 +193,29 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     return name;
   }
 
+  /** Health of services in the signed catalog, as the host last checked them. No diagnostic text leaves the host. */
+  public Map<String, String> serviceHealth(String name) {
+    var local = configs.getObject().byName(name).filter(c -> c.verified() && c.enabled()
+        && PeerEndpoints.is(c.config().type())).orElseThrow(() -> ProblemException.notFound("Share unavailable",
+            "That shared connection isn't available."));
+    var grant = store.grant(local.config().string("/grant")).filter(g -> local.id().equals(g.connectionId()))
+        .orElseThrow(() -> ProblemException.notFound("Share unavailable", "That share has ended."));
+    try {
+      var answer = sessions.request(grant.id(), TeamsJson.object().put("t", "health.get"), Duration.ofSeconds(20));
+      if (!"health".equals(answer.path("t").asString(""))) return Map.of();
+      var result = new HashMap<String, String>();
+      catalogs.of(grant).map(PeerCatalogs.Catalog::services).ifPresent(services -> {
+        for (var service : services) {
+          String state = answer.path("services").path(service.name()).asString("");
+          if (Set.of("healthy", "degraded", "unreachable").contains(state)) result.put(service.name(), state);
+        }
+      });
+      return Map.copyOf(result);
+    } catch (PeerUnavailable e) {
+      throw ProblemException.conflict("Share unavailable", e.getMessage());
+    }
+  }
+
   /** Who approves a call of the grant that needs approval, as the catalog this home holds says. */
   public Optional<String> approvals(TeamGrantEntity grant) {
     return catalogs.of(grant).map(PeerCatalogs.Catalog::approvals);
@@ -237,6 +264,10 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     if (change.before() == null && change.problem() == null) {
       retry.execute(this::prepareReceived);
     }
+  }
+
+  private void transportReady() {
+    if (!retry.isShutdown()) retry.execute(this::prepareReceived);
   }
 
   private void prepareReceived() {

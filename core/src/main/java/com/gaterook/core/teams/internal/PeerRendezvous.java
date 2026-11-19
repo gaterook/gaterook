@@ -165,6 +165,11 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     sweeper.scheduleWithFixedDelay(this::sweep, 5, 5, TimeUnit.SECONDS);
   }
 
+  @Override
+  public boolean ready() {
+    return events.connected() && transport.attached();
+  }
+
   /** The recipient's side: asks the Team Service for a rendezvous with the host and opens its channel. */
   @Override
   public Channel open(TeamGrantEntity grant, Duration timeout) {

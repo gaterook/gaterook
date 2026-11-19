@@ -323,6 +323,7 @@ export interface ShareGrant {
 
 /** A share this computer offers. */
 export interface Share {
+  readonly services?: readonly string[];
   readonly id: string;
   readonly org: string;
   readonly team: string | null;
@@ -485,6 +486,7 @@ export interface ShareOffer {
 
 /** A share this computer asked for or received (`GET /api/teams/received`). */
 export interface ReceivedShare {
+  readonly hostDevice?: string | null;
   /** The grant's id once approved, the request's before. */
   readonly id: string;
   readonly grant: string | null;

@@ -83,7 +83,13 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
   private final Object streamLock = new Object();
   private final AtomicLong readers = new AtomicLong();
   /** The run of the desktop's transport that reads the stream now, or {@code null}. */
+  private volatile Runnable onAttached = () -> {};
   private volatile String instance;
+
+  void onAttached(Runnable listener) {
+    onAttached = listener;
+  }
+
   private volatile long reader;
   private volatile boolean running;
 
@@ -144,15 +150,17 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
    * @return the reader's number, which {@link #next} and {@link #detach} take
    */
   public long attach(String transportInstance) {
+    long mine;
     synchronized (streamLock) {
-      long mine = readers.incrementAndGet();
+      mine = readers.incrementAndGet();
       // The reader before this one stops taking commands now: none of this run's can go to it.
       reader = mine;
       closeAll("The desktop's transport started again");
       outbound.clear();
       instance = transportInstance;
-      return mine;
     }
+    onAttached.run();
+    return mine;
   }
 
   /** The next command for reader {@code number}, or empty after {@code timeout}; ends the reader that was replaced. */

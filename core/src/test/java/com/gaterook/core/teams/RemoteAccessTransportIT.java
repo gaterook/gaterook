@@ -63,6 +63,13 @@ class RemoteAccessTransportIT {
             assertThat(service.path("name").asString()).isEqualTo("stage-db");
             assertThat(service.path("tools").asInt()).isPositive();
           });
+      var stored = host.bean(com.gaterook.core.connections.ConnectionConfigs.class).byName("stage-db").orElseThrow();
+      var monitor = host.bean(com.gaterook.core.connections.ConnectionService.class);
+      var healthRoute = "/api/teams/received/connections/" + added.connection() + "/health";
+      monitor.recordHealth(stored.id(), com.gaterook.connector.api.HealthResult.State.UNREACHABLE, null, "private detail");
+      assertThat(api.ok(healthRoute).toString()).isEqualTo("{\"stage-db\":\"unreachable\"}");
+      monitor.recordHealth(stored.id(), com.gaterook.connector.api.HealthResult.State.HEALTHY, 10L, "recovered");
+      assertThat(api.ok(healthRoute).path("stage-db").asString()).isEqualTo("healthy");
       assertThat(world.startedSessions).as("a rendezvous was made").isNotEmpty();
       String rendezvous = world.startedSessions.keySet().iterator().next();
       assertThat(world.startedSessions.get(rendezvous)).containsExactly(bobDevice, hostDevice);

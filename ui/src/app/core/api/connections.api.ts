@@ -315,6 +315,10 @@ export interface ConnectionQuery {
 export class ConnectionsApi {
   private readonly api = inject(ApiClient);
 
+  sharedHealth(name: string): Promise<Record<string, string>> {
+    return this.api.get(ApiClient.path`/api/teams/received/connections/${name}/health`);
+  }
+
   list(query: ConnectionQuery = {}): Promise<ConnectionList> {
     return this.api.get('/api/connections', { ...query });
   }

@@ -34,7 +34,7 @@ import { OverviewData } from './overview.data';
 import { OverviewConnectionTools } from './overview-connection-tools';
 import { activityQuery } from '../../kit/elements/client-card/client-view';
 import { activityLine, retestToast, RetestResult } from './overview-view';
-import { MapConnection, endpointUnreachable, mapApps, mapConnections } from './overview-map-view';
+import { MapConnection, SharedHealth, endpointUnreachable, mapApps, mapConnections } from './overview-map-view';
 import { GwOverviewSetup } from './overview-setup';
 import { GwOverviewSummary } from './overview-summary';
 import { GwOverviewWires, OverviewWireTrace } from './overview-wires';
@@ -130,8 +130,18 @@ export class OverviewPage {
   protected readonly testing = signal<readonly string[]>([]);
   private traceSequence = 0;
 
+  private readonly sharedHealth = signal<SharedHealth>(new Map());
+  private readonly healthRefresh = signal(0);
+  // A stable key keeps a page refresh from starting another round for the same connections.
+  private readonly sharedScope = computed(() => {
+    const ep = this.endpoint();
+    if (ep?.status !== 'running' || ep.blockedReason) return [];
+    return (this.data.connections() ?? []).filter((row) => row.verified && row.enabled !== false
+      && row.sharedServices?.length && row.usedBy.includes(ep.slug)).map(({ name, version }) => ({ name, version }));
+  }, { equal: (a, b) => a.length === b.length && a.every((row, i) => row.name === b[i].name && row.version === b[i].version) });
+
   protected readonly connections = computed(() =>
-    mapConnections(this.data.connections(), this.overview()?.health ?? [], this.endpoint()),
+    mapConnections(this.data.connections(), this.overview()?.health ?? [], this.endpoint(), this.sharedHealth()),
   );
   protected readonly apps = computed(() =>
     mapApps(this.data.clients()?.clients ?? null, this.endpoint()),
@@ -346,6 +356,24 @@ export class OverviewPage {
 
   constructor() {
     void this.data.start();
+    effect((cleanup) => {
+      const scope = this.sharedScope();
+      this.healthRefresh();
+      this.sharedHealth.set(new Map());
+      if (!scope.length) return;
+      let cancelled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const read = async () => {
+        await Promise.all(scope.map(async ({ name }) => {
+          if (document.hidden) return;
+          const states = await this.connectionsApi.sharedHealth(name).catch(() => null);
+          if (!cancelled) this.sharedHealth.update((previous) => new Map(previous).set(name, states));
+        }));
+        if (!cancelled) timer = setTimeout(() => void read(), 30_000);
+      };
+      void read();
+      cleanup(() => { cancelled = true; clearTimeout(timer); });
+    });
     effect(() => {
       const slug = this.endpoint()?.slug ?? null;
       untracked(() => void this.data.selectEndpoint(slug));
@@ -412,13 +440,15 @@ export class OverviewPage {
       .toLocaleLowerCase()
       .includes(this.query().trim().toLocaleLowerCase());
   }
+  protected refreshHostStatus(): void { this.healthRefresh.update((n) => n + 1); }
+
   protected retry(): void {
     void this.data.refresh();
   }
   protected problemCount(ep: EndpointSummary): number | null {
     return this.mutationBlocked()
       ? null
-      : endpointUnreachable(ep, this.data.connections(), this.overview()?.health ?? []);
+      : endpointUnreachable(ep, this.data.connections(), this.overview()?.health ?? [], this.sharedHealth());
   }
   protected serviceCount(ep: EndpointSummary): number {
     const rows = this.data.connections();

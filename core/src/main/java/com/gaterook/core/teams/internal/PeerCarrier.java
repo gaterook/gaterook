@@ -11,6 +11,12 @@ import java.time.Instant;
  */
 public interface PeerCarrier {
 
+  /** Whether background catalog discovery can start a rendezvous. */
+  default boolean ready() {
+    return true;
+  }
+
+
   /**
    * A channel to the host that is open.
    *

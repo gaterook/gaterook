@@ -94,7 +94,7 @@ public class Shares {
    */
   public record Share(String id, String org, String team, String endpointId, String endpoint, String mode, String env,
       String title, String access, String updates, String approvals, String state, Instant expiresAt, long version,
-      List<Grant> grants, List<String> newTools, int tools, int bypass, String orgName, boolean orgDeleted, boolean deliveryPending) {}
+      List<Grant> grants, List<String> newTools, int tools, int bypass, String orgName, boolean orgDeleted, boolean deliveryPending, List<String> services) {}
 
   /**
    * A request to a share, as this home verified it.
@@ -1300,7 +1300,9 @@ public class Shares {
         s.updates(), s.approvals(), s.state(), s.expiresAt(),
         s.shareVersion(), store.grantsOf(s.id()).stream().map(this::grant).toList(), List.copyOf(added),
         tools, bypass, history.map(com.gaterook.teams.protocol.OrgState::name).orElse(null),
-        history.map(com.gaterook.teams.protocol.OrgState::deleted).orElse(false), revocations.pending(s.id()));
+        history.map(com.gaterook.teams.protocol.OrgState::deleted).orElse(false), revocations.pending(s.id()),
+        restricted.stream().flatMap(snapshot -> snapshot.connections().stream()).map(wired -> wired.config().name())
+            .distinct().sorted().toList());
   }
 
   private Grant grant(TeamGrantEntity g) {

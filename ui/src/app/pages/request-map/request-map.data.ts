@@ -1,4 +1,5 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import { ConnectionsApi } from '../../core/api/connections.api';
 import { ClientsApi, ClientsView } from '../../core/api/clients.api';
 import { EndpointDetail, EndpointsApi } from '../../core/api/endpoints.api';
 import { RequestMapApi, RouteCalls } from '../../core/api/request-map.api';
@@ -25,6 +26,7 @@ export type CallEvent = GatewayEvents['audit.call'];
 @Injectable()
 export class RequestMapData {
   private readonly endpointsApi = inject(EndpointsApi);
+  private readonly connectionsApi = inject(ConnectionsApi);
   private readonly clientsApi = inject(ClientsApi);
   private readonly teamsApi = inject(TeamsApi);
   private readonly mapApi = inject(RequestMapApi);
@@ -84,13 +86,13 @@ export class RequestMapData {
   /** Everything again, after a failure. */
   async load(): Promise<void> {
     this.errorSignal.set(false);
-    await Promise.all([this.loadEndpoints(), this.loadClients(), this.loadShares(), this.loadRoutes()]);
+    await Promise.all([this.loadEndpoints(), this.loadClients(), this.loadConnections(), this.loadShares(), this.loadRoutes()]);
     this.loadedSignal.set(true);
   }
 
   private async refresh(): Promise<void> {
     if (this.stopped || typeof document !== 'undefined' && document.hidden) return;
-    await Promise.all([this.loadClients(), this.loadShares(), this.loadRoutes()]);
+    await Promise.all([this.loadEndpoints(), this.loadClients(), this.loadConnections(), this.loadShares(), this.loadRoutes()]);
   }
 
   private schedule(): void {
@@ -105,10 +107,16 @@ export class RequestMapData {
     try {
       const list = await this.endpointsApi.list();
       const details = await Promise.all(list.map((endpoint) => this.endpointsApi.get(endpoint.slug).catch(() => null)));
+      this.errorSignal.set(false);
       this.patch({ endpoints: details.filter((detail): detail is EndpointDetail => detail !== null) });
     } catch {
       this.errorSignal.set(true);
     }
+  }
+
+  private async loadConnections(): Promise<void> {
+    const list = await this.connectionsApi.list().catch(() => null);
+    if (list) this.patch({ connections: list.items });
   }
 
   private async loadClients(): Promise<void> {

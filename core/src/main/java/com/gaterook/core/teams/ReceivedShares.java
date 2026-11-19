@@ -100,7 +100,7 @@ public class ReceivedShares {
   public record Received(String id, String request, String grant, String share, String title, String env,
       String host, String hostName, boolean external, String state, String reason, String securityCode,
       String approvals, String access, Instant expiresAt, Instant at, Instant endedAt, String connection,
-      List<String> endpoints, boolean connected, String mode, TeamCopy.State copy) {}
+      List<String> endpoints, boolean connected, String mode, TeamCopy.State copy, String hostDevice) {}
 
   /**
    * What adding a received share to an endpoint did: its connection, how many tools it brought, of which
@@ -108,6 +108,11 @@ public class ReceivedShares {
    */
   public record Added(String connection, String endpoint, int tools, int endpointTools, List<String> skipped,
       List<String> warnings) {}
+
+  /** The most recent checks on the host for the services this connection shares. */
+  public Map<String, String> serviceHealth(String connection) {
+    return peers.serviceHealth(connection);
+  }
 
   private static final Logger log = LoggerFactory.getLogger(ReceivedShares.class);
   /** What an offer says (docs/teams.md §6); an offer with anything else is shown as one this version can't read. */
@@ -338,7 +343,7 @@ public class ReceivedShares {
       String reason = gone != null ? gone : refused.get(r.id());
       out.add(new Received(r.id(), r.id(), null, r.shareId(), r.title(), r.env(), r.hostEmail(), r.hostName(),
           r.external(), state, reason, code(device, r.hostDevice()), null, null, null, r.createdAt(),
-          r.decidedAt(), null, List.of(), false, r.mode(), null));
+          r.decidedAt(), null, List.of(), false, r.mode(), null, r.hostDevice()));
     }
     for (TeamGrantEntity g : store.grants("recipient")) {
       if (!device.equals(grants.recipientDevice(g))) {
@@ -359,7 +364,7 @@ public class ReceivedShares {
             terms.approvals(), terms.access(), g.expiresAt(), g.createdAt(), g.revokedAt(), null,
             copy == null || copy.endpoint() == null ? List.of() : List.of(copy.endpoint()), false, "copy",
             copy == null && "live".equals(g.state()) ? new TeamCopy.State(0, null, null, null, false,
-                g.leaseUntil(), false) : copy));
+                g.leaseUntil(), false) : copy, g.counterpartDevice()));
         continue;
       }
       String connection = "live".equals(g.state()) ? grants.connectionName(g).orElse(null) : null;
@@ -371,7 +376,7 @@ public class ReceivedShares {
       out.add(new Received(g.id(), g.requestId(), g.id(), g.shareId(), g.title(), g.env(), g.counterpartEmail(),
           g.counterpartName(), g.external(), state, g.endReason(), code(device, g.counterpartDevice()),
           approvals, terms.access(), g.expiresAt(), g.createdAt(), g.revokedAt(), connection, endpoints,
-          sessions.connected(g.id()), "remote", null));
+          sessions.connected(g.id()), "remote", null, g.counterpartDevice()));
     }
     out.sort(Comparator.comparing(Received::at).reversed());
     return out;

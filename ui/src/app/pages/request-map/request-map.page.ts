@@ -5,8 +5,8 @@ import { TeamsStore } from '../../core/stores/teams.store';
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { CallEvent, RequestMapData } from './request-map.data';
-import { MapNode, PERIODS, PeriodKey, chosenKeys, eventRoute, figures, hiddenNote, pictured, routeRows, scoped, summary, weights } from './request-map-view';
-import { ROW, ScenePlace, SceneTile, layout } from './scene';
+import { MapNode, PERIODS, PeriodKey, chosenKeys, eventRoute, figures, routeRows, scoped, summary, weights } from './request-map-view';
+import { layout } from './scene';
 
 const SVG = 'http://www.w3.org/2000/svg';
 /** How long a request's light takes along one fibre, and how long a tile stays marked where one arrived. */
@@ -14,27 +14,16 @@ export const PULSE_SECONDS = 0.9;
 export const FLASH_MS = 280;
 /** Lights in the picture at once: a burst beyond it is counted in the figures, not drawn. */
 export const MOST_PULSES = 12;
-/** Below the kit's md breakpoint the picture has no room: the routes are a table. */
-export const NARROW = '(max-width: 959.98px)';
-
 type Outcome = 'allowed' | 'waiting' | 'refused';
 
-/**
- * Request map (ARCHITECTURE.md §8.6 "Request map"; the kit's Request map page): who sends requests through the
- * gateway on this computer and what they reach, as one picture, the kit's gateway scene. Callers stand in front of
- * the gateway (this computer's AI apps, then teammates who use an endpoint by remote access), services on the wall
- * behind it. A fibre is a way requests can take, thicker the more it was used in the chosen period; a light on it is
- * one real request, drawn as the core reports it, and the only thing that moves. Choosing a caller or a service
- * shows its routes; the same routes are a table.
- *
- * The page changes nothing: its links lead to Activity, Teams, the connection and Approvals.
- */
+/** The topology stays visible between requests. The audit supplies route counts and live pulses. */
 @Component({
   selector: 'gw-request-map-page',
   imports: [RouterLink, GwIcon, GwClientMark],
   providers: [RequestMapData],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page' },
+  styleUrl: './request-map.page.scss',
   templateUrl: './request-map.page.html',
 })
 export class RequestMapPage {
@@ -46,9 +35,7 @@ export class RequestMapPage {
   protected readonly periods = PERIODS;
   protected readonly endpoint = signal<string | null>(null);
   protected readonly view = signal<'map' | 'table'>('map');
-  /** Too narrow for the picture: the table stands in for it whatever was chosen. */
-  protected readonly narrow = signal(false);
-  protected readonly shown = computed<'map' | 'table'>(() => (this.narrow() ? 'table' : this.view()));
+  protected readonly shown = this.view;
   protected readonly chosen = signal<string | null>(null);
   protected readonly paused = signal(false);
   protected readonly reduced = signal(false);
@@ -56,17 +43,11 @@ export class RequestMapPage {
   protected readonly flashed = signal<ReadonlySet<string>>(new Set());
 
   protected readonly model = computed(() => scoped(this.data.model(), this.endpoint()));
-  /** The callers that stand in the picture: all of them, or the busiest it has places for. */
-  private readonly standing = computed(() => pictured(this.model(), ROW.most));
-  protected readonly scene = computed(() => {
-    const model = this.model();
-    return layout({
-      callers: this.standing().map((node) => ({ key: node.key, group: node.kind })),
-      services: model.services,
-      remotes: model.remotes,
-    });
+  protected readonly scene = computed(() => layout(this.model()));
+  protected readonly empty = computed(() => {
+    const { services, remotes, hosted } = this.data.model();
+    return this.data.loaded() && !this.data.error() && !services.length && !remotes.length && !hosted.length;
   });
-  protected readonly empty = computed(() => this.data.loaded() && !this.data.error() && this.data.model().services.length === 0 && this.data.model().remotes.length === 0);
   protected readonly weights = computed(() => weights(this.model()));
   private readonly keys = computed(() => chosenKeys(this.model(), this.chosen()));
   protected readonly waiting = computed(() => this.approvals.pendingCount());
@@ -74,36 +55,6 @@ export class RequestMapPage {
   protected readonly rows = computed(() => routeRows(this.model()));
   /** The chosen period as Activity names it, so its link shows the same requests. */
   protected readonly activityRange = computed(() => PERIODS.find((p) => p.key === this.data.period())?.range ?? null);
-
-  /** Each wall tile and caller with where it stands. */
-  protected readonly tiles = computed(() => {
-    const model = this.model();
-    const scene = this.scene();
-    return scene.services.map((place, index) => ({ place, node: model.services[index] }));
-  });
-  /** The endpoints teammates share with this computer, on the other wall. */
-  protected readonly remoteTiles = computed(() => {
-    const model = this.model();
-    return this.scene().remotes.map((place, index) => ({ place, node: model.remotes[index] }));
-  });
-  protected readonly callers = computed(() => {
-    const standing = this.standing();
-    return this.scene().callers.map((place, index) => ({ place, node: standing[index] }));
-  });
-  /** What the picture has no place for, said under it; the table has everything. */
-  protected readonly hidden = computed(() => {
-    const scene = this.scene();
-    return hiddenNote({ callers: this.model().callers.length - scene.callers.length, services: scene.hidden.services, remotes: scene.hidden.remotes });
-  });
-  /** The overline under each group of callers: AI apps first, teammates second, or the one group there is. */
-  protected readonly captions = computed(() => {
-    const captions = this.scene().captions;
-    const first = this.standing()[0]?.kind;
-    return {
-      apps: first === 'app' ? captions.first : null,
-      peers: first === 'peer' ? captions.first : captions.second,
-    };
-  });
 
   protected readonly chosenNode = computed<MapNode | null>(() => {
     const key = this.chosen();
@@ -127,13 +78,8 @@ export class RequestMapPage {
     this.reduced.set(preference?.matches ?? false);
     const changed = (): void => this.reduced.set(preference?.matches ?? false);
     preference?.addEventListener?.('change', changed);
-    const width = this.win?.matchMedia?.(NARROW);
-    this.narrow.set(width?.matches ?? false);
-    const resized = (): void => this.narrow.set(width?.matches ?? false);
-    width?.addEventListener?.('change', resized);
     inject(DestroyRef).onDestroy(() => {
       preference?.removeEventListener?.('change', changed);
-      width?.removeEventListener?.('change', resized);
       for (const timer of this.timers) clearTimeout(timer);
     });
     // One light for one request, as the core reports it.
@@ -195,8 +141,11 @@ export class RequestMapPage {
     return `connection:${value(node.connection ?? node.name)}`;
   }
 
-  protected width(place: SceneTile | ScenePlace): number | null {
-    return 'width' in place ? place.width : null;
+  protected accessibleName(node: MapNode): string {
+    let role = node.title;
+    if (node.kind === 'remote') role = 'shared by ' + node.person + (node.live ? ', connected now' : '');
+    if (node.kind === 'peer') role = 'teammate, ' + (node.live ? 'connected now' : 'not connected');
+    return node.name + ', ' + role + '. ' + this.figure(node.key) + '.';
   }
 
   /** Draws one call event: the request's way as far as the gateway let it go. */
@@ -235,7 +184,7 @@ export class RequestMapPage {
   private run(key: string | null, outcome: Outcome): Promise<void> {
     const svg = this.picture()?.nativeElement;
     const scene = this.scene();
-    const fibre = key ? [...scene.callers, ...scene.services, ...scene.remotes].find((place) => place.key === key)?.fibre : null;
+    const fibre = key ? scene.motions.get(key) : null;
     const layer = svg?.querySelector('.gw-scene__pulses');
     if (!svg || !fibre || !layer) return Promise.resolve();
     return new Promise((resolve) => {

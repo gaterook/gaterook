@@ -279,7 +279,8 @@ class PeerEndpointIT {
       // The host changes what a tool is (it now waits for the host's approval, so it promises no result shape):
       // the recipient's Forward was set for another definition, and waits for its person until they look again.
       TeamFixtures.mode(host, "stage-share", "stage-db", "sql_query", Mode.APPROVAL);
-      assertThat(bob.bean(RemoteSessions.class).refresh(grant, java.time.Duration.ofSeconds(10))).isTrue();
+      // A catalog notification may already have applied this revision before the explicit refresh.
+      bob.bean(RemoteSessions.class).refresh(grant, java.time.Duration.ofSeconds(10));
       TestCore.await(() -> "Approval".equals(tool(tools(bob, "my-dev", added.connection()), "stage_sql_query")
           .mode()), "the changed tool to wait for a person");
       EndpointTools.ToolRow changed = tool(tools(bob, "my-dev", added.connection()), "stage_sql_query");

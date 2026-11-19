@@ -66,6 +66,11 @@ class ReceivedSharesController {
     return received.list();
   }
 
+  @GetMapping("/api/teams/received/connections/{name}/health")
+  java.util.Map<String, String> serviceHealth(@PathVariable String name) {
+    return received.serviceHealth(name);
+  }
+
   /** Adds the tools of a received share to one of this computer's endpoints. */
   @PostMapping("/api/teams/received/{grant}/endpoints")
   ReceivedShares.Added use(@PathVariable String grant, @RequestBody(required = false) Use body) {

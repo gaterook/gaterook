@@ -1,3 +1,4 @@
+import { ConnectionsApi } from '../../core/api/connections.api';
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
@@ -11,7 +12,7 @@ import { TeamsStore } from '../../core/stores/teams.store';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import { CallEvent } from './request-map.data';
-import { FLASH_MS, NARROW, PULSE_SECONDS, RequestMapPage } from './request-map.page';
+import { FLASH_MS, PULSE_SECONDS, RequestMapPage } from './request-map.page';
 
 /**
  * The Request map against a fake core: it draws what the core tells, shows a real call as one light and only then,
@@ -60,7 +61,7 @@ function configure(): void {
     ] } as never),
   };
   const teams: Partial<TeamsApi> = {
-    shares: () => Promise.resolve([{ id: 'sh_1', endpoint: 'dev', mode: 'remote', title: 'Dev databases', state: 'active', grants: [
+    shares: () => Promise.resolve(!world.services ? [] : [{ id: 'sh_1', endpoint: 'dev', mode: 'remote', title: 'Dev databases', state: 'active', grants: [
       { id: 'gr_priya', person: 'Priya Nair', email: 'priya@acme.example', external: false, state: 'live', sessions: 1 },
       { id: 'gr_jonas', person: 'Jonas Weber', email: 'jonas@partner.example', external: true, state: 'live', sessions: 0 },
     ] }] as never),
@@ -75,6 +76,9 @@ function configure(): void {
     providers: [
       provideRouter([{ path: '**', children: [] }]),
       provideKitIcons(),
+      { provide: ConnectionsApi, useValue: { list: async () => ({ items: world.received ? [{
+        name: 'priya-staging', verified: true, type: 'peer-endpoint', sharedServices: [{ name: 'remote-db', type: 'mysql', tools: 3 }]
+      }] : [] }) } },
       { provide: EndpointsApi, useValue: endpoints },
       { provide: ClientsApi, useValue: clients },
       { provide: TeamsApi, useValue: teams },
@@ -107,7 +111,7 @@ async function render(): Promise<HTMLElement> {
 }
 
 const text = (el: Element | null): string => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
-const fibre = (page: HTMLElement, key: string): SVGPathElement | null => page.querySelector(`.gw-scene__picture .gw-scene__fibre[data-node="${key}"]`);
+const fibre = (page: HTMLElement, key: string): SVGPathElement | null => page.querySelector(`.topology-wires .gw-scene__fibre[data-node="${key}"]`);
 const button = (page: HTMLElement, key: string): HTMLButtonElement => page.querySelector(`[data-rm-node="${key}"]`) as HTMLButtonElement;
 const pulses = (page: HTMLElement): SVGElement[] => [...page.querySelectorAll<SVGElement>('.gw-scene__pulses .gw-scene__pulse')];
 
@@ -137,8 +141,8 @@ describe('RequestMapPage', () => {
 
   it('draws this computer\'s services, AI apps and teammates, weighted by what they sent', async () => {
     const page = await render();
-    expect([...page.querySelectorAll('.gw-scene__node--tile .gw-scene__name')].map(text)).toEqual(['dev-db', 'prod-logs', 'dev-vm']);
-    expect([...page.querySelectorAll('.gw-scene__chip-name')].map(text)).toEqual(['Claude Desktop', 'Codex', 'Priya Nair', 'Jonas Weber']);
+    expect([...page.querySelectorAll('.topology-card:is([data-kind="service"], [data-kind="remote"]) strong')].map(text)).toEqual(['dev-db', 'prod-logs', 'dev-vm']);
+    expect([...page.querySelectorAll('.topology-card:is([data-kind="app"], [data-kind="peer"]) strong')].map(text)).toEqual(['Claude Desktop', 'Codex', 'Priya Nair', 'Jonas Weber']);
     expect(fibre(page, 'service:dev-db')?.dataset['weight']).toBe('3');
     expect(fibre(page, 'service:dev-vm')?.dataset['weight']).toBe('1');
     expect(fibre(page, 'peer:gr_jonas')?.dataset['weight']).toBe('0');
@@ -146,7 +150,7 @@ describe('RequestMapPage', () => {
     expect(button(page, 'service:dev-db').getAttribute('aria-label')).toBe('dev-db, PostgreSQL. 64 requests in the last hour.');
     expect(text(page.querySelector('#rm-summary'))).toBe('In the last hour, 2 AI apps and 1 teammate sent 72 requests through this computer to 3 services. 1 request waits for you.');
     expect(text(page.querySelector('#rm-gate-waiting'))).toBe('1 waiting for you');
-    expect([...page.querySelectorAll('.gw-scene__caption')].map(text)).toEqual(['Services on this computer', 'Your AI apps', 'Teammates using this computer']);
+    expect([...page.querySelectorAll('.topology-heading')].map(text)).toEqual(['Callers', 'This computer', 'Shares', 'Services']);
     // The period asked for is the last hour up to the core's now.
     expect(asked[0]).toBe('2026-10-22T11:30:00.000Z 2026-10-22T12:30:00.000Z');
     expect(page.querySelector('#rm-solo')).toBeNull();
@@ -160,7 +164,7 @@ describe('RequestMapPage', () => {
     expect(fibre(page, 'peer:gr_priya')?.dataset['active']).toBe('true');
     expect(fibre(page, 'service:dev-db')?.dataset['active']).toBe('true');
     expect(fibre(page, 'app:codex')?.dataset['muted']).toBe('true');
-    expect(page.querySelector('.gw-scene__tile[data-node="service:dev-vm"]')?.getAttribute('data-muted')).toBe('true');
+    expect(page.querySelector('.topology-card[data-node="service:dev-vm"]')?.getAttribute('data-muted')).toBe('true');
     expect(text(page.querySelector('#rm-detail-title'))).toBe('Priya Nair');
     expect(text(page.querySelector('#rm-detail-description'))).toBe('priya@acme.example. Uses “Dev databases” (endpoint dev) through this computer. Connected now.');
     expect([...page.querySelectorAll('#rm-detail-table tbody tr')].map(text)).toEqual(['dev-db 14']);
@@ -200,13 +204,13 @@ describe('RequestMapPage', () => {
     expect(text(page.querySelector('#rm-detail-description'))).toBe('AI app on this computer, connected to dev.');
   });
 
-  it('shows what teammates share with this computer on the other wall, and where its requests go', async () => {
+  it('shows what teammates share with this computer with its host and published services', async () => {
     world.received = true;
     world.routes.push(route({ client: 'claude-desktop', connection: 'priya-staging', calls: 9 }));
     const page = await render();
-    // The share's connection is no service of this computer: it stands on the other wall.
-    expect([...page.querySelectorAll('.gw-scene__node--tile .gw-scene__name')].map(text)).toEqual(['dev-db', 'prod-logs', 'dev-vm', 'Staging services']);
-    expect(text(page.querySelector('#rm-caption-remotes'))).toBe('Shared with you');
+    expect([...page.querySelectorAll('.topology-card:is([data-kind="service"], [data-kind="remote"]) strong')].map(text)).toEqual(['dev-db', 'prod-logs', 'dev-vm', 'Staging services']);
+    expect(text(page.querySelector('[data-node="host:priya@acme.example"] strong'))).toBe('Priya Nair');
+    expect(text(page.querySelector('[data-node*=remote-db] strong'))).toBe('remote-db');
     // 9 requests against the busiest node's 64: the lightest used weight.
     expect(fibre(page, 'remote:priya-staging')?.dataset['weight']).toBe('1');
     expect(button(page, 'remote:priya-staging').getAttribute('aria-label')).toBe('Staging services, shared by Priya Nair, connected now. 9 requests in the last hour.');
@@ -218,45 +222,17 @@ describe('RequestMapPage', () => {
     expect((page.querySelector('#rm-detail a[href^="/teams"]') as HTMLAnchorElement).getAttribute('href')).toBe('/teams#received');
     const rows = [...page.querySelectorAll('#rm-table-rows tr')].map((row) => [...row.children].map(text));
     expect(rows.find((cells) => cells[1].startsWith('Staging services'))).toEqual(['Claude Desktop · AI app', 'Staging services · on Priya Nair’s computer', 'dev', '9', '0', '0', '0']);
-    // A request that goes there lights the way to the other wall.
+    // A request that goes there lights the way to the shared endpoint.
     events.emit('audit.call', call({ client: 'claude-desktop', connection: 'priya-staging' }));
     await settle();
     expect(pulses(page).length).toBe(1);
   });
 
-  it('keeps the busiest callers in the picture and says how many it left to the table', async () => {
-    // Six more apps known by their requests: ten callers for seven places.
-    for (let i = 1; i <= 6; i++) world.routes.push(route({ client: `agent-${i}`, calls: i === 6 ? 30 : 1 }));
+  it('includes callers with no recent traffic even when many others are active', async () => {
+    for (let i = 1; i <= 8; i++) world.routes.push(route({ client: `agent-${i}` }));
     const page = await render();
-    const chips = [...page.querySelectorAll('.gw-scene__chip-name')].map(text);
-    expect(chips.length).toBe(7);
-    // The teammate who sent 14 requests stands, though seven AI apps come before teammates; one who sent nothing doesn't.
-    expect(chips).toContain('Priya Nair');
-    expect(chips).not.toContain('Jonas Weber');
-    expect(text(page.querySelector('#rm-hidden'))).toBe('Not in the picture: 3 callers with fewer requests. The table lists every route.');
-    // The sentence and the table still count everybody.
-    expect(text(page.querySelector('#rm-summary'))).toBe('In the last hour, 8 AI apps and 1 teammate sent 107 requests through this computer to 3 services. 1 request waits for you.');
-    expect(page.querySelectorAll('#rm-table-rows tr').length).toBe(11);
-  });
-
-  it('says nothing about the picture when everything is in it', async () => {
-    const page = await render();
-    expect(page.querySelector('#rm-hidden')).toBeNull();
-  });
-
-  it('shows the routes as a table where the picture has no room', async () => {
-    media((query) => query === NARROW);
-    const page = await render();
-    expect((page.querySelector('#rm-map-section') as HTMLElement).hidden).toBe(true);
-    expect(page.querySelector('#rm-table-wrap')?.classList.contains('gw-sr-only')).toBe(false);
-    // No choice of view: the picture can't be shown.
-    expect((page.querySelector('input[name="rm-view"]')?.closest('.gw-toolbar__end') as HTMLElement).hidden).toBe(true);
-    expect(text(page.querySelector('#rm-detail-description'))).toBe('The requests of the period, by route below.');
-    expect(page.querySelector('#rm-detail-table')).toBeNull();
-    // A request still counts; it draws no light where nothing is drawn.
-    events.emit('audit.call', call({}));
-    await settle();
-    expect(pulses(page).length).toBe(0);
+    expect(button(page, 'peer:gr_jonas')).not.toBeNull();
+    expect(page.querySelectorAll('.topology-card[data-kind="app"]')).toHaveLength(10);
   });
 
   it('gives the same routes as a table', async () => {
@@ -280,8 +256,8 @@ describe('RequestMapPage', () => {
     select.value = 'incident-prod';
     select.dispatchEvent(new Event('change'));
     await settle();
-    expect([...page.querySelectorAll('.gw-scene__node--tile .gw-scene__name')].map(text)).toEqual(['prod-logs']);
-    expect([...page.querySelectorAll('.gw-scene__chip-name')].map(text)).toEqual(['Claude Desktop']);
+    expect([...page.querySelectorAll('.topology-card:is([data-kind="service"], [data-kind="remote"]) strong')].map(text)).toEqual(['prod-logs']);
+    expect([...page.querySelectorAll('.topology-card:is([data-kind="app"], [data-kind="peer"]) strong')].map(text)).toEqual(['Claude Desktop']);
   });
 
   it('shows one light for one real request, and marks the tile where it arrives', async () => {
@@ -300,7 +276,7 @@ describe('RequestMapPage', () => {
     expect(pulses(page).length).toBe(0);
     await new Promise((r) => setTimeout(r, FLASH_MS + 50));
     await settle();
-    expect(page.querySelector('.gw-scene__tile[data-flash]')).toBeNull();
+    expect(page.querySelector('.topology-card[data-flash]')).toBeNull();
   }, 10_000);
 
   it('stops a held or refused request at the gate, and lets an approved one go on from there', async () => {
@@ -324,7 +300,7 @@ describe('RequestMapPage', () => {
     events.emit('audit.call', call({}));
     await settle();
     expect(pulses(page).length).toBe(0);
-    expect(page.querySelector('.gw-scene__tile[data-node="service:dev-db"]')?.getAttribute('data-flash')).toBe('true');
+    expect(page.querySelector('.topology-card[data-node="service:dev-db"]')?.getAttribute('data-flash')).toBe('true');
   });
 
   it('pauses on request', async () => {
@@ -335,7 +311,7 @@ describe('RequestMapPage', () => {
     events.emit('audit.call', call({}));
     await settle();
     expect(pulses(page).length).toBe(0);
-    expect(page.querySelector('.gw-scene__tile[data-flash]')).toBeNull();
+    expect(page.querySelector('.topology-card[data-flash]')).toBeNull();
   });
 
   it('shows only this computer without Teams, and says where teammates come from', async () => {
@@ -343,8 +319,8 @@ describe('RequestMapPage', () => {
     world.routes = world.routes.filter((r) => r.caller === 'app');
     const page = await render();
     expect(text(page.querySelector('#rm-solo .gw-alert__title'))).toBe('Teammates appear here once you share');
-    expect([...page.querySelectorAll('.gw-scene__chip-name')].map(text)).toEqual(['Claude Desktop', 'Codex']);
-    expect([...page.querySelectorAll('.gw-scene__caption')].map(text)).toEqual(['Services on this computer', 'Your AI apps']);
+    expect([...page.querySelectorAll('.topology-card:is([data-kind="app"], [data-kind="peer"]) strong')].map(text)).toEqual(['Claude Desktop', 'Codex']);
+    expect([...page.querySelectorAll('.topology-heading')].map(text)).toEqual(['Callers', 'This computer', 'Services']);
   });
 
   it('has an empty state with one action, and an error with Try again', async () => {

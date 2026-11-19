@@ -1,3 +1,4 @@
+import { ConnectionRow } from '../../core/api/connections.api';
 import { ClientsView } from '../../core/api/clients.api';
 import { EndpointDetail } from '../../core/api/endpoints.api';
 import { RouteCalls } from '../../core/api/request-map.api';
@@ -49,6 +50,9 @@ export interface MapNode {
   /** An endpoint a teammate shares with this computer: the connection that brings its tools, and who shares it. */
   readonly connection?: string;
   readonly person?: string;
+  readonly hostDevice?: string | null;
+  readonly catalog?: ConnectionRow['sharedServices'];
+  readonly copy?: boolean;
   /** A teammate with a session open right now. */
   readonly live?: boolean;
   /** The way is closed: a paused or ended share, a connection turned off. */
@@ -71,11 +75,13 @@ export interface MapModel {
   readonly callers: readonly MapNode[];
   readonly services: readonly MapNode[];
   readonly remotes: readonly MapNode[];
+  readonly hosted: readonly Share[];
   readonly routes: readonly MapRoute[];
   readonly endpoints: readonly string[];
 }
 
 export interface MapSources {
+  readonly connections?: readonly ConnectionRow[];
   readonly endpoints: readonly EndpointDetail[];
   readonly clients: ClientsView | null;
   readonly shares: readonly Share[];
@@ -107,8 +113,9 @@ const initials = (name: string): string => {
 /** Every caller and destination with the routes between them, whatever period the routes are of. */
 export function mapModel(sources: MapSources): MapModel {
   const services = new Map<string, MapNode>();
-  // What teammates share with this computer stands on the other wall, by the connection that brings it.
+  // Audit records identify a received share by its local connection.
   const remotes = new Map<string, MapNode>();
+  const connections = new Map(sources.connections?.filter(c => c.verified).map(c => [c.name, c]));
   for (const share of sources.received) {
     if (share.state !== 'added' && share.state !== 'ready') continue;
     const person = share.hostName?.trim() ? share.hostName : (share.host ?? 'A teammate');
@@ -119,6 +126,9 @@ export function mapModel(sources: MapSources): MapModel {
       name: share.title,
       title: `Shared by ${person}`,
       person,
+      hostDevice: share.hostDevice,
+      copy: share.mode === 'copy',
+      catalog: share.connection ? connections.get(share.connection)?.sharedServices : undefined,
       initials: initials(person),
       email: share.host,
       external: share.external,
@@ -136,7 +146,7 @@ export function mapModel(sources: MapSources): MapModel {
         const known = remotes.get(wired.name);
         remotes.set(wired.name, known
           ? { ...known, endpoints: [...new Set([...known.endpoints, detail.endpoint.slug])] }
-          : { key: `remote:${wired.name}`, kind: 'remote', name: wired.name, title: 'Shared by a teammate', person: 'a teammate', initials: '?', connection: wired.name, endpoints: [detail.endpoint.slug], off: wired.enabled === false });
+          : { key: `remote:${wired.name}`, kind: 'remote', name: wired.name, title: 'Shared by a teammate', person: 'a teammate', initials: '?', connection: wired.name, catalog: connections.get(wired.name)?.sharedServices, endpoints: [detail.endpoint.slug], off: wired.enabled === false });
         continue;
       }
       const known = services.get(wired.name);
@@ -150,6 +160,13 @@ export function mapModel(sources: MapSources): MapModel {
         icon: connectorIcon(wired.type),
         off: (known?.off ?? true) && wired.enabled === false,
       });
+    }
+  }
+
+  for (const row of connections.values()) {
+    if (row.type !== PEER && !services.has(row.name) && row.usedBy?.length === 0) {
+      services.set(row.name, { key: `service:${row.name}`, kind: 'service', name: row.name, title: 'No endpoint assigned',
+        endpoints: [], mark: connectorMark(row.type), icon: connectorIcon(row.type), off: true });
     }
   }
 
@@ -241,10 +258,10 @@ export function mapModel(sources: MapSources): MapModel {
   const busiest = (a: MapNode, b: MapNode): number => total(b.key) - total(a.key) || a.name.localeCompare(b.name);
   const all = [...callers.values()];
   return {
-    // AI apps stand first, then teammates: the scene leaves a gap where the group changes.
     callers: [...all.filter((node) => node.kind === 'app').sort(busiest), ...all.filter((node) => node.kind === 'peer').sort(busiest)],
     services: [...services.values()].sort(busiest),
     remotes: [...remotes.values()].sort(busiest),
+    hosted: sources.shares.filter(s => s.state !== 'revoked'),
     routes,
     endpoints: sources.endpoints.map((detail) => detail.endpoint.slug),
   };
@@ -260,6 +277,7 @@ export function scoped(model: MapModel, endpoint: string | null): MapModel {
     routes,
     services: model.services.filter((node) => node.endpoints.includes(endpoint)),
     callers: model.callers.filter((node) => node.endpoints.includes(endpoint) || used.has(node.key)),
+    hosted: model.hosted.filter(s => s.endpoint === endpoint),
     remotes: model.remotes.filter((node) => node.endpoints.includes(endpoint)),
   };
 }
@@ -347,36 +365,6 @@ export function summary(model: MapModel, period: PeriodKey, waiting: number): st
   const where = [services ? plural(services, 'service') : '', remotes ? `${plural(remotes, 'endpoint')} teammates share` : ''].filter(Boolean).join(' and ');
   const sent = all === 0 ? `No requests passed this computer in ${words}.` : `In ${words}, ${who || 'callers'} sent ${plural(all, 'request')} through this computer${where ? ` to ${where}` : ''}.`;
   return `${sent} ${waiting ? `${plural(waiting, 'request')} ${waiting === 1 ? 'waits' : 'wait'} for you.` : 'Nothing waits for you.'}`;
-}
-
-/**
- * The callers the picture has places for: the busiest of the period, AI apps still before teammates. With more callers
- * than places, the quiet ones are left to the table, whichever group they are of.
- */
-export function pictured(model: MapModel, most: number): readonly MapNode[] {
-  if (model.callers.length <= most) return model.callers;
-  const sent = (key: string): number => model.routes.filter((route) => route.from === key).reduce((sum, route) => sum + route.calls, 0);
-  // Among equally quiet callers, one that can ask right now comes first: a connected teammate, an app that is set up.
-  const ready = (node: MapNode): number => Number(Boolean(node.live || node.linked));
-  const kept = new Set(
-    [...model.callers]
-      .sort((a, b) => sent(b.key) - sent(a.key) || ready(b) - ready(a) || a.name.localeCompare(b.name))
-      .slice(0, most)
-      .map((node) => node.key),
-  );
-  return model.callers.filter((node) => kept.has(node.key));
-}
-
-/** What the picture has no place for, in a sentence; null when everything is in it. */
-export function hiddenNote(hidden: { readonly callers: number; readonly services: number; readonly remotes: number }): string | null {
-  const parts = [
-    hidden.callers ? plural(hidden.callers, 'caller') : '',
-    hidden.services ? plural(hidden.services, 'service') : '',
-    hidden.remotes ? plural(hidden.remotes, 'shared endpoint') : '',
-  ].filter(Boolean);
-  if (!parts.length) return null;
-  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
-  return `Not in the picture: ${list} with fewer requests. The table lists every route.`;
 }
 
 /** The key of the caller and of the destination of one call event; null when the map has no such node. */
