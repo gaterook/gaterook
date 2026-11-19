@@ -16,6 +16,7 @@ import {
   OrgInvitation,
   OrgMember,
   OrgPerson,
+  OrgPolicy,
   OrgProposal,
   OrgProxy,
   OrgTeam,
@@ -46,6 +47,27 @@ import { GwReveal } from '../../kit/reveal';
 import { safeStorage } from '../../kit/storage';
 import { GwTabs } from '../../kit/tabs';
 import { ToastOptions, ToastService } from '../../kit/toast.service';
+import {
+  ENV_NAMES,
+  ENV_SETTINGS,
+  ORG_SETTINGS,
+  POLICY_ENVS,
+  POLICY_SETTINGS,
+  PolicyEnv,
+  PolicyObject,
+  PolicyRow,
+  SESSION_SETTINGS,
+  allowedIn,
+  changed,
+  daysIn,
+  loosened,
+  numberErrors,
+  rowLabel,
+  settingOf,
+  settingWords,
+  valueAt,
+  withValue,
+} from './org-policy';
 import { HistoryLine, adminsCounted, historyLines, listed, memberNames, proposalWords } from './org-words';
 
 /** Where people ask for more members until organizations can subscribe (docs/teams.md §6). */
@@ -366,6 +388,7 @@ export class TeamsPage {
   private readonly recoveryCheckDialog = viewChild<GwDialog>('recoveryCheckDialog');
   private readonly recoverDialog = viewChild<GwDialog>('recoverDialog');
   private readonly deviceRemoveDialog = viewChild<GwDialog>('deviceRemoveDialog');
+  private readonly policyDialog = viewChild<GwDialog>('policyDialog');
 
   // What the page shows.
   protected readonly orgs = signal<Org[]>([]);
@@ -381,6 +404,60 @@ export class TeamsPage {
   protected readonly historyShown = signal(HISTORY_PAGE);
   /** The changes to the open organization's admins that wait for signatures. */
   protected readonly proposals = signal<OrgProposal[]>([]);
+  /** For an admin, the open organization's policy as this computer verified it, and why it couldn't be read. */
+  private readonly orgPolicy = signal<{ readonly org: string; readonly policy: OrgPolicy } | null>(null);
+  protected readonly policyFailed = signal<string | null>(null);
+  protected readonly policyShown = computed(() => {
+    const read = this.orgPolicy();
+    return read && read.org === this.open()?.id ? read.policy : null;
+  });
+  /**
+   * The editor: the policy it was opened with (what a change is compared with, and the version it is made from), the
+   * values chosen, what each number field holds, and whether Save was pressed.
+   */
+  protected readonly policyBase = signal<OrgPolicy | null>(null);
+  protected readonly policyDraft = signal<PolicyObject | null>(null);
+  protected readonly policyTyped = signal<Readonly<Record<string, string>>>({});
+  protected readonly policyTried = signal(false);
+  protected readonly policyErrors = computed(() => numberErrors(this.policyTyped()));
+  /** The policy as Save would set it: the values chosen, with every number field that holds a valid number. */
+  private readonly policyNext = computed<PolicyObject | null>(() => {
+    const draft = this.policyDraft();
+    if (!draft) return null;
+    const errors = this.policyErrors();
+    let next = draft;
+    for (const [path, typed] of Object.entries(this.policyTyped())) {
+      if (!errors[path]) next = withValue(next, path, Number(typed.trim()));
+    }
+    return next;
+  });
+  /** The settings the edited policy loosens against the one it was opened with, by name. */
+  protected readonly policyLooser = computed(() => {
+    const base = this.policyBase();
+    const next = this.policyNext();
+    const org = this.open()?.name;
+    return base && next ? loosened(base, next).map((s) => settingWords(s, org)) : [];
+  });
+  /** What the open organization's policy lets shares do, for its card. */
+  protected readonly policySummary = computed(() => {
+    const p = this.policyShown();
+    const o = this.open();
+    if (!p || !o) return [];
+    const row = (id: string): PolicyRow => ENV_SETTINGS.find((r) => r.id === id)!;
+    return [
+      { key: 'Sharing', value: valueAt(p, 'sharing.enabled') === false ? 'Off: nobody makes a new share' : 'On' },
+      { key: 'Remote access', value: allowedIn(p, row('remote')) },
+      { key: 'Copies', value: allowedIn(p, row('copy')) },
+      { key: `People outside ${o.name}`, value: allowedIn(p, row('external')) },
+      { key: 'Longest share', value: daysIn(p, row('share-days')) },
+    ];
+  });
+  /** The last change of the open organization's own policy, as far as its history says; null: none yet. */
+  protected readonly policySetBy = computed(() => {
+    const o = this.open();
+    const e = this.history().find((x) => x.op === 'policy.set' && !x.fields['team']);
+    return o && e ? { at: e.at, by: e.signedBy.map((a) => this.nameIn(o.id, a) ?? a).join(' and ') } : null;
+  });
   /** Names of other people's computers, by id, as the core listed them for an admin. */
   private readonly computerNames = signal<Readonly<Record<string, string>>>({});
   /** Invitations the person accepted that wait for an admin's computer. */
@@ -961,6 +1038,8 @@ export class TeamsPage {
         this.history.set([]);
         this.historyRead.set(false);
         this.proposals.set([]);
+        this.orgPolicy.set(null);
+        this.policyFailed.set(null);
         this.computerNames.set({});
         this.computersAsked.clear();
         this.joining.set(account ? rememberedJoins(account) : []);
@@ -1085,11 +1164,21 @@ export class TeamsPage {
       this.historyFailed.set(null);
       this.historyShown.set(HISTORY_PAGE);
       this.proposals.set([]);
+      this.orgPolicy.set(null);
+      this.policyFailed.set(null);
     }
     this.open.set(o);
     if (!o.followed || !o.key) return;
     const several = o.role === 'admin' && o.key.threshold > 1 && !o.key.problem;
     await Promise.all([
+      // An admin's Policy card: the policy as the history this computer verified holds it.
+      (o.role === 'admin' && !o.key.problem ? this.api.orgPolicy(o.id) : Promise.resolve(null)).then((policy) => {
+        if (!current()) return;
+        this.orgPolicy.set(policy && { org: o.id, policy });
+        this.policyFailed.set(null);
+      }, (e: unknown) => {
+        if (current()) this.policyFailed.set(text(e));
+      }),
       // Hosts show as clients until it can be read; the rest of the organization is shown.
       o.key.problem ? Promise.resolve() : this.readHosts(o),
       this.api.history(o.id).then((entries) => {
@@ -2447,6 +2536,158 @@ export class TeamsPage {
     } finally {
       // The switch shows what the organization allows, also when the change was refused or never started.
       input.checked = this.open()?.allowExternal ?? o.allowExternal;
+    }
+  }
+
+  /**
+   * Lets the company's hosts admit colleagues of its own domains again, which lets people in: the desktop confirms
+   * it. Keeping admissions to the admins narrows, so it applies at once.
+   */
+  protected async setAdmission(o: Org, hosts: boolean, input: HTMLInputElement): Promise<void> {
+    try {
+      if (hosts) {
+        await this.confirmed({ kind: 'org-widen', org: o.id, change: { what: 'admission' } }, () => this.reloadOrgs());
+      } else {
+        await this.act('org', async () => this.showOrg(await this.api.admissionOff(o.id)));
+      }
+    } finally {
+      // The switch shows whom the company lets its hosts admit, also when the change was refused or never started.
+      input.checked = (this.open()?.admissionHosts ?? o.admissionHosts) === 'internal';
+    }
+  }
+
+  // ── The organization's policy ──────────────────────────────────────────────────────────────────────────────
+
+  protected readonly policyEnvs = POLICY_ENVS;
+  protected readonly envNames = ENV_NAMES;
+  protected readonly orgSettings = ORG_SETTINGS;
+  protected readonly envSettings = ENV_SETTINGS;
+  protected readonly sessionSettings = SESSION_SETTINGS;
+
+  /** Opens the editor on the policy as it was read last. */
+  protected startPolicy(opener?: HTMLElement | null): void {
+    const policy = this.policyShown();
+    if (!policy || this.adminOff()) return;
+    this.dialogError.set(null);
+    this.editPolicy(policy);
+    this.policyDialog()?.openAfterRender(opener);
+  }
+
+  /** When the policy was changed, in the middle of a sentence: "today", or the date. */
+  protected policyWhen(at: string): string {
+    const date = this.time.date(at);
+    return date === 'Today' ? 'today' : date;
+  }
+
+  /** A row's name in the editor: "People outside Acme" for the open organization. */
+  protected policyRowLabel(row: PolicyRow): string {
+    return rowLabel(row, this.open()?.name);
+  }
+
+  /** A choice setting's values, from the loosest to the strictest; none for a switch or a number. */
+  protected policyOptions(row: PolicyRow): readonly { readonly value: string; readonly label: string }[] {
+    return row.kind === 'choice' || row.kind === 'relay' ? row.options : [];
+  }
+
+  /** The settings the edited policy loosens, in one phrase. */
+  protected readonly policyLooserWords = computed(() => listed(this.policyLooser()));
+
+  /** Starts the editor's values over from `policy`. */
+  private editPolicy(policy: OrgPolicy): void {
+    this.policyBase.set(policy);
+    this.policyDraft.set(policy);
+    this.policyTried.set(false);
+    this.policyTyped.set(Object.fromEntries(POLICY_SETTINGS.filter((s) => s.row.kind === 'number')
+      .map((s) => [s.path, String(valueAt(policy, s.path) ?? '')])));
+  }
+
+  /** What the editor holds for a setting now: a choice's value, a switch's state or a number field's text. */
+  protected policyValue(row: PolicyRow, env: PolicyEnv | null): string {
+    const path = settingOf(row, env).path;
+    if (row.kind === 'number') return this.policyTyped()[path] ?? '';
+    return String(valueAt(this.policyDraft(), path) ?? '');
+  }
+
+  /** The ids of a field of the editor, by setting: `tm-policy-<row>-<env>`. */
+  protected policyId(row: PolicyRow, env: PolicyEnv | null): string {
+    return env ? `tm-policy-${row.id}-${env}` : `tm-policy-${row.id}`;
+  }
+
+  /** Why a number field of the editor isn't valid, once Save was pressed. */
+  protected policyError(row: PolicyRow, env: PolicyEnv | null): string | null {
+    return this.policyTried() ? this.policyErrors()[settingOf(row, env).path] ?? null : null;
+  }
+
+  protected choosePolicy(row: PolicyRow, env: PolicyEnv | null, value: string | boolean): void {
+    const path = settingOf(row, env).path;
+    this.policyDraft.update((draft) => draft && withValue(draft, path, value));
+  }
+
+  protected typePolicy(row: PolicyRow, env: PolicyEnv | null, typed: string): void {
+    const path = settingOf(row, env).path;
+    this.policyTyped.update((all) => ({ ...all, [path]: typed }));
+  }
+
+  /**
+   * Saves the edited policy as a whole, with the version it was opened with. One as strict as the one in force, or
+   * stricter, is the page's; one that loosens a setting is the confirmed `org-widen`, whose prompt names what it lets
+   * in. The core compares again with the history it verified and refuses a policy made from an older version.
+   */
+  protected async savePolicy(event: Event): Promise<void> {
+    event.preventDefault();
+    const o = this.open();
+    const base = this.policyBase();
+    const next = this.policyNext();
+    if (!o || !base || !next || this.busy() || this.prompting()) return;
+    this.policyTried.set(true);
+    const invalid = POLICY_SETTINGS.find((s) => this.policyErrors()[s.path]);
+    if (invalid) {
+      this.policyDialog()?.element.querySelector<HTMLInputElement>(`#${this.policyId(invalid.row, invalid.env)}`)?.focus();
+      return;
+    }
+    const dialog = this.policyDialog();
+    if (!changed(base, next)) {
+      dialog?.element.close();
+      return;
+    }
+    const looser = this.policyLooser().length > 0;
+    if (looser && !this.canConfirm()) return;
+    const policy: OrgPolicy = { ...next, version: base.version };
+    this.busy.set('policy');
+    this.dialogError.set(null);
+    this.problem.set(null);
+    try {
+      if (looser) {
+        const result = await this.prompt({ kind: 'org-widen', org: o.id, change: { what: 'policy', policy } });
+        if (!result.done) return;
+        await this.readPolicy(o);
+      } else {
+        const set = await this.api.setOrgPolicy(o.id, policy);
+        if (this.open()?.id === o.id) this.orgPolicy.set({ org: o.id, policy: set });
+      }
+      dialog?.element.close();
+      void this.reloadOrgs().catch(() => undefined);
+    } catch (e) {
+      // The policy is read again: one that another admin changed meanwhile is what the editor shows from now on.
+      await this.readPolicy(o);
+      const now = this.policyShown();
+      if (now && now.version !== base.version && dialog?.element.open) this.editPolicy(now);
+      if (dialog && !dialog.element.open) this.problem.set(text(e));
+      else this.dialogError.set(text(e));
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
+  private async readPolicy(o: Org): Promise<void> {
+    const generation = this.generation;
+    try {
+      const policy = await this.api.orgPolicy(o.id);
+      if (generation !== this.generation) return;
+      this.orgPolicy.set({ org: o.id, policy });
+      this.policyFailed.set(null);
+    } catch (e) {
+      if (generation === this.generation) this.policyFailed.set(text(e));
     }
   }
 

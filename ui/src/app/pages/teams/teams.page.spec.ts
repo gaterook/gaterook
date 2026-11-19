@@ -5,7 +5,7 @@ import { vi } from 'vitest';
 import { ApiError } from '../../core/api/api-error';
 import { EndpointsApi } from '../../core/api/endpoints.api';
 import {
-  CopyPreview, FirstContact, NewShare, Org, OrgComputer, OrgHistoryEntry, OrgKey, OrgMember, OrgPerson, OrgProposal, OrgProxy, ProxyRole, ReceivedShare, Share, ShareInvitation, ShareOffer,
+  CopyPreview, FirstContact, NewShare, Org, OrgComputer, OrgHistoryEntry, OrgKey, OrgMember, OrgPerson, OrgPolicy, OrgProposal, OrgProxy, ProxyRole, ReceivedShare, Share, ShareInvitation, ShareOffer,
   TeamDevice, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus,
 } from '../../core/api/teams.api';
 import { DesktopBridge, IncomingAnswer, IncomingConnections, TeamAction, TeamActionResult } from '../../core/desktop/desktop-bridge';
@@ -74,6 +74,25 @@ function org(over: Partial<Org> = {}): Org {
     id: ACME, kind: 'company', name: 'Acme', role: 'admin', access: 'admin', allowExternal: true, version: '7',
     sources: [{ id: 'google:acme.example', provider: 'google', domain: 'acme.example', tenant: null }],
     members: [person(me, 'admin')], teams: [], memberLimit: 5, memberCount: 1, followed: true, key: key(), invitations: [], admissionHosts: 'none', ...over,
+  };
+}
+
+/** Acme's policy as the core answers it: GateRook's defaults, at the history's first version. */
+function policy(): OrgPolicy {
+  const env = <T,>(dev: T, stage: T, prod: T) => ({ dev, stage, prod });
+  return {
+    sharing: { enabled: true, external: env('allowed', 'allowed', 'not-allowed') },
+    modes: { remote: env('allowed', 'allowed', 'allowed'), copy: env('allowed', 'allowed', 'not-allowed') },
+    remote: { access: env('anytime', 'anytime', 'ask'), limits: { callsPerMinute: 60, concurrent: 4, bytesPerHour: 67_108_864 } },
+    lease: { days: { dev: { default: 7, max: 30 }, stage: { default: 7, max: 30 }, prod: { default: 1, max: 3 } } },
+    verification: { code: env('never', 'never', 'new-devices') },
+    reconfirm: { days: env(30, 30, 7) },
+    copy: { requireProtection: true }, recipient: { showSettings: false }, transport: { relay: 'auto' },
+    invite: { members: true }, join: { auto: false },
+    share: { maxDays: env(365, 365, 90) },
+    updates: { widen: env('auto', 'auto', 'confirm') },
+    proxies: { relay: 'allowed', serve: env('allowed', 'allowed', 'not-allowed') },
+    version: 1,
   };
 }
 
@@ -180,6 +199,8 @@ let world: {
   endpoints: { slug: string; env: string }[]; connections: Record<string, { name: string; type: string }[]>;
   /** The invitations of the shares offered from here that wait for their people. */
   shareInvitations: ShareInvitation[];
+  /** The open organization's policy, and every policy the page set from its own route. */
+  policy: OrgPolicy; policiesSet: OrgPolicy[];
 };
 let desktop: { teamActionResult?: (a: TeamAction) => Promise<TeamActionResult>; confirmsTeamActions: boolean; openTeamSignIn: (id: string) => Promise<void>;
   incomingConnections: () => Promise<IncomingConnections | null>; allowIncomingConnections: () => Promise<IncomingAnswer> };
@@ -209,6 +230,7 @@ function configure(): void {
     invitedTo: [], history: [], proposals: [], computers: {}, contact: CONTACT, roles: [],
     devices: [{ id: MBP, name: 'Alex’s MacBook Pro', platform: 'macOS 26', appVersion: '2.1.0', state: 'active', createdAt: null, lastSeenAt: '2026-10-22T12:29:00Z', current: true, signsIn: [], admin: [] }],
     endpoints: [{ slug: 'dev', env: 'dev' }, { slug: 'incident-prod', env: 'prod' }], connections: {}, shareInvitations: [],
+    policy: policy(), policiesSet: [],
   };
   events = new FakeEvents();
   confirm = () => Promise.resolve(DONE);
@@ -275,6 +297,18 @@ function configure(): void {
       calls.push(`external-off ${o}`);
       world.orgs = world.orgs.map((x) => (x.id === o ? { ...x, allowExternal: false } : x));
       return Promise.resolve(world.orgs.find((x) => x.id === o)!);
+    },
+    admissionOff: (o) => {
+      calls.push(`admission-off ${o}`);
+      world.orgs = world.orgs.map((x) => (x.id === o ? { ...x, admissionHosts: 'none' } : x));
+      return Promise.resolve(world.orgs.find((x) => x.id === o)!);
+    },
+    orgPolicy: () => Promise.resolve(world.policy),
+    setOrgPolicy: (o, p) => {
+      calls.push(`set-policy ${o}`);
+      world.policiesSet.push(p);
+      world.policy = { ...p, version: p.version + 1 };
+      return Promise.resolve(world.policy);
     },
     leave: (o) => (calls.push(`leave ${o}`), Promise.resolve()),
     denyJoin: (id) => (calls.push(`deny-join ${id}`), Promise.resolve()),
@@ -1790,6 +1824,9 @@ describe('organizations as signed histories', () => {
   const people = (el: HTMLElement): HTMLElement => el.querySelector('#people') as HTMLElement;
   const waiting = (el: HTMLElement): HTMLElement => el.querySelector('[aria-label="Waiting for you"]') as HTMLElement;
   const flat = (node: Element | null | undefined): string => (node?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  /** The Policy card's lines, as "key: value". */
+  const policyLines = (el: HTMLElement): string[] => Array.from(people(el).querySelectorAll('[aria-labelledby="tm-policy-title"] .gw-kv__row'))
+    .map((r) => `${flat(r.querySelector('dt'))}: ${flat(r.querySelector('dd'))}`);
 
   // ── People ───────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -2337,6 +2374,248 @@ describe('organizations as signed histories', () => {
     on.dispatchEvent(new Event('change'));
     await settle();
     expect(calls).toEqual([`external-off ${ACME}`]);
+  });
+
+  // ── Whom hosts admit, and the policy ─────────────────────────────────────────────────────────────────────────
+
+  it('letting hosts admit colleagues is confirmed, and keeping admissions to the admins is not', async () => {
+    world.orgs = [org({ admissionHosts: 'none' })];
+    confirm = (a) => {
+      if (a.kind === 'org-widen' && a.change.what === 'admission') world.orgs = world.orgs.map((x) => ({ ...x, admissionHosts: 'internal' }));
+      return Promise.resolve(DONE);
+    };
+    let el = await render();
+    const admission = people(el).querySelector<HTMLInputElement>('#tm-admission')!;
+    expect(admission.checked).toBe(false);
+    expect(admission.disabled).toBe(false);
+    expect(flat(people(el).querySelector('#tm-admission-hint'))).toBe('When someone of these domains asks for a host\'s share, approving them makes them a member of Acme. Anyone else joins through an admin.');
+    admission.checked = true;
+    admission.dispatchEvent(new Event('change'));
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-widen', org: ACME, change: { what: 'admission' } }]);
+    expect(calls).toEqual([]);
+    expect(people(el).querySelector<HTMLInputElement>('#tm-admission')!.checked).toBe(true);
+
+    // Off narrows: at once, with no prompt.
+    const on = people(el).querySelector<HTMLInputElement>('#tm-admission')!;
+    on.checked = false;
+    on.dispatchEvent(new Event('change'));
+    await settle();
+    expect(calls).toEqual([`admission-off ${ACME}`]);
+    expect(actions).toHaveLength(1);
+    expect(people(el).querySelector<HTMLInputElement>('#tm-admission')!.checked).toBe(false);
+
+    // Saying no in the prompt leaves the switch as the company has it.
+    confirm = () => Promise.resolve({ done: false, answer: null });
+    fixture.destroy();
+    document.body.innerHTML = '';
+    el = await render();
+    const again = people(el).querySelector<HTMLInputElement>('#tm-admission')!;
+    again.checked = true;
+    again.dispatchEvent(new Event('change'));
+    await settle();
+    expect(actions).toHaveLength(2);
+    expect(people(el).querySelector<HTMLInputElement>('#tm-admission')!.checked).toBe(false);
+  });
+
+  it('in a browser, letting hosts admit colleagues is unavailable with its reason, and keeping admissions to the admins stays', async () => {
+    desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false };
+    world.orgs = [org({ admissionHosts: 'internal' })];
+    const el = await render();
+    const on = people(el).querySelector<HTMLInputElement>('#tm-admission')!;
+    expect(on.disabled).toBe(false);
+    expect(on.getAttribute('aria-describedby')).toBe('tm-admission-hint');
+    on.checked = false;
+    on.dispatchEvent(new Event('change'));
+    await settle();
+    expect(calls).toEqual([`admission-off ${ACME}`]);
+    const off = people(el).querySelector<HTMLInputElement>('#tm-admission')!;
+    expect(off.checked).toBe(false);
+    expect(off.disabled).toBe(true);
+    expect(off.getAttribute('aria-describedby')).toBe('tm-admission-hint tm-desktop-only');
+    expect(actions).toEqual([]);
+  });
+
+  it('a group has no switch for hosts admitting colleagues: in a group a host admits nobody', async () => {
+    world.orgs = [org({ kind: 'group', sources: [], admissionHosts: 'internal' })];
+    const el = await render();
+    expect(people(el).querySelector('#tm-admission')).toBeNull();
+    expect(people(el).querySelector('#tm-policy-title')).not.toBeNull();
+  });
+
+  it('an admin sees the policy as the history holds it, and who changed it last', async () => {
+    let el = await render();
+    const card = people(el).querySelector('[aria-labelledby="tm-policy-title"]')!;
+    expect(policyLines(el)).toEqual([
+      'Sharing: On', 'Remote access: Every environment', 'Copies: Development and staging', 'People outside Acme: Development and staging',
+      'Longest share: 365 days; production 90',
+    ]);
+    expect(flat(card.querySelector('.gw-text-caption'))).toBe('GateRook\'s defaults: nobody changed them yet.');
+
+    fixture.destroy();
+    document.body.innerHTML = '';
+    world.policy = { ...policy(), sharing: { enabled: false, external: { dev: 'not-allowed', stage: 'not-allowed', prod: 'not-allowed' } }, version: 3 };
+    world.history = [{ seq: 4, at: '2026-10-20T08:31:00Z', op: 'policy.set', signedBy: [me.email], fields: { version: 3, policy: {} } }];
+    el = await render();
+    const changed = people(el).querySelector('[aria-labelledby="tm-policy-title"]')!;
+    expect(policyLines(el)).toContain('Sharing: Off: nobody makes a new share');
+    expect(policyLines(el)).toContain('People outside Acme: Not allowed');
+    expect(flat(changed.querySelector('.gw-text-caption'))).toBe('Changed Oct 20 by Alex Morgan.');
+
+    // A change of today says so in the sentence's own case.
+    fixture.destroy();
+    document.body.innerHTML = '';
+    world.history = [{ seq: 5, at: '2026-10-22T11:58:00Z', op: 'policy.set', signedBy: [me.email], fields: { version: 4, policy: {} } }];
+    el = await render();
+    expect(flat(people(el).querySelector('[aria-labelledby="tm-policy-title"] .gw-text-caption'))).toBe('Changed today by Alex Morgan.');
+  });
+
+  it('nobody but an admin sees the policy, and an admin on a computer that signs nothing can’t open the editor', async () => {
+    world.orgs = [asMember()];
+    let el = await render();
+    expect(people(el).querySelector('#tm-policy-title')).toBeNull();
+    expect(calls.filter((c) => c.startsWith('set-policy'))).toEqual([]);
+
+    fixture.destroy();
+    document.body.innerHTML = '';
+    world.orgs = [org({ key: key({ signsHere: false, admins: [signer(me, MAC_MINI)] }) })];
+    el = await render();
+    const edit = button(people(el), 'Edit policy');
+    expect(edit.getAttribute('aria-disabled')).toBe('true');
+    expect(edit.getAttribute('aria-describedby')).toBe('tm-other-computer-reason');
+    edit.click();
+    await settle();
+    expect(el.querySelector<HTMLDialogElement>('#tm-policy')!.open).toBe(false);
+  });
+
+  it('a stricter policy is set from the page as a whole, with the version it was made from', async () => {
+    const el = await render();
+    button(people(el), 'Edit policy').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-policy')!;
+    expect(dialog.open).toBe(true);
+    expect(document.activeElement?.id).toBe('tm-policy-sharing');
+    expect(dialog.querySelector<HTMLInputElement>('#tm-policy-share-days-prod')!.value).toBe('90');
+    expect(dialog.querySelector<HTMLSelectElement>('#tm-policy-copy-prod')!.value).toBe('not-allowed');
+    expect(dialog.querySelector<HTMLInputElement>('#tm-policy-share-days-prod')!.getAttribute('aria-labelledby')).toBe('tm-policy-row-share-days tm-policy-col-prod');
+    type(dialog, '#tm-policy-share-days-prod', '30');
+    choose(dialog, '#tm-policy-transport', 'relay-only');
+    await settle();
+    expect(dialog.querySelector('[role="status"]')).toBeNull();
+    submit(dialog);
+    await settle();
+    expect(calls).toEqual([`set-policy ${ACME}`]);
+    expect(actions).toEqual([]);
+    const sent = world.policiesSet[0];
+    expect(sent).toEqual({ ...policy(), share: { maxDays: { dev: 365, stage: 365, prod: 30 } }, transport: { relay: 'relay-only' }, version: 1 });
+    expect(dialog.open).toBe(false);
+    expect(policyLines(el)).toContain('Longest share: 365 days; production 30');
+  });
+
+  it('a looser policy is the desktop’s confirmed change, and the editor says first what it lets in', async () => {
+    confirm = (a) => {
+      if (a.kind === 'org-widen' && a.change.what === 'policy') world.policy = { ...(a.change.policy as OrgPolicy), version: 2 };
+      return Promise.resolve(DONE);
+    };
+    const el = await render();
+    button(people(el), 'Edit policy').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-policy')!;
+    choose(dialog, '#tm-policy-copy-prod', 'allowed');
+    type(dialog, '#tm-policy-share-days-prod', '120');
+    // Stricter at the same time: it doesn't count as letting anything in.
+    type(dialog, '#tm-policy-reconfirm-dev', '14');
+    await settle();
+    expect(flat(dialog.querySelector('[role="status"] .gw-alert__title'))).toBe('This lets more in: Copies (production) and Longest share (production).');
+    expect(flat(dialog.querySelector('#tm-policy-looser'))).toBe('Saving asks you to confirm in a prompt that says what it lets in.');
+    submit(dialog);
+    await settle();
+    expect(calls).toEqual([]);
+    expect(actions).toHaveLength(1);
+    const a = actions[0] as Extract<TeamAction, { kind: 'org-widen' }>;
+    expect(a.org).toBe(ACME);
+    expect(a.change).toEqual({ what: 'policy', policy: { ...policy(),
+      modes: { remote: { dev: 'allowed', stage: 'allowed', prod: 'allowed' }, copy: { dev: 'allowed', stage: 'allowed', prod: 'allowed' } },
+      share: { maxDays: { dev: 365, stage: 365, prod: 120 } }, reconfirm: { days: { dev: 14, stage: 30, prod: 7 } }, version: 1 } });
+    expect(dialog.open).toBe(false);
+    expect(policyLines(el)).toContain('Copies: Every environment');
+
+    // Saying no in the prompt keeps the editor as it was.
+    confirm = () => Promise.resolve({ done: false, answer: null });
+    button(people(el), 'Edit policy').click();
+    await settle();
+    choose(dialog, '#tm-policy-serve-prod', 'allowed');
+    submit(dialog);
+    await settle();
+    expect(actions).toHaveLength(2);
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector<HTMLSelectElement>('#tm-policy-serve-prod')!.value).toBe('allowed');
+  });
+
+  it('in a browser, a looser policy can’t be saved and says why, and a stricter one can', async () => {
+    desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false };
+    const el = await render();
+    button(people(el), 'Edit policy').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-policy')!;
+    const save = button(dialog, 'Save policy');
+    choose(dialog, '#tm-policy-external-prod', 'allowed');
+    await settle();
+    expect(flat(dialog.querySelector('#tm-policy-looser'))).toBe('Saving it is confirmed in the GateRook desktop app. Here you can make the policy stricter.');
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    expect(save.getAttribute('aria-describedby')).toBe('tm-policy-looser');
+    submit(dialog);
+    await settle();
+    expect(calls).toEqual([]);
+    choose(dialog, '#tm-policy-external-prod', 'not-allowed');
+    choose(dialog, '#tm-policy-updates-dev', 'confirm');
+    await settle();
+    expect(save.getAttribute('aria-disabled')).toBeNull();
+    submit(dialog);
+    await settle();
+    expect(calls).toEqual([`set-policy ${ACME}`]);
+    expect(world.policiesSet[0]['updates']).toEqual({ widen: { dev: 'confirm', stage: 'auto', prod: 'confirm' } });
+  });
+
+  it('numbers are checked before anything is sent, a lease no longer than the longest one', async () => {
+    const el = await render();
+    button(people(el), 'Edit policy').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-policy')!;
+    type(dialog, '#tm-policy-share-days-prod', '0');
+    type(dialog, '#tm-policy-lease-prod', '5');
+    type(dialog, '#tm-policy-reconfirm-stage', 'soon');
+    await settle();
+    // Nothing is marked before Save.
+    expect(dialog.querySelector('.gw-field__error')).toBeNull();
+    submit(dialog);
+    await settle();
+    expect(calls).toEqual([]);
+    expect(actions).toEqual([]);
+    expect(Array.from(dialog.querySelectorAll('.gw-field__error')).map(flat)).toEqual([
+      'A whole number of days from 1 to 365.', 'A whole number of days from 1 to 90.', 'No longer than the longest lease, 3 days.',
+    ]);
+    expect(dialog.querySelector('#tm-policy-share-days-prod')!.getAttribute('aria-invalid')).toBe('true');
+    expect(dialog.querySelector('#tm-policy-share-days-prod')!.getAttribute('aria-describedby')).toBe('tm-policy-share-days-prod-error');
+    expect(document.activeElement?.id).toBe('tm-policy-share-days-prod');
+    expect(dialog.open).toBe(true);
+  });
+
+  it('a policy another admin changed meanwhile is read again, and the editor starts over from it', async () => {
+    const el = await render();
+    button(people(el), 'Edit policy').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-policy')!;
+    type(dialog, '#tm-policy-share-days-prod', '30');
+    world.policy = { ...policy(), share: { maxDays: { dev: 365, stage: 365, prod: 60 } }, version: 2 };
+    const api = TestBed.inject(TeamsApi);
+    api.setOrgPolicy = () => Promise.reject(new ApiError('conflict', 409, { title: 'Changed meanwhile', detail: 'The policy of Acme changed since you opened it. Look at it again, then make your change.' }));
+    submit(dialog);
+    await settle();
+    expect(dialog.open).toBe(true);
+    expect(flat(dialog.querySelector('[role="alert"] .gw-alert__title'))).toBe('The policy wasn\'t changed.');
+    expect(flat(dialog.querySelector('[role="alert"] .gw-alert__body'))).toBe('The policy of Acme changed since you opened it. Look at it again, then make your change.');
+    expect(dialog.querySelector<HTMLInputElement>('#tm-policy-share-days-prod')!.value).toBe('60');
   });
 
   it('a request says when approving also makes the person a member, or adds them to the share’s team', async () => {
