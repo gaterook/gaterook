@@ -12,7 +12,7 @@ import { realpathSync } from 'node:fs';
 import type { OpenTransportPage, TransportPage } from './peer-transport.ts';
 
 /**
- * `allowed`: nothing stops incoming connections. `not-asked`: the system will ask when GateRook first accepts one.
+ * `allowed`: nothing stops incoming connections. `not-asked`: no applicable rule was found for the helper.
  * `blocked`: the system recorded a refusal, or blocks everything. `unknown`: this system doesn't say.
  */
 export type IncomingState = 'allowed' | 'not-asked' | 'blocked' | 'unknown';
@@ -67,7 +67,7 @@ export function macListed(text: string, app: string): 'allow' | 'block' | null {
   for (let i = 0; i < lines.length; i++) {
     const m = /^\s*\d+\s*:\s*(.+?)\s*$/.exec(lines[i] ?? '');
     if (!m || m[1] !== app) continue;
-    const verdict = /\((Allow|Block) incoming connections\)/.exec(lines[i + 1] ?? '');
+    const verdict = /\(\s*(Allow|Block) incoming connections\s*\)/.exec(lines[i + 1] ?? '');
     return verdict ? (verdict[1] === 'Allow' ? 'allow' : 'block') : null;
   }
   return null;
@@ -82,6 +82,9 @@ export async function macIncoming(run: Run, helper: string | null, signed: boole
     if (global !== 1 || !helper) return 'unknown';
     const listed = macListed(await run(SOCKETFILTERFW, ['--listapps']), helper);
     if (listed) return listed === 'allow' ? 'allowed' : 'blocked';
+    // Newer macOS releases may list a bundle identifier rather than its path. Ask about our exact helper too.
+    const answer = (await run(SOCKETFILTERFW, ['--getappblocked', helper]).catch(() => '')).trim().replace(/\.$/, '');
+    if (answer === `Incoming connection to ${helper} is blocked`) return 'blocked';
     // Not listed: macOS lets downloaded signed software through by itself when that option is on.
     if (/downloaded signed software ENABLED/i.test(await run(SOCKETFILTERFW, ['--getallowsigned']))) {
       if (signed) return 'allowed';
@@ -93,7 +96,9 @@ export async function macIncoming(run: Run, helper: string | null, signed: boole
         // An unsigned or ad-hoc helper still needs an explicit rule.
       }
     }
-    return 'not-asked';
+    // This verdict can also be returned for an unlisted program before its first prompt. It is enough to
+    // avoid prompting the person proactively, but does not establish that they granted permission.
+    return answer === `Incoming connection to ${helper} is permitted` ? 'unknown' : 'not-asked';
   } catch {
     return 'unknown';
   }
@@ -202,7 +207,8 @@ export class IncomingConnections {
             page?.send({ t: 'probe' });
           },
           report: (report) => {
-            if (typeof report === 'object' && report !== null && (report as { t?: unknown }).t === 'probed') finish(true);
+            if (typeof report !== 'object' || report === null || !('t' in report) || report.t !== 'probed') return;
+            finish('candidates' in report && typeof report.candidates === 'number' && report.candidates > 0);
           },
           gone: (reason) => {
             this.o.log?.(`incoming connections: the transport page stopped (${reason.slice(0, 60)})`);

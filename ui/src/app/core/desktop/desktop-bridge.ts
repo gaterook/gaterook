@@ -92,9 +92,9 @@ export interface FullBackupResult {
 }
 
 /**
- * What the operating system says about incoming connections to GateRook. `allowed`: nothing stops them; `not-asked`:
- * the system will ask the first time; `blocked`: it recorded a refusal (or blocks everything); `unknown`: it
- * doesn't say (Windows asks in a window of its own and tells no program afterwards).
+ * `allowed` means the desktop has evidence that GateRook accepts incoming connections.
+ * `not-asked` means no applicable firewall rule was found. `blocked` means the firewall recorded a refusal
+ * or blocks everything. `unknown` means the operating system has not reported a definite decision.
  */
 export interface IncomingConnections {
   readonly state: 'allowed' | 'not-asked' | 'blocked' | 'unknown';

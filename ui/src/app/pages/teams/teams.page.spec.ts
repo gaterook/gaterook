@@ -2,6 +2,7 @@ import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { vi } from 'vitest';
+import { ActivityApi } from '../../core/api/activity.api';
 import { ApiError } from '../../core/api/api-error';
 import { EndpointsApi } from '../../core/api/endpoints.api';
 import {
@@ -190,6 +191,7 @@ let calls: string[];
 let actions: TeamAction[];
 let created: NewShare[];
 let events: FakeEvents;
+let lastIncomingAt: string | null;
 let world: {
   status: TeamsStatus; shares: Share[]; inbox: TeamInbox; orgs: Org[]; received: ReceivedShare[]; flows: Record<string, TeamSignIn>;
   incoming: IncomingConnections | null; allow: () => Promise<IncomingAnswer>; proxies: OrgProxy[];
@@ -221,6 +223,7 @@ const fakeTime: Partial<TimeService> = {
 };
 
 function configure(): void {
+  lastIncomingAt = null;
   calls = [];
   actions = [];
   created = [];
@@ -388,6 +391,7 @@ function configure(): void {
       provideKitIcons(),
       { provide: TeamsApi, useValue: api },
       { provide: EndpointsApi, useValue: endpoints },
+      { provide: ActivityApi, useValue: { events: async () => ({ events: lastIncomingAt ? [{ at: lastIncomingAt }] : [] }) } },
       { provide: EventStream, useValue: events },
       { provide: DesktopBridge, useFactory: () => desktop },
       { provide: CoreStore, useValue: { running: signal(true) } },
@@ -615,7 +619,7 @@ describe('TeamsPage', () => {
     await settle();
     const they = dialog.querySelector<HTMLInputElement>('input[name="tm-share-approvals"][value="recipient"]')!;
     expect(they.disabled).toBe(true);
-    expect(dialog.textContent).toContain('Not in production');
+    expect(dialog.querySelector('#tm-appr-rec-d')?.textContent).toContain('Production endpoints always require the host');
     expect(dialog.querySelector<HTMLInputElement>('#tm-share-auto')!.disabled).toBe(true);
   });
 
@@ -662,6 +666,90 @@ describe('TeamsPage', () => {
     await settle();
     return dialog;
   }
+
+  it('chooses members by name or email at the caret and keeps the other addresses intact', async () => {
+    rolesWorld();
+    const el = await render();
+    const dialog = await sharing(el, 'dev', '');
+    const field = dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!;
+    const menu = dialog.querySelector<HTMLElement>('#tm-share-members')!;
+    const options = () => [...menu.querySelectorAll<HTMLElement>('[role="option"]')];
+    field.focus();
+    await settle();
+    expect(menu.hidden).toBe(false);
+    expect(options().map(flatText)).toEqual(['Priya Nair priya@acme.example', 'Jonas Weber jonas@acme.example']);
+
+    const before = 'guest@other.example  ';
+    const after = ', JONAS@acme.example';
+    field.value = before + 'priya NA' + after;
+    field.setSelectionRange(before.length + 8, before.length + 8);
+    field.dispatchEvent(new Event('input'));
+    await settle();
+    expect(options().map(flatText)).toEqual(['Priya Nair priya@acme.example']);
+    const key = (name: string) => field.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+    expect(key('ArrowDown')).toBe(false);
+    await settle();
+    expect(field.getAttribute('aria-activedescendant')).toBe(options()[0].id);
+    expect(key('Enter')).toBe(false);
+    await settle();
+    expect(field.value).toBe(before + priya.email + after);
+    expect(field.selectionStart).toBe(before.length + priya.email.length);
+    expect(field.selectionEnd).toBe(field.selectionStart);
+    expect(menu.hidden).toBe(true);
+    expect(document.activeElement).toBe(field);
+
+    field.value += ', ';
+    field.dispatchEvent(new Event('input'));
+    await settle();
+    expect(options()).toHaveLength(0);
+    expect(field.getAttribute('aria-activedescendant')).toBeNull();
+  });
+
+  it('offers only the selected organization and leaves the share dialog open when suggestions are dismissed', async () => {
+    rolesWorld();
+    world.orgs.push(org({ id: PARTNER, name: 'Partner Co', members: [person(me, 'admin'), person(sam)] }));
+    const el = await render();
+    const dialog = await sharing(el, 'dev', '');
+    const field = dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!;
+    const menu = dialog.querySelector<HTMLElement>('#tm-share-members')!;
+    field.focus();
+    await settle();
+    expect(menu.textContent).toContain(priya.email);
+    choose(dialog, '#tm-share-org', PARTNER);
+    await settle();
+    field.click();
+    await settle();
+    expect(menu.textContent).toContain(sam.email);
+    expect(menu.textContent).not.toContain(priya.email);
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await settle();
+    expect(menu.hidden).toBe(true);
+    expect(dialog.open).toBe(true);
+    type(dialog, '#tm-share-people', 'sAm@ac');
+    await settle();
+    menu.querySelector<HTMLElement>('[role="option"]')!.click();
+    await settle();
+    expect(field.value).toBe(sam.email + ', ');
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('suggests the team host for a copy and team members for a remote share', async () => {
+    rolesWorld();
+    world.orgs[0] = { ...world.orgs[0], members: [...world.orgs[0].members, person(sam)] };
+    const el = await render();
+    const dialog = await sharing(el, 'dev', '');
+    choose(dialog, '#tm-share-team', PLATFORM);
+    await settle();
+    const field = dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!;
+    field.focus();
+    type(dialog, '#tm-share-people', '');
+    await settle();
+    const rows = () => [...dialog.querySelectorAll('#tm-share-members [role="option"]')].map(flatText);
+    expect(rows()).toEqual(['Priya Nair priya@acme.example']);
+    choose(dialog, '#tm-share-endpoint', 'incident-prod');
+    await settle();
+    expect(rows()).toEqual(['Priya Nair priya@acme.example', 'Jonas Weber jonas@acme.example']);
+  });
 
   it('colleagues on the same domain: only people inside may accept, unless the person says otherwise', async () => {
     const el = await render();
@@ -984,7 +1072,7 @@ describe('TeamsPage', () => {
     await settle();
     expect(dialog.textContent).toContain('You won\'t be asked.');
     expect(dialog.textContent).toContain('including 1 that can change data');
-    expect(dialog.querySelector('#tm-preset-all-d')?.textContent).toContain('Every tool that is on. Nothing waits.');
+    expect(dialog.querySelector('#tm-preset-all-d')?.textContent).toContain('Every enabled tool. Recipients approve calls that need review.');
     const people = dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!;
     people.value = 'sam@acme.example';
     people.dispatchEvent(new Event('input'));
@@ -1024,7 +1112,7 @@ describe('TeamsPage', () => {
     expect(dialog.querySelector('#tm-preset-read-d')?.textContent).toContain('Its Read only tools. Changes wait for you.');
     dialog.querySelector<HTMLInputElement>('input[name="tm-share-approvals"][value="recipient"]')!.click();
     await settle();
-    expect(dialog.querySelector('#tm-preset-read-d')?.textContent).toContain('Its Read only tools. Every call runs.');
+    expect(dialog.querySelector('#tm-preset-read-d')?.textContent).toContain('Shares tools set to Read only on this endpoint.');
     expect(dialog.textContent).toContain('including 2 that can change data');
     expect(dialog.querySelector('#tm-share-auto-hint')?.textContent).toContain('run as they are called');
   });
@@ -1557,7 +1645,8 @@ describe('copies', () => {
     await settle();
     choose(dialog, '#tm-share-team', PLATFORM);
     await settle();
-    expect(dialog.querySelector('#tm-share-route')?.textContent).toContain("Priya Nair hosts Platform: their GateRook gets a sealed copy of dev and serves it to the team's clients.");
+    expect(dialog.querySelector('#tm-share-route')?.textContent).toContain('Priya Nair hosts Platform. Their GateRook gets a sealed copy of dev and runs its tools for the team. Their computer must be able to reach its services.');
+    expect(dialog.querySelector('#tm-appr-location')).toBeNull();
     expect(dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value).toBe('priya@acme.example');
     expect(dialog.textContent).toContain('The credentials go with the copy.');
     expect(dialog.querySelector('input[name="tm-share-mode"]')).toBeNull();
@@ -1576,6 +1665,7 @@ describe('copies', () => {
     expect(dialog.querySelector('#tm-share-route')?.textContent).toContain('Production is shared through this computer only');
     expect(dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value).toBe('priya@acme.example, jonas@acme.example');
     expect(dialog.textContent).toContain('Who approves their calls');
+    expect(dialog.querySelector('#tm-appr-location')?.textContent).toContain('this computer hosts the endpoint and runs its tools');
   });
 
   it('the people follow the team and the mode until the person types their own', async () => {
@@ -1712,7 +1802,7 @@ describe('incoming connections', () => {
     expect(el.querySelector('#tm-incoming')).toBeNull();
   });
 
-  it('offers to let the system ask again, says what happened, and goes once the person allowed it', async () => {
+  it('dismisses a successful request for this profile while Account follows the actual firewall decision', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       world.incoming = { state: 'not-asked', system: 'macos' };
@@ -1723,19 +1813,24 @@ describe('incoming connections', () => {
       button(notice, 'Allow incoming connections').click();
       await settle();
       expect(calls).toEqual(['allow incoming']);
-      expect(notice.querySelector('[role="status"]')?.textContent).toContain('it is asking now');
+      expect(el.querySelector('#tm-incoming')).toBeNull();
+      const card = el.querySelector('[aria-labelledby="tm-direct-title"]') as HTMLElement;
+      expect(card.querySelector('[role="status"]')?.textContent).toContain('If your system shows a permission prompt');
+      expect(localStorage.getItem('gw.teams.incomingRequested')).toBe('true');
 
       // The person chose Allow in the system's window: the page notices by looking again.
       world.incoming = { state: 'allowed', system: 'macos' };
       vi.advanceTimersByTime(INCOMING_WATCH.everyMs);
       await settle();
       expect(el.querySelector('#tm-incoming')).toBeNull();
+      expect(card.textContent).toContain('accepts incoming connections');
     } finally {
       vi.useRealTimers();
     }
   });
 
   it('a refusal the system recorded leads to its settings, since it won’t ask again', async () => {
+    localStorage.setItem('gw.teams.incomingRequested', 'true');
     world.incoming = { state: 'blocked', system: 'macos', program: 'GateRook Dev Helper' };
     world.allow = () => Promise.resolve({ state: 'blocked', system: 'macos', program: 'GateRook Dev Helper', asked: false, settings: true });
     const el = await render();
@@ -1759,7 +1854,7 @@ describe('incoming connections', () => {
     button(card, 'Allow incoming connections').click();
     await settle();
     expect(calls).toEqual(['allow incoming']);
-    expect(card.querySelector('[role="status"]')?.textContent).toContain('it is asking now');
+    expect(card.querySelector('[role="status"]')?.textContent).toContain('If your system shows a permission prompt');
   });
 
   it('says so when the system couldn’t be asked', async () => {
@@ -1769,6 +1864,54 @@ describe('incoming connections', () => {
     button(el.querySelector('#tm-incoming') as HTMLElement, 'Allow incoming connections').click();
     await settle();
     expect(el.querySelector('#tm-incoming [role="status"]')?.textContent).toContain('could not ask your system');
+    expect(localStorage.getItem('gw.teams.incomingRequested')).toBeNull();
+  });
+
+  it('keeps an unconfirmed Mac decision under Account and remembers a previous successful request', async () => {
+    world.incoming = { state: 'unknown', system: 'macos' };
+    let el = await render();
+    expect(el.querySelector('#tm-incoming')).toBeNull();
+    expect(el.querySelector('[aria-labelledby="tm-direct-title"]')?.textContent).toContain('macOS has not reported');
+    fixture.destroy();
+    localStorage.setItem('gw.teams.incomingRequested', 'true');
+    world.incoming = { state: 'not-asked', system: 'macos' };
+    el = await render();
+    expect(el.querySelector('#tm-incoming')).toBeNull();
+    expect(el.querySelector('[aria-labelledby="tm-direct-title"] button')).not.toBeNull();
+  });
+
+  it('shows the prompt only when neither a hosted nor a received share is connected', async () => {
+    world.incoming = { state: 'not-asked', system: 'macos' };
+    const grant = { id: 'gr_1', share: SHARE, person: 'Sam', email: 'sam@acme.example', external: false,
+      state: 'live', expiresAt: '2027-01-10T00:00:00Z', windowOpen: false, windowUntil: null, sessions: 1 };
+    world.shares = [share({ grants: [grant] })];
+    let el = await render();
+    expect(el.querySelector('#tm-incoming')).toBeNull();
+    fixture.destroy();
+    world.shares = [share({ grants: [{ ...grant, sessions: 0 }] })];
+    world.received = [receivedShare({ connected: true })];
+    el = await render();
+    expect(el.querySelector('#tm-incoming')).toBeNull();
+    fixture.destroy();
+    world.received = [receivedShare()];
+    el = await render();
+    expect(el.querySelector('#tm-incoming')).not.toBeNull();
+  });
+
+  it('suppresses a prompt for recent real MCP traffic while preserving the firewall status under Account', async () => {
+    world.incoming = { state: 'blocked', system: 'macos' };
+    lastIncomingAt = new Date(NOW - 1_000).toISOString();
+    const el = await render();
+    expect(el.querySelector('#tm-incoming')).toBeNull();
+    expect(el.querySelector('[aria-labelledby="tm-direct-title"] button')?.textContent).toContain('Open Firewall settings');
+    now.set(NOW + 6 * 60_000);
+    const at = new Date(now()).toISOString();
+    events.emit('audit.call', { at, decision: 'allowed', client: 'playground' });
+    fixture.detectChanges();
+    expect(el.querySelector('#tm-incoming')).not.toBeNull();
+    events.emit('audit.call', { at, decision: 'approved', client: 'vscode' });
+    fixture.detectChanges();
+    expect(el.querySelector('#tm-incoming')).toBeNull();
   });
 });
 
@@ -1894,6 +2037,21 @@ describe('organizations as signed histories', () => {
 
   // ── People ───────────────────────────────────────────────────────────────────────────────────────────────────
 
+  it('shows the selected organization’s member count in People, including pending invitations', async () => {
+    world.orgs = [org(), org({
+      id: PARTNER, name: 'Partner Co', members: [person(me, 'admin'), person(sam)], memberCount: 3,
+      invitations: [{ id: 'invite-op-1', address: 'dana@partner.example', external: false, team: null,
+        until: '2026-11-04T12:00:00Z', invitedBy: me.email }],
+    })];
+    const el = await render();
+    const count = () => flat(el.querySelector('#teams-tab-people .gw-tabs__count'));
+    expect(count()).toBe('1 in Acme, invitations included');
+    fixture.componentRef.setInput('org', PARTNER);
+    await settle();
+    expect(el.querySelector('#tm-members-limit')?.textContent).toContain('3 of 5, invitations included');
+    expect(count()).toBe('3 in Partner Co, invitations included');
+  });
+
   it('making someone an admin is a confirmed change to the admins, named by the member’s id', async () => {
     world.orgs = [withSam()];
     confirm = () => {
@@ -1967,6 +2125,7 @@ describe('organizations as signed histories', () => {
     expect(calls).toEqual(['uninvite invite-op-1']);
     expect(actions).toEqual([]);
     expect(members.textContent).not.toContain('dana@acme.example');
+    expect(flat(el.querySelector('#teams-tab-people .gw-tabs__count'))).toBe('4 in Acme, invitations included');
     expect(toasts()).toEqual(['Invitation of dana@acme.example withdrawn | The place is free again: 4 of 5.']);
     expect(button(members, 'Invite people').getAttribute('aria-disabled')).toBeNull();
   });
@@ -2803,6 +2962,7 @@ describe('organizations as signed histories', () => {
     const el = await render();
     expect(flat(people(el))).toContain('This computer hasn\'t checked Acme yet Look at who runs it and compare its company code.');
     expect(people(el).querySelector('[aria-labelledby="tm-members-title"]')).toBeNull();
+    expect(el.querySelector('#teams-tab-people .gw-tabs__count')).toBeNull();
     expect(people(el).querySelector('#history')).toBeNull();
     button(people(el), 'Check Acme').click();
     await settle();

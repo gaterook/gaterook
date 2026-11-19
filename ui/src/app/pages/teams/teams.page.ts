@@ -1,5 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, Injector, afterNextRender, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { ActivityApi } from '../../core/api/activity.api';
+import { EventStream } from '../../core/events/event-stream';
 import { isApiError } from '../../core/api/api-error';
 import { EndpointSummary, EndpointsApi, ToolGroup } from '../../core/api/endpoints.api';
 import {
@@ -68,6 +70,7 @@ import {
   valueAt,
   withValue,
 } from './org-policy';
+import { SharePeoplePicker } from './share-people-picker';
 import { HistoryLine, adminsCounted, historyLines, listed, memberNames, proposalWords } from './org-words';
 
 /** Where people ask for more members until organizations can subscribe (docs/teams.md §6). */
@@ -222,6 +225,8 @@ const ACCESS_ENDS: readonly { readonly value: string; readonly label: string; re
 
 /** How long the page keeps looking for the person's answer to their system's question about incoming connections. */
 export const INCOMING_WATCH = { everyMs: 3000, times: 40 };
+const INCOMING_ASKED = 'gw.teams.incomingRequested';
+const RECENT_CALL_MS = 5 * 60_000;
 
 /** A tool prefix as the core takes it: a lower-case letter, up to 14 more letters or digits, an underscore. */
 export function validPrefix(prefix: string): boolean {
@@ -350,7 +355,7 @@ function outsideCompany(o: Org, address: string): boolean {
  */
 @Component({
   selector: 'gw-teams-page',
-  imports: [RouterLink, GwIcon, GwTabs, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwCopy, GwReveal],
+  imports: [RouterLink, GwIcon, GwTabs, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwCopy, GwReveal, SharePeoplePicker],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page' },
   templateUrl: './teams.page.html',
@@ -497,6 +502,9 @@ export class TeamsPage {
   protected readonly incoming = signal<IncomingConnections | null>(null);
   /** What choosing "Allow incoming connections" led to, in a line under the notice. */
   protected readonly incomingNote = signal<string | null>(null);
+  private readonly incomingRequested = signal(safeStorage.get(INCOMING_ASKED) === 'true');
+  private readonly incomingState = computed(() => this.incoming()?.state);
+  private readonly lastIncomingCall = signal<number | null>(null);
   private incomingWatch: ReturnType<typeof setInterval> | null = null;
   /** Counts the accounts this page has shown: what a request of an earlier one answers is dropped. */
   private generation = 0;
@@ -659,7 +667,7 @@ export class TeamsPage {
     }
     const hostName = host && o ? this.personName(o, host.account, host.email) : '';
     if (this.shareCopy() && host && team) {
-      return { refused: false, text: `${hostName} hosts ${team.name}: their GateRook gets a sealed copy of ${endpoint} and serves it to the team's clients.` };
+      return { refused: false, text: `${hostName} hosts ${team.name}. Their GateRook gets a sealed copy of ${endpoint} and runs its tools for the team. Their computer must be able to reach its services.` };
     }
     if (access === 'admin' && team && host && this.shareProd()) {
       return { refused: false, text: `Production is shared through this computer only: ${team.name}'s clients use it here, not through ${hostName}.` };
@@ -905,10 +913,15 @@ export class TeamsPage {
     const by = this.confirmDue();
     return by !== null && Date.parse(by) <= this.time.now();
   });
-  /** The system's question about incoming connections is open or answered with no: the page says how to change it. */
+  /** Offer setup only while the person has no working connection and the firewall has an actionable state. */
   protected readonly incomingNeeded = computed(() => {
-    const state = this.incoming()?.state;
-    return state === 'not-asked' || state === 'blocked';
+    const state = this.incomingState();
+    if (!this.loaded() || (state !== 'blocked' && (state !== 'not-asked' || this.incomingRequested()))) return false;
+    // Working connections make the setup prompt unnecessary. Only the desktop can report firewall permission.
+    if (this.received().some(share => share.connected)
+      || this.shares().some(share => share.grants.some(grant => grant.sessions > 0))) return false;
+    const latest = this.lastIncomingCall();
+    return latest !== null && latest <= this.time.now() - RECENT_CALL_MS;
   });
 
   protected readonly shareEnv = computed(() => this.endpoints().find((e) => e.slug === this.shareEndpoint())?.env ?? null);
@@ -919,6 +932,13 @@ export class TeamsPage {
     return info && info.id === this.shareOrg() ? info : (this.orgs().find((o) => o.id === this.shareOrg()) ?? null);
   });
   protected readonly shareTeams = computed(() => this.shareIn()?.teams ?? []);
+  protected readonly shareMembers = computed(() => {
+    const org = this.shareIn();
+    if (!org?.followed) return [];
+    const team = this.shareTeam() ? new Set(addresses(this.teamPeople()).map((email) => email.toLowerCase())) : null;
+    const me = this.meIn(org);
+    return org.members.map((m) => m.person).filter((p) => p.email && p.id !== me && (!team || team.has(p.email.toLowerCase())));
+  });
   protected readonly offered = computed(() => offer(this.shareRows(), this.sharePreset()));
   protected readonly offeredCount = computed(() => this.offered().filter((r) => r.ceiling !== 'OFF').length);
   /** Shared tools that can change data at all, whatever mode they are in. */
@@ -1110,6 +1130,20 @@ export class TeamsPage {
       });
     });
     const destroy = inject(DestroyRef);
+    const activity = inject(ActivityApi);
+    destroy.onDestroy(inject(EventStream).on('audit.call', call => {
+      if (call.client !== 'playground' && (call.decision === 'allowed' || call.decision === 'approved')) {
+        this.observeIncoming(call.at);
+      }
+    }));
+    effect(() => {
+      const state = this.incomingState();
+      if (state !== 'not-asked' && state !== 'blocked') return;
+      const from = new Date(untracked(this.time.now) - RECENT_CALL_MS).toISOString();
+      void activity.events({ q: 'decision:allowed decision:approved -client:playground', from, limit: 1 })
+        .then(page => { if (page.events[0]) this.observeIncoming(page.events[0].at); })
+        .catch(() => {}).finally(() => this.lastIncomingCall.update(previous => previous ?? 0));
+    });
     destroy.onDestroy(this.desktop.onIncomingChanged(() => void this.readIncoming()));
     destroy.onDestroy(() => this.stopIncomingWatch());
     effect(() => {
@@ -2037,13 +2071,21 @@ export class TeamsPage {
 
   // ── Incoming connections ─────────────────────────────────────────────────────────────────────────────────────
 
+  private observeIncoming(at: string): void {
+    const ms = Date.parse(at);
+    if (Number.isFinite(ms)) this.lastIncomingCall.update(previous => Math.max(previous ?? 0, ms));
+  }
+
   private incomingRead = 0;
 
   private async readIncoming(): Promise<void> {
     const read = ++this.incomingRead;
     try {
       const now = await this.desktop.incomingConnections();
-      if (read === this.incomingRead) this.incoming.set(now);
+      if (read === this.incomingRead) {
+        this.incoming.set(now);
+        if (now?.state === 'allowed') this.incomingNote.set(null);
+      }
     } catch {
       // A desktop that doesn't say: the page shows nothing about it.
       if (read === this.incomingRead) this.incoming.set(null);
@@ -2061,11 +2103,15 @@ export class TeamsPage {
     try {
       const answer = await this.desktop.allowIncomingConnections();
       this.incoming.set(answer);
+      if (answer.asked) {
+        this.incomingRequested.set(true);
+        safeStorage.set(INCOMING_ASKED, 'true');
+      }
       if (answer.state !== 'allowed') {
         this.incomingNote.set(answer.settings
           ? `Your firewall settings are open. Allow incoming connections for ${answer.program ?? 'GateRook Helper'} there.`
           : answer.asked
-            ? 'If your system has a question about GateRook, it is asking now. Choose Allow in its window.'
+            ? 'GateRook requested a direct connection. If your system shows a permission prompt, choose Allow.'
             : 'GateRook couldn’t open a connection to ask with. Try again.');
         this.watchIncoming();
       }
@@ -2080,11 +2126,9 @@ export class TeamsPage {
     this.stopIncomingWatch();
     let left = INCOMING_WATCH.times;
     this.incomingWatch = setInterval(() => {
-      void this.desktop.incomingConnections().then((now) => {
-        if (now) this.incoming.set(now);
-        if (now?.state === 'allowed') this.incomingNote.set(null);
-        if (--left <= 0 || now?.state === 'allowed') this.stopIncomingWatch();
-      }, () => this.stopIncomingWatch());
+      void this.readIncoming().then(() => {
+        if (--left <= 0 || this.incomingState() === 'allowed') this.stopIncomingWatch();
+      });
     }, INCOMING_WATCH.everyMs);
   }
 

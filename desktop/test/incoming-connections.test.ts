@@ -77,6 +77,7 @@ describe('what the system says about incoming connections', () => {
     assert.equal(macGlobalState('something else'), null);
     assert.equal(macListed(listed('Allow'), HELPER), 'allow');
     assert.equal(macListed(listed('Block'), HELPER), 'block');
+    assert.equal(macListed(`1 : ${HELPER} \n  ( Block incoming connections )`, HELPER), 'block');
     assert.equal(macListed(listed(null), HELPER), null);
     assert.equal(macListed(listed('Allow'), '/Applications/GateRook.app'), null, 'another path is another program');
     assert.equal(macListed(`1 : ${HELPER} \n2 : /x \n`, HELPER), null, 'a listing without a verdict says nothing');
@@ -93,6 +94,19 @@ describe('what the system says about incoming connections', () => {
     assert.equal(await macIncoming(mac(1, 'Allow').run, null, true), 'unknown');
     assert.equal(await macIncoming(() => Promise.reject(new Error('no such file')), HELPER, true), 'unknown');
     assert.equal(await macIncoming(() => Promise.resolve('gibberish'), HELPER, true), 'unknown');
+  });
+
+  it('checks the exact unlisted helper without treating a default permitted verdict as an explicit grant', async () => {
+    const firewall = mac(1, null, false);
+    const withVerdict = (answer: string): Run => (file, args) => {
+      if (args[0] !== '--getappblocked') return firewall.run(file, args);
+      assert.deepEqual(args, ['--getappblocked', HELPER]);
+      return Promise.resolve(answer);
+    };
+    assert.equal(await macIncoming(withVerdict(`Incoming connection to ${HELPER} is permitted.\n`), HELPER, false), 'unknown');
+    assert.equal(await macIncoming(withVerdict(`Incoming connection to ${HELPER} is blocked.\n`), HELPER, false), 'blocked');
+    assert.equal(await macIncoming(withVerdict(`Incoming connection to ${HELPER} is blocked \n`), HELPER, false), 'blocked');
+    assert.equal(await macIncoming(withVerdict('Incoming connection to /other is permitted.'), HELPER, false), 'not-asked');
   });
 });
 
@@ -152,6 +166,11 @@ describe('Allow incoming connections', () => {
       openExternal: () => Promise.resolve() });
     assert.equal((await failing.allow()).asked, false);
     assert.equal(dead.made[0]!.destroyed, true);
+
+    const noSockets = pages((events) => events.report({ t: 'probed', candidates: 0 }));
+    const offline = new IncomingConnections({ platform: 'win32', execPath: 'x', packaged: true, openPage: () => noSockets.open,
+      openExternal: () => Promise.resolve() });
+    assert.equal((await offline.allow()).asked, false);
 
     const silent = pages(() => undefined);
     const waiting = new IncomingConnections({ platform: 'win32', execPath: 'x', packaged: true, openPage: () => silent.open,
