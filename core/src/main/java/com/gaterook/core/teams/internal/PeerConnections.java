@@ -8,6 +8,8 @@ import com.gaterook.core.connectors.ConnectorRegistry;
 import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.endpoints.DepartedTools;
 import com.gaterook.core.endpoints.EndpointConnections;
+import com.gaterook.core.endpoints.EndpointService;
+import com.gaterook.core.endpoints.EndpointSnapshotService;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
 import com.gaterook.teams.protocol.TeamsJson;
@@ -17,15 +19,20 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The peer endpoint connection of each grant this home received (docs/teams.md §7): made when its person first adds
- * the share's tools to an endpoint, kept in step with the host's catalog, and removed when the grant ends. Nobody
+ * The peer endpoint connection of each grant this home received (docs/teams.md §7): wired to its own endpoint on
+ * approval, kept in step with the host's catalog, and removed when the grant ends. Nobody
  * makes or edits one by hand: its settings name the grant and nothing else.
  */
 @Component
@@ -44,6 +51,9 @@ public class PeerConnections implements ConnectionRemovalParticipant {
   private final ObjectProvider<ConnectionService> connections;
   private final ObjectProvider<ConnectionConfigs> configs;
   private final ObjectProvider<EndpointConnections> endpoints;
+  private final ObjectProvider<EndpointService> endpointService;
+  private final ObjectProvider<EndpointSnapshotService> snapshots;
+  private final TeamAccounts accounts;
   private final ObjectProvider<ConnectorRegistry> registry;
   private final ShareStore store;
   private final ReceivedGrants grants;
@@ -53,15 +63,21 @@ public class PeerConnections implements ConnectionRemovalParticipant {
   private final ObjectProvider<DepartedTools> departed;
   /** Grants whose connection this class is deleting itself: their removal isn't the person's. */
   private final Map<String, Boolean> removing = new ConcurrentHashMap<>();
+  private final ScheduledExecutorService retry = Executors.newSingleThreadScheduledExecutor(
+      Thread.ofVirtual().name("received-share-endpoints").factory());
 
   public PeerConnections(ObjectProvider<ConnectionService> connections, ObjectProvider<ConnectionConfigs> configs,
       ObjectProvider<EndpointConnections> endpoints, ObjectProvider<ConnectorRegistry> registry, ShareStore store,
       ReceivedGrants grants, PeerCatalogs catalogs, RemoteSessions sessions, PeerEndpointSource source,
-      ObjectProvider<DepartedTools> departed) {
+      ObjectProvider<DepartedTools> departed, ObjectProvider<EndpointService> endpointService,
+      ObjectProvider<EndpointSnapshotService> snapshots, TeamAccounts accounts) {
     this.connections = connections;
     this.departed = departed;
     this.configs = configs;
     this.endpoints = endpoints;
+    this.endpointService = endpointService;
+    this.snapshots = snapshots;
+    this.accounts = accounts;
     this.registry = registry;
     this.store = store;
     this.grants = grants;
@@ -71,7 +87,7 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     grants.connectionNames(g -> configs.getObject().byId(g.connectionId()).map(ConnectionConfigs.Stored::name));
     grants.onEnding(this::departing);
     grants.onEnded(this::ended);
-    grants.onApproved(this::fetchSoon);
+    grants.onApproved(id -> store.grant(id).ifPresent(this::prepare));
     sessions.onCatalogChanged(this::catalogChanged);
   }
 
@@ -84,8 +100,12 @@ public class PeerConnections implements ConnectionRemovalParticipant {
    *                          for a prefix that can't be used or an endpoint that can't take the share
    */
   public Added use(String grantId, String slug, String prefix) {
-    TeamGrantEntity grant = grants.usable(grantId).orElseThrow(() -> ProblemException.conflict("Not shared",
-        "This share can't be used right now: it ended, or this computer is signed out of GateRook Teams."));
+    TeamGrantEntity grant;
+    try {
+      grant = sessions.usable(grantId);
+    } catch (PeerUnavailable e) {
+      throw ProblemException.conflict("Share unavailable", e.getMessage());
+    }
     // What the host shares now: a catalog held from earlier may be behind it.
     try {
       sessions.refresh(grantId, FETCH);
@@ -100,19 +120,22 @@ public class PeerConnections implements ConnectionRemovalParticipant {
                 + "” can be added once their GateRook is online.");
       }
     }
+    Added added = store.write(() -> {
+      TeamGrantEntity current = store.grant(grantId).filter(store::usable).filter(grants::sourced)
+          .orElseThrow(() -> ProblemException.conflict("Share changed", "Review this share again in Teams."));
+      return addToEndpoint(current, slug, prefix);
+    });
+    grants.changed();
+    return added;
+  }
+
+  private Added addToEndpoint(TeamGrantEntity grant, String slug, String prefix) {
     if (catalogs.of(grant).isEmpty()) {
       throw ProblemException.conflict("Nothing listed yet", RemoteSessions.who(grant) + "'s GateRook hasn't sent "
           + "what “" + grant.title() + "” shares yet. Try again in a moment.");
     }
     ConnectionConfigs all = configs.getObject();
-    Optional<ConnectionConfigs.Stored> existing = grant.connectionId() == null ? Optional.empty()
-        : all.byId(grant.connectionId());
-    String name;
-    if (existing.isPresent()) {
-      name = existing.get().name();
-    } else {
-      name = create(grant, prefix, all);
-    }
+    String name = grants.connectionName(grant).orElseGet(() -> create(grant, prefix, all));
     EndpointConnections.Preview preview = endpoints.getObject().preview(slug, name);
     if (preview.refusal() != null) {
       throw ProblemException.unprocessable("Can't add it there", preview.refusal(), "/endpoint");
@@ -120,7 +143,6 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     endpoints.getObject().add(slug, name, "Shared by " + RemoteSessions.who(grant));
     List<String> skipped = all.byName(name).flatMap(c -> source.connector(c.config()))
         .map(PeerEndpointConnector::rejected).orElse(List.of());
-    grants.changed();
     // The shared endpoint's own tools come with the share's: counted apart, as the host's prompt names them.
     String toolPrefix = all.byName(name).map(c -> c.config().config().path("toolPrefix").asString(""))
         .orElse("");
@@ -133,9 +155,9 @@ public class PeerConnections implements ConnectionRemovalParticipant {
   /** The grant's connection, made now: its settings name the grant, its tools come under {@code prefix}. */
   private String create(TeamGrantEntity grant, String prefix, ConnectionConfigs all) {
     ConnectorRegistry types = registry.getObject();
-    java.util.function.Predicate<String> taken = p -> types.reservedPrefixes().contains(p) || all.all().stream()
-        .anyMatch(c -> p.equals(c.config().config().path("toolPrefix").asString(null)));
-    String chosen = prefix == null || prefix.isBlank() ? PeerToolNames.free(grant.title(), taken) : prefix.strip();
+    java.util.Set<String> taken = new java.util.HashSet<>(types.reservedPrefixes());
+    all.all().forEach(c -> taken.add(c.config().config().path("toolPrefix").asString(null)));
+    String chosen = prefix == null || prefix.isBlank() ? PeerToolNames.free(grant.title(), taken::contains) : prefix.strip();
     if (!PeerToolNames.PREFIX.matcher(chosen).matches()) {
       throw ProblemException.unprocessable("Invalid prefix", "A tool prefix is a lower-case letter, up to 14 more "
           + "letters or digits, and an underscore, like stage_.", "/prefix");
@@ -144,7 +166,7 @@ public class PeerConnections implements ConnectionRemovalParticipant {
       throw ProblemException.unprocessable("Reserved prefix", chosen + " is the family of GateRook's built-in "
           + "tools. Choose another prefix.", "/prefix");
     }
-    if (taken.test(chosen)) {
+    if (taken.contains(chosen)) {
       throw ProblemException.conflict("Prefix in use", chosen + " is the tool prefix of another connection. Choose "
           + "another prefix.");
     }
@@ -164,8 +186,6 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     // health is what the share's connector says now (the first check ran before the link and found no share).
     source.forget(created.id());
     stamp(row);
-    connections.getObject().recordHealth(created.id(), com.gaterook.connector.api.HealthResult.State.HEALTHY, 0L,
-        sessions.connected(row.id()) ? null : "Connects to " + RemoteSessions.who(row) + "'s GateRook on the next call");
     return name;
   }
 
@@ -190,18 +210,82 @@ public class PeerConnections implements ConnectionRemovalParticipant {
       ObjectNode metadata = TeamsJson.object().put("catalog", c.hash())
           .put("catalogVersion", String.valueOf(c.version())).put("approvals", c.approvals());
       connections.getObject().recordMetadata(grant.connectionId(), metadata);
+      connections.getObject().recordHealth(grant.connectionId(), com.gaterook.connector.api.HealthResult.State.HEALTHY,
+          0L, sessions.connected(grant.id()) ? null : "Connects to " + RemoteSessions.who(grant)
+              + "'s GateRook on the next call");
     });
   }
 
-  /** A grant was just approved: what it lists is fetched while both computers are likely online. */
-  private void fetchSoon(String grantId) {
-    Thread.ofVirtual().name("peer-catalog-" + grantId).start(() -> {
-      try {
-        sessions.refresh(grantId, FETCH);
-      } catch (RuntimeException e) {
-        log.debug("The catalog of grant {} wasn't fetched yet: {}", grantId, e.getMessage());
+  /** Recover approvals received before an upgrade and retry catalogs when a host comes back online. */
+  @EventListener(ApplicationReadyEvent.class)
+  public void ready() {
+    retry.scheduleWithFixedDelay(this::prepareReceived, 0, 60, TimeUnit.SECONDS);
+  }
+
+  @jakarta.annotation.PreDestroy
+  void stop() {
+    retry.shutdownNow();
+  }
+
+  @EventListener
+  public void organizationChanged(OrgLogs.Changed change) {
+    if (change.before() == null && change.problem() == null) {
+      retry.execute(this::prepareReceived);
+    }
+  }
+
+  private void prepareReceived() {
+    try {
+      if (accounts.active()) {
+        store.grants("recipient").forEach(this::prepare);
       }
-    });
+    } catch (RuntimeException e) {
+      log.debug("Received endpoints could not be checked: {}", e.toString());
+    }
+  }
+
+  private void prepare(TeamGrantEntity grant) {
+    if (!"remote".equals(grant.mode()) || !store.usable(grant) || !accounts.active()
+        || !accounts.key().id().equals(grants.recipientDevice(grant))) {
+      return;
+    }
+    try {
+      if (grant.receivedEndpointId() == null) {
+        store.write(() -> {
+          TeamGrantEntity current = store.grant(grant.id()).orElseThrow();
+          if (current.receivedEndpointId() == null && store.usable(current)) {
+            createEndpoint(current);
+          }
+          return null;
+        });
+        grants.changed();
+      }
+      grants.followApprovedOrganization(grant);
+      if (catalogs.of(grant).isEmpty() && grants.sourced(grant)) {
+        sessions.refreshSoon(grant);
+      }
+    } catch (RuntimeException e) {
+      log.warn("The endpoint of received grant {} could not be prepared: {}", grant.id(), e.toString());
+    }
+  }
+
+  /** The endpoint, wiring and grant's ownership record commit together, even when the host is offline. */
+  private void createEndpoint(TeamGrantEntity grant) {
+    String title = slug(grant.title());
+    String base = "grshare-" + (title.isEmpty() ? "endpoint" : title);
+    base = base.substring(0, Math.min(50, base.length())).replaceAll("-+$", "");
+    String name = base;
+    for (int i = 2; snapshots.getObject().bySlug(name).isPresent(); i++) {
+      name = base + "-" + i;
+    }
+    String reason = "Shared by " + RemoteSessions.who(grant);
+    EndpointService.Summary endpoint = endpointService.getObject().create(name, reason, EndpointService.StartFrom.EMPTY,
+        List.of(), Env.valueOf(grant.env().toUpperCase(Locale.ROOT)), reason);
+    String connection = grants.connectionName(grant).orElseGet(() -> create(grant, null, configs.getObject()));
+    endpoints.getObject().add(name, connection, reason);
+    TeamGrantEntity current = store.grant(grant.id()).orElseThrow();
+    current.receivedEndpoint(endpoint.id());
+    store.save(current);
   }
 
   /**
@@ -222,21 +306,30 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     if (grant.connectionId() == null) {
       return;
     }
-    Optional<ConnectionConfigs.Stored> c = configs.getObject().byId(grant.connectionId());
     removing.put(grant.id(), Boolean.TRUE);
     try {
-      c.ifPresent(stored -> connections.getObject().delete(stored.name(), stored.name(), "“" + grant.title()
-          + "” is no longer shared with you"));
+      store.write(() -> {
+        String reason = "“" + grant.title() + "” is no longer shared with you";
+        if (grant.receivedEndpointId() != null) {
+          snapshots.getObject().uncached(grant.receivedEndpointId())
+              .filter(s -> s.connections().size() == 1
+                  && grant.connectionId().equals(s.connections().getFirst().config().id()))
+              .ifPresent(s -> endpointService.getObject().delete(s.slug(), s.slug(), reason));
+        }
+        configs.getObject().byId(grant.connectionId()).ifPresent(c ->
+            connections.getObject().delete(c.name(), c.name(), reason));
+        store.grant(grant.id()).filter(g -> g.connectionId() != null).ifPresent(g -> {
+          g.connection(null);
+          store.save(g);
+        });
+        return null;
+      });
     } catch (RuntimeException e) {
       log.warn("The connection of grant {} wasn't removed: {}", grant.id(), e.toString());
     } finally {
       removing.remove(grant.id());
     }
     source.forget(grant.connectionId());
-    store.grant(grant.id()).filter(g -> g.connectionId() != null).ifPresent(g -> {
-      g.connection(null);
-      store.save(g);
-    });
   }
 
   /**

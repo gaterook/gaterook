@@ -19,6 +19,7 @@ export interface EndpointRisk {
 
 /** One endpoint of the Endpoints list (admin.endpoints.EndpointDtos.Summary). */
 export interface EndpointSummary {
+  readonly holdsShared?: boolean;
   readonly slug: string;
   readonly description: string | null;
   readonly url: string;

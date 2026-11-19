@@ -47,6 +47,35 @@ class PeerEndpointIT {
   private static final String DTLS_PEER = "sha-256 " + "BB:".repeat(31) + "BB";
 
   @Test
+  void approvalFollowsTheSignedOrganizationAndLoadsTheSharedEndpoint() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("share-before-follow-host");
+        TestCore bob = world.start("share-before-follow-bob")) {
+      world.silent = true;
+      world.signIn(host, "alice");
+      TeamFixtures.endpoint(host, "stage-share", "stage-db");
+      Shares.Share share = TeamFixtures.share(host, "stage-share", "stage-db", "Default", "bob@acme.test", "host");
+      world.joinOnSignIn = false;
+      world.signIn(bob, "bob");
+      world.logs.admit(world.org, com.gaterook.teams.protocol.OrgSigner.of(world.rootKey), "bob",
+          bob.bean(Teams.class).status().device().id());
+      TeamFixtures.emptyEndpoint(bob, "grshare-default");
+      String request = TeamFixtures.accept(world, bob, "bob");
+      bob.bean(RemoteSessions.class).carrier(pipeTo(host));
+      Shares.Grant grant = TeamFixtures.approve(host, share.id(), request);
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+      received.sync();
+      ReceivedShares.Received remote = received.list().getFirst();
+      assertThat(remote.endpoints()).containsExactly("grshare-default-2");
+      TestCore.await(() -> tools(bob, "grshare-default-2", remote.connection()).stream()
+          .anyMatch(t -> t.name().equals("default_sql_query")), "the verified host catalog to populate the endpoint");
+      TestCore.await(() -> bob.bean(Teams.class).status().confirmBy() != null, "the signed policy deadline");
+      assertThat(bob.bean(Teams.class).status().confirmBy()).isAfter(java.time.Instant.now().plusSeconds(86400));
+      received.remove(grant.id());
+      assertThat(bob.bean(EndpointService.class).get("grshare-default").holdsShared()).isFalse();
+    }
+  }
+
+  @Test
   void theHostsRulesDecideWhatAForwardedCallDoes() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore host = world.start("peer-host");
         TestCore bob = world.start("peer-bob")) {
@@ -82,7 +111,10 @@ class PeerEndpointIT {
       assertThat(execute.temporaryBypassAllowed()).isFalse();
       assertThat(execute.temporaryBypassReason()).contains("no temporary bypass");
       assertThat(received.list().get(0).state()).isEqualTo("added");
-      assertThat(received.list().get(0).endpoints()).containsExactly("my-dev");
+      assertThat(received.list().get(0).endpoints()).containsExactlyInAnyOrder("grshare-stage-analytics", "my-dev");
+      assertThat(bob.bean(EndpointService.class).get("grshare-stage-analytics").holdsShared()).isTrue();
+      assertThat(tools(bob, "grshare-stage-analytics", added.connection())).extracting(EndpointTools.ToolRow::name)
+          .contains("stage_sql_query");
       // The endpoint counts them as forwarded: neither Read only nor Bypass of this computer's own.
       EndpointService.ToolCounts counted = bob.bean(EndpointService.class).get("my-dev").tools();
       long forwarded = tools.stream().filter(t -> t.mode().equals("Read only") || t.mode().equals("Bypass")).count();
@@ -154,14 +186,14 @@ class PeerEndpointIT {
       String grant = shared(world, host, bob, "host");
       TeamFixtures.emptyEndpoint(bob, "my-dev");
       ReceivedShares received = bob.bean(ReceivedShares.class);
-      ReceivedShares.Added added = received.use(grant, "my-dev", "alice_");
+      ReceivedShares.Added added = received.use(grant, "my-dev", null);
       assertThat(tools(bob, "my-dev", added.connection())).extracting(EndpointTools.ToolRow::name)
-          .contains("alice_sql_query");
+          .contains("stage_sql_query");
 
       // Not to teammates, not into a file, not through the tunnel.
       assertThatThrownBy(() -> bob.bean(Shares.class).create("my-dev", world.org, null, "Mine now", "remote",
           List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(added.connection(),
-              "alice_sql_query", "READ_ONLY")), "anytime", "confirm", "host", null))
+              "stage_sql_query", "READ_ONLY")), "anytime", "confirm", "host", null))
           .isInstanceOf(ProblemException.class).hasMessageContaining("not to pass on");
       assertThatThrownBy(() -> bob.bean(EndpointShareService.class).export("my-dev", List.of(added.connection()),
           false)).isInstanceOf(ProblemException.class).hasMessageContaining("not to pass on");

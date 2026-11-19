@@ -21,6 +21,7 @@ const SCHEME = /^gaterook:\/\//;
 export function deepLinkUrl(link: string): string | null {
   if (typeof link !== 'string' || link.length > 200) return null;
   const path = link.replace(SCHEME, '').replace(/^\/+/, '');
+  if (path === 'teams') return '/teams';
   const parts = path.split('/');
   if (parts[0] === 'approvals' && parts.length === 2 && APPROVAL_ID.test(parts[1])) return `/approvals/${parts[1]}`;
   if (parts[0] === 'connection-import' && parts.length === 2 && IMPORT_ID.test(parts[1])) return `/connection-import/${parts[1]}`;

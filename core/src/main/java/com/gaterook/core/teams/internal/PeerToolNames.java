@@ -68,7 +68,7 @@ final class PeerToolNames {
   /**
    * The prefix a share gets when its person names none: from its title ({@code Stage analytics} → {@code stage_}),
    * else the whole title ({@code stageanalytics_}), else that with a digit; {@code shared_} when the title has no
-   * letter. The first one when every candidate is taken: adding then says so.
+   * letter. Further collisions use numbered shared prefixes.
    */
   static String free(String title, java.util.function.Predicate<String> taken) {
     String letters = title == null ? "" : title.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9 ]", "").strip();
@@ -91,7 +91,9 @@ final class PeerToolNames {
         return c;
       }
     }
-    return candidates.isEmpty() ? "shared_" : candidates.get(0);
+    int suffix = 10;
+    while (taken.test("shared" + suffix + "_")) suffix++;
+    return "shared" + suffix + "_";
   }
 
   /** {@code name} cut to fit {@code _<4 hex>} of the host name's hash. */

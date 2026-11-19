@@ -214,6 +214,11 @@ public class ReceivedGrants {
         && clock.instant().isBefore(g.expiresAt()) && logs.trusted(g.orgId()).isEmpty()).isPresent();
   }
 
+  /** Follow the organization identified by both the accepted offer and its verified approval. */
+  void followApprovedOrganization(TeamGrantEntity grant) {
+    logs.followApproved(grant.orgId());
+  }
+
   /**
    * Whether the computer this grant comes from may serve it, by the organization's history as this home verified
    * it (docs/teams.md §6, §11): an admin's computer, or the very computer the history attests as a host of the

@@ -83,6 +83,9 @@ public class TeamGrantEntity {
   @Column(name = "connection_id", length = 36)
   private String connectionId;
 
+  @Column(name = "received_endpoint_id", length = 36)
+  private String receivedEndpointId;
+
   @Column(name = "created_at", nullable = false, updatable = false)
   private Instant createdAt;
 
@@ -156,6 +159,7 @@ public class TeamGrantEntity {
   public Instant leaseUntil() { return leaseUntil; }
   public Long leaseSeq() { return leaseSeq; }
   public String connectionId() { return connectionId; }
+  public String receivedEndpointId() { return receivedEndpointId; }
   public Instant createdAt() { return createdAt; }
   public Instant revokedAt() { return revokedAt; }
   public String endReason() { return endReason; }
@@ -199,4 +203,5 @@ public class TeamGrantEntity {
   }
   public void delivered(long version) { this.deliveredVersion = version; }
   public void connection(String connectionId) { this.connectionId = connectionId; }
+  public void receivedEndpoint(String id) { this.receivedEndpointId = id; }
 }

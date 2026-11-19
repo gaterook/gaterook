@@ -3,10 +3,12 @@ package com.gaterook.core.notifications.internal;
 import com.gaterook.core.approvals.ApprovalService;
 import com.gaterook.core.notifications.ApprovalNotice;
 import com.gaterook.core.notifications.internal.persistence.NotifyChannel;
+import com.gaterook.core.platform.DesktopActionNotice;
 import com.gaterook.core.platform.EventBus;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.ZoneId;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -76,6 +78,20 @@ public class DesktopNotices {
     events.publish("notify.desktop", e);
     channels.delivered(NotifyChannel.DESKTOP, clock.instant());
     return true;
+  }
+
+  @EventListener
+  public void action(DesktopActionNotice notice) {
+    ObjectNode event = JsonNodeFactory.instance.objectNode().put("id", notice.id());
+    if (notice.title() == null) {
+      events.publish("notify.resolved", event);
+    } else if (enabled()) {
+      event.put("kind", "team").put("title", notice.title()).put("body", notice.body())
+          .put("route", notice.route()).put("urgency", "normal").put("silent", true);
+      actions(event, false);
+      events.publish("notify.desktop", event);
+      channels.delivered(NotifyChannel.DESKTOP, clock.instant());
+    }
   }
 
   /** "Send test notification" on the desktop: what a request looks like, decided nowhere. */

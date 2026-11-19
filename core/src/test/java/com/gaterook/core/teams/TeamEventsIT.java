@@ -99,8 +99,20 @@ class TeamEventsIT {
         }
         assertThat(told).as("the host's page is told to look").isTrue();
       }
-      assertThat(host.bean(TeamInbox.class).inbox(false).requests()).as("without waiting for the kept answer")
-          .hasSize(1);
+      TeamInbox inbox = host.bean(TeamInbox.class);
+      try (EventBus.Subscription notifications = host.bean(EventBus.class).subscribe(OptionalLong.empty())) {
+        var requests = inbox.inbox(false).requests();
+        assertThat(requests).as("without waiting for the kept answer").hasSize(1);
+        inbox.inbox(true);
+        TeamFixtures.approve(host, requests.getFirst().share(), requests.getFirst().id());
+        assertThat(inbox.inbox(true).requests()).isEmpty();
+        var notices = new java.util.ArrayList<EventBus.GatewayEvent>();
+        for (var event = notifications.next(Duration.ZERO); event.isPresent(); event = notifications.next(Duration.ZERO)) {
+          if ("teams-inbox".equals(event.get().data().path("id").asString(""))) notices.add(event.get());
+        }
+        assertThat(notices).extracting(EventBus.GatewayEvent::type).containsExactly("notify.desktop", "notify.resolved");
+        assertThat(notices.getFirst().data().path("route").asString()).isEqualTo("/teams");
+      }
       assertThat(air.frames).isEmpty();
     }
   }

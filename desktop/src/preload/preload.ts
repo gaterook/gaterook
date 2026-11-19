@@ -77,6 +77,9 @@ const gwDesktop = {
     }
     return ipcRenderer.invoke(IPC.teamAction, action);
   },
+  onIncomingChanged(cb: () => void): Off {
+    return subscribe(IPC.incomingChanged, () => cb());
+  },
   incomingConnections(): Promise<unknown> {
     return ipcRenderer.invoke(IPC.incomingConnections);
   },

@@ -48,6 +48,7 @@ export interface PeerTransportOptions {
   /** How long a new renderer has to say that it listens before it is given up. */
   readonly readyMs?: number;
   readonly instance?: () => string;
+  readonly incomingChanged?: () => void;
 }
 
 /** Messages of one report, and their size: the core takes at most 512 messages. */
@@ -76,7 +77,8 @@ export class PeerTransportPump {
   private instance: string | null = null;
   private failures = 0;
   /** The sessions of this run, each with what its reports hold in the queue and how many signals it reported. */
-  private readonly sessions = new Map<string, { waiting: number; signals: number }>();
+  private readonly sessions = new Map<string, { waiting: number; signals: number; responder: boolean; direct: boolean }>();
+  private directIncoming = false;
   private readyTimer: NodeJS.Timeout | null = null;
   private page: TransportPage | null = null;
   private pageNumber = 0;
@@ -119,6 +121,7 @@ export class PeerTransportPump {
     this.request?.destroy();
     this.request = null;
     this.sessions.clear();
+    this.updateIncoming();
     this.pending = [];
     this.reports = [];
     this.waitingBytes = 0;
@@ -128,6 +131,18 @@ export class PeerTransportPump {
   /** Sessions that have a connection in the renderer now. */
   sessionCount(): number {
     return this.sessions.size;
+  }
+
+  hasDirectIncoming(): boolean {
+    return this.directIncoming;
+  }
+
+  private updateIncoming(): void {
+    const direct = [...this.sessions.values()].some((s) => s.responder && s.direct);
+    if (direct !== this.directIncoming) {
+      this.directIncoming = direct;
+      this.options.incomingChanged?.();
+    }
   }
 
   /** Whether the hidden renderer exists now. */
@@ -224,6 +239,7 @@ export class PeerTransportPump {
     this.pending = [];
     if (this.sessions.size > 0) {
       this.sessions.clear();
+      this.updateIncoming();
       if (this.page && this.pageReady) this.page.send({ t: 'reset' });
       else this.closePage();
     }
@@ -250,7 +266,7 @@ export class PeerTransportPump {
           this.enqueue({ t: 'closed', session, reason: 'limit' }, 0, session);
           return;
         }
-        this.sessions.set(session, { waiting: 0, signals: 0 });
+        this.sessions.set(session, { waiting: 0, signals: 0, responder: role === 'responder', direct: false });
         this.toPage({ t: 'open', session, role, relayOnly: c['relayOnly'] === true, iceServers: iceServers(c['iceServers']) });
         break;
       }
@@ -269,6 +285,7 @@ export class PeerTransportPump {
       }
       case 'close':
         if (this.sessions.delete(session)) {
+          this.updateIncoming();
           // Why the core closed it stays with the core: the renderer has no use for it.
           this.toPage({ t: 'close', session });
           this.idleSoon();
@@ -386,6 +403,8 @@ export class PeerTransportPump {
         const remote = r['remoteDtls'];
         if (typeof local === 'string' && typeof remote === 'string' && FINGERPRINT.test(local) && FINGERPRINT.test(remote)) {
           // Anything but a plain "no" counts as relayed: the core then replaces the session before the relay stops.
+          known.direct = r['relayed'] === false;
+          this.updateIncoming();
           this.enqueue({ t: 'open', session, localDtls: local, remoteDtls: remote, relayed: r['relayed'] !== false }, 0, session);
         }
         break;
@@ -399,6 +418,7 @@ export class PeerTransportPump {
       }
       case 'closed':
         this.sessions.delete(session);
+        this.updateIncoming();
         // A code, never the renderer's own words: the core says why in its own.
         this.enqueue({ t: 'closed', session, reason: closeCode(r['reason']) }, 0, session);
         this.idleSoon();
@@ -432,6 +452,7 @@ export class PeerTransportPump {
   /** Closes one session whose reports pile up: what waited of it is dropped, and both sides are told. */
   private dropSession(session: string): void {
     this.sessions.delete(session);
+    this.updateIncoming();
     const kept = this.reports.filter((r) => r.session !== session);
     this.waitingBytes -= this.reports.reduce((n, r) => n + (r.session === session ? r.size : 0), 0);
     this.reports = kept;

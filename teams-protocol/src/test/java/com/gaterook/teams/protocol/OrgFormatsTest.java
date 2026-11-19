@@ -64,7 +64,7 @@ class OrgFormatsTest {
   @Test
   void aRecoveryCodeIsReadHoweverItWasTypedButOnlyInItsOneSpelling() {
     String code = OrgRecovery.newCode(RANDOM);
-    assertThat(code).matches("([A-Z2-7]{5} ){5}[A-Z2-7]");
+    assertThat(code).matches("([A-Z2-7]{8} ){4}[A-Z2-7]{8}");
     String typed = code.toLowerCase().replace(' ', '-');
     assertThat(OrgRecovery.normalize(typed)).isEqualTo(code);
     assertThat(OrgRecovery.signer(typed).id()).isEqualTo(OrgRecovery.signer(code).id());

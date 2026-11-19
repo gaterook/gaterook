@@ -168,6 +168,7 @@ export interface GwDesktop {
   teamAction?(action: TeamAction): Promise<unknown>;
   /** What the operating system's firewall says about connections to GateRook ({@link IncomingConnections}). */
   incomingConnections?(): Promise<unknown>;
+  onIncomingChanged?(cb: () => void): () => void;
   /**
    * Gives the operating system its occasion to ask whether GateRook may accept incoming connections, or opens its
    * firewall settings when it recorded a refusal and so won't ask again ({@link IncomingAnswer}).
@@ -394,6 +395,10 @@ export class DesktopBridge {
     } catch (e) {
       throw new Error(desktopErrorText(e, 'GateRook could not open the sign-in page. Try again.'));
     }
+  }
+
+  onIncomingChanged(cb: () => void): () => void {
+    return this.desktop?.onIncomingChanged?.(cb) ?? NOOP;
   }
 
   /**

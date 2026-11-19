@@ -125,6 +125,7 @@ public class ReceivedStore {
     f.put("deviceId", r.deviceId());
     f.put("offerHash", r.offerHash());
     f.put("requestJws", r.requestJws());
+    if (r.identityIssuedAt() != null) f.put("identityIssuedAt", r.identityIssuedAt().getEpochSecond());
     f.put("state", r.state());
     f.put("grantId", r.grantId());
     f.put("createdAt", r.createdAt().getEpochSecond());

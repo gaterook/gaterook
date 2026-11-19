@@ -929,7 +929,7 @@ public class Organizations {
    */
   public Proposal recover(String org, String code) {
     if (code == null || !OrgRecovery.isCode(code)) {
-      throw ProblemException.unprocessable("Not a recovery code", "A recovery code has 26 letters and digits.",
+      throw ProblemException.unprocessable("Not a recovery code", "Enter all five groups of the recovery code, or the full 26-character code from an earlier version.",
           "/code");
     }
     OrgState s = state(org);

@@ -104,6 +104,7 @@ export class OverviewData {
       this.events.on('audit.call', () => this.schedule(DELAY.call)),
       this.events.on('clients.drift', () => this.schedule(DELAY.clients)),
       this.events.on('oauth.grant.changed', () => this.schedule(DELAY.clients)),
+      this.events.on('team.received', () => this.schedule(DELAY.clients)),
       this.events.on('mcp-server.state', () => this.schedule(DELAY.health)),
       this.events.on('mcp-server.sign-in', () => this.schedule(DELAY.health)),
       this.events.on('integrity.alert', () => this.schedule(DELAY.health)),

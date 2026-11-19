@@ -17,10 +17,9 @@ import org.bouncycastle.math.ec.FixedPointCombMultiplier;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * An organization's recovery code and the key it stands for (docs/teams.md §6). The code is 128 random bits written
- * as 26 base32 characters (RFC 4648, uppercase) in groups of five, which the person who creates the organization
- * writes down; the last character carries three bits, followed by two zero bits. The recovery key's P-256 private
- * key is 48 bytes of HKDF-SHA256 output for the code's 16 bytes, with an empty salt and the info {@code
+ * An organization's recovery code and the key it stands for (docs/teams.md §6). The code is 200 random bits written
+ * as five groups of eight base32 characters. Earlier codes encode 128 bits and continue to derive the same keys.
+ * The recovery key's P-256 private key is 48 bytes of HKDF-SHA256 output for the decoded bytes, with an empty salt and the info {@code
  * gaterook-org-recovery/1}, reduced modulo the group order; a result of zero is refused. Only the public key is
  * stored, in the root set, under the signer id {@code recovery:} followed by its RFC 7638 thumbprint.
  *
@@ -33,17 +32,17 @@ public final class OrgRecovery {
   public static final String PREFIX = "recovery:";
 
   /** The random bytes a code stands for. */
-  public static final int CODE_BYTES = 16;
+  public static final int CODE_BYTES = 25;
 
   /** The characters of a code, without separators. */
-  public static final int CODE_CHARS = 26;
+  public static final int CODE_CHARS = 40;
 
   private static final byte[] INFO = "gaterook-org-recovery/1".getBytes(StandardCharsets.US_ASCII);
   private static final X9ECParameters P256 = CustomNamedCurves.getByName("secp256r1");
 
   private OrgRecovery() {}
 
-  /** A new recovery code, as it is shown: 26 characters in groups of five. */
+  /** A new recovery code, as it is shown: five groups of eight characters. */
   public static String newCode(SecureRandom random) {
     byte[] bits = new byte[CODE_BYTES];
     while (true) {
@@ -131,7 +130,7 @@ public final class OrgRecovery {
         && id.length() == PREFIX.length() + 43;
   }
 
-  /** The 16 bytes of a code, after removing separators and case. */
+  /** The bytes of a code, after removing separators and case. */
   static byte[] bytes(String typed) {
     if (typed == null || typed.length() > 64) {
       throw new ProtocolException("malformed", "Not a recovery code");
@@ -145,14 +144,14 @@ public final class OrgRecovery {
       s.append(c);
     }
     // Only ASCII letters change case here: a letter that merely maps to one of the alphabet's is no letter of it.
-    byte[] bits = Base32.decode(OrgText.upperAscii(s.toString()), CODE_BYTES);
+    byte[] bits = Base32.decode(OrgText.upperAscii(s.toString()), s.length() == 26 ? 16 : CODE_BYTES);
     if (bits == null) {
       throw new ProtocolException("malformed", "Not a recovery code");
     }
     return bits;
   }
 
-  /** The private scalar of a code's 16 bytes: HKDF-SHA256 to 48 bytes, modulo the order of P-256. */
+  /** The private scalar of the decoded bytes: HKDF-SHA256 to 48 bytes, modulo the order of P-256. */
   static BigInteger scalar(byte[] bits) {
     byte[] okm = Hkdf.derive(new byte[0], bits, INFO, 48);
     BigInteger d = new BigInteger(1, okm).mod(P256.getN());
@@ -182,12 +181,13 @@ public final class OrgRecovery {
   }
 
   private static String format(String chars) {
-    StringBuilder out = new StringBuilder(chars.length() + chars.length() / 5);
-    for (int i = 0; i < chars.length(); i += 5) {
+    int width = chars.length() == CODE_CHARS ? 8 : 5;
+    StringBuilder out = new StringBuilder(chars.length() + chars.length() / width);
+    for (int i = 0; i < chars.length(); i += width) {
       if (i > 0) {
         out.append(' ');
       }
-      out.append(chars, i, Math.min(chars.length(), i + 5));
+      out.append(chars, i, Math.min(chars.length(), i + width));
     }
     return out.toString();
   }

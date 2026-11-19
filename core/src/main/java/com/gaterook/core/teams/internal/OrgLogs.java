@@ -350,6 +350,23 @@ public class OrgLogs {
     }
   }
 
+  /** The signed offer and its approval identify the organization by the hash of its genesis payload. */
+  void followApproved(String org) {
+    ReentrantLock lock = lock(org);
+    lock.lock();
+    try {
+      TeamOrgEntity row = orgs.findById(org).orElse(null);
+      if (row == null) {
+        // firstContact verifies the genesis signature and derives the org id from its payload.
+        follow(org, firstContact(org).genesis().genesis());
+      } else if (verified(row) && row.seq() < 0 && row.problem() == null) {
+        read(row);
+      }
+    } finally {
+      lock.unlock();
+    }
+  }
+
   // ── Syncing ──────────────────────────────────────────────────────────────────────────────────────────────────
 
   /**

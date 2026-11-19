@@ -235,6 +235,12 @@ public class ReceivedShares {
    * @throws ProblemException 409 when the offer now comes from another device or says something else
    */
   public Teams.SignIn accept(String invitationId, String device, String offer, String certificateHash) {
+    return accept(invitationId, device, offer, certificateHash, false);
+  }
+
+  /** A signed-in recipient can sign the invitation with their enrolled device. Older clients open a browser flow. */
+  public Teams.SignIn accept(String invitationId, String device, String offer, String certificateHash,
+      boolean useSession) {
     if (!accounts.active()) {
       throw ProblemException.conflict("Signed out", "Sign in to GateRook Teams first.");
     }
@@ -264,8 +270,27 @@ public class ReceivedShares {
           + "”. It is waiting for " + checked.hostAddress() + ".");
     }
     String requestId = requestId();
+    if (useSession) {
+      TeamAccounts.Account account = accounts.current().orElseThrow(() ->
+          ProblemException.conflict("Signed out", "Sign in to GateRook Teams first."));
+      JsonNode own = Teams.service(() -> accounts.call("GET", "/v1/devices/" + account.deviceId()
+          + "/certificates", null));
+      DeviceCertificates.Certificate cert;
+      TeamPins.Pinned binding;
+      try {
+        cert = DeviceCertificates.Certificate.fromJson(own.path("enroll"));
+        binding = pins.check(cert, DeviceCertificates.Expectation.of(Cic.Purpose.ENROLL));
+      } catch (ProtocolException e) {
+        throw ProblemException.conflict("Can't confirm this device", "The enrollment for this device could not be verified.");
+      }
+      if (!account.accountKey().equals(binding.identity().accountKey()) || !account.deviceId().equals(binding.deviceId())) {
+        throw ProblemException.conflict("Wrong account", "The enrollment does not match the signed-in device.");
+      }
+      send(checked, invitationId, requestId, cert, binding.identity(), binding.deviceId());
+      return new Teams.SignIn(requestId, "confirmed", account.provider(), null, account.email(), "confirm");
+    }
     return Teams.signIn(signIns.confirm(Cic.Purpose.ACCEPT, requestId,
-        (certificate, verified) -> send(checked, invitationId, requestId, certificate, verified)));
+        (certificate, verified) -> send(checked, invitationId, requestId, certificate, verified.identity(), verified.deviceId())));
   }
 
   /** Declines an invitation; the person who shared is told. */
@@ -543,14 +568,13 @@ public class ReceivedShares {
 
   /** The confirmed person's request: pinned host, stored request, then the Team Service. */
   private void send(Checked c, String invitationId, String requestId, DeviceCertificates.Certificate certificate,
-      DeviceCertificates.Verified verified) {
-    VerifiedIdentity me = verified.identity();
+      VerifiedIdentity me, String device) {
     if (!me.vouchesFor(c.address())) {
       throw ProblemException.conflict("Another address", "This invitation is for " + c.address() + ". Sign in to "
           + "GateRook Teams with that account.");
     }
     DeviceKey key = accounts.key();
-    if (!key.id().equals(verified.deviceId())) {
+    if (!key.id().equals(device) || accounts.current().filter(a -> a.accountKey().equals(me.accountKey())).isEmpty()) {
       throw ProblemException.conflict("Signed in again meanwhile", "The team sign-in of this computer changed "
           + "meanwhile, so nothing was sent.");
     }
@@ -568,7 +592,7 @@ public class ReceivedShares {
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
     ObjectNode body = TeamsJson.object().put("share", offer.get("share").asString()).put("request", requestId)
         .put("invitation", invitationId).put("address", c.address()).put("account", me.accountKey())
-        .put("device", key.id()).put("certificate", verified.hash());
+        .put("device", key.id()).put("certificate", certificate.hash());
     Statements.Statement request = Statements.sign(key, Statements.Type.ACCESS_REQUEST, c.offer().org(),
         c.offer().team(), body, now, random);
     // The request exists here first: an approval that comes back at once finds what it answers.
@@ -576,7 +600,7 @@ public class ReceivedShares {
         offer.get("share").asString(), c.offer().org(), c.offer().team(), offer.get("mode").asString(),
         offer.get("env").asString(), offer.get("title").asString(), c.address(), c.host().accountKey(),
         c.hostDevice(), clip(c.host().name(), 200), c.hostAddress(), outside(c.host()), key.id(),
-        hash(c.offer().jws()), request.jws(), now));
+        hash(c.offer().jws()), request.jws(), now, me.issuedAt()));
     ObjectNode acceptance = TeamsJson.object().put("request", request.jws());
     acceptance.set("certificate", certificate.toJson());
     try {

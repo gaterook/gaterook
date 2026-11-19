@@ -329,8 +329,7 @@ public class Reconfirmations implements DisposableBean {
     try {
       Instant certified = certified();
       Map<String, Instant> accepted = requests.requests().stream().filter(r -> device.equals(r.deviceId()))
-          .collect(Collectors.toMap(TeamRequestEntity::id, TeamRequestEntity::createdAt, (a, b) -> a.isAfter(b) ? a
-              : b));
+          .collect(Collectors.toMap(TeamRequestEntity::id, r -> r.identityIssuedAt() == null ? r.createdAt() : r.identityIssuedAt()));
       Instant due = null;
       for (TeamGrantEntity g : live) {
         // The host of this grant saw the acceptance it approved, and every sign-in and reconfirmation.
@@ -341,7 +340,12 @@ public class Reconfirmations implements DisposableBean {
         if (seen == null) {
           continue;
         }
-        Instant by = seen.plus(Duration.ofDays(days(g.orgId(), grants.team(g), g.env())));
+        int period = days(g.orgId(), grants.team(g), g.env());
+        if (period <= 0) {
+          // Until the approved organization's policy is available the deadline is unknown.
+          continue;
+        }
+        Instant by = seen.plus(Duration.ofDays(period));
         if (due == null || by.isBefore(due)) {
           due = by;
         }

@@ -88,6 +88,9 @@ public class TeamRequestEntity {
   @Column(name = "created_at", nullable = false, updatable = false)
   private Instant createdAt;
 
+  @Column(name = "identity_issued_at", updatable = false)
+  private Instant identityIssuedAt;
+
   @Column(name = "decided_at")
   private Instant decidedAt;
 
@@ -103,7 +106,8 @@ public class TeamRequestEntity {
 
   public TeamRequestEntity(String id, String invitationId, String shareId, String orgId, String teamId, String mode,
       String env, String title, String address, String hostAccount, String hostDevice, String hostName,
-      String hostEmail, boolean external, String deviceId, String offerHash, String requestJws, Instant createdAt) {
+      String hostEmail, boolean external, String deviceId, String offerHash, String requestJws, Instant createdAt,
+      Instant identityIssuedAt) {
     this.id = id;
     this.invitationId = invitationId;
     this.shareId = shareId;
@@ -123,6 +127,7 @@ public class TeamRequestEntity {
     this.requestJws = requestJws;
     this.state = SENDING;
     this.createdAt = createdAt;
+    this.identityIssuedAt = identityIssuedAt;
   }
 
   public String id() { return id; }
@@ -145,6 +150,7 @@ public class TeamRequestEntity {
   public String state() { return state; }
   public String grantId() { return grantId; }
   public Instant createdAt() { return createdAt; }
+  public Instant identityIssuedAt() { return identityIssuedAt; }
   public Instant decidedAt() { return decidedAt; }
   public byte[] mac() { return mac; }
   public long version() { return version; }

@@ -113,7 +113,8 @@ class ReceivedSharesIT {
       assertThat(list).hasSize(1);
       ReceivedShares.Received r = list.get(0);
       assertThat(r.id()).isEqualTo(grant.id());
-      assertThat(r.state()).isEqualTo("ready");
+      assertThat(r.state()).isEqualTo("added");
+      assertThat(r.endpoints()).containsExactly("grshare-stage-analytics");
       assertThat(r.title()).isEqualTo("Stage analytics");
       assertThat(r.host()).isEqualTo("alice@acme.test");
       assertThat(r.approvals()).isEqualTo("host");
@@ -132,6 +133,8 @@ class ReceivedSharesIT {
 
       // The recipient removes the share: it ends here at once, and the host is told with a signed revocation.
       received.remove(grant.id());
+      assertThat(bob.jdbc().queryForObject("select count(*) from endpoint where slug = 'grshare-stage-analytics'",
+          Integer.class)).isZero();
       assertThat(received.list().get(0).state()).isEqualTo("revoked");
       assertThat(received.list().get(0).reason()).isEqualTo("removed-here");
       assertThat(world.revocations).contains(grant.id());

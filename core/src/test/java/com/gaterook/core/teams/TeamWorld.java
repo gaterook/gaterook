@@ -447,8 +447,8 @@ final class TeamWorld implements AutoCloseable {
     }
     if (method.equals("POST") && target.equals("/v1/auth/sessions")) {
       JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
-      DeviceCertificates.Verified v = DeviceCertificates.verify(DeviceCertificates.Certificate.fromJson(
-          body.get("certificate")), List.of(new IdentityProvider.Fixed("test", ISSUER, CLIENT,
+      DeviceCertificates.Certificate cert = DeviceCertificates.Certificate.fromJson(body.get("certificate"));
+      DeviceCertificates.Verified v = DeviceCertificates.verify(cert, List.of(new IdentityProvider.Fixed("test", ISSUER, CLIENT,
               URI.create(idp.url("/jwks").toString()))), keySource(),
           DeviceCertificates.Expectation.of(Cic.Purpose.ENROLL), Clock.systemUTC());
       Dpop.Proof proof = Dpop.verify(r.getHeaders().get("DPoP"), "POST", url, null, null, Instant.now());
@@ -739,10 +739,11 @@ final class TeamWorld implements AutoCloseable {
           Statements.Type.ACCESS_REQUEST, id -> id.equals(proof.jkt()) ? deviceKeys.get(id) : null);
       ObjectNode p = request.payload();
       String requestId = p.path("request").asString("");
-      DeviceCertificates.Verified v = DeviceCertificates.verify(DeviceCertificates.Certificate.fromJson(
-          body.get("certificate")), List.of(new IdentityProvider.Fixed("test", ISSUER, CLIENT,
+      DeviceCertificates.Certificate cert = DeviceCertificates.Certificate.fromJson(body.get("certificate"));
+      DeviceCertificates.Verified v = DeviceCertificates.verify(cert, List.of(new IdentityProvider.Fixed("test", ISSUER, CLIENT,
               URI.create(idp.url("/jwks").toString()))), keySource(),
-          new DeviceCertificates.Expectation(Cic.Purpose.ACCEPT, requestId, Duration.ofMinutes(15)),
+          Cic.parse(cert.cic()).purpose() == Cic.Purpose.ENROLL ? DeviceCertificates.Expectation.of(Cic.Purpose.ENROLL)
+              : new DeviceCertificates.Expectation(Cic.Purpose.ACCEPT, requestId, Duration.ofMinutes(15)),
           Clock.systemUTC());
       if (invitation == null || !requestId.matches("req_[a-z0-9]{12}") || !v.deviceId().equals(proof.jkt())
           || !v.identity().accountKey().equals(caller)
@@ -1065,8 +1066,8 @@ final class TeamWorld implements AutoCloseable {
       String device = target.split("/")[4];
       JsonNode body = TeamsJson.parseObject(r.getBody().toByteArray(), 65536, "body");
       // As the service takes one: a reconfirmation of the calling device, for a challenge, at most 15 minutes old.
-      DeviceCertificates.Verified v = DeviceCertificates.verify(DeviceCertificates.Certificate.fromJson(
-          body.get("certificate")), List.of(new IdentityProvider.Fixed("test", ISSUER, CLIENT,
+      DeviceCertificates.Certificate cert = DeviceCertificates.Certificate.fromJson(body.get("certificate"));
+      DeviceCertificates.Verified v = DeviceCertificates.verify(cert, List.of(new IdentityProvider.Fixed("test", ISSUER, CLIENT,
               URI.create(idp.url("/jwks").toString()))), keySource(),
           DeviceCertificates.Expectation.reconfirmed(Duration.ofMinutes(15)), Clock.systemUTC());
       if (!device.equals(proof.jkt()) || !v.deviceId().equals(device)) {

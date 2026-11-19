@@ -143,6 +143,7 @@ export class Desktop {
   private openTransportPage: OpenTransportPage | null = null;
   /** What the operating system's firewall says about connections to GateRook, and asking it again. */
   private readonly incoming = new IncomingConnections({
+    directIncoming: () => this.peerTransport?.hasDirectIncoming() ?? false,
     platform: process.platform, execPath: process.execPath, packaged: app.isPackaged,
     openPage: () => this.openTransportPage, openExternal: (url) => shell.openExternal(url), log: (line) => this.log(line),
   });
@@ -352,7 +353,10 @@ export class Desktop {
     this.updates.schedule();
     this.openTransportPage = transportPages({ preload: this.layout.transportPreload, script: this.layout.transportScript,
       dev: this.layout.dev, log: this.log });
-    this.peerTransport = new PeerTransportPump({ openPage: this.openTransportPage, log: this.log });
+    this.peerTransport = new PeerTransportPump({ openPage: this.openTransportPage, log: this.log, incomingChanged: () => {
+      this.incoming.invalidate();
+      this.send(IPC.incomingChanged, null);
+    } });
 
     this.supervisor.onState((state) => this.onCoreState(state));
     this.supervisor.onReady((core) => this.onCoreReady(core));
@@ -432,6 +436,19 @@ export class Desktop {
       case 'notify.desktop':
         this.notifications?.onNotice(e.data);
         break;
+      case 'notify.resolved':
+        this.notifications?.resolved(data['id']);
+        break;
+      case 'team.inbox':
+      case 'team.window-request': {
+        // The main window may be closed to the tray. Reading the inbox also reconciles its desktop notice.
+        const core = this.supervisor.endpoint();
+        if (core && !core.locked && !this.window?.win.isFocused()) {
+          void callCore(core, 'GET', e.type === 'team.window-request' ? '/api/teams/inbox?fresh=true' : '/api/teams/inbox')
+            .catch((err: Error) => this.log(`team inbox: ${err.message}`));
+        }
+        break;
+      }
       case 'approval.resolved':
         this.notifications?.resolved(data['id']);
         void this.refreshCounters();

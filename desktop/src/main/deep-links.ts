@@ -6,6 +6,7 @@
 export const SCHEME = 'gaterook';
 
 const ROUTES: readonly RegExp[] = [
+  /^teams$/,
   /^approvals\/ap_[a-z0-9]{12}$/,
   /^activity\/events\/[0-9]{1,18}$/,
   /^connection-import\/ci_[a-z0-9]{12}$/,

@@ -54,7 +54,8 @@ public final class EndpointDtos {
    */
   public record Summary(String slug, String description, String url, String env, String access, String status,
       ToolCounts tools, ConnectionCounts connections, Map<String, Integer> health, long approvalsWaiting,
-      List<String> clients, TokenCounts tokens, boolean published, Risk risk, String blockedReason, long version) {}
+      List<String> clients, TokenCounts tokens, boolean published, Risk risk, String blockedReason, long version,
+      boolean holdsShared) {}
 
   private EndpointDtos() {}
 
@@ -68,7 +69,7 @@ public final class EndpointDtos {
             s.tools().forward()),
         new ConnectionCounts(s.connections(), byEnv), s.health(), approvalsWaiting, clients,
         new TokenCounts(s.tokensActive(), s.tokensExpiringSoon()), s.published(), risk(s.risk()), s.blockedReason(),
-        s.version());
+        s.version(), s.holdsShared());
   }
 
   public static Risk risk(RiskAnalyzer.Report r) {

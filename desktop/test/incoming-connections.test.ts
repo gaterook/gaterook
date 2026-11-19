@@ -23,6 +23,7 @@ const listed = (verdict: string | null): string => [
 function mac(state: number, verdict: string | null, allowSigned = true): { run: Run; calls: string[] } {
   const calls: string[] = [];
   const run: Run = (file, args) => {
+    if (file === '/usr/bin/codesign') return Promise.reject(new Error('unsigned helper'));
     assert.equal(file, SOCKETFILTERFW);
     calls.push(args.join(' '));
     switch (args[0]) {
@@ -96,6 +97,21 @@ describe('what the system says about incoming connections', () => {
 });
 
 describe('Allow incoming connections', () => {
+  it('treats a direct incoming session or a permitted signed helper as reachable', async () => {
+    const firewall = mac(1, null);
+    const run: Run = (file, args) => {
+      if (file !== '/usr/bin/codesign') return firewall.run(file, args);
+      assert.match(args[2] ?? '', /^=anchor apple generic/);
+      return Promise.resolve('');
+    };
+    assert.equal(await macIncoming(run, HELPER, false), 'allowed');
+    const incoming = new IncomingConnections({ platform: 'darwin', execPath: EXEC, packaged: false,
+      run: mac(1, 'Block').run, directIncoming: () => true, openPage: () => null,
+      openExternal: () => { throw new Error('unexpected firewall settings'); } });
+    assert.equal((await incoming.status()).state, 'allowed');
+    assert.equal((await incoming.allow()).asked, false);
+  });
+
   it('lets the system ask again when it has no answer on record', async () => {
     const m = mac(1, null);
     const p = pages((events) => events.ready());

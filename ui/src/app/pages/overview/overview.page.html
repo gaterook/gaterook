@@ -419,7 +419,7 @@
                     >{{ ep.connections.total }} services ·
                     {{ appCount(ep) ?? 'Unknown' }} apps</span
                   ><span class="gw-choice-card__meta" [id]="'ov-endpoint-meta-' + i"
-                    ><span [class]="'gw-env gw-env--sm gw-env--' + ep.env">{{ ep.env }}</span> ·
+                    >@if (ep.holdsShared) {<span class="gw-badge gw-badge--info gw-badge--sm">Shared with you</span> }<span [class]="'gw-env gw-env--sm gw-env--' + ep.env">{{ ep.env }}</span> ·
                     {{
                       ep.blockedReason
                         ? 'Access blocked'

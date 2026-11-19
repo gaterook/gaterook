@@ -50,6 +50,7 @@ export class DesktopNoticeToasts {
     if (this.started) return;
     this.started = true;
     this.events.on('notify.desktop', (n) => void this.onNotice(n));
+    this.events.on('notify.resolved', (e) => this.drop(e.id));
     this.events.on('approval.resolved', (e) => this.drop(e.id));
   }
 
@@ -71,13 +72,14 @@ export class DesktopNoticeToasts {
         this.show(n.id, { ...text, tone: 'warning', icon: 'hourglass', actions: [{ label: 'Review', onClick: () => this.open(url) }] });
         return;
       }
+      case 'team':
       case 'summary':
         this.show(n.id, {
           title: n.title,
           body: n.body ?? null,
           tone: 'warning',
           icon: 'hourglass',
-          actions: [{ label: 'Review', onClick: () => this.open('/approvals') }],
+          actions: [{ label: 'Review', onClick: () => this.open(n.kind === 'team' ? '/teams' : '/approvals') }],
         });
         return;
       case 'test':

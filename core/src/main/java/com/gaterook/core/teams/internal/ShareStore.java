@@ -258,6 +258,9 @@ public class ShareStore {
     f.put("leaseUntil", g.leaseUntil() == null ? null : g.leaseUntil().getEpochSecond());
     f.put("leaseSeq", g.leaseSeq());
     f.put("connectionId", g.connectionId());
+    if (g.receivedEndpointId() != null) {
+      f.put("receivedEndpointId", g.receivedEndpointId());
+    }
     f.put("createdAt", g.createdAt().getEpochSecond());
     f.put("revokedAt", g.revokedAt() == null ? null : g.revokedAt().getEpochSecond());
     // Signed only when set, so grants signed before the column existed still verify.

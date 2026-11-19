@@ -249,7 +249,7 @@ public class RemoteSessions implements DisposableBean {
 
   // ── Internals ──────────────────────────────────────────────────────────────────────────────────────────────
 
-  private TeamGrantEntity usable(String grantId) {
+  TeamGrantEntity usable(String grantId) {
     return grants.usable(grantId).orElseThrow(() -> {
       if (!accounts.active()) {
         return new PeerUnavailable("signed-out", "Sign in to GateRook Teams to use what teammates share with you.");
@@ -522,7 +522,7 @@ public class RemoteSessions implements DisposableBean {
   }
 
   /** Fetches the catalog of {@code grant} again, off the caller's thread, one fetch at a time per grant. */
-  private void refreshSoon(TeamGrantEntity grant) {
+  void refreshSoon(TeamGrantEntity grant) {
     if (!refreshing.add(grant.id())) {
       return;
     }

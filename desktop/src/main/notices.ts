@@ -13,7 +13,7 @@ export interface NoticeAction {
 }
 
 export interface DesktopNotice {
-  readonly kind: 'request' | 'summary' | 'test';
+  readonly kind: 'request' | 'summary' | 'team' | 'test';
   readonly id: string;
   readonly group: string | null;
   readonly prod: boolean;
@@ -43,7 +43,7 @@ export function parseNotice(data: unknown): DesktopNotice | null {
   if (typeof data !== 'object' || data === null) return null;
   const d = data as Record<string, unknown>;
   const kind = d['kind'];
-  if (kind !== 'request' && kind !== 'summary' && kind !== 'test') return null;
+  if (kind !== 'request' && kind !== 'summary' && kind !== 'test' && kind !== 'team') return null;
   const id = text(d['id'], 64);
   const title = text(d['title'], 256);
   if (!id || !title || !/^[A-Za-z0-9_.-]+$/.test(id)) return null;

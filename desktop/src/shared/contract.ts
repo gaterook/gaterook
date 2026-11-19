@@ -144,6 +144,7 @@ export const IPC = {
   openTeamSignIn: 'gw:open-team-sign-in',
   teamAction: 'gw:team-action',
   incomingConnections: 'gw:incoming-connections',
+  incomingChanged: 'gw:incoming-changed',
   allowIncomingConnections: 'gw:allow-incoming-connections',
   openClientConfig: 'gw:open-client-config',
   reveal: 'gw:reveal',

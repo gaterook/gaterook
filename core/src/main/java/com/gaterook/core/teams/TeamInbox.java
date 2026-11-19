@@ -1,11 +1,15 @@
 package com.gaterook.core.teams;
 
+import com.gaterook.core.platform.DesktopActionNotice;
 import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.teams.internal.TeamSessionChanged;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -13,6 +17,8 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
 /**
@@ -64,7 +70,7 @@ public class TeamInbox {
   private record Kept(String device, Instant at, Inbox inbox) {}
 
   /** A reading under way: when it started, and its answer once it has one. */
-  private record Reading(Instant startedAt, CompletableFuture<Inbox> answer) {}
+  private record Reading(long generation, String device, Instant startedAt, CompletableFuture<Inbox> answer) {}
 
   /** How long a request waits for a reading another request started before it answers with what it has. */
   private static final Duration SHARED_WAIT = Duration.ofSeconds(20);
@@ -75,11 +81,15 @@ public class TeamInbox {
   private final Proxies proxies;
   private final ReceivedShares received;
   private final Clock clock;
+  private final ApplicationEventPublisher events;
+  private final Set<String> announced = new HashSet<>();
+  private volatile long sessionGeneration;
   private volatile Kept kept;
   private final AtomicReference<Reading> reading = new AtomicReference<>();
 
   public TeamInbox(Teams teams, Shares shares, Organizations orgs, Proxies proxies, ReceivedShares received,
-      Clock clock) {
+      Clock clock, ApplicationEventPublisher events) {
+    this.events = events;
     this.teams = teams;
     this.shares = shares;
     this.orgs = orgs;
@@ -102,6 +112,7 @@ public class TeamInbox {
    * request that wants a fresh answer takes one that started after it asked.
    */
   public Inbox inbox(boolean fresh) {
+    long generation = sessionGeneration;
     Teams.Status status = teams.status();
     String state = status.account() == null ? "" : status.account().state();
     if ((!state.equals("signed-in") && !state.equals("revalidation-failed")) || status.device() == null) {
@@ -116,12 +127,18 @@ public class TeamInbox {
           : clock.instant().isBefore(k.at().plus(KEPT)))) {
         return k.inbox();
       }
-      Reading mine = new Reading(clock.instant(), new CompletableFuture<>());
+      Reading mine = new Reading(generation, device, clock.instant(), new CompletableFuture<>());
       Reading running = reading.compareAndExchange(null, mine);
       if (running == null) {
         try {
           Inbox inbox = read();
-          kept = new Kept(device, mine.startedAt(), inbox);
+          synchronized (this) {
+            if (sessionGeneration != generation) inbox = EMPTY;
+            else {
+              kept = new Kept(device, mine.startedAt(), inbox);
+              announce(inbox);
+            }
+          }
           mine.answer().complete(inbox);
           return inbox;
         } catch (RuntimeException e) {
@@ -133,7 +150,8 @@ public class TeamInbox {
       }
       try {
         Inbox theirs = running.answer().get(SHARED_WAIT.toMillis(), TimeUnit.MILLISECONDS);
-        if (!fresh || !running.startedAt().isBefore(asked)) {
+        if (running.generation() == generation && sessionGeneration == generation && device.equals(running.device())
+            && (!fresh || !running.startedAt().isBefore(asked))) {
           return theirs;
         }
       } catch (InterruptedException e) {
@@ -148,6 +166,37 @@ public class TeamInbox {
     Inbox last = k != null && k.device().equals(device) ? k.inbox() : EMPTY;
     return new Inbox(last.requests(), last.windows(), last.offers(), last.invitations(), last.joins(),
         last.proxies(), last.proposals(), last.count(), false);
+  }
+
+  @EventListener
+  synchronized void sessionChanged(TeamSessionChanged change) {
+    kept = null;
+    if (!announced.isEmpty()) dismissNotice();
+    announced.clear();
+    sessionGeneration++;
+  }
+
+  private void announce(Inbox inbox) {
+    Set<String> pending = new HashSet<>();
+    inbox.requests().stream().filter(r -> r.problem() == null).forEach(r -> pending.add("request/" + r.id()));
+    inbox.offers().stream().filter(o -> o.problem() == null).forEach(o -> pending.add("offer/" + o.invitation()));
+    inbox.windows().forEach(w -> pending.add("window/" + w.grant() + "/" + w.at()));
+    inbox.joins().stream().filter(j -> j.problem() == null).forEach(j -> pending.add("join/" + j.id()));
+    inbox.invitations().forEach(i -> pending.add("invite/" + i.id()));
+    inbox.proxies().forEach(p -> pending.add("proxy/" + p.org() + "/" + p.team() + "/" + p.until()));
+    inbox.proposals().forEach(p -> pending.add("proposal/" + p.id()));
+    boolean newItems = !announced.containsAll(pending);
+    if (pending.isEmpty() && inbox.complete() && !announced.isEmpty()) dismissNotice();
+    if (inbox.complete()) announced.clear();
+    announced.addAll(pending);
+    if (newItems) {
+      events.publishEvent(new DesktopActionNotice("teams-inbox", "Teams needs your review",
+          "Open Waiting for you to review pending invitations and requests.", "/teams"));
+    }
+  }
+
+  private void dismissNotice() {
+    events.publishEvent(new DesktopActionNotice("teams-inbox", null, null, "/teams"));
   }
 
   private Inbox read() {

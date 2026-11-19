@@ -967,8 +967,9 @@ public class Shares {
       throw new ProtocolException("malformed", "The request has no device certificate");
     }
     DeviceCertificates.Certificate certificate = DeviceCertificates.Certificate.fromJson(r.get("certificate"));
-    DeviceCertificates.Expectation expected = new DeviceCertificates.Expectation(Cic.Purpose.ACCEPT, requestId,
-        ACCEPT_MAX_AGE);
+    boolean enrolled = Cic.parse(certificate.cic()).purpose() == Cic.Purpose.ENROLL;
+    DeviceCertificates.Expectation expected = enrolled ? DeviceCertificates.Expectation.of(Cic.Purpose.ENROLL)
+        : new DeviceCertificates.Expectation(Cic.Purpose.ACCEPT, requestId, ACCEPT_MAX_AGE);
     TeamPins.Pinned pinned = pin ? pins.verify(certificate, expected) : pins.check(certificate, expected);
     Statements.Statement request = Statements.verify(r.path("request").asString(""),
         Statements.Type.ACCESS_REQUEST, device -> device.equals(pinned.deviceId()) ? pinned.key() : null,
@@ -977,6 +978,13 @@ public class Shares {
     if (!s.id().equals(p.path("share").asString("")) || !requestId.equals(p.path("request").asString(""))
         || !s.orgId().equals(request.org())) {
       throw new ProtocolException("wrong-context", "The request names another share");
+    }
+    if (enrolled && (!certificate.hash().equals(p.path("certificate").asString(""))
+        || !pinned.deviceId().equals(p.path("device").asString(""))
+        || !pinned.identity().accountKey().equals(p.path("account").asString(""))
+        || !java.util.Objects.equals(s.teamId(), request.team())
+        || request.issuedAt().isBefore(clock.instant().minus(ACCEPT_MAX_AGE)))) {
+      throw new ProtocolException("wrong-request", "The signed request does not match the enrolled recipient or is too old");
     }
     String address = Addresses.normalize(p.path("address").asString(""));
     String own = accounts.current().map(TeamAccounts.Account::organization).orElse(null);

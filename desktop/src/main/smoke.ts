@@ -255,7 +255,7 @@ async function hardening(host: SmokeHost): Promise<void> {
       && page['Buffer'] === 'undefined' && page['ipc'] === 'undefined', page);
   expect('window.gwDesktop is the contract and nothing else', JSON.stringify(page['keys']) === JSON.stringify([
     'allowIncomingConnections', 'applyGeneral', 'checkForUpdates', 'chooseDatabaseFile', 'chooseEndpointShare', 'choosePrivateKeyFile', 'chooseRepository', 'chooseVaultTokenFile', 'createEndpointShare', 'createFullBackup', 'discardEndpointShare',
-    'findFreePort', 'importEndpointShare', 'incomingConnections', 'installUpdate', 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onUpdateState', 'openAiPrompt', 'openClientConfig', 'openExternal', 'openFile', 'openMcpSignIn',
+    'findFreePort', 'importEndpointShare', 'incomingConnections', 'installUpdate', 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onIncomingChanged', 'onUpdateState', 'openAiPrompt', 'openClientConfig', 'openExternal', 'openFile', 'openMcpSignIn',
     'openMcpb', 'openTeamSignIn', 'platform', 'previewEndpointShare', 'quit', 'resetApplication', 'restartCore', 'restoreFullBackup', 'revealInFolder', 'saveFile', 'setNativeTheme', 'signInToGoogle', 'teamAction', 'unlock',
     'usePort', 'windowsStore']), page['keys']);
   expect('a script injected into the DOM is refused (Trusted Types)', /TypeError/.test(String(page['inject'])), page['inject']);

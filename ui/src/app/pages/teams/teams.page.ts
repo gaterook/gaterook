@@ -134,22 +134,22 @@ function rememberJoins(account: string, joins: readonly PendingJoin[]): void {
 }
 
 /**
- * The recovery code in what the core answered to an action, when the desktop passed the answer on: 26 letters and
- * digits in groups; or null.
+ * The recovery code in what the core answered to an action, when the desktop passed the answer on: base32 characters in five groups, or a legacy code; or null.
  */
 export function recoveryCodeIn(answer: unknown): string | null {
   const code = typeof answer === 'object' && answer !== null ? (answer as Record<string, unknown>)['recoveryCode'] : null;
   return typeof code === 'string' && looksLikeRecoveryCode(code) ? code.trim() : null;
 }
 
-/** Whether `typed` has the form of a recovery code: 26 letters and digits of its alphabet, spaces and dashes anywhere. */
+/** Whether `typed` has the form of a recovery code: 40 or 26 characters of its alphabet, spaces and dashes anywhere. */
 export function looksLikeRecoveryCode(typed: string): boolean {
-  return /^[A-Za-z2-7]{26}$/.test(typed.replace(/[\s-]/g, ''));
+  return /^(?:[A-Za-z2-7]{40}|[A-Za-z2-7]{26})$/.test(typed.replace(/[\s-]/g, ''));
 }
 
-/** A recovery code as GateRook writes it: capitals, in groups of five. */
+/** The format of the code that was issued, including earlier 26-character codes. */
 export function writtenRecoveryCode(typed: string): string {
-  return (typed.replace(/[\s-]/g, '').toUpperCase().match(/.{1,5}/g) ?? []).join(' ');
+  const chars = typed.replace(/[\s-]/g, '').toUpperCase();
+  return (chars.match(chars.length === 40 ? /.{1,8}/g : /.{1,5}/g) ?? []).join(' ');
 }
 
 /**
@@ -158,7 +158,7 @@ export function writtenRecoveryCode(typed: string): string {
  */
 export function groupsToCheck(code: string, random: () => number = Math.random): { readonly n: number; readonly group: string }[] {
   const all = writtenRecoveryCode(code).split(' ').map((group, i) => ({ n: i + 1, group }));
-  const full = all.filter((g) => g.group.length === 5);
+  const full = all.filter((g) => g.group.length > 1);
   const pool = full.length >= 3 ? full : all;
   const left = [...pool];
   const picked: typeof pool = [];
@@ -354,6 +354,10 @@ function outsideCompany(o: Org, address: string): boolean {
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page' },
   templateUrl: './teams.page.html',
+  styles: [`
+    .recovery-groups { display: flex; flex-wrap: wrap; gap: var(--gw-space-3, .75rem); grid-column: 1 / -1; }
+    .recovery-group { display: grid; gap: .25rem; }
+  `],
 })
 export class TeamsPage {
   /** Query parameter `org`: the company or group open on the People tab. */
@@ -1066,6 +1070,7 @@ export class TeamsPage {
       const inbox = this.teams.inbox();
       untracked(() => {
         if (!inbox || !this.loaded() || inbox === this.inboxAtLoad) return;
+        void this.readIncoming();
         void this.reloadShares().catch(() => undefined);
         void this.reloadOrgs().catch(() => undefined);
       });
@@ -1086,7 +1091,9 @@ export class TeamsPage {
         void this.afterConfirmation(ended);
       });
     });
-    inject(DestroyRef).onDestroy(() => this.stopIncomingWatch());
+    const destroy = inject(DestroyRef);
+    destroy.onDestroy(this.desktop.onIncomingChanged(() => void this.readIncoming()));
+    destroy.onDestroy(() => this.stopIncomingWatch());
     effect(() => {
       const id = this.org();
       const list = this.myOrgs();
@@ -1782,16 +1789,20 @@ export class TeamsPage {
   // ── Shared with me ───────────────────────────────────────────────────────────────────────────────────────────
 
   /**
-   * Accepts an offer: the person confirms who they are in the browser, then this computer asks the host. Nothing is
-   * given by it: the host still approves.
+   * Sends the invitation signed by this device and shows the request while the host decides.
    */
   protected async accept(o: ShareOffer): Promise<void> {
-    if (this.busy() || this.teams.confirmation()) return;
+    if (!this.canConfirm() || this.busy() || this.teams.confirmation()) return;
     this.busy.set('offer');
     this.problem.set(null);
     try {
       const flow = await this.api.acceptOffer(o);
-      await this.teams.confirmInBrowser(flow, { title: o.title, host: this.hostOf(o) });
+      const about = { title: o.title, host: this.hostOf(o) };
+      if (flow.state === 'confirmed') {
+        await this.afterConfirmation({ ...flow, message: null, about });
+      } else {
+        await this.teams.confirmInBrowser(flow, about);
+      }
     } catch (e) {
       this.problem.set(text(e));
     } finally {
@@ -2002,12 +2013,16 @@ export class TeamsPage {
 
   // ── Incoming connections ─────────────────────────────────────────────────────────────────────────────────────
 
+  private incomingRead = 0;
+
   private async readIncoming(): Promise<void> {
+    const read = ++this.incomingRead;
     try {
-      this.incoming.set(await this.desktop.incomingConnections());
+      const now = await this.desktop.incomingConnections();
+      if (read === this.incomingRead) this.incoming.set(now);
     } catch {
       // A desktop that doesn't say: the page shows nothing about it.
-      this.incoming.set(null);
+      if (read === this.incomingRead) this.incoming.set(null);
     }
   }
 
@@ -3046,7 +3061,7 @@ export class TeamsPage {
 
   /** What is wrong with the code typed into Recover admin access, before anything is asked of the core. */
   protected readonly recoverError = computed(() => (looksLikeRecoveryCode(this.recoverCode()) ? null
-    : 'A recovery code has 26 letters and digits, written in groups of five. Check each group against your note.'));
+    : 'Enter all five groups, or the complete 26-character code from an earlier version.'));
 
   /** Recovers admin access with the recovery code: this computer becomes one that signs for the person. */
   protected async recover(event: Event): Promise<void> {

@@ -177,6 +177,16 @@ describe('main\'s peer transport pump', () => {
     assert.deepEqual(got.slice(3).map((m) => Buffer.from(String(m['data']), 'base64').toString()),
       Array.from({ length: 100 }, (_, i) => `frame ${i}`));
 
+    assert.equal(pump.hasDirectIncoming(), false, 'an outgoing channel does not count');
+    core.command({ ...open('ps_incoming'), role: 'responder' });
+    await waitFor('incoming command', () => pump.sessionCount() === 2);
+    page.report({ t: 'open', session: 'ps_incoming', localDtls: PRINT_A, remoteDtls: PRINT_B, relayed: true });
+    assert.equal(pump.hasDirectIncoming(), false);
+    page.report({ t: 'open', session: 'ps_incoming', localDtls: PRINT_A, remoteDtls: PRINT_B, relayed: false });
+    assert.equal(pump.hasDirectIncoming(), true);
+    page.report({ t: 'closed', session: 'ps_incoming', reason: 'closed' });
+    assert.equal(pump.hasDirectIncoming(), false);
+
     // The core closes the session: the page is told, and goes once nothing needs it.
     core.command({ t: 'close', session: 'ps_one', reason: 'done' });
     await waitFor('the close', () => pages.last().sent.at(-1)?.t === 'close');

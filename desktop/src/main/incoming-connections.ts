@@ -83,7 +83,16 @@ export async function macIncoming(run: Run, helper: string | null, signed: boole
     const listed = macListed(await run(SOCKETFILTERFW, ['--listapps']), helper);
     if (listed) return listed === 'allow' ? 'allowed' : 'blocked';
     // Not listed: macOS lets downloaded signed software through by itself when that option is on.
-    if (signed && /downloaded signed software ENABLED/i.test(await run(SOCKETFILTERFW, ['--getallowsigned']))) return 'allowed';
+    if (/downloaded signed software ENABLED/i.test(await run(SOCKETFILTERFW, ['--getallowsigned']))) {
+      if (signed) return 'allowed';
+      // A development bundle may carry a Developer ID-signed networking helper.
+      try {
+        await run('/usr/bin/codesign', ['--verify', '-R', '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists', helper]);
+        return 'allowed';
+      } catch {
+        // An unsigned or ad-hoc helper still needs an explicit rule.
+      }
+    }
     return 'not-asked';
   } catch {
     return 'unknown';
@@ -96,6 +105,7 @@ export interface IncomingOptions {
   readonly execPath: string;
   /** A packaged app: on macOS, signed. */
   readonly packaged: boolean;
+  readonly directIncoming?: () => boolean;
   readonly run?: Run;
   /** Makes a transport page; null before the app is ready. */
   readonly openPage: () => OpenTransportPage | null;
@@ -120,6 +130,10 @@ export class IncomingConnections {
     this.o = options;
   }
 
+  invalidate(): void {
+    this.kept = null;
+  }
+
   /** What the system says now; asked again at most once a second. */
   status(): Promise<IncomingStatus> {
     const now = Date.now();
@@ -131,7 +145,8 @@ export class IncomingConnections {
     if (this.o.platform === 'darwin') {
       const helper = macHelperApp(realPath(this.o.execPath));
       const program = helper ? /([^/]+)\.app$/.exec(helper)?.[1] : undefined;
-      return { state: await macIncoming(this.o.run ?? runFile, helper, this.o.packaged), system: 'macos',
+      const state = this.o.directIncoming?.() ? 'allowed' : await macIncoming(this.o.run ?? runFile, helper, this.o.packaged);
+      return { state, system: 'macos',
         ...(program ? { program } : {}) };
     }
     // Windows asks in its own window the first time and says nothing afterwards that a program may read without
@@ -150,6 +165,7 @@ export class IncomingConnections {
 
   private async ask(): Promise<IncomingAnswer> {
     const before = await this.read();
+    if (before.state === 'allowed') return { ...before, asked: false, settings: false };
     if (before.state === 'blocked' && before.system === 'macos') {
       // macOS asks once per program: after a refusal only its settings change the answer.
       await this.o.openExternal(MAC_FIREWALL_SETTINGS);

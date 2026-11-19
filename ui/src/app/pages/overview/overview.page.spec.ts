@@ -398,6 +398,16 @@ describe('Overview connection map', () => {
     expect(text(app(el, 'claude-desktop'))).toContain('Connected');
   });
 
+  it('marks received endpoints when the share arrives while Overview is open', async () => {
+    const { fixture, el } = await render();
+    savedEndpoints.push({ ...endpoint('grshare-default'), holdsShared: true }, endpoint('grshare-local'));
+    events.emit('team.received', {});
+    await sleep(1_050);
+    await settle(fixture);
+    expect(text(endpointCard(el, 'grshare-default'))).toContain('Shared with you');
+    expect(text(endpointCard(el, 'grshare-local'))).not.toContain('Shared with you');
+  });
+
   it('toggles an endpoint from its card without selecting it or changing connections', async () => {
     const { fixture, el } = await render();
     const card = el.querySelector('[data-map-endpoint="stage-readonly"]')!.parentElement!;

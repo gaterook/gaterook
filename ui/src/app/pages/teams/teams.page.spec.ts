@@ -203,7 +203,7 @@ let world: {
   policy: OrgPolicy; policiesSet: OrgPolicy[];
 };
 let desktop: { teamActionResult?: (a: TeamAction) => Promise<TeamActionResult>; confirmsTeamActions: boolean; openTeamSignIn: (id: string) => Promise<void>;
-  incomingConnections: () => Promise<IncomingConnections | null>; allowIncomingConnections: () => Promise<IncomingAnswer> };
+  onIncomingChanged: (cb: () => void) => () => void; incomingConnections: () => Promise<IncomingConnections | null>; allowIncomingConnections: () => Promise<IncomingAnswer> };
 /** What the desktop answers once the person saw its prompt: the action ran (with the core's answer), or they said no. */
 let confirm: (a: TeamAction) => Promise<TeamActionResult>;
 const DONE: TeamActionResult = { done: true, answer: null };
@@ -246,6 +246,7 @@ function configure(): void {
     confirmsTeamActions: true,
     teamActionResult: (a) => (actions.push(a), confirm(a)),
     openTeamSignIn: (id) => (calls.push(`open ${id}`), Promise.resolve()),
+    onIncomingChanged: () => () => {},
     incomingConnections: () => Promise.resolve(world.incoming),
     allowIncomingConnections: () => (calls.push('allow incoming'), world.allow()),
   };
@@ -1141,8 +1142,23 @@ describe('what a teammate shares with the person', () => {
     expect(waiting.textContent).toContain('They are asked before each use.');
     const hint = button(el, 'Accept').getAttribute('aria-describedby')!;
     expect(el.querySelector('#' + hint)?.textContent)
-      .toContain('Accept opens your browser so Google can verify your identity for this request.');
+      .toContain('Accept sends a request from your signed-in account to the person who shared this endpoint.');
     expect(Array.from(waiting.querySelectorAll('.gw-btn--primary')).map((b) => b.textContent?.trim().split(/\s+/)[0])).toEqual(['Accept']);
+  });
+
+  it('accepts with the signed-in device and shows the pending request immediately', async () => {
+    world.inbox = inbox({ offers: [OFFER], count: 1 });
+    const el = await render();
+    const accept = vi.spyOn(TestBed.inject(TeamsApi), 'acceptOffer').mockImplementation(async () => {
+      world.inbox = inbox();
+      world.received = [receivedShare({ id: 'req_abc123def456', grant: null, state: 'waiting', expiresAt: null })];
+      return { id: 'req_abc123def456', state: 'confirmed', provider: 'google', message: null, email: null, kind: 'confirm' };
+    });
+    button(el, 'Accept').click();
+    await settle();
+    expect(accept).toHaveBeenCalledOnce();
+    expect(calls.some((c) => c.startsWith('open '))).toBe(false);
+    expect(el.querySelector('#received article')?.textContent).toContain('Waiting for priya@acme.example');
   });
 
   it('accepting names what was shown, confirms in the browser, then waits for the host under Shared with me', async () => {
@@ -1684,6 +1700,18 @@ describe('incoming connections', () => {
     expect(el.querySelector('#tm-direct-title')).toBeNull();
   });
 
+  it('hides the banner as soon as a direct incoming session opens on the Mac', async () => {
+    world.incoming = { state: 'not-asked', system: 'macos' };
+    let changed = () => {};
+    desktop.onIncomingChanged = (cb) => { changed = cb; return () => {}; };
+    const el = await render();
+    expect(el.querySelector('#tm-incoming')).not.toBeNull();
+    world.incoming = { state: 'allowed', system: 'macos' };
+    changed();
+    await settle();
+    expect(el.querySelector('#tm-incoming')).toBeNull();
+  });
+
   it('offers to let the system ask again, says what happened, and goes once the person allowed it', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
@@ -2158,10 +2186,11 @@ describe('organizations as signed histories', () => {
   });
 
   it('creating a recovery code shows it once after the prompt, then asks three of its groups back', async () => {
+    const newCode = 'ABCDEFGH IJKLMNOP QRSTUVWX YZ234567 BCDEFGHI';
     world.orgs = [org({ key: key({ recovery: false }) })];
     confirm = () => {
       world.orgs = [org()];
-      return Promise.resolve({ done: true, answer: { org: { id: ACME }, recoveryCode: CODE } });
+      return Promise.resolve({ done: true, answer: { org: { id: ACME }, recoveryCode: newCode } });
     };
     const el = await render();
     const card = el.querySelector('#company-key') as HTMLElement;
@@ -2172,7 +2201,9 @@ describe('organizations as signed histories', () => {
     const shown = el.querySelector<HTMLDialogElement>('#tm-recovery')!;
     expect(shown.open).toBe(true);
     expect(shown.querySelector('#tm-recovery-title')?.textContent).toBe('Write down the recovery code');
-    expect(shown.querySelector('#tm-recovery-value')?.textContent).toBe(CODE);
+    expect(Array.from(shown.querySelectorAll('#tm-recovery-value code'), (e) => e.textContent).join(' ')).toBe(newCode);
+    expect(Array.from(shown.querySelectorAll('.recovery-group > span'), (e) => e.textContent)).toEqual(
+      ['Group 1', 'Group 2', 'Group 3', 'Group 4', 'Group 5']);
     // The code can't be shown again: the view has no close button.
     expect(shown.querySelector('.gw-dialog__close')).toBeNull();
 
@@ -2181,10 +2212,11 @@ describe('organizations as signed histories', () => {
     const check = el.querySelector<HTMLDialogElement>('#tm-recovery-check')!;
     expect(shown.open).toBe(false);
     expect(check.open).toBe(true);
-    const groups = CODE.split(' ');
+    const groups = newCode.split(' ');
     const fields = Array.from(check.querySelectorAll<HTMLInputElement>('input'));
     const asked = fields.map((f) => Number(f.id.replace('tm-recovery-g', '')));
     expect(asked).toHaveLength(3);
+    expect(fields.map((f) => f.maxLength)).toEqual([8, 8, 8]);
     expect(Array.from(check.querySelectorAll('label')).map((l) => l.textContent)).toEqual(asked.map((n) => `Group ${n}`));
     // One group is wrong; capitals don't matter for the others.
     fields.forEach((f, i) => type(check, `#${f.id}`, i === 0 ? 'XXXXX' : groups[asked[i] - 1].toLowerCase()));
@@ -2220,7 +2252,7 @@ describe('organizations as signed histories', () => {
     button(check, 'Show the code again').click();
     await settle();
     expect([shown.open, check.open]).toEqual([true, false]);
-    expect(shown.querySelector('#tm-recovery-value')?.textContent).toBe(CODE);
+    expect(Array.from(shown.querySelectorAll('#tm-recovery-value code'), (e) => e.textContent).join(' ')).toBe(CODE);
     expect(toasts()).toEqual([]);
     button(shown, 'Skip the check').click();
     await settle();
@@ -3026,7 +3058,7 @@ describe('organizations as signed histories', () => {
     await settle();
     submit(dialog);
     await settle();
-    expect(dialog.querySelector('#tm-recover-err')?.textContent).toContain('A recovery code has 26 letters and digits, written in groups of five.');
+    expect(dialog.querySelector('#tm-recover-err')?.textContent).toContain('Enter all five groups, or the complete 26-character code from an earlier version.');
     expect(actions).toEqual([]);
     // Capitals, spaces and dashes don't matter.
     type(dialog, '#tm-recover-code', 'aaaqe-ayeau daoca jbifq ydiob4');
@@ -3148,7 +3180,7 @@ describe('organizations as signed histories', () => {
     const shown = el.querySelector<HTMLDialogElement>('#tm-recovery')!;
     expect(shown.open).toBe(true);
     expect(shown.querySelector('#tm-recovery-label')?.textContent).toBe('Recovery code of Acme');
-    expect(shown.querySelector('#tm-recovery-value')?.textContent).toBe(CODE);
+    expect(Array.from(shown.querySelectorAll('#tm-recovery-value code'), (e) => e.textContent).join(' ')).toBe(CODE);
     expect(el.querySelector('#tm-members-cap')?.textContent).toBe('Members of Acme');
   });
 

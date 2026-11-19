@@ -63,7 +63,7 @@ export interface GatewayEvents {
    * toast (shell/desktop-notice-toasts.ts). Texts are the core's, already masked and cut.
    */
   'notify.desktop': {
-    readonly kind: 'request' | 'summary' | 'test';
+    readonly kind: 'request' | 'summary' | 'team' | 'test';
     readonly id: string;
     readonly env?: Env;
     readonly prod?: boolean;
@@ -74,6 +74,7 @@ export interface GatewayEvents {
     readonly expiresAt?: Iso | null;
     readonly [key: string]: unknown;
   };
+  'notify.resolved': { readonly id: string };
   'notify.link.updated': { readonly id: string; readonly [key: string]: unknown };
   /**
    * "Open in app" from Slack or Telegram (notifications.internal Slack/TelegramChannel): the path to show,

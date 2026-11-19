@@ -837,7 +837,7 @@ export class TeamsApi {
    */
   acceptOffer(o: ShareOffer): Promise<TeamSignIn> {
     return this.api.post<TeamSignIn>(`/api/teams/invitations/${encodeURIComponent(o.invitation)}/acceptance`,
-      { device: o.device, offer: o.offer, certificate: o.certificate });
+      { device: o.device, offer: o.offer, certificate: o.certificate, useSession: true });
   }
 
   declineOffer(invitation: string): Promise<void> {

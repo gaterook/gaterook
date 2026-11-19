@@ -273,7 +273,7 @@
                 <p class="gw-alert__body">{{ o.host }}@if (o.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>} · Its tools run on their computer; this computer gets no credentials. @if (o.approvals === 'recipient') {Calls that change data wait for your own approval here.} @else {Calls that need approval wait for theirs.}@if (o.access === 'ask') { They are asked before each use.}</p>
               }
               <p class="gw-alert__body gw-text-caption">Security code <code class="gw-code">{{ o.securityCode }}</code>. Their GateRook shows the same digits when you ask: compare them if you didn't expect this share.</p>
-              <p class="gw-alert__body gw-text-caption" [id]="'tm-accept-hint-' + o.invitation">Accept opens your browser so {{ providerName(teams.account()?.provider) }} can verify your identity for this request.</p>
+              <p class="gw-alert__body gw-text-caption" [id]="'tm-accept-hint-' + o.invitation">Accept sends a request from your signed-in account to the person who shared this endpoint.</p>
             </div>
             <div class="gw-alert__actions">
               <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="canConfirm() && !busy() && !accepting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? 'tm-accept-hint-' + o.invitation : 'tm-desktop-only'" (click)="accept(o)">Accept<span class="gw-sr-only"> {{ o.title }} from {{ o.host }}</span></button>
@@ -614,7 +614,7 @@
             <div class="gw-empty">
               <span class="gw-empty__icon"><svg lucideIcon="inbox" class="gw-icon gw-icon--lg"></svg></span>
               <h2 class="gw-empty__title" id="tm-received-none-title">Nothing shared with you yet</h2>
-              <p class="gw-empty__text">When a teammate shares an endpoint with {{ teams.account()?.email || 'your address' }}, it waits for you at the top of this page. You accept, they approve, and its tools join one of your endpoints. They run on your teammate's computer: this one never gets their credentials.</p>
+              <p class="gw-empty__text">When a teammate shares an endpoint with {{ teams.account()?.email || 'your address' }}, the invitation appears at the top of this page. After you accept and they approve remote access, a shared endpoint appears in Overview. Its tools run on your teammate's computer.</p>
             </div>
           </section>
         }
@@ -2229,7 +2229,11 @@
         <div class="gw-field">
           <p class="gw-field__label" id="tm-recovery-label">Recovery code of {{ r.name }}</p>
           <div class="gw-copy-field gw-copy-field--secret-once" role="group" aria-labelledby="tm-recovery-label">
-            <code class="gw-copy-field__value" id="tm-recovery-value">{{ r.code }}</code>
+            <div class="recovery-groups" id="tm-recovery-value">
+              @for (group of r.code.split(' '); track $index) {
+                <span class="recovery-group"><code class="gw-code">{{ group }}</code><span class="gw-text-caption gw-fg-secondary">Group {{ $index + 1 }}</span></span>
+              }
+            </div>
             <button class="gw-btn gw-btn--sm gw-copy-field__button" type="button" [gwCopy]="r.code" aria-describedby="tm-recovery-hint" autofocus>
               <span class="gw-copy-field__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg> Copy<span class="gw-sr-only"> recovery code</span></span>
               <span class="gw-copy-field__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg> Copied</span>
@@ -2279,7 +2283,7 @@
                 @let off = recoveryWrong().includes(g.n);
                 <div class="gw-field">
                   <label class="gw-field__label" [for]="'tm-recovery-g' + g.n">Group {{ g.n }}</label>
-                  <input class="gw-input gw-input--mono" [id]="'tm-recovery-g' + g.n" type="text" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false" [attr.autofocus]="i === 0 ? '' : null" [value]="recoveryTyped()[i] ?? ''" [attr.aria-invalid]="off ? 'true' : null" [attr.aria-describedby]="off ? 'tm-recovery-check-error' : null" (input)="typeRecoveryGroup(i, value($event))">
+                  <input class="gw-input gw-input--mono" [id]="'tm-recovery-g' + g.n" type="text" [attr.maxlength]="g.group.length" autocomplete="off" autocapitalize="characters" spellcheck="false" [attr.autofocus]="i === 0 ? '' : null" [value]="recoveryTyped()[i] ?? ''" [attr.aria-invalid]="off ? 'true' : null" [attr.aria-describedby]="off ? 'tm-recovery-check-error' : null" (input)="typeRecoveryGroup(i, value($event))">
                 </div>
               }
             </div>
@@ -2325,7 +2329,7 @@
               </div>
             </div>
             @if (wrong) {<p class="gw-field__error" id="tm-recover-err"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ wrong }}</p>}
-            <p class="gw-field__hint" id="tm-recover-hint">26 letters and digits, written in groups of five. Capitals, spaces and dashes don't matter.</p>
+            <p class="gw-field__hint" id="tm-recover-hint">Enter the groups in order. Spaces, dashes and letter case are optional.</p>
           </div>
           @if (open()?.key; as key) {
             @if (key.threshold > 1) {

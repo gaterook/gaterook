@@ -145,7 +145,7 @@ public class EndpointService {
   public record Summary(String id, String slug, String description, String url, Env env, String access,
       String status, ToolCounts tools, int connections, Map<Env, Integer> connectionsByEnv,
       Map<String, Integer> health, int tokensActive, int tokensExpiringSoon, boolean published,
-      RiskAnalyzer.Report risk, String blockedReason, long version) {}
+      RiskAnalyzer.Report risk, String blockedReason, long version, boolean holdsShared) {}
 
   /** {@code PUT /api/endpoints/{slug}/settings}; a {@code null} field stays as it is. */
   public record SettingsUpdate(String description, String access, String instructions, JsonNode limits,
@@ -1214,7 +1214,7 @@ public class EndpointService {
         s.readOnly() ? "read-only" : "standard", s.enabled() ? "running" : "disabled",
         new ToolCounts(read, approval, off, bypass, forward), s.connections().size(), Map.copyOf(byEnv),
         Map.copyOf(health), active,
-        expiring, s.published(), risks.analyze(s), s.blockedReason(), s.version());
+        expiring, s.published(), risks.analyze(s), s.blockedReason(), s.version(), s.holdsShared());
   }
 
   private EndpointEntity require(String slug) {
