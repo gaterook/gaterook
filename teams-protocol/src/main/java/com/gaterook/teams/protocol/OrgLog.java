@@ -31,7 +31,8 @@ import tools.jackson.databind.node.ObjectNode;
  * when an entry is applied, an operation applies once, and nothing signed before a removal undoes it: an operation
  * that gives an account something (membership, a place in a team, a host designation, an attested computer, a
  * device in the root set) applies only when its {@code base} is at or after the last entry that took something from
- * that account, and a root operation only when its {@code base} is at or after the last change of the root set.
+ * that account, and a root operation only when its {@code base} is at or after the last change of the root set. A
+ * computer that {@code device.remove} took out is attested for nobody again in the organization.
  *
  * <p>{@link #late} is a separate check with the verifier's own clock. It raises an alarm and decides nothing about
  * what the entries mean.
@@ -458,6 +459,15 @@ public final class OrgLog {
             throw refuse(Rule.SIGNER, "An admin or the host ends a host role");
           }
         }
+        case DEVICE_REMOVE -> {
+          Signer s = single();
+          if (s.kind() == Signer.Kind.ROOT_DEVICE) {
+            return;
+          }
+          if (!own(s, op.account().key())) {
+            throw refuse(Rule.SIGNER, "An admin or the member takes a removed computer out");
+          }
+        }
         default -> throw new IllegalStateException("Unknown operation " + op.op());
       }
     }
@@ -493,6 +503,8 @@ public final class OrgLog {
      * {@code account}, a device the log attests for another one doesn't apply.
      */
     private void free(String device, String account) {
+      // A computer that was removed from its account and taken out here signs for nobody again.
+      require(!before.removed(device), "This computer was removed from its account");
       String holder = before.attested(device, at).map(OrgState.Attested::account).orElse(account);
       require(holder.equals(account), "The log names this computer as another account's");
       // One key is one signer: the recovery key is no computer's key.
@@ -759,6 +771,23 @@ public final class OrgLog {
           b.hosts.remove(account);
           b.taken.put(account, entry.seq());
         }
+        case DEVICE_REMOVE -> {
+          String account = op.account().key();
+          String device = p.get("device").stringValue();
+          require(before.member(account), "Not a member");
+          // An admin's computer leaves the root set by a root.change, which keeps another admin computer.
+          require(!before.roots().containsKey(device), "An admin's computer leaves the root set first");
+          require(before.devices(account, at).containsKey(device), "The log names no such computer of the member");
+          b.removed.add(device);
+          OrgState.HostRole role = b.hosts.get(account);
+          if (role != null && role.device().equals(device)) {
+            // The role was that computer's: it ends with it.
+            b.hosts.remove(account);
+          }
+          // What was signed before for the computer (its host designation, its taking the member's place) doesn't
+          // bring it back.
+          b.taken.put(account, entry.seq());
+        }
         default -> throw new IllegalStateException("Unknown operation " + op.op());
       }
     }
@@ -835,6 +864,7 @@ public final class OrgLog {
           require(before.attested(thumbprint, at).isEmpty(), "The recovery key is no computer's key");
         } else {
           require(before.member(s.account().key()), "An added device's account is a member");
+          require(!before.removed(s.id()), "This computer was removed from its account");
           String holder = before.attested(s.id(), at).map(OrgState.Attested::account).orElse(s.account().key());
           require(holder.equals(s.account().key()), "The log names this computer as another account's");
         }
