@@ -352,7 +352,7 @@ class OrgWideningIT {
       TeamActions.Action signing = action("org-root", org, null, root("sign", null, null, lowering.id()));
       TeamActions.Described prompt = carols.describe(signing);
       assertThat(prompt.text()).isEqualTo("sign a change of “Acme” that another admin proposed: delete the "
-          + "organization");
+          + "company, ending its teams, shares and grants");
       assertThatThrownBy(() -> carols.run(signing, prompt.confirmed())).isInstanceOf(ProblemException.class)
           .hasMessageContaining("otherwise than its signatures say");
       tap.clear();
