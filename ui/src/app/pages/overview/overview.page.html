@@ -432,14 +432,23 @@
                   ></label
                 >
                 <div class="gw-setup-map__network-endpoint-access">
-                  <span class="gw-text-caption gw-fg-secondary">Access</span>
-                  <gw-access-switch
-                    kind="endpoint"
-                    [name]="ep.slug"
-                    [enabled]="ep.status !== 'disabled'"
-                    [blocked]="mutationBlocked() ?? ep.blockedReason"
-                    (changed)="endpointChanged(ep.slug, $event)"
-                  />
+                  <div class="gw-toolbar__start">
+                    <span class="gw-text-caption gw-fg-secondary">Access</span>
+                    <gw-access-switch
+                      kind="endpoint"
+                      [name]="ep.slug"
+                      [enabled]="ep.status !== 'disabled'"
+                      [blocked]="mutationBlocked() ?? ep.blockedReason"
+                      (changed)="endpointChanged(ep.slug, $event)"
+                    />
+                  </div>
+                  <span class="gw-tooltip gw-tooltip--end">
+                    <a class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" routerLink="/teams" [queryParams]="{ share: ep.slug }"
+                      [attr.aria-label]="'Share ' + ep.slug + ' with your team'" [attr.aria-describedby]="'ov-share-tip-' + i">
+                      <svg lucideIcon="share-2" class="gw-icon gw-icon--sm" aria-hidden="true"></svg>
+                    </a>
+                    <span class="gw-tooltip__bubble" role="tooltip" [id]="'ov-share-tip-' + i">Share this endpoint with your team.</span>
+                  </span>
                 </div>
                 @if (problemCount(ep); as count) {
                   <span class="gw-tooltip gw-tooltip--end gw-setup-map__network-health"

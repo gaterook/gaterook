@@ -265,7 +265,7 @@ describe('Endpoints page', () => {
     ]);
     const menu = el.querySelector('#ep-dev-menu')!;
     expect(menu.getAttribute('aria-label')).toBe('Actions for endpoint dev');
-    expect(Array.from(menu.querySelectorAll('[role="menuitem"]')).map(text)).toEqual(['Duplicate', 'Export', 'Disable', 'Delete endpoint']);
+    expect(Array.from(menu.querySelectorAll('[role="menuitem"]')).map(text)).toEqual(['Duplicate', 'Share with team', 'Export', 'Disable', 'Delete endpoint']);
 
     const stage = card(el, 'stage-readonly');
     expect(stage.querySelector('.gw-card__actions .gw-badge')).toBeNull();
@@ -559,6 +559,36 @@ describe('Endpoints page', () => {
     ]);
   });
 
+  it('opens team sharing for the selected card through its keyboard menu', async () => {
+    setup();
+    const { fixture, el } = await render();
+    const router = TestBed.inject(Router);
+    const navigation = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
+    for (const row of rows) {
+      const menu = card(el, row.slug).querySelector<HTMLElement>('[role="menu"]')!;
+      const link = menu.querySelector<HTMLAnchorElement>('a[role="menuitem"]')!;
+      expect(text(link)).toBe('Share with team');
+      expect(link.getAttribute('aria-label')).toBe('Share with team, endpoint ' + row.slug);
+      expect(link.getAttribute('href')).toBe('/teams?share=' + row.slug);
+      expect(link.getAttribute('tabindex')).toBe('-1');
+    }
+    const selected = card(el, 'stage-readonly');
+    const trigger = selected.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!;
+    const link = selected.querySelector<HTMLAnchorElement>('a[role="menuitem"]')!;
+    const down = () => new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true });
+    trigger.focus();
+    trigger.dispatchEvent(down());
+    expect(document.activeElement?.textContent?.trim()).toBe('Duplicate');
+    document.activeElement!.dispatchEvent(down());
+    expect(document.activeElement).toBe(link);
+    link.click();
+    await settle(fixture);
+    expect(navigation).toHaveBeenCalledOnce();
+    expect(navigation.mock.calls[0][0].toString()).toBe('/teams?share=stage-readonly');
+    expect(selected.querySelector<HTMLElement>('[role="menu"]')?.hidden).toBe(true);
+    expect(desktop.createEndpointShare).not.toHaveBeenCalled();
+  });
+
   it('exports the selected endpoint with its freshly loaded connections and excludes secrets by default', async () => {
     setup(undefined, true);
     const connections = wired().slice(0, 2).map((c) => ({ ...c, name: `stage-${c.name}` }));
@@ -695,7 +725,7 @@ describe('Endpoints page', () => {
     const toast = toasts().at(-1)!;
     expect(toast).toMatchObject({ tone: 'neutral', title: 'Endpoint dev disabled', body: 'Claude Desktop and Codex get an error on their next call. Tokens and settings are kept.' });
     // The menu offers Enable now.
-    expect(Array.from(el.querySelectorAll('#ep-dev-menu [role="menuitem"]')).map(text)).toEqual(['Duplicate', 'Export', 'Enable', 'Delete endpoint']);
+    expect(Array.from(el.querySelectorAll('#ep-dev-menu [role="menuitem"]')).map(text)).toEqual(['Duplicate', 'Share with team', 'Export', 'Enable', 'Delete endpoint']);
 
     toast.actions[0].onClick!();
     await settle(fixture);

@@ -1536,12 +1536,12 @@ export class TeamsPage {
         else this.open.set(wanted);
       });
     });
-    effect(() => {
+    effect(onCleanup => {
       const slug = this.share();
-      const ready = this.loaded();
-      untracked(() => {
-        if (slug && ready && this.teams.signedIn()) void this.startShare(slug);
-      });
+      if (!slug || !this.teams.signedIn() || !this.loaded() || !this.myOrgs().length || this.busy() || this.recovery()) return;
+      let current = true;
+      onCleanup(() => current = false);
+      untracked(() => void this.startShare(slug, null, () => current));
     });
   }
 
@@ -2562,14 +2562,24 @@ export class TeamsPage {
    * Opens Share an endpoint, with `slug` chosen when the page was opened for it. The endpoints are read again first:
    * one made since the page loaded (a copy just added) is offered too.
    */
-  protected async startShare(slug: string | null = null, opener?: HTMLElement | null): Promise<void> {
+  protected async startShare(slug: string | null = null, opener?: HTMLElement | null, current = () => true): Promise<void> {
     const account = this.shownAccount();
+    let endpoints = this.endpoints();
     try {
-      this.endpoints.set(await this.endpointsApi.list());
+      endpoints = await this.endpointsApi.list();
     } catch {
-      // The list the page has stands.
+      // Keep the last list read from this core.
     }
-    if (!account || account !== this.shownAccount()) return;
+    if (!current() || !account || account !== this.shownAccount()) return;
+    this.endpoints.set(endpoints);
+    // A company card uses share=1 to open a blank wizard. Endpoint links in Overview name an exact slug, including "1".
+    const requested = slug === '1' && this.company() ? null : slug;
+    const chosen = requested ?? (endpoints.length === 1 ? endpoints[0].slug : '');
+    if (slug) void this.router.navigate([], { relativeTo: this.route, queryParams: { share: null }, queryParamsHandling: 'merge', replaceUrl: true });
+    if (requested && !endpoints.some(e => e.slug === requested)) {
+      this.problem.set('This endpoint is unavailable. Open Endpoints to choose an endpoint to share.');
+      return;
+    }
     const orgs = this.myOrgs();
     this.dialogError.set(null);
     this.shareTried.set(false);
@@ -2584,14 +2594,11 @@ export class TeamsPage {
     this.unresolvedEndpoint.set(false);
     const currentCompany = this.company() || this.open()?.id;
     void this.pickShareOrg(orgs.find(o => o.id === currentCompany)?.id ?? orgs[0]?.id ?? '');
-    const endpoints = this.endpoints();
-    const chosen = endpoints.find((e) => e.slug === slug)?.slug ?? (endpoints.length === 1 ? endpoints[0].slug : '');
     this.shareRows.set([]);
     this.shareEndpoint.set('');
     void this.pickEndpoint(chosen);
     this.shareDialog()?.open(opener);
     afterNextRender(() => this.shareDialog()?.element.querySelector<HTMLElement>('#tm-share-endpoint')?.focus(), { injector: this.injector });
-    if (slug) void this.router.navigate([], { relativeTo: this.route, queryParams: { share: null }, queryParamsHandling: 'merge', replaceUrl: true });
   }
 
   /**

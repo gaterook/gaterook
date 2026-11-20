@@ -408,6 +408,32 @@ describe('Overview connection map', () => {
     expect(text(endpointCard(el, 'grshare-local'))).not.toContain('Shared with you');
   });
 
+  it('gives every endpoint its own keyboard-accessible team sharing link, independent of endpoint selection and access', async () => {
+    savedEndpoints.push({ ...endpoint('received'), holdsShared: true });
+    const { el } = await render();
+    const initialCalls = [...calls];
+    const ids = new Set<string>();
+    for (const ep of savedEndpoints) {
+      const card = endpointCard(el, ep.slug);
+      const links = card.querySelectorAll<HTMLAnchorElement>('a[href*="/teams?share="]');
+      expect(links).toHaveLength(1);
+      const [link] = links;
+      expect(link.getAttribute('href')).toBe('/teams?share=' + ep.slug);
+      expect(link.getAttribute('aria-label')).toBe('Share ' + ep.slug + ' with your team');
+      expect(link.closest('label, button, gw-access-switch')).toBeNull();
+      const tooltip = card.querySelector('#' + link.getAttribute('aria-describedby'));
+      expect(tooltip?.getAttribute('role')).toBe('tooltip');
+      expect(tooltip?.textContent?.trim()).toBe('Share this endpoint with your team.');
+      expect(card.querySelector('gw-access-switch')).not.toBeNull();
+      ids.add(tooltip!.id);
+      link.focus();
+      expect(document.activeElement).toBe(link);
+      expect(selectedEndpoint(el)).toBe('dev');
+    }
+    expect(ids.size).toBe(savedEndpoints.length);
+    expect(calls).toEqual(initialCalls);
+  });
+
   it('toggles an endpoint from its card without selecting it or changing connections', async () => {
     const { fixture, el } = await render();
     const card = el.querySelector('[data-map-endpoint="stage-readonly"]')!.parentElement!;

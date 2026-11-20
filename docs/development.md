@@ -157,7 +157,7 @@ GateRook closes when restoration succeeds. Reopen it, review the restored config
 
 ## Endpoint sharing
 
-Open an endpoint and choose **Share endpoint**. Select the connections to include, choose whether to include their stored local secrets, and enter and repeat a passphrase of 12–1,024 characters. Secrets are excluded by default. Save the `.grshare` file outside the GateRook data folder and send it to the recipient; communicate its passphrase separately. Sharing does not stop the gateway or change the source endpoint.
+Open an endpoint’s **More actions** menu and choose **Export to file**. Select the connections to include, choose whether to include their stored local secrets, and enter and repeat a passphrase of 12–1,024 characters. Secrets are excluded by default. Save the `.grshare` file outside the GateRook data folder and send it to the recipient; communicate its passphrase separately. Sharing does not stop the gateway or change the source endpoint.
 
 Open **Endpoints → Import shared endpoint** to select a file. Installed desktop packages also register `.grshare` as a GateRook document type; opening one brings up the same import review. Enter its passphrase to see the endpoint, connections, tool modes and warnings. Select or skip individual connections, choose whether to create the endpoint, and choose whether to import any included secrets. Nothing is created until **Import selected** is confirmed. An incorrect passphrase, modified file or unsupported format is rejected before review.
 

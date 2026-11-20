@@ -474,6 +474,9 @@
   @if (workspaceOverview() && !waitingCount() && !unapprovable().length && !inadmissible().length && !brokenOffers().length && !pageJoining().length && !pageHostAsks().length && box?.complete && myOrgs().length) {
     <section class="gw-section"><h2 class="gw-section__title">Requests and invitations</h2><p class="gw-text-small gw-fg-secondary">No requests need a decision.</p></section>
   }
+  @if (workspaceOverview() && share() && loaded() && !myOrgs().length && box?.complete && !problem() && !teams.verifyingSignIn()) {
+    <p class="gw-text-small" role="status">Create or join a company or group to continue sharing this endpoint.</p>
+  }
   @if (workspaceOverview() && (myOrgs().length || (!problem() && !teams.verifyingSignIn() && teams.signInAgainBy() === null && box?.complete))) {
     <gw-enterprise-overview [companies]="myOrgs()" [shares]="shares()" [received]="received()" [inbox]="box"
       [account]="teams.account()?.id ?? ''" [email]="teams.account()?.email ?? ''" [canCreateCompany]="!!teams.account()?.organization"

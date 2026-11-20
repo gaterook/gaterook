@@ -453,13 +453,17 @@ describe('Endpoint detail page', () => {
     const menu = actions.querySelector<HTMLElement>('#ep-menu')!;
     expect(menu.hidden).toBe(true);
     expect(menu.querySelector('a[href="/playground?endpoint=dev"]')?.getAttribute('role')).toBe('menuitem');
+    const teamLink = menu.querySelector('a[href="/teams?share=dev"]')!;
+    expect(text(teamLink)).toBe('Share with team');
+    expect(teamLink.getAttribute('role')).toBe('menuitem');
+    expect(teamLink.getAttribute('aria-label')).toBe('Share with team, endpoint dev');
     const importLink = menu.querySelector('a[href="/connection-import?endpoint=dev"]')!;
     expect(text(importLink)).toBe('Import with AI');
     expect(importLink.getAttribute('role')).toBe('menuitem');
     expect(importLink.getAttribute('tabindex')).toBe('-1');
     expect(importLink.querySelector('svg[lucideIcon="lightbulb"]')).not.toBeNull();
-    expect(button(menu, 'Share endpoint').getAttribute('aria-disabled')).toBe('true');
-    expect(button(menu, 'Share endpoint').getAttribute('title')).toContain('GateRook desktop app');
+    expect(button(menu, 'Export to file').getAttribute('aria-disabled')).toBe('true');
+    expect(button(menu, 'Export to file').getAttribute('title')).toContain('GateRook desktop app');
 
     expect(text(el.querySelector('#ep-map-title'))).toBe('How dev connects');
     expect(text(el.querySelector('.gw-setup-map--wiring'))).toContain('120 calls per min per token · 512 KB per result, from the dev policy');
@@ -475,7 +479,7 @@ describe('Endpoint detail page', () => {
     expect(text(el.querySelector('#ep-risk .gw-alert__title'))).toBe('Risky combination in endpoint dev');
   });
 
-  it('opens sharing from the actions menu and returns focus to the menu trigger after cancel', async () => {
+  it('opens file export from the actions menu and returns focus to the menu trigger after cancel', async () => {
     const createEndpointShare = vi.fn();
     setup(undefined, {
       api: { list: () => Promise.resolve(clientsView()) },
@@ -487,7 +491,7 @@ describe('Endpoint detail page', () => {
     trigger.click();
     await settle(fixture);
     expect(menu.hidden).toBe(false);
-    button(menu, 'Share endpoint').click();
+    button(menu, 'Export to file').click();
     await settle(fixture);
     const dialog = el.querySelector<HTMLDialogElement>('#ep-share-dialog')!;
     expect(menu.hidden).toBe(true);

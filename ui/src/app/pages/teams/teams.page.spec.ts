@@ -2646,6 +2646,48 @@ describe('company workspace', () => {
       audience: { kind: 'organization', teams: [], addresses: [] } });
   });
 
+  it('opens the requested endpoint after signing in from an endpoint sharing link', async () => {
+    world.status = status(false);
+    const el = await render();
+    fixture.componentRef.setInput('overviewRoute', true);
+    fixture.componentRef.setInput('share', '1');
+    await settle();
+    expect(el.querySelector<HTMLDialogElement>('#tm-share')?.open).not.toBe(true);
+    world.endpoints = [{ slug: 'unrelated', env: 'dev' }, { slug: '1', env: 'stage' }];
+    world.status = status();
+    await TestBed.inject(TeamsStore).refresh();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector<HTMLInputElement>('#tm-share-endpoint')?.value).toBe('1');
+    expect(actions).toEqual([]);
+  });
+
+  it('keeps a share link pending while the user creates or joins a company', async () => {
+    world.orgs = [];
+    const el = await render();
+    fixture.componentRef.setInput('overviewRoute', true);
+    fixture.componentRef.setInput('share', 'dev');
+    await settle();
+    expect(el.querySelector<HTMLDialogElement>('#tm-share')?.open).not.toBe(true);
+    expect(el.textContent).toContain('Create or join a company or group to continue sharing this endpoint.');
+    world.orgs = [org()];
+    world.endpoints = [{ slug: 'dev', env: 'dev' }];
+    events.emit('team.inbox');
+    await settle();
+    expect(el.querySelector<HTMLDialogElement>('#tm-share')?.open).toBe(true);
+    expect(el.querySelector<HTMLInputElement>('#tm-share-endpoint')?.value).toBe('dev');
+  });
+
+  it('explains a missing linked endpoint before opening the share wizard', async () => {
+    world.endpoints = [{ slug: 'another', env: 'dev' }];
+    const el = await render();
+    fixture.componentRef.setInput('share', 'removed');
+    await settle();
+    expect(el.textContent).toContain('This endpoint is unavailable.');
+    expect(el.querySelector<HTMLDialogElement>('#tm-share')?.open).not.toBe(true);
+  });
+
   it('restores the mapped endpoint from a deep link and remembers it when switching directions', async () => {
     world.shares = [share(), share({ id: 'prod', title: 'Order service', endpoint: 'incident-prod' })];
     world.received = [receivedShare({ org: ACME, share: 'incoming' })];
