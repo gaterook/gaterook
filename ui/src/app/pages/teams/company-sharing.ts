@@ -97,13 +97,17 @@ export class CompanySharing {
     source: this.companyId,
     computation: () => new Map<SharingDirection, string>(),
   });
+  /** Only an admin shares endpoints: anybody else sees Shared by you only for what they shared before. */
+  private readonly admin = computed(() => ['admin', 'owner'].includes(this.company().role ?? ''));
   protected readonly tabs = computed(() => tabs
     .map(tab => ({ ...tab, choices: this.endpoints().filter(e => e.direction === tab.id) }))
-    .filter(tab => tab.id !== 'directory' || tab.choices.length > 0));
+    .filter(tab => tab.choices.length > 0 || tab.id === 'incoming' || (tab.id === 'outgoing' && this.admin())));
+  /** The tab asked for, else the first one that lists something: Shared with you when nothing is shared by you. */
   protected readonly activeTab = computed(() => {
     const { id, direction } = this.requested();
     const selected = this.endpoints().find(e => e.id === id);
-    return this.tabs().find(tab => tab.id === (selected?.direction ?? direction)) ?? this.tabs()[0];
+    return this.tabs().find(tab => tab.id === (selected?.direction ?? direction))
+      ?? this.tabs().find(tab => tab.choices.length > 0) ?? this.tabs()[0];
   });
   protected readonly current = computed(() => {
     const tab = this.activeTab();

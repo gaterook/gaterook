@@ -42,6 +42,7 @@ import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -98,12 +99,14 @@ public class ReceivedShares {
    * @param copy       for a copy whose package arrived: what became of it; {@code null} otherwise. A copy's
    *                   {@code state} is {@code delivering} until its package arrives, then {@code ready}, then
    *                   {@code added}
+   * @param serviceTypes the connector type of each shared service, by service name, as the host's catalog names
+   *                   it: shown as the service's mark, never decided on; {@code null} before a catalog
    */
   public record Received(String id, String request, String grant, String share, String title, String env,
       String host, String hostName, boolean external, String state, String reason, String securityCode,
       String approvals, String access, Instant expiresAt, Instant at, Instant endedAt, String connection,
       List<String> endpoints, boolean connected, String mode, TeamCopy.State copy, String hostDevice, String org,
-      List<String> services, Assignment assignment) {}
+      List<String> services, Assignment assignment, Map<String, String> serviceTypes) {}
 
   /** The roster that this computer received in its signed approval. Older grants have none. */
   public record Assignment(String root, long revision, Distribution.Audience audience, List<Distribution.Participant> participants) {
@@ -354,7 +357,7 @@ public class ReceivedShares {
       String reason = gone != null ? gone : refused.get(r.id());
       out.add(new Received(r.id(), r.id(), null, r.shareId(), r.title(), r.env(), r.hostEmail(), r.hostName(),
           r.external(), state, reason, code(device, r.hostDevice()), null, null, null, r.createdAt(),
-          r.decidedAt(), null, List.of(), false, r.mode(), null, r.hostDevice(), r.orgId(), null, null));
+          r.decidedAt(), null, List.of(), false, r.mode(), null, r.hostDevice(), r.orgId(), null, null, null));
     }
     for (TeamGrantEntity g : store.grants("recipient")) {
       if (!device.equals(grants.recipientDevice(g))) {
@@ -375,7 +378,7 @@ public class ReceivedShares {
             terms.approvals(), terms.access(), g.expiresAt(), g.createdAt(), g.revokedAt(), null,
             copy == null || copy.endpoint() == null ? List.of() : List.of(copy.endpoint()), false, "copy",
             copy == null && "live".equals(g.state()) ? new TeamCopy.State(0, null, null, null, false,
-                g.leaseUntil(), false) : copy, g.counterpartDevice(), g.orgId(), null, Assignment.of(g)));
+                g.leaseUntil(), false) : copy, g.counterpartDevice(), g.orgId(), null, Assignment.of(g), null));
         continue;
       }
       String connection = "live".equals(g.state()) ? grants.connectionName(g).orElse(null) : null;
@@ -387,10 +390,18 @@ public class ReceivedShares {
       var catalog = peers.catalog(g);
       String approvals = catalog.map(c -> c.approvals()).orElse(terms.approvals());
       List<String> services = catalog.map(c -> c.services()).map(list -> list.stream().map(s -> s.name()).toList()).orElse(null);
+      // The catalog's types are the host's words, checked as identifiers when it was read: the page only picks a
+      // mark for a type it knows.
+      Map<String, String> serviceTypes = catalog.map(c -> c.services()).map(list -> {
+        Map<String, String> types = new LinkedHashMap<>();
+        list.forEach(s -> types.put(s.name(), s.type()));
+        return types;
+      }).orElse(null);
       out.add(new Received(g.id(), g.requestId(), g.id(), g.shareId(), g.title(), g.env(), g.counterpartEmail(),
           g.counterpartName(), g.external(), state, g.endReason(), code(device, g.counterpartDevice()),
           approvals, terms.access(), g.expiresAt(), g.createdAt(), g.revokedAt(), connection, endpoints,
-          sessions.connected(g.id()), "remote", null, g.counterpartDevice(), g.orgId(), services, Assignment.of(g)));
+          sessions.connected(g.id()), "remote", null, g.counterpartDevice(), g.orgId(), services, Assignment.of(g),
+          serviceTypes));
     }
     out.sort(Comparator.comparing(Received::at).reversed());
     return out;

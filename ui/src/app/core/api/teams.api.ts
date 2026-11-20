@@ -613,6 +613,8 @@ export interface ReceivedShare {
   readonly org?: string;
   readonly share?: string;
   readonly services?: readonly string[] | null;
+  /** Each shared service's connector type, by service name, as the host's catalog names it. Absent on older cores. */
+  readonly serviceTypes?: Readonly<Record<string, string>> | null;
   readonly hostDevice?: string | null;
   /** The grant's id once approved, the request's before. */
   readonly id: string;

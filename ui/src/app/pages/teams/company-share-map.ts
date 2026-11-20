@@ -4,7 +4,7 @@ import { DirectoryShare, Org, OrgPolicy, OrgProxy, PeerPath, ReceivedShare, Shar
 import { EndpointsApi } from '../../core/api/endpoints.api';
 import { TimeService } from '../../core/time/time.service';
 import { connectorMark } from '../../kit/elements/shared/connector-categories';
-import { connectorIcon, connectorName } from '../../kit/elements/shared/connector-icons';
+import { CONNECTOR_ICONS, CONNECTOR_NAMES, connectorIcon, connectorName } from '../../kit/elements/shared/connector-icons';
 import { initials } from '../../core/stores/teams.store';
 import { GwIcon } from '../../kit/icons';
 import { valueAt } from './org-policy';
@@ -54,6 +54,10 @@ interface MapClient {
   address: string | null;
   paths: ClientPath[];
 }
+
+/** A connector type this app names: a host's catalog may name others, which keep the plain service icon. */
+const knownType = (type: unknown): type is string => typeof type === 'string'
+  && (Object.hasOwn(CONNECTOR_ICONS, type) || Object.hasOwn(CONNECTOR_NAMES, type));
 
 const pathLabel = (p: PeerPath) => p.path === 'direct' ? 'Direct P2P' : p.path === 'relay' ? 'TURN relay' : 'Connected · path unknown';
 
@@ -303,7 +307,12 @@ export class CompanyShareMap {
   constructor() {
     effect(onCleanup => {
       const endpoint = this.hosted()?.endpoint;
-      this.serviceTypes.set(new Map());
+      // Shared with you: the types the host's catalog gave each service, so they show the same marks as the host's.
+      const received = new Map<string, string>();
+      for (const r of this.received()) {
+        for (const [name, type] of Object.entries(r.serviceTypes ?? {})) if (knownType(type) && !received.has(name)) received.set(name, type);
+      }
+      this.serviceTypes.set(received);
       if (!endpoint) return;
       let current = true;
       onCleanup(() => { current = false; });

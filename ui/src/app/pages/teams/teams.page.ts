@@ -403,7 +403,24 @@ export class TeamsPage {
       case 'logs': return 'Logs';
       case 'shares': return 'Endpoint sharing';
       case 'detail': return 'Share details';
-      default: return 'Enterprise overview';
+      default: return 'Overview';
+    }
+  });
+  /** The line under a company page's title, in the kit's words. */
+  protected readonly companyDescription = computed(() => {
+    switch (this.companyView()) {
+      case 'people': return 'Manage the people and teams you share endpoints with.';
+      case 'members': {
+        const c = this.companyRecord();
+        const t = c?.teams.find(team => team.id === this.teamId());
+        if (!c || !t) return null;
+        const invited = c.invitations.filter(w => intendedTeamIds(w).includes(t.id)).length;
+        return `${t.members.length} ${t.members.length === 1 ? 'member' : 'members'}${invited ? ` · ${invited} invited` : ''}`;
+      }
+      case 'shares': return 'See who can use each endpoint and where their requests run.';
+      case 'settings': return 'Manage your company’s identity, admin access and sharing rules.';
+      case 'logs': return 'Changes to your company’s team, shared endpoints and settings.';
+      default: return null;
     }
   });
   readonly shareId = input<string | null>(null);
@@ -745,7 +762,7 @@ export class TeamsPage {
   protected readonly hostFailed = signal<string | null>(null);
   protected readonly hostDevice = signal('');
   /** The role select that opened the host dialog: it shows what the member is again once the dialog closed. */
-  private hostFrom: { readonly select: HTMLSelectElement; readonly member: string } | null = null;
+  private hostFrom: { readonly opener: HTMLElement; readonly member: string } | null = null;
   private computersRequest = 0;
 
   // Putting another computer of a member in the place of the one the history names for them. `removed`: that one was
@@ -816,7 +833,16 @@ export class TeamsPage {
   private readonly sharePolicy = signal<OrgPolicy | null>(null);
   private readonly sharePolicyLoading = signal(false);
   protected readonly shareEndpointOptions = computed(() => this.endpoints().map(e => ({ value: e.slug, label: e.slug, detail: e.env })));
-  protected readonly shareCompanyOptions = computed(() => this.myOrgs().map(o => ({ value: o.id, label: o.name })));
+  /** The roles a member's role menu offers, in the words of the Team page's legend. */
+  protected readonly memberRoles = [
+    { value: 'admin', label: 'Admin', icon: 'shield-check', hint: 'Manages people, teams and policy, and shares endpoints' },
+    { value: 'host', label: 'Host', icon: 'server', hint: 'Serves shared endpoints and approves its clients’ calls' },
+    { value: 'client', label: 'Client', icon: 'laptop', hint: 'Uses shared endpoints through a host' },
+  ] as const;
+  /** Only an admin shares an endpoint and chooses who uses it: hosts serve what admins share, clients use it. */
+  protected readonly shareableOrgs = computed(() => this.myOrgs().filter(o => o.role === 'admin' || o.role === 'owner'));
+  protected readonly canShare = computed(() => this.shareableOrgs().length > 0);
+  protected readonly shareCompanyOptions = computed(() => this.shareableOrgs().map(o => ({ value: o.id, label: o.name })));
 
   protected readonly roleChoices = signal<Readonly<Record<string, ShareParticipant['role']>>>({});
   protected readonly sharePeople = signal('');
@@ -2046,6 +2072,16 @@ export class TeamsPage {
     return o.teams.filter((t) => t.members.some((x) => x.person.id === m.person.id));
   }
 
+  /** The member's teams as the kit's Team page lists them: "Platform, Data", or null for none. */
+  protected memberTeamNames(o: Org, m: OrgMember): string | null {
+    return this.memberTeams(o, m).map((t) => t.name).join(', ') || null;
+  }
+
+  /** The people invited into team `t` who haven't joined yet: "dana@acme.example", or null for none. */
+  protected teamInvitees(o: Org, t: OrgTeam): string | null {
+    return o.invitations.filter((w) => intendedTeamIds(w).includes(t.id)).map((w) => w.address).join(', ') || null;
+  }
+
   protected outsiders(t: OrgTeam, o: Org): OrgMember[] {
     return o.members.filter((m) => !t.members.some((x) => x.person.id === m.person.id));
   }
@@ -2580,11 +2616,15 @@ export class TeamsPage {
     const requested = slug === '1' && this.company() ? null : slug;
     const chosen = requested ?? (endpoints.length === 1 ? endpoints[0].slug : '');
     if (slug) void this.router.navigate([], { relativeTo: this.route, queryParams: { share: null }, queryParamsHandling: 'merge', replaceUrl: true });
+    if (!this.canShare()) {
+      this.problem.set('Only a company admin can share an endpoint. Ask an admin to share it with you or your team.');
+      return;
+    }
     if (requested && !endpoints.some(e => e.slug === requested)) {
       this.problem.set('This endpoint is unavailable. Open Endpoints to choose an endpoint to share.');
       return;
     }
-    const orgs = this.myOrgs();
+    const orgs = this.shareableOrgs();
     this.dialogError.set(null);
     this.shareTried.set(false);
     this.sharePeople.set('');
@@ -3140,7 +3180,7 @@ export class TeamsPage {
    * Makes a member an admin, a host or a client. Admin, and ending that, is a change to the admins. A host is one of
    * the member's computers, chosen in a dialog. A host becomes a client when the role ends, which applies at once.
    */
-  protected async setAccess(m: OrgMember, to: string, select: HTMLSelectElement): Promise<void> {
+  protected async setAccess(m: OrgMember, to: string, opener: HTMLElement): Promise<void> {
     const o = this.open();
     if (!o) return;
     const from = this.accessOf(m);
@@ -3158,22 +3198,23 @@ export class TeamsPage {
           tone: 'success', title: `${who} is no longer an admin of ${o.name}`,
         });
         if (became !== 'done') return;
-        if (to === 'host') asking = this.startHost(m.person, null, select, { select, member: m.person.id });
+        if (to === 'host') asking = this.startHost(m.person, null, opener, { opener, member: m.person.id });
         else if (this.proxyOf(m.person.id)?.roles.includes('serve')) await this.endRole(o, m.person.id);
       } else if (to === 'host') {
-        asking = this.startHost(m.person, null, select, { select, member: m.person.id });
+        asking = this.startHost(m.person, null, opener, { opener, member: m.person.id });
       } else {
         await this.endRole(o, m.person.id);
       }
     } finally {
-      // The select shows what the member is, whatever became of the change; the host dialog does so when it closes.
-      if (!asking) this.showAccess(m.person.id, select);
+      // The control shows what the member is, whatever became of the change; the host dialog does so when it closes.
+      if (!asking) this.showAccess(m.person.id, opener);
     }
   }
 
-  private showAccess(member: string, select: HTMLSelectElement): void {
+  /** A role menu draws the member's role from the organization; a native select needs its value put back. */
+  private showAccess(member: string, control: HTMLElement): void {
     const now = this.open()?.members.find((x) => x.person.id === member);
-    if (now) select.value = this.accessOf(now);
+    if (now && control instanceof HTMLSelectElement) control.value = this.accessOf(now);
   }
 
   /** Ends a member's host or relay role: it narrows, so it applies at once. */
@@ -3193,7 +3234,7 @@ export class TeamsPage {
     return o.key?.admins.some(a => a.member === m.person.id) ?? false;
   }
 
-  protected askRemoveMember(m: OrgMember, opener: Event): void {
+  protected askRemoveMember(m: OrgMember, opener: Event | HTMLElement): void {
     const o = this.open();
     if (!o || this.adminOff() || this.meIn(o) === m.person.id || this.isSigningAdmin(o, m)) return;
     const who = m.person.name || m.person.email;
@@ -3448,7 +3489,7 @@ export class TeamsPage {
    * `from` is the role select that asked: it shows what the member is again once the dialog closed. Returns whether
    * the dialog opened.
    */
-  protected startHost(person: OrgPerson, team: OrgTeam | null, opener?: HTMLElement | null, from?: { readonly select: HTMLSelectElement; readonly member: string }): boolean {
+  protected startHost(person: OrgPerson, team: OrgTeam | null, opener?: HTMLElement | null, from?: { readonly opener: HTMLElement; readonly member: string }): boolean {
     const o = this.open();
     if (!o) return false;
     const request = ++this.computersRequest;
@@ -3502,7 +3543,7 @@ export class TeamsPage {
     const from = this.hostFrom;
     this.hostFrom = null;
     this.hosting.set(null);
-    if (from) this.showAccess(from.member, from.select);
+    if (from) this.showAccess(from.member, from.opener);
   }
 
   /**
@@ -4092,10 +4133,10 @@ export class TeamsPage {
     }
   }
 
-  private ask(opener: Event, confirmation: Confirmation): void {
+  private ask(opener: Event | HTMLElement, confirmation: Confirmation): void {
     this.dialogError.set(null);
     this.confirming.set(confirmation);
-    const from = opener.currentTarget instanceof HTMLElement ? opener.currentTarget : null;
+    const from = opener instanceof HTMLElement ? opener : opener.currentTarget instanceof HTMLElement ? opener.currentTarget : null;
     this.confirmDialog()?.open(from);
   }
 

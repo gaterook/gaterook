@@ -21,7 +21,7 @@
         <li class="gw-card gw-setup-map__network-node" data-map-client [attr.data-key]="c.key">
           <span class="gw-avatar" aria-hidden="true">{{ initials(c.name) }}</span>
           <div class="gw-setup-map__network-label">
-            <strong class="gw-text-ui">{{ c.name }} @if (c.address?.toLowerCase() === localName().toLowerCase()) {<span class="gw-badge gw-badge--sm">You</span>}</strong>
+            <strong class="gw-text-ui">{{ c.name }} @if (c.address?.toLowerCase() === localName().toLowerCase()) {<span class="gw-badge gw-badge--sm gw-badge--info">You</span>}</strong>
             @if (c.address && c.address !== c.name) {<span class="gw-text-caption gw-fg-muted">{{ c.address }}</span>}
             @for (p of c.paths; track $index) {
               <span class="gw-status" [class.gw-status--success]="p.live" [class.gw-status--neutral]="!p.live">
@@ -53,7 +53,7 @@
           <li class="gw-setup-map__network-node" data-map-host [attr.data-key]="h.key">
             <span class="gw-avatar" aria-hidden="true">{{ initials(h.name) }}</span>
             <div class="gw-setup-map__network-label">
-              <strong class="gw-text-ui">{{ h.name }} @if (h.address?.toLowerCase() === localName().toLowerCase()) {<span class="gw-badge gw-badge--sm">You</span>}</strong>
+              <strong class="gw-text-ui">{{ h.name }} @if (h.address?.toLowerCase() === localName().toLowerCase()) {<span class="gw-badge gw-badge--sm gw-badge--info">You</span>}</strong>
               @if (h.address && h.address !== h.name) {<span class="gw-text-caption gw-fg-muted">{{ h.address }}</span>}
               <span class="gw-status" [class.gw-status--success]="h.live" [class.gw-status--neutral]="!h.live">
                 <span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ h.status }}</span>

@@ -571,7 +571,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     }
     if (f.code().equals("reconfirmation-required")) {
       return new PeerUnavailable("confirm-identity", "Your identity has to be confirmed again before “"
-          + grant.title() + "” is used: in GateRook, open Enterprise › Overview and choose Confirm who I am.");
+          + grant.title() + "” is used: in GateRook, open GateRook Team › Overview and choose Confirm who I am.");
     }
     if (f.status() == 410 || f.status() == 404) {
       return new PeerUnavailable("not-served", "GateRook's team service no longer arranges connections for “"

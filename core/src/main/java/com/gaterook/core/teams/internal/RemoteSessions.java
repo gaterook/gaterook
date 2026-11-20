@@ -269,7 +269,7 @@ public class RemoteSessions implements DisposableBean {
       if (grants.unverified(grantId)) {
         // The share stands; what this home can't do is vouch for who is in its organization.
         return new PeerUnavailable("org-unverified", "This computer can't verify the history of this share's "
-            + "organization right now, so nothing of it is used. Open Enterprise › Overview to see what is wrong.");
+            + "organization right now, so nothing of it is used. Open GateRook Team › Overview to see what is wrong.");
       }
       return new PeerUnavailable("grant-ended", "This share is no longer shared with you.");
     });
@@ -426,7 +426,7 @@ public class RemoteSessions implements DisposableBean {
     if (met.apart()) {
       s.close("The two computers hold different histories of the organization");
       throw new PeerUnavailable("org-unverified", "This computer and " + who(grant) + "'s hold different histories "
-          + "of the organization, so nothing of it is used. Open Enterprise › Overview to see what is wrong.");
+          + "of the organization, so nothing of it is used. Open GateRook Team › Overview to see what is wrong.");
     }
     return new Carried(s, channel.renewBy());
   }
@@ -497,7 +497,7 @@ public class RemoteSessions implements DisposableBean {
       case "reconfirm-needed" -> {
         reconfirmationListeners.forEach(Runnable::run);
         throw new PeerUnavailable("confirm-identity", who(grant) + " asks you to confirm who you are again: in "
-            + "GateRook, open Enterprise › Overview and choose Confirm who I am.");
+            + "GateRook, open GateRook Team › Overview and choose Confirm who I am.");
       }
       case "share-unavailable" -> throw new PeerUnavailable("not-served", who(grant) + " paused “" + grant.title()
           + "”, or its endpoint isn't available right now.");

@@ -72,7 +72,7 @@ const PAGES: Record<string, { readonly label: string; readonly icon: string; rea
   playground: { label: 'Playground', icon: 'flask-conical', hint: 'Access', keywords: 'try call tool' },
   activity: { label: 'Activity', icon: 'activity', hint: 'Observe', keywords: 'log audit calls events traces' },
   insights: { label: 'Insights', icon: 'chart-column', hint: 'Observe', keywords: 'analytics charts latency errors' },
-  teams: { label: 'Enterprise overview', icon: 'house', hint: 'Enterprise', keywords: 'share teams team company group people members invite access' },
+  teams: { label: 'Overview', icon: 'house', hint: 'GateRook Team', keywords: 'gaterook team enterprise share teams company group people members invite access requests' },
   settings: { label: 'Settings', icon: 'settings', hint: null, keywords: 'preferences notifications authorization appearance' },
 };
 

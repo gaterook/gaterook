@@ -1615,11 +1615,35 @@ public class Organizations {
     String query = after == null || after.isBlank() ? "" : "?after=" + Teams.segment(after);
     JsonNode page = Teams.service(() -> accounts.call("GET", "/v1/orgs/" + Teams.segment(org) + "/audit" + query,
         null));
+    // The Team Service names people by its own account ids; this app's routes and pages name members by
+    // memberId. A person the organization no longer lists keeps the service's id, which names nobody here.
+    Map<String, String> members = memberIdsByServiceId(org);
     List<AuditEvent> items = each(page == null ? null : page.get("items"), e -> new AuditEvent(text(e, "id"),
-        text(e, "type"), time(e, "createdAt"), text(e.path("actor"), "account"), text(e.path("actor"), "device"),
-        text(e, "target"), text(e, "team"), e.path("data").isObject() ? e.get("data") : null));
+        text(e, "type"), time(e, "createdAt"), memberOr(members, text(e.path("actor"), "account")),
+        text(e.path("actor"), "device"), memberOr(members, text(e, "target")), text(e, "team"),
+        e.path("data").isObject() ? e.get("data") : null));
     String next = page == null ? "" : text(page, "next");
     return new AuditPage(items, next.isEmpty() ? null : next);
+  }
+
+  /** The organization's members as the Team Service lists them: its account id → {@link #memberId}. */
+  private Map<String, String> memberIdsByServiceId(String org) {
+    JsonNode served = Teams.service(() -> accounts.call("GET", "/v1/orgs/" + Teams.segment(org), null));
+    Map<String, String> out = new HashMap<>();
+    if (served != null && served.path("members").isArray()) {
+      for (JsonNode m : served.get("members")) {
+        String id = text(m.path("account"), "id");
+        String key = text(m.path("account"), "accountKey");
+        if (!id.isEmpty() && !key.isEmpty()) {
+          out.put(id, memberId(key));
+        }
+      }
+    }
+    return out;
+  }
+
+  private static String memberOr(Map<String, String> members, String id) {
+    return id == null || id.isEmpty() ? id : members.getOrDefault(id, id);
   }
 
   // ── Root operations and proposals ────────────────────────────────────────────────────────────────────────────

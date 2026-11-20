@@ -1,5 +1,8 @@
 import { Provider } from '@angular/core';
-import { LucideArrowDownLeft, LucideDynamicIcon, LucideHouse, LucideLaptop, LucideShare2, provideLucideIcons } from '@lucide/angular';
+import {
+  LucideArrowDownLeft, LucideDynamicIcon, LucideHouse, LucideLaptop, LucideMail, LucideSettings2, LucideShare2,
+  LucideUserRoundCheck, LucideUsersRound, provideLucideIcons,
+} from '@lucide/angular';
 import { KIT_ICONS } from './icons.generated';
 
 /**
@@ -8,7 +11,9 @@ import { KIT_ICONS } from './icons.generated';
  * meaning is in the adjacent text.
  */
 export function provideKitIcons(): Provider {
-  return provideLucideIcons(...KIT_ICONS, LucideArrowDownLeft.icon, LucideHouse.icon, LucideLaptop.icon, LucideShare2.icon);
+  // The GateRook Team pages' own icons, as the kit's Team, Overview and company cards use them.
+  return provideLucideIcons(...KIT_ICONS, LucideArrowDownLeft.icon, LucideHouse.icon, LucideLaptop.icon, LucideShare2.icon,
+    LucideMail.icon, LucideSettings2.icon, LucideUserRoundCheck.icon, LucideUsersRound.icon);
 }
 
 /** The icon component, under the kit's name. */

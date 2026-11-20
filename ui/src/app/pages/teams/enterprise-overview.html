@@ -50,13 +50,11 @@
             <h3 class="gw-card__title"><span class="gw-icon-tile gw-icon-tile--sm gw-icon-tile--brand"><svg lucideIcon="building-2" class="gw-icon gw-icon--sm"></svg></span><a class="gw-truncate" [id]="'enterprise-company-' + card.org.id" [routerLink]="['/companies', card.org.id, 'people']">{{ card.org.name }}</a></h3>
             <p class="gw-card__description gw-truncate">{{ card.identity }}</p>
           </div>
-          @if (card.waiting) {<button type="button" class="gw-btn gw-btn--sm" (click)="review.emit()" [attr.aria-label]="'Review pending decisions for ' + card.org.name">{{ card.waiting }} waiting</button>}
+          @if (card.waiting) {<button type="button" class="gw-badge gw-badge--warning" (click)="review.emit()" [attr.aria-label]="'Review ' + card.waiting + ' pending ' + (card.waiting === 1 ? 'decision' : 'decisions') + ' for ' + card.org.name"><svg lucideIcon="user-round-check" class="gw-icon gw-badge__icon"></svg>{{ card.waiting }} waiting</button>}
         </header>
         <div class="gw-card__body">
-          <dl class="gw-kv"><div class="gw-kv__row"><dt class="gw-kv__key">People</dt><dd class="gw-kv__value">
-            <span class="gw-badge">{{ card.org.members.length }} {{ card.org.members.length === 1 ? 'member' : 'members' }}</span>
-            @if (card.invites) {<span class="gw-badge">{{ card.invites }} invited</span>}
-          </dd></div>
+          <dl class="gw-kv gw-kv--grid">
+            <div class="gw-kv__row"><dt class="gw-kv__key">People</dt><dd class="gw-kv__value">{{ card.org.members.length }} {{ card.org.members.length === 1 ? 'member' : 'members' }}@if (card.invites) {<p class="gw-text-caption gw-fg-secondary">{{ card.invites }} invited</p>}</dd></div>
             <div class="gw-kv__row"><dt class="gw-kv__key">Teams</dt><dd class="gw-kv__value">{{ card.org.teams.length }}</dd></div>
             <div class="gw-kv__row"><dt class="gw-kv__key">{{ card.admin ? 'Shares' : 'Visible shares' }}</dt><dd class="gw-kv__value">{{ card.complete ? card.shares : 'Unavailable' }}</dd></div>
             <div class="gw-kv__row"><dt class="gw-kv__key">{{ card.admin ? 'Assigned hosts' : 'Hosts on visible endpoints' }}</dt><dd class="gw-kv__value">{{ card.complete ? card.hosts : 'Unavailable' }}</dd></div>
@@ -65,8 +63,8 @@
         <footer class="gw-card__footer gw-toolbar">
           <a class="gw-btn gw-btn--sm" [routerLink]="['/companies', card.org.id, 'shares']"
             [queryParams]="card.complete && !card.shares && card.admin ? { share: '1' } : {}"><svg lucideIcon="share-2" class="gw-icon gw-icon--sm"></svg>{{ card.complete && !card.shares && card.admin ? 'Share an endpoint' : 'Sharing' }}</a>
-          <a class="gw-btn gw-btn--ghost gw-btn--sm" [routerLink]="['/companies', card.org.id, 'people']"><svg lucideIcon="users" class="gw-icon gw-icon--sm"></svg>People</a>
-          <a class="gw-btn gw-btn--ghost gw-btn--sm" [routerLink]="['/companies', card.org.id, 'settings']"><svg lucideIcon="settings" class="gw-icon gw-icon--sm"></svg>Settings</a>
+          <a class="gw-btn gw-btn--ghost gw-btn--sm" [routerLink]="['/companies', card.org.id, 'people']"><svg lucideIcon="users-round" class="gw-icon gw-icon--sm"></svg>People</a>
+          <a class="gw-btn gw-btn--ghost gw-btn--sm" [routerLink]="['/companies', card.org.id, 'settings']"><svg lucideIcon="settings-2" class="gw-icon gw-icon--sm"></svg>Settings</a>
         </footer>
       </li>
     }

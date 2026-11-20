@@ -109,6 +109,8 @@ class RemoteAccessTransportIT {
       }
       assertThat(received.list().get(0).connected()).isTrue();
       assertThat(received.list().get(0).services()).contains("stage-db");
+      // The recipient's map shows each service's mark: its connector type, as the host's catalog names it.
+      assertThat(received.list().get(0).serviceTypes()).containsEntry("stage-db", stored.config().type());
       assertThat(received.list().get(0).org()).isEqualTo(share.org());
       assertThat(api.ok("/api/teams/peer-paths")).singleElement().satisfies(path -> {
         assertThat(path.path("path").asString()).isEqualTo("direct");

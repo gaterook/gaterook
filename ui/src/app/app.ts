@@ -59,6 +59,13 @@ const NAV: readonly NavGroup[] = [
     ],
   },
   {
+    id: 'gw-nav-enterprise',
+    label: 'GateRook Team',
+    links: [
+      { label: 'Overview', route: '/teams', icon: 'house' },
+    ],
+  },
+  {
     id: 'gw-nav-resources',
     label: 'Resources',
     links: [
@@ -85,13 +92,6 @@ const NAV: readonly NavGroup[] = [
       { label: 'Activity', route: '/activity', icon: 'activity' },
       { label: 'Insights', route: '/insights', icon: 'chart-column' },
       { label: 'Request map', route: '/request-map', icon: 'network' },
-    ],
-  },
-  {
-    id: 'gw-nav-enterprise',
-    label: 'Enterprise',
-    links: [
-      { label: 'Overview', route: '/teams', icon: 'house' },
     ],
   },
   { id: null, label: null, end: true, links: [{ label: 'Settings', route: '/settings', icon: 'settings' }] },

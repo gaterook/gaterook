@@ -106,7 +106,7 @@
           @for (p of visibleRows(); track p.address; let i = $index) {
             <tr>
               <th scope="row" class="gw-table__cell--wrap"><div class="gw-toolbar__start"><span class="gw-avatar" aria-hidden="true">{{ initials(p.name) }}</span>
-                <div>{{ p.name }} @if (p.self) {<span class="gw-badge gw-badge--sm">You</span>} @if (p.invited) {<span class="gw-badge gw-badge--sm">Invited</span>}
+                <div>{{ p.name }} @if (p.self) {<span class="gw-badge gw-badge--sm gw-badge--info">You</span>} @if (p.invited) {<span class="gw-badge gw-badge--sm">Invited</span>}
                   @if (p.name !== p.address) {<p class="gw-text-caption gw-fg-secondary">{{ p.address }}</p>}
                   @if (p.endedGrant && !p.grants.length) {<p class="gw-text-caption gw-fg-muted">Assigned · no current grant on this host</p>}
                 </div>
