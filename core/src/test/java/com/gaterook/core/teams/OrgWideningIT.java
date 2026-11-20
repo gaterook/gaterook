@@ -119,14 +119,15 @@ class OrgWideningIT {
       assertThat(world.logs.state(org).seq()).isEqualTo(seq);
       run(alices, action("org-widen", org, null, widen("external")));
 
-      // Hosts admitting colleagues: keeping admissions to admins is the page's, letting hosts admit again is not.
+      // Hosts admitting colleagues: keeping admissions to admins is the page's, and letting hosts admit again is
+      // nobody's any more (the owner's decision of 2026-11-20): only an admin adds people, from the page or confirmed.
       alicesOrgs.update(org, null, null, "none");
       assertThat(world.logs.state(org).admissionHosts()).isEqualTo("none");
       assertThatThrownBy(() -> alicesOrgs.update(org, null, null, "internal")).isInstanceOf(ProblemException.class)
-          .hasMessageContaining(IN_THE_APP);
-      confirm(alices, action("org-widen", org, null, widen("admission")), "let the hosts of “Acme” admit colleagues "
-          + "of its own domains, who join it when a host approves their request for a share");
-      assertThat(world.logs.state(org).admissionHosts()).isEqualTo("internal");
+          .hasMessageContaining("hosts admit nobody");
+      assertThatThrownBy(() -> alices.describe(action("org-widen", org, null, widen("admission"))))
+          .isInstanceOf(ProblemException.class).hasMessageContaining("Only an admin of “Acme” adds people to it");
+      assertThat(world.logs.state(org).admissionHosts()).isEqualTo("none");
 
       // Bob of the company's domain joins; Carol, of another one, joins as an external member.
       world.signIn(second, "bob");

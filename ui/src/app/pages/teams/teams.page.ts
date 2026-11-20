@@ -89,6 +89,7 @@ import { audienceRoster, shareParticipants } from './share-audience';
 import { MODES } from '../../kit/elements/shared/dictionaries';
 import { ShareAudienceSelect } from './share-audience-select';
 import { SharePeoplePicker } from './share-people-picker';
+import { adminOf, shareTeamsOf, sharesIn } from './share-rules';
 import { HistoryLine, adminsCounted, historyLines, listed, memberNames, proposalWords } from './org-words';
 
 /** Where people ask for more members until organizations can subscribe (docs/teams.md §6). */
@@ -637,15 +638,13 @@ export class TeamsPage {
   });
   protected readonly settingsSharing = computed(() => {
     const policy = this.policyShown();
-    const members = (path: string) => {
-      const value = valueAt(policy, path);
-      if (value === true) return this.open()?.kind === 'group' ? 'Group members' : 'Company members';
-      return value === false ? 'Blocked' : 'Unavailable';
-    };
+    // Admins share anything and hosts share with their own teams; only admins add people (the owner's decision of
+    // 2026-11-20). The switch turns sharing off for everybody.
+    const sharing = valueAt(policy, 'sharing.enabled');
     const approval = valueAt(policy, 'hosting.approval');
     return [
-      { key: 'Create shares', value: members('sharing.enabled') },
-      { key: 'Invite with a share', value: members('invite.members') },
+      { key: 'Create shares', value: sharing === true ? 'Admins, and hosts in their teams' : sharing === false ? 'Nobody: sharing is off' : 'Unavailable' },
+      { key: 'Invite with a share', value: sharing === false ? 'Nobody: sharing is off' : 'Admins' },
       ...(this.open()?.hostApproval != null ? [{ key: 'Approve new hosts', value: approval === 'admins' ? 'Any organization admin' : approval === 'owner' ? 'Endpoint owner' : 'Unavailable' }] : []),
     ];
   });
@@ -839,8 +838,10 @@ export class TeamsPage {
     { value: 'host', label: 'Host', icon: 'server', hint: 'Serves shared endpoints and approves its clients’ calls' },
     { value: 'client', label: 'Client', icon: 'laptop', hint: 'Uses shared endpoints through a host' },
   ] as const;
-  /** Only an admin shares an endpoint and chooses who uses it: hosts serve what admins share, clients use it. */
-  protected readonly shareableOrgs = computed(() => this.myOrgs().filter(o => o.role === 'admin' || o.role === 'owner'));
+  /** Where the person shares endpoints: as an admin, or as a host with the teams they are in (share-rules). */
+  protected readonly shareableOrgs = computed(() => this.myOrgs().filter(o => sharesIn(o)));
+  /** Whether the company page shown is one the person shares in, so its Endpoint sharing offers Share an endpoint. */
+  protected readonly sharesInCompany = computed(() => sharesIn(this.companyRecord()));
   protected readonly canShare = computed(() => this.shareableOrgs().length > 0);
   protected readonly shareCompanyOptions = computed(() => this.shareableOrgs().map(o => ({ value: o.id, label: o.name })));
 
@@ -856,29 +857,31 @@ export class TeamsPage {
   protected readonly shareProxies = signal<OrgProxy[]>([]);
   /**
    * What the person is where they share: to the team chosen, or to the whole organization (a team's host isn't a
-   * host of everyone). Null while the Team Service names no roles: the core and the service decide then.
+   * host of everyone). A host shares with any team they are in, whichever team they host (the owner's decision of
+   * 2026-11-20). Null while the Team Service names no roles: the core and the service decide then.
    */
   protected readonly shareAccess = computed<TeamAccess | null>(() => {
     const o = this.shareIn();
     if (!o) return null;
     if (o.role === 'admin' || o.role === 'owner') return 'admin';
     const team = this.shareTeam();
-    if (team) return o.teams.find((t) => t.id === team)?.access ?? o.access ?? null;
+    if (team) {
+      const chosen = o.teams.find((t) => t.id === team);
+      if (o.access === 'host' && chosen?.role != null) return 'host';
+      return chosen?.access ?? o.access ?? null;
+    }
     const me = this.meIn(o);
     const mine = o.members.find((m) => m.person.id === me);
     return o.access === 'host' && mine?.hostTeam ? 'client' : (o.access ?? null);
   });
   /**
-   * The team the person hosts when they share with the whole organization, which takes an admin or a host of the
-   * organization: a team's host shares with its team (docs/teams.md §6). Null otherwise.
+   * The team a host should choose when they would share with the whole organization, which takes an admin: a host
+   * shares with the teams they are in (docs/teams.md §6, the owner's decision of 2026-11-20). Null otherwise.
    */
   protected readonly shareHostedTeam = computed<string | null>(() => {
     const o = this.shareIn();
-    if (!o || o.role === 'admin' || o.role === 'owner' || this.shareTeam() || o.access !== 'host') return null;
-    const me = this.meIn(o);
-    const hosted = o.members?.find((m) => m.person.id === me)?.hostTeam;
-    if (!hosted) return null;
-    return o.teams.find((t) => t.id === hosted)?.name ?? 'your team';
+    if (!o || adminOf(o) || this.shareTeam() || o.access !== 'host') return null;
+    return shareTeamsOf(o)[0]?.name ?? 'one of your teams';
   });
   /** The accepted host who serves the chosen team: its own, or one of the whole organization; never the person. */
   protected readonly shareHost = computed<OrgProxy | null>(() => {
@@ -915,7 +918,7 @@ export class TeamsPage {
     }
     const hosted = this.shareHostedTeam();
     if (hosted) {
-      return { refused: true, text: `A team's host shares with its team: choose ${hosted}. Sharing with the whole organization takes an admin or a host of the organization.` };
+      return { refused: true, text: `Sharing with the whole of ${o?.name ?? 'the organization'} takes an admin. A host shares with a team they're in: choose ${hosted}.` };
     }
     if (access === 'client') {
       return { refused: true, text: 'Clients use what hosts and admins share. An admin can assign you the Host role in Team › Members.' };
@@ -1256,7 +1259,10 @@ export class TeamsPage {
       || listed.key?.signsHere !== initial.key?.signsHere) return listed;
     return info;
   });
-  protected readonly shareTeams = computed(() => this.shareIn()?.teams ?? []);
+  /** The teams to share with: every team for an admin, the teams they are in for a host (share-rules). */
+  protected readonly shareTeams = computed(() => shareTeamsOf(this.shareIn()));
+  /** Whether the person shares as an admin, who may also share with the whole organization. */
+  protected readonly shareAsAdmin = computed(() => adminOf(this.shareIn()));
   protected readonly managedShare = computed(() => this.teams.status()?.participantRoles === true && ['admin', 'owner'].includes(this.shareIn()?.role ?? ''));
   protected readonly roster = computed(() => {
     const org = this.shareIn();
@@ -1357,9 +1363,8 @@ export class TeamsPage {
         ? { invite: joining, admit: none, refused: none, elsewhere: false }
         : { invite: none, admit: none, refused: joining, elsewhere: true };
     }
-    const hostAdmits = o.kind === 'company' && o.admissionHosts === 'internal' && this.shareAccess() === 'host';
-    const admit = hostAdmits ? joining.filter((a) => o.sources.some((s) => s.domain?.toLowerCase() === domainOf(a))) : none;
-    return { invite: none, admit, refused: joining.filter((a) => !admit.includes(a)), elsewhere: false };
+    // Only an admin adds people (the owner's decision of 2026-11-20): nobody else's share admits anyone.
+    return { invite: none, admit: none, refused: joining, elsewhere: false };
   });
   /** The hint below the audience field for people who need to join the organization. */
   protected readonly shareJoinLine = computed<string | null>(() => {
@@ -1418,6 +1423,15 @@ export class TeamsPage {
         errors.people = `${listOf(outsiders)} ${outsiders.length === 1 ? 'is' : 'are'} outside ${org.name}’s domains, and ${org.name} doesn’t allow external members. Turn on Allow external members in Company settings first.`;
       } else if (org.memberLimit > 0 && joins.invite.length > room) {
         errors.people = `${org.name} has room for ${Math.max(room, 0)} more ${room === 1 ? 'member' : 'members'}, counting the invitations that wait: sharing would invite ${joins.invite.length}.`;
+      }
+    }
+    // A host shares with people already in the team (the owner's decision of 2026-11-20): an admin adds the others.
+    if (!errors.people && org && !this.managedShare() && !this.shareAsAdmin()) {
+      const team = this.shareTeams().find((t) => t.id === this.shareTeam());
+      const inTeam = new Set((team?.members ?? []).map((m) => m.person.email.toLowerCase()));
+      const outside = list.filter(looksLikeAddress).filter((a) => !inTeam.has(a.toLowerCase()));
+      if (team && outside.length > 0) {
+        errors.people = `${listOf(outside)} ${outside.length === 1 ? 'isn’t' : 'aren’t'} in ${team.name}. A host shares with people already in the team: an admin adds people to it.`;
       }
     }
     if (this.shareEndpoint()) {
@@ -2617,7 +2631,9 @@ export class TeamsPage {
     const chosen = requested ?? (endpoints.length === 1 ? endpoints[0].slug : '');
     if (slug) void this.router.navigate([], { relativeTo: this.route, queryParams: { share: null }, queryParamsHandling: 'merge', replaceUrl: true });
     if (!this.canShare()) {
-      this.problem.set('Only a company admin can share an endpoint. Ask an admin to share it with you or your team.');
+      this.problem.set(this.myOrgs().some((o) => o.access === 'host')
+        ? 'A host shares with the teams they’re in, and you aren’t in one yet. Ask a company admin to add you to a team, or to share it with you.'
+        : 'Clients use what hosts and admins share. Ask a host of your team or a company admin to share it with you.');
       return;
     }
     if (requested && !endpoints.some(e => e.slug === requested)) {
@@ -2663,6 +2679,8 @@ export class TeamsPage {
     this.audiencePeople.set([]);
     this.roleChoices.set({});
     this.shareTeam.set('');
+    // A host shares with a team they are in, never with everyone: the first of their teams is chosen to start with.
+    if (!this.shareAsAdmin()) this.shareTeam.set(this.shareTeams()[0]?.id ?? '');
     if (!this.sharePeopleTyped()) this.sharePeople.set('');
     this.shareOutsideChoice.set(null);
     this.shareOrgInfo.set(null);
@@ -2670,7 +2688,12 @@ export class TeamsPage {
     if (!id) { this.sharePolicyLoading.set(false); return; }
     try {
       const org = await this.api.org(id);
-      if (request === this.shareOrgRequest) this.shareOrgInfo.set(org);
+      if (request === this.shareOrgRequest) {
+        this.shareOrgInfo.set(org);
+        if (!this.shareAsAdmin() && !this.shareTeams().some((t) => t.id === this.shareTeam())) {
+          this.shareTeam.set(this.shareTeams()[0]?.id ?? '');
+        }
+      }
     } catch {
       // What the list says about it stands; the core checks the share anyway.
     }

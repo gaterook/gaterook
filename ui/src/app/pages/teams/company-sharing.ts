@@ -5,6 +5,7 @@ import { GwIcon } from '../../kit/icons';
 import { GwTabs } from '../../kit/tabs';
 import { memberNames } from './org-words';
 import { CompanyShareMap } from './company-share-map';
+import { sharesIn } from './share-rules';
 
 export type SharingDirection = 'outgoing' | 'incoming' | 'directory';
 
@@ -97,11 +98,11 @@ export class CompanySharing {
     source: this.companyId,
     computation: () => new Map<SharingDirection, string>(),
   });
-  /** Only an admin shares endpoints: anybody else sees Shared by you only for what they shared before. */
-  private readonly admin = computed(() => ['admin', 'owner'].includes(this.company().role ?? ''));
+  /** Admins and hosts in a team share endpoints (share-rules): a client sees Shared by you only for what they shared before. */
+  private readonly shares = computed(() => sharesIn(this.company()));
   protected readonly tabs = computed(() => tabs
     .map(tab => ({ ...tab, choices: this.endpoints().filter(e => e.direction === tab.id) }))
-    .filter(tab => tab.choices.length > 0 || tab.id === 'incoming' || (tab.id === 'outgoing' && this.admin())));
+    .filter(tab => tab.choices.length > 0 || tab.id === 'incoming' || (tab.id === 'outgoing' && this.shares())));
   /** The tab asked for, else the first one that lists something: Shared with you when nothing is shared by you. */
   protected readonly activeTab = computed(() => {
     const { id, direction } = this.requested();

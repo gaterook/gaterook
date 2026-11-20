@@ -48,8 +48,9 @@ const ALLOWED: readonly Option[] = [
 
 /** The settings that hold for the whole organization. */
 export const ORG_SETTINGS: readonly PolicyRow[] = [
-  { id: 'sharing', path: 'sharing.enabled', label: 'Members may share endpoints', kind: 'switch', strict: false },
-  { id: 'invite', path: 'invite.members', label: 'Members’ shares may invite people', kind: 'switch', strict: false },
+  // Admins share anything and hosts share with their own teams, and only admins invite (the owner's decision of
+  // 2026-11-20): this switch turns sharing on or off for the whole organization.
+  { id: 'sharing', path: 'sharing.enabled', label: 'Admins and hosts may share endpoints', kind: 'switch', strict: false },
 ];
 
 /** The settings of each environment, in the order the editor's table has them. */

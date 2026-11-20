@@ -315,6 +315,7 @@ public class TeamActions {
             }, null, who, null, null, List.of());
       }
       case "resume-share" -> {
+        shares.requireChangeable(a.share());
         Shares.Share s = share(a.share());
         if (!"paused".equals(s.state())) {
           throw ProblemException.conflict("Not paused", quoted(s.title()) + " isn't paused.");
@@ -362,6 +363,7 @@ public class TeamActions {
             null, who, null, null, List.of(), facts, null);
       }
       case "share-settings" -> {
+        shares.requireChangeable(a.share());
         Shares.Share s = share(a.share());
         List<String> changes = new ArrayList<>();
         if (a.approvals() != null && !a.approvals().equals(s.approvals())) {
@@ -383,6 +385,7 @@ public class TeamActions {
             null, List.of());
       }
       case "share-new-tools" -> {
+        shares.requireChangeable(a.share());
         Shares.Share s = share(a.share());
         List<String> added = s.newTools();
         if (added.isEmpty()) {
@@ -581,17 +584,10 @@ public class TeamActions {
         yield new Prepared("let people outside the domains of " + name + " be invited to it as external members",
             null, null, null, null, List.of());
       }
-      case "admission" -> {
-        if (!"company".equals(org.kind())) {
-          throw ProblemException.conflict("A company's", "Only a company's hosts admit colleagues.");
-        }
-        if ("internal".equals(org.admissionHosts())) {
-          throw ProblemException.conflict("Nothing to change", "The hosts of " + name + " admit colleagues "
-              + "already.");
-        }
-        yield new Prepared("let the hosts of " + name + " admit colleagues of its own domains, who join it when a "
-            + "host approves their request for a share", null, null, null, null, List.of());
-      }
+      // Only an admin adds people (the owner's decision of 2026-11-20): hosts admit nobody, and the Team Service takes
+      // no entry that would let them.
+      case "admission" -> throw ProblemException.conflict("Only an admin adds people", "Only an admin of " + name
+          + " adds people to it. Hosts serve what admins share; they admit nobody.");
       case "invite-teams" -> {
         if (!"admin".equals(org.role()) || !org.key().signsHere() || !org.version().equals(c.version())) {
           throw ProblemException.conflict("Review the current invitation", "Use a current signing computer of an organization admin.");

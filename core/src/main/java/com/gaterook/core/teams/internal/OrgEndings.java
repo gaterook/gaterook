@@ -169,10 +169,15 @@ public class OrgEndings {
         return false;
       }
     }
+    // A share this computer made itself serves while its person is an admin, or while they host and are in the share's
+    // team, on the computer that holds the role, for remote access (the owner's decisions of 2026-11-18 and
+    // 2026-11-20): a host never serves a copy or the whole organization of its own.
     if (state.admin(owner.accountKey())) return true;
-    return "remote".equals(share.mode()) && state.heldBy(owner.deviceId(), clock.instant())
-        .filter(r -> r.serves(clock.instant()) && r.account().equals(owner.accountKey())
-            && (r.team() == null || r.team().equals(share.teamId()))).isPresent();
+    Instant now = clock.instant();
+    return "remote".equals(share.mode()) && share.teamId() != null
+        && state.teamRole(share.teamId(), owner.accountKey()) != null
+        && state.heldBy(owner.deviceId(), now).filter(r -> r.serves(now) && r.account().equals(owner.accountKey()))
+            .isPresent();
   }
 
   private static Ended why(OrgState s, String team, String mode, String account, String device, Instant now) {

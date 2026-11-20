@@ -986,16 +986,44 @@ describe('TeamsPage', () => {
     expect(created).toEqual([]);
   });
 
-  it('only an admin shares: a host gets no Share an endpoint, and a link to share says who does', async () => {
+  it('a host in no team gets no Share an endpoint, and a link to share says who does', async () => {
     world.orgs = [org({ role: 'member', access: 'host', members: [person(me, 'member', { access: 'host' }), person(priya, 'admin')], memberCount: 2, key: key({ signsHere: false }) })];
     const el = await render();
     expect(offersSharing(el)).toBe(false);
     fixture.componentRef.setInput('share', 'dev');
     await settle();
-    expect(el.textContent).toContain('Only a company admin can share an endpoint. Ask an admin to share it with you or your team.');
+    expect(el.textContent).toContain('A host shares with the teams they’re in, and you aren’t in one yet. Ask a company admin to add you to a team, or to share it with you.');
     expect(el.querySelector<HTMLDialogElement>('#tm-share')!.open).toBe(false);
     expect(actions).toEqual([]);
     expect(created).toEqual([]);
+  });
+
+  it('a host shares with a team they are in, with people already there: nobody new, nobody outside the team', async () => {
+    world.orgs = [org({ role: 'member', access: 'host', memberCount: 3, key: key({ signsHere: false }),
+      members: [person(me, 'member', { access: 'host', hostTeam: PLATFORM }), person(priya, 'admin'), person(jonas)],
+      teams: [{ id: PLATFORM, org: ACME, name: 'Platform', role: 'member', access: 'host',
+        members: [{ person: me, role: 'member', access: 'host' }, { person: jonas, role: 'member', access: 'client' }] }] })];
+    const el = await render();
+    expect(offersSharing(el)).toBe(true);
+    const dialog = await sharing(el, 'dev', 'jules@outside.example');
+    const team = dialog.querySelector<HTMLSelectElement>('#tm-share-team')!;
+    expect(Array.from(team.options).map((o) => o.value)).toEqual([PLATFORM]);
+    expect(team.value).toBe(PLATFORM);
+    expect(dialog.querySelector('#tm-share-people-hint')?.textContent).toContain('Choose people of the team: a host shares with people already in it.');
+    expect(dialog.querySelector('#tm-share-joining')).toBeNull();
+    await finishShare(dialog);
+    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('jules@outside.example isn’t in Acme. An admin can invite them from Team.');
+    type(dialog, '#tm-share-people', 'priya@acme.example');
+    await settle();
+    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('priya@acme.example isn’t in Platform. A host shares with people already in the team: an admin adds people to it.');
+    expect(actions).toEqual([]);
+    expect(created).toEqual([]);
+    type(dialog, '#tm-share-people', 'jonas@acme.example');
+    await settle();
+    expect(dialog.querySelector('#tm-share-people-err')).toBeNull();
+    await finishShare(dialog);
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ org: ACME, team: PLATFORM, invitees: [{ address: 'jonas@acme.example' }] });
   });
 
   it('an admin whose admin computer is another one invites from there', async () => {
@@ -2016,6 +2044,29 @@ describe('copies', () => {
     expect(options).toContain('alice-inventory');
   });
 
+  it('a host sharing a copy’s endpoint with its team leaves out the person the copy came from', async () => {
+    rolesWorld();
+    const o = world.orgs[0];
+    world.orgs = [{ ...o, role: 'member', access: 'host',
+      members: [...o.members.map((m) => (m.person.id === me.id ? { ...m, role: 'member', access: 'host' as const, hostTeam: PLATFORM } : m)),
+        { person: { id: 'ac_alice', name: 'Alice Adams', email: 'alice@acme.example', organization: 'acme.example', provider: 'google' }, role: 'owner', external: false, state: 'active', access: 'admin' as const, hostTeam: null }],
+      teams: o.teams.map((t) => ({ ...t, access: 'host' as const, members: [...t.members, { person: { id: 'ac_alice', name: 'Alice Adams', email: 'alice@acme.example', organization: 'acme.example', provider: 'google' }, role: 'member' }] })) }];
+    world.proxies = [];
+    world.endpoints = [...world.endpoints, { slug: 'alice-inventory', env: 'dev' }];
+    world.received = [receivedShare({ host: 'alice@acme.example', hostName: 'Alice Adams', mode: 'copy', state: 'added', approvals: 'recipient',
+      copy: { version: 1, hash: 'h', applied: 1, endpoint: 'alice-inventory', suspended: false, leaseUntil: '2026-10-29T12:00:00Z', update: false, hosted: true } })];
+    const el = await render();
+    button(el, 'Share an endpoint').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
+    choose(dialog, '#tm-share-endpoint', 'alice-inventory');
+    choose(dialog, '#tm-share-team', PLATFORM);
+    await settle();
+    const people = dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value;
+    expect(people).toContain('jonas@acme.example');
+    expect(people).not.toContain('alice@acme.example');
+  });
+
   it('a copy of an endpoint whose connections are database files warns that it would find nothing', async () => {
     rolesWorld();
     world.connections = { dev: [{ name: 'shop-db', type: 'sqlite' }] };
@@ -2132,12 +2183,39 @@ describe('copies', () => {
     expect(dialog.textContent).not.toContain('The credentials go with the copy.');
   });
 
+  it('a host chooses among the teams they are in, whichever they host, and never everyone', async () => {
+    rolesWorld();
+    const o = world.orgs[0];
+    const design = `tm_${'Design'.padEnd(22, 'A')}`;
+    const sales = `tm_${'Sales'.padEnd(22, 'A')}`;
+    world.orgs = [{ ...o, role: 'member', access: 'host',
+      members: o.members.map((m) => (m.person.id === me.id ? { ...m, role: 'member', access: 'host' as const, hostTeam: PLATFORM } : m)),
+      teams: [...o.teams.map((t) => ({ ...t, access: 'host' as const })),
+        { id: design, org: ACME, name: 'Design', role: 'member', access: 'client' as const, members: [{ person: me, role: 'member' }, { person: jonas, role: 'member', access: 'client' as const }] },
+        { id: sales, org: ACME, name: 'Sales', role: null, access: 'client' as const, members: [{ person: priya, role: 'member' }] }] }];
+    const el = await render();
+    button(el, 'Share an endpoint').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
+    choose(dialog, '#tm-share-endpoint', 'dev');
+    await settle();
+    const team = dialog.querySelector<HTMLSelectElement>('#tm-share-team')!;
+    expect(Array.from(team.options).map((x) => x.textContent?.trim())).toEqual(['Platform', 'Design']);
+    choose(dialog, '#tm-share-team', design);
+    await settle();
+    const route = dialog.querySelector('#tm-share-route')?.textContent ?? '';
+    expect(route).toContain('They use it through this computer.');
+    expect(route).not.toContain('Clients use');
+    expect(route).not.toContain('takes an admin');
+    expect(dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value).toBe('jonas@acme.example');
+  });
+
   it('a client shares nothing, and is told who can', async () => {
     world.orgs = [org({ role: 'member', access: 'client', members: [person(me), person(priya, 'admin')], key: key({ signsHere: false, admins: [{ device: PRIYA_AIR, member: priya.id, address: priya.email, thisComputer: false }] }) })];
     world.shares = [];
     const el = await render();
     expect(offersSharing(el)).toBe(false);
-    expect(el.textContent).toContain('Company admins share endpoints.');
+    expect(el.textContent).toContain('Company admins and hosts share endpoints.');
     expect(created).toEqual([]);
   });
 
@@ -2210,7 +2288,7 @@ describe('company workspace', () => {
     expect(requested).toContain(ACME);
     expect(requested).not.toContain(PARTNER);
     expect(el.textContent).not.toContain('Remote reports');
-    // Only admins share: a member sees what is shared with them, not an empty Shared by you.
+    // A client shares nothing: they see what is shared with them, not an empty Shared by you.
     expect(el.querySelector('#sharing-panel-outgoing')).toBeNull();
     expect(el.querySelector('#sharing-panel-incoming')?.textContent).toContain('Nothing shared with you yet');
   });
@@ -3715,47 +3793,30 @@ describe('organizations as signed histories', () => {
 
   // ── Whom hosts admit, and the policy ─────────────────────────────────────────────────────────────────────────
 
-  it('letting hosts admit colleagues is confirmed, and keeping admissions to the admins is not', async () => {
+  it('hosts admit nobody: there is no switch to let them, and a company whose history still lets them turns it off', async () => {
     world.orgs = [org({ admissionHosts: 'none' })];
-    confirm = (a) => {
-      if (a.kind === 'org-widen' && a.change.what === 'admission') world.orgs = world.orgs.map((x) => ({ ...x, admissionHosts: 'internal' }));
-      return Promise.resolve(DONE);
-    };
     let el = await render();
-    const admission = people(el).querySelector<HTMLInputElement>('#tm-admission')!;
-    expect(admission.checked).toBe(false);
-    expect(admission.disabled).toBe(false);
-    expect(flat(people(el).querySelector('#tm-admission-hint'))).toBe('When someone of these domains asks for a host\'s share, approving them makes them a member of Acme. Anyone else joins through an admin.');
-    admission.checked = true;
-    admission.dispatchEvent(new Event('change'));
-    await settle();
-    expect(actions).toEqual([{ kind: 'org-widen', org: ACME, change: { what: 'admission' } }]);
-    expect(calls).toEqual([]);
-    expect(people(el).querySelector<HTMLInputElement>('#tm-admission')!.checked).toBe(true);
+    // Only an admin adds people (the owner's decision of 2026-11-20): nothing on the page lets hosts admit.
+    expect(people(el).querySelector('#tm-admission')).toBeNull();
 
-    // Off narrows: at once, with no prompt.
+    fixture.destroy();
+    document.body.innerHTML = '';
+    world.orgs = [org({ admissionHosts: 'internal' })];
+    el = await render();
     const on = people(el).querySelector<HTMLInputElement>('#tm-admission')!;
+    expect(on.checked).toBe(true);
+    expect(on.disabled).toBe(false);
+    expect(flat(people(el).querySelector('#tm-admission-hint'))).toBe('No longer used: only admins add people to Acme. Turn it off to keep its history in line.');
+    // Off narrows: at once, with no prompt, after which the switch is gone.
     on.checked = false;
     on.dispatchEvent(new Event('change'));
     await settle();
     expect(calls).toEqual([`admission-off ${ACME}`]);
-    expect(actions).toHaveLength(1);
-    expect(people(el).querySelector<HTMLInputElement>('#tm-admission')!.checked).toBe(false);
-
-    // Saying no in the prompt leaves the switch as the company has it.
-    confirm = () => Promise.resolve({ done: false, answer: null });
-    fixture.destroy();
-    document.body.innerHTML = '';
-    el = await render();
-    const again = people(el).querySelector<HTMLInputElement>('#tm-admission')!;
-    again.checked = true;
-    again.dispatchEvent(new Event('change'));
-    await settle();
-    expect(actions).toHaveLength(2);
-    expect(people(el).querySelector<HTMLInputElement>('#tm-admission')!.checked).toBe(false);
+    expect(actions).toEqual([]);
+    expect(people(el).querySelector('#tm-admission')).toBeNull();
   });
 
-  it('in a browser, letting hosts admit colleagues is unavailable with its reason, and keeping admissions to the admins stays', async () => {
+  it('in a browser, a company whose history still lets hosts admit turns that off as well', async () => {
     desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false };
     world.orgs = [org({ admissionHosts: 'internal' })];
     const el = await render();
@@ -3766,10 +3827,7 @@ describe('organizations as signed histories', () => {
     on.dispatchEvent(new Event('change'));
     await settle();
     expect(calls).toEqual([`admission-off ${ACME}`]);
-    const off = people(el).querySelector<HTMLInputElement>('#tm-admission')!;
-    expect(off.checked).toBe(false);
-    expect(off.disabled).toBe(true);
-    expect(off.getAttribute('aria-describedby')).toBe('tm-admission-hint tm-desktop-only');
+    expect(people(el).querySelector('#tm-admission')).toBeNull();
     expect(actions).toEqual([]);
   });
 

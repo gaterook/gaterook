@@ -57,6 +57,24 @@ final class TeamFixtures {
   /** Approves a request as the desktop does: what this home verified about it is what gets approved. */
   static Shares.Grant approve(TestCore core, String share, String request) {
     Shares shares = core.bean(Shares.class);
+    var row = core.bean(com.gaterook.core.teams.internal.ShareStore.class).share(share).orElse(null);
+    if (row != null && com.gaterook.core.teams.internal.ShareAssignments.offer(row) != null) {
+      // An admin's managed share lets in the people it assigns by itself (the owner's decision of 2026-11-20): the
+      // grant comes without anybody approving it. A request it doesn't settle is approved by hand below, and says why
+      // when it can't be.
+      shares.approveAssigned();
+      long until = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
+      while (System.nanoTime() < until) {
+        var settled = shares.grantFor(share, request);
+        if (settled.isPresent()) return settled.get();
+        try {
+          Thread.sleep(100);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          break;
+        }
+      }
+    }
     Shares.Request r = shares.request(share, request);
     return shares.approve(share, request, r.device(), r.email());
   }
@@ -81,6 +99,23 @@ final class TeamFixtures {
     Proxies.Designation d = member.bean(Proxies.class).designation(org);
     member.bean(Proxies.class).accept(org, d.hash());
     admin.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(org);
+  }
+
+  /**
+   * A team of the organization that {@code admin} creates, with the people {@code subs} in it as members: what the
+   * Team page's confirmed actions sign.
+   *
+   * @return the team's id
+   */
+  static String team(TeamWorld world, TestCore admin, String name, String... subs) {
+    admin.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
+    Organizations orgs = admin.bean(Organizations.class);
+    String team = orgs.createTeam(world.org, name).id();
+    for (String sub : subs) {
+      orgs.putTeamMember(world.org, orgs.teamChange(world.org, team, Organizations.memberId("test:" + sub),
+          "member"));
+    }
+    return team;
   }
 
   /** The recipient accepts the only offer it sees and confirms in the browser as {@code sub}. */

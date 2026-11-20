@@ -28,8 +28,8 @@
       <div class="gw-page-header__actions">
         <button class="gw-btn gw-btn--primary" type="button" id="tm-invite-open" aria-haspopup="dialog" [attr.aria-disabled]="atLimit() || adminOff() ? 'true' : null" [attr.aria-describedby]="atLimit() ? 'tm-members-limit' : adminOff()" (click)="startInvite(target($event))"><svg lucideIcon="user-plus" class="gw-icon"></svg>Invite people</button>
       </div>
-    } @else if (!workspaceOverview() && teams.signedIn() && loaded() && canShare() && (!companyView() || (companyView() === 'shares' && companyRecord()?.role === 'admin'))) {
-      <!-- Only an admin shares an endpoint and chooses who uses it; hosts serve what admins share. -->
+    } @else if (!workspaceOverview() && teams.signedIn() && loaded() && canShare() && (!companyView() || (companyView() === 'shares' && sharesInCompany()))) {
+      <!-- Admins share anything; a host shares with the teams they are in, with people already there (share-rules). -->
       <div class="gw-page-header__actions">
         <button class="gw-btn gw-btn--primary" type="button" id="tm-share-open" aria-haspopup="dialog" (click)="startShare(null, target($event))"><svg lucideIcon="share-2" class="gw-icon"></svg> Share an endpoint</button>
       </div>
@@ -577,7 +577,7 @@
                 <p class="gw-empty__text">Pick an endpoint and enter your teammates' emails. Each of them asks from their own GateRook, and you approve them here.</p>
                 <div class="gw-empty__actions"><button class="gw-btn" type="button" aria-haspopup="dialog" (click)="startShare(null, target($event))"><svg lucideIcon="share-2" class="gw-icon"></svg> Share an endpoint</button></div>
               } @else {
-                <p class="gw-empty__text">Company admins share endpoints. When an admin makes you a host, you serve what they share to your teammates.</p>
+                <p class="gw-empty__text">Company admins and hosts share endpoints. When an admin makes you a host, you share with your teams and serve what admins share.</p>
               }
             </div>
           </section>
@@ -1099,14 +1099,14 @@
                 </div>
               </div>
               <footer class="gw-card__footer">
-                <!-- The three roles. Only an admin shares an endpoint and chooses who uses it. Choosing Host asks which
+                <!-- The three roles. An admin shares anything and adds people; a host shares with its own teams. Choosing Host asks which
                      of the member's computers takes the role and then asks the member to accept on that computer;
                      choosing a team's host happens on its card below. Choosing Admin, or taking it away, is a change to
                      the admins: it needs as many admins as the key's card says, and waits there as a proposal when that
                      is more than one. -->
                 <dl class="gw-kv gw-kv--dense" aria-label="Roles">
                   <div class="gw-kv__row"><dt class="gw-kv__key">Admin</dt><dd class="gw-kv__value">Manages {{ o.name }}: people, teams and policy. Shares endpoints, chooses who uses them and gives hosts the credentials they serve.</dd></div>
-                  <div class="gw-kv__row"><dt class="gw-kv__key">Host</dt><dd class="gw-kv__value">Serves the endpoints admins share: routes clients’ requests with the credentials admins provide and approves their tool calls when a tool asks for approval. The host’s computer must be able to reach the shared services.</dd></div>
+                  <div class="gw-kv__row"><dt class="gw-kv__key">Host</dt><dd class="gw-kv__value">Shares their own endpoints with the teams they’re in, choosing people already there. Serves the endpoints admins share, without changing them: routes clients’ requests with the credentials admins provide and approves their tool calls when a tool asks for approval. The host’s computer must be able to reach the shared services.</dd></div>
                   <div class="gw-kv__row"><dt class="gw-kv__key">Client</dt><dd class="gw-kv__value">Uses shared endpoints through a host. Never holds credentials.</dd></div>
                 </dl>
               </footer>
@@ -1471,17 +1471,17 @@
                       <label class="gw-switch__label" for="tm-external">Allow external members</label>
                       <p class="gw-switch__hint" id="tm-external-hint">Admins may invite addresses outside these domains. Production endpoints are never shared with them.</p>
                     </div>
-                    <div class="gw-switch">
-                      <!-- Who may admit people: the admins only, or also the hosts, for colleagues of these domains who
-                           ask for a host's share. Turning it on lets people in, which the desktop confirms; turning it
-                           off is the page's. -->
-                      @let admits = o.admissionHosts === 'internal';
-                      @let admissionLocked = admits ? adminOff() : confirmOff();
-                      <input class="gw-switch__input" type="checkbox" role="switch" id="tm-admission" [checked]="admits" [disabled]="!!admissionLocked || prompting()" [attr.aria-describedby]="ids('tm-admission-hint', admissionLocked)" (change)="setAdmission(o, checked($event), $any($event.target))">
-                      <span class="gw-switch__control" aria-hidden="true"></span>
-                      <label class="gw-switch__label" for="tm-admission">Hosts admit colleagues</label>
-                      <p class="gw-switch__hint" id="tm-admission-hint">When someone of these domains asks for a host's share, approving them makes them a member of {{ o.name }}. Anyone else joins through an admin.</p>
-                    </div>
+                    @if (o.admissionHosts === 'internal') {
+                      <!-- Only an admin adds people (the owner's decision of 2026-11-20): hosts admit nobody, and the
+                           Team Service takes no entry that would let them. A company whose history still says hosts may
+                           only turns that off, which is the page's. -->
+                      <div class="gw-switch">
+                        <input class="gw-switch__input" type="checkbox" role="switch" id="tm-admission" checked [disabled]="!!adminOff() || prompting()" [attr.aria-describedby]="ids('tm-admission-hint', adminOff())" (change)="setAdmission(o, checked($event), $any($event.target))">
+                        <span class="gw-switch__control" aria-hidden="true"></span>
+                        <label class="gw-switch__label" for="tm-admission">Hosts admit colleagues</label>
+                        <p class="gw-switch__hint" id="tm-admission-hint">No longer used: only admins add people to {{ o.name }}. Turn it off to keep its history in line.</p>
+                      </div>
+                    }
                   }
             </ng-template>
             @if (o.kind === 'company' && (!companyView() || !admin())) {
@@ -1515,7 +1515,7 @@
                         <dl class="gw-kv gw-kv--dense">
                           <div class="gw-kv__row"><dt class="gw-kv__key">Verified identity sources</dt><dd class="gw-kv__value">@for (source of o.sources; track source.id; let last = $last) {{{ source.domain ?? source.tenant }}@if (!last) {, }} @empty {None}</dd></div>
                           <div class="gw-kv__row"><dt class="gw-kv__key">External members</dt><dd class="gw-kv__value">{{ o.allowExternal ? 'By admin invitation' : 'Blocked' }}</dd></div>
-                          <div class="gw-kv__row"><dt class="gw-kv__key">Admit colleagues</dt><dd class="gw-kv__value">{{ o.admissionHosts === 'internal' ? 'Admins and share hosts' : 'Admins' }}</dd></div>
+                          <div class="gw-kv__row"><dt class="gw-kv__key">Admit colleagues</dt><dd class="gw-kv__value">Admins</dd></div>
                         </dl>
                         <dialog class="gw-dialog gw-dialog--md" gwDialog #membershipDialog="gwDialog" aria-labelledby="tm-membership-edit">
                           <header class="gw-dialog__header"><h2 class="gw-dialog__title" id="tm-membership-edit">Edit membership</h2>
@@ -1930,7 +1930,7 @@
             <div class="gw-field">
               <label class="gw-field__label" for="tm-share-team">Team</label>
               <select class="gw-select" id="tm-share-team" aria-describedby="tm-share-route" (change)="pickShareTeam(value($event))">
-                <option value="" [selected]="!shareTeam()">Everyone in {{ shareIn()?.name }}</option>
+                @if (shareAsAdmin()) {<option value="" [selected]="!shareTeam()">Everyone in {{ shareIn()?.name }}</option>}
                 @for (t of shareTeams(); track t.id) {<option [value]="t.id" [selected]="t.id === shareTeam()">{{ t.name }}</option>}
               </select>
             </div>
@@ -1999,7 +1999,7 @@
             [selected]="shareAddresses()" [invalid]="!!(tried && errors.people)"
             [describedBy]="(tried && errors.people ? 'tm-share-people-err ' : '') + 'tm-share-people-hint' + (shareJoinLine() ? ' tm-share-joining' : '')" />
           @if (tried && errors.people) {<p class="gw-field__error" id="tm-share-people-err"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ errors.people }}</p>}
-          <p class="gw-field__hint" id="tm-share-people-hint">Choose members by name or enter work email addresses separated by commas or spaces. Each gets an email and asks from their own GateRook; you approve them one by one.</p>
+          <p class="gw-field__hint" id="tm-share-people-hint">@if (shareAsAdmin()) {Choose members by name or enter work email addresses separated by commas or spaces.} @else {Choose people of the team: a host shares with people already in it.} Each gets an email and asks from their own GateRook; you approve them one by one.</p>
         </div>
         <!-- Only members use a share (docs/teams.md §6): whom the organization doesn't name yet is invited to it on
              Share, in the prompt of Invite people, and appears in Team under Pending invitations. -->

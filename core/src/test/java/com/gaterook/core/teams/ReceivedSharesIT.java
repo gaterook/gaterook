@@ -269,8 +269,8 @@ class ReceivedSharesIT {
       world.makeClient("alice");
       logs.sync(world.org);
       ReceivedShares.Offer offer = received.offers().getFirst();
-      assertThat(offer.problem()).contains("alice@acme.test isn't an admin or a host of Acme")
-          .contains("can only be declined");
+      assertThat(offer.problem()).contains("alice@acme.test isn't an admin of Acme, and only an admin shares with "
+          + "all of it").contains("can only be declined");
       assertThatThrownBy(() -> received.accept(offer.invitation(), offer.device(), offer.offer(),
           offer.certificate())).isInstanceOf(ProblemException.class);
       assertThat(bob.jdbc().queryForObject("select count(*) from team_pin", Integer.class))
@@ -322,8 +322,8 @@ class ReceivedSharesIT {
       assertThat(forged.host()).as("mallory@acme.test is who really signed it, and is shown as that")
           .isEqualTo("mallory@acme.test");
       assertThat(forged.device()).isEqualTo(mallory.id());
-      // And she is no admin and no host of the organization: what she offers can only be declined.
-      assertThat(forged.problem()).contains("mallory@acme.test isn't an admin or a host of Acme");
+      // And she is no admin of the organization: what she offers to all of it can only be declined.
+      assertThat(forged.problem()).contains("mallory@acme.test isn't an admin of Acme");
     }
   }
 

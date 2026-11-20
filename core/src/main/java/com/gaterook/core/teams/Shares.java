@@ -63,6 +63,8 @@ import tools.jackson.databind.node.ObjectNode;
  */
 @Service
 public class Shares {
+  private static final org.slf4j.Logger ASSIGNED = org.slf4j.LoggerFactory.getLogger(Shares.class);
+  private static final String ALREADY_DECIDED = "Already decided";
 
   /** An address to invite, and whether the source means an external person (another organization). */
   public record Invitee(String address, boolean external) {}
@@ -351,7 +353,7 @@ public class Shares {
           + "remote access only: a copy would put production credentials on a teammate's computer.", "/mode");
     }
     boolean delegated = plan != null && plan.parentGrant() != null;
-    if (!delegated) mayOffer(org, team == null || team.isBlank() ? null : team, copy);
+    boolean byAdmin = !delegated && mayOffer(org, team == null || team.isBlank() ? null : team, copy);
     if (plan != null && !logs.distributionAllowed(org, plan, mode, env, invitees.stream().anyMatch(Invitee::external))) {
       throw invalidRoster("The company or a selected team does not permit this share");
     }
@@ -387,7 +389,10 @@ public class Shares {
       throw ProblemException.unprocessable("You approve here", COPY_APPROVALS, "/approvals");
     }
     if (endpoint.holdsCopies() && !delegated) {
-      servedTo(org, team == null || team.isBlank() ? null : team, invitees);
+      servedTo(org, team == null || team.isBlank() ? null : team, invitees, true);
+    } else if (!delegated && !byAdmin) {
+      // Only an admin adds people (the owner's decision of 2026-11-20): a host chooses from the team's members.
+      servedTo(org, team == null || team.isBlank() ? null : team, invitees, false);
     }
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
     Duration longest = prod ? MAX_PROD_SHARE : MAX_SHARE;
@@ -857,6 +862,59 @@ public class Shares {
     return out;
   }
 
+  /**
+   * Approves the requests to an admin's managed share that its signed distribution already settles (the owner's
+   * decision of 2026-11-20): the admin chose who uses the share, in a confirmed action, when they made it, so a person
+   * it assigns gets access once they accept, without another prompt here. A host's computer does the same for the
+   * routes it serves for an admin. What isn't settled keeps waiting for a person: a request that doesn't verify,
+   * comes from somebody the share doesn't assign, or would add a person to the organization or one of its teams.
+   *
+   * @return how many requests this approved
+   */
+  public int approveAssigned() {
+    if (!accounts.mayServe()) {
+      return 0;
+    }
+    int approved = 0;
+    Instant now = clock.instant();
+    for (TeamShareEntity s : store.shares()) {
+      if (!"active".equals(s.state()) || !now.isBefore(s.expiresAt()) || ShareAssignments.offer(s) == null) {
+        continue;
+      }
+      List<Distribution.Participant> assigned;
+      List<JsonNode> pending;
+      try {
+        assigned = view(s).participants();
+        pending = fetchRequests(s);
+      } catch (RuntimeException unavailable) {
+        continue;
+      }
+      if (assigned == null || assigned.isEmpty()) {
+        continue;
+      }
+      for (JsonNode r : pending) {
+        Request q = request(s, r);
+        if (q.problem() != null || q.email() == null || q.device() == null || q.joinsOrg() != null
+            || q.joinsTeam() != null || assigned.stream().noneMatch(p -> Addresses.same(p.address(), q.email()))) {
+          continue;
+        }
+        try {
+          approve(s.id(), q.id(), q.device(), q.email());
+          approved++;
+        } catch (RuntimeException failed) {
+          // It stays where a person sees it, with the reason the inbox gives.
+          ASSIGNED.debug("A request to {} that its distribution assigns wasn't approved: {}", s.id(), failed.toString());
+        }
+      }
+    }
+    return approved;
+  }
+
+  /** The grant that request {@code requestId} of {@code share} got here, once it was approved. */
+  public Optional<Grant> grantFor(String share, String requestId) {
+    return store.grantsOf(share).stream().filter(g -> g.requestId().equals(requestId)).findFirst().map(this::grant);
+  }
+
   /** One request, for the question the desktop asks before an approval. */
   public Request request(String share, String requestId) {
     TeamShareEntity s = share(share);
@@ -901,7 +959,7 @@ public class Shares {
     }
     JsonNode r = find(s, requestId);
     if (store.grantsOf(s.id()).stream().anyMatch(g -> g.requestId().equals(requestId))) {
-      throw ProblemException.conflict("Already decided", "This request was approved before. A new request is needed "
+      throw ProblemException.conflict(ALREADY_DECIDED, "This request was approved before. A new request is needed "
           + "to share again.");
     }
     // Checked before anything is pinned: the request must still be the one the person confirmed.
@@ -982,12 +1040,21 @@ public class Shares {
           if (!"active".equals(active.state()) || !java.util.Objects.equals(assignment, ShareAssignments.offer(active))) {
             throw ProblemException.conflict("Assignments changed", "Review the current share before approving.");
           }
+          // One grant per request, also when a person and the approval of what a distribution assigns
+          // (approveAssigned) decide the same request at once: the second finds the first's grant here.
+          if (store.grantsOf(s.id()).stream().anyMatch(g -> g.requestId().equals(requestId))) {
+            throw ProblemException.conflict(ALREADY_DECIDED, "This request was approved before. A new request is "
+                + "needed to share again.");
+          }
           Verified pinned = verify(s, r, true, false);
           if (pinned.problem() != null || !device.equals(pinned.device()) || !address.equals(pinned.address())) {
             throw ProblemException.conflict("Changed meanwhile", "The recipient changed. Review the request again.");
           }
           return store.save(candidate);
         });
+      } catch (ProblemException decided) {
+        if (ALREADY_DECIDED.equals(decided.title())) throw decided;
+        throw ProblemException.conflict("Admission incomplete", decided.getMessage() + membership);
       } catch (RuntimeException failure) {
         throw ProblemException.conflict("Admission incomplete", failure.getMessage() + membership);
       }
@@ -1020,8 +1087,26 @@ public class Shares {
     return grant(row);
   }
 
-  /** Declines a request; the requester is told. */
+  /**
+   * Declines a request; the requester is told. Not one to a route this computer serves for an admin: the people its
+   * distribution assigns are the admin's choice ({@link #approveAssigned}).
+   */
   public void deny(String requestId) {
+    for (TeamShareEntity s : store.shares()) {
+      Distribution plan = ShareAssignments.offer(s);
+      if (plan == null || plan.root().equals(s.id()) || !"active".equals(s.state()) || hosts.adminHere(s.orgId())) {
+        continue;
+      }
+      List<JsonNode> pending;
+      try {
+        pending = fetchRequests(s);
+      } catch (RuntimeException unavailable) {
+        continue;
+      }
+      if (pending.stream().anyMatch(r -> requestId != null && requestId.equals(r.path("id").asString("")))) {
+        changeable(s.id());
+      }
+    }
     Teams.service(() -> accounts.call("POST", "/v1/requests/" + Teams.segment(requestId) + "/denial",
         TeamsJson.object()));
   }
@@ -1053,15 +1138,31 @@ public class Shares {
 
   /** Revokes a whole share: every grant ends here at once, then the Team Service is told. */
   public void revoke(String share) {
-    TeamShareEntity s = share(share);
+    revoke(changeable(share));
+  }
+
+  /**
+   * Ends a route this computer served for an admin's distribution that no longer assigns it here: the admin's
+   * decision, which this computer carries out ({@link ShareRoleRequests}).
+   */
+  void endRoute(String share) {
+    revoke(share(share));
+  }
+
+  private void revoke(TeamShareEntity s) {
     revocations.ending(s, null, "source-revoked", () -> ends.end(s, "“" + s.title() + "” was revoked"));
+  }
+
+  /** Refuses, in the person's words, a change to a route this computer serves for an admin ({@link #changeable}). */
+  public void requireChangeable(String share) {
+    changeable(share);
   }
 
   /** Revokes one grant of a share: it ends here at once, then the Team Service is told. */
   public void revokeGrant(String grantId) {
     TeamGrantEntity g = store.grant(grantId).filter(x -> "source".equals(x.role())).orElseThrow(() ->
         ProblemException.notFound("No such grant", "This grant isn't known here."));
-    TeamShareEntity s = share(g.shareId());
+    TeamShareEntity s = changeable(g.shareId());
     revocations.ending(s, g.id(), "source-revoked", () -> ends.end(s, g, "Access to “" + s.title() + "” was revoked"));
   }
 
@@ -1070,7 +1171,7 @@ public class Shares {
    * have approved is rejected.
    */
   public Share pause(String share) {
-    TeamShareEntity s = share(share);
+    TeamShareEntity s = changeable(share);
     if ("revoked".equals(s.state())) {
       throw ProblemException.conflict("Revoked", "This share was revoked.");
     }
@@ -1086,7 +1187,7 @@ public class Shares {
    * verification first, since it gives access back.
    */
   public Share resume(String share) {
-    TeamShareEntity s = share(share);
+    TeamShareEntity s = changeable(share);
     if (!"paused".equals(s.state())) {
       throw ProblemException.conflict("Not paused", "“" + s.title() + "” isn't paused.");
     }
@@ -1103,7 +1204,7 @@ public class Shares {
    * person's user verification before it lets the host stop approving.
    */
   public Share update(String share, String approvals, String access, String updates) {
-    TeamShareEntity s = share(share);
+    TeamShareEntity s = changeable(share);
     if ("revoked".equals(s.state())) {
       throw ProblemException.conflict("Revoked", "This share was revoked.");
     }
@@ -1171,7 +1272,7 @@ public class Shares {
    * @throws ProblemException 409 when the endpoint's new tools are no longer exactly those
    */
   public Share shareNewTools(String share, List<String> expected) {
-    TeamShareEntity s = share(share);
+    TeamShareEntity s = changeable(share);
     if ("revoked".equals(s.state())) {
       throw ProblemException.conflict("Revoked", "This share was revoked.");
     }
@@ -1315,7 +1416,7 @@ public class Shares {
    */
   public void withdraw(String share, String invitationId) {
     synchronized (offering) {
-      TeamShareEntity s = share(share);
+      TeamShareEntity s = changeable(share);
       if ("revoked".equals(s.state()) || !clock.instant().isBefore(s.expiresAt())) {
         throw ProblemException.conflict("Share ended", "“" + s.title() + "” ended, and its invitations with it.");
       }
@@ -1366,9 +1467,8 @@ public class Shares {
   }
 
   /**
-   * What approving the request of {@code who} from {@code address} takes, by the history this home verified. An
-   * admin's computer admits anybody the organization allows; a host's computer admits a colleague of the company's
-   * own domain or tenant through its own share, while the organization lets hosts admit. Anybody else waits for an
+   * What approving the request of {@code who} from {@code address} takes, by the history this home verified. Only an
+   * admin's computer adds a person to the organization (the owner's decision of 2026-11-20): anybody else waits for an
    * admin, and so does a place in a team that only an admin or the team's admin gives.
    */
   private Admission admission(TeamShareEntity s, VerifiedIdentity who, String address) {
@@ -1387,9 +1487,7 @@ public class Shares {
         new com.gaterook.teams.protocol.OrgState.Source(who.provider(), organization));
     String orgName = null;
     if (!state.member(key)) {
-      boolean hostMay = state.heldBy(here, now).filter(r -> r.serves(now)).isPresent()
-          && "internal".equals(state.admissionHosts()) && ofCompany;
-      if (!admin && !hostMay) {
+      if (!admin) {
         return new Admission(null, null, ofCompany, address + " isn't a member of " + state.name()
             + ". An admin invites them, or admits them, first.");
       }
@@ -1629,11 +1727,15 @@ public class Shares {
   }
 
   /**
-   * The organization's roles (docs/teams.md §6): only an admin offers a copy, and only an admin or a host of the
-   * share's team (or of the whole organization, for a share of the whole organization) offers anything. The Team
-   * Service applies the same rules; this says it in the person's words first. A service that names no role decides.
+   * The organization's roles (docs/teams.md §6, the owner's decisions of 2026-11-18 and 2026-11-20): an admin shares
+   * anything. A host shares remote access with a team they are a member of, from the computer that holds their host
+   * role, and only with people already in that team ({@link #servedTo}); never a copy, never with the whole
+   * organization, and never in place of an admin's share, which its admin changes alone. A client shares nothing. The
+   * Team Service applies the same rules; this says them in the person's words first.
+   *
+   * @return whether the person shares here as an admin
    */
-  private void mayOffer(String org, String team, boolean copy) {
+  private boolean mayOffer(String org, String team, boolean copy) {
     Organizations.Org o;
     try {
       o = orgs.get(org);
@@ -1646,39 +1748,37 @@ public class Shares {
           + "Open the organization's Team page to check its code.");
     }
     var owner = accounts.current().orElseThrow(() -> ProblemException.conflict("Role unavailable", "Sign in before sharing."));
-    if (logs.trusted(org).filter(state -> !state.deleted() && !state.removed(owner.deviceId())).isEmpty()) {
-      throw ProblemException.conflict("Device unavailable", "This computer cannot share in the organization.");
-    }
-    String me = Organizations.memberId(owner.accountKey());
-    String access = o.access();
-    String hostTeam = o.members().stream().filter(m -> me.equals(m.person().id())).findFirst()
-        .map(Organizations.Member::hostTeam).orElse(null);
-    // A team's host serves that team: what is shared with the whole organization needs an admin or its host.
-    boolean teamHostForAll = team == null && "host".equals(access) && hostTeam != null;
-    if (team != null) {
-      access = o.teams().stream().filter(t -> team.equals(t.id())).findFirst().map(Organizations.Team::access)
-          .orElse(access);
-    }
-    if (access == null) throw ProblemException.conflict("Role unavailable", "Verify your role before sharing.");
-    if ("admin".equals(access)) {
-      return;
+    OrgState state = logs.trusted(org).filter(h -> !h.deleted() && !h.removed(owner.deviceId())).orElseThrow(() ->
+        ProblemException.conflict("Device unavailable", "This computer cannot share in the organization."));
+    if (o.access() == null) throw ProblemException.conflict("Role unavailable", "Verify your role before sharing.");
+    if ("admin".equals(o.access())) {
+      return true;
     }
     if (copy) {
       throw ProblemException.conflict("Only an admin gives a copy", "A copy puts credentials on a host's computer, "
           + "so only an admin of " + o.name() + " offers one. Share it by remote access instead.");
     }
-    if (teamHostForAll) {
-      String hosted = o.teams().stream().filter(t -> hostTeam.equals(t.id())).findFirst()
-          .map(t -> "“" + t.name() + "”").orElse("your team");
-      throw ProblemException.conflict("Only a host shares here", "A team's host shares with its team: share this "
-          + "with " + hosted + ". Sharing with the whole organization takes an admin or a host of the organization; "
-          + "an admin of " + o.name() + " can make you one on its Team page under Members.");
-    }
-    if (!"host".equals(access)) {
+    if (!"host".equals(o.access())) {
       throw ProblemException.conflict("Only a host shares here", "Clients use what hosts and admins share. An admin "
-          + "of " + o.name() + " can make you a host " + (team == null ? "of the organization" : "of the team")
-          + " on the organization's Team page.");
+          + "of " + o.name() + " can make you a host on the organization's Team page.");
     }
+    if (team == null) {
+      throw ProblemException.conflict("Only an admin shares with everyone", "Sharing with the whole of " + o.name()
+          + " takes an admin. A host shares with a team they're in: choose one of your teams.");
+    }
+    Organizations.Team chosen = o.teams().stream().filter(t -> team.equals(t.id())).findFirst().orElse(null);
+    if (chosen == null || chosen.role() == null) {
+      throw ProblemException.conflict("Not one of your teams", "A host shares with the teams they're in, and you "
+          + "aren't in " + (chosen == null ? "this team" : "“" + chosen.name() + "”") + ". Choose one of your teams, "
+          + "or ask an admin of " + o.name() + ".");
+    }
+    Instant now = clock.instant();
+    if (state.heldBy(owner.deviceId(), now).filter(r -> r.serves(now) && r.account().equals(owner.accountKey()))
+        .isEmpty()) {
+      throw ProblemException.conflict("Share from your host computer", "Your host role in " + o.name() + " is held "
+          + "by another computer of yours: share from that one.");
+    }
+    return false;
   }
 
   private static String scope(TeamShareEntity s) {
@@ -1736,10 +1836,11 @@ public class Shares {
   }
 
   /**
-   * A copy a host serves on goes to people already in the team (or the organization) it was given for: accepting a
-   * team's share makes someone a member, and who joins isn't the host's to decide.
+   * A copy a host serves on goes to people already in the team (or the organization) it was given for, and so does
+   * every share a host makes ({@code copyHeld} false): accepting a team's share makes someone a member, and who joins
+   * isn't the host's to decide (the owner's decision of 2026-11-20: only an admin adds people).
    */
-  private void servedTo(String org, String team, List<Invitee> invitees) {
+  private void servedTo(String org, String team, List<Invitee> invitees, boolean copyHeld) {
     Organizations.Org o = orgs.get(org);
     List<String> members = team == null
         ? o.members().stream().map(m -> m.person().email()).toList()
@@ -1747,9 +1848,14 @@ public class Shares {
             .map(m -> m.person().email()).toList();
     for (Invitee i : invitees == null ? List.<Invitee>of() : invitees) {
       if (i == null || members.stream().noneMatch(m -> Addresses.same(m, i.address()))) {
-        throw ProblemException.unprocessable("Not in the team", (i == null ? "Someone" : i.address()) + " isn't a "
-            + "member of " + (team == null ? o.name() : "the team") + ". A host serves its copy to the people it "
-            + "was given for; an admin adds others first.", "/invitees");
+        String who = i == null ? "Someone" : i.address();
+        String where = team == null ? o.name() : o.teams().stream().filter(t -> team.equals(t.id())).findFirst()
+            .map(t -> "“" + t.name() + "”").orElse("the team");
+        throw ProblemException.unprocessable("Not in the team", copyHeld
+            ? who + " isn't a member of " + (team == null ? o.name() : "the team") + ". A host serves its copy to the "
+                + "people it was given for; an admin adds others first."
+            : who + " isn't in " + where + ". A host shares with people already in the team: only an admin of "
+                + o.name() + " adds people to it.", "/invitees");
       }
     }
   }
@@ -1870,6 +1976,23 @@ public class Shares {
   private TeamShareEntity share(String id) {
     return store.share(id).orElseThrow(() -> ProblemException.notFound("No such share",
         "This share isn't offered from this computer."));
+  }
+
+  /**
+   * A share this computer offered that its person may change: not a route it serves for an admin's distribution
+   * (the owner's decision of 2026-11-20). Its admin decides who uses it and how it runs; its host serves it and
+   * approves the calls that need approval, and nothing a host does here changes it.
+   */
+  private TeamShareEntity changeable(String id) {
+    TeamShareEntity s = share(id);
+    Distribution plan = ShareAssignments.offer(s);
+    if (plan != null && !plan.root().equals(s.id()) && !hosts.adminHere(s.orgId())) {
+      String name = logs.trusted(s.orgId()).map(OrgState::name).orElse("the organization");
+      throw ProblemException.conflict("An admin's share", "“" + s.title() + "” is an admin's share that this "
+          + "computer serves. Only an admin of " + name + " changes it: you serve it and approve the calls that need "
+          + "approval.");
+    }
+    return s;
   }
 
   private Share view(TeamShareEntity s) {

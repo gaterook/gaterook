@@ -322,6 +322,19 @@ class DistributedShareIT {
           TeamsJson.object().put("host_connection", connection).put("sql", "select 1"), PlaygroundService.LEGACY);
       assertThat(result.isError()).as(result.text()).isFalse();
       assertThat(carol.jdbc().queryForObject("select count(*) from team_copy", Integer.class)).isZero();
+      // Bob serves Alice's share and approves its calls, and changes nothing of it (the owner's decision of
+      // 2026-11-20): not its settings, its state, its tools or who uses it.
+      var bobs = bob.bean(Shares.class);
+      String admins = "“Development” is an admin's share that this computer serves";
+      assertThatThrownBy(() -> bobs.update(child.id(), null, "ask", null)).hasMessageContaining(admins);
+      assertThatThrownBy(() -> bobs.update(child.id(), null, null, "auto")).hasMessageContaining(admins);
+      assertThatThrownBy(() -> bobs.pause(child.id())).hasMessageContaining(admins);
+      assertThatThrownBy(() -> bobs.revoke(child.id())).hasMessageContaining(admins);
+      assertThatThrownBy(() -> bobs.revokeGrant(remote.id())).hasMessageContaining(admins);
+      assertThatThrownBy(() -> bobs.shareNewTools(child.id(), List.of())).hasMessageContaining(admins);
+      assertThatThrownBy(() -> bobs.requireChangeable(child.id())).hasMessageContaining(admins);
+      assertThat(bob.bean(ShareStore.class).share(child.id()).orElseThrow().state()).isEqualTo("active");
+      assertThat(carol.bean(ReceivedGrants.class).usable(remote.id())).isPresent();
       var sourceStore = alice.bean(ShareStore.class);
       var lease = alice.bean(com.gaterook.core.teams.internal.CopyLeases.class);
       var sourceGrant = sourceStore.grant(grant.id()).orElseThrow();

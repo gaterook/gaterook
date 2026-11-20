@@ -670,8 +670,9 @@ public class Organizations {
       }
       if (admissionHosts != null && !admissionHosts.equals(s.admissionHosts())) {
         if (admissionHosts.equals("internal")) {
-          throw confirmInApp("Letting hosts admit colleagues of the company's own domains is confirmed in the "
-              + "GateRook desktop app.", "/admissionHosts");
+          // Only an admin adds people (the owner's decision of 2026-11-20): hosts admit nobody.
+          throw ProblemException.conflict("Only an admin adds people", "Only an admin of " + s.name() + " adds people "
+              + "to it: hosts admit nobody.");
         }
         f.putObject("admission").put("hosts", admissionHosts);
       }
@@ -692,13 +693,12 @@ public class Organizations {
   }
 
   /**
-   * Lets hosts admit colleagues of the company's own domains and tenants again, as a confirmed action: a host's
-   * computer signs them in when it approves their request for a share.
+   * Hosts admit nobody (the owner's decision of 2026-11-20): only an admin adds people to an organization, so the
+   * setting that let hosts admit colleagues is turned on no more. Turning it off stays the page's.
    */
   void letHostsAdmit(String org) {
-    ObjectNode f = TeamsJson.object();
-    f.putObject("admission").put("hosts", "internal");
-    append(org, Op.ORG_UPDATE, f);
+    throw ProblemException.conflict("Only an admin adds people", "Only an admin adds people to an organization: "
+        + "hosts admit nobody.");
   }
 
   /**

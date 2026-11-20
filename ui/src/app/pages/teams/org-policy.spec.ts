@@ -44,7 +44,7 @@ describe('the policy the Teams screen edits', () => {
     expect(looser('transport.relay', 'relay-only')).toEqual([]);
     expect(loosened(withValue(POLICY, 'transport.relay', 'relay-only'), withValue(POLICY, 'transport.relay', 'direct-only')).map((s) => settingWords(s)))
       .toEqual(['How sessions connect']);
-    expect(loosened(withValue(POLICY, 'sharing.enabled', false), POLICY).map((s) => settingWords(s))).toEqual(['Members may share endpoints']);
+    expect(loosened(withValue(POLICY, 'sharing.enabled', false), POLICY).map((s) => settingWords(s))).toEqual(['Admins and hosts may share endpoints']);
   });
 
   it('counts a value of a kind the setting doesn’t take as looser, and ignores settings it doesn’t edit', () => {

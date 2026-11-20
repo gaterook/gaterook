@@ -271,8 +271,9 @@ public class ReceivedGrants {
 
   /**
    * Whether the computer this grant comes from may serve it, by the organization's history as this home verified
-   * it (docs/teams.md §6, §11): an admin's computer, or the very computer the history attests as a host of the
-   * share's team or organization. A history this home doesn't hold, or no longer trusts, vouches for nobody.
+   * it (docs/teams.md §6, §11): what an admin's signed distribution assigns, a share an admin made, or remote access
+   * a host made of a team they are in, from the very computer the history attests as holding the role
+   * ({@link #hostsOwnShare}). A history this home doesn't hold, or no longer trusts, vouches for nobody.
    */
   public boolean sourced(TeamGrantEntity g) {
     OrgState s = logs.trusted(g.orgId()).orElse(null);
@@ -296,21 +297,30 @@ public class ReceivedGrants {
       return assignmentProblem(body, g.orgId(), team(g), g.counterpartAccount(), g.counterpartDevice(),
           approval.path("recipient").path("address").asString("")) == null;
     }
-    if (s.admin(g.counterpartAccount())) {
-      return true;
+    return s.admin(g.counterpartAccount())
+        || hostsOwnShare(s, team(g), "copy".equals(g.mode()), g.counterpartAccount(), g.counterpartDevice());
+  }
+
+  /**
+   * Whether a host may have made this share of their own (the owner's decisions of 2026-11-18 and 2026-11-20): remote
+   * access, of a team they are a member of, offered from the computer that holds their host role now. Never a copy,
+   * and never a share of the whole organization: those are an admin's.
+   */
+  private boolean hostsOwnShare(OrgState s, String team, boolean copy, String account, String device) {
+    if (copy || team == null || s.teamRole(team, account) == null) {
+      return false;
     }
     java.time.Instant now = clock.instant();
-    String team = team(g);
-    return s.heldBy(g.counterpartDevice(), now)
-        .filter(r -> r.account().equals(g.counterpartAccount()) && r.serves(now))
-        .filter(r -> r.team() == null || r.team().equals(team)).isPresent();
+    return s.heldBy(device, now).filter(r -> r.account().equals(account) && r.serves(now)).isPresent();
   }
 
   /**
    * Why the source of an offer may not make it, by the organization's history as this home verified it
-   * (docs/teams.md §6): only an admin gives a copy, and only an admin or a serving host of the share's scope, on the
-   * computer that holds the role, offers anything. {@code null} when it may, and when this home holds no history
-   * of the organization that it trusts: then the question is asked again before anything received is used.
+   * (docs/teams.md §6): only an admin gives a copy or shares with the whole organization, and a host shares remote
+   * access of a team they are in, from the computer that holds the role ({@link #hostsOwnShare}); what an admin's
+   * distribution assigns to a host {@code assignmentProblem} checks. {@code null} when it may, and when this home holds
+   * no history of the organization that it trusts: then the question is asked again before anything received is
+   * used.
    */
   public String offerProblem(String org, String team, boolean copy, String account, String device, String who) {
     OrgState s = org == null ? null : logs.trusted(org).orElse(null);
@@ -321,11 +331,12 @@ public class ReceivedGrants {
       return who + " isn't an admin of " + s.name() + ", and only an admin gives a copy. This share can only be "
           + "declined.";
     }
-    java.time.Instant now = clock.instant();
-    boolean host = s.heldBy(device, now).filter(r -> r.account().equals(account) && r.serves(now))
-        .filter(r -> r.team() == null || r.team().equals(team)).isPresent();
-    return host ? null : who + " isn't an admin or a host of " + (team == null ? s.name() : "this team of "
-        + s.name()) + ", so this share can only be declined.";
+    if (team == null) {
+      return who + " isn't an admin of " + s.name() + ", and only an admin shares with all of it. This share can only "
+          + "be declined.";
+    }
+    return hostsOwnShare(s, team, false, account, device) ? null : who + " isn't a host in this team of " + s.name()
+        + ", so this share can only be declined.";
   }
 
   /** The name of the connection that brings the grant's tools, when there is one. */

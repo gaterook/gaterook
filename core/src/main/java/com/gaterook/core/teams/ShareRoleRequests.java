@@ -150,7 +150,7 @@ public class ShareRoleRequests implements DisposableBean {
         for (var child : store.shares()) {
           if (!"active".equals(child.state()) || !me.deviceId().equals(store.offeredBy(child))) continue;
           var route = ShareAssignments.offer(child);
-          if (route != null && grant.id().equals(route.parentGrant())) shares.revoke(child.id());
+          if (route != null && grant.id().equals(route.parentGrant())) shares.endRoute(child.id());
         }
       }
     } catch (RuntimeException denied) {

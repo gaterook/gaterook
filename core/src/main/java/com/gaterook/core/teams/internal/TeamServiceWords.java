@@ -94,7 +94,7 @@ public final class TeamServiceWords {
           + "domains or tenants. Invite it as someone outside the company, which an admin allows under " + MEMBERSHIP
           + " (Allow external members).")),
       Map.entry("not-allowed-to-invite", new Words("Can't invite", "Only an admin invites people who aren't members "
-          + "of the organization yet.")),
+          + "of the organization yet, or adds people to a team: a host shares with people already in the team.")),
       Map.entry("not-origin-device", new Words("Another computer", "Only the computer this was shared from can "
           + "change it.")),
       Map.entry("invitation-mismatch", new Words("Invitation for another address", "The invitation is for another "
@@ -135,11 +135,12 @@ public final class TeamServiceWords {
           + "Account and devices from the account menu on a signed-in computer. Remove one, then sign in again.")),
       Map.entry("too-many-invitees", new Words("Too many people at once", "That's more people than one account may "
           + "invite in a day. Invite fewer at a time.")),
-      Map.entry("host-required", new Words("Only a host shares here", "Clients use what hosts and admins share, and a "
-          + "team's host shares with its team: sharing with the whole organization takes an admin or a host of the "
-          + "organization. An admin can make you a host on the organization's Team page.")),
-      Map.entry("admin-required", new Words("Only an admin gives a copy", "A copy puts credentials on a host's "
-          + "computer, so only an admin of the organization offers one. Share it by remote access instead.")),
+      Map.entry("host-required", new Words("Only a host", "Clients use what admins and hosts share: only a host "
+          + "shares an endpoint with a team they're in, or receives a copy. An admin can make you a host on the "
+          + "organization's Team page.")),
+      Map.entry("admin-required", new Words("Only an admin", "Only an admin of the organization gives a copy, shares "
+          + "with all of it or adds people to it. A host shares by remote access with the teams they're in, with "
+          + "people already in them.")),
       Map.entry("last-admin", new Words("The last admin", "An organization always keeps an admin. Make someone else an "
           + "admin first.")),
       // The organization's signed log.

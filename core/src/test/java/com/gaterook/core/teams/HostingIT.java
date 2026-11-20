@@ -14,9 +14,10 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The organization's roles (docs/teams.md §6): an admin gives a copy only to a host, whose computer accepted the
- * role; the host serves it to the clients by remote access, so the credentials stay on the host's computer; a client
- * receives no copy and offers nothing.
+ * The organization's roles (docs/teams.md §6, the owner's decisions of 2026-11-18 and 2026-11-20): an admin gives a
+ * copy only to a host, whose computer accepted the role; the host serves it by remote access to a team it is in, to
+ * people already in that team, so the credentials stay on the host's computer; a share of the whole organization is
+ * an admin's; a client receives no copy and offers nothing.
  */
 class HostingIT {
 
@@ -88,22 +89,32 @@ class HostingIT {
       assertThat(received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst().orElseThrow().copy()
           .hosted()).as("held as a host: it serves the clients by remote access").isTrue();
 
-      // The host serves it on by remote access only, to the organization it hosts.
+      // Bob and Carol are in the team Platform, where Bob shares (the owner's decision of 2026-11-20).
+      String platform = TeamFixtures.team(world, alice, "Platform", "bob", "carol");
+      for (TestCore each : List.of(bob, carol)) {
+        each.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
+      }
+
+      // The host serves it on by remote access only, to a team it is in: never to the whole organization.
       Shares hostShares = bob.bean(Shares.class);
-      assertThatThrownBy(() -> hostShares.create("alice-dev", world.org, null, "Dev data", "copy",
+      assertThatThrownBy(() -> hostShares.create("alice-dev", world.org, platform, "Dev data", "copy",
           List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(
               connection(bob, "alice-dev"), "sql_query", "READ_ONLY")), null, "confirm", null, null))
           .hasMessageContaining("only an admin");
-      // Who approves a copy's calls isn't the teammate's to say, and the copy goes to people it was given for only.
       assertThatThrownBy(() -> hostShares.create("alice-dev", world.org, null, "Dev data", "remote",
+          List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(
+              connection(bob, "alice-dev"), "sql_query", "READ_ONLY")), null, "confirm", null, null))
+          .hasMessageContaining("Sharing with the whole of Acme takes an admin");
+      // Who approves a copy's calls isn't the teammate's to say, and the copy goes to people it was given for only.
+      assertThatThrownBy(() -> hostShares.create("alice-dev", world.org, platform, "Dev data", "remote",
           List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(
               connection(bob, "alice-dev"), "sql_query", "READ_ONLY")), null, "confirm", "recipient", null))
           .hasMessageContaining("its calls that need approval wait for you");
-      assertThatThrownBy(() -> hostShares.create("alice-dev", world.org, null, "Dev data", "remote",
+      assertThatThrownBy(() -> hostShares.create("alice-dev", world.org, platform, "Dev data", "remote",
           List.of(new Shares.Invitee("dave@acme.test", false)), List.of(new Shares.Offered(
               connection(bob, "alice-dev"), "sql_query", "READ_ONLY")), null, "confirm", null, null))
           .hasMessageContaining("isn't a member");
-      Shares.Share served = hostShares.create("alice-dev", world.org, null, "Dev data", "remote",
+      Shares.Share served = hostShares.create("alice-dev", world.org, platform, "Dev data", "remote",
           List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(
               connection(bob, "alice-dev"), "sql_query", "READ_ONLY")), null, "confirm", null, null);
       String carolsAccess = TeamFixtures.accept(world, carol, "carol");
@@ -178,7 +189,12 @@ class HostingIT {
       ObjectNode shown = received.copyPreview(grant.id());
       received.addCopy(grant.id(), "alice-dev", shown.path("version").asLong(), shown.path("hash").asString());
       String copied = connection(bob, "alice-dev");
-      Shares.Share served = bob.bean(Shares.class).create("alice-dev", world.org, null, "Dev data", "remote",
+      // Bob serves it to Carol in the team Platform, where both are: a host shares with a team it is in.
+      String platform = TeamFixtures.team(world, alice, "Platform", "bob", "carol");
+      for (TestCore each : List.of(bob, carol)) {
+        each.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
+      }
+      Shares.Share served = bob.bean(Shares.class).create("alice-dev", world.org, platform, "Dev data", "remote",
           List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered(copied, "sql_query",
               "READ_ONLY")), null, "confirm", null, null);
       Shares.Grant through = TeamFixtures.approve(bob, served.id(), TeamFixtures.accept(world, carol, "carol"));
@@ -215,6 +231,55 @@ class HostingIT {
           + "Not executed.");
       assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
       assertThat(world.problems).isEmpty();
+    }
+  }
+
+  @Test
+  void aShareOfSomebodyWhoIsNoLongerAnAdminStopsAtOnce() throws Exception {
+    FakeDesktop.Air air = new FakeDesktop.Air();
+    try (TeamWorld world = new TeamWorld(); TestCore bob = world.start("demoted-bob");
+        TestCore carol = world.start("demoted-carol"); FakeDesktop bobDesktop = new FakeDesktop(bob, air, 'B');
+        FakeDesktop carolDesktop = new FakeDesktop(carol, air, 'C')) {
+      bobDesktop.attached(bob);
+      carolDesktop.attached(carol);
+      world.signIn(bob, "bob");
+      world.signIn(carol, "carol");
+      world.makeClient("carol");
+      for (TestCore each : List.of(bob, carol)) {
+        each.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
+      }
+      TestCore.await(() -> bob.bean(TeamEvents.class).connected() && carol.bean(TeamEvents.class).connected(),
+          "the realtime channels");
+
+      // Bob, an admin, shares an endpoint of his own with Carol, who uses it.
+      TeamFixtures.endpoint(bob, "dev-share", "dev-db");
+      Shares.Share share = bob.bean(Shares.class).create("dev-share", world.org, null, "Dev data", "remote",
+          List.of(new Shares.Invitee("carol@acme.test", false)), List.of(new Shares.Offered("dev-db", "sql_query",
+              "READ_ONLY")), null, "confirm", null, null);
+      Shares.Grant grant = TeamFixtures.approve(bob, share.id(), TeamFixtures.accept(world, carol, "carol"));
+      ReceivedShares carolReceived = carol.bean(ReceivedShares.class);
+      TestCore.await(() -> carolReceived.list().stream().anyMatch(r -> r.id().equals(grant.id())),
+          "Bob's approval to reach Carol");
+      TeamFixtures.emptyEndpoint(carol, "my-dev");
+      carolReceived.use(grant.id(), "my-dev", null);
+      PlaygroundService playground = carol.bean(PlaygroundService.class);
+      ObjectNode args = TeamsJson.object().put("host_connection", "dev-db").put("sql", "select 1");
+      assertThat(playground.call("my-dev", "dev_sql_query", args, PlaygroundService.LEGACY).isError()).isFalse();
+
+      // Bob is an admin no more, and a share of the whole organization is an admin's (the owner's decision of
+      // 2026-11-20): the share he made stops at once, on both computers. His serves nothing of it, and Carol's uses it
+      // no more.
+      world.makeClient("bob");
+      for (TestCore each : List.of(bob, carol)) {
+        each.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
+      }
+      assertThat(bob.bean(com.gaterook.core.teams.internal.GrantGate.class).refusal(grant.id(), true))
+          .contains(com.gaterook.core.teams.internal.GrantGate.Refusal.SHARE_UNAVAILABLE);
+      assertThat(carol.bean(com.gaterook.core.teams.internal.ReceivedGrants.class).sourced(
+          carol.bean(com.gaterook.core.teams.internal.ShareStore.class).grant(grant.id()).orElseThrow())).isFalse();
+      int before = FakeConnectors.EXECUTIONS.size();
+      assertThat(playground.call("my-dev", "dev_sql_query", args, PlaygroundService.LEGACY).isError()).isTrue();
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
     }
   }
 

@@ -36,22 +36,38 @@ class ShareAdmissionIT {
       // From here nobody joins by signing in: the people below aren't members until somebody admits them.
       world.joinOnSignIn = false;
 
-      // Bob shares an endpoint of his own with Erin, a colleague of the company's domain who isn't a member yet.
-      // His prompt says what approving does beyond the share, and his computer signs her in with the computer she
-      // asked from.
+      // Bob hosts, and shares in the team Platform, which he is in (the owner's decision of 2026-11-20): never with
+      // the whole organization, and only with people already in the team. Only an admin's computer adds people.
+      String platform = TeamFixtures.team(world, alice, "Platform", "bob");
+      bob.bean(OrgLogs.class).sync(org);
       TeamFixtures.endpoint(bob, "stage-share", "stage-db");
-      Shares bobs = bob.bean(Shares.class);
-      Shares.Share share = bobs.create("stage-share", org, null, "Stage analytics", "remote", List.of(
+      for (String scope : java.util.Arrays.asList(null, platform)) {
+        assertThatThrownBy(() -> bob.bean(Shares.class).create("stage-share", org, scope, "Stage analytics",
+            "remote", List.of(new Shares.Invitee("erin@acme.test", false)), List.of(new Shares.Offered("stage-db",
+                "sql_query", "READ_ONLY")), "anytime", "confirm", "host", null))
+            .isInstanceOf(ProblemException.class).hasMessageContaining(scope == null
+                ? "Sharing with the whole of Acme takes an admin"
+                : "erin@acme.test isn't in “Platform”. A host shares with people already in the team: only an admin "
+                    + "of Acme adds people to it.");
+      }
+      assertThat(bob.bean(com.gaterook.core.teams.internal.ShareStore.class).shares()).isEmpty();
+
+      // Alice shares an endpoint of hers with Erin, a colleague of the company's domain who isn't a member yet. Her
+      // prompt says what approving does beyond the share, and her computer signs Erin in with the computer she asked
+      // from.
+      TeamFixtures.endpoint(alice, "stage-share", "stage-db");
+      Shares alicesShares = alice.bean(Shares.class);
+      Shares.Share share = alicesShares.create("stage-share", org, null, "Stage analytics", "remote", List.of(
           new Shares.Invitee("erin@acme.test", false), new Shares.Invitee("gina@acme.test", false)), List.of(
               new Shares.Offered("stage-db", "sql_query", "READ_ONLY")), "anytime", "confirm", "host", null);
       DeviceKey erin = DeviceKey.generate(world.random);
       world.request(share.id(), erin, "erin", "req_erin00000041");
       assertThat(world.logs.state(org).member("test:erin")).isFalse();
-      Shares.Request shown = bobs.request(share.id(), "req_erin00000041");
+      Shares.Request shown = alicesShares.request(share.id(), "req_erin00000041");
       assertThat(shown.problem()).isNull();
       assertThat(shown.joinsOrg()).isEqualTo("Acme");
       assertThat(shown.joinsTeam()).isNull();
-      TeamActions actions = bob.bean(TeamActions.class);
+      TeamActions actions = alice.bean(TeamActions.class);
       TeamActions.Described asked = actions.describe(approving(share.id(), "req_erin00000041"));
       assertThat(asked.text()).startsWith("share “Stage analytics” with erin@acme.test, who becomes a member of "
           + "“Acme”: ");
@@ -60,32 +76,18 @@ class ShareAdmissionIT {
       assertThat(admitted.how()).as("admitted through the share").isEqualTo("offer");
       assertThat(admitted.device()).isEqualTo(erin.id());
       assertThat(admitted.external()).isFalse();
-      assertThat(world.logs.org(org).entries.getLast().op()).as("signed by the host's computer alone").hasSize(1);
+      assertThat(world.logs.org(org).entries.getLast().op()).as("signed by the admin's computer alone").hasSize(1);
       assertThat(com.gaterook.teams.protocol.OrgOperation.parse(world.logs.org(org).entries.getLast().op()
-          .getFirst()).signer()).isEqualTo(bobsDevice);
+          .getFirst()).signer()).isNotEqualTo(bobsDevice);
       // A member's later request says nothing about joining.
       DeviceKey erinsLaptop = DeviceKey.generate(world.random);
       world.request(share.id(), erinsLaptop, "erin", "req_erin00000042");
-      assertThat(bobs.request(share.id(), "req_erin00000042").joinsOrg()).isNull();
-
-      // Once the organization keeps admission to its admins, a host's computer admits nobody: the request waits
-      // with the reason, and nothing can be confirmed.
-      alice.bean(Organizations.class).update(org, null, null, "none");
-      bob.bean(OrgLogs.class).sync(org);
-      DeviceKey gina = DeviceKey.generate(world.random);
-      world.request(share.id(), gina, "gina", "req_gina00000043");
-      assertThat(bobs.request(share.id(), "req_gina00000043").problem()).contains("gina@acme.test isn't a member "
-          + "of Acme").contains("An admin invites them");
-      assertThatThrownBy(() -> actions.describe(approving(share.id(), "req_gina00000043")))
-          .isInstanceOf(ProblemException.class).hasMessageContaining("isn't a member");
-      assertThat(world.logs.state(org).member("test:gina")).isFalse();
+      assertThat(alicesShares.request(share.id(), "req_erin00000042").joinsOrg()).isNull();
 
       // An admin's computer admits through its own share whatever that setting says, and gives a place in a team.
-      Organizations alices = alice.bean(Organizations.class);
-      Organizations.Team team = alices.createTeam(org, "Platform");
       TeamFixtures.endpoint(alice, "team-share", "team-db");
       Shares shares = alice.bean(Shares.class);
-      Shares.Share forTeam = shares.create("team-share", org, team.id(), "Platform data", "remote", List.of(
+      Shares.Share forTeam = shares.create("team-share", org, platform, "Platform data", "remote", List.of(
           new Shares.Invitee("hank@acme.test", false)), List.of(new Shares.Offered("team-db", "sql_query",
               "READ_ONLY")), "anytime", "confirm", "host", null);
       DeviceKey hank = DeviceKey.generate(world.random);
@@ -97,7 +99,7 @@ class ShareAdmissionIT {
       alicesActions.run(approving(forTeam.id(), "req_hank00000044"), both.confirmed());
       OrgState after = world.logs.state(org);
       assertThat(after.members().get("test:hank").how()).isEqualTo("offer");
-      assertThat(after.teamRole(team.id(), "test:hank")).isEqualTo("member");
+      assertThat(after.teamRole(platform, "test:hank")).isEqualTo("member");
       assertThat(world.problems).isEmpty();
     }
   }
