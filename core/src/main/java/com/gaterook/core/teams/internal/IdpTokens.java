@@ -22,7 +22,7 @@ import tools.jackson.databind.JsonNode;
 @Component
 public class IdpTokens {
 
-  /** What the token endpoint returned: the ID token and, when the provider issued one, a refresh token. */
+  /** The provider may omit the ID token on refresh (OpenID Connect Core §12.2) and may rotate the refresh token. */
   public record Issued(String idToken, String refreshToken) {}
 
   /** The provider refused or couldn't be reached; {@code error} is its OAuth error code when it gave one. */
@@ -62,7 +62,11 @@ public class IdpTokens {
     if (endpoints.provider().equals("entra")) {
       form.put("scope", endpoints.scopes());
     }
-    return post(endpoints.token(), form);
+    Issued issued = post(endpoints.token(), form);
+    if (issued.idToken() == null) {
+      throw new Refused("no-id-token", endpoints.token().getHost() + " returned no ID token.");
+    }
+    return issued;
   }
 
   /** A fresh ID token from a refresh token (revalidation, docs/teams.md §5). */
@@ -125,11 +129,11 @@ public class IdpTokens {
           + (description.isEmpty() ? "." : ": " + firstLine(description)));
     }
     String idToken = body.path("id_token").asString("");
-    if (idToken.isEmpty()) {
-      throw new Refused("no-id-token", endpoint.getHost() + " returned no ID token.");
+    if (idToken.isEmpty() && body.path("access_token").asString("").isEmpty()) {
+      throw new Refused("bad-answer", endpoint.getHost() + " returned no usable token.");
     }
     String refresh = body.path("refresh_token").asString("");
-    return new Issued(idToken, refresh.isEmpty() ? null : refresh);
+    return new Issued(idToken.isEmpty() ? null : idToken, refresh.isEmpty() ? null : refresh);
   }
 
   private static String firstLine(String s) {

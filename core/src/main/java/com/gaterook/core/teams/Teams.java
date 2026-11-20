@@ -31,7 +31,7 @@ public class Teams {
 
   /** The signed-in account. {@code state}: {@code signed-in}, {@code session-ended}, {@code revalidation-failed}. */
   public record Account(String id, String provider, String email, String name, String organization, String state,
-      Instant signedInAt, Instant revalidateBy) {}
+      Instant signedInAt, Instant revalidateBy, boolean verificationPending) {}
 
   /** This home's device key, when it has one: its id, the account it serves and that account's provider. */
   public record ThisDevice(String id, String accountLabel, String provider) {}
@@ -98,7 +98,7 @@ public class Teams {
 
   public Status status() {
     Account account = accounts.current().map(a -> new Account(a.accountId(), a.provider(), a.email(), a.name(),
-        a.organization(), a.state(), a.signedInAt(), a.revalidateBy())).orElse(null);
+        a.organization(), a.state(), a.signedInAt(), a.revalidateBy(), a.verificationPending())).orElse(null);
     ThisDevice device = devices.stored().map(s -> new ThisDevice(s.key().id(), s.accountLabel(),
         s.accountKey() == null || !s.accountKey().contains(":") ? null
             : s.accountKey().substring(0, s.accountKey().indexOf(':')))).orElse(null);

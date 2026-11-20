@@ -52,7 +52,7 @@
   </div>
 }
 
-@if (teams.signInAgainBy() !== null) {
+@if (teams.signInAgainBy() !== null || (teams.signedIn() && teams.signIn())) {
   <!-- The identity provider no longer vouches for the account: sharing goes on until the deadline, and everything
        that stops it stays in reach below. -->
   @let deadline = teams.signInAgainBy();
@@ -77,9 +77,21 @@
     </div>
   </div>
 } @else if (teams.verifyingSignIn()) {
-  <div class="gw-alert gw-alert--neutral gw-alert--compact" role="status">
-    <svg lucideIcon="clock" class="gw-icon gw-alert__icon" aria-hidden="true"></svg>
-    <p class="gw-alert__body">Verifying your sign-in with {{ providerName(teams.account()?.provider) }}. Your company data will refresh automatically.</p>
+  <div class="gw-alert gw-alert--info" id="tm-signin-verification">
+    <span class="gw-spinner gw-alert__icon" aria-hidden="true"></span>
+    <div class="gw-alert__content" role="status">
+      <p class="gw-alert__title">Verifying your sign-in with {{ providerName(teams.account()?.provider) }}.</p>
+      @if (verificationDelayed()) {
+        <p class="gw-alert__body">This is taking longer than usual. GateRook will keep trying automatically.</p>
+      } @else {
+        <p class="gw-alert__body">Please wait. Your company data will refresh automatically when verification finishes.</p>
+      }
+    </div>
+    @if (verificationDelayed() && teams.previousProvider(); as provider) {
+      <div class="gw-alert__actions">
+        <button class="gw-btn gw-btn--sm" type="button" (click)="teams.start(provider, 'same')">Continue in browser</button>
+      </div>
+    }
   </div>
 }
 
@@ -242,7 +254,8 @@
 
   }
   <!-- Everything that waits for the person's decision, from every share and organization, in one place. -->
-  @if (box && (waitingCount() > 0 || unapprovable().length > 0 || inadmissible().length > 0 || brokenOffers().length > 0 || pageJoining().length > 0 || pageHostAsks().length > 0 || !box.complete)) {
+  @let incompleteInbox = box && !box.complete && !teams.verifyingSignIn();
+  @if (box && (waitingCount() > 0 || unapprovable().length > 0 || inadmissible().length > 0 || brokenOffers().length > 0 || pageJoining().length > 0 || pageHostAsks().length > 0 || incompleteInbox)) {
     <section class="gw-section" aria-labelledby="tm-waiting-title">
       <header class="gw-section__header">
         <h2 class="gw-section__title" id="tm-waiting-title" tabindex="-1">{{ workspaceOverview() ? 'Requests and invitations' : 'Waiting for you' }} @if (waitingCount() > 0) {<span class="gw-counter gw-counter--attention">{{ waitingCount() }}</span>}</h2>
@@ -449,7 +462,7 @@
             <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="declineOffer(o)">Decline<span class="gw-sr-only"> the share{{ o.title ? ' ' + o.title : '' }}</span></button></div>
           </li>
         }
-        @if (!box.complete) {
+        @if (incompleteInbox) {
           <li class="gw-alert gw-alert--neutral gw-alert--compact">
             <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
             <div class="gw-alert__content">

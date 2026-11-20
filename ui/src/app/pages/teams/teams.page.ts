@@ -527,6 +527,11 @@ export class TeamsPage {
   private readonly toasts = inject(ToastService);
   private readonly injector = inject(Injector);
   protected readonly time = inject(TimeService);
+  private readonly verificationStartedAt = signal<number | null>(null);
+  protected readonly verificationDelayed = computed(() => {
+    const started = this.verificationStartedAt();
+    return started !== null && this.time.now() - started >= 60_000;
+  });
 
   protected readonly support = SUPPORT;
   protected readonly accessEnds = ACCESS_ENDS;
@@ -1399,6 +1404,10 @@ export class TeamsPage {
   protected readonly shareValid = computed(() => Object.keys(this.shareErrors()).length === 0);
 
   constructor() {
+    effect(() => {
+      const account = this.teams.verifyingSignIn() && this.shownAccount();
+      this.verificationStartedAt.set(account ? untracked(this.time.now) : null);
+    });
     effect(onCleanup => {
       const org = this.directoryFor();
       const account = this.shownAccount();

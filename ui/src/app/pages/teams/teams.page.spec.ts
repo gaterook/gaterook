@@ -1214,8 +1214,14 @@ describe('TeamsPage', () => {
     const api = TestBed.inject(TeamsApi);
     const problem = { type: 'urn:gaterook:teams:revalidation-pending', title: 'Verifying sign-in' };
     const orgs = vi.spyOn(api, 'orgs').mockRejectedValue(new ApiError('conflict', 409, problem, problem));
+    world.inbox = inbox({ complete: false });
     const el = await render();
-    expect(el.textContent).toContain('Verifying your sign-in with Google.');
+    const banner = el.querySelector<HTMLElement>('#tm-signin-verification')!;
+    expect(banner.querySelector('[role="status"]')?.textContent).toContain('Verifying your sign-in with Google.');
+    expect(banner.textContent).toContain('Please wait.');
+    expect(banner.querySelector('.gw-spinner')?.getAttribute('aria-hidden')).toBe('true');
+    expect(el.textContent).not.toContain('More may be waiting.');
+    expect(banner.querySelector('button')).toBeNull();
     expect(el.textContent).not.toContain("That didn't work");
     expect(el.textContent).not.toContain('Sign in again to keep sharing');
     orgs.mockResolvedValue(world.orgs);
@@ -1223,9 +1229,32 @@ describe('TeamsPage', () => {
     world.status = { ...world.status, account: { ...account, revalidateBy: new Date(Date.now() + 86400000).toISOString() } };
     await TestBed.inject(TeamsStore).refresh();
     await settle();
-    expect(el.textContent).not.toContain('Verifying your sign-in with Google.');
+    expect(el.querySelector('#tm-signin-verification')).toBeNull();
+    expect(el.textContent).toContain('More may be waiting.');
     expect(el.querySelector('#tm-members-cap')).not.toBeNull();
     expect(calls.some(call => call.startsWith('sign-in '))).toBe(false);
+  });
+
+  it('offers to continue a delayed Microsoft verification in the browser with the same account', async () => {
+    const account = world.status.account!;
+    world.status = { ...world.status, account: { ...account, provider: 'entra' }, device: { ...world.status.device!, provider: 'entra' } };
+    const problem = { type: 'urn:gaterook:teams:revalidation-pending', title: 'Verifying sign-in' };
+    vi.spyOn(TestBed.inject(TeamsApi), 'orgs').mockRejectedValue(new ApiError('conflict', 409, problem, problem));
+    const el = await render();
+    const banner = el.querySelector<HTMLElement>('#tm-signin-verification')!;
+    expect(banner.textContent).toContain('Verifying your sign-in with Microsoft.');
+    now.update(t => t + 60_000);
+    await settle();
+    expect(banner.textContent).toContain('GateRook will keep trying automatically.');
+    expect(calls.some(call => call.startsWith('sign-in '))).toBe(false);
+    button(banner, 'Continue in browser').click();
+    await settle();
+    expect(calls).toContain('sign-in entra same');
+    expect(el.textContent).toContain('Finish signing in in your browser');
+    expect(el.querySelector('#tm-signin-verification')).toBeNull();
+    button(el, 'Cancel').click();
+    await settle();
+    expect(el.querySelector('#tm-signin-verification .gw-spinner')).not.toBeNull();
   });
 
   it('shows an independent read failure alongside the older core’s sign-in refusal', async () => {

@@ -7,6 +7,8 @@ import com.gaterook.core.teams.internal.TeamAccounts;
 import com.gaterook.core.teams.internal.TeamServiceClient;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -22,6 +24,9 @@ class TeamSessionRenewalIT {
     try (var world = new TeamWorld(); var core = world.start("renew-cached"); var calls = Executors.newVirtualThreadPerTaskExecutor()) {
       world.signIn(core, "alice");
       var accounts = core.bean(TeamAccounts.class);
+      accounts.destroy();
+      var retryTimer = org.mockito.Mockito.mock(java.util.concurrent.ScheduledExecutorService.class);
+      ReflectionTestUtils.setField(accounts, "timer", retryTimer);
       var attempts = new AtomicInteger();
       var businessCalls = new AtomicInteger();
       var tap = new ReviewServiceTap(world);
@@ -56,12 +61,109 @@ class TeamSessionRenewalIT {
       assertThat(attempts.get()).isOne();
       assertThat(accounts.current().orElseThrow().state()).isEqualTo("signed-in");
       assertThat(accounts.mayServe()).isFalse();
+      assertThat(core.bean(Teams.class).status().account().verificationPending()).isTrue();
+      var retry = org.mockito.ArgumentCaptor.forClass(Runnable.class);
+      org.mockito.Mockito.verify(retryTimer).schedule(retry.capture(), org.mockito.ArgumentMatchers.eq(60_000L),
+          org.mockito.ArgumentMatchers.eq(TimeUnit.MILLISECONDS));
 
       tap.clear();
       ReflectionTestUtils.setField(accounts, "clock", Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2)));
-      accounts.call("GET", "/v1/me", null);
+      retry.getValue().run();
       assertThat(world.revalidations.get()).isOne();
+      assertThat(businessCalls.get()).isEqualTo(firstWave);
+      assertThat(core.bean(Teams.class).status().account().verificationPending()).isFalse();
       assertThat(accounts.mayServe()).isTrue();
+    }
+  }
+
+  @Test
+  void legacyNoContentReadsTheVerifiedDeadlineFromADeviceBoundRotation() throws Exception {
+    try (var world = new TeamWorld(); var core = world.start("renew-legacy")) {
+      world.signIn(core, "alice");
+      var accounts = core.bean(TeamAccounts.class);
+      var checked = new AtomicInteger();
+      var rotations = new AtomicInteger();
+      var deadline = Instant.now().plusSeconds(240).truncatedTo(ChronoUnit.SECONDS);
+      var delegate = world.service.getDispatcher();
+      world.service.setDispatcher(new mockwebserver3.Dispatcher() {
+        @Override public mockwebserver3.MockResponse dispatch(mockwebserver3.RecordedRequest r) throws InterruptedException {
+          if (ReviewServiceTap.is(r, "POST", "/v1/auth/revalidations")) {
+            int status = delegate.dispatch(r).getCode();
+            if (status != 200) throw new AssertionError("Revalidation failed: " + status);
+            checked.incrementAndGet();
+            return new mockwebserver3.MockResponse.Builder().code(204).build();
+          }
+          if (ReviewServiceTap.is(r, "POST", "/v1/auth/tokens")) {
+            rotations.incrementAndGet();
+            var proof = com.gaterook.teams.protocol.Dpop.verify(r.getHeaders().get("DPoP"), "POST",
+                java.net.URI.create(r.getUrl().toString()), null, null, Instant.now());
+            assertThat(proof.jkt()).isEqualTo(accounts.key().id());
+            var now = Instant.now();
+            return TeamWorld.json(200, com.gaterook.teams.protocol.TeamsJson.object()
+                .put("accessToken", "gts_renewed").put("accessExpiresAt", now.plusSeconds(600).toString())
+                .put("refreshToken", "gtr_renewed").put("refreshExpiresAt", now.plus(Duration.ofDays(30)).toString())
+                .put("revalidateBy", deadline.toString()));
+          }
+          return delegate.dispatch(r);
+        }
+      });
+      world.revalidationRequired.set(true);
+      accounts.call("GET", "/v1/me", null);
+      assertThat(checked.get()).isOne();
+      assertThat(rotations.get()).isOne();
+      assertThat(accounts.current().orElseThrow().revalidateBy()).isEqualTo(deadline);
+      assertThat(accounts.mayServe()).isTrue();
+      assertThat(core.bean(Teams.class).status().account().verificationPending()).isFalse();
+    }
+  }
+
+  @Test
+  void anExpiredAccessTokenCanBeRotatedOnceWhileSubmittingFreshIdentityProof() throws Exception {
+    try (var world = new TeamWorld(); var core = world.start("renew-access")) {
+      world.signIn(core, "alice");
+      var attempts = new AtomicInteger();
+      var rotations = new AtomicInteger();
+      var tap = new ReviewServiceTap(world);
+      tap.on(r -> {
+        if (ReviewServiceTap.is(r, "POST", "/v1/auth/tokens")) rotations.incrementAndGet();
+        if (ReviewServiceTap.is(r, "POST", "/v1/auth/revalidations") && attempts.incrementAndGet() == 1) {
+          return FakeOrgLogs.problem(401, "invalid-token", "The access token expired");
+        }
+        return null;
+      });
+      world.revalidationRequired.set(true);
+      var accounts = core.bean(TeamAccounts.class);
+      accounts.call("GET", "/v1/me", null);
+      assertThat(attempts.get()).isEqualTo(2);
+      assertThat(rotations.get()).isOne();
+      assertThat(accounts.mayServe()).isTrue();
+    }
+  }
+
+  @Test
+  void anUnreadableRevalidationDeadlineKeepsTheAccountRestricted() throws Exception {
+    try (var world = new TeamWorld(); var core = world.start("renew-missing-deadline")) {
+      world.signIn(core, "alice");
+      var tap = new ReviewServiceTap(world);
+      tap.on(r -> ReviewServiceTap.is(r, "POST", "/v1/auth/revalidations")
+          ? TeamWorld.json(200, com.gaterook.teams.protocol.TeamsJson.object().put("revalidateBy", "unreadable")) : null);
+      world.revalidationRequired.set(true);
+      var accounts = core.bean(TeamAccounts.class);
+      assertThatThrownBy(() -> accounts.call("GET", "/v1/me", null))
+          .isInstanceOfSatisfying(TeamServiceClient.Failure.class, f -> assertThat(f.code()).isEqualTo("revalidation-pending"));
+      assertThat(accounts.mayServe()).isFalse();
+      assertThat(core.bean(Teams.class).status().account().verificationPending()).isTrue();
+      var deadline = accounts.current().orElseThrow().revalidateBy();
+      var home = core.home();
+      core.close();
+      try (var reopened = world.reopen(home)) {
+        // A service in its grace period can accept reads. Token rotation alone cannot restore local serving.
+        world.revalidationRequired.set(false);
+        var restarted = reopened.bean(TeamAccounts.class);
+        restarted.call("GET", "/v1/me", null);
+        assertThat(restarted.current().orElseThrow().revalidateBy()).isEqualTo(deadline);
+        assertThat(restarted.mayServe()).isFalse();
+      }
     }
   }
 
@@ -82,9 +184,11 @@ class TeamSessionRenewalIT {
           if (ReviewServiceTap.is(r, "DELETE", "/v1/auth/sessions/current")) {
             var proof = com.gaterook.teams.protocol.Dpop.verify(r.getHeaders().get("DPoP"), "DELETE",
                 java.net.URI.create(r.getUrl().toString()), r.getHeaders().get("Authorization").substring(5), null, java.time.Instant.now());
+            if (reached.getCount() > 0) return FakeOrgLogs.problem(401, "invalid-token", "Expired access");
             if (previous.deviceId().equals(proof.jkt())) deleted.incrementAndGet();
           }
-          if (!ReviewServiceTap.is(r, "POST", "/v1/auth/tokens")) return null;
+          // Startup may rotate before sign-out. Hold only the captured session's post-sign-out rotation.
+          if (!ReviewServiceTap.is(r, "POST", "/v1/auth/tokens") || accounts.current().isPresent()) return null;
           reached.countDown();
           try {
             if (!release.await(15, TimeUnit.SECONDS)) throw new IllegalStateException("The old refresh was not released");
@@ -94,7 +198,6 @@ class TeamSessionRenewalIT {
           }
           return null;
         });
-        ReflectionTestUtils.setField(accounts, "accessToken", null);
         var old = work.submit(() -> accounts.signOut(true));
         try {
           assertThat(reached.await(10, TimeUnit.SECONDS)).isTrue();
@@ -178,6 +281,47 @@ class TeamSessionRenewalIT {
       assertThat(accounts.current().orElseThrow().state()).isEqualTo("session-ended");
       assertThat(accounts.active()).isFalse();
       assertThat(accounts.mayServe()).isFalse();
+    }
+  }
+
+  @Test
+  void aRefreshWithoutIdentityProofKeepsItsRotationAndAsksForInteractiveSignIn() throws Exception {
+    try (var world = new TeamWorld(); var core = world.start("renew-without-id-token")) {
+      world.signIn(core, "alice");
+      var home = core.home();
+      var requests = new AtomicInteger();
+      var usedRotation = new java.util.concurrent.atomic.AtomicBoolean();
+      var original = world.idp.getDispatcher();
+      world.idp.setDispatcher(new mockwebserver3.Dispatcher() {
+        @Override public mockwebserver3.MockResponse dispatch(mockwebserver3.RecordedRequest r) throws InterruptedException {
+          if ("/token".equals(r.getTarget())) {
+            if (requests.incrementAndGet() > 1) {
+              usedRotation.set(r.getBody().utf8().contains("refresh_token=rotated-fixture"));
+            }
+            return TeamWorld.json(200, com.gaterook.teams.protocol.TeamsJson.object()
+                .put("access_token", "access-fixture").put("token_type", "Bearer").put("refresh_token", "rotated-fixture"));
+          }
+          return original.dispatch(r);
+        }
+      });
+      world.revalidationRequired.set(true);
+      var accounts = core.bean(TeamAccounts.class);
+      assertThatThrownBy(() -> accounts.call("GET", "/v1/me", null)).isInstanceOfSatisfying(
+          TeamServiceClient.Failure.class, failure -> assertThat(failure.code()).isEqualTo("revalidation-required"));
+      assertThat(accounts.mayServe()).isFalse();
+      var status = core.bean(Teams.class).status().account();
+      assertThat(status.state()).isEqualTo("revalidation-failed");
+      assertThat(status.verificationPending()).isFalse();
+      assertThat(world.revalidations.get()).isZero();
+      core.close();
+      try (var reopened = world.reopen(home)) {
+        assertThatThrownBy(() -> reopened.bean(TeamAccounts.class).call("GET", "/v1/me", null))
+            .isInstanceOf(TeamServiceClient.Failure.class);
+        assertThat(requests.get()).isEqualTo(2);
+        assertThat(usedRotation.get()).isTrue();
+        assertThat(reopened.bean(TeamAccounts.class).mayServe()).isFalse();
+        assertThat(world.revalidations.get()).isZero();
+      }
     }
   }
 

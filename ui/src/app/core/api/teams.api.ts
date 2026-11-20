@@ -28,6 +28,8 @@ export interface TeamAccount {
   readonly state: string;
   readonly signedInAt: Iso | null;
   readonly revalidateBy: Iso | null;
+  /** Whether the core is waiting for silent identity verification. Older cores omit this field. */
+  readonly verificationPending?: boolean;
 }
 
 /** `GET /api/teams/status`. */

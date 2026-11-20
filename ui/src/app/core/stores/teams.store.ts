@@ -10,6 +10,8 @@ import { CoreStore } from './core.store';
  * session) and at what waits for them (requests come from others).
  */
 export const INBOX_REFRESH_MS = 120_000;
+/** Local status and browser flow reads while verification is underway. They do not contact the provider. */
+export const SIGN_IN_REFRESH_MS = 5_000;
 
 const PROVIDER_NAMES: Readonly<Record<string, string>> = {
   google: 'Google',
@@ -81,6 +83,8 @@ export class TeamsStore {
   readonly inbox = linkedSignal<string | null, TeamInbox | null>({ source: this.signedInAccount, computation: () => null });
   private inboxRead = 0;
   private statusRead = 0;
+  private verificationChange = 0;
+  private deadlineBeforeVerification: string | null = null;
   /** When the session ends unless the person signs in again; null while nothing is asked of them. */
   readonly signInAgainBy = computed(() => {
     const a = this.account();
@@ -90,10 +94,15 @@ export class TeamsStore {
   handleRevalidation(error: unknown): boolean {
     if (!this.signedIn()) return false;
     if (teamRevalidationPending(error)) {
-      this.verifyingSignIn.set(true);
+      if (this.signInAgainBy() === null) {
+        ++this.verificationChange;
+        if (!this.verifyingSignIn()) this.deadlineBeforeVerification = this.account()?.revalidateBy ?? null;
+        this.verifyingSignIn.set(true);
+      }
       return true;
     }
     if (!teamRevalidationRequired(error)) return false;
+    ++this.verificationChange;
     this.verifyingSignIn.set(false);
     this.revalidationRequired.set(true);
     return true;
@@ -103,7 +112,7 @@ export class TeamsStore {
   readonly previous = computed(() => this.signedIn() ? null : this.status()?.device?.accountLabel ?? null);
   /** The provider that account signed in with, when this build still offers it. */
   readonly previousProvider = computed(() => {
-    const provider = this.status()?.device?.provider ?? this.account()?.provider ?? null;
+    const provider = this.signedIn() ? this.account()?.provider : this.status()?.device?.provider ?? this.account()?.provider;
     return provider && this.providers().includes(provider) ? provider : null;
   });
   readonly displayName = computed(() => {
@@ -116,7 +125,7 @@ export class TeamsStore {
 
   constructor() {
     effect(() => {
-      const account = this.signedIn() ? this.account()?.id : null;
+      const account = this.signedInAccount();
       this.inbox();
       const read = ++this.directoryRead;
       if (!account) { this.directory.set(null); return; }
@@ -146,6 +155,21 @@ export class TeamsStore {
         clearInterval(timer);
       });
     });
+    effect(onCleanup => {
+      if (!this.core.running()) return;
+      const flow = this.signIn()?.id;
+      if (!flow && !this.verifyingSignIn()) return;
+      let active = true;
+      let timer: ReturnType<typeof setTimeout>;
+      const poll = async (): Promise<void> => {
+        // The sign-in event normally finishes the flow. Polling also covers a disconnected event stream.
+        if (flow) await this.follow(flow);
+        else await this.refresh();
+        if (active) timer = setTimeout(poll, SIGN_IN_REFRESH_MS);
+      };
+      timer = setTimeout(poll, SIGN_IN_REFRESH_MS);
+      onCleanup(() => { active = false; clearTimeout(timer); });
+    });
   }
 
   private async readCompanies(account: string, read: number): Promise<void> {
@@ -160,20 +184,35 @@ export class TeamsStore {
   /** Reads who is signed in. True when the core answered; a failed read keeps what was known and says why. */
   async refresh(): Promise<boolean> {
     const read = ++this.statusRead;
+    const verification = this.verificationChange;
     try {
       const status = await this.api.status();
       if (read !== this.statusRead) return false;
       const previous = this.signedInAccount();
       this.status.set(status);
-      if (this.verifyingSignIn() && status.account?.state === 'signed-in'
-          && Date.parse(status.account.revalidateBy ?? '') > Date.now()) {
-        this.verifyingSignIn.set(false);
-        this.signInRevision.update(revision => revision + 1);
-      }
-      if (previous !== this.signedInAccount()) {
+      const changedAccount = previous !== this.signedInAccount();
+      if (changedAccount) {
         this.confirmation.set(null);
         this.confirmationFor.set(null);
         this.confirmationEnded.set(null);
+      }
+      const account = status.account;
+      if (account?.state !== 'signed-in' || this.revalidationRequired()) {
+        this.verifyingSignIn.set(false);
+      } else if (changedAccount || verification === this.verificationChange) {
+        // Older cores only expose the renewed deadline. A future deadline already present at refusal proves nothing.
+        const previousDeadline = this.deadlineBeforeVerification ? Date.parse(this.deadlineBeforeVerification) : 0;
+        const renewedDeadline = Date.parse(account.revalidateBy ?? '') > Math.max(previousDeadline, Date.now());
+        if (account.verificationPending === true) {
+          if (!this.verifyingSignIn()) this.deadlineBeforeVerification = account.revalidateBy;
+          this.verifyingSignIn.set(true);
+        } else if (this.verifyingSignIn() && (account.verificationPending === false || renewedDeadline)) {
+          ++this.inboxRead;
+          ++this.directoryRead;
+          this.verifyingSignIn.set(false);
+          this.signInRevision.update(revision => revision + 1);
+          void this.refreshInbox(true);
+        }
       }
       return true;
     } catch (e) {
@@ -302,19 +341,29 @@ export class TeamsStore {
     try {
       const s = await this.api.signIn(id);
       if (this.signIn()?.id !== id) return;
-      this.signIn.set(s.state === 'waiting' ? s : null);
+      if (s.state === 'waiting') return;
+      this.signIn.set(null);
       if (s.state === 'failed') this.error.set(s.message ?? 'The sign-in failed.');
       else if (s.state === 'expired') this.error.set('The sign-in took too long. Start it again.');
-      await this.refresh();
+      const verification = ++this.verificationChange;
       if (s.state === 'signed-in') {
         ++this.directoryRead;
         ++this.inboxRead;
-        this.revalidationRequired.set(false);
         this.verifyingSignIn.set(false);
+      }
+      const refreshed = await this.refresh();
+      if (s.state === 'signed-in' && refreshed && verification === this.verificationChange && this.account()?.state === 'signed-in') {
+        this.revalidationRequired.set(false);
+        if (this.account()?.verificationPending) {
+          this.verifyingSignIn.set(true);
+          return;
+        }
         this.signInRevision.update(revision => revision + 1);
         await this.refreshInbox(true);
       }
     } catch (e) {
+      if (this.signIn()?.id !== id) return;
+      if (isApiError(e) && e.status === 404) this.signIn.set(null);
       this.error.set(message(e));
     }
   }

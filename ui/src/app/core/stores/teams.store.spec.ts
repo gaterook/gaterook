@@ -1,11 +1,12 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../api/api-error';
 import { Org, TeamInbox, TeamsApi, TeamsStatus } from '../api/teams.api';
 import { DesktopBridge } from '../desktop/desktop-bridge';
 import { EventStream } from '../events/event-stream';
 import { CoreStore } from './core.store';
-import { INBOX_REFRESH_MS, TeamsStore, initials, providerName } from './teams.store';
+import { INBOX_REFRESH_MS, SIGN_IN_REFRESH_MS, TeamsStore, initials, providerName } from './teams.store';
 
 describe('initials', () => {
   it('takes the first letters of two words of a name', () => {
@@ -45,6 +46,11 @@ describe('TeamsStore', () => {
 
   function inbox(count: number): TeamInbox {
     return { requests: [], windows: [], invitations: [], joins: [], proxies: [], count, complete: true };
+  }
+
+  function verificationError(state: 'pending' | 'required'): ApiError {
+    const problem = { type: 'urn:gaterook:teams:revalidation-' + state };
+    return new ApiError('conflict', 409, problem, problem);
   }
 
   /** Lets the store's effects run and the reads they start answer, a few rounds: one read leads to the next. */
@@ -181,6 +187,141 @@ describe('TeamsStore', () => {
     world.status = status('signed-in');
     await store.refresh();
     expect(store.signInAgainBy()).toBeNull();
+  });
+
+  it('reads ongoing Microsoft verification locally, waits for a slow read and reloads once on recovery', async () => {
+    const api = TestBed.inject(TeamsApi);
+    world.status = { ...world.status, providers: ['google', 'entra'],
+      account: { ...world.status.account!, provider: 'entra', verificationPending: true,
+        revalidateBy: new Date(Date.now() + 3600000).toISOString() } };
+    const inboxRead = vi.spyOn(api, 'inbox');
+    const directory = vi.spyOn(api, 'orgs');
+    const browser = vi.spyOn(api, 'startSignIn');
+    const store = TestBed.inject(TeamsStore);
+    await settle();
+    expect(store.verifyingSignIn()).toBe(true);
+    expect(store.previousProvider()).toBe('entra');
+    const orgReads = directory.mock.calls.length;
+    world.status = { ...world.status, account: { ...world.status.account! } };
+    await vi.advanceTimersByTimeAsync(SIGN_IN_REFRESH_MS);
+    await settle();
+    expect(store.signInRevision()).toBe(0);
+    expect(store.verifyingSignIn()).toBe(true);
+    expect(directory).toHaveBeenCalledTimes(orgReads);
+
+    let finish!: (value: TeamsStatus) => void;
+    const read = vi.spyOn(api, 'status').mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await vi.advanceTimersByTimeAsync(3 * SIGN_IN_REFRESH_MS);
+    expect(read).toHaveBeenCalledTimes(1);
+    finish({ ...world.status, account: { ...world.status.account!, verificationPending: false, revalidateBy: null } });
+    await settle();
+    expect(store.verifyingSignIn()).toBe(false);
+    expect(store.signInAgainBy()).toBeNull();
+    expect(store.signInRevision()).toBe(1);
+    expect(inboxRead.mock.calls.filter(([fresh]) => fresh)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(3 * SIGN_IN_REFRESH_MS);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(browser).not.toHaveBeenCalled();
+  });
+
+  it('keeps a newer refusal over an earlier status read and gives required sign-in priority over silent retries', async () => {
+    const store = TestBed.inject(TeamsStore);
+    const api = TestBed.inject(TeamsApi);
+    await settle();
+    let finish!: (value: TeamsStatus) => void;
+    vi.spyOn(api, 'status').mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const previous = store.refresh();
+    store.handleRevalidation(verificationError('pending'));
+    world.status = { ...world.status, account: { ...world.status.account!, verificationPending: false } };
+    finish(world.status);
+    await previous;
+    expect(store.verifyingSignIn()).toBe(true);
+    store.handleRevalidation(verificationError('required'));
+    store.handleRevalidation(verificationError('pending'));
+    await store.refresh();
+    expect(store.verifyingSignIn()).toBe(false);
+    expect(store.signInAgainBy()).toBe('');
+    expect(store.signInRevision()).toBe(0);
+  });
+
+  it('stops silent verification without reporting recovery when the account changes or must sign in', async () => {
+    const store = TestBed.inject(TeamsStore);
+    await settle();
+    store.handleRevalidation(verificationError('pending'));
+    world.status = { ...world.status, account: { ...world.status.account!, id: 'ac_jo', verificationPending: false } };
+    await store.refresh();
+    expect(store.verifyingSignIn()).toBe(false);
+    expect(store.signInRevision()).toBe(0);
+    store.handleRevalidation(verificationError('pending'));
+    world.status = { ...world.status, account: { ...world.status.account!, state: 'revalidation-failed' } };
+    await store.refresh();
+    expect(store.verifyingSignIn()).toBe(false);
+    expect(store.signInAgainBy()).toBe('');
+    expect(store.signInRevision()).toBe(0);
+  });
+
+  it('requires an updated future deadline for recovery on older cores without a verification flag', async () => {
+    world.status = status('signed-in', new Date(Date.now() + 300000).toISOString());
+    const store = TestBed.inject(TeamsStore);
+    await settle();
+    store.handleRevalidation(verificationError('pending'));
+    await store.refresh();
+    expect(store.verifyingSignIn()).toBe(true);
+    world.status = status('signed-in', new Date(Date.now() + 30000).toISOString());
+    await store.refresh();
+    expect(store.verifyingSignIn()).toBe(true);
+    world.status = status('signed-in', new Date(Date.now() + 3600000).toISOString());
+    await store.refresh();
+    expect(store.verifyingSignIn()).toBe(false);
+    expect(store.signInRevision()).toBe(1);
+  });
+
+  it('finishes a browser sign-in after a missed event and allows a new flow if the old one expired', async () => {
+    const api = TestBed.inject(TeamsApi);
+    const store = TestBed.inject(TeamsStore);
+    const flow = { id: 'tsi_abc123def456', state: 'waiting', provider: 'entra', message: null, email: null };
+    const read = vi.fn().mockResolvedValueOnce(flow).mockResolvedValueOnce({ ...flow, state: 'signed-in' })
+      .mockRejectedValueOnce(new ApiError('not-found', 404, { detail: 'The sign-in has expired.' }));
+    Object.assign(api, { signIn: read });
+    await settle();
+    store.handleRevalidation(verificationError('required'));
+    await store.start('entra', 'same');
+    await settle();
+    await vi.advanceTimersByTimeAsync(2 * SIGN_IN_REFRESH_MS);
+    await settle();
+    expect(store.signIn()).toBeNull();
+    expect(store.signInAgainBy()).toBeNull();
+    expect(store.signInRevision()).toBe(1);
+    await store.start('entra', 'same');
+    await settle();
+    await vi.advanceTimersByTimeAsync(SIGN_IN_REFRESH_MS);
+    await settle();
+    expect(store.signIn()).toBeNull();
+    expect(store.error()).toBe('The sign-in has expired.');
+    await vi.advanceTimersByTimeAsync(2 * SIGN_IN_REFRESH_MS);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the interactive requirement if a browser completion is followed by a failed or refused status check', async () => {
+    const api = TestBed.inject(TeamsApi);
+    const store = TestBed.inject(TeamsStore);
+    Object.assign(api, { signIn: async () => ({ id: 'tsi_abc123def456', state: 'signed-in', provider: 'entra', message: null, email: null }) });
+    await settle();
+    store.handleRevalidation(verificationError('required'));
+    await store.start('entra', 'same');
+    await settle();
+    vi.spyOn(api, 'status').mockRejectedValueOnce(new Error('Core is restarting.'));
+    await vi.advanceTimersByTimeAsync(SIGN_IN_REFRESH_MS);
+    await settle();
+    expect(store.signInAgainBy()).toBe('');
+    expect(store.signInRevision()).toBe(0);
+    await store.start('entra', 'same');
+    await settle();
+    world.status = status('revalidation-failed');
+    await vi.advanceTimersByTimeAsync(SIGN_IN_REFRESH_MS);
+    await settle();
+    expect(store.signInAgainBy()).toBe('');
+    expect(store.signInRevision()).toBe(0);
   });
 
   it('says whether signing out happened, and why not', async () => {
