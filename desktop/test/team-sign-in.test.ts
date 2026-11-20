@@ -64,6 +64,11 @@ test('host creation binds only the selected services and roles, including explic
   assert.equal(teamAction({ ...action, change: { ...change, tools: [{ connection: 'db', tool: 'query', ceiling: 'ALL' }] } }), null);
 });
 
+test('host creation returns only the created share ID for navigation', () => {
+  assert.deepEqual(actionAnswer('share-create-hosts', { id: SHARE, tools: [], credentials: 'ignored' }), { share: SHARE });
+  assert.equal(actionAnswer('share-create-hosts', { id: '../untrusted' }), null);
+});
+
 test('a remote role change returns only its confirmed or pending state', () => {
   for (const state of ['approved', 'pending']) {
     assert.deepEqual(actionAnswer('org-share-participant', { state, recoveryCode: 'IGNORED', org: { id: ORG } }), { state });

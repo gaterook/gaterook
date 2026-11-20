@@ -30,7 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RegisterReflectionForBinding({Shares.Share.class, Shares.Grant.class, Shares.Request.class, Shares.Invitee.class,
-    Shares.Offered.class, Shares.WindowRequest.class, TeamActions.Action.class, TeamActions.OrgChange.class,
+    Shares.Offered.class, Shares.ToolAccess.class, Shares.WindowRequest.class, TeamActions.Action.class, TeamActions.OrgChange.class,
     Distribution.Audience.class, Distribution.Participant.class, Shares.Create.class,
     SharesController.Confirmed.class,
     SharesController.Stricter.class, TeamActions.Described.class})

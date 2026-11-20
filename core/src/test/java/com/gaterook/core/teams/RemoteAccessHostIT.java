@@ -58,6 +58,7 @@ class RemoteAccessHostIT {
               "READ_ONLY")), "anytime", "confirm", "host", null);
       assertThat(world.offers).containsKey(share.id());
       assertThat(share.newTools()).as("everything that is on was decided about").isEmpty();
+      assertThat(share.toolAccess()).containsExactly(new Shares.ToolAccess("stage-db", "sql_query", Mode.READ_ONLY));
       assertThatThrownBy(() -> shares.create("stage-share", world.org, null, "x", "remote",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("stage-db", "sql_drop",
               "READ_ONLY")), null, null, null, null)).isInstanceOf(ProblemException.class);
@@ -206,6 +207,7 @@ class RemoteAccessHostIT {
       Shares.Share loose = shares.create("dev-share", world.org, null, "Dev loose", "remote",
           List.of(new Shares.Invitee("bob@acme.test", false)), List.of(
               new Shares.Offered("dev-db", "sql_query", "BYPASS")), "anytime", "confirm", "host", null);
+      assertThat(loose.toolAccess()).containsExactly(new Shares.ToolAccess("dev-db", "sql_query", Mode.APPROVAL));
       world.request(loose.id(), bob, "bob", "req_bob000000003");
       Shares.Grant second = approve(core, loose.id(), "req_bob000000003");
       PeerSession other = connect(core, world, second.id(), bob, hostDevice, world.deviceKeys.get(hostDevice),

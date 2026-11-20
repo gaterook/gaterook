@@ -72,20 +72,30 @@ public class RestrictedEndpoints {
       cache.remove(share.id());
       return Optional.empty();
     }
+    return resolve(source.get(), share, true);
+  }
+
+  /** Display permissions for the supplied share row without populating or reading the call path's cache. */
+  public Optional<EndpointSnapshot> describe(EndpointSnapshot source, TeamShareEntity share) {
+    return resolve(source, share, false);
+  }
+
+  private Optional<EndpointSnapshot> resolve(EndpointSnapshot source, TeamShareEntity share, boolean cacheForCalls) {
     var assignment = ShareAssignments.offer(share);
     if (assignment != null && assignment.parentGrant() == null && !share.id().equals(assignment.root())) {
       var root = shares.share(assignment.root()).filter(r -> "active".equals(r.state())
           && share.endpointId().equals(r.endpointId()) && assignment.equals(ShareAssignments.offer(r)));
-      return root.flatMap(r -> restrict(source.get(), r, servesCopy)).flatMap(s -> restrict(s, share, servesCopy));
+      return root.flatMap(r -> restrict(source, r, servesCopy)).flatMap(s -> restrict(s, share, servesCopy));
     }
+    if (!cacheForCalls) return restrict(source, share, servesCopy);
     Cached c = cache.get(share.id());
-    if (c != null && c.source() == source.get() && c.shareVersion() == share.version()) {
+    if (c != null && c.source() == source && c.shareVersion() == share.version()) {
       return Optional.of(c.restricted());
     }
-    Optional<EndpointSnapshot> restricted = restrict(source.get(), share, servesCopy);
+    Optional<EndpointSnapshot> restricted = restrict(source, share, servesCopy);
     // An endpoint that holds a copy is served on only while its host role stands: its view is never kept.
-    if (restricted.isPresent() && !source.get().holdsCopies()) {
-      cache.put(share.id(), new Cached(source.get(), share.version(), restricted.get()));
+    if (restricted.isPresent() && !source.holdsCopies()) {
+      cache.put(share.id(), new Cached(source, share.version(), restricted.get()));
     } else {
       cache.remove(share.id());
     }

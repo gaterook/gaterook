@@ -162,14 +162,14 @@ export const routes: Routes = [
       },
       {
         path: 'companies/:company/shares',
-        title: 'Company shares',
-        data: { ...data('Company shares'), companyView: 'shares' },
+        title: 'Endpoint sharing',
+        data: { ...data('Endpoint sharing'), companyView: 'shares' },
         loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
       },
       {
         path: 'companies/:company/shares/:shareId',
         title: 'Share details',
-        data: { ...data('Share details'), companyView: 'detail' },
+        data: { ...data('Endpoint sharing'), companyView: 'detail' },
         loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
       },
       {

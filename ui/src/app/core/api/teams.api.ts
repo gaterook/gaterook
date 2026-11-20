@@ -429,6 +429,8 @@ export interface Share {
   /** How many tools the share offers, and how many of them run without anyone's approval (ceiling Bypass). */
   readonly tools: number;
   readonly bypass: number;
+  /** Current effective permissions in the restricted endpoint. Older cores return only the counts. */
+  readonly toolAccess?: readonly { readonly connection: string; readonly tool: string; readonly mode: string }[] | null;
   /**
    * The organization's name as the history this computer verified has it, which names an organization the Team
    * Service no longer lists, and whether that history says it was deleted. Absent on older cores.

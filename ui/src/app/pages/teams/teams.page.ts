@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, Injector, afterNextRender, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { CompanyShareMap } from './company-share-map';
+import { NgTemplateOutlet } from '@angular/common';
+import { CompanySharing, companyEndpoints } from './company-sharing';
+import { CompanyShareAccess } from './company-share-access';
 import { ActivityApi } from '../../core/api/activity.api';
 import { EventStream } from '../../core/events/event-stream';
 import { isApiError } from '../../core/api/api-error';
@@ -78,6 +80,7 @@ import {
   withValue,
 } from './org-policy';
 import { audienceRoster, shareParticipants } from './share-audience';
+import { MODES } from '../../kit/elements/shared/dictionaries';
 import { ShareAudienceSelect } from './share-audience-select';
 import { SharePeoplePicker } from './share-people-picker';
 import { HistoryLine, adminsCounted, historyLines, listed, memberNames, proposalWords } from './org-words';
@@ -364,9 +367,9 @@ function outsideCompany(o: Org, address: string): boolean {
  */
 @Component({
   selector: 'gw-teams-page',
-  imports: [CompanyShareMap, RouterLink, GwIcon, GwTabs, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwCopy, GwReveal, SharePeoplePicker, ShareAudienceSelect],
+  imports: [NgTemplateOutlet, CompanySharing, CompanyShareAccess, RouterLink, GwIcon, GwTabs, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwCopy, GwReveal, SharePeoplePicker, ShareAudienceSelect],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'gw-page' },
+  host: { class: 'gw-page', '[class.gw-page--full]': "companyView() === 'detail'" },
   templateUrl: './teams.page.html',
   styles: [`
     .recovery-groups { display: flex; flex-wrap: wrap; gap: var(--gw-space-3, .75rem); grid-column: 1 / -1; }
@@ -379,6 +382,8 @@ export class TeamsPage {
   readonly company = input<string | null>(null);
   readonly companyView = input<'people' | 'shares' | 'detail' | null>(null);
   readonly shareId = input<string | null>(null);
+  readonly selected = input<string | null>(null);
+  readonly direction = input<string | null>(null);
   protected readonly participantPending = signal<string | null>(null);
   private readonly rolesReload = signal(0);
   private readonly roleData = signal<{ org: string; account: string; managed: ManagedShare[]; requests: ShareRoleRequest[] } | null>(null);
@@ -396,7 +401,7 @@ export class TeamsPage {
   private readonly roleEditor = computed(() => {
     const s = this.selectedShare();
     const c = this.companyRecord();
-    if (!c?.key || c.key.problem || !['admin', 'owner'].includes(c.role ?? '') || !this.canConfirm()) return null;
+    if (this.detail()?.direction === 'incoming' || !c?.key || c.key.problem || !['admin', 'owner'].includes(c.role ?? '') || !this.canConfirm()) return null;
     const delegated = c.hostApproval === 'admins';
     const mine = s && s.root === this.shareId() && s.id === s.root ? s : null;
     if (mine && (!delegated || mine.revision === 0)) {
@@ -686,10 +691,22 @@ export class TeamsPage {
   protected readonly audienceTeams = signal<readonly string[]>([]);
   protected readonly audiencePeople = signal<readonly string[]>([]);
   protected readonly audienceKinds = [
-    { value: 'organization', label: 'Whole organization' },
-    { value: 'teams', label: 'Selected teams' },
-    { value: 'people', label: 'Selected people' },
+    { value: 'organization', label: 'Whole company', icon: 'building-2' },
+    { value: 'teams', label: 'Teams', icon: 'users' },
+    { value: 'people', label: 'People', icon: 'user-check' },
   ];
+  protected readonly toolPresets = [
+    { value: 'read', label: 'Read-only tools' }, { value: 'all', label: 'All enabled' }, { value: 'custom', label: 'Custom' },
+  ] as const;
+  protected readonly shareModes = ['OFF', 'READ_ONLY', 'APPROVAL', 'BYPASS'];
+  protected readonly modeLooks = MODES;
+  protected readonly unresolvedEndpoint = signal(false);
+  protected readonly unresolvedCompany = signal(false);
+  private readonly sharePolicy = signal<OrgPolicy | null>(null);
+  private readonly sharePolicyLoading = signal(false);
+  protected readonly shareEndpointOptions = computed(() => this.endpoints().map(e => ({ value: e.slug, label: e.slug, detail: e.env })));
+  protected readonly shareCompanyOptions = computed(() => this.myOrgs().map(o => ({ value: o.id, label: o.name })));
+
   protected readonly roleChoices = signal<Readonly<Record<string, ShareParticipant['role']>>>({});
   protected readonly sharePeople = signal('');
   /** Whether the person typed the people themself: then the team and the mode no longer fill them in. */
@@ -1023,32 +1040,22 @@ export class TeamsPage {
   protected readonly directoryLoading = computed(() => !!this.directoryFor() && !this.currentDirectory());
   protected readonly directoryFailed = computed(() => this.currentDirectory()?.shares === null);
   private readonly remoteShares = computed(() => this.currentDirectory()?.shares ?? []);
-  protected readonly selectedDirectory = computed(() => this.remoteShares().filter(s => s.root === this.shareId()));
-  protected readonly directoryRoot = computed(() => this.selectedDirectory().find(s => s.id === s.root) ?? this.selectedDirectory().at(0));
   protected readonly companyShares = computed(() => this.shares().filter(s => s.org === this.company()));
   protected readonly companyReceived = computed(() => this.received().filter(r => r.org === this.company()));
-  protected readonly selectedHosted = computed(() => this.companyShares().filter(s => (s.root ?? s.id) === this.shareId()));
-  protected readonly selectedShare = computed(() => this.selectedHosted().find(s => s.id === this.shareId()) ?? this.selectedHosted().at(0) ?? null);
-  protected readonly selectedReceived = computed(() => this.companyReceived().filter(r => (r.assignment?.root ?? r.share ?? r.id) === this.shareId()));
   protected readonly shareDirectory = computed(() => {
-    const entries = new Map<string, { id: string; title: string; env: string; source: string; state: string }>();
-    for (const s of this.remoteShares()) {
-      if (entries.has(s.root) && s.id !== s.root) continue;
-      entries.set(s.root, { id: s.root, title: s.title, env: s.env, source: s.source.name || s.source.email || 'Remote host',
-        state: s.state.charAt(0).toUpperCase() + s.state.slice(1) });
-    }
-    for (const r of this.companyReceived()) {
-      const id = r.assignment?.root ?? r.share ?? r.id;
-      if (entries.has(id)) continue;
-      entries.set(id, { id, title: r.title, env: r.env, source: r.hostName || r.host || 'Teammate', state: this.receivedStatus(r).text });
-    }
-    for (const s of this.companyShares()) {
-      const id = s.root ?? s.id;
-      if (s.id !== id && entries.has(id)) continue;
-      entries.set(id, { id, title: s.title, env: s.env, source: 'This computer', state: this.shareStatus(s).text });
-    }
-    return [...entries.values()].sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+    const company = this.companyRecord();
+    return company ? companyEndpoints(company, this.companyShares(), this.companyReceived(), this.remoteShares(), this.myAddresses()) : [];
   });
+  protected readonly detail = computed(() => this.companyView() === 'detail'
+    ? this.shareDirectory().find(s => s.id === this.shareId()) : undefined);
+  protected readonly selectedHosted = computed(() => this.detail()?.sources ?? []);
+  protected readonly selectedShare = computed(() => this.detail()?.hosted ?? null);
+  protected readonly selectedReceived = computed(() => this.detail()?.received ?? []);
+  protected readonly directoryRoot = computed(() => {
+    const directory = this.detail()?.directory;
+    return directory?.find(s => s.id === s.root) ?? directory?.at(0);
+  });
+  protected readonly companyProxies = computed(() => this.hostsOf()[this.company() ?? ''] ?? []);
   private readonly shownShares = computed(() => this.companyView() === 'detail' ? this.selectedHosted() : this.shares());
   private readonly shownReceived = computed(() => this.companyView() === 'detail' ? this.selectedReceived() : this.received());
   protected readonly liveShares = computed(() => this.shownShares().filter((s) => s.state !== 'revoked'));
@@ -1120,10 +1127,17 @@ export class TeamsPage {
       addresses: kind === 'people' ? this.audiencePeople().filter((address) => this.roster().some((p) => p.address === address)) : [],
     };
   });
-  protected readonly participants = computed(() => shareParticipants(this.roster(), this.audience(), this.roleChoices(), this.shareProd()));
+  protected readonly originalHostOnly = computed(() => {
+    const env = this.shareEnv();
+    const policy = this.sharePolicy();
+    return !env || env === 'prod' || valueAt(policy, 'modes.copy.' + env) !== 'allowed'
+      || valueAt(policy, 'proxies.serve.' + env) !== 'allowed';
+  });
+  protected readonly participants = computed(() => shareParticipants(this.roster(), this.audience(), this.roleChoices(), this.originalHostOnly()));
+  protected readonly credentialRecipients = computed(() => this.participants().filter(p => !p.self && p.role === 'host').map(p => p.address));
   protected readonly hostCount = computed(() => this.participants().filter((p) => p.role === 'host').length);
-  protected readonly sendsCopy = computed(() => this.participants().some((p) => p.role === 'host' && !p.self));
-  protected readonly adminHostPolicy = computed(() => this.managedShare() && !this.shareProd() && this.shareIn()?.hostApproval === 'admins');
+  protected readonly sendsCopy = computed(() => this.credentialRecipients().length > 0);
+  protected readonly adminHostPolicy = computed(() => this.managedShare() && !this.originalHostOnly() && this.shareIn()?.hostApproval === 'admins');
   protected readonly futureHosts = computed(() => this.adminHostPolicy() && !this.sendsCopy() && this.allowFutureHosts());
   protected readonly hostApprovalsRequired = computed(() => this.shareProd() || (this.managedShare() && this.sendsCopy()) || this.futureHosts());
   protected readonly effectiveShareApprovals = computed(() => this.hostApprovalsRequired() ? 'host' : this.shareApprovals());
@@ -1136,6 +1150,7 @@ export class TeamsPage {
   });
   protected readonly offered = computed(() => offer(this.shareRows(), this.sharePreset()));
   protected readonly offeredCount = computed(() => this.offered().filter((r) => r.ceiling !== 'OFF').length);
+  protected readonly approvalToolCount = computed(() => this.offered().filter(r => r.ceiling === 'APPROVAL').length);
   /** Shared tools that can change data at all, whatever mode they are in. */
   protected readonly changingCount = computed(() => this.offered().filter((r) => r.ceiling !== 'OFF' && r.changes).length);
   protected readonly shareAddresses = computed(() => this.managedShare()
@@ -1220,10 +1235,14 @@ export class TeamsPage {
   });
   protected readonly shareErrors = computed(() => {
     const errors: { endpoint?: string; org?: string; people?: string; tools?: string } = {};
-    if (!this.shareEndpoint()) errors.endpoint = 'Choose the endpoint to share.';
+    if (!this.shareEndpoint() || this.unresolvedEndpoint()) errors.endpoint = 'Choose the endpoint to share.';
     else if (this.shareProd() && this.personal()) errors.endpoint = 'Production endpoints are shared only with people of your own work domain or tenant, and you are signed in with a personal account.';
-    if (!this.shareOrg()) errors.org = 'Choose the company or group to share in.';
+    if (!this.shareOrg() || this.unresolvedCompany()) errors.org = 'Choose the company or group to share in.';
     else if (this.shareRoute().refused) errors.org = this.shareRoute().text;
+    else if (this.managedShare() && this.sharePolicyLoading()) errors.org = 'Wait for the company sharing policy to load.';
+    else if (this.managedShare() && !this.sharePolicy()) errors.org = 'The company sharing policy could not be verified. Choose the company again to retry.';
+    else if (valueAt(this.sharePolicy(), 'sharing.enabled') === false) errors.org = 'New shares are paused in Company settings.';
+    else if (valueAt(this.sharePolicy(), 'modes.remote.' + this.shareEnv()) === 'not-allowed') errors.endpoint = 'Company settings block remote access for this environment.';
     const host = this.shareHost();
     if (this.shareCopy() && host && this.shareAddresses().some((a) => a.toLowerCase() !== host.email.toLowerCase())) {
       const o = this.shareIn();
@@ -1469,7 +1488,7 @@ export class TeamsPage {
     const several = o.role === 'admin' && o.key.threshold > 1 && !o.key.problem;
     await Promise.all([
       // An admin's Policy card: the policy as the history this computer verified holds it.
-      (o.role === 'admin' && !o.key.problem ? this.api.orgPolicy(o.id) : Promise.resolve(null)).then((policy) => {
+      (['admin', 'owner'].includes(o.role ?? '') && !o.key.problem ? this.api.orgPolicy(o.id) : Promise.resolve(null)).then((policy) => {
         if (!current()) return;
         this.orgPolicy.set(policy && { org: o.id, policy });
         this.policyFailed.set(null);
@@ -2403,13 +2422,17 @@ export class TeamsPage {
     this.shareRole.set('client');
     this.shareStep.set(1);
     this.shareTitle.set('');
-    void this.pickShareOrg(orgs.find((o) => o.id === this.open()?.id)?.id ?? orgs[0]?.id ?? '');
+    this.unresolvedCompany.set(false);
+    this.unresolvedEndpoint.set(false);
+    const currentCompany = this.company() || this.open()?.id;
+    void this.pickShareOrg(orgs.find(o => o.id === currentCompany)?.id ?? orgs[0]?.id ?? '');
     const endpoints = this.endpoints();
     const chosen = endpoints.find((e) => e.slug === slug)?.slug ?? (endpoints.length === 1 ? endpoints[0].slug : '');
     this.shareRows.set([]);
     this.shareEndpoint.set('');
     void this.pickEndpoint(chosen);
     this.shareDialog()?.open(opener);
+    if (this.managedShare()) afterNextRender(() => this.shareDialog()?.element.querySelector<HTMLElement>('#tm-share-endpoint')?.focus(), { injector: this.injector });
     if (slug) void this.router.navigate([], { relativeTo: this.route, queryParams: { share: null }, queryParamsHandling: 'merge', replaceUrl: true });
   }
 
@@ -2420,6 +2443,8 @@ export class TeamsPage {
   protected async pickShareOrg(id: string): Promise<void> {
     const request = ++this.shareOrgRequest;
     this.shareOrg.set(id);
+    this.sharePolicy.set(null);
+    this.sharePolicyLoading.set(true);
     this.allowFutureHosts.set(false);
     this.shareStep.set(1);
     this.audienceKind.set('organization');
@@ -2431,19 +2456,22 @@ export class TeamsPage {
     this.shareOutsideChoice.set(null);
     this.shareOrgInfo.set(null);
     this.shareProxies.set([]);
-    if (!id) return;
+    if (!id) { this.sharePolicyLoading.set(false); return; }
     try {
       const org = await this.api.org(id);
       if (request === this.shareOrgRequest) this.shareOrgInfo.set(org);
     } catch {
       // What the list says about it stands; the core checks the share anyway.
     }
-    try {
-      const proxies = await this.api.proxies(id);
-      if (request === this.shareOrgRequest) this.shareProxies.set(proxies);
-    } catch {
-      // Without its hosts the team is served by this computer; the core checks the share anyway.
-    }
+    if (request !== this.shareOrgRequest) return;
+    const [proxies, policy] = await Promise.allSettled([
+      this.api.proxies(id),
+      this.managedShare() && this.shareIn()?.followed && !this.shareIn()?.key?.problem ? this.api.orgPolicy(id) : Promise.resolve(null),
+    ]);
+    if (request !== this.shareOrgRequest) return;
+    this.shareProxies.set(proxies.status === 'fulfilled' ? proxies.value : []);
+    this.sharePolicy.set(policy.status === 'fulfilled' ? policy.value : null);
+    this.sharePolicyLoading.set(false);
   }
 
   /** The team to share with; its people follow it until the person types their own. */
@@ -2476,6 +2504,10 @@ export class TeamsPage {
     // The endpoint chosen last is the one whose tools show, whichever answer arrives last.
     const request = ++this.toolsRequest;
     this.allowFutureHosts.set(false);
+    if (this.managedShare() && slug !== this.shareEndpoint()) {
+      this.roleChoices.set({});
+      this.sharePreset.set('read');
+    }
     this.shareEndpoint.set(slug);
     this.shareRows.set([]);
     this.shareFiles.set(null);
@@ -2536,6 +2568,7 @@ export class TeamsPage {
   }
 
   protected setCeiling(row: Offerable, ceiling: string): void {
+    if (!this.allows(row, ceiling)) return;
     this.shareRows.update((rows) => rows.map((r) => (r.connection === row.connection && r.tool === row.tool ? { ...r, ceiling } : r)));
   }
 
@@ -2552,19 +2585,31 @@ export class TeamsPage {
     this.shareTried.set(false);
     this.dialogError.set(null);
     this.shareStep.set(step);
-    afterNextRender(() => this.shareDialog()?.element.querySelector<HTMLElement>('#tm-share-step-title')?.focus(), { injector: this.injector });
+    afterNextRender(() => this.shareDialog()?.element.querySelector<HTMLElement>(step === 1 ? '#tm-share-endpoint' : 'input[name="tm-share-preset"]:checked')?.focus(), { injector: this.injector });
   }
 
   protected async createShare(event: Event): Promise<void> {
     event.preventDefault();
     this.shareTried.set(true);
-    if (!this.shareValid() || this.busy() || this.prompting()) return;
+    if (this.busy() || this.prompting()) return;
     const managed = this.managedShare();
+    const errors = this.shareErrors();
     if (managed && this.shareStep() === 1) {
-      this.goToShareStep(2);
+      if (!errors.endpoint && !errors.org && !errors.people) {
+        this.goToShareStep(2);
+      } else {
+        const target = errors.endpoint ? 'tm-share-endpoint' : errors.org ? 'tm-share-org'
+          : this.audienceKind() === 'teams' ? 'tm-share-teams' : 'tm-share-people';
+        afterNextRender(() => this.shareDialog()?.element.querySelector<HTMLElement>('#' + target)?.focus(), { injector: this.injector });
+      }
       return;
     }
-    if (managed && this.hostCount() === 0) return;
+    if (managed && (errors.endpoint || errors.org || errors.people)) {
+      this.goToShareStep(1);
+      this.shareTried.set(true);
+      return;
+    }
+    if (!this.shareValid() || (managed && this.hostCount() === 0)) return;
     // One answer for everyone named: whether people outside the person's own organization may accept. The core
     // sorts each person by what their identity provider says when they ask, and the prompt says who is external.
     const external = this.shareOutside();
@@ -2601,6 +2646,7 @@ export class TeamsPage {
         access: this.shareAsk() && !this.shareCopy() ? 'ask' : 'anytime', updates: this.shareAuto() && !this.shareProd() ? 'auto' : 'confirm',
         approvals: this.shareCopy() ? 'host' : this.effectiveShareApprovals(), expiresAt: new Date(this.time.now() + days * 86_400_000).toISOString(),
       };
+      let selected: string | null = null;
       if (this.adminHostPolicy() && (this.sendsCopy() || this.futureHosts())) {
         if (!this.canConfirm()) {
           this.dialogError.set('Confirm credential delivery to assigned hosts in the GateRook desktop app.');
@@ -2608,8 +2654,11 @@ export class TeamsPage {
         }
         const result = await this.prompt({ kind: 'share-create-hosts', org: share.org, change: share });
         if (!result.done) return;
+        const answer = result.answer;
+        if (answer && typeof answer === 'object' && 'share' in answer && typeof answer.share === 'string') selected = answer.share;
       } else {
-        await this.api.createShare(share);
+        const created = await this.api.createShare(share);
+        selected = created.root || created.id;
       }
       this.shareDialog()?.element.close();
       const name = org?.name ?? 'the organization';
@@ -2618,6 +2667,9 @@ export class TeamsPage {
         : invitees.length === 1 ? `${invitees[0].address} is invited to ${name} as well, and gets an email. When they ask from their GateRook, you approve them here.`
         : `${joining.length === 1 ? joining[0] + ' is' : `${joining.length} of them are`} invited to ${name} as well. ${emailed}`;
       this.toasts.show({ tone: 'success', title: `“${title}” is shared`, body });
+      if (this.company()) {
+        await this.router.navigate(['/companies', share.org, 'shares'], { queryParams: { selected } });
+      }
       await Promise.all([this.reloadShares(), invited ? this.reloadOrgs().catch(() => undefined) : Promise.resolve()]);
     } catch (e) {
       // The invitation stands even when the share then failed: sharing again shares only.

@@ -29,7 +29,7 @@ export function audienceRoster(org: Org | null, creator: string | null, proxies:
       host: member.access === 'host' || hosts.has(id), teams: membership.get(id) ?? new Set() });
   }
   for (const invitation of org.invitations) {
-    if (Date.parse(invitation.until) <= now) continue;
+    if (!(Date.parse(invitation.until) > now)) continue;
     const address = invitation.address.toLowerCase();
     const existing = people.get(address);
     if (existing && !existing.pending) continue;
@@ -42,9 +42,9 @@ export function audienceRoster(org: Org | null, creator: string | null, proxies:
 }
 
 export function shareParticipants(roster: readonly AudiencePerson[], audience: ShareAudience,
-  choices: Readonly<Record<string, ShareParticipant['role']>>, production: boolean): (AudiencePerson & ShareParticipant)[] {
+  choices: Readonly<Record<string, ShareParticipant['role']>>, originalHostOnly: boolean): (AudiencePerson & ShareParticipant)[] {
   const addresses = new Set(audience.addresses);
   return roster.filter((p) => p.self || audience.kind === 'organization'
     || (audience.kind === 'teams' ? audience.teams.some((id) => p.teams.has(id)) : addresses.has(p.address)))
-    .map((p) => ({ ...p, role: production && !p.self ? 'client' : choices[p.address] ?? (p.host ? 'host' : 'client') }));
+    .map((p) => ({ ...p, role: originalHostOnly && !p.self ? 'client' : choices[p.address] ?? (p.host ? 'host' : 'client') }));
 }

@@ -100,10 +100,13 @@ public class Shares {
       List<Offered> tools, String access, String updates, String approvals, String expiresAt,
       Distribution.Audience audience, List<Distribution.Participant> participants, boolean hostExchange) {}
 
+  /** Effective tool permission as seen by the share, with only the connection's display name. */
+  public record ToolAccess(String connection, String tool, Mode mode) {}
+
   public record Share(String id, String org, String team, String endpointId, String endpoint, String mode, String env,
       String title, String access, String updates, String approvals, String state, Instant expiresAt, long version,
       List<Grant> grants, List<String> newTools, int tools, int bypass, String orgName, boolean orgDeleted, boolean deliveryPending, List<String> services,
-      Distribution.Audience audience, List<Distribution.Participant> participants, long revision, String root, boolean deliveryRejected) {}
+      Distribution.Audience audience, List<Distribution.Participant> participants, long revision, String root, boolean deliveryRejected, List<ToolAccess> toolAccess) {}
 
   /**
    * A request to a share, as this home verified it.
@@ -158,6 +161,7 @@ public class Shares {
   private final Revocations revocations;
   private final GrantChanges changes;
   private final EndpointSnapshotService snapshots;
+  private final RestrictedEndpoints restrictedEndpoints;
   private final CopyLeases leases;
   private final CopyTransfers transfers;
   private final CopyPackages packages;
@@ -199,6 +203,7 @@ public class Shares {
     this.ingress = ingress;
     this.ends = ends;
     this.snapshots = snapshots;
+    this.restrictedEndpoints = restricted;
     this.clock = clock;
     restricted.servingCopies(this::servesCopy);
   }
@@ -1799,8 +1804,7 @@ public class Shares {
         .toList();
     int tools = offered.size();
     int bypass = (int) offered.stream().filter(x -> x.ceiling() == Mode.BYPASS).count();
-    Optional<EndpointSnapshot> restricted = endpoint == null ? Optional.empty()
-        : RestrictedEndpoints.restrict(endpoint, s, this::servesCopy);
+    Optional<EndpointSnapshot> restricted = endpoint == null ? Optional.empty() : restrictedEndpoints.describe(endpoint, s);
     if (restricted.isPresent()) {
       tools = restricted.get().pairs().size();
       bypass = (int) restricted.get().pairs().stream().filter(p -> p.mode() == Mode.BYPASS).count();
@@ -1817,7 +1821,9 @@ public class Shares {
         history.map(com.gaterook.teams.protocol.OrgState::deleted).orElse(false), revocations.pending(s.id()),
         restricted.stream().flatMap(snapshot -> snapshot.connections().stream()).map(wired -> wired.config().name())
             .distinct().sorted().toList(), plan == null ? null : plan.audience(),
-        plan == null ? List.of() : visibleParticipants(s, plan), signed == null ? 0 : signed.revision(), plan == null ? null : plan.root(), revocations.rejected(s.id()));
+        plan == null ? List.of() : visibleParticipants(s, plan), signed == null ? 0 : signed.revision(), plan == null ? null : plan.root(), revocations.rejected(s.id()),
+        restricted.map(snapshot -> snapshot.pairs().stream().map(p -> new ToolAccess(p.connectionName(), p.tool().name(), p.mode()))
+            .toList()).orElse(null));
   }
 
   private Grant grant(TeamGrantEntity g) {

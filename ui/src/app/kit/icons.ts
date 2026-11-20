@@ -1,5 +1,5 @@
 import { Provider } from '@angular/core';
-import { LucideDynamicIcon, provideLucideIcons } from '@lucide/angular';
+import { LucideArrowDownLeft, LucideDynamicIcon, LucideShare2, provideLucideIcons } from '@lucide/angular';
 import { KIT_ICONS } from './icons.generated';
 
 /**
@@ -8,7 +8,7 @@ import { KIT_ICONS } from './icons.generated';
  * meaning is in the adjacent text.
  */
 export function provideKitIcons(): Provider {
-  return provideLucideIcons(...KIT_ICONS);
+  return provideLucideIcons(...KIT_ICONS, LucideArrowDownLeft.icon, LucideShare2.icon);
 }
 
 /** The icon component, under the kit's name. */

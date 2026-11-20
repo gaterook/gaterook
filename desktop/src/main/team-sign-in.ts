@@ -133,12 +133,9 @@ export class VerificationGate {
   }
 }
 
-/**
- * What of the core's answer to an organization's action the page sees: whether a change to the admins waits for
- * more admins (`state`), the new organization (`org.id`), and a recovery code the core made, which is shown this once
- * and kept nowhere. Nothing else of the answer leaves main.
- */
+/** Fields the desktop may return for the specific confirmed action. A new recovery code is displayed once. */
 export interface TeamActionAnswer {
+  readonly share?: string;
   readonly state?: string;
   readonly org?: { readonly id: string };
   readonly recoveryCode?: string;
@@ -156,6 +153,10 @@ const ANSWERED: ReadonlySet<TeamAction['kind']> = new Set(['org-create', 'org-ro
 /** The members of the core's answer that {@link TeamActionAnswer} names, each of its own form; null for none. */
 export function actionAnswer(kind: TeamAction['kind'], raw: unknown): TeamActionAnswer | null {
   const r = record(raw);
+  if (kind === 'share-create-hosts') {
+    const share = shareId(r?.['id']);
+    return share ? { share } : null;
+  }
   if (kind === 'org-share-participant') {
     return r && (r['state'] === 'approved' || r['state'] === 'pending') ? { state: r['state'] } : null;
   }

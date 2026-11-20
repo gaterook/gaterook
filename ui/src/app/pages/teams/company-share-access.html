@@ -1,0 +1,150 @@
+<header class="gw-page-header">
+  <nav class="gw-breadcrumb gw-page-header__breadcrumb" aria-label="Breadcrumb">
+    <ol>
+      <li><svg lucideIcon="building-2" class="gw-icon"></svg><span>{{ company().name }}</span></li>
+      <li><svg lucideIcon="chevron-right" class="gw-icon"></svg><a [routerLink]="['/companies', company().id, 'shares']" [queryParams]="{selected: shareId(), direction: direction()}">Endpoint sharing</a></li>
+      <li><svg lucideIcon="chevron-right" class="gw-icon"></svg><span aria-current="page">{{ incoming() || (!hosted() && !canEdit()) ? 'View access' : 'Manage access' }}</span></li>
+    </ol>
+  </nav>
+  <div class="gw-page-header__row">
+    <div class="gw-page-header__heading">
+      <h1 class="gw-page-header__title" tabindex="-1">{{ title() }}</h1>
+      <div class="gw-page-header__meta">
+        <span [class]="'gw-status gw-status--' + badge().tone"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ badge().text }}</span></span>
+        @if (slug(); as endpoint) {<code class="gw-mono">/mcp/{{ endpoint }}</code>}
+      </div>
+    </div>
+    @if (editable() || activeSource()) {
+      <div class="gw-page-header__actions">
+        @if (editable()) {
+          @if (draft()) {<button type="button" class="gw-btn" (click)="draft.set(null)">Cancel</button>}
+          <button type="button" class="gw-btn gw-btn--primary" [disabled]="!draft() || busy() || pending()" (click)="save()">Save changes</button>
+        }
+        @if (activeSource(); as s) {
+          <div class="gw-menu-host">
+            <button type="button" class="gw-btn gw-btn--icon" aria-label="More sharing actions" aria-haspopup="menu" [gwMenuTrigger]="actions"><svg lucideIcon="ellipsis" class="gw-icon"></svg></button>
+            <div class="gw-menu gw-menu--right" id="share-access-actions" gwMenu #actions="gwMenu" role="menu" aria-label="Sharing actions" hidden>
+              @if (s.state === 'paused') {
+                <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1" [disabled]="busy() || !canResume()" (click)="resumeShare.emit(s)"><svg lucideIcon="play" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Resume sharing</span></button>
+              } @else {
+                <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1" [disabled]="busy()" (click)="pauseShare.emit(s)"><svg lucideIcon="pause" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Pause sharing</span></button>
+              }
+              <button type="button" class="gw-menu__item gw-menu__item--danger" role="menuitem" tabindex="-1" [disabled]="busy()" aria-haspopup="dialog" (click)="stopShare.emit({share: s, event: $event})"><svg lucideIcon="ban" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Stop sharing</span></button>
+            </div>
+          </div>
+        }
+      </div>
+    }
+  </div>
+</header>
+<div class="gw-stack gw-stack--sm">
+  <dl class="gw-kv gw-kv--inline">
+    @if (incoming()) {<div class="gw-kv__row"><dt class="gw-kv__key">Audience</dt><dd class="gw-kv__value">{{ audienceLabel() }}</dd></div>}
+    @if (incoming() && receivedFrom(); as from) {<div class="gw-kv__row"><dt class="gw-kv__key">Shared by</dt><dd class="gw-kv__value">{{ from }}</dd></div>}
+    <div class="gw-kv__row"><dt class="gw-kv__key">Shared services</dt><dd class="gw-kv__value">{{ services()?.join(', ') ?? 'Unavailable on this computer' }}@if (services()?.length === 0) {No services}</dd></div>
+    @if (hosted(); as s) {
+      <div class="gw-kv__row"><dt class="gw-kv__key">Tool access</dt><dd class="gw-kv__value">{{ s.tools }} {{ s.tools === 1 ? 'tool' : 'tools' }}@if (s.bypass) { · {{ s.bypass }} with Bypass}</dd></div>
+    }
+  </dl>
+  @if (permissions(); as tools) {
+    @if (tools.length) {
+      <details>
+        <summary class="gw-text-small">View tool permissions</summary>
+        <dl class="gw-kv gw-kv--dense">
+          @for (tool of tools; track $index) {
+            <div class="gw-kv__row"><dt class="gw-kv__key"><code class="gw-mono">{{ tool.tool }}</code></dt>
+              <dd class="gw-kv__value">{{ tool.connection }} · {{ modes[tool.mode]?.text || tool.mode }}</dd></div>
+          }
+        </dl>
+      </details>
+    }
+  }
+</div>
+@if (!incoming()) {
+  <section class="gw-section" aria-labelledby="access-audience-title">
+    <header class="gw-section__header"><h2 id="access-audience-title" class="gw-section__title">Audience</h2></header>
+    <p class="gw-text-small">{{ audienceLabel() }}</p>
+  </section>
+}
+<section class="gw-section" id="participants" #participants tabindex="-1" aria-labelledby="access-people-title">
+  <header class="gw-section__header">
+    <h2 id="access-people-title" class="gw-section__title">People with access <span class="gw-counter">{{ rows().length }}</span></h2>
+    <p class="gw-section__description">Hosts run this endpoint. Clients use its tools through a host.</p>
+  </header>
+  @if (rows().length) {
+    <div class="gw-table-wrap" role="region" tabindex="0" aria-labelledby="access-people-title">
+      <table class="gw-table">
+        <caption class="gw-sr-only">Participants and their roles on this share</caption>
+        <thead><tr><th scope="col">Participant</th><th scope="col" class="gw-table__cell--optional">Teams</th><th scope="col">Share role</th>
+          @if (hasGrants()) {<th scope="col" class="gw-table__cell--actions">Action</th>}
+        </tr></thead>
+        <tbody>
+          @for (p of rows(); track p.address; let i = $index) {
+            <tr>
+              <th scope="row" class="gw-table__cell--wrap"><div class="gw-toolbar__start"><span class="gw-avatar" aria-hidden="true">{{ initials(p.name) }}</span>
+                <div>{{ p.name }} @if (p.self) {<span class="gw-badge gw-badge--sm">You</span>} @if (p.invited) {<span class="gw-badge gw-badge--sm">Invited</span>}
+                  @if (p.name !== p.address) {<p class="gw-text-caption gw-fg-secondary">{{ p.address }}</p>}
+                  @if (p.endedGrant && !p.grants.length) {<p class="gw-text-caption gw-fg-muted">Assigned · no current grant on this host</p>}
+                </div>
+              </div></th>
+              <td class="gw-table__cell--wrap gw-table__cell--optional">{{ p.teams.join(', ') || '—' }}</td>
+              <td>
+                @if (editable() && p.role) {
+                  @let selectedRole = draft()?.address === p.address ? draft()?.role : p.role;
+                  <fieldset class="gw-segmented gw-segmented--sm">
+                    <legend class="gw-sr-only">Share role for {{ p.address }}</legend>
+                    @for (role of roles; track role) {
+                      @let label = role === 'host' ? 'Host' : 'Client';
+                      <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" [name]="'access-role-' + i" [value]="role" [attr.aria-label]="label + ' access for ' + p.address" [checked]="role === selectedRole"
+                        [disabled]="disabled(p, role)" (change)="choose(p, role)"><span class="gw-segmented__label">{{ label }}</span></label>
+                    }
+                  </fieldset>
+                  @if (p.role === 'host' && hostCount() === 1) {<p class="gw-text-caption gw-fg-muted">Assign another host first.</p>}
+                } @else { {{ p.role === 'host' ? 'Host' : p.role === 'client' ? 'Client' : 'Recipient' }} }
+                @if (pending() === p.address) {<p class="gw-field__hint" role="status">Updating…</p>}
+                @if (pendingByAddress().get(p.address.toLowerCase()); as request) {
+                  <span class="gw-badge gw-badge--sm" role="status">{{ request.role === 'client' ? 'Hosting suspended · syncing with owner' : exchange() ? 'Host requested' : 'Awaiting owner approval' }}</span>
+                }
+              </td>
+              @if (hasGrants()) {
+                <td class="gw-table__cell--actions gw-table__cell--wrap">
+                  @if (canRevoke(p) && activeSource(); as s) {
+                    @for (grant of p.grants; track grant.id) {
+                      <button class="gw-btn gw-btn--sm gw-btn--danger-ghost" type="button" aria-haspopup="dialog" [disabled]="busy() || !!draft()" (click)="revokeGrant.emit({share: s, grant, event: $event})">
+                        {{ p.grants.length > 1 ? 'Revoke grant ' + grant.id : 'Revoke access' }}<span class="gw-sr-only"> for {{ p.name }}</span>
+                      </button>
+                    }
+                  }
+                </td>
+              }
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  } @else {<p class="gw-text-small gw-fg-secondary">No participants are listed on this computer.</p>}
+  @if (hasGrants()) {<p class="gw-field__hint">Revoking a grant ends access for that computer. The person stays in the company.</p>}
+  @if (editable() && originalOnly()) {
+    <p class="gw-field__hint">Only the original computer can host this endpoint under the current policy.</p>
+  } @else if (editable() && exchange()) {
+    <p class="gw-field__hint">Choosing Host authorizes that participant to receive the endpoint’s credentials. An assigned host can deliver the package while the owner is offline.</p>
+  } @else if (editable() && company().hostApproval === 'admins' && managed()?.ownedHere) {
+    <p class="gw-field__hint">Choosing the first additional host authorizes a copy of the selected services and credentials. Other administrators can then assign hosts for this share.</p>
+  } @else if (editable() && managed() && !managed()?.ownedHere) {
+    <p class="gw-field__hint">Choosing Host sends a request to the endpoint owner for approval.</p>
+  }
+  @if (!incoming() && managed() && company().hostApproval === 'admins' && !company().key?.signsHere) {
+    <p class="gw-field__hint">To authorize a host, use a computer that signs for {{ company().name }}.</p>
+  }
+  @if (draft(); as change) {
+    @if (change.role === 'host') {
+      <div class="gw-alert gw-alert--warning" role="status">
+        <svg lucideIcon="key-round" class="gw-icon gw-alert__icon"></svg><div class="gw-alert__content">
+          <p class="gw-alert__title">Authorize credential transfer</p>
+          <p class="gw-alert__body">{{ change.address }} can receive an encrypted copy of the shared services’ credentials once host access is authorized.</p>
+        </div>
+      </div>
+    }
+    <p class="gw-field__hint" role="status">Save or cancel the change for {{ change.address }} before changing another participant.</p>
+  }
+</section>
