@@ -69,6 +69,17 @@ test('host creation returns only the created share ID for navigation', () => {
   assert.equal(actionAnswer('share-create-hosts', { id: '../untrusted' }), null);
 });
 
+test('native audience consent accepts a bounded selection at the reviewed share revision', () => {
+  const audience = { kind: 'people', addresses: ['sam@company.example'], teams: [] };
+  const action = { kind: 'share-audience', share: SHARE, revision: 4, audience };
+  assert.deepEqual(teamAction({ ...action, text: 'discarded' }), action);
+  for (const fields of [{ revision: 0 }, { share: 'unknown' }, { audience: { ...audience, kind: 'organization' } },
+    { audience: { ...audience, addresses: ['a@company.example', 'A@company.example'] } },
+    { audience: { ...audience, addresses: [] } }]) {
+    assert.equal(teamAction({ ...action, ...fields }), null);
+  }
+});
+
 test('a remote role change returns only its confirmed or pending state', () => {
   for (const state of ['approved', 'pending']) {
     assert.deepEqual(actionAnswer('org-share-participant', { state, recoveryCode: 'IGNORED', org: { id: ORG } }), { state });
@@ -119,6 +130,23 @@ test('a team action keeps only the members its kind has, in the core’s shapes'
   assert.equal(teamAction('approve-request'), null);
   assert.equal(teamAction([{ kind: 'share-new-tools', share: SHARE }]), null);
   assert.equal(teamAction(null), null);
+});
+
+test('pending invitation memberships carry an exact team set and a signed directory version through IPC', () => {
+  const data = 'tm_' + 'D'.repeat(22);
+  const edit = { kind: 'org-widen', org: ORG, change: { what: 'invite-teams', invitation: DIGEST, teams: [TEAM, data], version: '34' } };
+  assert.deepEqual(teamAction(edit), edit);
+  const cleared = { ...edit, change: { ...edit.change, teams: [] } };
+  assert.deepEqual(teamAction(cleared), cleared);
+  for (const wrong of [{ invitation: '../invite' }, { teams: [TEAM, TEAM] }, { teams: 'all' }, { teams: ['bad'] },
+    { teams: Array(65).fill(TEAM) }, { version: 34 }, { version: '' }, { version: '3.4' }]) {
+    assert.equal(teamAction({ ...edit, change: { ...edit.change, ...wrong } }), null);
+  }
+  const invite = { kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['member@acme.example'], teams: [TEAM, data] } };
+  assert.deepEqual(teamAction(invite), invite);
+  assert.equal(teamAction({ ...invite, change: { ...invite.change, team: TEAM } }), null);
+  assert.equal(teamAction({ ...invite, change: { ...invite.change, role: 'host' } }), null);
+  assert.equal(teamAction({ ...invite, change: { ...invite.change, teams: ['bad'] } }), null);
 });
 
 test('an organization’s action keeps the shapes of its kind and nothing else', () => {
@@ -318,6 +346,22 @@ test('a long native host roster must be shown and accepted before confirmation c
   assert.equal(await runTeamAction(core, async () => assert.fail('An unreviewed share cannot be verified'), action,
     1000, async text => { shown.push(text); return false; }), 'cancelled');
   assert.deepEqual(shown, [detail]);
+  assert.deepEqual(calls.map(c => c.path), ['/internal/teams/actions/description']);
+});
+
+test('editing the audience requires a review of the affected participants before verification', async t => {
+  const prior = { kind: 'share-audience', share: SHARE, revision: 1, audience: {
+    kind: 'people', addresses: ['sam@company.example'], teams: [],
+  } };
+  const missing = await fakeCore(t, {});
+  const unexpected = async () => assert.fail('Unreviewed access changes cannot run');
+  await assert.rejects(runTeamAction(missing.core, unexpected, prior), /could not display/);
+  const detail = 'Reviewed roster before and after the change';
+  const { core, calls } = await fakeCore(t, { detail });
+  assert.equal(await runTeamAction(core, unexpected, prior, 1000, async shown => {
+    assert.equal(shown, detail);
+    return false;
+  }), 'cancelled');
   assert.deepEqual(calls.map(c => c.path), ['/internal/teams/actions/description']);
 });
 

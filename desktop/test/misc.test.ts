@@ -168,6 +168,11 @@ describe('files for the core', () => {
     assert.equal(filePurpose('../../etc/passwd', true), null);
     assert.equal(filePurpose('__proto__', true), null);
     assert.equal(defaultFileName(filePurpose('audit-export', true)!, new Date('2026-10-26T10:00:00Z')), 'gaterook-activity-2026-10-26.jsonl');
+    for (const format of ['jsonl', 'csv']) {
+      const picker = filePurpose('company-history-' + format, true)!;
+      assert.equal(picker.id, 'audit-export');
+      assert.equal(defaultFileName(picker, new Date('2026-10-26T10:00:00Z')), 'gaterook-company-history-2026-10-26.' + format);
+    }
   });
 
   it('accepts only known ids', () => {

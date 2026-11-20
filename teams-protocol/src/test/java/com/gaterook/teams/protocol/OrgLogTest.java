@@ -376,6 +376,72 @@ class OrgLogTest {
   // --- Members -------------------------------------------------------------------------------------------------
 
   @Test
+  void anAdminCanAmendOnlyAnOpenInvitationsTeamsAtTheCurrentHead() {
+    var op = OrgOperation.Op.MEMBER_INVITE_TEAMS;
+    var one = "tm_platform01";
+    var two = "tm_product001";
+    w.admit(alex, sam);
+    w.append(w.op(TEAM_CREATE, w.team(one, "Platform"), alex.signer()));
+    w.append(w.op(TEAM_CREATE, w.team(two, "Product"), alex.signer()));
+    var signed = w.op(MEMBER_INVITE, w.invite(priya.address(), false, one, Duration.ofDays(5)), alex.signer());
+    w.append(signed);
+    var id = OrgWorld.opId(signed);
+    var original = w.state.invitations().get(id);
+    assertThat(OrgState.fromJson(w.state.toJson()).invitations().get(id).teams()).containsExactly(one);
+    var change = w.fields().put("invite", id);
+    change.putArray("teams").add(one).add(two);
+    rule(Rule.SIGNER, w.op(op, change, sam.signer()));
+    var stale = w.op(op, change, alex.signer());
+    var invalid = change.deepCopy();
+    invalid.putArray("teams").add(one).add("tm_absent01");
+    rule(Rule.PRECONDITION, w.op(op, invalid, alex.signer()));
+    invalid.putArray("teams").add(one).add(one);
+    assertThatThrownBy(() -> w.op(op, invalid, alex.signer())).isInstanceOf(ProtocolException.class);
+    w.append(w.op(op, change, alex.signer()));
+    var edited = w.state.invitations().get(id);
+    assertThat(edited.teams()).containsExactly(one, two);
+    assertThat(edited.until()).isEqualTo(original.until());
+    assertThat(edited.by()).isEqualTo(original.by());
+    assertThat(OrgState.fromJson(w.state.toJson()).invitations().get(id)).isEqualTo(edited);
+    rule(Rule.PRECONDITION, stale);
+    w.append(w.op(MEMBER_ADD, w.add(priya, "invite", id, false), alex.signer()));
+    assertThat(w.state.teamRole(one, priya.key())).isEqualTo("member");
+    assertThat(w.state.teamRole(two, priya.key())).isEqualTo("member");
+    rule(Rule.PRECONDITION, w.op(op, change, alex.signer()));
+  }
+
+  @Test
+  void withdrawnExpiredAndDeletedTeamsCannotBeReactivatedThroughAnInvitation() {
+    var one = "tm_platform01";
+    var two = "tm_product001";
+    w.append(w.op(TEAM_CREATE, w.team(one, "Platform"), alex.signer()));
+    w.append(w.op(TEAM_CREATE, w.team(two, "Product"), alex.signer()));
+    var fields = w.invite(priya.address(), false, null, Duration.ofHours(3));
+    fields.putArray("teams").add(one).add(two);
+    var signed = w.op(MEMBER_INVITE, fields, alex.signer());
+    w.append(signed);
+    var id = OrgWorld.opId(signed);
+    w.append(w.op(TEAM_DELETE, w.fields().put("team", one), alex.signer()));
+    assertThat(w.state.invitations().get(id).teams()).containsExactly(two);
+    var clear = w.fields().put("invite", id);
+    clear.putArray("teams");
+    var olderInvite = w.op(MEMBER_INVITE, w.invite(priya.address(), false, two, Duration.ofDays(2)), alex.signer());
+    w.append(w.op(OrgOperation.Op.MEMBER_INVITE_TEAMS, clear, alex.signer()));
+    assertThat(w.state.invitations().get(id).teams()).isEmpty();
+    rule(Rule.OVERTAKEN, olderInvite);
+    var historical = w.state.toJson();
+    ((ObjectNode) historical.get("invitations").get(0)).put("team", one);
+    assertThat(OrgState.fromJson(historical).invitations().get(id).teams()).isEmpty();
+    w.later(Duration.ofHours(4));
+    rule(Rule.PRECONDITION, w.op(OrgOperation.Op.MEMBER_INVITE_TEAMS, clear, alex.signer()));
+    var again = w.op(MEMBER_INVITE, w.invite(priya.address(), false, two, Duration.ofDays(1)), alex.signer());
+    w.append(again);
+    clear.put("invite", OrgWorld.opId(again));
+    w.append(w.op(MEMBER_UNINVITE, w.fields().put("invite", OrgWorld.opId(again)), alex.signer()));
+    rule(Rule.PRECONDITION, w.op(OrgOperation.Op.MEMBER_INVITE_TEAMS, clear, alex.signer()));
+  }
+
+  @Test
   void anInvitationIsCompletedOnceForItsAddressWhileOpen() {
     List<String> inv = w.op(MEMBER_INVITE, w.invite(priya.address(), false, null, Duration.ofDays(7)),
         alex.signer());

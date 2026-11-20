@@ -74,6 +74,19 @@ public class TeamPins {
     return verify(certificate, expected, false);
   }
 
+  /** Whether the enrollment certificate binds this exact signed root entry to the provider's account. */
+  public boolean vouchesForRoot(tools.jackson.databind.JsonNode certificate, com.gaterook.teams.protocol.OrgState.Signer root) {
+    if (certificate == null) return false;
+    try {
+      Pinned p = check(DeviceCertificates.Certificate.fromJson(certificate),
+          DeviceCertificates.Expectation.of(com.gaterook.teams.protocol.Cic.Purpose.ENROLL));
+      return p.deviceId().equals(root.id()) && p.certificateHash().equals(root.certificate())
+          && p.identity().accountKey().equals(root.account().key()) && p.identity().vouchesFor(root.address());
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
   private Pinned verify(DeviceCertificates.Certificate certificate, DeviceCertificates.Expectation expected,
       boolean store) {
     // The identity provider's keys may have to be fetched: that happens before the monitor, so a provider that

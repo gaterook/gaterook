@@ -4,6 +4,7 @@ import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.OrgPolicies;
 import com.gaterook.teams.protocol.Addresses;
 import com.gaterook.teams.protocol.B64;
+import com.gaterook.teams.protocol.Distribution;
 import com.gaterook.teams.protocol.Hashes;
 import com.gaterook.teams.protocol.Jcs;
 import com.gaterook.teams.protocol.TeamsJson;
@@ -51,7 +52,13 @@ public class TeamActions {
    */
   public record Action(String kind, String share, String request, String org, String approvals, String access,
       String updates, String grant, String duration, OrgChange change, String address, String role, Long revision,
-      Shares.Create create) {
+      Shares.Create create, Distribution.Audience audience) {
+
+    public Action(String kind, String share, String request, String org, String approvals, String access,
+        String updates, String grant, String duration, OrgChange change, String address, String role, Long revision,
+        Shares.Create create) {
+      this(kind, share, request, org, approvals, access, updates, grant, duration, change, address, role, revision, create, null);
+    }
 
     public Action(String kind, String share, String request, String org, String approvals, String access,
         String updates, String grant, String duration, OrgChange change, String address, String role, Long revision) {
@@ -91,7 +98,14 @@ public class TeamActions {
    */
   public record OrgChange(String what, String name, String orgKind, Boolean recovery, List<String> addresses,
       String team, String member, List<String> roles, String device, String until, Integer threshold,
-      String proposal, String code, String role, JsonNode policy) {
+      String proposal, String code, String role, JsonNode policy, String invitation, List<String> teams, String version) {
+
+    public OrgChange(String what, String name, String orgKind, Boolean recovery, List<String> addresses,
+        String team, String member, List<String> roles, String device, String until, Integer threshold,
+        String proposal, String code, String role, JsonNode policy) {
+      this(what, name, orgKind, recovery, addresses, team, member, roles, device, until, threshold, proposal, code,
+          role, policy, null, null, null);
+    }
 
     public OrgChange(String what, String name, String orgKind, Boolean recovery, List<String> addresses,
         String team, String member, List<String> roles, String device, String until, Integer threshold,
@@ -124,11 +138,11 @@ public class TeamActions {
   }
 
   private static final Set<String> KINDS = Set.of("approve-request", "open-window", "resume-share",
-      "share-settings", "share-new-tools", "share-participant", "org-share-participant", "share-role-approve", "share-create-hosts",
+      "share-settings", "share-new-tools", "share-audience", "share-participant", "org-share-participant", "share-role-approve", "share-create-hosts",
       "org-create", "org-admit", "org-host", "accept-host", "org-root", "org-recovery", "org-widen");
   private static final Set<String> ORG_KINDS = Set.of("org-create", "org-admit", "org-host", "accept-host",
       "org-root", "org-recovery", "org-widen");
-  private static final Set<String> WIDENINGS = Set.of("external", "admission", "source", "policy", "team");
+  private static final Set<String> WIDENINGS = Set.of("external", "admission", "source", "policy", "team", "invite-teams");
   private static final Map<String, Duration> WINDOWS = Map.of("1h", Duration.ofHours(1), "8h", Duration.ofHours(8));
   private static final int LABEL = 80;
   /** Code points that are letters or marks by category and draw nothing. */
@@ -186,6 +200,7 @@ public class TeamActions {
       case "open-window" -> shares.allowWindow(a.grant(), WINDOWS.get(a.duration()));
       case "resume-share" -> shares.resume(a.share());
       case "share-settings" -> shares.update(a.share(), a.approvals(), a.access(), a.updates());
+      case "share-audience" -> shares.updateAudience(a.share(), a.audience(), a.revision(), (ObjectNode) p.basis());
       case "share-participant" -> shares.participant(a.share(), p.address(), a.role(), a.revision());
       case "org-share-participant" -> roles.submitConfirmed(a.org(), a.share(), p.address(), a.role(), a.revision(),
           p.facts().path("assignmentRevision").asLong(), p.facts().get("head").asString());
@@ -208,7 +223,7 @@ public class TeamActions {
         } else if ("join".equals(c.what())) {
           orgs.admit(a.org(), (Organizations.Admission) p.basis());
         } else {
-          orgs.invite(a.org(), c.addresses(), c.team(), inviteRole(c.role()));
+          orgs.inviteTeams(a.org(), c.addresses(), Organizations.invitationTeams(c.team(), c.teams()), inviteRole(c.role()));
         }
         yield orgs.get(a.org());
       }
@@ -219,6 +234,7 @@ public class TeamActions {
       case "org-recovery" -> result(orgs.recover(a.org(), c.code()));
       case "org-widen" -> {
         switch (c.what()) {
+          case "invite-teams" -> orgs.setInvitationTeams(a.org(), c.invitation(), c.teams(), c.version());
           case "external" -> orgs.allowExternal(a.org());
           case "admission" -> orgs.letHostsAdmit(a.org());
           case "source" -> orgs.bindSource(a.org(), (Organizations.Source) p.basis());
@@ -311,6 +327,22 @@ public class TeamActions {
       case "share-create-hosts" -> {
         var preview = hostCreation.preview(a.org(), a.create());
         yield new Prepared(preview.text(), null, null, null, null, List.of(), preview.facts(), null);
+      }
+      case "share-audience" -> {
+        var change = shares.previewAudience(a.share(), a.audience(), a.revision());
+        String scope = switch (a.audience().kind()) {
+          case "organization" -> "everyone in " + quoted(change.scope().getFirst()) + ", including future members";
+          case "teams" -> "current and future members of " + String.join(", ", change.scope().stream().map(TeamActions::quoted).toList());
+          default -> String.join(", ", change.scope().stream().map(TeamActions::label).toList());
+        };
+        String before = String.join(", ", change.before());
+        String after = String.join(", ", change.plan().participants().stream().map(p -> p.address() + " (" + p.role() + ")").toList());
+        String detail = "Audience: " + scope + ". Current people: " + before + ". People after this change: " + after
+            + ". All existing grants, pending requests and hosted routes end. Eligible people must request access again."
+            + " A disconnected computer can use its existing copy until its signed lease expires.";
+        var facts = change.facts().deepCopy().put("detail", detail);
+        yield new Prepared("change who can access " + quoted(change.title()) + " and end its existing grants", null, null,
+            null, null, List.of(), facts, change.facts());
       }
       case "share-participant" -> {
         Shares.Share s = share(a.share());
@@ -440,12 +472,14 @@ public class TeamActions {
         if (who.isEmpty()) {
           throw ProblemException.unprocessable("Addresses needed", "Say whom to invite.", "/addresses");
         }
-        String team = c.team() == null ? null : org.teams().stream().filter(t -> c.team().equals(t.id()))
-            .map(Organizations.Team::name).findFirst().orElseThrow(() -> ProblemException.notFound("No such team",
-                "The organization has no such team."));
+        var selected = Organizations.invitationTeams(c.team(), c.teams());
+        String team = selected.isEmpty() ? null : teamNames(org, selected);
         // A role the invited take once they join is given by this computer then, without asking again: the prompt
         // says it, and what it lets them do.
         String role = inviteRole(c.role());
+        if ("host".equals(role) && selected.size() > 1) {
+          throw ProblemException.unprocessable("Choose one host scope", "A host serves one team or the entire organization.", "/teams");
+        }
         boolean several = who.size() > 1;
         String as = role == null ? "" : "host".equals(role)
             ? " as " + (several ? "hosts" : team == null ? "a host" : "its host") + ": the computer " + (several
@@ -456,7 +490,7 @@ public class TeamActions {
                 + "admins sign too" : "");
         yield new Prepared("invite " + String.join(", ", who.subList(0, Math.min(3, who.size())).stream()
             .map(TeamActions::label).toList()) + (who.size() > 3 ? " and " + (who.size() - 3) + " more" : "")
-            + " to " + (team == null ? name : quoted(team) + " in " + name) + as, null, null, null, null, who);
+            + " to " + (team == null ? name : team + " in " + name) + as, null, null, null, null, who);
       }
       case "org-host" -> {
         Organizations.Member m = member(org, c.member());
@@ -504,8 +538,15 @@ public class TeamActions {
           }
           case "recovery" -> new Prepared(lead + "make a new recovery code for " + name + (org.key().recovery()
               ? ", replacing the one it has" : ""), null, null, null, null, List.of());
-          case "delete" -> new Prepared(lead + "delete " + name + " with its teams, and end everything shared in "
-              + "it", null, null, null, null, List.of());
+          case "delete" -> {
+            boolean company = "company".equals(org.kind());
+            if (company && !org.key().creatorCanSign()) {
+              throw ProblemException.conflict("Creator signature unavailable", "The company creator needs an authorized signing computer.");
+            }
+            String action = company && !org.key().creatorSignsHere() ? "ask the company creator to sign a request to " : lead;
+            yield new Prepared(action + "delete " + name + " with its teams, and end everything shared in it",
+                null, null, null, null, List.of());
+          }
           case "sign" -> {
             // What this computer would sign: the operation the proposal's signatures carry, verified against the
             // history and replayed with them, never how the Team Service lists it. The digest covers the
@@ -551,6 +592,18 @@ public class TeamActions {
         yield new Prepared("let the hosts of " + name + " admit colleagues of its own domains, who join it when a "
             + "host approves their request for a share", null, null, null, null, List.of());
       }
+      case "invite-teams" -> {
+        if (!"admin".equals(org.role()) || !org.key().signsHere() || !org.version().equals(c.version())) {
+          throw ProblemException.conflict("Review the current invitation", "Use a current signing computer of an organization admin.");
+        }
+        var invite = org.invitations().stream().filter(i -> i.id().equals(c.invitation())).findFirst().orElseThrow(() ->
+            ProblemException.notFound("No open invitation", "This invitation no longer waits for admission."));
+        if (c.teams() == null) throw ProblemException.unprocessable("Teams needed", "Choose the teams for this invitation.", "/teams");
+        var selected = Organizations.invitationTeams(null, c.teams());
+        String teamList = selected.isEmpty() ? "no teams" : teamNames(org, selected);
+        yield new Prepared("change the pending invitation of " + label(invite.address()) + " in " + name
+            + " so they join " + teamList + " upon admission", null, invite.address(), null, null, selected);
+      }
       case "source" -> {
         // The signed-in person's own domain or tenant, which the rules let an admin bind from their enrollment.
         Organizations.Source s = orgs.ownSource(a.org());
@@ -585,6 +638,12 @@ public class TeamActions {
             .put("team", t.team()).put("account", t.account().key()).put("now", t.now()), t);
       }
     };
+  }
+
+  private static String teamNames(Organizations.Org org, List<String> ids) {
+    return String.join(", ", ids.stream().map(id -> org.teams().stream().filter(team -> id.equals(team.id()))
+        .map(team -> quoted(team.name())).findFirst().orElseThrow(() ->
+            ProblemException.notFound("No such team", "The organization has no such team."))).toList());
   }
 
   /** The role an invitation names: {@code host} or {@code admin}; {@code null} (or {@code client}) for clients. */
@@ -736,6 +795,9 @@ public class TeamActions {
       change.put("policy", c.policy() == null ? null : B64.encode(Hashes.sha256(TeamsJson.MAPPER.writeValueAsBytes(
           c.policy()))));
       (c.addresses() == null ? List.<String>of() : c.addresses()).forEach(change.putArray("addresses")::add);
+      if (c.teams() != null) c.teams().forEach(change.putArray("teams")::add);
+      if (c.invitation() != null) change.put("invitation", c.invitation());
+      if (c.version() != null) change.put("version", c.version());
       (c.roles() == null ? List.<String>of() : c.roles()).forEach(change.putArray("roles")::add);
     }
     return B64.encode(Hashes.sha256(TeamsJson.MAPPER.writeValueAsBytes(facts)));
@@ -805,6 +867,9 @@ public class TeamActions {
     boolean needsShare = !ORG_KINDS.contains(a.kind()) && !a.kind().equals("open-window") && !approveRole && !creation;
     if (needsShare && (a.share() == null || a.share().isBlank())) {
       throw ProblemException.unprocessable("Share needed", "Name the share.", "/share");
+    }
+    if (a.kind().equals("share-audience") && (a.audience() == null || a.revision() == null || a.revision() < 0)) {
+      throw ProblemException.unprocessable("Audience needed", "Choose an audience and the current share revision.", "/audience");
     }
     if (a.kind().equals("share-participant") || remoteParticipant) {
       if (!"host".equals(a.role()) && !"client".equals(a.role())) {

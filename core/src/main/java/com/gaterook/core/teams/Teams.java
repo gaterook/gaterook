@@ -42,7 +42,7 @@ public class Teams {
    * @param confirmBy by when the person has to confirm who they are again so that what teammates share with this
    *                  computer keeps working, or {@code null} while nothing is due
    */
-  public record Status(List<String> providers, Account account, ThisDevice device, Instant confirmBy, boolean participantRoles) {}
+  public record Status(List<String> providers, Account account, ThisDevice device, Instant confirmBy, boolean participantRoles, boolean shareAudienceChanges) {}
 
   /**
    * One sign-in, or one confirmation of the signed-in person ({@code kind} {@code confirm}): {@code waiting},
@@ -102,7 +102,7 @@ public class Teams {
     ThisDevice device = devices.stored().map(s -> new ThisDevice(s.key().id(), s.accountLabel(),
         s.accountKey() == null || !s.accountKey().contains(":") ? null
             : s.accountKey().substring(0, s.accountKey().indexOf(':')))).orElse(null);
-    return new Status(config.offered(), account, device, account == null ? null : reconfirmations.ownDue(), true);
+    return new Status(config.offered(), account, device, account == null ? null : reconfirmations.ownDue(), true, true);
   }
 
   /**
@@ -224,6 +224,13 @@ public class Teams {
    */
   static ProblemException problem(TeamServiceClient.Failure f) {
     TeamServiceWords.Words w = TeamServiceWords.of(f);
+    if ("revalidation-pending".equals(f.code())) {
+      return ProblemException.typedConflict("urn:gaterook:teams:revalidation-pending", "Verifying sign-in",
+          "GateRook will retry verification with the identity provider automatically.");
+    }
+    if ("revalidation-required".equals(f.code())) {
+      return ProblemException.typedConflict("urn:gaterook:teams:revalidation-required", w.title(), w.detail());
+    }
     return switch (f.status()) {
       case 404 -> ProblemException.notFound(w.title(), w.detail());
       case 400, 413, 422 -> ProblemException.unprocessable(w.title(), w.detail(), null);

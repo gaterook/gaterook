@@ -16,7 +16,7 @@ class ShareRoleInboxTest {
   void aPendingPromotionNotifiesItsOwnerOnceAndClearsWhenResolved() {
     Teams teams = mock(Teams.class);
     var account = new Teams.Account("creator", "test", "creator@example.org", "Creator", null, "signed-in", null, null);
-    when(teams.status()).thenReturn(new Teams.Status(List.of(), account, new Teams.ThisDevice("desktop", null, "test"), null, true));
+    when(teams.status()).thenReturn(new Teams.Status(List.of(), account, new Teams.ThisDevice("desktop", null, "test"), null, true, true));
     Organizations orgs = mock(Organizations.class);
     Organizations.Org org = mock(Organizations.Org.class);
     String orgId = "organization";

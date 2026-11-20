@@ -1,5 +1,5 @@
 import { Injectable } from '@angular/core';
-import type { NewShare } from '../api/teams.api';
+import type { NewShare, ShareAudience } from '../api/teams.api';
 import { EndpointShareExport, EndpointShareImport, EndpointShareImportOutcome, EndpointShareReview } from './endpoint-share';
 
 /**
@@ -125,6 +125,8 @@ function incoming(value: unknown): IncomingConnections | null {
 
 /** What Electron's preload exposes as `window.gwDesktop` (§7.1): no secrets; paths only from explicit selection. */
 export interface GwDesktop {
+  readonly multiTeamInvitations?: boolean;
+  readonly shareAudienceChanges?: boolean;
   readonly platform: 'darwin' | 'win32' | 'linux';
   /** True for MSIX packages whose startup and updates are managed by Windows. */
   readonly windowsStore?: boolean;
@@ -238,6 +240,7 @@ export type TeamAction =
   | { readonly kind: 'share-settings'; readonly share: string; readonly approvals?: 'host' | 'recipient';
       readonly access?: 'anytime' | 'ask'; readonly updates?: 'auto' | 'confirm' }
   | { readonly kind: 'share-participant'; readonly share: string; readonly address: string; readonly role: 'host' | 'client'; readonly revision: number }
+  | { readonly kind: 'share-audience'; readonly share: string; readonly revision: number; readonly audience: ShareAudience }
   | { readonly kind: 'share-create-hosts'; readonly org: string; readonly change: NewShare }
   | { readonly kind: 'org-share-participant'; readonly org: string; readonly share: string; readonly address: string; readonly role: 'host' | 'client'; readonly revision: number }
   | { readonly kind: 'share-role-approve'; readonly org: string; readonly request: string }
@@ -245,7 +248,7 @@ export type TeamAction =
   | { readonly kind: 'org-create';
       readonly change: { readonly name: string; readonly orgKind: 'company' | 'group'; readonly recovery: boolean } }
   | { readonly kind: 'org-admit'; readonly org: string;
-      readonly change: { readonly what: 'invite'; readonly addresses: readonly string[]; readonly team?: string;
+      readonly change: { readonly what: 'invite'; readonly addresses: readonly string[]; readonly team?: string; readonly teams?: readonly string[];
         readonly role?: 'host' | 'admin' } }
   | { readonly kind: 'org-admit'; readonly org: string; readonly request: string;
       readonly change: { readonly what: 'join' } }
@@ -267,6 +270,7 @@ export type TeamAction =
       readonly change:
         | { readonly what: 'external' | 'admission' | 'source' }
         | { readonly what: 'team'; readonly team: string; readonly member: string; readonly role?: 'member' | 'admin' }
+        | { readonly what: 'invite-teams'; readonly invitation: string; readonly teams: readonly string[]; readonly version: string }
         | { readonly what: 'policy'; readonly team?: string; readonly policy: PolicySettings } };
 
 /** A policy's settings, as an organization's or a team's policy holds them: further settings, or a value. */
@@ -317,6 +321,9 @@ export class DesktopBridge {
 
   /** Whether the app runs inside Electron. */
   readonly available = this.desktop !== undefined;
+  /** Older shells only forward a single team when confirming an invitation. */
+  readonly multiTeamInvitations = this.desktop?.multiTeamInvitations === true;
+  readonly shareAudienceChanges = this.desktop?.shareAudienceChanges === true;
 
   /** Also false when a browser UI connects to an older desktop shell. */
   readonly privateKeyPickerAvailable = typeof this.desktop?.choosePrivateKeyFile === 'function';

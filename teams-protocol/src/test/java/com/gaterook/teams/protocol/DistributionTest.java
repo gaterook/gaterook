@@ -27,12 +27,22 @@ class DistributionTest {
       w.append(w.op(TEAM_CREATE, w.team(id, "Team " + id), admin.signer()));
       w.append(w.op(TEAM_ADD, w.teamMember(id, host, "member"), admin.signer()));
     }
-    w.append(w.op(MEMBER_INVITE, w.invite(pending.address(), false, teams.getFirst(), Duration.ofDays(2)), admin.signer()));
+    var invitation = w.invite(pending.address(), false, null, Duration.ofDays(2));
+    teams.forEach(invitation.putArray("teams")::add);
+    var invited = w.op(MEMBER_INVITE, invitation, admin.signer());
+    w.append(invited);
     var plan = new Distribution("sh_example01", new Distribution.Audience("teams", teams, List.of()),
         List.of(new Distribution.Participant(admin.address(), "client"), new Distribution.Participant(host.address(), "host"),
             new Distribution.Participant(pending.address(), "client")), "ask", "host", null, 1);
     assertThat(plan.resolve(w.state, admin.key(), w.now)).containsOnlyKeys(admin.address(), host.address(), pending.address());
     assertThat(Distribution.parse(plan.toJson())).isEqualTo(plan);
+    var change = w.fields().put("invite", OrgWorld.opId(invited));
+    change.putArray("teams");
+    w.append(w.op(OrgOperation.Op.MEMBER_INVITE_TEAMS, change, admin.signer()));
+    assertThat(plan.clients(w.state, admin.address(), w.now)).doesNotContainKey(pending.address());
+    change.putArray("teams").add(teams.get(1));
+    w.append(w.op(OrgOperation.Op.MEMBER_INVITE_TEAMS, change, admin.signer()));
+    assertThat(plan.clients(w.state, admin.address(), w.now)).containsKey(pending.address());
     w.append(w.op(TEAM_ADD, w.teamMember(teams.get(1), late, "member"), admin.signer()));
     assertThat(plan.clients(w.state, admin.address(), w.now)).containsOnlyKeys(admin.address(), pending.address(), late.address());
     w.append(w.op(TEAM_REMOVE, w.teamMember(teams.get(1), late, null), admin.signer()));

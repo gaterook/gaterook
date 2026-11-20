@@ -120,6 +120,7 @@ public class OrgLogs {
 
   private final TeamAccounts accounts;
   private final CheckpointPins pins;
+  private final TeamPins identities;
   private final TeamOrgRepository orgs;
   private final TeamOrgEntryRepository entries;
   private final RowMac rowMac;
@@ -131,10 +132,11 @@ public class OrgLogs {
   private final Map<String, OrgState> states = new ConcurrentHashMap<>();
   private final Map<String, Instant> syncedAt = new ConcurrentHashMap<>();
 
-  public OrgLogs(TeamAccounts accounts, CheckpointPins pins, TeamOrgRepository orgs, TeamOrgEntryRepository entries,
+  public OrgLogs(TeamAccounts accounts, CheckpointPins pins, TeamPins identities, TeamOrgRepository orgs, TeamOrgEntryRepository entries,
       RowMac rowMac, TeamWrites writes, ApplicationEventPublisher publisher, Clock clock) {
     this.accounts = accounts;
     this.pins = pins;
+    this.identities = identities;
     this.orgs = orgs;
     this.entries = entries;
     this.rowMac = rowMac;
@@ -303,6 +305,28 @@ public class OrgLogs {
       throw new ProtocolException("wrong-org", "The genesis is another organization's");
     }
     return new FirstContact(genesis.state(), root, certificates);
+  }
+
+  /**
+   * The genesis signer's key is part of the company code pinned at first contact. For any later creator device,
+   * require an enrollment certificate independently binding the signing key to the same provider account.
+   */
+  public void verifyCreatorSignature(OrgState state, OrgOperation.Op op, List<String> signers) {
+    if (!state.company() || op != OrgOperation.Op.COMPANY_DELETE && op != OrgOperation.Op.ORG_DELETE) return;
+    var candidates = signers.stream().filter(state::creatorDevice).toList();
+    if (candidates.isEmpty()) return; // A partial proposal can still be waiting for its creator.
+    var genesis = entries.findById(TeamOrgEntryEntity.id(state.id(), 0)).filter(this::verified)
+        .map(OrgLogs::entry).filter(e -> e.hash().equals(state.genesis()));
+    if (genesis.isPresent() && candidates.contains(OrgOperation.parse(genesis.get().op().getFirst()).signer())) return;
+    FirstContact proof = firstContact(state.id());
+    if (proof.genesis().genesis().equals(state.genesis())) {
+      if (candidates.contains(OrgOperation.parse(proof.root().getFirst().op().getFirst()).signer())) return;
+      for (String device : candidates) {
+        var signer = state.roots().get(device);
+        if (identities.vouchesForRoot(proof.certificates().get(signer.certificate()), signer)) return;
+      }
+    }
+    throw ProblemException.conflict("Creator identity unverified", "Verify the company creator's signing computer before deleting the company.");
   }
 
   /** What a first contact read: the genesis state, the root entries and the certificates they name. */
@@ -524,6 +548,10 @@ public class OrgLogs {
       }
       OrgLog.Result result = OrgLog.extend(state, list);
       state = result.state();
+      if (state != null && state.deleted() && !result.applied().isEmpty()) {
+        OrgLog.Applied last = result.applied().getLast();
+        verifyCreatorSignature(state, last.op().op(), last.signers());
+      }
       applied.addAll(result.applied());
       fresh.addAll(list.subList(0, result.applied().size()));
       if (!result.valid()) {
@@ -850,7 +878,8 @@ public class OrgLogs {
       Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
       Instant at = now.isBefore(state.headAt()) ? state.headAt() : now;
       try {
-        OrgLog.apply(state, new OrgEntry(state.seq() + 1, state.head(), at, jws));
+        var next = OrgLog.apply(state, new OrgEntry(state.seq() + 1, state.head(), at, jws));
+        verifyCreatorSignature(state, next.applied().op().op(), next.applied().signers());
       } catch (OrgLog.Refused refused) {
         // The service may be ahead of this home: read once, and say what the rules say against the newest state.
         OrgState newer = sync(org).state();
@@ -918,6 +947,7 @@ public class OrgLogs {
     } catch (OrgLog.Refused refused) {
       return null;
     }
+    verifyCreatorSignature(state, step.applied().op().op(), step.applied().signers());
     // The answer's checkpoint is the head's. When it is this entry's, this home holds the head; when somebody
     // appended after it meanwhile, the log is read again.
     OrgCheckpoint.Checkpoint c = checkpoint(answer, row.orgId());
@@ -1024,7 +1054,9 @@ public class OrgLogs {
     if (stored.isEmpty() || !stored.getFirst().hash().equals(row.genesis())) {
       return Optional.empty();
     }
-    OrgLog.Result replay = OrgLog.replay(stored);
+    // A verified local checkpoint may already end in a legacy company deletion. New entries always use strict replay.
+    boolean previouslyDeleted = TeamsJson.MAPPER.readTree(row.state()).path("deleted").asBoolean(false);
+    OrgLog.Result replay = previouslyDeleted ? OrgLog.replayPreviouslyDeleted(stored, row.head()) : OrgLog.replay(stored);
     OrgState state = replay.state();
     if (!replay.valid() || state == null || state.seq() != row.seq() || !state.head().equals(row.head())) {
       return Optional.empty();

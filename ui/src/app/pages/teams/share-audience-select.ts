@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, ElementRef, computed, inject, input, linkedSignal, model, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, computed, inject, input, linkedSignal, model, output, signal, viewChild } from '@angular/core';
 import { GwIcon } from '../../kit/icons';
 
 export interface AudienceOption {
@@ -15,36 +15,28 @@ export interface AudienceOption {
   host: { '(focusout)': 'leave($event)' },
   styles: [`
     :host { display: block; min-width: 0; }
-    .gw-menu { position: static; width: 100%; min-width: 0; max-height: min(14rem, 35vh); }
+    .gw-input-group--picker { align-items: center; min-height: var(--gw-size-control-lg); height: auto;
+      padding-inline-start: var(--gw-space-3); gap: var(--gw-space-2); }
+    .gw-input-group--picker > .gw-icon, .gw-input-group__addon { color: var(--gw-color-text-muted); }
+    .gw-input-group__addon { align-self: stretch; border: 0; padding-inline: var(--gw-space-2); }
+    .gw-input-group--picker:has(input:focus-visible) { outline: var(--gw-focus-width) solid var(--gw-color-border-focus); }
+    .gw-input-group__values { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center;
+      gap: var(--gw-space-1); padding-block: var(--gw-space-1); }
+    .gw-input-group__values .gw-input { flex: 1 1 8rem; min-width: 0; height: var(--gw-size-control-sm);
+      padding: 0; border: 0; outline: none; box-shadow: none; background: transparent; }
+    .gw-input-group__values .gw-tag-list { max-width: 100%; gap: var(--gw-space-1); }
+    .gw-menu--picker { position: static; width: 100%; min-width: 0; max-height: min(45dvh, var(--gw-layout-dialog-sm)); }
+    .gw-menu--picker:popover-open { position: fixed; inset: auto; margin: 0; }
+    .gw-menu__item { min-height: var(--gw-size-control-lg); padding-block: var(--gw-space-2); gap: var(--gw-space-3); }
+    .gw-menu__label { display: grid; gap: var(--gw-space-0-5); }
+    .gw-menu__item--active { background: var(--gw-color-bg-hover); box-shadow: inset var(--gw-focus-width) 0 0 var(--gw-color-brand-fg); }
   `],
   template: `
     <div class="gw-field">
       <label class="gw-field__label" [for]="id()">{{ label() }}</label>
-      <div class="gw-input-group">
-        <span class="gw-input-group__affix"><svg [lucideIcon]="icon()" class="gw-icon gw-icon--sm"></svg></span>
-        <input #field class="gw-input" [class.gw-input--mono]="icon() === 'waypoints'" type="text" [id]="id()"
-          [attr.autofocus]="autofocus() ? '' : null" [attr.aria-invalid]="invalid() || null"
-          [attr.aria-describedby]="describedBy() || null" autocomplete="off" spellcheck="false"
-          role="combobox" aria-autocomplete="list" [attr.aria-expanded]="expanded()" [attr.aria-controls]="id() + '-options'"
-          [attr.aria-activedescendant]="expanded() && active() >= 0 ? id() + '-option-' + active() : null"
-          [placeholder]="placeholder()" [value]="display()" (click)="show()" (input)="search(field.value)"
-          (keydown)="keydown($event)" (focus)="field.select()">
-        <button class="gw-input-group__addon" type="button" tabindex="-1" [attr.aria-label]="'Show ' + label() + ' options'"
-          (mousedown)="$event.preventDefault()" (click)="field.focus(); expanded() ? close() : show()">
-          <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
-        </button>
-      </div>
-      <div class="gw-menu" [hidden]="!expanded()" [id]="id() + '-options'" role="listbox"
-        [attr.aria-label]="label()" [attr.aria-multiselectable]="multiple() || null">
-        @for (option of matches(); track option.value; let i = $index) {
-          <button class="gw-menu__item" type="button" role="option" tabindex="-1" [id]="id() + '-option-' + i"
-            [attr.data-value]="option.value" [attr.aria-selected]="selected().includes(option.value)"
-            [class.gw-menu__item--active]="i === active()" (mousedown)="$event.preventDefault()" (click)="choose(option)">
-            <span class="gw-menu__label">{{ option.label }}@if (option.detail) {<span class="gw-menu__hint">{{ option.detail }}</span>}</span>
-            <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg>
-          </button>
-        } @empty { <span class="gw-menu__note">No matches.</span> }
-      </div>
+      <div class="gw-input-group gw-input-group--picker">
+        <svg [lucideIcon]="icon()" class="gw-icon gw-icon--sm"></svg>
+        <div class="gw-input-group__values">
       @if (multiple() && choices().length) {
         <ul class="gw-tag-list" [attr.aria-label]="'Selected ' + label()">
           @for (option of choices(); track option.value) {
@@ -55,6 +47,31 @@ export interface AudienceOption {
           }
         </ul>
       }
+        <input #field class="gw-input" [class.gw-input--mono]="icon() === 'waypoints'" type="text" [id]="id()"
+          [attr.autofocus]="autofocus() ? '' : null" [attr.aria-invalid]="invalid() || null"
+          [attr.aria-describedby]="describedBy() || null" autocomplete="off" spellcheck="false"
+          role="combobox" aria-autocomplete="list" [attr.aria-expanded]="expanded()" [attr.aria-controls]="id() + '-options'"
+          [attr.aria-activedescendant]="expanded() && active() >= 0 ? id() + '-option-' + active() : null"
+          [placeholder]="placeholder()" [value]="display()" (click)="show()" (input)="search(field.value)"
+          (keydown)="keydown($event)" (focus)="field.select()">
+        </div>
+        <button class="gw-input-group__addon" type="button" tabindex="-1" [attr.aria-label]="'Show ' + label() + ' options'"
+          (mousedown)="$event.preventDefault()" (click)="field.focus(); expanded() ? close() : show()">
+          <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
+        </button>
+      </div>
+      <div #panel class="gw-menu gw-menu--picker" popover="manual" [hidden]="!expanded()" [id]="id() + '-options'" role="listbox"
+        [attr.aria-label]="label()" [attr.aria-multiselectable]="multiple() || null">
+        @for (option of matches(); track option.value; let i = $index) {
+          <button class="gw-menu__item" type="button" role="option" tabindex="-1" [id]="id() + '-option-' + i"
+            [attr.data-value]="option.value" [attr.aria-selected]="selected().includes(option.value)"
+            [class.gw-menu__item--active]="i === active()" (mousedown)="$event.preventDefault()" (click)="choose(option)">
+            <span class="gw-menu__label">{{ option.label }}@if (option.detail) {<span class="gw-menu__hint">{{ option.detail }}</span>}</span>
+            <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg>
+          </button>
+        } @empty { <span class="gw-menu__note">No matches.</span> }
+      </div>
+
     </div>
   `,
 })
@@ -64,6 +81,7 @@ export class ShareAudienceSelect {
   readonly placeholder = input.required<string>();
   readonly options = input.required<readonly AudienceOption[]>();
   readonly multiple = input(false);
+  readonly requireSearchSelection = input(false);
   readonly icon = input('search');
   readonly autofocus = input(false);
   readonly invalid = input(false);
@@ -83,13 +101,33 @@ export class ShareAudienceSelect {
   });
   protected readonly active = linkedSignal<number>(() => this.matches().length === 1 ? 0 : -1);
 
-  protected show(): void { this.expanded.set(true); }
+  private readonly panel = viewChild.required<ElementRef<HTMLElement>>('panel');
+
+  protected show(): void {
+    const panel = this.panel().nativeElement;
+    if (!this.expanded() && typeof panel.showPopover === 'function') {
+      const control = this.host.nativeElement.querySelector('.gw-input-group')!;
+      const rect = control.getBoundingClientRect();
+      const height = document.documentElement.clientHeight;
+      const below = height - rect.bottom - 8;
+      const above = rect.top - 8;
+      const upward = below < Math.min(224, above);
+      panel.style.width = rect.width + 'px';
+      panel.style.left = rect.left + 'px';
+      panel.style.top = upward ? 'auto' : rect.bottom + 4 + 'px';
+      panel.style.bottom = upward ? height - rect.top + 4 + 'px' : 'auto';
+      panel.style.maxHeight = Math.max(0, Math.min(height * .45, upward ? above : below)) + 'px';
+      panel.showPopover();
+    }
+    this.expanded.set(true);
+  }
 
   protected search(query: string): void {
     this.query.set(query);
-    if (!this.multiple()) {
-      this.editing.set(true);
-      this.unresolvedChange.emit(true);
+    if (!this.multiple() || this.requireSearchSelection()) {
+      const unresolved = !this.multiple() || query.trim().length > 0;
+      this.editing.set(unresolved);
+      this.unresolvedChange.emit(unresolved);
     }
     this.show();
   }
@@ -98,6 +136,7 @@ export class ShareAudienceSelect {
     this.query.set('');
     if (this.editing()) this.unresolvedChange.emit(false);
     this.editing.set(false);
+    this.panel().nativeElement.hidePopover?.();
     this.expanded.set(false);
     this.active.set(-1);
   }
@@ -111,6 +150,10 @@ export class ShareAudienceSelect {
       if (this.selected().includes(option.value)) this.remove(option.value);
       else this.selected.update(old => [...old, option.value]);
       this.query.set('');
+      if (this.editing()) {
+        this.editing.set(false);
+        this.unresolvedChange.emit(false);
+      }
     } else {
       this.selected.set([option.value]);
       this.close();
@@ -119,13 +162,15 @@ export class ShareAudienceSelect {
 
   protected leave(event: FocusEvent): void {
     if (this.host.nativeElement.contains(event.relatedTarget as Node | null)) return;
-    if (this.editing()) this.expanded.set(false);
-    else this.close();
+    if (this.editing()) {
+      this.panel().nativeElement.hidePopover?.();
+      this.expanded.set(false);
+    } else this.close();
   }
 
   protected keydown(event: KeyboardEvent): void {
     if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
-    if (event.key === 'Escape' && this.expanded()) {
+    if (event.key === 'Escape' && (this.expanded() || this.editing())) {
       event.preventDefault();
       event.stopPropagation();
       this.close();

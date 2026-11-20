@@ -124,6 +124,32 @@ class InviteRolesIT {
   }
 
   @Test
+  void aQueuedRoleFromAnOlderInvitationCannotFollowAnAddressIntoANewMembership() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore admin = world.start("invite-queue-admin");
+        TestCore joiner = world.start("invite-queue-person")) {
+      world.joinOnSignIn = false;
+      world.signIn(admin, "alice");
+      var actions = admin.bean(TeamActions.class);
+      var orgs = admin.bean(Organizations.class);
+      var roles = admin.bean(InviteRoleStore.class);
+      String org = ((Organizations.Created) run(actions, create("Acme"))).org().id();
+      run(actions, invite(org, "bob@acme.test", null, "admin"));
+      var queuedBeforeLeaving = roles.of(org).getFirst();
+      orgs.uninvite(org, queuedBeforeLeaving.invite());
+      TestCore.await(() -> roles.of(org).isEmpty(), "the first invitation to be withdrawn");
+      run(actions, invite(org, "bob@acme.test", null, "client"));
+      world.signIn(joiner, "bob");
+      accepts(joiner, org);
+      TestCore.await(() -> world.logs.state(org).member("test:bob"), "the replacement invitation to be admitted");
+      // The pending role of a computer that was offline through the withdrawal and the new admission.
+      roles.add(List.of(queuedBeforeLeaving));
+      assertThat(admin.bean(InviteRoles.class).give(org)).isZero();
+      assertThat(roles.of(org)).isEmpty();
+      assertThat(world.logs.state(org).admin("test:bob")).isFalse();
+    }
+  }
+
+  @Test
   void aWithdrawnInvitationTakesItsRoleAndAChangedRecordGivesNothing() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore first = world.start("invite-role-d");
         TestCore second = world.start("invite-role-e")) {

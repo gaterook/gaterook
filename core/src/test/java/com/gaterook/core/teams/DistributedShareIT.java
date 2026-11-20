@@ -83,6 +83,52 @@ class DistributedShareIT {
   }
 
   @Test
+  void theOriginalAdministratorConfirmsTheExactAudienceAndOldGrantsEnd() throws Exception {
+    try (var world = new TeamWorld(); var alice = world.start("audience-owner"); var bob = world.start("audience-client");
+        var carol = world.start("audience-newcomer")) {
+      world.signIn(alice, "alice");
+      world.signIn(bob, "bob");
+      world.signIn(carol, "carol");
+      var logs = alice.bean(OrgLogs.class);
+      logs.sync(world.org);
+      TeamFixtures.endpoint(alice, "local-data", "dev-db");
+      var shares = alice.bean(Shares.class);
+      var actions = alice.bean(TeamActions.class);
+      var initial = new Distribution.Audience("people", List.of(), List.of("bob@acme.test"));
+      var owner = new Distribution.Participant("alice@acme.test", "host");
+      var root = shares.create("local-data", world.org, null, "Development", "remote", List.of(),
+          List.of(new Shares.Offered("dev-db", "sql_query", "READ_ONLY")), "anytime", "confirm", "host", null,
+          initial, List.of(owner, new Distribution.Participant("bob@acme.test", "client")));
+      var grant = TeamFixtures.approve(alice, root.id(), TeamFixtures.accept(world, bob, "bob"));
+      var selected = new Distribution.Audience("people", List.of(), List.of("carol@acme.test"));
+      var change = audienceChange(root.id(), 1, selected);
+      var ask = actions.describe(change);
+      assertThat(ask.detail()).contains("bob@acme.test", "carol@acme.test", "alice@acme.test", "hosted routes", "lease expires");
+      assertThatThrownBy(() -> bob.bean(TeamActions.class).describe(change)).isInstanceOf(com.gaterook.core.platform.ProblemException.class);
+      var broad = audienceChange(root.id(), 1, new Distribution.Audience("organization", List.of(), List.of()));
+      assertThatThrownBy(() -> actions.run(broad, ask.confirmed())).hasMessageContaining("while you were confirming");
+      var wrongTeam = audienceChange(root.id(), 1, new Distribution.Audience("teams", List.of("team_abcdefgh1234"), List.of()));
+      assertThatThrownBy(() -> actions.describe(wrongTeam)).hasMessageContaining("signed team scope");
+      var revised = (Shares.Share) actions.run(change, ask.confirmed());
+      assertThat(revised.id()).isEqualTo(root.id());
+      assertThat(revised.revision()).isEqualTo(2);
+      assertThat(revised.participants()).containsExactly(owner, new Distribution.Participant("carol@acme.test", "client"));
+      assertThat(revised.grants()).filteredOn(g -> g.id().equals(grant.id())).allMatch(g -> !"live".equals(g.state()));
+      assertThat(world.invitations.values()).anyMatch(i -> "bob@acme.test".equals(i.path("address").asString())
+          && "cancelled".equals(i.path("state").asString()));
+      assertThat(world.invitation(root.id(), "carol@acme.test")).isNotBlank();
+      assertThatThrownBy(() -> actions.run(change, ask.confirmed())).hasMessageContaining("latest share revision");
+      var onlyOwner = audienceChange(root.id(), 2, new Distribution.Audience("people", List.of(), List.of(owner.address())));
+      assertThat(((Shares.Share) actions.run(onlyOwner, actions.describe(onlyOwner).confirmed())).participants()).containsExactly(owner);
+    }
+  }
+
+  private static TeamActions.Action audienceChange(String id, long revision, Distribution.Audience audience) {
+    return new TeamActions.Action("share-audience", id, null, null, null, null, null, null, null, null, null,
+        null, revision, null, audience);
+  }
+
+  @Test
   void aSelfHostedCompanyShareDiscoversLaterClientsWithoutSelfApproval() throws Exception {
     try (var world = new TeamWorld(); var alice = world.start("assignment-self"); var bob = world.start("assignment-later")) {
       world.signIn(alice, "alice");

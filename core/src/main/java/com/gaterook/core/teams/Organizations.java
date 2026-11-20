@@ -116,7 +116,7 @@ public class Organizations {
    * gives it once they join; {@code null} otherwise (they join as clients).
    */
   public record Waiting(String id, String address, boolean external, String team, Instant until, String invitedBy,
-      String role) {}
+      String role, List<String> teams) {}
 
   /**
    * The organization's key (docs/teams.md §11), as this home verified it.
@@ -130,12 +130,21 @@ public class Organizations {
    * @param signsHere    whether this computer is in the root set
    * @param namedHere    whether the history names this computer as the person's own: their own actions (leaving,
    *                     ending a host role) are signed from such a computer
+   * @param creatorMember the immutable member ID from a trusted company's genesis
    * @param namedNowhere whether the history names no computer of the person's at all, though they are a member: the
    *                     one it named for them was removed from their account, and no admin computer or host role of
    *                     theirs stands, so only an admin who puts another computer in its place lets them act
    */
   public record Key(String companyCode, int threshold, boolean recovery, List<Signer> admins, Instant verifiedAt,
-      String problem, boolean signsHere, boolean namedHere, boolean namedNowhere) {}
+      String problem, boolean signsHere, boolean namedHere, boolean namedNowhere, String creatorMember) {
+    boolean creatorSignsHere() {
+      return creatorMember != null && admins.stream().anyMatch(a -> a.thisComputer() && !a.removed() && creatorMember.equals(a.member()));
+    }
+
+    boolean creatorCanSign() {
+      return creatorMember != null && admins.stream().anyMatch(a -> !a.removed() && creatorMember.equals(a.member()));
+    }
+  }
 
   /**
    * A company or a group. {@code role} is the person's ({@code null}: a company of their domain they may ask to
@@ -149,7 +158,7 @@ public class Organizations {
   public record Org(String id, String kind, String name, String role, String access, boolean allowExternal,
       String version, List<Source> sources, List<Member> members, List<Team> teams, int memberLimit,
       int memberCount, boolean followed, Key key, List<Waiting> invitations, String admissionHosts,
-      boolean unconfirmed, String hostApproval) {}
+      boolean unconfirmed, String hostApproval, boolean multiTeamInvitations) {}
 
   /** A new organization, with the recovery code that is shown this once ({@code null} when none was asked for). */
   public record Created(Org org, String recoveryCode) {}
@@ -192,7 +201,13 @@ public class Organizations {
    * are the operation its signatures carry, {@code signers} the computers of the root set that signed it.
    */
   public record Proposal(String id, String org, String op, JsonNode payload, List<String> signers, int needed,
-      String state, Instant expiresAt, boolean signedHere) {}
+      String state, Instant expiresAt, boolean signedHere, Boolean creatorSigned) {
+    boolean actionable(Key key) {
+      if (!"open".equals(state) || signedHere || !key.signsHere()) return false;
+      if (creatorSigned == null) return true;
+      return key.creatorCanSign() && (signers.size() < needed || !creatorSigned && key.creatorSignsHere());
+    }
+  }
 
   /**
    * A proposal as this computer verified it (docs/teams.md §11): the operation its first signature carries, which a
@@ -232,7 +247,7 @@ public class Organizations {
   }
 
   /** One entry of the organization's history, as this home verified it. */
-  public record HistoryEntry(long seq, Instant at, String op, List<String> signedBy, JsonNode fields) {}
+  public record HistoryEntry(long seq, Instant at, String op, List<String> signedBy, JsonNode fields, String operationId) {}
 
   /**
    * One line of an organization's audit log: what happened, when, who did it (an account id and the device), what
@@ -351,7 +366,7 @@ public class Organizations {
       return new Org(id, text(served, "kind"), text(served, "name"), role == null || role.isNull() ? null
           : role(role.asString("")), null, false, "", List.of(), List.of(), List.of(), limit,
           served != null && served.path("memberCount").isIntegralNumber() ? served.get("memberCount").asInt() : 0,
-          false, null, List.of(), null, false, null);
+          false, null, List.of(), null, false, null, false);
     }
     OrgState s = f.state();
     Instant now = clock.instant();
@@ -407,7 +422,7 @@ public class Organizations {
       if (i.until().isAfter(now)) {
         String by = s.attested(i.by(), now).map(a -> s.members().get(a.account())).map(OrgState.Member::address)
             .orElse(null);
-        waiting.add(new Waiting(i.id(), i.address(), i.external(), i.team(), i.until(), by, roles.get(i.id())));
+        waiting.add(new Waiting(i.id(), i.address(), i.external(), i.team(), i.until(), by, roles.get(i.id()), i.teams()));
       }
     }
     // The person's membership is what the verified history says. A service that no longer serves them as a member
@@ -418,12 +433,12 @@ public class Organizations {
     Map<String, ECPublicKey> mine = s.devices(me, now);
     Key key = new Key(s.companyCode(), s.k(), s.recovery().isPresent(), admins, f.checkpointAt(), f.problem(),
         device != null && s.roots().containsKey(device), device != null && mine.containsKey(device),
-        member && mine.isEmpty());
+        member && mine.isEmpty(), f.trusted() && s.company() && s.creator() != null ? memberId(s.creator()) : null);
     return new Org(id, s.kind(), s.name(), !member ? null : s.admin(me) ? "admin" : "member",
         !member ? null : s.access(me, now).map(OrgState.Access::wire).orElse(null), s.allowExternal(),
         String.valueOf(s.seq()),
         sources, members, teams, limit, s.members().size() + waiting.size(), true, key, waiting,
-        s.admissionHosts(), unconfirmed, f.trusted() && s.adminsApproveHosts() ? "admins" : "owner");
+        s.admissionHosts(), unconfirmed, f.trusted() && s.adminsApproveHosts() ? "admins" : "owner", f.trusted());
   }
 
   /** What this home holds of the organization, read again from the service when that was a while ago. */
@@ -560,24 +575,12 @@ public class Organizations {
       boolean verified = false;
       for (OrgState.Signer d : devices) {
         JsonNode cert = seen.certificates().get(d.certificate());
-        verified |= cert != null && vouched(cert, d);
+        verified |= pins.vouchesForRoot(cert, d);
       }
       admins.add(new FirstContact.Admin(first.address(), first.organization(), devices.size(), verified));
     });
     return new FirstContact(id, roots.kind(), roots.name(), roots.companyCode(), roots.genesis(), admins, roots.k(),
         roots.signers().values().stream().anyMatch(OrgState.Signer::recovery));
-  }
-
-  /** Whether {@code certificate} verifies now and says what the root entry says of its device. */
-  private boolean vouched(JsonNode certificate, OrgState.Signer entry) {
-    try {
-      TeamPins.Pinned p = pins.check(DeviceCertificates.Certificate.fromJson(certificate),
-          DeviceCertificates.Expectation.of(Cic.Purpose.ENROLL));
-      return p.deviceId().equals(entry.id()) && p.certificateHash().equals(entry.certificate())
-          && p.identity().accountKey().equals(entry.account().key()) && p.identity().vouchesFor(entry.address());
-    } catch (RuntimeException e) {
-      return false;
-    }
   }
 
   /**
@@ -774,6 +777,23 @@ public class Organizations {
    * @return the invitations as they were signed
    */
   public List<OrgState.Invitation> invite(String org, List<String> addresses, String team, String role) {
+    return inviteTeams(org, addresses, invitationTeams(team, null), role);
+  }
+
+  static List<String> invitationTeams(String legacyTeam, List<String> selected) {
+    if (selected == null) return legacyTeam == null || legacyTeam.isBlank() ? List.of() : List.of(Teams.segment(legacyTeam));
+    if (legacyTeam != null || selected.size() > OrgOperation.MAX_INVITATION_TEAMS
+        || selected.stream().anyMatch(id -> !TeamsJson.isId(id)) || selected.stream().distinct().count() != selected.size()) {
+      throw ProblemException.unprocessable("Invalid teams", "Select up to " + OrgOperation.MAX_INVITATION_TEAMS
+          + " different teams from this organization.", "/teams");
+    }
+    return selected.stream().sorted().toList();
+  }
+
+  List<OrgState.Invitation> inviteTeams(String org, List<String> addresses, List<String> teams, String role) {
+    if ("host".equals(role) && teams.size() > 1) {
+      throw ProblemException.unprocessable("Choose one host scope", "A host serves one team or the entire organization.", "/teams");
+    }
     if (role != null && !InviteRoleStore.ROLES.contains(role)) {
       throw ProblemException.unprocessable("Unknown role", "People join as clients, hosts or admins.", "/role");
     }
@@ -805,8 +825,8 @@ public class Organizations {
     }
     Instant until = now.plus(INVITATION_LASTS).truncatedTo(ChronoUnit.SECONDS);
     String id = Teams.segment(org);
-    String inTeam = team == null || team.isBlank() ? null : Teams.segment(team);
-    if (inTeam != null && !s.teams().containsKey(inTeam)) {
+    String inTeam = teams.size() == 1 ? teams.getFirst() : null;
+    if (!s.teams().keySet().containsAll(teams)) {
       throw ProblemException.notFound("No such team", "The organization has no such team.");
     }
     List<OrgState.Invitation> invited = new ArrayList<>();
@@ -815,6 +835,8 @@ public class Organizations {
       ObjectNode f = TeamsJson.object().put("address", address).put("external", external(s, address));
       if (inTeam != null) {
         f.put("team", inTeam);
+      } else if (!teams.isEmpty()) {
+        teams.forEach(f.putArray("teams")::add);
       }
       f.put("until", until.getEpochSecond());
       append(id, Op.MEMBER_INVITE, f);
@@ -852,6 +874,17 @@ public class Organizations {
     return domains;
   }
 
+  /** Replaces only the team memberships an existing invitation grants at admission. */
+  void setInvitationTeams(String org, String invitation, List<String> teams, String version) {
+    OrgState s = state(org);
+    if (!Long.toString(s.seq()).equals(version)) {
+      throw ProblemException.conflict("Invitation changed", "Open the current invitation and review its teams again.");
+    }
+    var fields = TeamsJson.object().put("invite", invitation);
+    invitationTeams(null, teams).forEach(fields.putArray("teams")::add);
+    appendAt(org, s, Op.MEMBER_INVITE_TEAMS, fields);
+  }
+
   /** Withdraws an invitation that waits. */
   public void uninvite(String org, String invitation) {
     append(org, Op.MEMBER_UNINVITE, TeamsJson.object().put("invite", invitation));
@@ -865,10 +898,17 @@ public class Organizations {
    * @return the proposal that waits, or {@code null} when the change is made
    */
   public Proposal setRole(String org, String member, String role) {
+    return setRole(org, member, role, null);
+  }
+
+  Proposal setRole(String org, String member, String role, String expectedHead) {
     if (role == null || !ORG_ROLES.contains(role)) {
       throw ProblemException.unprocessable("Unknown role", "A member is an admin or not.", "/role");
     }
     OrgState s = state(org);
+    if (expectedHead != null && !expectedHead.equals(s.head())) {
+      throw ProblemException.conflict("Membership changed", "Read the current admission before promoting this member.");
+    }
     OrgState.Member m = member(s, member);
     String key = m.account().key();
     ObjectNode f = TeamsJson.object();
@@ -893,7 +933,7 @@ public class Organizations {
       k = Math.min(k, s.roots().size() - theirs.size());
     }
     f.put("k", Math.max(1, k));
-    return root(org, Op.ROOT_CHANGE, f);
+    return logs.atHead(org, s.head(), () -> settle(org, s, logs.sign(org, Op.ROOT_CHANGE, f)));
   }
 
   /**
@@ -968,11 +1008,15 @@ public class Organizations {
   }
 
   /**
-   * Deletes an organization: every share and grant in it ends. A root operation: with a threshold above one it
-   * waits for the other admins.
+   * Deletes an organization after its signing threshold is met. A company also requires its creator to sign.
    */
   public Proposal delete(String org) {
-    return root(org, Op.ORG_DELETE, TeamsJson.object());
+    OrgState s = state(org);
+    Op op = s.company() ? Op.COMPANY_DELETE : Op.ORG_DELETE;
+    if (s.company() && s.roots().keySet().stream().noneMatch(s::creatorDevice)) {
+      throw ProblemException.conflict("Creator signature unavailable", "The company creator needs an authorized signing computer.");
+    }
+    return settle(org, s, change(() -> logs.sign(org, op, TeamsJson.object())));
   }
 
   /** Removes a member: their grants in the organization end on every host that reads the history. */
@@ -1533,7 +1577,7 @@ public class Organizations {
       for (String common : List.of("v", "type", "id", "org", "op", "iat", "exp", "base")) {
         fields.remove(common);
       }
-      out.add(new HistoryEntry(e.seq(), e.at(), step.applied().op().op().wire(), by, fields));
+      out.add(new HistoryEntry(e.seq(), e.at(), step.applied().op().op().wire(), by, fields, step.applied().op().id()));
     }
     return out.reversed();
   }
@@ -1580,7 +1624,7 @@ public class Organizations {
 
   // ── Root operations and proposals ────────────────────────────────────────────────────────────────────────────
 
-  /** Signs a root operation with this device; with a threshold of one it is appended, otherwise proposed. */
+  /** Signs a root operation with this device and either appends it or requests the outstanding signatures. */
   private Proposal root(String org, Op op, ObjectNode fields) {
     OrgState s = state(org);
     String jws = change(() -> logs.sign(org, op, fields));
@@ -1588,14 +1632,16 @@ public class Organizations {
   }
 
   private Proposal settle(String org, OrgState s, String jws) {
-    if (s.k() <= 1) {
+    OrgOperation.Signed signed = OrgOperation.parse(jws);
+    if (signed.op().op() == Op.COMPANY_DELETE) dryRun(s, signed.op(), List.of(jws));
+    if (s.hasRootQuorum(signed.op().op(), List.of(signed.signer()))) {
       change(() -> logs.append(org, List.of(jws)));
       return null;
     }
     JsonNode p = Teams.service(() -> accounts.call("POST", "/v1/orgs/" + org + "/proposals",
         TeamsJson.object().put("op", jws)));
     readAfter(org);
-    return proposal(p, deviceId());
+    return proposalResponse(s, signed.op(), p);
   }
 
   /** Reads the log after a proposal moved; one that deleted the organization leaves nothing to read. */
@@ -1625,6 +1671,7 @@ public class Organizations {
       try {
         Checked c = check(f.state(), id, p, device);
         if (c.listedOtherwise() == null) {
+          if (c.op().op() == Op.COMPANY_DELETE) dryRun(f.state(), c.op(), c.signatures());
           out.add(c.proposal());
         } else {
           log.info("A proposal of {} is listed otherwise than its signatures say: {}", id, c.listedOtherwise());
@@ -1651,6 +1698,9 @@ public class Organizations {
     if (c.proposal().signedHere()) {
       throw ProblemException.conflict("Signed already", "This computer signed this proposal already.");
     }
+    if (Boolean.FALSE.equals(c.proposal().creatorSigned()) && c.signatures().size() >= s.k() && !s.creatorDevice(deviceId())) {
+      throw ProblemException.conflict("Creator signature needed", "The company creator must sign this deletion request.");
+    }
     dryRun(s, c.op(), with(c.signatures(), OrgOperation.sign(OrgSigner.of(accounts.key()), c.op().payload())));
     return c;
   }
@@ -1676,6 +1726,12 @@ public class Organizations {
       }
     }
     OrgOperation.Parsed op = signed.getFirst().op();
+    if (op.op() == Op.COMPANY_DELETE && (!s.company() || s.roots().keySet().stream().noneMatch(s::creatorDevice))) {
+      throw ProblemException.conflict("Creator signature unavailable", "The company creator needs an authorized signing computer.");
+    }
+    if (s.company() && op.op() == Op.ORG_DELETE) {
+      throw ProblemException.conflict("New deletion request needed", "Start a company deletion request that requires its creator's signature.");
+    }
     if (!op.op().root() || !org.equals(op.org())) {
       throw ProblemException.conflict("Can't verify", "The proposal is no change of this organization's admins.");
     }
@@ -1706,7 +1762,8 @@ public class Organizations {
       otherwise = "who signed it";
     }
     Proposal view = new Proposal(text(p, "id"), org, op.op().wire(), op.payload().deepCopy(), List.copyOf(signers),
-        s.k(), text(p, "state"), op.expiresAt(), device != null && signers.contains(device));
+        s.k(), text(p, "state"), op.expiresAt(), device != null && signers.contains(device),
+        op.op() == Op.COMPANY_DELETE ? signers.stream().anyMatch(s::creatorDevice) : null);
     return new Checked(view, op, List.copyOf(signatures), otherwise);
   }
 
@@ -1729,7 +1786,7 @@ public class Organizations {
   private void dryRun(OrgState s, OrgOperation.Parsed op, List<String> signatures) {
     OrgState against = s;
     int n = signatures.size();
-    if (n < s.k()) {
+    if (n < s.k() && op.op() != Op.COMPANY_DELETE) {
       boolean thresholdOnly = op.op() == Op.ROOT_CHANGE && op.get("add").isEmpty() && op.get("remove").isEmpty();
       int k = op.op() == Op.ROOT_CHANGE ? op.get("k").intValue() : 0;
       if (thresholdOnly && k == s.k()) {
@@ -1746,8 +1803,13 @@ public class Organizations {
     }
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
     try {
-      OrgLog.apply(against, new OrgEntry(s.seq() + 1, s.head(), now.isBefore(s.headAt()) ? s.headAt() : now,
-          signatures));
+      var entry = new OrgEntry(s.seq() + 1, s.head(), now.isBefore(s.headAt()) ? s.headAt() : now, signatures);
+      if (op.op() == Op.COMPANY_DELETE) {
+        OrgLog.checkDeleteProposal(s, entry);
+        logs.verifyCreatorSignature(s, op.op(), signatures.stream().map(jws -> OrgOperation.parse(jws).signer()).toList());
+      } else {
+        OrgLog.apply(against, entry);
+      }
     } catch (OrgLog.Refused r) {
       throw OrgLogs.refusal(r.refusal());
     }
@@ -1764,6 +1826,7 @@ public class Organizations {
    * addresses the history holds for them.
    */
   public static String words(Org org, Proposal p) {
+    if ("company.delete".equals(p.op())) return "delete the company, ending its teams, shares and grants";
     if ("org.delete".equals(p.op())) {
       return "delete the organization";
     }
@@ -1822,7 +1885,7 @@ public class Organizations {
     JsonNode after = Teams.service(() -> accounts.call("POST", "/v1/orgs/" + id + "/proposals/"
         + Teams.segment(c.proposal().id()) + "/signatures", TeamsJson.object().put("op", mine)));
     readAfter(id);
-    return proposal(after, deviceId());
+    return proposalResponse(s, c.op(), after);
   }
 
   public void withdrawProposal(String org, String proposal) {
@@ -1830,7 +1893,20 @@ public class Organizations {
         + Teams.segment(proposal), null));
   }
 
-  /** The proposal as the service lists it now. */
+  private Proposal proposalResponse(OrgState state, OrgOperation.Parsed requested, JsonNode response) {
+    if (requested.op() == Op.COMPANY_DELETE) {
+      Checked checked = check(state, state.id(), response, deviceId());
+      if (checked.listedOtherwise() != null || !requested.id().equals(checked.op().id())
+          || !checked.proposal().signedHere()
+          || "appended".equals(checked.proposal().state()) && !state.hasRootQuorum(requested.op(), checked.proposal().signers())) {
+        throw ProblemException.conflict("Unverified deletion request", "The signatures returned for this company deletion could not be verified.");
+      }
+      return checked.proposal();
+    }
+    return proposal(response, deviceId());
+  }
+
+  /** Looks up an open proposal for verification against its signatures and local history. */
   JsonNode find(String org, String proposal) {
     JsonNode list = Teams.service(() -> accounts.call("GET", "/v1/orgs/" + org + "/proposals", null));
     if (list != null && list.isArray()) {
@@ -1848,7 +1924,7 @@ public class Organizations {
     p.path("signers").forEach(s -> signers.add(s.asString("")));
     return new Proposal(text(p, "id"), text(p, "org"), text(p, "op"), p.path("payload").isObject() ? p.get("payload")
         : null, signers, p.path("needed").asInt(1), text(p, "state"), time(p, "expiresAt"),
-        device != null && signers.contains(device));
+        device != null && signers.contains(device), null);
   }
 
   // ── Signing ──────────────────────────────────────────────────────────────────────────────────────────────────

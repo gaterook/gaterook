@@ -1,6 +1,6 @@
-import { ChangeDetectionStrategy, Component, ElementRef, afterNextRender, computed, inject, input, linkedSignal, output, resource, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, afterNextRender, computed, inject, input, linkedSignal, output, resource, signal, viewChild } from '@angular/core';
 import { ActivatedRoute, RouterLink } from '@angular/router';
-import { DirectoryShare, ManagedShare, Org, OrgPolicy, ReceivedShare, Share, ShareGrant, ShareParticipant, ShareRoleRequest, TeamsApi } from '../../core/api/teams.api';
+import { DirectoryShare, ManagedShare, Org, OrgPolicy, ReceivedShare, Share, ShareAudience, ShareGrant, ShareParticipant, ShareRoleRequest, TeamsApi } from '../../core/api/teams.api';
 import { initials } from '../../core/stores/teams.store';
 import { TimeService } from '../../core/time/time.service';
 import { MODES } from '../../kit/elements/shared/dictionaries';
@@ -8,6 +8,7 @@ import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { valueAt } from './org-policy';
 import { audienceRoster } from './share-audience';
+import { ShareAudienceSelect } from './share-audience-select';
 
 type Role = ShareParticipant['role'];
 
@@ -25,7 +26,7 @@ interface AccessRow {
 @Component({
   selector: 'gw-company-share-access',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, GwIcon, GwMenu, GwMenuTrigger],
+  imports: [RouterLink, GwIcon, GwMenu, GwMenuTrigger, ShareAudienceSelect],
   templateUrl: './company-share-access.html',
   styles: [':host { display: contents; }'],
 })
@@ -41,6 +42,8 @@ export class CompanyShareAccess {
   readonly policy = input<OrgPolicy | null>(null);
   readonly localName = input('');
   readonly canEdit = input(false);
+  readonly canEditAudience = input(false);
+  readonly audienceChange = output<ShareAudience>();
   readonly pending = input<string | null>(null);
   readonly busy = input(false);
   readonly canResume = input(false);
@@ -163,6 +166,89 @@ export class CompanyShareAccess {
   protected readonly hasGrants = computed(() => !!this.activeSource() && this.rows().some(row => this.canRevoke(row)));
   protected readonly hostCount = computed(() => this.rows().filter(p => p.role === 'host').length);
 
+  protected readonly audienceEditable = computed(() => this.canEditAudience() && this.editable() && !!this.activeSource() && !this.hosted()?.team && !!this.audience());
+  protected readonly audiences = [{ kind: 'organization', label: 'Whole company' }, { kind: 'teams', label: 'Teams' },
+    { kind: 'people', label: 'People' }] as const;
+  protected readonly audienceDraft = linkedSignal<string, ShareAudience | null>({
+    source: () => JSON.stringify([this.shareId(), this.company().version, this.hosted()?.revision, this.audienceEditable(), this.audience()]),
+    computation: () => null,
+  });
+  protected readonly selectedAudience = computed(() => this.audienceDraft() ?? this.audience());
+  private readonly directoryPeople = computed(() => audienceRoster(this.company(), null, [], this.time.minute()));
+  private readonly pickerReset = signal(0);
+  protected readonly audiencePickers = computed(() => [JSON.stringify([this.company().id, this.company().version, this.shareId(),
+    this.direction(), this.hosted()?.revision, this.selectedAudience()?.kind, this.pickerReset()])]);
+  protected readonly unresolvedAudience = linkedSignal(() => { this.audiencePickers(); return false; });
+  protected readonly visibleRows = computed<AccessRow[]>(() => {
+    const audience = this.audienceDraft();
+    if (!audience) return this.rows();
+    const saved = new Map(this.rows().map(row => [row.address.toLowerCase(), row]));
+    const company = this.company();
+    const self = this.localName().toLowerCase();
+    return this.directoryPeople().filter(p => p.address === self || audience.kind === 'organization'
+      || (audience.kind === 'people' ? audience.addresses.includes(p.address) : audience.teams.some(id => p.teams.has(id))))
+      .map(p => saved.get(p.address) ?? { address: p.address, name: p.name, self: p.address === self, invited: p.pending,
+        role: 'client', teams: company.teams.filter(t => p.teams.has(t.id)).map(t => t.name), grants: [], endedGrant: false });
+  });
+  protected readonly peopleOptions = computed(() => this.directoryPeople().filter(p => p.address !== this.localName().toLowerCase())
+    .map(p => ({ value: p.address, label: p.name, detail: p.address })));
+  protected readonly teamOptions = computed(() => this.company().teams.map(t => ({ value: t.id, label: t.name })));
+  protected readonly audienceValid = computed(() => {
+    const audience = this.audienceDraft();
+    if (!audience || !this.audienceEditable() || (audience.kind === 'teams' && audience.teams.length < 2)) return false;
+    return !this.unresolvedAudience() && this.visibleRows().some(row => row.role === 'host');
+  });
+
+  protected chooseAudience(kind: ShareAudience['kind']): void {
+    if (!this.audienceEditable() || this.draft() || this.busy() || this.pending() || this.selectedAudience()?.kind === kind) return;
+    this.unresolvedAudience.set(false);
+    const saved = this.audience();
+    if (saved?.kind === kind) {
+      this.audienceDraft.set(null);
+      return;
+    }
+    const self = this.localName().toLowerCase();
+    this.audienceDraft.set({ kind, teams: [], addresses: kind === 'people'
+      ? this.rows().filter(p => p.role && p.address.toLowerCase() !== self).map(p => p.address.toLowerCase()) : [] });
+  }
+
+  protected cancelDraft(): void {
+    this.draft.set(null);
+    this.audienceDraft.set(null);
+    this.pickerReset.update(n => n + 1);
+  }
+
+  protected selectAudienceValues(values: readonly string[]): void {
+    const kind = this.selectedAudience()?.kind;
+    if (!this.audienceEditable() || !kind || kind === 'organization') return;
+    const selected = [...values].sort();
+    const saved = this.audience();
+    const previous = (kind === 'teams' ? saved?.teams : saved?.addresses)?.slice().sort();
+    this.audienceDraft.set(saved?.kind === kind && previous && previous.length === selected.length
+      && previous.every((value, i) => value === selected[i]) ? null
+      : { kind, teams: kind === 'teams' ? selected : [], addresses: kind === 'people' ? selected : [] });
+  }
+
+  protected canRemovePerson(row: AccessRow): boolean {
+    return !!row.role && !row.self && !this.unresolvedAudience() && this.audienceEditable() && this.selectedAudience()?.kind === 'people'
+      && !(row.role === 'host' && this.hostCount() <= 1)
+      && !!this.selectedAudience()?.addresses.some(a => a.toLowerCase() === row.address.toLowerCase());
+  }
+
+  protected removePerson(row: AccessRow): void {
+    const previous = this.selectedAudience();
+    if (!previous || !this.canRemovePerson(row) || this.draft() || this.busy() || this.pending()) return;
+    const change = { ...previous, addresses: previous.addresses.filter(a => a.toLowerCase() !== row.address.toLowerCase()) };
+    if (this.audienceDraft()) this.audienceDraft.set(change);
+    else this.submitAudience(change);
+  }
+
+  private submitAudience(audience: ShareAudience): void {
+    // The original source is always in the roster. A People share can retain just that source.
+    this.audienceChange.emit(audience.kind === 'people' && !audience.addresses.length
+      ? { ...audience, addresses: [this.localName().toLowerCase()] } : audience);
+  }
+
   // Each native confirmation binds one participant to the reviewed share revision.
   protected readonly draft = linkedSignal<string, ShareParticipant | null>({
     source: () => JSON.stringify([this.company().id, this.company().version, this.localName(), this.shareId(), this.direction(), this.editable(), this.originalOnly(),
@@ -188,7 +274,7 @@ export class CompanyShareAccess {
   protected disabled(row: AccessRow, role: Role): boolean {
     const waiting = this.pendingByAddress().get(row.address.toLowerCase());
     const draft = this.draft();
-    return this.busy() || !!this.pending() || !this.editable() || !row.role || (!!draft && draft.address !== row.address)
+    return this.busy() || !!this.audienceDraft() || !!this.pending() || !this.editable() || !row.role || (!!draft && draft.address !== row.address)
       || (!!waiting && !(waiting.role === 'host' && this.exchange() && role === 'host'))
       || (role === 'client' && row.role === 'host' && this.hostCount() === 1)
       || (role === 'host' && row.role !== 'host' && this.originalOnly());
@@ -199,6 +285,11 @@ export class CompanyShareAccess {
   }
 
   protected save(): void {
+    const audience = this.audienceDraft();
+    if (audience) {
+      if (this.audienceValid() && !this.busy() && !this.pending()) this.submitAudience(audience);
+      return;
+    }
     const change = this.draft();
     const row = this.rows().find(p => p.address === change?.address);
     if (!change || !row || this.disabled(row, change.role)) return;

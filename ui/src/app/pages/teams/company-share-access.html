@@ -17,8 +17,8 @@
     @if (editable() || activeSource()) {
       <div class="gw-page-header__actions">
         @if (editable()) {
-          @if (draft()) {<button type="button" class="gw-btn" (click)="draft.set(null)">Cancel</button>}
-          <button type="button" class="gw-btn gw-btn--primary" [disabled]="!draft() || busy() || pending()" (click)="save()">Save changes</button>
+          @if (draft() || audienceDraft()) {<button type="button" class="gw-btn" [disabled]="busy() || !!pending()" (click)="cancelDraft()">Cancel</button>}
+          <button type="button" class="gw-btn gw-btn--primary" [disabled]="(!draft() && !audienceValid()) || busy() || pending()" (click)="save()">Save changes</button>
         }
         @if (activeSource(); as s) {
           <div class="gw-menu-host">
@@ -63,23 +63,47 @@
 @if (!incoming()) {
   <section class="gw-section" aria-labelledby="access-audience-title">
     <header class="gw-section__header"><h2 id="access-audience-title" class="gw-section__title">Audience</h2></header>
-    <p class="gw-text-small">{{ audienceLabel() }}</p>
+    @if (audienceEditable() && selectedAudience(); as selection) {
+      <fieldset class="gw-segmented" [disabled]="!!draft() || busy() || !!pending()">
+        <legend class="gw-sr-only">Share audience</legend>
+        @for (scope of audiences; track scope.kind) {
+          <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="access-audience" [value]="scope.kind"
+            [checked]="scope.kind === selection.kind" (change)="chooseAudience(scope.kind)">
+            <span class="gw-segmented__label">{{ scope.kind === 'organization' && company().kind === 'group' ? 'Whole group' : scope.label }}</span></label>
+        }
+      </fieldset>
+      @if (selection.kind !== 'organization' && !draft() && !busy() && !pending()) {
+        @let people = selection.kind === 'people';
+        @for (context of audiencePickers(); track context) {
+        <gw-share-audience-select [id]="'access-audience-picker'" [requireSearchSelection]="true" [describedBy]="unresolvedAudience() ? 'access-audience-search-hint' : ''" [label]="people ? 'People' : 'Teams'" [multiple]="true"
+          [placeholder]="people ? 'Search people' : 'Search teams'" [options]="people ? peopleOptions() : teamOptions()"
+          [selected]="people ? selection.addresses : selection.teams" (selectedChange)="selectAudienceValues($event)" (unresolvedChange)="unresolvedAudience.set($event)" />
+        }
+        @if (unresolvedAudience()) {<p class="gw-field__hint" id="access-audience-search-hint" role="status">Choose a search result or clear the search field.</p>}
+      }
+      @if (audienceDraft()) {
+        <p class="gw-field__hint">Saving ends current grants and host routes. People in the new audience can request access again. Offline copies expire when their signed lease ends.</p>
+      }
+      @if (audienceDraft() && !unresolvedAudience() && !audienceValid()) {
+        <p class="gw-field__hint" role="status">@if (selection.kind === 'teams' && selection.teams.length < 2) {Choose at least two teams for this company-scoped share. To use one team’s scope, create a share in that team.} @else {Keep at least one assigned host in the audience.}</p>
+      }
+    } @else {<p class="gw-text-small">{{ audienceLabel() }}</p>}
   </section>
 }
 <section class="gw-section" id="participants" #participants tabindex="-1" aria-labelledby="access-people-title">
   <header class="gw-section__header">
-    <h2 id="access-people-title" class="gw-section__title">People with access <span class="gw-counter">{{ rows().length }}</span></h2>
+    <h2 id="access-people-title" class="gw-section__title">People with access <span class="gw-counter">{{ visibleRows().length }}</span></h2>
     <p class="gw-section__description">Hosts run this endpoint. Clients use its tools through a host.</p>
   </header>
-  @if (rows().length) {
+  @if (visibleRows().length) {
     <div class="gw-table-wrap" role="region" tabindex="0" aria-labelledby="access-people-title">
       <table class="gw-table">
         <caption class="gw-sr-only">Participants and their roles on this share</caption>
         <thead><tr><th scope="col">Participant</th><th scope="col" class="gw-table__cell--optional">Teams</th><th scope="col">Share role</th>
-          @if (hasGrants()) {<th scope="col" class="gw-table__cell--actions">Action</th>}
+          @if (hasGrants() || audienceEditable()) {<th scope="col" class="gw-table__cell--actions">Action</th>}
         </tr></thead>
         <tbody>
-          @for (p of rows(); track p.address; let i = $index) {
+          @for (p of visibleRows(); track p.address; let i = $index) {
             <tr>
               <th scope="row" class="gw-table__cell--wrap"><div class="gw-toolbar__start"><span class="gw-avatar" aria-hidden="true">{{ initials(p.name) }}</span>
                 <div>{{ p.name }} @if (p.self) {<span class="gw-badge gw-badge--sm">You</span>} @if (p.invited) {<span class="gw-badge gw-badge--sm">Invited</span>}
@@ -106,9 +130,12 @@
                   <span class="gw-badge gw-badge--sm" role="status">{{ request.role === 'client' ? 'Hosting suspended · syncing with owner' : exchange() ? 'Host requested' : 'Awaiting owner approval' }}</span>
                 }
               </td>
-              @if (hasGrants()) {
+              @if (hasGrants() || audienceEditable()) {
                 <td class="gw-table__cell--actions gw-table__cell--wrap">
-                  @if (canRevoke(p) && activeSource(); as s) {
+                  @if (canRemovePerson(p)) {
+                    <button type="button" class="gw-btn gw-btn--sm gw-btn--danger-ghost" [disabled]="!!draft() || busy() || !!pending()"
+                      (click)="removePerson(p)">{{ audienceDraft() ? 'Remove' : 'Revoke access' }}<span class="gw-sr-only"> for {{ p.name }}</span></button>
+                  } @else if (!audienceDraft() && canRevoke(p) && activeSource(); as s) {
                     @for (grant of p.grants; track grant.id) {
                       <button class="gw-btn gw-btn--sm gw-btn--danger-ghost" type="button" aria-haspopup="dialog" [disabled]="busy() || !!draft()" (click)="revokeGrant.emit({share: s, grant, event: $event})">
                         {{ p.grants.length > 1 ? 'Revoke grant ' + grant.id : 'Revoke access' }}<span class="gw-sr-only"> for {{ p.name }}</span>

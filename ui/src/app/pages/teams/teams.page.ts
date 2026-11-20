@@ -1,7 +1,12 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, Injector, afterNextRender, computed, effect, inject, input, signal, untracked, viewChild, viewChildren } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, Injector, afterNextRender, computed, effect, inject, input, linkedSignal, signal, untracked, viewChild, viewChildren } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { NgTemplateOutlet } from '@angular/common';
 import { CompanySharing, companyEndpoints } from './company-sharing';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { EnterpriseOverview } from './enterprise-overview';
+import { CompanyActivity } from './company-activity';
+import { CompanyTeamMembers } from './company-team-members';
+import { InvitationTeamPicker } from './invitation-team-picker';
 import { CompanyShareAccess } from './company-share-access';
 import { ActivityApi } from '../../core/api/activity.api';
 import { EventStream } from '../../core/events/event-stream';
@@ -29,6 +34,7 @@ import {
   OrgProxy,
   OrgTeam,
   OrgWaiting,
+  intendedTeamIds,
   ProxyRole,
   ReceivedShare,
   RelayedSession,
@@ -367,7 +373,7 @@ function outsideCompany(o: Org, address: string): boolean {
  */
 @Component({
   selector: 'gw-teams-page',
-  imports: [NgTemplateOutlet, CompanySharing, CompanyShareAccess, RouterLink, GwIcon, GwTabs, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwCopy, GwReveal, SharePeoplePicker, ShareAudienceSelect],
+  imports: [CompanyActivity, CompanyTeamMembers, InvitationTeamPicker, NgTemplateOutlet, EnterpriseOverview, CompanySharing, CompanyShareAccess, RouterLink, GwIcon, GwTabs, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwCopy, GwReveal, SharePeoplePicker, ShareAudienceSelect],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page', '[class.gw-page--full]': "companyView() === 'detail'" },
   templateUrl: './teams.page.html',
@@ -380,10 +386,19 @@ export class TeamsPage {
   /** Query parameter `org`: the company or group open on the People tab. */
   readonly org = input<string | null>(null);
   readonly company = input<string | null>(null);
-  readonly companyView = input<'people' | 'shares' | 'detail' | 'settings' | 'logs' | null>(null);
+  readonly view = input<string | null>(null);
+  protected readonly logTab = linkedSignal({ source: () => [this.company(), this.view()], computation: ([, view]) => view === 'history' ? 'history' : 'activity' });
+  protected selectLogTab(tab: string): void {
+    const view = tab === 'tm-log-history' ? 'history' : 'activity';
+    this.logTab.set(view);
+    void this.router.navigate([], { relativeTo: this.route, queryParams: { view: view === 'history' ? view : null }, queryParamsHandling: 'merge' });
+  }
+  readonly teamId = input<string | null>(null);
+  readonly companyView = input<'people' | 'members' | 'shares' | 'detail' | 'settings' | 'logs' | null>(null);
   protected readonly companyTitle = computed(() => {
     switch (this.companyView()) {
       case 'people': return 'Team';
+      case 'members': return this.companyRecord()?.teams.find(t => t.id === this.teamId())?.name ?? 'Team members';
       case 'settings': return 'Company settings';
       case 'logs': return 'Logs';
       case 'shares': return 'Endpoint sharing';
@@ -425,6 +440,27 @@ export class TeamsPage {
     return authorized ? { id: managed.id, revision: managed.revision, local: false } : null;
   });
   protected readonly editParticipants = computed(() => this.roleEditor() !== null);
+
+  protected readonly editShareAudience = computed(() => {
+    const source = this.selectedShare();
+    return this.desktop.shareAudienceChanges && this.teams.status()?.shareAudienceChanges === true && this.editParticipants() && this.companyRecord()?.key?.signsHere
+      && !!source && source.id === source.root && source.id === this.shareId() && (source.revision ?? 0) > 0;
+  });
+
+  protected async setShareAudience(audience: ShareAudience): Promise<void> {
+    const share = this.selectedShare();
+    if (!this.editShareAudience() || !share?.revision || this.participantPending() || this.prompting()) return;
+    this.participantPending.set('audience');
+    try {
+      await this.confirmed({ kind: 'share-audience', share: share.id, revision: share.revision, audience }, async () => {
+        this.rolesReload.update(n => n + 1);
+        await Promise.all([this.reloadShares(), this.teams.refreshInbox(true)]);
+        this.toasts.show({ tone: 'success', title: 'Share audience updated', body: share.title });
+      });
+    } finally {
+      this.participantPending.set(null);
+    }
+  }
 
   protected async setParticipant(change: ShareParticipant): Promise<void> {
     const editor = this.roleEditor();
@@ -480,6 +516,14 @@ export class TeamsPage {
   private readonly desktop = inject(DesktopBridge);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
+  readonly overviewRoute = input(false);
+  private readonly fragment = toSignal(this.route.fragment, { initialValue: null });
+  protected readonly workspaceOverview = computed(() => this.overviewRoute() && !this.org()
+    && (!this.fragment() || this.fragment() === 'enterprise-inbox'));
+  protected readonly companyOnly = signal(false);
+  protected reviewOverview(): void {
+    document.getElementById('tm-waiting-title')?.focus();
+  }
   private readonly toasts = inject(ToastService);
   private readonly injector = inject(Injector);
   protected readonly time = inject(TimeService);
@@ -491,6 +535,7 @@ export class TeamsPage {
   private readonly dialogs = viewChildren(GwDialog);
   private readonly shareDialog = viewChild<GwDialog>('shareDialog');
   private readonly inviteDialog = viewChild<GwDialog>('inviteDialog');
+  private readonly invitationTeamsDialog = viewChild<GwDialog>('invitationTeamsDialog');
   private readonly orgDialog = viewChild<GwDialog>('orgDialog');
   private readonly teamDialog = viewChild<GwDialog>('teamDialog');
   private readonly confirmDialog = viewChild<GwDialog>('confirmDialog');
@@ -568,10 +613,58 @@ export class TeamsPage {
       { key: 'Longest share', value: daysIn(p, row('share-days')) },
     ];
   });
+  protected readonly settingsSharing = computed(() => {
+    const policy = this.policyShown();
+    const members = (path: string) => {
+      const value = valueAt(policy, path);
+      if (value === true) return this.open()?.kind === 'group' ? 'Group members' : 'Company members';
+      return value === false ? 'Blocked' : 'Unavailable';
+    };
+    const approval = valueAt(policy, 'hosting.approval');
+    return [
+      { key: 'Create shares', value: members('sharing.enabled') },
+      { key: 'Invite with a share', value: members('invite.members') },
+      ...(this.open()?.hostApproval != null ? [{ key: 'Approve new hosts', value: approval === 'admins' ? 'Any organization admin' : approval === 'owner' ? 'Endpoint owner' : 'Unavailable' }] : []),
+    ];
+  });
+  protected readonly settingsSessions = computed(() => {
+    const policy = this.policyShown();
+    const option = (path: string, labels: Readonly<Record<string, string>>) => {
+      const value = valueAt(policy, path);
+      return typeof value === 'string' ? labels[value] ?? 'Unavailable' : 'Unavailable';
+    };
+    const calls = valueAt(policy, 'remote.limits.callsPerMinute');
+    const concurrent = valueAt(policy, 'remote.limits.concurrent');
+    const bytes = valueAt(policy, 'remote.limits.bytesPerHour');
+    const limits = typeof calls === 'number' && typeof concurrent === 'number' && typeof bytes === 'number'
+      ? `${calls} calls per minute, ${concurrent} concurrent calls, ${bytes % 1_048_576 === 0 ? (bytes / 1_048_576) + ' MiB' : bytes + ' bytes'} per hour`
+      : 'Unavailable';
+    return [
+      { key: 'Connection method', value: option('transport.relay', { auto: 'Direct or relay', 'relay-only': 'Relay only', 'direct-only': 'Direct only' }) },
+      { key: 'Member relays', value: option('proxies.relay', { allowed: 'Allowed', 'not-allowed': 'Blocked' }) },
+      { key: 'Session limits', value: limits },
+      { key: 'Production access', value: option('remote.access.prod', { anytime: 'Any time', ask: 'Ask before each use' }) },
+      { key: 'Production security code', value: option('verification.code.prod', { never: 'No comparison required', 'new-devices': 'Verify on a new device', always: 'Verify on every device' }) },
+    ];
+  });
+  protected readonly environmentRules = computed(() => {
+    const policy = this.policyShown();
+    const permission = (path: string) => {
+      const value = valueAt(policy, path);
+      return value === 'allowed' ? 'Allowed' : value === 'not-allowed' ? 'Blocked' : 'Unavailable';
+    };
+    return POLICY_ENVS.map(env => {
+      const days = valueAt(policy, 'share.maxDays.' + env);
+      return { env, name: ENV_NAMES[env], remote: permission('modes.remote.' + env), copy: permission('modes.copy.' + env),
+        external: permission('sharing.external.' + env), longest: typeof days === 'number' ? days + (days === 1 ? ' day' : ' days') : 'Unavailable' };
+    });
+  });
+
   /** The last change of the open organization's own policy, as far as its history says; null: none yet. */
   protected readonly policySetBy = computed(() => {
     const o = this.open();
-    const e = this.history().find((x) => x.op === 'policy.set' && !x.fields['team']);
+    const version = this.policyShown()?.version;
+    const e = this.history().find((x) => x.op === 'policy.set' && !x.fields['team'] && x.fields['version'] === version);
     return o && e ? { at: e.at, by: e.signedBy.map((a) => this.nameIn(o.id, a) ?? a).join(' and ') } : null;
   });
   /** Names of other people's computers, by id, as the core listed them for an admin. */
@@ -614,6 +707,7 @@ export class TeamsPage {
   private incomingWatch: ReturnType<typeof setInterval> | null = null;
   /** Counts the accounts this page has shown: what a request of an earlier one answers is dropped. */
   private generation = 0;
+  private loadRequest = 0;
   /** What waits as the page's own load read it: no news for a page that just read everything else as well. */
   private inboxAtLoad: unknown = null;
   /** The computers whose names the page already asked the core for, so that a nameless one is asked about once. */
@@ -626,8 +720,9 @@ export class TeamsPage {
   protected readonly newOrgName = signal('');
   protected readonly newOrgKind = signal<'company' | 'group'>('group');
   protected readonly inviteText = signal('');
-  /** The team an invitation names; `''`: the organization alone. */
-  protected readonly inviteTeam = signal('');
+  protected readonly inviteTeams = signal<readonly string[]>([]);
+  protected readonly editingInvitation = signal<{ org: string; invitation: OrgWaiting; version: string } | null>(null);
+  protected readonly editedTeams = signal<readonly string[]>([]);
   /** The role the people invited take once they join; a host's is for the invitation's team, or everything. */
   protected readonly inviteRole = signal<InviteRole>('client');
   protected readonly inviteTried = signal(false);
@@ -735,7 +830,7 @@ export class TeamsPage {
   protected readonly shareAccess = computed<TeamAccess | null>(() => {
     const o = this.shareIn();
     if (!o) return null;
-    if (o.role === 'admin') return 'admin';
+    if (o.role === 'admin' || o.role === 'owner') return 'admin';
     const team = this.shareTeam();
     if (team) return o.teams.find((t) => t.id === team)?.access ?? o.access ?? null;
     const me = this.meIn(o);
@@ -817,6 +912,8 @@ export class TeamsPage {
   protected readonly toolsError = signal<string | null>(null);
   /** The chosen company or group as the Team Service describes it now: its teams, domains and external rule. */
   protected readonly shareOrgInfo = signal<Org | null>(null);
+  private readonly shareOrgAtOpen = signal<Org | null>(null);
+  private reviewedShareAuthority: string | null = null;
   /** The person's own answer to "may people outside my organization accept"; null: as the addresses suggest. */
   protected readonly shareOutsideChoice = signal<boolean | null>(null);
   /** The role the people a share invites to its organization take once they join. */
@@ -840,6 +937,7 @@ export class TeamsPage {
     return !!o && o.memberLimit > 0 && o.memberCount >= o.memberLimit;
   });
   protected readonly canConfirm = computed(() => this.desktop.confirmsTeamActions);
+  protected readonly invitationTeamsSupported = computed(() => !!this.open()?.multiTeamInvitations && this.desktop.multiTeamInvitations);
 
   // ── This person and this computer in an organization ─────────────────────────────────────────────────────────
 
@@ -933,7 +1031,7 @@ export class TeamsPage {
       const by = first ? (first.member === this.me() ? 'You' : nameOf(first.address)) : 'An admin';
       const words = proposalWords(p, o);
       return {
-        p, words, mine,
+        p, words, mine, deletion: this.deletionProposal(o, p),
         title: `${by} ${by === 'You' ? 'propose' : 'proposes'} to ${words}`,
         signed: `${p.signers.length} of ${p.needed} · ${listed(signers.map((a) => (a === null ? 'an admin' : a.member === this.me() ? 'you' : nameOf(a.address))))}`,
       };
@@ -1003,7 +1101,7 @@ export class TeamsPage {
     const view = this.companyView();
     if (!inbox || !view) return inbox;
     const company = this.companyRecord();
-    if (!company || view === 'settings' || view === 'logs') return null;
+    if (!company || view === 'members' || view === 'settings' || view === 'logs') return null;
     const people = view === 'people';
     const sources = view === 'detail' ? this.selectedHosted() : this.companyShares();
     const ids = new Set(people ? [] : sources.map(s => s.id));
@@ -1119,7 +1217,13 @@ export class TeamsPage {
   /** The chosen organization: as it was read for this dialog, or as the list has it meanwhile. */
   protected readonly shareIn = computed(() => {
     const info = this.shareOrgInfo();
-    return info && info.id === this.shareOrg() ? info : (this.orgs().find((o) => o.id === this.shareOrg()) ?? null);
+    const listed = this.orgs().find(o => o.id === this.shareOrg()) ?? null;
+    const initial = this.shareOrgAtOpen();
+    if (!listed || !initial || !info || info.id !== listed.id) return listed;
+    if (listed.version !== initial.version || listed.role !== initial.role || listed.access !== initial.access
+      || listed.followed !== initial.followed || listed.key?.problem !== initial.key?.problem
+      || listed.key?.signsHere !== initial.key?.signsHere) return listed;
+    return info;
   });
   protected readonly shareTeams = computed(() => this.shareIn()?.teams ?? []);
   protected readonly managedShare = computed(() => this.teams.status()?.participantRoles === true && ['admin', 'owner'].includes(this.shareIn()?.role ?? ''));
@@ -1250,7 +1354,7 @@ export class TeamsPage {
     else if (this.shareProd() && this.personal()) errors.endpoint = 'Production endpoints are shared only with people of your own work domain or tenant, and you are signed in with a personal account.';
     if (!this.shareOrg() || this.unresolvedCompany()) errors.org = 'Choose the company or group to share in.';
     else if (this.shareRoute().refused) errors.org = this.shareRoute().text;
-    else if (this.managedShare() && this.sharePolicyLoading()) errors.org = 'Wait for the company sharing policy to load.';
+    else if (this.sharePolicyLoading()) errors.org = 'Wait for the sharing settings to load.';
     else if (this.managedShare() && !this.sharePolicy()) errors.org = 'The company sharing policy could not be verified. Choose the company again to retry.';
     else if (valueAt(this.sharePolicy(), 'sharing.enabled') === false) errors.org = 'New shares are paused in Company settings.';
     else if (valueAt(this.sharePolicy(), 'modes.remote.' + this.shareEnv()) === 'not-allowed') errors.endpoint = 'Company settings block remote access for this environment.';
@@ -1388,6 +1492,13 @@ export class TeamsPage {
         if (changes > 0 && this.loaded()) void this.reloadReceived().catch(() => undefined);
       });
     });
+    let lastSignIn = this.teams.signInRevision();
+    effect(() => {
+      const revision = this.teams.signInRevision();
+      if (revision === lastSignIn) return;
+      lastSignIn = revision;
+      untracked(() => { if (this.teams.signedIn()) void this.load(false); });
+    });
     effect(() => {
       const ended = this.teams.confirmationEnded();
       untracked(() => {
@@ -1442,25 +1553,35 @@ export class TeamsPage {
    */
   protected async load(status = true): Promise<void> {
     const generation = this.generation;
+    const request = ++this.loadRequest;
+    const revision = this.teams.signInRevision();
+    const current = () => generation === this.generation && request === this.loadRequest && revision === this.teams.signInRevision();
     this.problem.set(null);
     if (status) {
       await this.teams.refresh();
-      if (generation !== this.generation || !this.teams.signedIn()) return;
+      if (!current() || !this.teams.signedIn()) return;
     }
     const failed: string[] = [];
+    let orgsRead = false;
     const part = async <T>(read: () => Promise<T>, show: (value: T) => void): Promise<void> => {
       try {
         const value = await read();
-        if (generation === this.generation) show(value);
+        if (current()) show(value);
       } catch (e) {
-        failed.push(text(e));
+        if (current() && !this.teams.handleRevalidation(e)) failed.push(text(e));
       }
     };
     await Promise.all([
-      part(() => this.api.orgs(), (v) => this.orgs.set(v)),
+      part(() => this.api.orgs(), (v) => {
+        orgsRead = true;
+        this.orgs.set(v);
+      }),
       part(() => this.api.shares(), (v) => this.shares.set(v)),
       // Who waits is read from GateRook Teams: when that fails, the shares show without it.
-      part(() => this.api.shareInvitations().catch(() => null), (v) => {
+      part(() => this.api.shareInvitations().catch(e => {
+        if (current()) this.teams.handleRevalidation(e);
+        return null;
+      }), (v) => {
         if (v) this.shareInvitations.set(v);
       }),
       part(() => this.api.received(), (v) => this.received.set(v)),
@@ -1471,14 +1592,14 @@ export class TeamsPage {
       this.teams.refreshInbox(true),
       this.readIncoming(),
     ]);
-    if (generation !== this.generation) return;
+    if (!current()) return;
     if (failed.length > 0) this.problem.set(failed[0]);
     this.inboxAtLoad = this.teams.inbox();
     this.loaded.set(true);
     // Reload reads what belongs to the open organization again; the first load opens one through the list.
     const shown = this.orgs().find((o) => o.id === this.open()?.id && o.role !== null);
     if (shown) void this.openOrg(shown);
-    void this.afterOrgs(this.orgs());
+    if (orgsRead) void this.afterOrgs(this.orgs());
   }
 
   /**
@@ -1502,7 +1623,7 @@ export class TeamsPage {
     }
     this.open.set(o);
     if (!o.followed || !o.key) return;
-    const several = o.role === 'admin' && o.key.threshold > 1 && !o.key.problem;
+    const readProposals = o.role === 'admin' && (o.kind === 'company' || o.key.threshold > 1) && !o.key.problem;
     await Promise.all([
       // An admin's Policy card: the policy as the history this computer verified holds it.
       (['admin', 'owner'].includes(o.role ?? '') && !o.key.problem ? this.api.orgPolicy(o.id) : Promise.resolve(null)).then((policy) => {
@@ -1522,7 +1643,7 @@ export class TeamsPage {
       }, (e: unknown) => {
         if (current()) this.historyFailed.set(text(e));
       }),
-      (several ? this.api.proposals(o.id) : Promise.resolve([])).then((list) => {
+      (readProposals ? this.api.proposals(o.id) : Promise.resolve([])).then((list) => {
         if (current()) this.proposals.set(list);
       }, () => undefined),
     ]);
@@ -1931,9 +2052,9 @@ export class TeamsPage {
     return o ? this.personName(o, p.account, p.name || p.email) : p.name || p.email;
   }
 
-  /** The team an invitation names, in the open organization. */
+  /** Intended team memberships recorded on the signed invitation. */
   protected invitationTeam(o: Org, w: OrgWaiting): string | null {
-    return w.team ? (o.teams.find((t) => t.id === w.team)?.name ?? 'A team') : null;
+    return intendedTeamIds(w).map(id => o.teams.find(t => t.id === id)?.name ?? 'A team').join(', ') || null;
   }
 
   /** Who invited: "you", or the member's name by the address the invitation records. */
@@ -2022,12 +2143,26 @@ export class TeamsPage {
   }
 
   /** Signs a change to the admins another admin proposed: the desktop's prompt says the change in the core's words. */
-  protected signProposal(org: string, proposal: string): Promise<void> {
+  protected signProposal(p: OrgProposal | InboxProposal): Promise<void> {
+    const org = p.org;
+    const proposal = p.id;
+    const company = this.orgOf(org);
+    const deletion = this.deletionProposal(company, p);
+    if (deletion && !deletion.canSign) return Promise.resolve();
+    const name = company?.name ?? ('orgName' in p ? p.orgName : this.orgName(org));
     return this.confirmed({ kind: 'org-root', org, change: { what: 'sign', proposal } }, async (answer) => {
       await this.reloadOrgs();
       // The proposal as the core answered it, or as the open organization lists it now: open while more must sign.
       const state = answerState(answer) ?? (this.open()?.id === org && this.proposals().some((p) => p.id === proposal && p.state === 'open') ? 'open' : null);
-      const name = this.orgName(org);
+      if (deletion) {
+        const latest = this.proposals().find(row => row.org === org && row.id === proposal);
+        const status = latest ? this.deletionProposal(company, latest)?.status : null;
+        this.toasts.show({ tone: 'success', title: 'You signed the deletion request',
+          body: state === 'done' ? `${name} is deleted.` : state === 'open'
+            ? status ?? `The request is waiting for the remaining signatures under Company key.`
+            : 'Check the Company key or company history for its status.' });
+        return;
+      }
       this.toasts.show(state === 'open'
         ? { tone: 'success', title: 'You signed the proposal', body: `It waits for more admins of ${name} under People, ${this.keyName(org)}.` }
         : { tone: 'success', title: 'You signed the proposal', body: `Enough admins signed: the change is in ${name}’s history now.` });
@@ -2455,7 +2590,7 @@ export class TeamsPage {
     this.shareEndpoint.set('');
     void this.pickEndpoint(chosen);
     this.shareDialog()?.open(opener);
-    if (this.managedShare()) afterNextRender(() => this.shareDialog()?.element.querySelector<HTMLElement>('#tm-share-endpoint')?.focus(), { injector: this.injector });
+    afterNextRender(() => this.shareDialog()?.element.querySelector<HTMLElement>('#tm-share-endpoint')?.focus(), { injector: this.injector });
     if (slug) void this.router.navigate([], { relativeTo: this.route, queryParams: { share: null }, queryParamsHandling: 'merge', replaceUrl: true });
   }
 
@@ -2465,6 +2600,8 @@ export class TeamsPage {
    */
   protected async pickShareOrg(id: string): Promise<void> {
     const request = ++this.shareOrgRequest;
+    this.shareOrgAtOpen.set(this.orgs().find(o => o.id === id) ?? null);
+    this.reviewedShareAuthority = null;
     this.shareOrg.set(id);
     this.sharePolicy.set(null);
     this.sharePolicyLoading.set(true);
@@ -2604,7 +2741,14 @@ export class TeamsPage {
     this.roleChoices.update((choices) => ({ ...choices, [address]: role }));
   }
 
+  private shareAuthority(): string {
+    const org = this.shareIn();
+    return JSON.stringify([this.shownAccount(), org?.id, org?.version, org?.role, org?.access,
+      org?.followed, org?.key?.problem, org?.key?.signsHere, this.managedShare(), this.shareCopy(), this.shareHost()?.device]);
+  }
+
   protected goToShareStep(step: 1 | 2): void {
+    this.reviewedShareAuthority = step === 2 ? this.shareAuthority() : null;
     this.shareTried.set(false);
     this.dialogError.set(null);
     this.shareStep.set(step);
@@ -2617,7 +2761,7 @@ export class TeamsPage {
     if (this.busy() || this.prompting()) return;
     const managed = this.managedShare();
     const errors = this.shareErrors();
-    if (managed && this.shareStep() === 1) {
+    if (this.shareStep() === 1) {
       if (!errors.endpoint && !errors.org && !errors.people) {
         this.goToShareStep(2);
       } else {
@@ -2627,7 +2771,14 @@ export class TeamsPage {
       }
       return;
     }
-    if (managed && (errors.endpoint || errors.org || errors.people)) {
+    if (this.reviewedShareAuthority !== this.shareAuthority()) {
+      this.sharePeopleTyped.set(false);
+      await this.pickShareOrg(this.shareOrg());
+      this.goToShareStep(1);
+      this.dialogError.set('The company or your sharing permissions changed. Review the audience again.');
+      return;
+    }
+    if (errors.endpoint || errors.org || errors.people) {
       this.goToShareStep(1);
       this.shareTried.set(true);
       return;
@@ -2815,7 +2966,8 @@ export class TeamsPage {
 
   // ── People ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-  protected startOrg(opener?: HTMLElement | null): void {
+  protected startOrg(opener?: HTMLElement | null, companyOnly = false): void {
+    this.companyOnly.set(companyOnly && !!this.teams.account()?.organization);
     this.dialogError.set(null);
     this.newOrgName.set('');
     this.newOrgKind.set(this.teams.account()?.organization ? 'company' : 'group');
@@ -2836,7 +2988,7 @@ export class TeamsPage {
     await this.confirmInDialog(this.orgDialog(), 'org', { kind: 'org-create', change: { name, orgKind: kind, recovery: true } }, async (answer) => {
       await this.reloadOrgs();
       const made = this.orgs().find((o) => o.id === createdOrgIn(answer)) ?? this.orgs().find((o) => !known.has(o.id) && o.name === name) ?? null;
-      if (made) this.pickOrg(made.id);
+      if (made && !this.workspaceOverview()) this.pickOrg(made.id);
       const code = recoveryCodeIn(answer);
       if (code) {
         this.showRecovery({ org: made?.id ?? '', name, kind, code, replaces: false, proposed: null }, opener);
@@ -2860,7 +3012,7 @@ export class TeamsPage {
   protected startInvite(opener?: HTMLElement | null): void {
     this.dialogError.set(null);
     this.inviteText.set('');
-    this.inviteTeam.set('');
+    this.inviteTeams.set([]);
     this.inviteRole.set('client');
     this.inviteTried.set(false);
     this.inviteDialog()?.open(opener);
@@ -2869,7 +3021,7 @@ export class TeamsPage {
   /** Whom a host invited in Invite people would serve: the invitation's team, or the whole organization. */
   protected inviteTeamLabel(): string {
     const o = this.open();
-    return o?.teams.find((t) => t.id === this.inviteTeam())?.name ?? o?.name ?? 'the organization';
+    return o?.teams.find(t => t.id === this.inviteTeams()[0])?.name ?? o?.name ?? 'the organization';
   }
 
   /** Whom a host the Share dialog invites would serve: the share's team, or the whole organization. */
@@ -2890,11 +3042,20 @@ export class TeamsPage {
 
   /** What is wrong with the addresses typed into Invite people, or null. */
   protected readonly inviteError = computed(() => {
+    const o = this.open();
     const list = addresses(this.inviteText());
     const bad = list.find((a) => !looksLikeAddress(a));
     if (list.length === 0) return 'Enter at least one email address.';
     if (bad) return `“${bad}” isn’t an email address.`;
-    return list.length > 50 ? 'Invite up to 50 people at a time.' : null;
+    if (list.length > 50) return 'Invite up to 50 people at a time.';
+    if (this.inviteText().trim().split(/[\s,;]+/).filter(Boolean).length > list.length) return 'Enter each email address once.';
+    if (!o) return null;
+    const existing = new Set([...o.members.map(m => m.person.email), ...o.invitations.map(i => i.address)].map(a => a.toLowerCase()));
+    const duplicate = list.find(a => existing.has(a.toLowerCase()));
+    if (duplicate) return `${duplicate} is already a member or has a pending invitation.`;
+    if (o.memberLimit > 0 && o.memberCount + list.length > o.memberLimit) return `${o.name} has ${Math.max(0, o.memberLimit - o.memberCount)} places available.`;
+    if (o.kind === 'company' && !o.allowExternal && list.some(a => outsideCompany(o, a))) return `${o.name} only accepts invitations within its work domains.`;
+    return null;
   });
 
   /** Invites people: an invitation is the admin's whole say about that person, so the desktop confirms it. */
@@ -2904,10 +3065,12 @@ export class TeamsPage {
     const o = this.open();
     if (!o || this.inviteError()) return;
     const list = addresses(this.inviteText());
-    const team = this.inviteTeam();
+    const teams = this.inviteTeams();
     const role = this.inviteRole();
+    if (teams.length > 64 || (teams.length > 1 && (role === 'host' || !this.invitationTeamsSupported()))) return;
+    const scope = teams.length > 1 ? { teams } : teams.length ? { team: teams[0] } : {};
     await this.confirmInDialog(this.inviteDialog(), 'invite', {
-      kind: 'org-admit', org: o.id, change: { what: 'invite', addresses: list, ...(team ? { team } : {}), ...(role !== 'client' ? { role } : {}) },
+      kind: 'org-admit', org: o.id, change: { what: 'invite', addresses: list, ...scope, ...(role !== 'client' ? { role } : {}) },
     }, async () => {
       this.toasts.show({
         tone: 'success', title: list.length === 1 ? `Invitation sent to ${list[0]}` : 'Invitations sent',
@@ -2915,6 +3078,36 @@ export class TeamsPage {
       });
       await this.reloadOrgs();
     });
+  }
+
+  protected startInvitationTeams(invitation: OrgWaiting, opener: HTMLElement | null): void {
+    const o = this.open();
+    if (!o || !invitation.teams || !this.desktop.multiTeamInvitations || this.confirmOff() || this.busy()) return;
+    this.editingInvitation.set({ org: o.id, invitation, version: o.version });
+    this.editedTeams.set(invitation.teams);
+    this.dialogError.set(null);
+    this.invitationTeamsDialog()?.open(opener);
+  }
+
+  protected saveInvitationTeams(event: Event): void {
+    event.preventDefault();
+    const edit = this.editingInvitation();
+    if (edit && edit.org === this.open()?.id) void this.updateInvitationTeams(edit.invitation, this.editedTeams(), edit.version, this.invitationTeamsDialog());
+  }
+
+  protected async updateInvitationTeams(invitation: OrgWaiting, teams: readonly string[], version: string, dialog?: GwDialog): Promise<void> {
+    const o = this.open();
+    if (!o || o.role !== 'admin' || !o.key?.signsHere || !this.desktop.multiTeamInvitations || this.confirmOff() || this.busy() || this.prompting()) return;
+    const current = o.invitations.find(w => w.id === invitation.id);
+    if (!current?.teams || Date.parse(current.until) <= this.time.now() || o.version !== version) {
+      const message = 'The company directory changed. Reopen the invitation to review its current teams.';
+      if (dialog) this.dialogError.set(message);
+      else this.problem.set(message);
+      return;
+    }
+    const action = { kind: 'org-widen', org: o.id, change: { what: 'invite-teams', invitation: current.id, teams, version } } as const;
+    if (dialog) await this.confirmInDialog(dialog, 'invite-teams', action, () => this.reloadOrgs());
+    else await this.confirmed(action, () => this.reloadOrgs());
   }
 
   /** Withdraws an invitation that waits: it narrows, so it applies at once. */
@@ -2985,9 +3178,13 @@ export class TeamsPage {
     return o ? this.endRole(o, p.account) : Promise.resolve();
   }
 
+  protected isSigningAdmin(o: Org, m: OrgMember): boolean {
+    return o.key?.admins.some(a => a.member === m.person.id) ?? false;
+  }
+
   protected askRemoveMember(m: OrgMember, opener: Event): void {
     const o = this.open();
-    if (!o) return;
+    if (!o || this.adminOff() || this.meIn(o) === m.person.id || this.isSigningAdmin(o, m)) return;
     const who = m.person.name || m.person.email;
     this.ask(opener, {
       tone: 'danger', icon: 'user-x', title: `Remove ${who} from ${o.name}?`,
@@ -3043,12 +3240,16 @@ export class TeamsPage {
   protected readonly sessionSettings = computed(() => SESSION_SETTINGS.filter(row => row.id !== 'host-approval' || this.open()?.hostApproval != null));
 
   /** Opens the editor on the policy as it was read last. */
-  protected startPolicy(opener?: HTMLElement | null): void {
+  protected startPolicy(opener?: HTMLElement | null, env?: PolicyEnv): void {
     const policy = this.policyShown();
     if (!policy || this.adminOff()) return;
     this.dialogError.set(null);
     this.editPolicy(policy);
     this.policyDialog()?.openAfterRender(opener);
+    if (env) {
+      const remote = ENV_SETTINGS.find(row => row.id === 'remote')!;
+      afterNextRender(() => this.policyDialog()?.element.querySelector<HTMLElement>('#' + this.policyId(remote, env))?.focus(), { injector: this.injector });
+    }
   }
 
   /** When the policy was changed, in the middle of a sentence: "today", or the date. */
@@ -3201,13 +3402,13 @@ export class TeamsPage {
   /** Puts a member in a team, which gives them what the team is given: the desktop confirms it. */
   protected addToTeam(t: OrgTeam, member: string): Promise<void> {
     const o = this.open();
-    if (!o || !member || this.busy()) return Promise.resolve();
+    if (!o || o.id !== t.org || !member || this.busy() || this.confirmOff()) return Promise.resolve();
     return this.confirmed({ kind: 'org-widen', org: o.id, change: { what: 'team', team: t.id, member } }, () => this.reloadOrgs());
   }
 
   protected removeFromTeam(t: OrgTeam, member: string): Promise<void> {
     const o = this.open();
-    if (!o) return Promise.resolve();
+    if (!o || o.id !== t.org || this.adminOff()) return Promise.resolve();
     return this.act('team', async () => {
       await this.api.removeTeamMember(o.id, t.id, member);
       await this.reloadOrgs();
@@ -3462,7 +3663,10 @@ export class TeamsPage {
   private showRecovery(r: { readonly org: string; readonly name: string; readonly kind: string; readonly code: string; readonly replaces: boolean; readonly proposed: string | null },
     opener?: HTMLElement | null): void {
     this.recovery.set(r);
-    this.recoveryDialog()?.openAfterRender(opener);
+    afterNextRender(() => {
+      const returnTo = opener?.isConnected ? opener : document.getElementById('enterprise-company-' + r.org);
+      this.recoveryDialog()?.open(returnTo);
+    }, { injector: this.injector });
   }
 
   /** "I wrote it down": the code leaves the screen, and three of its groups are asked back, picked anew each time. */
@@ -3591,7 +3795,60 @@ export class TeamsPage {
     return `${this.nameIn(p.org, p.by) ?? 'An admin'} proposes to ${p.words}`;
   }
 
+  private creator(o: Org | null) {
+    const key = o?.key;
+    const member = key?.creatorMember;
+    const computers = member ? key?.admins.filter(a => a.member === member && !a.removed) ?? [] : [];
+    const who = member && o ? this.personName(o, member, computers[0]?.address ?? 'the company creator') : 'the company creator';
+    const problem = !member ? 'Update GateRook and refresh the verified company history to identify the creator.'
+      : !computers.length ? 'The company creator needs an active admin computer to approve deletion.' : null;
+    return { who, here: computers.some(a => a.thisComputer), problem };
+  }
+
+  protected deletionAction(o: Org): string {
+    if (o.kind === 'company' && (!o.key?.creatorMember || o.key.creatorMember !== this.meIn(o))) return `Request deletion of ${o.name}`;
+    return (o.key?.threshold ?? 1) > 1 ? `Propose to delete ${o.name}` : `Delete ${o.name}`;
+  }
+
+  protected deletionProblem(o: Org): string | null {
+    return o.kind === 'company' ? this.creator(o).problem : null;
+  }
+
+  protected deletionProposal(o: Org | null, p: OrgProposal | InboxProposal) {
+    const oldDelete = p.op === 'org.delete' || (!p.op && 'words' in p && p.words === `delete ${p.orgName}`);
+    if (p.op !== 'company.delete' && (!oldDelete || o?.kind === 'group')) return null;
+    const creator = this.creator(o);
+    if (oldDelete || o?.kind !== 'company' || creator.problem || typeof p.creatorSigned !== 'boolean') {
+      return { canSign: false, status: oldDelete ? 'Withdraw this request and start a new company deletion request with creator approval.'
+        : creator.problem ?? 'Refresh the verified company history to check the creator’s signature.' };
+    }
+    const enough = 'signers' in p && p.signers.length >= p.needed;
+    const canSign = !!o.key?.signsHere && !o.key.problem && (!enough || (!p.creatorSigned && creator.here));
+    const status = p.creatorSigned ? 'The creator signed. Waiting for the remaining admin signatures.'
+      : creator.here ? 'Your signature as company creator is required.'
+      : `Waiting for the company creator (${creator.who}) to sign.`;
+    return { canSign, status };
+  }
+
   // ── History ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  protected exportHistory(o: Org, format: 'csv' | 'jsonl'): Promise<void> {
+    return this.act('export-history', async () => {
+      const token = this.desktop.available ? await this.desktop.saveFile('company-history-' + format) : null;
+      if (this.desktop.available && !token) return;
+      const exported = await this.api.exportHistory(o.id, format, token);
+      if (!this.desktop.available && exported.content !== null) {
+        const blob = new Blob([exported.content], { type: format === 'csv' ? 'text/csv;charset=utf-8' : 'application/x-ndjson' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `gaterook-${o.id}-history.${format}`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      this.toasts.show({ tone: 'success', title: 'Company history exported', body: `${exported.rows} changes from ${o.name}.` });
+    });
+  }
 
   protected loadOlder(): void {
     this.historyShown.update((n) => n + HISTORY_PAGE);
@@ -3628,18 +3885,27 @@ export class TeamsPage {
 
   /** Deleting is a change to the admins: confirmed in the desktop's prompt, and a proposal when several sign. */
   protected askDeleteOrg(o: Org, opener: Event): void {
+    if (this.confirmOff() || this.prompting() || this.deletionProblem(o)) return;
     const several = (o.key?.threshold ?? 1) > 1;
+    const creator = o.kind === 'company' ? this.creator(o) : null;
+    const label = this.deletionAction(o);
+    const rule = creator ? ` Deletion requires ${o.key!.threshold} of ${this.adminsCountOf(o)}, including ${creator.here ? 'your signature as the company creator' : `the signature of the company creator (${creator.who})`}.`
+      : several ? ` ${o.name} needs ${o.key?.threshold} of ${this.adminsCountOf(o)} for this: it becomes a proposal the other admins sign.` : '';
     this.ask(opener, {
-      tone: 'danger', icon: 'trash-2', title: `Delete ${o.name}?`,
-      description: `${o.name}, its teams and its ${this.people(o.members.length)} are removed for everyone, and everything shared in it ends. This can’t be undone.`
-        + (several ? ` ${o.name} needs ${o.key?.threshold} of ${this.adminsCountOf(o)} for this: it becomes a proposal the other admins sign.` : ''),
-      action: several ? `Propose to delete ${o.name}` : `Delete ${o.name}`,
+      tone: 'danger', icon: 'trash-2', title: `${label}?`,
+      description: `${o.name}, its teams and its ${this.people(o.members.length)} are removed for everyone, and everything shared in it ends. This can’t be undone.` + rule,
+      action: label,
       run: async () => {
-        const became = await this.changeAdmins(o, { what: 'delete' });
-        // Saying no in the prompt leaves the question as it is.
-        if (became === null) return false;
+        const result = await this.prompt({ kind: 'org-root', org: o.id, change: { what: 'delete' } });
+        if (!result.done) return false;
         await Promise.all([this.reloadOrgs(), this.reloadShares()]);
-        if (became === 'proposed') this.sayProposed(o, `Deleting ${o.name}`);
+        const state = answerState(result.answer);
+        if (state === 'open' || (state === null && (several || (creator && !creator.here)))) {
+          if (creator) this.toasts.show({ tone: 'info', title: 'Deletion requested',
+            body: `${creator.here ? 'Waiting for the remaining admin signatures.' : `Waiting for the company creator (${creator.who}) to sign.`} See the request under Company key.` });
+          else this.sayProposed(o, `Deleting ${o.name}`);
+        } else if (creator && state !== 'done') this.toasts.show({ tone: 'info', title: 'Deletion request sent',
+          body: 'Check the Company key or company history for its status.' });
         else this.toasts.show({ tone: 'success', title: `${o.name} is deleted` });
         return true;
       },
@@ -3865,7 +4131,7 @@ function text(e: unknown): string {
  */
 function answerState(answer: unknown): string | null {
   const state = typeof answer === 'object' && answer !== null ? (answer as Record<string, unknown>)['state'] : null;
-  return typeof state === 'string' ? state : null;
+  return state === 'appended' ? 'done' : typeof state === 'string' ? state : null;
 }
 
 /** The id of the organization the core answered `org-create` with, where the desktop passed the answer on. */

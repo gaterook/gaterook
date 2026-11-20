@@ -1,6 +1,20 @@
 import { Injectable, inject } from '@angular/core';
 import { ApiClient } from './api-client';
+import { isApiError } from './api-error';
 import { Iso } from './types';
+
+/** The local core's problem category for a Teams session that needs the same identity again. */
+export function teamRevalidationRequired(error: unknown): boolean {
+  if (!isApiError(error) || error.status !== 409) return false;
+  const type = error.problem?.['type'];
+  return type === 'urn:gaterook:teams:revalidation-required'
+    || ((!type || type === 'about:blank') && error.title === 'Confirm the sign-in');
+}
+
+/** The service is waiting for a fresh proof; the signed-in device retries without user interaction. */
+export function teamRevalidationPending(error: unknown): boolean {
+  return isApiError(error) && error.status === 409 && error.problem?.['type'] === 'urn:gaterook:teams:revalidation-pending';
+}
 
 /** The signed-in account (docs/teams.md §3, §5). */
 export interface TeamAccount {
@@ -20,6 +34,7 @@ export interface TeamAccount {
 export interface TeamsStatus {
   /** The core accepts audience-based shares and enforces each participant’s host or client role. */
   readonly participantRoles?: boolean;
+  readonly shareAudienceChanges?: boolean;
   /** The identity providers this build signs in with: `google`, `entra`, and `test` in development. */
   readonly providers: readonly string[];
   readonly account: TeamAccount | null;
@@ -139,6 +154,8 @@ export interface OrgSigner {
 
 /** The organization's key (docs/teams.md §11), as this computer verified it. */
 export interface OrgKey {
+  /** Member ID of the creator in the verified company history. Absent on older cores and groups. */
+  readonly creatorMember?: string | null;
   /** Five groups of five digits, the same on every computer: what two people compare. */
   readonly companyCode: string;
   /** How many admins' computers a change to the admins needs. */
@@ -172,9 +189,14 @@ export interface OrgWaiting {
   readonly address: string;
   readonly external: boolean;
   readonly team: string | null;
+  readonly teams?: readonly string[];
   readonly until: Iso;
   readonly invitedBy: string | null;
   readonly role?: string | null;
+}
+
+export function intendedTeamIds(invitation: OrgWaiting): readonly string[] {
+  return invitation.teams ?? (invitation.team ? [invitation.team] : []);
 }
 
 /** A company or a group (docs/teams.md §6). */
@@ -202,6 +224,7 @@ export interface Org {
   readonly followed: boolean;
   readonly key: OrgKey | null;
   readonly invitations: readonly OrgWaiting[];
+  readonly multiTeamInvitations?: boolean;
   /** Whom hosts admit: `none` or `internal`. */
   readonly admissionHosts?: string | null;
   /** From this computer's verified organization history. Older cores use endpoint-owner approval. */
@@ -283,8 +306,10 @@ export interface JoinRequest {
 export interface OrgProposal {
   readonly id: string;
   readonly org: string;
-  /** `root.change` or `org.delete`. */
+  /** `root.change`, `company.delete` or the original `org.delete`. */
   readonly op: string;
+  /** Whether the creator signed the protected company deletion. */
+  readonly creatorSigned?: boolean | null;
   /** The operation the signers sign: for `root.change` its `add`, `remove` and `k`. */
   readonly payload: Readonly<Record<string, unknown>> | null;
   readonly signers: readonly string[];
@@ -302,10 +327,22 @@ export interface OrgProposal {
  */
 export interface OrgHistoryEntry {
   readonly seq: number;
+  readonly operationId?: string;
   readonly at: Iso;
   readonly op: string;
   readonly signedBy: readonly string[];
   readonly fields: Readonly<Record<string, unknown>>;
+}
+
+export interface CompanyAuditEvent {
+  readonly id: string;
+  readonly type: string;
+  readonly at: Iso;
+  readonly actor: string | null;
+  readonly device: string | null;
+  readonly target: string | null;
+  readonly team: string | null;
+  readonly data?: Readonly<Record<string, unknown>> | null;
 }
 
 /**
@@ -528,6 +565,8 @@ export interface InboxProxyAsk {
  * address the history holds for them) and what it does, in the core's words.
  */
 export interface InboxProposal {
+  readonly op?: string;
+  readonly creatorSigned?: boolean | null;
   readonly id: string;
   readonly org: string;
   readonly orgName: string;
@@ -922,6 +961,14 @@ export class TeamsApi {
   /** The organization's history as this computer verified it, newest first. */
   history(org: string): Promise<OrgHistoryEntry[]> {
     return this.api.get<OrgHistoryEntry[]>(`/api/orgs/${encodeURIComponent(org)}/history`);
+  }
+
+  audit(org: string, after?: string): Promise<{ items: CompanyAuditEvent[]; next: string | null }> {
+    return this.api.get(`/api/orgs/${encodeURIComponent(org)}/audit`, after ? { after } : undefined);
+  }
+
+  exportHistory(org: string, format: 'csv' | 'jsonl', saveToken: string | null): Promise<{ rows: number; content: string | null }> {
+    return this.api.post(`/api/orgs/${encodeURIComponent(org)}/history/export`, { format, saveToken });
   }
 
   /** The changes to the admins that wait for signatures. Signing one is a team action. */

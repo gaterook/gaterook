@@ -509,65 +509,144 @@ public class Shares {
         var updated = currentRoster.stream().map(p -> p.equals(previous) ? next : p).toList();
         var amended = new Distribution(s.id(), plan.audience(), updated, plan.access(), plan.approvals(), null,
             Math.incrementExact(expectedRevision));
-        OrgState state = trusted(s.orgId());
-        String creator = state.members().get(owner.accountKey()).address();
-        boolean copy = otherHosts(amended, creator);
-        if (copy && ("prod".equals(s.env()) || !"host".equals(amended.approvals()))) {
-          throw invalidRoster("This endpoint's settings require it to run on the original host");
-        }
-        var targets = targets(amended, creator, amended.roster(state, creator, clock.instant()), copy);
-        String mode = copy ? "copy" : "remote";
-        if (!logs.distributionAllowed(s.orgId(), amended, mode, s.env(), targets.stream().anyMatch(Invitee::external))) {
-          throw invalidRoster("The company or a selected team does not permit this change");
-        }
-        var body = current.payload().deepCopy();
-        for (String name : List.of("v", "id", "iat", "type", "team", "org")) body.remove(name);
-        body.put("mode", mode).put("access", copy ? "anytime" : amended.access())
-            .put("approvals", copy ? "recipient" : amended.approvals());
-        body.set("invitees", targets.isEmpty() ? TeamsJson.NODES.arrayNode() : invitees(targets, "prod".equals(s.env())));
-        body.set("distribution", amended.toJson());
-        Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
-        Instant at = now.isAfter(current.issuedAt()) ? now : current.issuedAt().plusSeconds(1);
-        Statements.Statement offer = Statements.sign(accounts.key(), Statements.Type.OFFER, s.orgId(), s.teamId(),
-            body, at, random);
-        if ("host".equals(next.role())) {
-          ObjectNode history = lastPromotions(s);
-          var kept = TeamsJson.object();
-          for (var person : updated) {
-            if (history.has(person.address())) kept.set(person.address(), history.get(person.address()));
-          }
-          kept.put(next.address(), amended.revision());
-          s.lastPromotions(kept.toString());
-        }
-        s.mode(mode);
-        s.access(body.get("access").asString());
-        s.approvals(body.get("approvals").asString());
-        s.offer(offer.jws());
-        String hash = versions.hash(s, s.shareVersion() + 1);
-        if (copy && hash == null) throw invalidRoster("This endpoint cannot provide the selected services to the assigned host");
-        s.catalog(hash, s.shareVersion() + 1);
-        Teams.service(() -> {
-          revocations.replaceOffer(s, offer, () -> {
-            for (TeamGrantEntity grant : store.grantsOf(s.id())) {
-              if ("source".equals(grant.role()) && "live".equals(grant.state())) {
-                ends.end(s, grant, "The administrator changed the share's host assignments");
-              }
-            }
-            for (TeamShareEntity child : store.shares()) {
-              if (s.id().equals(child.id()) || "revoked".equals(child.state())) continue;
-              Distribution assignment = ShareAssignments.offer(child);
-              if (assignment != null && s.id().equals(assignment.root())) {
-                ends.end(child, "The administrator changed the share's host assignments");
-              }
-            }
-          });
-          return null;
-        });
-        return view(s);
+        return replaceAssignment(s, current, amended, "host".equals(next.role()) ? next.address() : null);
       } catch (ProtocolException e) {
         throw invalidRoster(e.getMessage());
       }
     }
+  }
+
+  record AudienceChange(String title, List<String> scope, List<String> before, Distribution plan, ObjectNode facts) {}
+
+  AudienceChange previewAudience(String shareId, Distribution.Audience audience, long expectedRevision) {
+    synchronized (offering) {
+      return prepareAudience(share(shareId), audience, expectedRevision);
+    }
+  }
+
+  Share updateAudience(String shareId, Distribution.Audience audience, long expectedRevision, ObjectNode confirmed) {
+    synchronized (offering) {
+      var row = share(shareId);
+      var change = prepareAudience(row, audience, expectedRevision);
+      if (!change.facts().equals(confirmed)) {
+        throw ProblemException.conflict("Audience changed", "Review the current people and host assignments again.");
+      }
+      return replaceAssignment(row, ownOffer(row), change.plan(), null);
+    }
+  }
+
+  private AudienceChange prepareAudience(TeamShareEntity row, Distribution.Audience audience, long expectedRevision) {
+    var owner = accounts.current().orElseThrow(() -> invalidRoster("Sign in on the original host to change the audience"));
+    var offer = ownOffer(row);
+    var signed = ShareAssignments.of(offer.payload());
+    var plan = signed == null ? adoptable(row) : signed;
+    if (plan == null || !row.id().equals(plan.root()) || !owner.deviceId().equals(offer.signer())
+        || !row.orgId().equals(offer.org()) || !row.id().equals(offer.payload().path("share").asString(""))
+        || !hosts.adminHere(row.orgId()) || !"active".equals(row.state()) || !clock.instant().isBefore(row.expiresAt())) {
+      throw invalidRoster("Only the original administrator can change an active share's audience");
+    }
+    if ((signed == null ? 0 : signed.revision()) != expectedRevision) {
+      throw ProblemException.conflict("Audience changed", "Review the latest share revision and try again.");
+    }
+    if (audience == null || !java.util.Objects.equals(row.teamId(), audience.team())
+        || signed == null && !"people".equals(audience.kind())) {
+      throw invalidRoster("A share keeps its signed team scope. Create a new share for a different scope.");
+    }
+    if (plan.audience().equals(audience)) throw invalidRoster("Choose a different audience for this share");
+    logs.refresh(row.orgId(), Duration.ofMinutes(1));
+    if (!logs.fresh(row.orgId(), Duration.ofMinutes(10))) {
+      throw invalidRoster("Reconnect to verify the current company history before changing the audience");
+    }
+    var state = trusted(row.orgId());
+    if (!state.admin(owner.accountKey()) || !state.attested(offer.signer(), clock.instant())
+        .map(a -> a.account().equals(owner.accountKey())).orElse(false)) {
+      throw invalidRoster("The original administrator and device must still belong to the company");
+    }
+    String creator = state.members().get(owner.accountKey()).address();
+    try {
+      var next = new Distribution(row.id(), audience, plan.participants(), plan.access(), plan.approvals(), null,
+          Math.incrementExact(expectedRevision));
+      var roster = next.roster(state, creator, clock.instant());
+      var previous = plan.roster(state, creator, clock.instant());
+      var delegated = state.shareHosts(row.id()).filter(h -> h.baseRevision() == plan.revision()).orElse(null);
+      if (delegated != null && delegated.members().values().stream().anyMatch(m -> "host".equals(m.role())
+          && roster.containsKey(m.address()) && AssignedAuthorities.hostAddress(state, plan, m.address()))) {
+        throw invalidRoster("Remove the device-specific host assignment before changing this audience.");
+      }
+      var roles = roster.keySet().stream().sorted().map(address -> new Distribution.Participant(address,
+          previous.containsKey(address) && AssignedAuthorities.hostAddress(state, plan, address) ? "host" : "client")).toList();
+      var amended = new Distribution(row.id(), audience, roles, plan.access(), plan.approvals(), null, next.revision());
+      amended.resolve(state, owner.accountKey(), clock.instant());
+      var scope = switch (audience.kind()) {
+        case "organization" -> List.of(state.name());
+        case "teams" -> audience.teams().stream().map(id -> state.teams().get(id).name()).toList();
+        default -> audience.addresses();
+      };
+      var facts = TeamsJson.object().put("head", state.head()).put("offer", offer.id()).put("endpoint", row.endpointId())
+          .put("version", row.shareVersion());
+      facts.set("distribution", amended.toJson());
+      return new AudienceChange(row.title(), scope, previous.keySet().stream().sorted().toList(), amended, facts);
+    } catch (ProtocolException e) {
+      throw invalidRoster(e.getMessage());
+    }
+  }
+
+  private Share replaceAssignment(TeamShareEntity s, Statements.Statement current, Distribution amended, String promoted) {
+    OrgState state = trusted(s.orgId());
+    String creator = state.members().get(accounts.current().orElseThrow().accountKey()).address();
+    boolean copy = otherHosts(amended, creator);
+    if (copy && ("prod".equals(s.env()) || !"host".equals(amended.approvals()))) {
+      throw invalidRoster("This endpoint's settings require it to run on the original host");
+    }
+    var targets = targets(amended, creator, amended.roster(state, creator, clock.instant()), copy);
+    String mode = copy ? "copy" : "remote";
+    if (!logs.distributionAllowed(s.orgId(), amended, mode, s.env(), targets.stream().anyMatch(Invitee::external))) {
+      throw invalidRoster("The company or a selected team does not permit this change");
+    }
+    var body = current.payload().deepCopy();
+    for (String name : List.of("v", "id", "iat", "type", "team", "org")) body.remove(name);
+    body.put("mode", mode).put("access", copy ? "anytime" : amended.access())
+        .put("approvals", copy ? "recipient" : amended.approvals());
+    body.set("invitees", targets.isEmpty() ? TeamsJson.NODES.arrayNode() : invitees(targets, "prod".equals(s.env())));
+    body.set("distribution", amended.toJson());
+    Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+    Instant at = now.isAfter(current.issuedAt()) ? now : current.issuedAt().plusSeconds(1);
+    Statements.Statement offer = Statements.sign(accounts.key(), Statements.Type.OFFER, s.orgId(), s.teamId(),
+        body, at, random);
+    if (promoted != null) {
+      ObjectNode history = lastPromotions(s);
+      var kept = TeamsJson.object();
+      for (var person : amended.participants()) {
+        if (history.has(person.address())) kept.set(person.address(), history.get(person.address()));
+      }
+      kept.put(promoted, amended.revision());
+      s.lastPromotions(kept.toString());
+    }
+    s.mode(mode);
+    s.access(body.get("access").asString());
+    s.approvals(body.get("approvals").asString());
+    s.offer(offer.jws());
+    String hash = versions.hash(s, s.shareVersion() + 1);
+    if (copy && hash == null) throw invalidRoster("This endpoint cannot provide the selected services to the assigned host");
+    s.catalog(hash, s.shareVersion() + 1);
+    Teams.service(() -> {
+      revocations.replaceOffer(s, offer, () -> {
+        for (TeamGrantEntity grant : store.grantsOf(s.id())) {
+          if ("source".equals(grant.role()) && "live".equals(grant.state())) {
+            ends.end(s, grant, "The administrator changed this share's audience or roles");
+          }
+        }
+        for (TeamShareEntity child : store.shares()) {
+          if (s.id().equals(child.id()) || "revoked".equals(child.state())) continue;
+          Distribution assignment = ShareAssignments.offer(child);
+          if (assignment != null && s.id().equals(assignment.root())) {
+            ends.end(child, "The administrator changed this share's audience or roles");
+          }
+        }
+      });
+      return null;
+    });
+    return view(s);
   }
 
   /** Publishes the remote side of an assigned host, once for this device and root revision. */

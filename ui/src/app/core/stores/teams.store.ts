@@ -1,6 +1,6 @@
 import { Injectable, computed, effect, inject, linkedSignal, signal, untracked } from '@angular/core';
 import { isApiError } from '../api/api-error';
-import { Org, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus } from '../api/teams.api';
+import { Org, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus, teamRevalidationPending, teamRevalidationRequired } from '../api/teams.api';
 import { DesktopBridge } from '../desktop/desktop-bridge';
 import { EventStream } from '../events/event-stream';
 import { CoreStore } from './core.store';
@@ -74,6 +74,9 @@ export class TeamsStore {
     return state === 'signed-in' || state === 'revalidation-failed';
   });
   private readonly signedInAccount = computed(() => this.signedIn() ? this.account()?.id ?? null : null);
+  readonly signInRevision = signal(0);
+  private readonly revalidationRequired = linkedSignal({ source: this.signedInAccount, computation: () => false });
+  readonly verifyingSignIn = linkedSignal({ source: this.signedInAccount, computation: () => false });
   /** Clear decisions as soon as the account changes, including while the next inbox loads. */
   readonly inbox = linkedSignal<string | null, TeamInbox | null>({ source: this.signedInAccount, computation: () => null });
   private inboxRead = 0;
@@ -81,8 +84,20 @@ export class TeamsStore {
   /** When the session ends unless the person signs in again; null while nothing is asked of them. */
   readonly signInAgainBy = computed(() => {
     const a = this.account();
-    return a?.state === 'revalidation-failed' ? (a.revalidateBy ?? '') : null;
+    return a?.state === 'revalidation-failed' ? (a.revalidateBy ?? '') : this.revalidationRequired() ? '' : null;
   });
+  /** A service read can require revalidation before the local account state changes. */
+  handleRevalidation(error: unknown): boolean {
+    if (!this.signedIn()) return false;
+    if (teamRevalidationPending(error)) {
+      this.verifyingSignIn.set(true);
+      return true;
+    }
+    if (!teamRevalidationRequired(error)) return false;
+    this.verifyingSignIn.set(false);
+    this.revalidationRequired.set(true);
+    return true;
+  }
   readonly providers = computed(() => this.status()?.providers ?? []);
   /** The address of the account this computer's key serves, offered as "Sign in again as …" while signed out. */
   readonly previous = computed(() => this.signedIn() ? null : this.status()?.device?.accountLabel ?? null);
@@ -137,8 +152,8 @@ export class TeamsStore {
     try {
       const orgs = await this.api.orgs();
       if (read === this.directoryRead) this.rememberCompanies(account, orgs);
-    } catch {
-      // Keep the last list for the current account while its directory is unavailable.
+    } catch (error) {
+      if (read === this.directoryRead && account === this.signedInAccount()) this.handleRevalidation(error);
     }
   }
 
@@ -150,6 +165,11 @@ export class TeamsStore {
       if (read !== this.statusRead) return false;
       const previous = this.signedInAccount();
       this.status.set(status);
+      if (this.verifyingSignIn() && status.account?.state === 'signed-in'
+          && Date.parse(status.account.revalidateBy ?? '') > Date.now()) {
+        this.verifyingSignIn.set(false);
+        this.signInRevision.update(revision => revision + 1);
+      }
       if (previous !== this.signedInAccount()) {
         this.confirmation.set(null);
         this.confirmationFor.set(null);
@@ -171,8 +191,8 @@ export class TeamsStore {
     try {
       const inbox = await this.api.inbox(fresh);
       if (read === this.inboxRead && account === this.signedInAccount()) this.inbox.set(inbox);
-    } catch {
-      // The last answer stays: the next look, or the Teams page, says what is wrong.
+    } catch (error) {
+      if (read === this.inboxRead && account === this.signedInAccount()) this.handleRevalidation(error);
     }
   }
 
@@ -281,10 +301,19 @@ export class TeamsStore {
   private async follow(id: string): Promise<void> {
     try {
       const s = await this.api.signIn(id);
+      if (this.signIn()?.id !== id) return;
       this.signIn.set(s.state === 'waiting' ? s : null);
       if (s.state === 'failed') this.error.set(s.message ?? 'The sign-in failed.');
       else if (s.state === 'expired') this.error.set('The sign-in took too long. Start it again.');
       await this.refresh();
+      if (s.state === 'signed-in') {
+        ++this.directoryRead;
+        ++this.inboxRead;
+        this.revalidationRequired.set(false);
+        this.verifyingSignIn.set(false);
+        this.signInRevision.update(revision => revision + 1);
+        await this.refreshInbox(true);
+      }
     } catch (e) {
       this.error.set(message(e));
     }

@@ -47,7 +47,7 @@ public class TeamInbox {
    * it, by the address the organization's history holds for them, and what it does, in words made from the operation
    * its signatures carry, as the prompt that signs it says it.
    */
-  public record Proposed(String id, String org, String orgName, String by, String words, Instant expiresAt) {}
+  public record Proposed(String id, String org, String orgName, String by, String words, Instant expiresAt, String op, Boolean creatorSigned) {}
 
   /**
    * Everything that waits.
@@ -267,13 +267,13 @@ public class TeamInbox {
             complete = false;
           }
         }
-        // A change of the admins waits only where several of them sign, and only for a computer that is one's.
-        if (o.key() != null && o.key().problem() == null && o.key().signsHere() && o.key().threshold() > 1) {
+        // A company deletion can require the creator even when only one admin signature is normally needed.
+        if (o.key() != null && o.key().problem() == null && o.key().signsHere() && (o.key().threshold() > 1 || o.key().creatorSignsHere())) {
           try {
             for (Organizations.Proposal p : orgs.proposals(o.id())) {
-              if ("open".equals(p.state()) && !p.signedHere()) {
+              if (p.actionable(o.key())) {
                 proposed.add(new Proposed(p.id(), o.id(), o.name(), Organizations.proposer(o, p),
-                    Organizations.words(o, p), p.expiresAt()));
+                    Organizations.words(o, p), p.expiresAt(), p.op(), p.creatorSigned()));
               }
             }
           } catch (ProblemException e) {

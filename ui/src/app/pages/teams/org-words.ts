@@ -15,6 +15,7 @@ export interface HistoryLine {
   readonly text: string;
   /** "Signed by Alex Morgan", "Signed by Priya Nair and Alex Morgan", "Signed with the recovery code". */
   readonly signed: string;
+  readonly target?: string;
 }
 
 /** How a person is named: by the name their member row shows for the address the history holds, else the address. */
@@ -171,7 +172,7 @@ export function rootChangeWords(fields: Fields, before: RootState, nameOf: NameO
 
 /** What a proposal does, after "… proposes to": "make Sam Lee an admin", "delete Acme". */
 export function proposalWords(p: Pick<OrgProposal, 'op' | 'payload'>, org: Pick<Org, 'name' | 'members' | 'key'>): string {
-  if (p.op === 'org.delete') return `delete ${org.name}`;
+  if (p.op === 'org.delete' || p.op === 'company.delete') return `delete ${org.name}`;
   if (!p.payload || !org.key) return 'change the admins';
   return listed(rootChangeWords(p.payload, rootStateOf(org.key), memberNames(org), false).words);
 }
@@ -254,6 +255,7 @@ export function historyLines(newestFirst: readonly OrgHistoryEntry[], org: Pick<
         line = `${who} ${parts.length > 0 ? listed(parts) : `changed ${org0()}`}`;
         break;
       }
+      case 'company.delete':
       case 'org.delete':
         line = `${who} deleted ${org0()}`;
         break;
@@ -270,7 +272,14 @@ export function historyLines(newestFirst: readonly OrgHistoryEntry[], org: Pick<
       case 'member.invite': {
         const address = text(f['address']) ?? 'someone';
         inviters.set(address.toLowerCase(), who);
-        line = `${who} invited ${address}${f['team'] ? `, for ${teamWords(f['team'])}` : ''}`;
+        const teams = Array.isArray(f['teams']) ? f['teams'] : f['team'] ? [f['team']] : [];
+        line = `${who} invited ${address}${teams.length ? `, for ${listed(teams.map(teamWords))}` : ''}`;
+        break;
+      }
+      case 'member.invite-teams': {
+        const teams = list(f['teams']).map(teamWords);
+        line = teams.length ? `${who} updated a pending invitation to include ${listed(teams)}`
+          : `${who} removed team memberships from a pending invitation`;
         break;
       }
       case 'member.uninvite':
@@ -364,7 +373,10 @@ export function historyLines(newestFirst: readonly OrgHistoryEntry[], org: Pick<
     const signed = recoverySigned
       ? `Signed with the recovery code${people ? ` and by ${people}` : ''}`
       : `Signed by ${people || 'a computer the history names'}`;
-    out.push({ seq: e.seq, at: e.at, text: capitalized(line), signed });
+    const address = addressOf(f['account']) ?? text(f['address']);
+    const team = text(f['team']);
+    const target = address ? nameOf(address) : (team && teams.get(team)) || text(f['name']) || text(f['domain']);
+    out.push({ seq: e.seq, at: e.at, text: capitalized(line), signed, ...(target ? { target } : {}) });
   }
   return out.reverse();
 }

@@ -104,6 +104,12 @@ public class TeamAccounts implements DisposableBean {
   private final TeamWrites writes;
   private final Clock clock;
   private final java.util.concurrent.locks.ReentrantLock refreshing = new java.util.concurrent.locks.ReentrantLock();
+  private final java.util.concurrent.locks.ReentrantLock revalidating = new java.util.concurrent.locks.ReentrantLock();
+  private volatile long sessionGeneration;
+  private volatile long validated;
+  private volatile boolean restricted;
+  private Instant nextIdentityAttempt = Instant.EPOCH;
+  private Duration identityBackoff = Duration.ofMinutes(1);
   private String accessToken;
   private Instant accessExpires = Instant.EPOCH;
   private String state = "signed-in";
@@ -151,6 +157,8 @@ public class TeamAccounts implements DisposableBean {
       row.revalidateBy(seconds(tokens.revalidateBy()));
       save(row);
     });
+    sessionGeneration++;
+    resetBackoff();
     accessToken = tokens.accessToken();
     accessExpires = tokens.accessExpiresAt();
     state = "signed-in";
@@ -159,13 +167,15 @@ public class TeamAccounts implements DisposableBean {
 
   /** Whether this home may act for its account now: signed in, and the Team Service hasn't ended the session. */
   public synchronized boolean active() {
-    return !lock.locked() && row().isPresent() && !state.equals("session-ended");
+    return !lock.locked() && !state.equals("session-ended") && row().filter(r -> r.sessionRefresh() != null).isPresent();
   }
 
-  /** The host may serve an existing channel only until the provider's revalidation deadline. */
+  /** A host serves an existing channel only while both the device session and its identity proof are current. */
   public synchronized boolean mayServe() {
-    return !lock.locked() && !"session-ended".equals(state) && row().filter(r -> r.revalidateBy() != null
-        && clock.instant().isBefore(r.revalidateBy())).isPresent();
+    Instant now = clock.instant();
+    return !restricted && !lock.locked() && !"session-ended".equals(state) && row().filter(r -> r.sessionRefresh() != null
+        && r.sessionExpires() != null && now.isBefore(r.sessionExpires()) && r.revalidateBy() != null
+        && now.isBefore(r.revalidateBy())).isPresent();
   }
 
   /** The signed-in account, if any; a row changed outside GateRook counts as none. */
@@ -174,7 +184,7 @@ public class TeamAccounts implements DisposableBean {
       return Optional.empty();
     }
     return row().map(r -> new Account(r.provider(), r.accountKey(), r.accountId(), r.organization(), r.email(),
-        r.name(), r.deviceId(), r.signedInAt(), r.revalidateBy(), state));
+        r.name(), r.deviceId(), r.signedInAt(), r.revalidateBy(), r.sessionRefresh() == null ? "session-ended" : state));
   }
 
   /**
@@ -189,22 +199,58 @@ public class TeamAccounts implements DisposableBean {
 
   /** {@link #call} with an {@code If-Match} precondition, or none when {@code ifMatch} is {@code null}. */
   public JsonNode call(String method, String path, JsonNode body, String ifMatch) {
+    long generation = sessionGeneration;
+    long observed = validated;
+    return call(method, path, body, ifMatch, generation, observed);
+  }
+
+  private JsonNode call(String method, String path, JsonNode body, String ifMatch, long generation, long observed) {
+    boolean restrictedRoute = !(method.equals("POST") && path.equals(REVALIDATIONS)
+        || method.equals("DELETE") && path.equals("/v1/auth/sessions/current"));
+    if (restrictedRoute && restricted) verifyRestrictedSession(generation, observed);
     String token = accessToken(null);
     DeviceKey key = key();
+    requireSession(generation);
     try {
       return client.call(method, path, body, key, token, ifMatch);
     } catch (TeamServiceClient.Failure f) {
-      if (f.code().equals("revalidation-required") && !REVALIDATIONS.equals(path)) {
+      if (f.code().equals("revalidation-required") && restrictedRoute) {
         // The deadline passed while this computer was off or offline: the identity provider vouches again, then
         // the request goes out once more.
-        revalidate(true);
-        return client.call(method, path, body, key, accessToken(null), ifMatch);
+        restrictUntilVerified(generation, observed);
+        verifyRestrictedSession(generation, observed);
+        String renewed = accessToken(null);
+        requireSession(generation);
+        return client.call(method, path, body, key, renewed, ifMatch);
       }
       // An access token the service no longer takes (expired early, keys rotated): one refresh, one retry.
-      if (!f.sessionEnded() || f.code().equals("session-revoked")) {
+      if (f.code().equals("session-revoked")) {
+        endSession(generation);
         throw f;
       }
-      return client.call(method, path, body, key, accessToken(token), ifMatch);
+      if (!f.sessionEnded() || f.code().equals("revalidation-required") || REVALIDATIONS.equals(path)) {
+        throw f;
+      }
+      String renewed = accessToken(token);
+      requireSession(generation);
+      return client.call(method, path, body, key, renewed, ifMatch);
+    }
+  }
+
+  private void verifyRestrictedSession(long generation, long observed) {
+    if (revalidate(true, generation, observed)) return;
+    requireSession(generation);
+    if (!active() || interactiveRequired()) {
+      throw new TeamServiceClient.Failure(401, "revalidation-required", "Sign-in required",
+          "The identity provider requires a new sign-in.");
+    }
+    throw new TeamServiceClient.Failure(409, "revalidation-pending", "Verifying sign-in",
+        "GateRook will retry verification with the identity provider automatically.");
+  }
+
+  private void requireSession(long generation) {
+    if (generation != sessionGeneration) {
+      throw new TeamServiceClient.Failure(401, "signed-out", "Session changed", "Sign-in changed while the request was running.");
     }
   }
 
@@ -217,16 +263,29 @@ public class TeamAccounts implements DisposableBean {
    * @throws TeamServiceClient.Failure when nobody is signed in, or the service refuses or can't be reached
    */
   public java.net.http.WebSocket socket(String path, java.net.http.WebSocket.Listener listener) {
+    long generation = sessionGeneration;
+    if (restricted) verifyRestrictedSession(generation, validated);
     String token = accessToken(null);
     DeviceKey key = key();
+    requireSession(generation);
     try {
-      return client.socket(path, key, token, listener);
+      return checkedSocket(client.socket(path, key, token, listener), generation);
     } catch (TeamServiceClient.Failure f) {
       if (f.status() != 401 || f.code().equals("session-revoked")) {
         throw f;
       }
-      return client.socket(path, key, accessToken(token), listener);
+      String renewed = accessToken(token);
+      requireSession(generation);
+      return checkedSocket(client.socket(path, key, renewed, listener), generation);
     }
+  }
+
+  private java.net.http.WebSocket checkedSocket(java.net.http.WebSocket socket, long generation) {
+    if (generation != sessionGeneration) {
+      socket.abort();
+      requireSession(generation);
+    }
+    return socket;
   }
 
   /**
@@ -235,7 +294,9 @@ public class TeamAccounts implements DisposableBean {
    */
   public void signOut(boolean removeDevice) {
     String idpRefresh = null;
+    String refresh = null;
     String token = null;
+    long signedOutGeneration;
     DeviceKey key = null;
     TeamsConfig.Endpoints endpoints = null;
     synchronized (this) {
@@ -243,11 +304,15 @@ public class TeamAccounts implements DisposableBean {
       if (row.isPresent()) {
         endpoints = config.endpoints(row.get().provider()).orElse(null);
         idpRefresh = open("idp_refresh", row.get().idpRefresh());
-        if (!state.equals("session-ended") && accessToken != null && clock.instant().isBefore(accessExpires)) {
-          token = accessToken;
-          key = devices.stored().map(TeamDevices.Stored::key).orElse(null);
+        if (!state.equals("session-ended") && row.get().sessionRefresh() != null) {
+          String device = row.get().deviceId();
+          key = devices.stored().map(TeamDevices.Stored::key).filter(k -> device.equals(k.id())).orElse(null);
+          refresh = open("session_refresh", row.get().sessionRefresh());
+          if (clock.instant().isBefore(accessExpires)) token = accessToken;
         }
       }
+      signedOutGeneration = ++sessionGeneration;
+      resetBackoff();
       repository.deleteById(TeamAccountEntity.ID);
       repository.flush();
       accessToken = null;
@@ -258,15 +323,30 @@ public class TeamAccounts implements DisposableBean {
       }
     }
     publisher.publishEvent(new TeamSessionChanged(TeamSessionChanged.Kind.SIGNED_OUT));
-    if (token != null && key != null) {
-      try {
-        client.call("DELETE", "/v1/auth/sessions/current", null, key, token);
-      } catch (TeamServiceClient.Failure e) {
-        log.info("The Team Service session wasn't ended there: {}", e.getMessage());
-      }
-    }
-    if (endpoints != null && idpRefresh != null) {
+    if (key != null) revokeServiceSession(key, token, refresh);
+    if (endpoints != null && idpRefresh != null && sessionGeneration == signedOutGeneration) {
       idp.revoke(endpoints, idpRefresh);
+    }
+  }
+
+  /** Uses only the credentials captured at sign-out, including if a new account has signed in since. */
+  private void revokeServiceSession(DeviceKey key, String token, String refresh) {
+    try {
+      if (token != null) {
+        try {
+          client.call("DELETE", "/v1/auth/sessions/current", null, key, token);
+          return;
+        } catch (TeamServiceClient.Failure failure) {
+          if (!"invalid-token".equals(failure.code())) throw failure;
+        }
+      }
+      if (refresh != null) {
+        var tokens = Tokens.parse(client.call("POST", "/v1/auth/tokens",
+            TeamsJson.object().put("refreshToken", refresh), key, null));
+        client.call("DELETE", "/v1/auth/sessions/current", null, key, tokens.accessToken());
+      }
+    } catch (TeamServiceClient.Failure e) {
+      log.info("The Team Service did not confirm sign-out");
     }
   }
 
@@ -304,7 +384,7 @@ public class TeamAccounts implements DisposableBean {
     refreshing.lock();
     try {
       String refresh;
-      String account;
+      long generation;
       synchronized (this) {
         // Another call refreshed while this one waited for its turn.
         usable = usableToken(refused);
@@ -312,11 +392,10 @@ public class TeamAccounts implements DisposableBean {
           return usable;
         }
         TeamAccountEntity row = signedInRow();
-        account = row.accountKey();
+        generation = sessionGeneration;
         refresh = open("session_refresh", row.sessionRefresh());
         if (refresh == null) {
-          state = "session-ended";
-          ended[0] = true;
+          ended[0] = forgetSession(generation);
           throw new TeamServiceClient.Failure(401, "session-ended", "Signed out", "Your team session can't be read "
               + "on this computer any more. Sign in again.");
         }
@@ -326,20 +405,15 @@ public class TeamAccounts implements DisposableBean {
         tokens = Tokens.parse(client.call("POST", "/v1/auth/tokens", TeamsJson.object().put("refreshToken", refresh),
             key(), null));
       } catch (TeamServiceClient.Failure f) {
-        if (f.status() == 401 || f.status() == 403) {
-          synchronized (this) {
-            if (row().filter(r -> r.accountKey().equals(account)).isPresent()) {
-              state = "session-ended";
-              accessToken = null;
-              ended[0] = true;
-            }
-          }
+        if (java.util.Set.of("invalid-token", "session-revoked", "session-expired", "session-ended").contains(f.code())) {
+          ended[0] = forgetSession(generation);
         }
         throw f;
       }
       synchronized (this) {
         // Signed out, or signed in as someone else, while the service answered: the tokens are nobody's now.
-        TeamAccountEntity row = row().filter(r -> r.accountKey().equals(account)).orElseThrow(() ->
+        requireSession(generation);
+        TeamAccountEntity row = row().orElseThrow(() ->
             new TeamServiceClient.Failure(401, "signed-out", "Signed out", "Sign in to team features first."));
         row.session(seal.seal(place("session_refresh"), utf8(tokens.refreshToken())),
             seconds(tokens.refreshExpiresAt()));
@@ -375,32 +449,46 @@ public class TeamAccounts implements DisposableBean {
 
   /** When the revalidation deadline is near: a fresh ID token from the identity provider, sent to the service. */
   void revalidateIfDue() {
-    revalidate(false);
+    revalidate(false, sessionGeneration, validated);
   }
 
   /**
    * Asks the identity provider to vouch again and tells the service. {@code now}: whatever the deadline says (the
    * service asked for it); otherwise only when the deadline is near or has passed.
    */
-  private void revalidate(boolean now) {
+  private boolean revalidate(boolean now, long generation, long observed) {
+    revalidating.lock();
+    try {
+      requireSession(generation);
+      if (validated != observed) return true;
+      synchronized (this) {
+        if (clock.instant().isBefore(nextIdentityAttempt)) return false;
+      }
+      return refreshIdentity(now, generation, observed);
+    } finally {
+      revalidating.unlock();
+    }
+  }
+
+  private boolean refreshIdentity(boolean now, long generation, long observed) {
     TeamsConfig.Endpoints endpoints;
     String refresh;
-    String account;
     if (lock.locked()) {
-      return;
+      return false;
     }
     synchronized (this) {
       Optional<TeamAccountEntity> row = row();
       if (row.isEmpty() || !state.equals("signed-in") || row.get().revalidateBy() == null
           || (!now && clock.instant().isBefore(row.get().revalidateBy().minus(config.revalidateAhead())))) {
-        return;
+        return false;
       }
-      account = row.get().accountKey();
+      requireSession(generation);
       endpoints = config.endpoints(row.get().provider()).orElse(null);
       refresh = open("idp_refresh", row.get().idpRefresh());
       if (endpoints == null || refresh == null) {
-        state = "revalidation-failed";
-        return;
+        if (now || !clock.instant().isBefore(row.get().revalidateBy())) state = "revalidation-failed";
+        else deferIdentityAttempt(generation);
+        return false;
       }
     }
     try {
@@ -409,35 +497,93 @@ public class TeamAccounts implements DisposableBean {
       // can fail. Everything below writes only to the account that was signed in when this started.
       if (issued.refreshToken() != null) {
         synchronized (this) {
-          row().filter(r -> r.accountKey().equals(account)).ifPresent(r -> {
+          row().filter(r -> generation == sessionGeneration).ifPresent(r -> {
             r.idpRefresh(seal.seal(place("idp_refresh"), utf8(issued.refreshToken())));
             save(r);
           });
         }
       }
-      JsonNode answer = call("POST", REVALIDATIONS, TeamsJson.object().put("idToken", issued.idToken()));
-      // The service says when it wants the provider's word again; a service that names no time is taken to want it
-      // within the 24 hours its contract allows at most.
-      Instant by = revalidateBy(answer).orElse(clock.instant().plus(Duration.ofHours(24)));
+      JsonNode answer = call("POST", REVALIDATIONS, TeamsJson.object().put("idToken", issued.idToken()), null, generation, observed);
+      Instant by = revalidateBy(answer).filter(deadline -> deadline.isAfter(clock.instant())).orElse(null);
+      if (by == null) {
+        deferIdentityAttempt(generation);
+        return false;
+      }
       synchronized (this) {
-        row().filter(r -> r.accountKey().equals(account)).ifPresent(r -> {
+        row().filter(r -> generation == sessionGeneration).ifPresent(r -> {
+          validated++;
+          resetBackoff();
           r.revalidateBy(seconds(by));
           save(r);
         });
       }
+      return generation == sessionGeneration;
     } catch (IdpTokens.Refused e) {
-      if (!e.error().equals("unreachable")) {
-        synchronized (this) {
-          // Only a session that was fine becomes "sign in before the deadline": one the service ended stays ended.
-          if (state.equals("signed-in") && row().filter(r -> r.accountKey().equals(account)).isPresent()) {
-            state = "revalidation-failed";
-          }
-        }
+      if (java.util.Set.of("invalid_grant", "interaction_required", "login_required", "consent_required").contains(e.error())) {
+        endSession(generation);
+        throw new TeamServiceClient.Failure(401, "revalidation-required", "Sign-in required",
+            "The identity provider requires a new sign-in.");
+      } else {
+        deferIdentityAttempt(generation);
       }
-      log.info("Team sign-in not revalidated: {}", e.getMessage());
     } catch (TeamServiceClient.Failure e) {
-      log.info("Team sign-in not revalidated: {}", e.getMessage());
+      if (java.util.Set.of("wrong-account", "wrong-audience", "wrong-issuer", "organization-changed", "guest-not-supported",
+          "session-revoked", "session-expired").contains(e.code())) {
+        endSession(generation);
+        throw e;
+      } else {
+        // A valid provider refresh token can return a cached ID token. Only the service certifies freshness.
+        deferIdentityAttempt(generation);
+      }
     }
+    return false;
+  }
+
+  private synchronized void restrictUntilVerified(long generation, long observed) {
+    requireSession(generation);
+    if (observed != validated) return;
+    restricted = true;
+    row().filter(r -> r.revalidateBy() != null && clock.instant().isBefore(r.revalidateBy())).ifPresent(r -> {
+      r.revalidateBy(seconds(clock.instant()));
+      save(r);
+    });
+  }
+
+  private synchronized boolean interactiveRequired() {
+    return "revalidation-failed".equals(state);
+  }
+
+  private synchronized void deferIdentityAttempt(long generation) {
+    if (generation != sessionGeneration) return;
+    nextIdentityAttempt = clock.instant().plus(identityBackoff);
+    identityBackoff = identityBackoff.multipliedBy(2);
+    if (identityBackoff.compareTo(Duration.ofMinutes(15)) > 0) identityBackoff = Duration.ofMinutes(15);
+  }
+
+  private void resetBackoff() {
+    restricted = false;
+    nextIdentityAttempt = Instant.EPOCH;
+    identityBackoff = Duration.ofMinutes(1);
+  }
+
+  private void endSession(long generation) {
+    if (forgetSession(generation)) publisher.publishEvent(new TeamSessionChanged(TeamSessionChanged.Kind.ENDED));
+  }
+
+  private synchronized boolean forgetSession(long generation) {
+    if (generation != sessionGeneration || "session-ended".equals(state)) return false;
+    var account = row().orElse(null);
+    if (account == null) return false;
+    account.session(null, null);
+    account.idpRefresh(null);
+    account.revalidateBy(null);
+    save(account);
+    sessionGeneration++;
+    accessToken = null;
+    accessExpires = Instant.EPOCH;
+    state = "session-ended";
+    restricted = false;
+    return true;
   }
 
   /** The deadline a revalidation's answer names, when it names one that reads as a time. */
@@ -459,7 +605,7 @@ public class TeamAccounts implements DisposableBean {
         try {
           revalidateIfDue();
         } catch (RuntimeException e) {
-          log.warn("Team session check failed: {}", e.toString());
+          log.debug("The scheduled team session check could not finish");
         }
       }, FIRST_CHECK.toMillis(), (config.revalidateAhead().equals(TeamsConfig.REVALIDATE_AHEAD) ? CHECK_EVERY
           : TEST_CHECK_EVERY).toMillis(), TimeUnit.MILLISECONDS);
@@ -481,6 +627,8 @@ public class TeamAccounts implements DisposableBean {
       return;
     }
     synchronized (this) {
+      sessionGeneration++;
+      resetBackoff();
       accessToken = null;
       accessExpires = Instant.EPOCH;
       state = "signed-in";
@@ -522,7 +670,7 @@ public class TeamAccounts implements DisposableBean {
     try {
       return new String(seal.open(place(column), sealed), StandardCharsets.UTF_8);
     } catch (TeamSeal.Unreadable e) {
-      log.warn("A team token of this home can't be opened: {}", e.getMessage());
+      log.warn("A team token of this home could not be opened");
       return null;
     }
   }

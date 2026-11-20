@@ -155,6 +155,46 @@ public final class OrgLog {
   }
 
   /**
+   * Reopens a tombstone that a trusted local store had already accepted under the former deletion rule.
+   * The supplied head must come from that store, never from a peer or the log being replayed.
+   * The hash commits to all entries and the exact terminal signatures. Only the legacy terminal
+   * company deletion may use its historical threshold without the creator's signature.
+   */
+  public static Result replayPreviouslyDeleted(List<OrgEntry> entries, String trustedDeletedHead) {
+    if (entries.isEmpty() || !entries.getLast().hash().equals(trustedDeletedHead)) {
+      return new Result(null, List.of(), new Refusal(0, Rule.CHAIN, "The history does not match the saved deletion."));
+    }
+    var terminal = entries.getLast();
+    var prior = replay(entries.subList(0, entries.size() - 1));
+    if (!prior.valid()) return prior;
+    try {
+      var step = applyPreviouslyDeleted(prior.state(), terminal, trustedDeletedHead);
+      var all = new ArrayList<>(prior.applied());
+      all.add(step.applied());
+      return new Result(step.state(), all, null);
+    } catch (Refused r) {
+      return new Result(prior.state(), prior.applied(), r.refusal());
+    }
+  }
+
+  /** Verifies the terminal entry of a previously trusted tombstone after its verified, possibly paged history. */
+  public static Step applyPreviouslyDeleted(OrgState prior, OrgEntry terminal, String trustedDeletedHead) {
+    if (!terminal.hash().equals(trustedDeletedHead)) {
+      throw new Refused(new Refusal(terminal.seq(), Rule.CHAIN, "The history does not match the saved deletion."));
+    }
+    var applier = new Applier(prior, terminal, null);
+    var applied = applier.apply(Verification.SAVED_DELETION);
+    return new Step(applier.b.build(), applied);
+  }
+
+  /** Checks every signature, membership, time and base of an incomplete company deletion without applying it. */
+  public static void checkDeleteProposal(OrgState state, OrgEntry candidate) {
+    new Applier(state, candidate, null).apply(Verification.DELETE_PROPOSAL);
+  }
+
+  private enum Verification { ENTRY, DELETE_PROPOSAL, SAVED_DELETION }
+
+  /**
    * Applies {@code entries} after {@code state} ({@code null}: from the genesis), stopping at the first refusal. The
    * entries are applied to one mutable state and copied once at the end, so that what an entry costs doesn't grow
    * with what the organization holds; the result is what applying them one by one gives.
@@ -165,7 +205,7 @@ public final class OrgLog {
     for (int i = 0; i < entries.size(); i++) {
       try {
         Applier applier = new Applier(b == null ? null : b.view(), entries.get(i), b);
-        applied.add(applier.apply());
+        applied.add(applier.apply(Verification.ENTRY));
         b = applier.b;
       } catch (Refused r) {
         if (i == 0) {
@@ -187,7 +227,7 @@ public final class OrgLog {
    */
   public static Step apply(OrgState before, OrgEntry entry) {
     Applier applier = new Applier(before, entry, null);
-    Applied applied = applier.apply();
+    Applied applied = applier.apply(Verification.ENTRY);
     return new Step(applier.b.build(), applied);
   }
 
@@ -233,7 +273,7 @@ public final class OrgLog {
       this.b = into;
     }
 
-    Applied apply() {
+    Applied apply(Verification verification) {
       chain();
       List<OrgOperation.Signed> signed = parse();
       op = signed.getFirst().op();
@@ -247,7 +287,7 @@ public final class OrgLog {
         throw refuse(Rule.ORG, "The operation names another organization");
       }
       signers = resolve(signed);
-      authorize();
+      authorize(verification);
       if (before != null && before.applied(op.id())) {
         throw refuse(Rule.REPLAYED, "This operation was applied before");
       }
@@ -364,7 +404,12 @@ public final class OrgLog {
     }
 
     /** Whether the signers satisfy the operation's rule (docs/teams.md §6). */
-    private void authorize() {
+    private void authorize(Verification verification) {
+      if (verification == Verification.DELETE_PROPOSAL && op.op() != OrgOperation.Op.COMPANY_DELETE
+          || verification == Verification.SAVED_DELETION && op.op() != OrgOperation.Op.ORG_DELETE
+              && op.op() != OrgOperation.Op.COMPANY_DELETE) {
+        throw refuse(Rule.PRECONDITION, "This operation is not the expected deletion.");
+      }
       switch (op.op()) {
         case ORG_CREATE -> {
           Signer s = single();
@@ -372,17 +417,25 @@ public final class OrgLog {
             throw refuse(Rule.SIGNER, "The creator's device signs the genesis");
           }
         }
-        case ROOT_CHANGE, ORG_DELETE -> {
+        case ROOT_CHANGE, ORG_DELETE, COMPANY_DELETE -> {
           for (Signer s : signers) {
             if (!s.root()) {
               throw refuse(Rule.SIGNER, "Only root signers sign a root operation");
             }
           }
+          if (op.op() == OrgOperation.Op.COMPANY_DELETE && !before.company()) {
+            throw refuse(Rule.PRECONDITION, "Only a company can accept a company deletion.");
+          }
+          if (verification == Verification.DELETE_PROPOSAL) break;
           if (signers.size() < before.k()) {
             throw refuse(Rule.SIGNER, "A root operation needs " + before.k() + " root signers");
           }
+          boolean legacyTombstone = verification == Verification.SAVED_DELETION && op.op() == OrgOperation.Op.ORG_DELETE;
+          if (!legacyTombstone && !before.hasRootQuorum(op.op(), signers.stream().map(Signer::id).toList())) {
+            throw refuse(Rule.SIGNER, "Deleting this company needs the creator's current signing device.");
+          }
         }
-        case ORG_UPDATE, SOURCE_REMOVE, POLICY_SET, MEMBER_INVITE, MEMBER_UNINVITE, MEMBER_DEVICE, TEAM_CREATE,
+        case ORG_UPDATE, SOURCE_REMOVE, POLICY_SET, MEMBER_INVITE, MEMBER_INVITE_TEAMS, MEMBER_UNINVITE, MEMBER_DEVICE, TEAM_CREATE,
              TEAM_UPDATE, TEAM_DELETE, HOST_DESIGNATE, SHARE_HOST -> admin();
         case SOURCE_ADD -> {
           Signer s = admin();
@@ -612,7 +665,7 @@ public final class OrgLog {
             b.admissionHosts = hosts;
           }
         }
-        case ORG_DELETE -> {
+        case ORG_DELETE, COMPANY_DELETE -> {
           b.deleted = true;
           b.members.clear();
           b.teams.clear();
@@ -657,6 +710,18 @@ public final class OrgLog {
           }
         }
         case MEMBER_INVITE -> invite(b, p);
+        case MEMBER_INVITE_TEAMS -> {
+          require(op.base() == before.seq(), "Review the current organization before changing an invitation");
+          var invitation = before.invitations().get(op.text("invite"));
+          require(invitation != null && invitation.until().isAfter(at), "The invitation isn't open");
+          var teams = OrgOperation.invitationTeams(p);
+          require(before.teams().keySet().containsAll(teams), "An invited team doesn't exist");
+          if (!teams.containsAll(invitation.teams())) {
+            // A reissued invitation signed before this narrowing cannot restore the teams that just lost access.
+            b.narrowed.put(OrgState.ADDRESS + invitation.address(), entry.seq());
+          }
+          b.invitations.put(invitation.id(), invitation.withTeams(teams));
+        }
         case MEMBER_UNINVITE -> {
           OrgState.Invitation invitation = before.invitations().get(p.get("invite").stringValue());
           require(invitation != null && invitation.until().isAfter(at), "The invitation isn't open");
@@ -712,6 +777,9 @@ public final class OrgLog {
         case TEAM_DELETE -> {
           OrgState.Team t = team(b, p);
           b.teams.remove(t.id());
+          b.invitations.replaceAll((id, invitation) -> invitation.teams().contains(t.id())
+              ? invitation.withTeams(invitation.teams().stream().filter(team -> !team.equals(t.id())).toList())
+              : invitation);
           t.members().keySet().forEach(account -> b.taken.put(account, entry.seq()));
           for (OrgState.HostRole r : List.copyOf(b.hosts.values())) {
             if (t.id().equals(r.team())) {
@@ -867,6 +935,7 @@ public final class OrgLog {
       }
       b.id = OrgIds.orgId(op.bytes());
       b.kind = kind;
+      b.creator = creator.account().key();
       b.name = p.get("name").stringValue();
       b.allowExternal = false;
       b.admissionHosts = "internal";
@@ -932,10 +1001,8 @@ public final class OrgLog {
     private void invite(OrgState.Builder b, ObjectNode p) {
       String address = p.get("address").stringValue();
       boolean external = p.get("external").booleanValue();
-      String team = p.has("team") ? p.get("team").stringValue() : null;
-      if (team != null) {
-        require(before.teams().containsKey(team), "The team doesn't exist");
-      }
+      List<String> teams = p.has("teams") || p.has("team") ? OrgOperation.invitationTeams(p) : List.of();
+      require(before.teams().keySet().containsAll(teams), "An invited team doesn't exist");
       require(!external || before.company(), "Only a company tells its own people from external ones");
       require(!external || before.allowExternal(), "The company admits no external members");
       require(before.members().values().stream().noneMatch(m -> m.address().equals(address)),
@@ -943,7 +1010,7 @@ public final class OrgLog {
       Instant until = Instant.ofEpochSecond(p.get("until").longValue());
       require(until.isAfter(at), "The invitation ended before it was appended");
       b.invitations.values().removeIf(i -> i.address().equals(address));
-      b.invitations.put(op.id(), new OrgState.Invitation(op.id(), address, external, team, until,
+      b.invitations.put(op.id(), new OrgState.Invitation(op.id(), address, external, teams, until,
           signers.getFirst().id(), at));
     }
 
@@ -974,8 +1041,9 @@ public final class OrgLog {
         require(invitation != null && invitation.until().isAfter(at), "The invitation isn't open");
         require(invitation.address().equals(address), "The invitation names another address");
         require(!external || invitation.external(), "The invitation is for somebody of the company's own domains");
-        OrgState.Team team = invitation.team() == null ? null : b.teams.get(invitation.team());
-        if (team != null) {
+        for (String id : invitation.teams()) {
+          OrgState.Team team = b.teams.get(id);
+          if (team == null) continue;
           Map<String, String> members = new java.util.LinkedHashMap<>(team.members());
           members.put(account.key(), "member");
           b.teams.put(team.id(), new OrgState.Team(team.id(), team.name(), team.policy(), team.policyVersion(),

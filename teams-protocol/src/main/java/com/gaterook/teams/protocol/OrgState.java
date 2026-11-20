@@ -3,6 +3,7 @@ package com.gaterook.teams.protocol;
 import java.security.interfaces.ECPublicKey;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -150,8 +151,21 @@ public final class OrgState {
   public record Attested(String device, String account, ECPublicKey key) {}
 
   /** An open invitation, by the {@code member.invite} operation's id. */
-  public record Invitation(String id, String address, boolean external, String team, Instant until, String by,
-      Instant at) {}
+  public record Invitation(String id, String address, boolean external, List<String> teams, Instant until, String by,
+      Instant at) {
+    public Invitation {
+      teams = List.copyOf(teams);
+    }
+
+    /** The single team understood by older readers. */
+    public String team() {
+      return teams.size() == 1 ? teams.getFirst() : null;
+    }
+
+    Invitation withTeams(List<String> changed) {
+      return new Invitation(id, address, external, changed, until, by, at);
+    }
+  }
 
   /**
    * What a member may do with shares (docs/teams.md §6): an {@code ADMIN} hosts for everything; a {@code HOST} for the
@@ -177,6 +191,7 @@ public final class OrgState {
 
   private final String id;
   private final String kind;
+  private final String creator;
   private final String name;
   private final boolean allowExternal;
   private final String admissionHosts;
@@ -214,6 +229,7 @@ public final class OrgState {
   private OrgState(Builder b, boolean view) {
     this.id = b.id;
     this.kind = b.kind;
+    this.creator = b.creator;
     this.name = b.name;
     this.allowExternal = b.allowExternal;
     this.admissionHosts = b.admissionHosts;
@@ -254,6 +270,34 @@ public final class OrgState {
 
   public boolean company() {
     return "company".equals(kind);
+  }
+
+  /** Immutable identity-provider account of the verified genesis signer, if this snapshot records it. */
+  public String creator() {
+    return creator;
+  }
+
+  /** Whether this is a current root device of the verified creator. A recovery key has no account. */
+  public boolean creatorDevice(String signerId) {
+    return belongsToCreator(creator, roots.get(signerId));
+  }
+
+  /** Whether already verified signatures over one root operation satisfy the current authorization rule. */
+  public boolean hasRootQuorum(OrgOperation.Op op, Collection<String> verifiedSignerIds) {
+    return hasRootQuorum(op, verifiedSignerIds, roots, k, company(), creator);
+  }
+
+  static boolean hasRootQuorum(OrgOperation.Op op, Collection<String> verifiedSignerIds, Map<String, Signer> roots,
+      int k, boolean company, String creator) {
+    if (!op.root()) return false;
+    Set<String> ids = new LinkedHashSet<>(verifiedSignerIds);
+    if (ids.size() != verifiedSignerIds.size() || ids.size() < k || !roots.keySet().containsAll(ids)) return false;
+    if (op == OrgOperation.Op.COMPANY_DELETE && !company) return false;
+    return !company || op == OrgOperation.Op.ROOT_CHANGE || ids.stream().anyMatch(id -> belongsToCreator(creator, roots.get(id)));
+  }
+
+  private static boolean belongsToCreator(String creator, Signer root) {
+    return creator != null && root != null && !root.recovery() && creator.equals(root.account().key());
   }
 
   public String name() {
@@ -558,6 +602,7 @@ public final class OrgState {
     ObjectNode o = TeamsJson.object();
     o.put("id", id);
     o.put("kind", kind);
+    if (creator != null) o.put("creator", creator);
     o.put("name", name);
     o.put("allowExternal", allowExternal);
     o.put("admissionHosts", admissionHosts);
@@ -626,6 +671,7 @@ public final class OrgState {
       e.put("address", x.address());
       e.put("external", x.external());
       e.put("team", x.team());
+      if (x.teams().size() > 1) x.teams().forEach(e.putArray("teams")::add);
       e.put("until", OrgEntry.formatTime(x.until()));
       e.put("by", x.by());
       e.put("at", OrgEntry.formatTime(x.at()));
@@ -715,8 +761,13 @@ public final class OrgState {
                 : time(h, "acceptedAt")));
       }
       for (JsonNode i : array(o, "invitations")) {
+        String legacy = optionalText(i, "team");
+        List<String> selected = i.has("teams") ? OrgOperation.invitationTeams((ObjectNode) i)
+            : legacy == null ? List.of() : List.of(legacy);
+        // Older snapshots kept a pending invitation's single team after that team was deleted.
+        var current = selected.stream().filter(b.teams::containsKey).toList();
         b.invitations.put(text(i, "id"), new Invitation(text(i, "id"), text(i, "address"), flag(i, "external"),
-            optionalText(i, "team"), time(i, "until"), text(i, "by"), time(i, "at")));
+            current, time(i, "until"), text(i, "by"), time(i, "at")));
       }
       positions(object(o, "applied"), b.applied);
       positions(object(o, "taken"), b.taken);
@@ -733,6 +784,13 @@ public final class OrgState {
       b.head = text(o, "head");
       b.headAt = time(o, "headAt");
       b.genesis = text(o, "genesis");
+      b.creator = optionalText(o, "creator");
+      if (b.creator == null) {
+        // Earlier authenticated snapshots retained the genesis admission until the creator left.
+        // If it is gone, a full replay can recover the identity. A new admin cannot replace it.
+        b.creator = b.members.values().stream().filter(m -> "create".equals(m.how()))
+            .map(m -> m.account().key()).findFirst().orElse(null);
+      }
       b.createdAt = time(o, "createdAt");
       return b.build();
     } catch (ProtocolException e) {
@@ -824,6 +882,7 @@ public final class OrgState {
 
     String id;
     String kind;
+    String creator;
     String name;
     boolean allowExternal;
     String admissionHosts = "internal";
@@ -855,6 +914,7 @@ public final class OrgState {
     Builder(OrgState s) {
       id = s.id;
       kind = s.kind;
+      creator = s.creator;
       name = s.name;
       allowExternal = s.allowExternal;
       admissionHosts = s.admissionHosts;

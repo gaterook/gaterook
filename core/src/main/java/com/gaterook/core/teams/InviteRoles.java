@@ -4,11 +4,14 @@ import com.gaterook.core.teams.internal.InviteRoleStore;
 import com.gaterook.core.teams.internal.OrgLogs;
 import com.gaterook.core.teams.internal.TeamAccounts;
 import com.gaterook.core.teams.internal.TeamSessionChanged;
+import com.gaterook.teams.protocol.OrgOperation;
 import com.gaterook.teams.protocol.OrgState;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -119,6 +122,7 @@ public class InviteRoles {
     String device = deviceId();
     boolean signs = device != null && s.roots().containsKey(device);
     int given = 0;
+    Map<String, OrgOperation.Parsed> admissions = null;
     for (InviteRoleStore.Pending p : pending) {
       boolean open = s.invitations().containsKey(p.invite()) && p.until().isAfter(now);
       OrgState.Member m = s.members().values().stream().filter(x -> x.address().equals(p.address())).findFirst()
@@ -131,6 +135,27 @@ public class InviteRoles {
       if (m == null || open) {
         continue;
       }
+      if (!"invite".equals(m.how())) {
+        done.add(p.invite());
+        continue;
+      }
+      // One address can be invited again while this computer is offline. Only the original admission and
+      // the specific computer it named carry the pre-authorized role.
+      if (admissions == null) {
+        admissions = new HashMap<>();
+        for (var entry : logs.entries(org)) {
+          var operation = OrgOperation.parse(entry.op().getFirst()).op();
+          if (operation.op() == OrgOperation.Op.MEMBER_ADD) admissions.put(operation.id(), operation);
+        }
+      }
+      var admission = admissions.get(m.by());
+      if (admission == null) continue;
+      if (!p.invite().equals(admission.text("invite"))
+          || !m.device().equals(admission.get("device").path("id").asString())
+          || p.team() != null && s.teamRole(p.team(), m.account().key()) == null) {
+        done.add(p.invite());
+        continue;
+      }
       String key = m.account().key();
       if ("admin".equals(p.role()) ? s.admin(key) : holds(s, key, p.team())) {
         done.add(p.invite());
@@ -139,9 +164,9 @@ public class InviteRoles {
       try {
         String member = Organizations.memberId(key);
         if ("admin".equals(p.role())) {
-          orgs.setRole(org, member, "admin");
+          orgs.setRole(org, member, "admin", s.head());
         } else {
-          proxies.designate(org, member, List.of("relay", "serve"), p.team(), null, m.device());
+          proxies.designate(org, member, List.of("relay", "serve"), p.team(), null, m.device(), s.head());
         }
         log.info("{} joined {} and was given the {} role their invitation named", p.address(), org, p.role());
         done.add(p.invite());

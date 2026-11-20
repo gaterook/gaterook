@@ -194,6 +194,9 @@ export interface OrgChange {
   readonly recovery?: boolean;
   readonly addresses?: readonly string[];
   readonly team?: string;
+  readonly teams?: readonly string[];
+  readonly invitation?: string;
+  readonly version?: string;
   readonly member?: string;
   readonly roles?: readonly string[];
   readonly device?: string;
@@ -212,10 +215,11 @@ export interface PolicySettings {
 
 /** A team action as the core takes it (`TeamActions.Action`): ids and settings, never words of the page's own. */
 export interface TeamAction {
-  readonly kind: 'approve-request' | 'open-window' | 'resume-share' | 'share-settings' | 'share-new-tools' | 'share-participant'
+  readonly kind: 'approve-request' | 'open-window' | 'resume-share' | 'share-settings' | 'share-new-tools' | 'share-participant' | 'share-audience'
     | 'org-share-participant' | 'share-role-approve' | 'share-create-hosts' | 'org-create' | 'org-admit' | 'org-host' | 'accept-host'
     | 'org-root' | 'org-recovery' | 'org-widen';
   readonly share?: string;
+  readonly audience?: { kind: 'organization' | 'teams' | 'people'; teams: string[]; addresses: string[] };
   readonly address?: string;
   readonly role?: 'host' | 'client';
   readonly revision?: number;
@@ -253,6 +257,17 @@ function addressList(raw: unknown): string[] | null {
     out.push(t);
   }
   return out;
+}
+
+function teamList(raw: unknown): string[] | null {
+  if (!Array.isArray(raw) || raw.length > 64) return null;
+  const teams = new Set<string>();
+  for (const value of raw) {
+    const id = teamId(value);
+    if (!id || teams.has(id)) return null;
+    teams.add(id);
+  }
+  return [...teams];
 }
 
 /** An optional member: absent stays absent, a wrong one refuses the action. */
@@ -405,10 +420,13 @@ export function teamAction(raw: unknown): TeamAction | null {
       }
       const addresses = addressList(c['addresses']);
       const team = optional(c['team'], teamId);
+      const teams = optional(c['teams'], teamList);
       // The role the invited take once they join, which the inviting computer gives then: a host or an admin.
       const role = optional(c['role'], (v) => (v === 'host' || v === 'admin' ? v : null));
-      if (c['what'] !== 'invite' || !addresses || team === null || role === null) return null;
-      return { kind: 'org-admit', org, change: { what: 'invite', addresses, ...(team ? { team } : {}), ...(role ? { role } : {}) } };
+      if (c['what'] !== 'invite' || !addresses || team === null || teams === null || role === null || (team && teams)
+        || (role === 'host' && teams && teams.length > 1)) return null;
+      return { kind: 'org-admit', org, change: { what: 'invite', addresses, ...(team ? { team } : {}),
+        ...(teams ? { teams } : {}), ...(role ? { role } : {}) } };
     }
     case 'org-host': {
       const org = orgId(r['org']);
@@ -480,6 +498,13 @@ export function teamAction(raw: unknown): TeamAction | null {
           if (!team || !member || role === null) return null;
           return { kind: 'org-widen', org, change: { what: 'team', team, member, ...(role ? { role } : {}) } };
         }
+        case 'invite-teams': {
+          const invitation = digestId(c['invitation']);
+          const teams = teamList(c['teams']);
+          const version = c['version'];
+          if (!invitation || !teams || typeof version !== 'string' || !/^[1-9][0-9]{0,18}$/.test(version)) return null;
+          return { kind: 'org-widen', org, change: { what: 'invite-teams', invitation, teams, version } };
+        }
         case 'policy': {
           const team = optional(c['team'], teamId);
           const policy = policyOf(c['policy']);
@@ -495,6 +520,25 @@ export function teamAction(raw: unknown): TeamAction | null {
       const request = r['request'];
       return org && typeof request === 'string' && /^[A-Za-z0-9_-]{22}$/.test(request)
         ? { kind: 'share-role-approve', org, request } : null;
+    }
+    case 'share-audience': {
+      const share = shareId(r['share']);
+      const revision = r['revision'];
+      const audience = record(r['audience']);
+      const kind = audience?.['kind'];
+      const teams = teamList(audience?.['teams']);
+      const rawAddresses = audience?.['addresses'];
+      if (!share || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1
+        || !teams || teams.length > 51 || !Array.isArray(rawAddresses) || rawAddresses.length > 51) return null;
+      const addresses: string[] = [];
+      for (const raw of rawAddresses) {
+        const address = addressList([raw])?.[0]?.toLowerCase();
+        if (!address || addresses.includes(address)) return null;
+        addresses.push(address);
+      }
+      if (!(kind === 'organization' && !teams.length && !addresses.length
+        || kind === 'teams' && teams.length && !addresses.length || kind === 'people' && !teams.length && addresses.length)) return null;
+      return { kind: 'share-audience', share, revision, audience: { kind, teams, addresses } };
     }
     case 'org-share-participant':
     case 'share-participant': {
@@ -547,7 +591,7 @@ export function promptText(raw: unknown): string | null {
  * what happens. Resolves `'cancelled'` when the person said no in the prompt, and nothing ran.
  */
 export async function runTeamAction(core: CoreEndpoint | null, verify: UserVerification, raw: unknown,
-    timeoutMs = TEAM_ACTION_TIMEOUT_MS, reviewDetails?: (text: string) => Promise<boolean>): Promise<TeamActionOutcome> {
+    timeoutMs = TEAM_ACTION_TIMEOUT_MS, reviewDetails?: (text: string, kind: 'share-audience' | 'share-create-hosts') => Promise<boolean>): Promise<TeamActionOutcome> {
   const action = teamAction(raw);
   if (!action) throw new Error('Unknown action');
   if (!core) throw new Error('The core isn’t running. Wait for it to start, then try again.');
@@ -563,13 +607,14 @@ export async function runTeamAction(core: CoreEndpoint | null, verify: UserVerif
   if (!text || typeof confirmed !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(confirmed)) {
     throw new Error('GateRook couldn’t describe this action.');
   }
-  if (described?.detail != null) {
-    const detail = described.detail;
-    if (action.kind !== 'share-create-hosts' || typeof detail !== 'string' || detail.length > 1024 * 1024
+  if (described?.detail != null || action.kind === 'share-audience') {
+    const detail = described?.detail;
+    if ((action.kind !== 'share-create-hosts' && action.kind !== 'share-audience') || typeof detail !== 'string'
+        || !detail.trim() || detail.length > 1024 * 1024
         || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(detail) || !reviewDetails) {
-      throw new Error('GateRook could not display the services and hosts for this share.');
+      throw new Error('GateRook could not display the access change for this share.');
     }
-    if (!(await reviewDetails(detail))) return 'cancelled';
+    if (!(await reviewDetails(detail, action.kind))) return 'cancelled';
   }
   if (described?.comparison != null) {
     const comparison = promptText(described.comparison);

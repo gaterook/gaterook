@@ -1,4 +1,4 @@
-import { Org, OrgProxy, ShareAudience, ShareParticipant } from '../../core/api/teams.api';
+import { intendedTeamIds, Org, OrgProxy, ShareAudience, ShareParticipant } from '../../core/api/teams.api';
 
 export interface AudiencePerson {
   readonly address: string;
@@ -34,7 +34,7 @@ export function audienceRoster(org: Org | null, creator: string | null, proxies:
     const existing = people.get(address);
     if (existing && !existing.pending) continue;
     const teams = new Set(existing?.teams);
-    if (invitation.team) teams.add(invitation.team);
+    for (const team of intendedTeamIds(invitation)) teams.add(team);
     people.set(address, { address, name: invitation.address, pending: true, self: false,
       host: invitation.role === 'host' || !!existing?.host, teams });
   }

@@ -40,7 +40,7 @@ public final class TeamServiceWords {
       Map.entry("session-expired", new Words("Signed out", "The sign-in to GateRook Teams ran out. Sign in again under "
           + "Teams.")),
       Map.entry("revalidation-required", new Words("Confirm the sign-in", "GateRook Teams wants this computer's "
-          + "sign-in confirmed again. Try again in a moment; if it keeps failing, sign in again under Teams.")),
+          + "sign-in confirmed again. Sign in again with the same account to continue sharing.")),
       // HTTP's own answers.
       Map.entry("forbidden", new Words("Not allowed", "GateRook Teams doesn't let you do this.")),
       Map.entry("not-found", new Words("Not found", "GateRook's team service doesn't know this any more: it may have "

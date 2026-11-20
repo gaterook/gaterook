@@ -165,6 +165,55 @@ class OrganizationsIT {
   }
 
   @Test
+  void aConfirmedChangePreservesTheInvitationAndAdmitsToItsCurrentTeams() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore admin = world.start("invite-teams-admin");
+        TestCore joiner = world.start("invite-teams-person")) {
+      world.joinOnSignIn = false;
+      world.signIn(admin, "alice");
+      var orgs = admin.bean(Organizations.class);
+      var actions = admin.bean(TeamActions.class);
+      String org = orgs.create("Acme", "company", false).org().id();
+      String platform = orgs.createTeam(org, "Platform").id();
+      String data = orgs.createTeam(org, "Data").id();
+      String labs = orgs.createTeam(org, "Labs").id();
+      var initial = inviteTeamAction("org-admit", org, "invite", List.of("bob@acme.test"), null, List.of(platform, data), null);
+      var initialPrompt = actions.describe(initial);
+      assertThat(initialPrompt.text()).contains("Platform", "Data", "bob@acme.test");
+      actions.run(initial, initialPrompt.confirmed());
+      var listing = orgs.get(org);
+      assertThat(listing.multiTeamInvitations()).isTrue();
+      var invite = listing.invitations().getFirst();
+      assertThat(invite.teams()).containsExactlyInAnyOrder(platform, data);
+      var edit = inviteTeamAction("org-widen", org, "invite-teams", null, invite.id(), List.of(labs, data), listing.version());
+      var prompt = actions.describe(edit);
+      assertThat(prompt.text()).contains("Labs", "Data", "bob@acme.test");
+      var different = inviteTeamAction("org-widen", org, "invite-teams", null, invite.id(), List.of(labs), listing.version());
+      assertThatThrownBy(() -> actions.run(different, prompt.confirmed())).isInstanceOf(ProblemException.class);
+      actions.run(edit, prompt.confirmed());
+      assertThatThrownBy(() -> actions.run(edit, prompt.confirmed())).isInstanceOf(ProblemException.class);
+      var amended = orgs.get(org).invitations().getFirst();
+      assertThat(amended.id()).isEqualTo(invite.id());
+      assertThat(amended.until()).isEqualTo(invite.until());
+      assertThat(amended.teams()).containsExactlyInAnyOrder(labs, data);
+      world.signIn(joiner, "bob");
+      var bobs = joiner.bean(Organizations.class);
+      bobs.accept(bobs.invitations().getFirst().id(), org, bobs.firstContact(org).genesis());
+      TestCore.await(() -> world.logs.state(org).member("test:bob"), "Bob's admission");
+      var state = world.logs.state(org);
+      assertThat(state.teamRole(data, "test:bob")).isEqualTo("member");
+      assertThat(state.teamRole(labs, "test:bob")).isEqualTo("member");
+      assertThat(state.teamRole(platform, "test:bob")).isNull();
+    }
+  }
+
+  private static TeamActions.Action inviteTeamAction(String kind, String org, String what, List<String> addresses,
+      String invitation, List<String> teams, String version) {
+    var change = new TeamActions.OrgChange(what, null, null, null, addresses, null, null, null, null,
+        null, null, null, null, null, null, invitation, teams, version);
+    return new TeamActions.Action(kind, null, null, org, null, null, null, null, null, change);
+  }
+
+  @Test
   void adminsAreTheRootSetAndChangesOfItWaitForEnoughOfThem() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore first = world.start("orgs-root-a");
         TestCore second = world.start("orgs-root-b")) {

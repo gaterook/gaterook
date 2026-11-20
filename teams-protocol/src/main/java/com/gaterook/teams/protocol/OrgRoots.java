@@ -87,16 +87,26 @@ public final class OrgRoots {
               + "twice");
         }
       }
-      if (op == null || op.op() != OrgOperation.Op.ROOT_CHANGE || !genesis.id().equals(op.org())
+      if (op == null || !op.op().root() || !genesis.id().equals(op.org())
           || !applied.add(op.id())) {
         throw new ProtocolException("malformed", "A root entry is no root.change of this organization");
       }
       if (by.size() < k) {
-        throw new ProtocolException("signer-not-allowed", "A root.change needs " + k + " root signers");
+        throw new ProtocolException("signer-not-allowed", "A root operation needs " + k + " root signers");
       }
       long at = entry.at().getEpochSecond();
       if (at < op.iat() - OrgLog.CLOCK_SKEW.toSeconds() || at > op.exp() || op.base() > entry.seq() - 1) {
         throw new ProtocolException("expired", "A root entry was appended outside its operation's validity");
+      }
+      if (op.base() < seq) {
+        throw new ProtocolException("overtaken", "The root set changed after this operation was signed.");
+      }
+      if (op.op() != OrgOperation.Op.ROOT_CHANGE) {
+        if (!OrgState.hasRootQuorum(op.op(), by, signers, k, genesis.company(), genesis.creator())) {
+          throw new ProtocolException("signer-not-allowed", "These signatures do not authorize this deletion.");
+        }
+        // A first contact cannot join a deleted organization or use the last signers as current admins.
+        throw new ProtocolException("deleted", "This organization has been deleted.");
       }
       for (JsonNode id : op.get("remove")) {
         if (signers.remove(id.stringValue()) == null) {

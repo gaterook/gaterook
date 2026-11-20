@@ -342,7 +342,8 @@ final class FakeOrgLogs {
           : problem(404, "not-found", "Not found");
     }
     if (method.equals("GET") && (rest.equals("/log/root") || rest.startsWith("/log/root?"))) {
-      if (!member && !invited(o, account)) {
+      boolean formerMember = o.state.deleted() && o.atDeletion.contains(account) && !hiddenFrom.contains(account);
+      if (!member && !formerMember && !invited(o, account)) {
         return problem(404, "not-found", "Not found");
       }
       long after = rest.contains("after=") ? Long.parseLong(rest.substring(rest.indexOf("after=") + 6)) : -1;
@@ -821,7 +822,8 @@ final class FakeOrgLogs {
   }
 
   private MockResponse settle(Org o, String id, List<String> jws, String device) {
-    if (jws.size() < o.state.k()) {
+    var first = OrgOperation.parse(jws.getFirst());
+    if (!o.state.hasRootQuorum(first.op().op(), jws.stream().map(s -> OrgOperation.parse(s).signer()).toList())) {
       return null;
     }
     o.proposals.remove(id);

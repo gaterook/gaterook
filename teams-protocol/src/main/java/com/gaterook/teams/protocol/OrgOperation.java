@@ -45,6 +45,8 @@ public final class OrgOperation {
   /** The most sources a company binds. */
   public static final int MAX_SOURCES = 16;
 
+  public static final int MAX_INVITATION_TEAMS = 64;
+
   /** How long an operation that one signer makes may wait to be appended. */
   public static final Duration TTL = Duration.ofDays(1);
 
@@ -74,10 +76,12 @@ public final class OrgOperation {
     ROOT_CHANGE("root.change", Set.of("add", "remove", "k")),
     ORG_UPDATE("org.update", Set.of("name", "allowExternal", "admission")),
     ORG_DELETE("org.delete", Set.of()),
+    COMPANY_DELETE("company.delete", Set.of()),
     SOURCE_ADD("source.add", Set.of("provider", "domain", "tenant")),
     SOURCE_REMOVE("source.remove", Set.of("provider", "domain", "tenant")),
     POLICY_SET("policy.set", Set.of("team", "policy", "version")),
-    MEMBER_INVITE("member.invite", Set.of("address", "external", "team", "until")),
+    MEMBER_INVITE("member.invite", Set.of("address", "external", "team", "teams", "until")),
+    MEMBER_INVITE_TEAMS("member.invite-teams", Set.of("invite", "teams")),
     MEMBER_UNINVITE("member.uninvite", Set.of("invite")),
     MEMBER_ADD("member.add", Set.of("account", "address", "external", "organization", "device", "certificate",
         "invite", "request", "offer")),
@@ -111,9 +115,9 @@ public final class OrgOperation {
       return fields;
     }
 
-    /** Whether the operation needs {@code k} root signers: {@code root.change} and {@code org.delete}. */
+    /** Whether the operation needs signatures from the current root set. */
     public boolean root() {
-      return this == ROOT_CHANGE || this == ORG_DELETE;
+      return this == ROOT_CHANGE || this == ORG_DELETE || this == COMPANY_DELETE;
     }
 
     /** How long after its {@code iat} the operation may be appended. */
@@ -384,7 +388,7 @@ public final class OrgOperation {
           }
         }
       }
-      case ORG_DELETE -> {
+      case ORG_DELETE, COMPANY_DELETE -> {
         // No fields.
       }
       case SOURCE_ADD, SOURCE_REMOVE -> {
@@ -414,7 +418,15 @@ public final class OrgOperation {
         if (p.has("team")) {
           TeamsJson.id(p, "team", "The operation");
         }
+        if (p.has("teams")) {
+          if (p.has("team")) throw new ProtocolException("malformed", "An invitation has one team list");
+          invitationTeams(p);
+        }
         until(p, iat, INVITATION_TTL);
+      }
+      case MEMBER_INVITE_TEAMS -> {
+        opId(p, "invite");
+        invitationTeams(p);
       }
       case MEMBER_UNINVITE -> opId(p, "invite");
       case MEMBER_ADD -> {
@@ -631,6 +643,17 @@ public final class OrgOperation {
     if (!ok) {
       throw new ProtocolException("malformed", "An organization is a Workspace domain or an Entra tenant");
     }
+  }
+
+  static java.util.List<String> invitationTeams(ObjectNode payload) {
+    if (!payload.has("teams") && payload.has("team")) return java.util.List.of(payload.get("team").stringValue());
+    var ids = new java.util.LinkedHashSet<String>();
+    for (var value : array(payload, "teams", 0, MAX_INVITATION_TEAMS)) {
+      if (!value.isString() || !TeamsJson.isId(value.stringValue()) || !ids.add(value.stringValue())) {
+        throw new ProtocolException("malformed", "An invitation requires distinct team identifiers");
+      }
+    }
+    return java.util.List.copyOf(ids);
   }
 
   private static void signers(ObjectNode p, String name, int min) {

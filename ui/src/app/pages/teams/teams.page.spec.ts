@@ -61,7 +61,7 @@ function status(signedIn = true): TeamsStatus {
 /** Acme's key as this computer verified it two minutes ago: one admin, who signs from this computer. */
 function key(over: Partial<OrgKey> = {}): OrgKey {
   return {
-    companyCode: '50750 14280 89027 83828 25284', threshold: 1, recovery: true,
+    companyCode: '50750 14280 89027 83828 25284', threshold: 1, recovery: true, creatorMember: me.id,
     admins: [{ device: MBP, member: me.id, address: me.email, thisComputer: true }],
     verifiedAt: '2026-10-22T12:28:00Z', problem: null, signsHere: true, namedHere: true, ...over,
   };
@@ -112,6 +112,14 @@ function rolesWorld(): void {
 
 function choose(root: HTMLElement, selector: string, value: string): void {
   const select = root.querySelector<HTMLSelectElement>(selector)!;
+  const picker = select.closest('gw-share-audience-select');
+  if (picker) {
+    select.click();
+    const option = Array.from(picker.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(o => o.dataset['value'] === value);
+    if (!option) throw new Error('No picker option ' + value);
+    option.click();
+    return;
+  }
   select.value = value;
   select.dispatchEvent(new Event('change'));
 }
@@ -124,6 +132,19 @@ function type(root: HTMLElement, selector: string, value: string): void {
 
 function submit(dialog: HTMLElement): void {
   dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+}
+
+async function reviewShare(dialog: HTMLElement): Promise<void> {
+  button(dialog, 'Continue').click();
+  await settle();
+}
+
+async function finishShare(dialog: HTMLElement): Promise<void> {
+  if (dialog.querySelector('#tm-share-desc')?.textContent?.includes('Step 1 of 2')) await reviewShare(dialog);
+  if (dialog.querySelector('#tm-share-desc')?.textContent?.includes('Step 2 of 2')) {
+    submit(dialog);
+    await settle();
+  }
 }
 
 function share(over: Partial<Share> = {}): Share {
@@ -210,7 +231,7 @@ let world: {
   /** The open organization's policy, and every policy the page set from its own route. */
   policy: OrgPolicy; policiesSet: OrgPolicy[];
 };
-let desktop: { teamActionResult?: (a: TeamAction) => Promise<TeamActionResult>; confirmsTeamActions: boolean; openTeamSignIn: (id: string) => Promise<void>;
+let desktop: { teamActionResult?: (a: TeamAction) => Promise<TeamActionResult>; confirmsTeamActions: boolean; shareAudienceChanges?: boolean; multiTeamInvitations?: boolean; openTeamSignIn: (id: string) => Promise<void>;
   onIncomingChanged: (cb: () => void) => () => void; incomingConnections: () => Promise<IncomingConnections | null>; allowIncomingConnections: () => Promise<IncomingAnswer> };
 /** What the desktop answers once the person saw its prompt: the action ran (with the core's answer), or they said no. */
 let confirm: (a: TeamAction) => Promise<TeamActionResult>;
@@ -254,6 +275,8 @@ function configure(): void {
   ];
   desktop = {
     confirmsTeamActions: true,
+    multiTeamInvitations: true,
+    shareAudienceChanges: true,
     teamActionResult: (a) => (actions.push(a), confirm(a)),
     openTeamSignIn: (id) => (calls.push(`open ${id}`), Promise.resolve()),
     onIncomingChanged: () => () => {},
@@ -286,6 +309,9 @@ function configure(): void {
       return Promise.resolve();
     },
     history: () => Promise.resolve(world.history),
+    audit: () => Promise.resolve({ items: [], next: null }),
+    removeTeamMember: async () => {},
+    exportHistory: async () => ({ rows: 0, content: null }),
     proposals: () => Promise.resolve(world.proposals),
     withdrawProposal: (o, id) => {
       calls.push(`withdraw-proposal ${id}`);
@@ -432,7 +458,7 @@ async function settle(): Promise<void> {
   fixture.detectChanges();
 }
 
-async function render(scope?: { company: string; companyView: 'people' | 'shares' | 'detail' | 'settings' | 'logs'; shareId?: string; selected?: string; direction?: string }): Promise<HTMLElement> {
+async function render(scope?: { company: string; companyView: 'people' | 'members' | 'shares' | 'detail' | 'settings' | 'logs'; teamId?: string; view?: string; shareId?: string; selected?: string; direction?: string }): Promise<HTMLElement> {
   fixture = TestBed.createComponent(TeamsPage);
   if (scope) for (const [key, value] of Object.entries(scope)) fixture.componentRef.setInput(key, value);
   document.body.appendChild(fixture.nativeElement);
@@ -630,10 +656,10 @@ describe('TeamsPage', () => {
     button(el, 'Share an endpoint').click();
     await settle();
     const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
-    const endpoint = dialog.querySelector<HTMLSelectElement>('#tm-share-endpoint')!;
-    endpoint.value = 'incident-prod';
-    endpoint.dispatchEvent(new Event('change'));
+    choose(dialog, '#tm-share-endpoint', 'incident-prod');
     await settle();
+    type(dialog, '#tm-share-people', sam.email);
+    await reviewShare(dialog);
     const they = dialog.querySelector<HTMLInputElement>('input[name="tm-share-approvals"][value="recipient"]')!;
     expect(they.disabled).toBe(true);
     expect(dialog.querySelector('#tm-appr-rec-d')?.textContent).toContain('Production endpoints always require the host');
@@ -645,11 +671,8 @@ describe('TeamsPage', () => {
     button(el, 'Share an endpoint').click();
     await settle();
     const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
-    const endpoint = dialog.querySelector<HTMLSelectElement>('#tm-share-endpoint')!;
-    endpoint.value = 'dev';
-    endpoint.dispatchEvent(new Event('change'));
+    choose(dialog, '#tm-share-endpoint', 'dev');
     await settle();
-    expect(dialog.textContent).toContain('1 of 2 tools');
     const people = dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!;
     people.value = 'sam@acme.example, jonas@partner.example';
     people.dispatchEvent(new Event('input'));
@@ -659,8 +682,7 @@ describe('TeamsPage', () => {
     const outside = dialog.querySelector<HTMLInputElement>('#tm-share-outside')!;
     expect(outside.checked).toBe(true);
     expect(dialog.querySelector('#tm-share-outside-hint')?.textContent).toContain('jonas@partner.example looks outside your work domain');
-    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
+    await finishShare(dialog);
     expect(created).toHaveLength(1);
     expect(created[0]).toMatchObject({
       endpoint: 'dev', org: ACME, team: null, title: 'dev', mode: 'remote', access: 'anytime', updates: 'auto', approvals: 'host',
@@ -685,9 +707,7 @@ describe('TeamsPage', () => {
     button(el, 'Share an endpoint').click();
     await settle();
     const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
-    const endpoint = dialog.querySelector<HTMLSelectElement>('#tm-share-endpoint')!;
-    endpoint.value = slug;
-    endpoint.dispatchEvent(new Event('change'));
+    choose(dialog, '#tm-share-endpoint', slug);
     const field = dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!;
     field.value = people;
     field.dispatchEvent(new Event('input'));
@@ -788,8 +808,7 @@ describe('TeamsPage', () => {
     // A colleague who signs in with another provider counts as outside: the person can let them in.
     outside.click();
     await settle();
-    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
+    await finishShare(dialog);
     expect(created[0].invitees).toEqual([{ address: 'sam@acme.example', external: true }, { address: 'priya@acme.example', external: true }]);
   });
 
@@ -800,14 +819,12 @@ describe('TeamsPage', () => {
     world.orgs = [org({ allowExternal: false, members: [person(me, 'admin'), person(sam), person(partner, 'member', { external: true })], memberCount: 3 })];
     const el = await render();
     const dialog = await sharing(el, 'dev', 'sam@acme.example, jonas@partner.example');
-    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
+    await finishShare(dialog);
     expect(created).toEqual([]);
     expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('Acme doesn’t allow people outside its domains');
     dialog.querySelector<HTMLInputElement>('#tm-share-outside')!.click();
     await settle();
-    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
+    await finishShare(dialog);
     expect(created[0].invitees).toEqual([{ address: 'sam@acme.example', external: false }, { address: 'jonas@partner.example', external: false }]);
   });
 
@@ -830,8 +847,7 @@ describe('TeamsPage', () => {
       expect(created).toEqual([]);
       return Promise.resolve(DONE);
     };
-    submit(dialog);
-    await settle();
+    await finishShare(dialog);
     expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['jules@outside.example'] } }]);
     expect(created).toHaveLength(1);
     expect(created[0].invitees).toEqual([{ address: 'jules@outside.example', external: true }]);
@@ -855,8 +871,7 @@ describe('TeamsPage', () => {
     await settle();
     expect(flatText(dialog.querySelector('#tm-share-joining'))).toBe('dana@acme.example isn’t in Acme yet: sharing invites them to Acme as a host of Platform.');
     expect(dialog.querySelector('#tm-share-role-hint')?.textContent).toContain('asked to host Platform');
-    submit(dialog);
-    await settle();
+    await finishShare(dialog);
     expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['dana@acme.example'], team: PLATFORM, role: 'host' } }]);
     expect(created).toHaveLength(1);
   });
@@ -880,8 +895,7 @@ describe('TeamsPage', () => {
     await settle();
     // Sam is a member: only who Acme doesn't name yet is invited.
     expect(flatText(dialog.querySelector('#tm-share-joining'))).toBe('dana@acme.example and eve@acme.example aren’t in Acme yet: sharing invites them to Acme as clients, in its team Platform.');
-    submit(dialog);
-    await settle();
+    await finishShare(dialog);
     expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['dana@acme.example', 'eve@acme.example'], team: PLATFORM } }]);
     expect(created).toHaveLength(1);
     expect(created[0]).toMatchObject({ team: PLATFORM, invitees: [{ address: 'dana@acme.example' }, { address: 'sam@acme.example' }, { address: 'eve@acme.example' }] });
@@ -893,8 +907,7 @@ describe('TeamsPage', () => {
     const el = await render();
     const dialog = await sharing(el, 'dev', 'jules@outside.example');
     expect(dialog.querySelector('#tm-share-joining')).toBeNull();
-    submit(dialog);
-    await settle();
+    await finishShare(dialog);
     expect(actions).toEqual([]);
     expect(created).toHaveLength(1);
   });
@@ -904,11 +917,12 @@ describe('TeamsPage', () => {
     confirm = () => Promise.resolve({ done: false, answer: null });
     const el = await render();
     const dialog = await sharing(el, 'dev', 'jules@outside.example');
-    submit(dialog);
-    await settle();
+    await finishShare(dialog);
     expect(actions).toHaveLength(1);
     expect(created).toEqual([]);
     expect(dialog.open).toBe(true);
+    button(dialog, 'Back').click();
+    await settle();
     expect(dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value).toBe('jules@outside.example');
     expect(el.querySelector('[role="alert"]')).toBeNull();
     expect(toasts()).toEqual([]);
@@ -920,8 +934,7 @@ describe('TeamsPage', () => {
     const dialog = await sharing(el, 'dev', 'jules@outside.example');
     const api = TestBed.inject(TeamsApi);
     api.createShare = () => Promise.reject(new ApiError('conflict', 409, { title: 'Refused', detail: 'GateRook Teams refused the share.' }));
-    submit(dialog);
-    await settle();
+    await finishShare(dialog);
     expect(actions).toHaveLength(1);
     expect(dialog.open).toBe(true);
     expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('jules@outside.example is invited to pbtest all the same. GateRook Teams refused the share.');
@@ -932,11 +945,11 @@ describe('TeamsPage', () => {
     desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false };
     const el = await render();
     const dialog = await sharing(el, 'dev', 'jules@outside.example');
-    const share = button(dialog, 'Share with');
-    expect(share.getAttribute('aria-disabled')).toBe('true');
+    await reviewShare(dialog);
+    const share = button(dialog, 'Share endpoint');
+    expect(share.disabled).toBe(true);
     expect(share.getAttribute('aria-describedby')).toBe('tm-desktop-only');
-    submit(dialog);
-    await settle();
+    await finishShare(dialog);
     expect(actions).toEqual([]);
     expect(created).toEqual([]);
   });
@@ -946,8 +959,7 @@ describe('TeamsPage', () => {
     const el = await render();
     const dialog = await sharing(el, 'dev', 'jules@outside.example');
     expect(dialog.querySelector('#tm-share-joining')).toBeNull();
-    submit(dialog);
-    await settle();
+    await finishShare(dialog);
     expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('jules@outside.example isn’t in Acme. An admin invites them under People.');
     expect(actions).toEqual([]);
     expect(created).toEqual([]);
@@ -961,15 +973,13 @@ describe('TeamsPage', () => {
     const el = await render();
     const dialog = await sharing(el, 'dev', 'dana@acme.example');
     expect(flatText(dialog.querySelector('#tm-share-joining'))).toBe('dana@acme.example isn’t in Acme yet: approving their request makes them a member of Acme.');
-    submit(dialog);
-    await settle();
+    await finishShare(dialog);
     expect(actions).toEqual([]);
     expect(created).toHaveLength(1);
     // Somebody outside the company's domains is an admin's to invite, whatever hosts may do.
     created.length = 0;
     const again = await sharing(el, 'dev', 'dana@acme.example, jules@outside.example');
-    submit(again);
-    await settle();
+    await finishShare(again);
     expect(again.querySelector('#tm-share-people-err')?.textContent).toContain('jules@outside.example isn’t in Acme. An admin invites them under People.');
     expect(created).toEqual([]);
   });
@@ -978,8 +988,7 @@ describe('TeamsPage', () => {
     world.orgs = [org({ key: key({ signsHere: false }) })];
     const el = await render();
     const dialog = await sharing(el, 'dev', 'dana@acme.example');
-    submit(dialog);
-    await settle();
+    await finishShare(dialog);
     expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('dana@acme.example isn’t in Acme. Invite them under People, on the computer you administer Acme from.');
     expect(actions).toEqual([]);
   });
@@ -991,8 +1000,7 @@ describe('TeamsPage', () => {
     // Outsiders may accept by default here; with that off, it is the invitation that Acme can't make.
     dialog.querySelector<HTMLInputElement>('#tm-share-outside')!.click();
     await settle();
-    submit(dialog);
-    await settle();
+    await finishShare(dialog);
     expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('jonas@partner.example is outside Acme’s domains, and Acme doesn’t allow external members. Turn on Allow external members under People first.');
     expect(actions).toEqual([]);
     expect(created).toEqual([]);
@@ -1000,8 +1008,7 @@ describe('TeamsPage', () => {
     world.orgs = [org({ memberCount: 4 })];
     const el2 = await render();
     const crowded = await sharing(el2, 'dev', 'dana@acme.example, eve@acme.example');
-    submit(crowded);
-    await settle();
+    await finishShare(crowded);
     expect(crowded.querySelector('#tm-share-people-err')?.textContent).toContain('Acme has room for 1 more member, counting the invitations that wait: sharing would invite 2.');
     expect(actions).toEqual([]);
   });
@@ -1054,22 +1061,18 @@ describe('TeamsPage', () => {
     expect(outside.checked).toBe(true);
     expect(outside.disabled).toBe(true);
     expect(dialog.querySelector('#tm-share-outside-hint')?.textContent).toContain('personal account');
-    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
+    await finishShare(dialog);
     expect(created[0].invitees).toEqual([{ address: 'sam@gmail.com', external: true }]);
 
     created.length = 0;
-    const endpoint = dialog.querySelector<HTMLSelectElement>('#tm-share-endpoint')!;
     button(el, 'Share an endpoint').click();
     await settle();
-    endpoint.value = 'incident-prod';
-    endpoint.dispatchEvent(new Event('change'));
+    choose(dialog, '#tm-share-endpoint', 'incident-prod');
     const field = dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!;
     field.value = 'sam@gmail.com';
     field.dispatchEvent(new Event('input'));
     await settle();
-    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
+    await finishShare(dialog);
     expect(created).toEqual([]);
     expect(dialog.querySelector('#tm-share-endpoint-err')?.textContent).toContain('personal account');
     expect(dialog.querySelector('#tm-share-outside')).toBeNull();
@@ -1081,8 +1084,7 @@ describe('TeamsPage', () => {
     expect(dialog.querySelector('#tm-share-outside')).toBeNull();
     expect(dialog.textContent).toContain('Production stays inside your organization.');
     expect(dialog.textContent).toContain('priya@acme-labs.example may not be.');
-    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
+    await finishShare(dialog);
     expect(created[0].invitees).toEqual([{ address: 'sam@acme.example', external: false }, { address: 'priya@acme-labs.example', external: false }]);
   });
 
@@ -1091,21 +1093,17 @@ describe('TeamsPage', () => {
     button(el, 'Share an endpoint').click();
     await settle();
     const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
-    const endpoint = dialog.querySelector<HTMLSelectElement>('#tm-share-endpoint')!;
-    endpoint.value = 'dev';
-    endpoint.dispatchEvent(new Event('change'));
+    choose(dialog, '#tm-share-endpoint', 'dev');
     await settle();
+    type(dialog, '#tm-share-people', sam.email);
+    await reviewShare(dialog);
     dialog.querySelector<HTMLInputElement>('input[name="tm-share-preset"][value="all"]')!.click();
     dialog.querySelector<HTMLInputElement>('input[name="tm-share-approvals"][value="recipient"]')!.click();
     await settle();
     expect(dialog.textContent).toContain('You won\'t be asked.');
     expect(dialog.textContent).toContain('including 1 that can change data');
-    expect(dialog.querySelector('#tm-preset-all-d')?.textContent).toContain('Every enabled tool. Recipients approve calls that need review.');
-    const people = dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!;
-    people.value = 'sam@acme.example';
-    people.dispatchEvent(new Event('input'));
-    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
+    expect(dialog.querySelector('#tm-share-tools-note')?.textContent).toContain('2 of 2 tools');
+    await finishShare(dialog);
     expect(created[0]).toMatchObject({
       approvals: 'recipient',
       tools: [{ connection: 'dev-db', tool: 'sql_query', ceiling: 'READ_ONLY' }, { connection: 'dev-db', tool: 'sql_execute', ceiling: 'APPROVAL' }],
@@ -1117,12 +1115,9 @@ describe('TeamsPage', () => {
     button(el, 'Share an endpoint').click();
     await settle();
     const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
-    const endpoint = dialog.querySelector<HTMLSelectElement>('#tm-share-endpoint')!;
-    endpoint.value = 'dev';
-    endpoint.dispatchEvent(new Event('change'));
+    choose(dialog, '#tm-share-endpoint', 'dev');
     await settle();
-    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
+    await finishShare(dialog);
     expect(created).toEqual([]);
     expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('Enter at least one email address.');
   });
@@ -1136,11 +1131,12 @@ describe('TeamsPage', () => {
     ] }];
     const el = await render();
     const dialog = await sharing(el, 'dev', 'sam@acme.example');
+    await reviewShare(dialog);
     expect(dialog.querySelector('#tm-share-tools-note')?.textContent).toContain('3 of 3 tools, 2 of them can change data');
-    expect(dialog.querySelector('#tm-preset-read-d')?.textContent).toContain('Its Read only tools. Changes wait for you.');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="tm-share-approvals"][value="host"]')!.checked).toBe(true);
     dialog.querySelector<HTMLInputElement>('input[name="tm-share-approvals"][value="recipient"]')!.click();
     await settle();
-    expect(dialog.querySelector('#tm-preset-read-d')?.textContent).toContain('Shares tools set to Read only on this endpoint.');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="tm-share-preset"][value="read"]')!.checked).toBe(true);
     expect(dialog.textContent).toContain('including 2 that can change data');
     expect(dialog.querySelector('#tm-share-auto-hint')?.textContent).toContain('run as they are called');
   });
@@ -1183,6 +1179,63 @@ describe('TeamsPage', () => {
     expect(el.querySelector('#tm-share-0-title')).toBeNull();
     expect(el.querySelector('#tm-signin-title')?.textContent).toContain('Sign in again to keep sharing');
     expect(button(el, 'Sign in again as alex@acme.example')).toBeTruthy();
+  });
+
+  it('recovers refused company reads with the same account and keeps independently available data', async () => {
+    const api = TestBed.inject(TeamsApi);
+    const problem = { type: 'urn:gaterook:teams:revalidation-required', title: 'Sign-in required', detail: 'Verify the current account.' };
+    const refusal = new ApiError('conflict', 409, problem, problem);
+    const organizations = vi.spyOn(api, 'orgs').mockRejectedValue(refusal);
+    const devices = vi.spyOn(api, 'devices').mockRejectedValue(refusal);
+    world.inbox = inbox({ complete: false });
+    const el = await render();
+    expect(el.textContent).not.toContain("That didn't work");
+    expect(el.textContent).toContain('More may be waiting.');
+    expect(el.querySelector('#tm-share-0-title')?.textContent).toContain('Dev databases');
+    const signIn = button(el, 'Sign in again');
+    expect(signIn.closest('[role="status"]')?.textContent).toContain(me.email);
+    signIn.click();
+    await settle();
+    expect(calls).toContain('sign-in google same');
+    const flow = 'tsi_abc123def456';
+    organizations.mockResolvedValue(world.orgs);
+    devices.mockResolvedValue(world.devices);
+    world.inbox = inbox();
+    world.flows[flow] = { id: flow, provider: 'google', state: 'signed-in', message: null, email: me.email };
+    events.emit('team.sign-in', { id: flow, state: 'signed-in' });
+    await settle();
+    expect(el.textContent).not.toContain('Sign in again to keep sharing');
+    expect(el.textContent).not.toContain('More may be waiting.');
+    expect(TestBed.inject(TeamsStore).companies()).toEqual([{ id: ACME, name: 'Acme' }]);
+    expect(el.querySelector('#tm-members-cap')).not.toBeNull();
+  });
+
+  it('refreshes the company page after silent identity verification without opening sign-in', async () => {
+    const api = TestBed.inject(TeamsApi);
+    const problem = { type: 'urn:gaterook:teams:revalidation-pending', title: 'Verifying sign-in' };
+    const orgs = vi.spyOn(api, 'orgs').mockRejectedValue(new ApiError('conflict', 409, problem, problem));
+    const el = await render();
+    expect(el.textContent).toContain('Verifying your sign-in with Google.');
+    expect(el.textContent).not.toContain("That didn't work");
+    expect(el.textContent).not.toContain('Sign in again to keep sharing');
+    orgs.mockResolvedValue(world.orgs);
+    const account = world.status.account!;
+    world.status = { ...world.status, account: { ...account, revalidateBy: new Date(Date.now() + 86400000).toISOString() } };
+    await TestBed.inject(TeamsStore).refresh();
+    await settle();
+    expect(el.textContent).not.toContain('Verifying your sign-in with Google.');
+    expect(el.querySelector('#tm-members-cap')).not.toBeNull();
+    expect(calls.some(call => call.startsWith('sign-in '))).toBe(false);
+  });
+
+  it('shows an independent read failure alongside the older core’s sign-in refusal', async () => {
+    const api = TestBed.inject(TeamsApi);
+    vi.spyOn(api, 'orgs').mockRejectedValue(new ApiError('conflict', 409, { title: 'Confirm the sign-in' }));
+    vi.spyOn(api, 'devices').mockRejectedValue(new Error('The device directory is unavailable.'));
+    const el = await render();
+    expect(el.textContent).toContain('The device directory is unavailable.');
+    expect(el.textContent).toContain('Sign in again to keep sharing');
+    expect(el.textContent).not.toContain('More may be waiting.');
   });
 
   it('a control shows what is, also after a change that was refused', async () => {
@@ -1385,9 +1438,7 @@ describe('what a teammate shares with the person', () => {
     expect(dialog.textContent).toContain('Choose the endpoint to add its tools to.');
     expect(calls).toEqual([]);
 
-    const endpoint = dialog.querySelector<HTMLSelectElement>('#tm-use-endpoint')!;
-    endpoint.value = 'dev';
-    endpoint.dispatchEvent(new Event('change'));
+    choose(dialog, '#tm-use-endpoint', 'dev');
     const prefix = dialog.querySelector<HTMLInputElement>('#tm-use-prefix')!;
     prefix.value = 'Stage';
     prefix.dispatchEvent(new Event('input'));
@@ -1513,6 +1564,32 @@ describe('share audience wizard', () => {
   const rows = (dlg: HTMLElement) => [...dlg.querySelectorAll<HTMLTableRowElement>('[aria-labelledby="tm-share-participants-title"] tbody tr')];
   const row = (dlg: HTMLElement, address: string) => rows(dlg).find((r) => r.textContent?.includes(address))!;
   const role = (dlg: HTMLElement, address: string, value: string) => row(dlg, address).querySelector<HTMLInputElement>('input[value="' + value + '"]')!;
+
+  it('uses the two-step audience wizard for an administrator of a group', async () => {
+    world.orgs = [org({ kind: 'group', name: 'Working group' })];
+    const dlg = await openWizard();
+    expect(dlg.querySelector('#tm-share-scope')?.textContent ?? dlg.querySelector('#tm-share-audience')?.textContent).toContain('Whole group');
+    await reviewShare(dlg);
+    expect(dlg.querySelector('#tm-share-desc')?.textContent).toContain('Step 2 of 2');
+    expect(dlg.querySelector('input[name="tm-share-preset"]')).not.toBeNull();
+  });
+
+  it('requires a new audience review if the administrator loses their role on the second step', async () => {
+    rolesWorld();
+    const dlg = await openWizard();
+    await reviewShare(dlg);
+    world.orgs = [{ ...world.orgs[0], version: '8', role: 'member', access: 'host', key: key({ signsHere: false }) }];
+    await (fixture.componentInstance as unknown as { load(): Promise<void> }).load();
+    await settle();
+    submit(dlg);
+    await settle();
+    expect(dlg.querySelector('#tm-share-desc')?.textContent).toContain('Step 1 of 2');
+    expect(dlg.querySelector('#tm-share-endpoint')?.getAttribute('role')).toBe('combobox');
+    expect(dlg.querySelector('#tm-share-audience')).toBeNull();
+    expect(dlg.textContent).toContain('Review the audience again');
+    expect(created).toEqual([]);
+    expect(actions).toEqual([]);
+  });
 
   it.each([false, true])('a sole source host explicitly chooses whether additional hosts may receive credentials (opted in: %s)', async allow => {
     rolesWorld();
@@ -1883,7 +1960,8 @@ describe('copies', () => {
     const el = await render();
     button(el, 'Share an endpoint').click();
     await settle();
-    expect(el.querySelector('#tm-share-desc')?.textContent).toBe('Teammates call its tools through this computer. Its credentials never leave it. They see what its tools return, not how its connections are set up.');
+    expect(el.querySelector('#tm-share-desc')?.textContent).toContain('Step 1 of 2');
+    expect(el.querySelector('#tm-share-privacy')?.textContent).toContain('credentials and connection settings stay on this computer');
   });
 
   it('the Share dialog offers an endpoint made after the page loaded', async () => {
@@ -1891,7 +1969,7 @@ describe('copies', () => {
     world.endpoints = [...world.endpoints, { slug: 'alice-inventory', env: 'dev' }];
     button(el, 'Share an endpoint').click();
     await settle();
-    const options = Array.from(el.querySelectorAll<HTMLOptionElement>('#tm-share-endpoint option')).map((o) => o.value);
+    const options = Array.from(el.querySelectorAll<HTMLElement>('#tm-share-endpoint-options [role="option"]')).map(o => o.dataset['value']);
     expect(options).toContain('alice-inventory');
   });
 
@@ -1928,7 +2006,7 @@ describe('copies', () => {
     choose(dialog, '#tm-share-endpoint', 'dev');
     choose(dialog, '#tm-share-team', PLATFORM);
     await settle();
-    expect(dialog.querySelector('#tm-share-desc')?.textContent).toBe('A sealed copy runs on each teammate\'s computer. They can\'t open its credentials or its connections\' settings; they see what its tools return.');
+    expect(dialog.querySelector('#tm-share-privacy')?.textContent).toContain('A sealed copy runs on the host’s computer.');
     expect(dialog.querySelector('#tm-share-files')?.textContent).toContain('shop-db is a file on this computer. The copy runs on Priya Nair\'s computer, where it would find nothing to open');
     world.connections = { dev: [{ name: 'shop-db', type: 'sqlite' }, { name: 'api', type: 'http' }] };
     choose(dialog, '#tm-share-endpoint', 'incident-prod');
@@ -1968,8 +2046,7 @@ describe('copies', () => {
     expect(dialog.textContent).toContain('The credentials go with the copy.');
     expect(dialog.querySelector('input[name="tm-share-mode"]')).toBeNull();
     expect(dialog.querySelector('#tm-share-ask')).toBeNull();
-    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
+    await finishShare(dialog);
     expect(created[0]).toMatchObject({ endpoint: 'dev', team: PLATFORM, mode: 'copy', access: 'anytime', invitees: [{ address: 'priya@acme.example' }] });
 
     // Production: through this computer, whoever hosts the team.
@@ -1981,6 +2058,7 @@ describe('copies', () => {
     await settle();
     expect(dialog.querySelector('#tm-share-route')?.textContent).toContain('Production is shared through this computer only');
     expect(dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!.value).toBe('priya@acme.example, jonas@acme.example');
+    await reviewShare(dialog);
     expect(dialog.textContent).toContain('Who approves their calls');
     expect(dialog.querySelector('#tm-appr-location')?.textContent).toContain('this computer hosts the endpoint and runs its tools');
   });
@@ -2008,15 +2086,13 @@ describe('copies', () => {
     people.value = 'priya@acme.example, jonas@acme.example';
     people.dispatchEvent(new Event('input'));
     await settle();
-    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
+    await finishShare(dialog);
     expect(created).toEqual([]);
     expect(dialog.textContent).toContain('The copy goes to Priya Nair only');
     choose(dialog, '#tm-share-team', '');
     await settle();
     expect(people.value).toBe('priya@acme.example, jonas@acme.example');
-    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
+    await finishShare(dialog);
     expect(created[0]).toMatchObject({ mode: 'remote', team: null });
   });
 
@@ -2070,8 +2146,7 @@ describe('copies', () => {
     people.value = 'sam@acme.example';
     people.dispatchEvent(new Event('input'));
     await settle();
-    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
+    await finishShare(dialog);
     expect(created).toEqual([]);
   });
 
@@ -2304,6 +2379,44 @@ describe('company workspace', () => {
     expect(el.querySelector('#people')).toBeNull();
   });
 
+  it('shows signing requirements on demand and reads each environment from the signed policy', async () => {
+    rolesWorld();
+    world.policy = { ...policy(), version: 3 };
+    const changedAt = '2026-10-22T12:00:00.000Z';
+    world.history = [{ seq: 4, at: changedAt, op: 'policy.set', signedBy: [priya.email], fields: { version: 3 } }];
+    const el = await render({ company: ACME, companyView: 'settings' });
+    const signers = el.querySelector<HTMLDetailsElement>('#tm-signatures')!;
+    expect(signers.open).toBe(false);
+    expect(signers.querySelector('summary')?.textContent).toContain('1 signature required');
+    signers.querySelector('summary')!.click();
+    expect(signers.open).toBe(true);
+    expect(signers.querySelector('#tm-key-need')).not.toBeNull();
+    const membership = el.querySelector<HTMLElement>('[aria-labelledby="tm-membership-title"]')!;
+    expect(membership.querySelector('dl')?.textContent).toContain('acme.example');
+    membership.querySelector<HTMLButtonElement>('[aria-label="Edit membership"]')!.click();
+    await settle();
+    expect(membership.querySelector('dialog[open] #tm-external')).not.toBeNull();
+    membership.querySelector<HTMLButtonElement>('dialog button[gwDialogClose]')!.click();
+    await settle();
+    const sessions = el.querySelector<HTMLDetailsElement>('#tm-session-rules')!;
+    expect(sessions.open).toBe(false);
+    sessions.querySelector('summary')!.click();
+    expect(sessions.textContent).toContain('60 calls per minute, 4 concurrent calls, 64 MiB per hour');
+    expect(sessions.textContent).toContain('Verify on a new device');
+    const table = el.querySelector<HTMLElement>('[aria-labelledby="tm-environments-title"] table')!;
+    const rows = Array.from(table.querySelectorAll('tbody tr')).map(r => Array.from(r.children).slice(0, 5).map(c => c.textContent?.trim()));
+    expect(rows).toEqual([
+      ['Development', 'Allowed', 'Allowed', 'Allowed', '365 days'],
+      ['Staging', 'Allowed', 'Allowed', 'Allowed', '365 days'],
+      ['Production', 'Allowed', 'Blocked', 'Blocked', '90 days'],
+    ]);
+    expect(el.querySelector('#tm-policy-origin')?.textContent).toContain('Last changed by Priya Nair');
+    expect(Date.parse(el.querySelector('#tm-policy-origin time')!.getAttribute('datetime')!)).toBe(Date.parse(changedAt));
+    table.querySelector<HTMLButtonElement>('[aria-label="Edit Staging rules"]')!.click();
+    await settle();
+    expect(document.activeElement?.id).toBe('tm-policy-remote-stage');
+  });
+
   it('keeps settings and history scoped to the company selected in the sidebar', async () => {
     rolesWorld();
     const el = await render({ company: ACME, companyView: 'settings' });
@@ -2318,6 +2431,219 @@ describe('company workspace', () => {
     await settle();
     expect(el.textContent).toContain('This company or group is unavailable');
     expect(el.querySelector('#history')).toBeNull();
+  });
+
+  it('opens a team by ID, searches joined and invited people, and sends changes only to that team', async () => {
+    rolesWorld();
+    const existing = world.orgs[0], t = existing.teams[0], other = 'tm_other';
+    world.orgs = [{ ...existing, teams: [t, { ...t, id: other, name: 'Data' }], invitations: [
+      { id: 'iv1', address: 'dana@acme.example', external: false, team: t.id, invitedBy: me.email, until: '2027-01-01T00:00:00Z' }
+    ] }];
+    const api = TestBed.inject(TeamsApi);
+    const remove = vi.spyOn(api, 'removeTeamMember').mockImplementation(async (org, team, member) => {
+      world.orgs = world.orgs.map(o => ({ ...o, teams: o.teams.map(x => x.id === team && o.id === org
+        ? { ...x, members: x.members.filter(m => m.person.id !== member) } : x) }));
+    });
+    const el = await render({ company: ACME, companyView: 'members', teamId: t.id });
+    expect(el.querySelector('h1')?.textContent).toBe(t.name);
+    const detail = el.querySelector<HTMLElement>('gw-company-team-members')!;
+    type(detail, 'input[type="search"]', 'Priya');
+    await settle();
+    expect(detail.querySelectorAll('tbody tr')).toHaveLength(1);
+    button(detail, 'Remove').click();
+    await settle();
+    expect(remove).toHaveBeenCalledWith(ACME, t.id, priya.id);
+    expect(detail.textContent).toContain('Data');
+    button(detail, 'Add').click();
+    await settle();
+    expect(actions.at(-1)).toMatchObject({ kind: 'org-widen', org: ACME, change: { what: 'team', team: t.id, member: priya.id } });
+    type(detail, 'input[type="search"]', 'dana@');
+    await settle();
+    expect(detail.textContent).toContain('Invited to this team');
+    type(detail, 'input[type="search"]', 'unmatched');
+    await settle();
+    expect(button(detail, 'Clear search')).toBeTruthy();
+    fixture.componentRef.setInput('teamId', 'missing');
+    await settle();
+    expect(detail.querySelector('a')?.getAttribute('href')).toContain('/companies/' + ACME + '/people');
+  });
+
+  it('invites to multiple teams and leaves a scoped host invitation available for a single team', async () => {
+    rolesWorld();
+    const o = world.orgs[0], t = o.teams[0], data = 'tm_data';
+    world.orgs = [{ ...o, multiTeamInvitations: true, teams: [t, { ...t, id: data, name: 'Data' }] }];
+    const el = await render({ company: ACME, companyView: 'people' });
+    button(el.querySelector('[aria-labelledby="tm-members-title"]') as HTMLElement, 'Invite people').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-invite')!;
+    type(dialog, '#tm-invite-people', 'dana@acme.example');
+    for (const input of dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) input.click();
+    await settle();
+    expect(dialog.querySelector<HTMLOptionElement>('option[value="host"]')!.disabled).toBe(true);
+    submit(dialog);
+    await settle();
+    expect(actions.at(-1)).toEqual({ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['dana@acme.example'], teams: [t.id, data] } });
+  });
+
+  it('uses a single team on an older desktop that would omit a list from the native confirmation', async () => {
+    rolesWorld();
+    world.orgs = [{ ...world.orgs[0], multiTeamInvitations: true }];
+    desktop.multiTeamInvitations = false;
+    const el = await render({ company: ACME, companyView: 'people' });
+    button(el.querySelector('[aria-labelledby="tm-members-title"]') as HTMLElement, 'Invite people').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-invite')!;
+    type(dialog, '#tm-invite-people', 'dana@acme.example');
+    choose(dialog, '#tm-invite-team', PLATFORM);
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(actions.at(-1)).toMatchObject({ change: { what: 'invite', team: PLATFORM } });
+  });
+
+  it('updates pending team assignments on both pages and keeps the company invitation if the last team is cleared', async () => {
+    rolesWorld();
+    const o = world.orgs[0], t = o.teams[0], data = 'tm_data';
+    const invitation = { id: 'invite-123', external: false, address: 'dana@acme.example', team: data, teams: [data], invitedBy: me.email, until: '2027-01-01T00:00:00Z' };
+    world.orgs = [{ ...o, multiTeamInvitations: true, invitations: [invitation], teams: [t, { ...t, id: data, name: 'Data' }] }];
+    confirm = async a => {
+      if (a.kind === 'org-widen' && a.change.what === 'invite-teams') {
+        const { teams, version } = a.change;
+        world.orgs = world.orgs.map(org => ({ ...org, version: String(Number(version) + 1), invitations: [{ ...invitation, teams }] }));
+      }
+      return DONE;
+    };
+    const el = await render({ company: ACME, companyView: 'members', teamId: t.id });
+    const detail = el.querySelector<HTMLElement>('gw-company-team-members')!;
+    type(detail, 'input[type="search"]', 'dana@');
+    await settle();
+    button(detail, 'Add').click();
+    await settle();
+    expect(actions.at(-1)).toEqual({ kind: 'org-widen', org: ACME, change: { what: 'invite-teams', invitation: invitation.id, teams: [data, t.id], version: '7' } });
+    expect(detail.textContent).toContain('Platform, Data');
+    expect(detail.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe('dana@');
+    button(detail, 'Remove').click();
+    await settle();
+    expect(actions.at(-1)).toMatchObject({ change: { teams: [data], version: '8' } });
+    fixture.componentRef.setInput('companyView', 'people');
+    await settle();
+    const pending = el.querySelector<HTMLElement>('[aria-labelledby="tm-invitations-title"]')!;
+    button(pending, 'Edit teams').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-invitation-teams')!;
+    dialog.querySelector<HTMLInputElement>('input:checked')!.click();
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(actions.at(-1)).toMatchObject({ change: { teams: [], version: '9' } });
+    expect(pending.textContent).toContain(invitation.address);
+    expect(pending.textContent).toContain('None');
+    expect(world.orgs[0].memberCount).toBe(o.memberCount);
+    expect(calls).toEqual([]);
+  });
+
+  it('requires a fresh review when a pending invitation changes while its team editor is open', async () => {
+    rolesWorld();
+    const o = world.orgs[0], t = o.teams[0];
+    const invitation = { id: 'invite-w', external: false, address: 'dana@acme.example', team: null, teams: [], invitedBy: me.email, until: '2027-01-01T00:00:00Z' };
+    world.orgs = [{ ...o, multiTeamInvitations: true, invitations: [invitation] }];
+    const el = await render({ company: ACME, companyView: 'people' });
+    button(el, 'Edit teams').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-invitation-teams')!;
+    dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+    world.orgs = [{ ...world.orgs[0], version: '8', invitations: [{ ...invitation, teams: [t.id] }] }];
+    await (fixture.componentInstance as unknown as { load(): Promise<void> }).load();
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('directory changed');
+    expect(actions).toEqual([]);
+  });
+
+  it('filters real paged company activity and exports the whole company history using the native chooser', async () => {
+    const api = TestBed.inject(TeamsApi);
+    const audit = vi.spyOn(api, 'audit').mockImplementation(async (org, after) => org === ACME ? {
+      items: [{ id: after || '1', type: after ? 'share.paused' : 'team.create', at: '2026-10-21T12:00:00.125Z',
+        actor: 'service-account', device: MBP, target: after ? SHARE : PLATFORM, team: null, data: after ? null : { seq: 1, op: 'signed-operation' } }],
+      next: after ? null : '2'
+    } : { items: [], next: null });
+    world.history = [{ seq: 1, at: '2026-10-21T12:00:00Z', op: 'team.create', operationId: 'signed-operation', signedBy: [me.email], fields: { name: 'Platform', team: PLATFORM } }];
+    const save = vi.fn().mockResolvedValue('picked-here');
+    Object.assign(desktop, { available: true, saveFile: save });
+    const exportHistory = vi.spyOn(api, 'exportHistory').mockResolvedValue({ rows: 1, content: null });
+    const el = await render({ company: ACME, companyView: 'logs' });
+    expect(audit).toHaveBeenCalledWith(ACME, '2');
+    const panel = el.querySelector<HTMLElement>('#activity-panel')!;
+    expect(panel.textContent).toContain(me.name + ' created the team Platform');
+    choose(panel, 'select', 'Endpoint sharing');
+    await settle();
+    expect(panel.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(panel.textContent).toContain('share paused');
+    expect(panel.textContent).toContain('Dev databases');
+    type(panel, 'input[type="search"]', 'unmatched');
+    await settle();
+    expect(button(panel, 'Clear filters')).toBeTruthy();
+    fixture.componentRef.setInput('view', 'history');
+    await settle();
+    expect(el.querySelector<HTMLElement>('#history')?.hidden).toBe(false);
+    button(el, 'Export').click();
+    await settle();
+    button(el, 'Download CSV').click();
+    await settle();
+    expect(save).toHaveBeenCalledWith('company-history-csv');
+    expect(exportHistory).toHaveBeenCalledWith(ACME, 'csv', 'picked-here');
+  });
+
+  it('keeps People revocation local to the endpoint and stages audience edits at its reviewed revision', async () => {
+    rolesWorld();
+    world.status = { ...world.status, participantRoles: true, shareAudienceChanges: true };
+    const audience = { kind: 'people' as const, addresses: [priya.email!, jonas.email!], teams: [] };
+    world.shares = [share({ id: SHARE, root: SHARE, team: null, audience, revision: 7,
+      participants: [{ address: me.email!, role: 'host' }, { address: priya.email!, role: 'client' }, { address: jonas.email!, role: 'client' }] })];
+    confirm = () => Promise.resolve({ done: false, answer: null });
+    const el = await render({ company: ACME, companyView: 'detail', shareId: SHARE });
+    const page = el.querySelector<HTMLElement>('gw-company-share-access')!;
+    const forJonas = () => Array.from(page.querySelectorAll<HTMLElement>('tbody tr')).find(row => row.textContent.includes(jonas.name!))!;
+    button(forJonas(), 'Revoke access').click();
+    await settle();
+    expect(actions.at(-1)).toEqual({ kind: 'share-audience', share: SHARE, revision: 7,
+      audience: { kind: 'people', teams: [], addresses: [priya.email] } });
+    expect(world.orgs[0].members.some(m => m.person.id === jonas.id)).toBe(true);
+    expect(forJonas().textContent).toContain('Revoke access');
+    const picker = page.querySelector<HTMLInputElement>('#access-audience-picker')!;
+    choose(page, '#access-audience-picker', jonas.email!);
+    await settle();
+    picker.value = 'unknown.person@acme.example';
+    picker.dispatchEvent(new Event('input'));
+    picker.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: page }));
+    await settle();
+    expect(button(page, 'Save changes').disabled).toBe(true);
+    expect(page.querySelector('#access-audience-search-hint')?.textContent).toContain('Choose a search result');
+    expect(picker.value).toBe('unknown.person@acme.example');
+    picker.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(picker.value).toBe('');
+    expect(button(page, 'Save changes').disabled).toBe(false);
+    picker.value = 'another search';
+    picker.dispatchEvent(new Event('input'));
+    await settle();
+    button(page, 'Cancel').click();
+    await settle();
+    expect(page.querySelector<HTMLInputElement>('#access-audience-picker')?.value).toBe('');
+    page.querySelector<HTMLInputElement>('[name="access-audience"][value="organization"]')!.click();
+    await settle();
+    expect(actions).toHaveLength(1);
+    button(page, 'Cancel').click();
+    await settle();
+    expect(page.querySelector<HTMLInputElement>('[name="access-audience"][value="people"]')?.checked).toBe(true);
+    page.querySelector<HTMLInputElement>('[name="access-audience"][value="organization"]')!.click();
+    await settle();
+    button(page, 'Save changes').click();
+    await settle();
+    expect(actions.at(-1)).toEqual({ kind: 'share-audience', share: SHARE, revision: 7,
+      audience: { kind: 'organization', teams: [], addresses: [] } });
   });
 
   it('restores the mapped endpoint from a deep link and remembers it when switching directions', async () => {
@@ -2803,7 +3129,7 @@ describe('organizations as signed histories', () => {
     expect(actions).toEqual([]);
   });
 
-  it('an invitation that waits is a row under Members: who invited, until when, the team, and Withdraw at once', async () => {
+  it('shows pending invitations separately from joined people and frees a seat on withdrawal', async () => {
     rolesWorld();
     world.orgs = [{ ...world.orgs[0], memberCount: 5, invitations: [
       { id: 'invite-op-1', address: 'dana@acme.example', external: false, team: PLATFORM, until: '2026-11-04T12:00:00Z', invitedBy: me.email },
@@ -2811,9 +3137,11 @@ describe('organizations as signed histories', () => {
     ] }];
     const el = await render();
     const members = el.querySelector('[aria-labelledby="tm-members-title"]') as HTMLElement;
-    const row = (address: string): HTMLElement => Array.from(members.querySelectorAll<HTMLElement>('tbody tr')).find((r) => r.textContent?.includes(address))!;
-    expect(flat(row('dana@acme.example'))).toContain(`dana@acme.example Invited By you · until ${shortDate('2026-11-04T12:00:00Z', NOW)} Platform Withdraw`);
-    expect(flat(row('eve@elsewhere.example'))).toContain('eve@elsewhere.example Invited External By Priya Nair · until');
+    const invitations = el.querySelector<HTMLElement>('[aria-labelledby="tm-invitations-title"]')!;
+    expect(members.textContent).not.toContain('dana@acme.example');
+    const row = (address: string): HTMLElement => Array.from(invitations.querySelectorAll<HTMLElement>('tbody tr')).find((r) => r.textContent?.includes(address))!;
+    expect(flat(row('dana@acme.example'))).toContain(`dana@acme.example By you · until ${shortDate('2026-11-04T12:00:00Z', NOW)} Platform Client Withdraw`);
+    expect(flat(row('eve@elsewhere.example'))).toContain('eve@elsewhere.example External By Priya Nair · until');
     expect(members.querySelector('#tm-members-limit')?.textContent).toContain('5 of 5, invitations included.');
     // An invitation holds a place: at the limit nobody else is invited, and the card says why.
     const invite = button(members, 'Invite people');
@@ -2887,13 +3215,14 @@ describe('organizations as signed histories', () => {
     expect(actions[1]).toEqual({ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['eve@acme.example'], role: 'admin' } });
   });
 
-  it('an invitation with a role says, under Members, what they join as', async () => {
+  it('shows the share role on a pending company invitation', async () => {
     world.orgs = [org({ memberCount: 2, invitations: [
       { id: 'invite-op-1', address: 'dana@acme.example', external: false, team: null, until: '2026-11-05T12:30:00Z', invitedBy: me.email, role: 'host' },
     ] })];
     const el = await render();
-    const row = Array.from(el.querySelectorAll('[aria-labelledby="tm-members-title"] tbody tr')).find((r) => r.textContent?.includes('dana@acme.example'))!;
-    expect(row.querySelector('td')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Joins as a host · By you · until Nov 5');
+    const row = Array.from(el.querySelectorAll('[aria-labelledby="tm-invitations-title"] tbody tr')).find((r) => r.textContent?.includes('dana@acme.example'))!;
+    expect(row.querySelectorAll('td')[1].textContent?.trim()).toBe('Host');
+    expect(row.querySelector('th')?.textContent).toContain('By you · until Nov 5');
   });
 
   it('saying no to the prompt leaves the invitation as it was typed', async () => {
@@ -3430,6 +3759,7 @@ describe('organizations as signed histories', () => {
     // A change of today says so in the sentence's own case.
     fixture.destroy();
     document.body.innerHTML = '';
+    world.policy = { ...world.policy, version: 4 };
     world.history = [{ seq: 5, at: '2026-10-22T11:58:00Z', op: 'policy.set', signedBy: [me.email], fields: { version: 4, policy: {} } }];
     el = await render();
     expect(flat(people(el).querySelector('[aria-labelledby="tm-policy-title"] .gw-text-caption'))).toBe('Changed today by Alex Morgan.');
@@ -4233,6 +4563,36 @@ describe('organizations as signed histories', () => {
     expect(el.querySelector<HTMLDialogElement>('#tm-recovery')!.open).toBe(false);
   });
 
+  it('opens the company-only creation flow from Enterprise overview and shows the recovery code once', async () => {
+    world.orgs = [];
+    const el = await render();
+    fixture.componentRef.setInput('overviewRoute', true);
+    await settle();
+    const create = button(el, 'Create company');
+    create.click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-org-new')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('h2')?.textContent).toBe('Create company');
+    expect(dialog.querySelector('input[name="tm-org-kind"]')).toBeNull();
+    expect(dialog.querySelector<HTMLInputElement>('#tm-org-name')?.placeholder).toBe('Company name');
+    expect(el.querySelector('[aria-label="How the example request travels"]')).not.toBeNull();
+    type(dialog, '#tm-org-name', 'Build team');
+    confirm = () => {
+      world.orgs = [org({ name: 'Build team' })];
+      return Promise.resolve({ done: true, answer: { org: { id: ACME }, recoveryCode: 'AAAAAAAA BBBBBBBB CCCCCCCC DDDDDDDD EEEEEEEE' } });
+    };
+    submit(dialog);
+    await settle();
+    expect(actions.at(-1)).toEqual({ kind: 'org-create', change: { name: 'Build team', orgKind: 'company', recovery: true } });
+    expect(el.querySelector<HTMLDialogElement>('#tm-recovery')!.open).toBe(true);
+    expect(el.querySelector('[aria-label="Your companies"]')?.textContent).toContain('Build team');
+    expect(el.querySelector('[aria-label="Your companies"]')?.textContent).not.toContain('AAAAAAAA');
+    el.querySelector<HTMLDialogElement>('#tm-recovery')!.close();
+    await settle();
+    expect(document.activeElement?.id).toBe('enterprise-company-' + ACME);
+  });
+
   it('deleting is a change to the admins: asked first, then confirmed in the desktop', async () => {
     confirm = () => {
       world.orgs = [];
@@ -4258,10 +4618,10 @@ describe('organizations as signed histories', () => {
     world.orgs = [twoNeeded()];
     confirm = () => Promise.resolve({ done: false, answer: null });
     const el = await render();
-    button(people(el), 'Delete Acme').click();
+    button(people(el), 'Propose to delete Acme').click();
     await settle();
     const dialog = el.querySelector<HTMLDialogElement>('#tm-confirm')!;
-    expect(dialog.textContent).toContain('Acme needs 2 of 2 admins for this: it becomes a proposal the other admins sign.');
+    expect(dialog.textContent).toContain('2 of 2 admins, including your signature as the company creator');
     button(dialog, 'Propose to delete Acme').click();
     await settle();
     expect(dialog.open).toBe(true);
@@ -4271,8 +4631,81 @@ describe('organizations as signed histories', () => {
     button(dialog, 'Propose to delete Acme').click();
     await settle();
     expect(dialog.open).toBe(false);
-    expect(toasts()).toEqual(['Your proposal waits for the other admins | Deleting Acme takes 2 of 2 admins. It waits under People, Company key, for up to 7 days.']);
+    expect(toasts()).toEqual(['Deletion requested | Waiting for the remaining admin signatures. See the request under Company key.']);
     expect(el.querySelector('#tm-members-cap')).not.toBeNull();
+  });
+
+  it('requires the creator even when the requesting admin independently meets the threshold', async () => {
+    const authority = { ...twoNeeded().key!, creatorMember: priya.id, threshold: 1 };
+    world.orgs = [org({ ...twoNeeded(), key: authority })];
+    world.proposals = [{ id: PROPOSAL_1, org: ACME, op: 'company.delete', payload: {}, signers: [MBP],
+      needed: 1, creatorSigned: false, state: 'open', expiresAt: null, signedHere: true }];
+    const el = await render();
+    const row = el.querySelector<HTMLElement>('[aria-labelledby="tm-key-proposals-cap"] tbody tr')!;
+    expect(flat(row)).toContain('Waiting for the company creator (Priya Nair) to sign.');
+    expect(button(row, 'Withdraw')).toBeTruthy();
+    button(people(el), 'Request deletion of Acme').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-confirm')!;
+    expect(dialog.textContent).toContain('the signature of the company creator (Priya Nair)');
+    button(dialog, 'Request deletion of Acme').click();
+    await settle();
+    expect(toasts()).toEqual(['Deletion requested | Waiting for the company creator (Priya Nair) to sign. See the request under Company key.']);
+  });
+
+  it('shows the creator the outstanding signature in the inbox and Company key at threshold one', async () => {
+    world.orgs = [org({ ...twoNeeded(), key: { ...twoNeeded().key!, threshold: 1 } })];
+    world.proposals = [{ id: PROPOSAL_1, org: ACME, op: 'company.delete', payload: {}, signers: [PRIYA_AIR],
+      needed: 1, creatorSigned: false, state: 'open', expiresAt: null, signedHere: false }];
+    world.inbox = inbox({ proposals: [{ id: PROPOSAL_1, org: ACME, op: 'company.delete', creatorSigned: false,
+      orgName: 'Acme', by: priya.email, words: 'delete Acme', expiresAt: null }], count: 1 });
+    confirm = () => { world.orgs = []; return Promise.resolve({ done: true, answer: { state: 'appended' } }); };
+    const el = await render();
+    const row = el.querySelector<HTMLElement>('[aria-labelledby="tm-key-proposals-cap"] tbody tr')!;
+    expect(flat(row)).toContain('Your signature as company creator is required.');
+    expect(flat(waiting(el))).toContain('Your signature as company creator is required.');
+    button(waiting(el), 'Sign').click();
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'sign', proposal: PROPOSAL_1 } }]);
+    expect(toasts()).toEqual(['You signed the deletion request | Acme is deleted.']);
+  });
+
+  it('prevents deleting or co-signing on a core without verified company creator information', async () => {
+    world.orgs = [org({ key: key({ creatorMember: undefined }) })];
+    world.proposals = [{ id: PROPOSAL_1, org: ACME, op: 'org.delete', payload: {}, signers: [PRIYA_AIR],
+      needed: 1, state: 'open', expiresAt: null, signedHere: false }];
+    world.inbox = inbox({ proposals: [{ id: PROPOSAL_1, org: ACME, orgName: 'Acme', by: priya.email, words: 'delete Acme', expiresAt: null }], count: 1 });
+    const el = await render();
+    const deletion = button(people(el), 'Request deletion of Acme');
+    expect(deletion.getAttribute('aria-disabled')).toEqual('true');
+    expect(el.querySelector('#' + deletion.getAttribute('aria-describedby'))?.textContent).toContain('identify the creator');
+    expect(waiting(el).querySelector('button')).toBeNull();
+    expect(el.querySelector('[aria-labelledby="tm-key-proposals-cap"] button')).toBeNull();
+    deletion.click();
+    await settle();
+    expect(el.querySelector<HTMLDialogElement>('#tm-confirm')?.open).toBe(false);
+  });
+
+  it('explains when the creator has no available admin computer', async () => {
+    world.orgs = [org({ ...twoNeeded(), key: key({ creatorMember: priya.id,
+      admins: [signer(me, MBP, true), { ...signer(priya, PRIYA_AIR), removed: true }] }) })];
+    const el = await render();
+    const request = button(people(el), 'Request deletion of Acme');
+    expect(request.getAttribute('aria-disabled')).toBe('true');
+    expect(el.querySelector('#tm-deletion-reason')?.textContent).toContain('creator needs an active admin computer');
+  });
+
+  it('keeps group deletion on its own admin threshold without a creator requirement', async () => {
+    world.orgs = [org({ kind: 'group', name: 'Group A', key: key({ creatorMember: null }) })];
+    const el = await render();
+    button(people(el), 'Delete Group A').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-confirm')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.textContent).not.toContain('creator');
+    button(dialog, 'Delete Group A').click();
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'delete' } }]);
   });
 
   it('in a browser, what the desktop confirms is unavailable where it would be asked, with the reason; what narrows stays', async () => {

@@ -842,8 +842,10 @@ export class Desktop {
     });
     handle(IPC.teamAction, (action) =>
       runTeamAction(this.supervisor.endpoint(), (reason) => this.verification.verify(reason), action, undefined,
-        async detail => {
-          const options = { type: 'question' as const, title: 'Share credentials with hosts', message: 'Review the services and hosts',
+        async (detail, kind) => {
+          const audience = kind === 'share-audience';
+          const options = { type: 'question' as const, title: audience ? 'Change endpoint access' : 'Share credentials with hosts',
+            message: audience ? 'Review the affected participants' : 'Review the services and hosts',
             detail, buttons: ['Cancel', 'Continue'], defaultId: 0, cancelId: 0 };
           const answer = this.window ? await dialog.showMessageBox(this.window.win, options) : await dialog.showMessageBox(options);
           return answer.response === 1;

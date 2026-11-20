@@ -98,7 +98,7 @@ public record Distribution(String root, Audience audience, List<Participant> par
       if (Addresses.same(member.address(), creatorAddress) || includes(member.address(), members.contains(key))) roster.put(member.address(), member.external());
     });
     state.invitations().values().stream().filter(i -> at.isBefore(i.until())).forEach(i -> {
-      if (includes(i.address(), i.team() != null && audience.teams().contains(i.team()))) roster.putIfAbsent(i.address(), i.external());
+      if (includes(i.address(), i.teams().stream().anyMatch(audience.teams()::contains))) roster.putIfAbsent(i.address(), i.external());
     });
     return roster;
   }

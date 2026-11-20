@@ -168,11 +168,18 @@ public class Proxies {
    * names it. {@code device}: the computer, or {@code null} for the one they were admitted from.
    */
   public void designate(String org, String member, List<String> roles, String team, Instant until, String device) {
+    designate(org, member, roles, team, until, device, null);
+  }
+
+  void designate(String org, String member, List<String> roles, String team, Instant until, String device, String expectedHead) {
     if (roles == null || roles.isEmpty() || !ROLES.containsAll(roles)) {
       throw ProblemException.unprocessable("Relay or serve", "A host serves what it is given, relays sessions, or "
           + "both.", "/roles");
     }
     OrgState s = state(org);
+    if (expectedHead != null && !expectedHead.equals(s.head())) {
+      throw ProblemException.conflict("Membership changed", "Read the current admission before assigning a host.");
+    }
     String key = orgs.memberKey(org, member);
     OrgState.Member m = s.members().get(key);
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
@@ -197,11 +204,11 @@ public class Proxies {
     roles.stream().distinct().sorted().forEach(r::add);
     f.put("until", ends.getEpochSecond());
     try {
-      logs.append(Teams.segment(org), Op.HOST_DESIGNATE, f);
+      logs.atHead(org, s.head(), () -> logs.append(Teams.segment(org), Op.HOST_DESIGNATE, f));
     } catch (TeamServiceClient.Failure failure) {
       // An organization whose policy allows no relays still has hosts: they serve without relaying.
       if ("policy-forbids".equals(failure.code()) && roles.contains("relay") && roles.contains("serve")) {
-        designate(org, member, List.of("serve"), team, until, device);
+        designate(org, member, List.of("serve"), team, until, device, expectedHead);
         return;
       }
       throw Teams.problem(failure);
