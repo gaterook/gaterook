@@ -630,7 +630,7 @@ public class ReceivedShares {
       sent(row.id(), TeamRequestEntity.FAILED, now);
       if (f.code().equals("host-required")) {
         throw ProblemException.conflict("Only a host receives a copy", "A copy goes only to a host of its team or "
-            + "organization. An admin can make you one under Teams, People; then accept it again.");
+            + "organization. Ask an admin to review your host role on the organization's Team page, then accept again.");
       }
       throw Teams.problem(f);
     } catch (RuntimeException e) {

@@ -394,7 +394,7 @@
                 <p class="gw-alert__title">{{ asks }} asks this computer to {{ roleWords(p.roles) }} for {{ p.orgName }}</p>
                 <p class="gw-alert__body">@if (p.admin) {{{ p.admin }} · }Teammates' encrypted sessions pass through this computer and its network when they can't reach each other. It can't read them.</p>
               }
-              <p class="gw-alert__body gw-text-caption">They chose this computer for it. Stop at any time under Account.</p>
+              <p class="gw-alert__body gw-text-caption">They chose this computer for it. You can end this role in Account and devices.</p>
             </div>
             <div class="gw-alert__actions">
               <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="canConfirm() && !prompting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="acceptHost(p)"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg>Accept<span class="gw-sr-only"> {{ p.roles.includes('serve') ? 'hosting' : 'relaying' }} for {{ p.teamName || p.orgName }}</span></button>
@@ -650,7 +650,7 @@
                       </div>
                     }
                     @if (grants.length === 0) {
-                      <p class="gw-text-small gw-fg-muted">Nobody has access yet. The people you invited ask from their GateRook, and their requests wait for you at the top of this page.</p>
+                      <p class="gw-text-small gw-fg-muted">Nobody has access yet. The people you invited ask from their GateRook. Review their requests in Enterprise › Overview.</p>
                     }
 
                     <!-- How the share runs: immediate settings, so switches. Turning one towards looser asks for a confirmation. -->
@@ -724,7 +724,7 @@
             <div class="gw-empty">
               <span class="gw-empty__icon"><svg lucideIcon="inbox" class="gw-icon gw-icon--lg"></svg></span>
               <h2 class="gw-empty__title" id="tm-received-none-title">Nothing shared with you yet</h2>
-              <p class="gw-empty__text">When a teammate shares an endpoint with {{ teams.account()?.email || 'your address' }}, the invitation appears at the top of this page. After you accept and they approve remote access, a shared endpoint appears in Overview. Its tools run on your teammate's computer.</p>
+              <p class="gw-empty__text">When a teammate shares an endpoint with {{ teams.account()?.email || 'your address' }}, the invitation appears in Enterprise › Overview. After you accept and they approve remote access, a shared endpoint appears in Overview. Its tools run on your teammate's computer.</p>
             </div>
           </section>
         }
@@ -1869,7 +1869,7 @@
           <p class="gw-field__hint" id="tm-share-people-hint">Choose members by name or enter work email addresses separated by commas or spaces. Each gets an email and asks from their own GateRook; you approve them one by one.</p>
         </div>
         <!-- Only members use a share (docs/teams.md §6): whom the organization doesn't name yet is invited to it on
-             Share, in the prompt of Invite people, and shows under People as Invited. -->
+             Share, in the prompt of Invite people, and appears in Team under Pending invitations. -->
         @if (shareJoinLine(); as line) {
           <div class="gw-alert gw-alert--info gw-alert--compact" id="tm-share-joining" role="status">
             <svg lucideIcon="user-plus" class="gw-icon gw-alert__icon"></svg>
@@ -2182,7 +2182,7 @@
 <!-- ═════════════════════════════ Invite people ═════════════════════════════
      Inviting is confirmed in the prompt: it is the admin's whole say about this person. When they accept, the
      GateRook of any admin that is online lets them in without asking again. Until then the invitation is a row
-     under Members. -->
+     under Pending invitations. -->
 <dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #inviteDialog="gwDialog" id="tm-invite" aria-labelledby="tm-invite-title" aria-describedby="tm-invite-desc">
   <form method="dialog" novalidate (submit)="invite($event)">
     @let wrong = inviteTried() ? inviteError() : null;
@@ -2566,7 +2566,7 @@
               <code class="gw-code" id="tm-join-code">{{ d.companyCode }}</code>
               <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [gwCopy]="d.companyCode" [attr.aria-label]="'Copy the ' + kindWord(d).toLowerCase() + ' code'" [attr.title]="'Copy the ' + kindWord(d).toLowerCase() + ' code'"><span class="gw-btn__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg></span><span class="gw-btn__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg></span></button>
             </div>
-            <p class="gw-field__hint" id="tm-join-code-hint">@if (c.mode === 'join') {If you didn't expect this invitation, ask one of the admins to read their {{ kindWord(d).toLowerCase() }} code to you.} @else {Ask one of the admins to read their {{ kindWord(d).toLowerCase() }} code to you, or look at it on another computer of yours.} They find it under People, {{ kindWord(d) }} key, and the digits must be the same.</p>
+            <p class="gw-field__hint" id="tm-join-code-hint">@if (c.mode === 'join') {If you didn't expect this invitation, ask one of the admins to read their {{ kindWord(d).toLowerCase() }} code to you.} @else {Ask one of the admins to read their {{ kindWord(d).toLowerCase() }} code to you, or look at it on another computer of yours.} Admins can find it in Company settings under {{ kindWord(d) }} key. Check that the digits match.</p>
           </div>
         } @else if (contactFailed(); as failed) {
           <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
@@ -2744,7 +2744,7 @@
             <svg lucideIcon="users" class="gw-icon gw-alert__icon"></svg>
             <div class="gw-alert__content">
               <p class="gw-alert__title">It works once the other admins signed.</p>
-              <p class="gw-alert__body">{{ r.name }} needs {{ needed }} for this, so it waits as your proposal under People, {{ kindWord(r) }} key. @if (r.replaces) {Until then the code in use works, and this one doesn't.} @else {Until then {{ r.name }} has no recovery code.}</p>
+              <p class="gw-alert__body">{{ r.name }} needs {{ needed }} for this, so other admins must sign your proposal in Company settings › Proposals. @if (r.replaces) {Until then the code in use works, and this one doesn't.} @else {Until then {{ r.name }} has no recovery code.}</p>
             </div>
           </div>
         } @else if (r.replaces) {

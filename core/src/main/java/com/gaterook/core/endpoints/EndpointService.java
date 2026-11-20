@@ -561,7 +561,7 @@ public class EndpointService {
     EndpointEntity found = require(slug);
     if (snapshots.uncached(found.getId()).filter(EndpointSnapshot::holdsCopies).isPresent()) {
       throw ProblemException.unprocessable("A teammate's copy", slug + " holds a copy a teammate shared with you. "
-          + "Remove the copy under Teams › Shared with me: its endpoint goes with it.", "/endpoint");
+          + "Remove the copy under Endpoint sharing › Shared with you: its endpoint goes with it.", "/endpoint");
     }
     return remove(slug, reason);
   }

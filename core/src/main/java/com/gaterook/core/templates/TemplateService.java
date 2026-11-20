@@ -460,7 +460,7 @@ public class TemplateService implements ConnectionRemovalParticipant {
           .isPresent() || holders != null && holders.orderedStream().anyMatch(h -> h.holder(on).isPresent()))) {
         // A template of a teammate's copy changed outside GateRook is never vouched for: it goes with the copy.
         throw ProblemException.conflict("A teammate's copy", "This template came with a copy a teammate shared "
-            + "with you and was changed outside GateRook. Remove the copy under Teams › Shared with me.");
+            + "with you and was changed outside GateRook. Remove the copy under Endpoint sharing › Shared with you.");
       }
       String runsOnName = null;
       if (t.getConnectionId() == null) {

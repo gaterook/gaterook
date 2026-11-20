@@ -104,7 +104,7 @@ class DeviceRemovalIT {
       admin.bean(OrgLogs.class).sync(world.org);
       bobNew.bean(OrgLogs.class).sync(world.org);
 
-      // Alice's People tab marks him, and Admin waits for another computer of his: an admin signs from it.
+      // Alice's Team page marks him, and Admin waits for another computer of his: an admin signs from it.
       assertThat(member(alices.get(world.org), bob).computerRemoved()).isTrue();
       assertThatThrownBy(() -> alices.setRole(world.org, bob, "admin")).isInstanceOf(ProblemException.class)
           .hasMessageContaining("Put another computer of theirs in its place first");
@@ -159,7 +159,8 @@ class DeviceRemovalIT {
 
       // The laptop doesn't follow Acme yet: the Team Service refuses, and names the organization.
       assertThatThrownBy(() -> laptop.bean(Teams.class).removeDevice(deskId)).isInstanceOf(ProblemException.class)
-          .hasMessageContaining("signs as an admin of Acme").hasMessageContaining("People › Company key");
+          .hasMessageContaining("signs as an admin of Acme").hasMessageContaining("Team page to check its code")
+          .hasMessageContaining("Account and devices");
 
       // Following it, the laptop says why and what to do first: another admin takes the desk out.
       laptop.bean(OrgLogs.class).follow(world.org, world.genesis());
@@ -167,7 +168,7 @@ class DeviceRemovalIT {
       assertThat(why.name()).isEqualTo("Acme");
       assertThat(why.fromHere()).isFalse();
       assertThat(why.words()).contains("“Desk” is one of the computers that sign for you as an admin of Acme")
-          .contains("Ask another admin of Acme to take it out of the admins");
+          .contains("Ask another admin of Acme to end your admin role under Team › Members");
       assertThatThrownBy(() -> laptop.bean(Teams.class).removeDevice(deskId)).isInstanceOf(ProblemException.class)
           .hasMessageContaining("Ask another admin of Acme");
       assertThat(world.removedDevices).isEmpty();

@@ -74,9 +74,9 @@ class TeamServiceWordsTest {
   void whoACompanyAdmitsIsSaidAsWhatItsAdminCanChange() {
     assertThat(TeamServiceWords.of(new TeamServiceClient.Failure(422, "not-admitted", TITLE, DETAIL)).detail())
         .isEqualTo("This address isn't of the company's domains or tenants. Invite it as someone outside the "
-            + "company, which an admin allows under Teams, People (Allow external members).");
+            + "company, which an admin allows under Company settings › Membership › Edit (Allow external members).");
     assertThat(TeamServiceWords.of(new TeamServiceClient.Failure(422, "not-admitted", TITLE,
         "The company doesn't admit external members")).detail()).isEqualTo("This company doesn't allow people "
-            + "outside its domains. An admin can turn on Allow external members under Teams, People.");
+            + "outside its domains. An admin can turn on Allow external members under Company settings › Membership › Edit.");
   }
 }

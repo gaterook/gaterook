@@ -240,7 +240,7 @@ public class ConnectionService {
   private void requireOwn(ConnectionConfigs.Stored s, String why) {
     if (TeamCopies.is(s.config()) || heldBy(s.id()).isPresent()) {
       throw ProblemException.unprocessable("A teammate's copy", s.name() + " came with a copy a teammate shared with "
-          + "you, and " + why + " Remove the copy under Teams › Shared with me to stop using it.", "/name");
+          + "you, and " + why + " Remove the copy under Endpoint sharing › Shared with you to stop using it.", "/name");
     }
   }
 
@@ -794,7 +794,7 @@ public class ConnectionService {
       Optional<String> held = heldBy(row.getId());
       if (held.isPresent() || TeamCopies.is(configs.stored(row).config().metadata())) {
         throw ProblemException.conflict("A teammate's copy", name + " came with a copy a teammate shared with you "
-            + "and was changed outside GateRook. Remove the copy under Teams › Shared with me.");
+            + "and was changed outside GateRook. Remove the copy under Endpoint sharing › Shared with you.");
       }
       ConnectorManifest manifest = usableType(row.getType());
       ObjectNode stored = rows.storedConfig(row);

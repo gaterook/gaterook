@@ -877,7 +877,7 @@ export class TeamsPage {
     const o = this.shareIn();
     // Nothing is shared in an organization whose history this computer didn't check, or no longer trusts.
     if (o && !o.followed) {
-      return { refused: true, text: `This computer hasn’t checked ${o.name} yet. Open it under People and compare its ${o.kind === 'company' ? 'company' : 'group'} code first.` };
+      return { refused: true, text: `This computer hasn’t checked ${o.name} yet. Open Team and compare its ${o.kind === 'company' ? 'company' : 'group'} code first.` };
     }
     if (o?.key?.problem) {
       return { refused: true, text: `${o.name}’s history can’t be trusted on this computer, so nothing is shared in it until that is resolved.` };
@@ -887,7 +887,7 @@ export class TeamsPage {
       return { refused: true, text: `A team's host shares with its team: choose ${hosted}. Sharing with the whole organization takes an admin or a host of the organization.` };
     }
     if (access === 'client') {
-      return { refused: true, text: 'Clients use what hosts and admins share. An admin can make you a host under People.' };
+      return { refused: true, text: 'Clients use what hosts and admins share. An admin can assign you the Host role in Team › Members.' };
     }
     const hostName = host && o ? this.personName(o, host.account, host.email) : '';
     if (this.shareCopy() && host && team) {
@@ -1330,7 +1330,7 @@ export class TeamsPage {
     const admit = hostAdmits ? joining.filter((a) => o.sources.some((s) => s.domain?.toLowerCase() === domainOf(a))) : none;
     return { invite: none, admit, refused: joining.filter((a) => !admit.includes(a)), elsewhere: false };
   });
-  /** The line under People about the people sharing brings into the organization, or null. */
+  /** The hint below the audience field for people who need to join the organization. */
   protected readonly shareJoinLine = computed<string | null>(() => {
     if (this.shareErrors().people) return null;
     const joins = this.shareJoins();
@@ -1372,19 +1372,19 @@ export class TeamsPage {
     else if (!this.managedShare() && list.length === 0) errors.people = 'Enter at least one email address.';
     else if (bad) errors.people = `“${bad}” isn’t an email address.`;
     else if (this.shareOutside() && org?.kind === 'company' && !org.allowExternal) {
-      errors.people = `${org.name} doesn’t allow people outside its domains. An admin turns on Allow external members under People, or share with people inside only.`;
+      errors.people = `${org.name} doesn’t allow people outside its domains. An admin can turn on Allow external members in Company settings, or share with people inside only.`;
     }
     const joins = this.shareJoins();
     if (!errors.people && org && joins.refused.length > 0) {
       const who = `${listOf(joins.refused)} ${joins.refused.length === 1 ? 'isn’t' : 'aren’t'} in ${org.name}.`;
-      errors.people = joins.elsewhere ? `${who} Invite them under People, on the computer you administer ${org.name} from.` : `${who} An admin invites them under People.`;
+      errors.people = joins.elsewhere ? `${who} Use Invite people in Team on the computer you administer ${org.name} from.` : `${who} An admin can invite them from Team.`;
     } else if (!errors.people && org && joins.invite.length > 0) {
       // As Invite people does: a company invites people outside its domains only with external members on, and
       // every invitation holds a place of the member limit.
       const outsiders = org.allowExternal ? [] : joins.invite.filter((a) => outsideCompany(org, a));
       const room = org.memberLimit - org.memberCount;
       if (outsiders.length > 0) {
-        errors.people = `${listOf(outsiders)} ${outsiders.length === 1 ? 'is' : 'are'} outside ${org.name}’s domains, and ${org.name} doesn’t allow external members. Turn on Allow external members under People first.`;
+        errors.people = `${listOf(outsiders)} ${outsiders.length === 1 ? 'is' : 'are'} outside ${org.name}’s domains, and ${org.name} doesn’t allow external members. Turn on Allow external members in Company settings first.`;
       } else if (org.memberLimit > 0 && joins.invite.length > room) {
         errors.people = `${org.name} has room for ${Math.max(room, 0)} more ${room === 1 ? 'member' : 'members'}, counting the invitations that wait: sharing would invite ${joins.invite.length}.`;
       }
@@ -1716,7 +1716,7 @@ export class TeamsPage {
       }
       if (org?.role) {
         unlisted ||= !listed?.role;
-        this.toasts.show({ tone: 'success', title: `You are in ${org.name}`, body: 'One of its admins’ computers completed your join. Open it under People.' });
+        this.toasts.show({ tone: 'success', title: `You are in ${org.name}`, body: 'An admin’s computer completed your membership. Open Team to see the directory.' });
         continue;
       }
       waiting.push(j);
@@ -2090,8 +2090,8 @@ export class TeamsPage {
     const copy = this.shares().find((s) => s.id === r.share)?.mode === 'copy';
     return this.confirmed({ kind: 'approve-request', share: r.share, request: r.id }, async () => {
       this.toasts.show({ tone: 'success', title: `${r.email ?? 'They'} can use “${r.title}”`, body: copy
-        ? 'A sealed copy goes to their GateRook and runs there. Revoking their access under Shared deletes it there.'
-        : 'Their calls run through this computer. Revoke their access at any time under Shared.' });
+        ? 'A sealed copy goes to their GateRook and runs there. Revoking their access in Endpoint sharing removes the copy from their computer.'
+        : 'Their calls run through this computer. You can revoke their access in Endpoint sharing.' });
       await this.reloadShares();
     });
   }
@@ -2159,12 +2159,12 @@ export class TeamsPage {
         const status = latest ? this.deletionProposal(company, latest)?.status : null;
         this.toasts.show({ tone: 'success', title: 'You signed the deletion request',
           body: state === 'done' ? `${name} is deleted.` : state === 'open'
-            ? status ?? `The request is waiting for the remaining signatures under Company key.`
-            : 'Check the Company key or company history for its status.' });
+            ? status ?? 'You can review the remaining signatures in Company settings › Proposals.'
+            : 'Check Company settings › Proposals or Logs › Company history for its status.' });
         return;
       }
       this.toasts.show(state === 'open'
-        ? { tone: 'success', title: 'You signed the proposal', body: `It waits for more admins of ${name} under People, ${this.keyName(org)}.` }
+        ? { tone: 'success', title: 'You signed the proposal', body: `Other admins of ${name} can sign it in Company settings › Proposals.` }
         : { tone: 'success', title: 'You signed the proposal', body: `Enough admins signed: the change is in ${name}’s history now.` });
     });
   }
@@ -2175,7 +2175,7 @@ export class TeamsPage {
       const serves = p.roles.includes('serve');
       this.toasts.show({
         tone: 'success', title: serves ? `This computer hosts for ${p.teamName || p.orgName}` : `This computer passes sessions along for ${p.orgName}`,
-        body: 'Stop at any time under Account.',
+        body: 'You can end this role in Account and devices.',
       });
       // People says "accepted" at once: the organization's hosts are read again with the roles.
       const [roles] = await Promise.all([this.api.proxyRoles(), this.reloadOrgs()]);
@@ -2191,11 +2191,6 @@ export class TeamsPage {
       await this.api.withdrawProxy(org, me);
       await Promise.all([this.reloadOrgs(), this.teams.refreshInbox(true)]);
     });
-  }
-
-  /** What an organization's key is called in a sentence: "Company key" or "Group key". */
-  private keyName(org: string): string {
-    return `${this.kindWord(this.orgs().find((o) => o.id === org) ?? { kind: 'company' })} key`;
   }
 
   // ── First contact ────────────────────────────────────────────────────────────────────────────────────────────
@@ -2314,7 +2309,7 @@ export class TeamsPage {
     const about = ended.about;
     if (!about) return;
     if (ended.state === 'confirmed') {
-      this.toasts.show({ tone: 'success', title: `You asked to use “${about.title}”`, body: `${about.host} approves it on their computer. Until then it waits under Shared with me.` });
+      this.toasts.show({ tone: 'success', title: `You asked to use “${about.title}”`, body: `${about.host} approves it on their computer. You can track it in Endpoint sharing › Shared with you.` });
     } else if (ended.state === 'failed') {
       this.problem.set(ended.message ?? 'The request wasn’t sent. Accept the share again.');
     } else if (ended.state === 'expired') {
@@ -2919,13 +2914,13 @@ export class TeamsPage {
     return this.act('share-invitation', async () => {
       await this.api.withdrawShareInvitation(s.id, i.id);
       this.shareInvitations.update((list) => list.filter((x) => x.id !== i.id));
-      // The invitation to the organization that sharing made is another one: it waits under People.
+      // The invitation to the organization that sharing made is another one: it appears in Team › Pending invitations.
       const org = this.orgs().find((o) => o.id === s.org);
       const now = this.time.now();
       const stillInvited = !!org?.invitations.some((w) => w.address.toLowerCase() === i.address.toLowerCase() && Date.parse(w.until) > now);
       this.toasts.show({
         tone: 'success', title: `Invitation of ${i.address} withdrawn`,
-        body: stillInvited && org ? `${i.address} is still invited to ${org.name}: withdraw that under People.` : `${i.address} can no longer ask for “${s.title}”.`,
+        body: stillInvited && org ? `${i.address} still has an invitation to ${org.name}. You can withdraw it in Team › Pending invitations.` : `${i.address} can no longer ask for “${s.title}”.`,
       });
       await this.reloadShares();
     });
@@ -3003,7 +2998,7 @@ export class TeamsPage {
         // The code is made with the organization and answered once: without it here, nobody has it.
         this.toasts.show({
           tone: 'warning', title: `${name} is ready, but its recovery code wasn’t shown`,
-          body: `GateRook made one and couldn’t show it here. Replace it under People, ${kind === 'company' ? 'Company' : 'Group'} key.`,
+          body: `Open Company settings for ${name} and select Replace under Recovery code.`,
         });
       }
     });
@@ -3195,7 +3190,7 @@ export class TeamsPage {
     const who = m.person.name || m.person.email;
     this.ask(opener, {
       tone: 'danger', icon: 'user-x', title: `Remove ${who} from ${o.name}?`,
-      description: `${who} leaves ${o.name} and its teams. Every host ends what it gave them as soon as it reads the change; revoke it under Shared to end yours now.`,
+      description: `${who} leaves ${o.name} and its teams. Every host ends what it gave them as soon as it reads the change; revoke it in Endpoint sharing to end yours now.`,
       action: `Remove ${who}`,
       run: async () => {
         await this.api.removeMember(o.id, m.person.id);
@@ -3608,7 +3603,7 @@ export class TeamsPage {
   private sayProposed(o: Org, doing: string): void {
     this.toasts.show({
       tone: 'info', title: 'Your proposal waits for the other admins',
-      body: `${doing} takes ${o.key?.threshold ?? 2} of ${this.adminsCountOf(o)}. It waits under People, ${this.kindWord(o)} key, for up to 7 days.`,
+      body: `${doing} takes ${o.key?.threshold ?? 2} of ${this.adminsCountOf(o)}. Other admins can sign it in Company settings › Proposals for up to 7 days.`,
     });
   }
 
@@ -3659,7 +3654,8 @@ export class TeamsPage {
         // The code is answered once: without it here, nobody has it.
         this.toasts.show({
           tone: 'warning', title: 'A recovery code was made, but it wasn’t shown',
-          body: `GateRook couldn’t show it here, so nobody has it. Replace it again under People, ${this.kindWord(o)} key.`,
+          body: proposed ? 'Withdraw the proposal in Company settings › Proposals if it is still open, then request a new code under Recovery code.'
+            : 'Select Replace in Company settings › Recovery code.',
         });
       }
     } catch (e) {
@@ -3744,7 +3740,8 @@ export class TeamsPage {
     } else {
       this.toasts.show({
         tone: 'warning', title: 'Recovery code not checked',
-        body: `If you didn’t write it down, replace it under People, ${this.kindWord(r)} key. It can’t be shown again.`,
+        body: r.proposed ? 'If you didn’t save the code, withdraw any open proposal for it in Company settings › Proposals. You can request a new code under Recovery code.'
+          : 'If you didn’t write it down, select Replace in Company settings › Recovery code. It can’t be shown again.',
       });
     }
   }
@@ -3783,7 +3780,7 @@ export class TeamsPage {
         const computer = this.thisComputerName();
         this.toasts.show({
           tone: 'success', title: `${computer[0].toUpperCase()}${computer.slice(1)} signs for you in ${o.name}`,
-          body: `Replace the recovery code under People, ${this.kindWord(o)} key if someone else may have seen it.`,
+          body: 'If someone else may have seen the recovery code, replace it in Company settings › Recovery code.',
         });
       }
     });
@@ -3909,10 +3906,10 @@ export class TeamsPage {
         const state = answerState(result.answer);
         if (state === 'open' || (state === null && (several || (creator && !creator.here)))) {
           if (creator) this.toasts.show({ tone: 'info', title: 'Deletion requested',
-            body: `${creator.here ? 'Waiting for the remaining admin signatures.' : `Waiting for the company creator (${creator.who}) to sign.`} See the request under Company key.` });
+            body: `${creator.here ? 'Waiting for the remaining admin signatures.' : `Waiting for the company creator (${creator.who}) to sign.`} Review the request in Company settings › Proposals.` });
           else this.sayProposed(o, `Deleting ${o.name}`);
         } else if (creator && state !== 'done') this.toasts.show({ tone: 'info', title: 'Deletion request sent',
-          body: 'Check the Company key or company history for its status.' });
+          body: 'Check Company settings › Proposals or Logs › Company history for its status.' });
         else this.toasts.show({ tone: 'success', title: `${o.name} is deleted` });
         return true;
       },

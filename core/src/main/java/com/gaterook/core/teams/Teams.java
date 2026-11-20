@@ -181,8 +181,8 @@ public class Teams {
         // An organization this computer doesn't follow yet: the service names it, and nothing was changed.
         String orgs = String.join(", ", f.orgs());
         throw ProblemException.conflict("An admin computer", "That computer signs as an admin of "
-            + (orgs.isEmpty() ? "one of your organizations" : orgs) + ". Take it out of the admins first, under "
-            + "People › Company key, then remove it here.");
+            + (orgs.isEmpty() ? "one of your organizations" : orgs) + ". Open the organization’s Team page to check its code, "
+            + "then choose Remove again in Account and devices to see which signing computer can make the change.");
       }
       throw problem(f);
     } catch (IllegalStateException e) {

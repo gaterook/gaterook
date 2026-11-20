@@ -485,7 +485,7 @@ public class Organizations {
     OrgLogs.Followed f = read(id, true);
     if (f == null) {
       throw ProblemException.conflict("Check the company code first", "This computer hasn't checked this "
-          + "organization yet. Open it under Teams, People and compare its company code.");
+          + "organization yet. Open its Team page and compare the code.");
     }
     if (!f.trusted()) {
       throw ProblemException.conflict("History can't be trusted", "The organization's history doesn't verify on "
@@ -1974,9 +1974,9 @@ public class Organizations {
           + "after this was signed, so it no longer counts. Look at it again, and make the change again if you "
           + "still want it.");
       case "proposal-required" -> ProblemException.conflict("More admins needed", "This change needs more than one "
-          + "admin. Propose it under Company key.");
+          + "admin. Start the change from a signing computer so the other admins can review the proposal.");
       case "proposal-limit" -> ProblemException.conflict("Too many changes wait", "Twenty changes of this "
-          + "organization already wait for other admins. Sign or withdraw some of them under Company key first.");
+          + "organization already wait for other admins. Sign or withdraw some of them under Company settings › Proposals first.");
       case "organization-mismatch", "address-mismatch" -> ProblemException.conflict("Can't verify", "GateRook Teams "
           + "knows this person under another address or organization than this change names. Ask them to sign in "
           + "to team features again, then try again.");

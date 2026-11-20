@@ -237,23 +237,20 @@ public class DeviceRemoval {
     long others = s.roots().values().stream().filter(r -> !r.recovery() && !r.id().equals(device)).count();
     long theirs = s.roots().values().stream().filter(r -> !r.recovery() && !r.id().equals(device)
         && !r.id().equals(here) && r.account().key().equals(owner)).count();
-    long otherAdmins = s.roots().values().stream().filter(r -> !r.recovery() && !r.account().key().equals(owner))
-        .count();
     String lead = name + " is one of the computers that sign for you as an admin of " + o + ". GateRook doesn't remove "
         + "an admin computer: " + o + " would still let it sign.";
     String words;
     if (fromHere) {
       words = lead + " Take it out of " + o + "'s admins, then remove it here.";
     } else if (others > 0 && theirs > 0) {
-      words = lead + " Take it out of " + o + "'s admins on another of your admin computers"
-          + (otherAdmins > 0 ? ", or ask another admin of " + o + " to," : ",")
-          + " under People › Company key, then remove it here.";
+      words = lead + " On another of your signing computers, open Account and devices and choose Remove for " + name
+          + ". You can take it out of " + o + "'s admins there before removing it from your account.";
     } else if (others > 0) {
-      words = lead + " Ask another admin of " + o + " to take it out of the admins under People › Company key, "
-          + "then remove it here.";
+      words = lead + " Ask another admin of " + o + " to end your admin role under Team › Members. "
+          + "Once the change takes effect, remove the computer here.";
     } else if (s.recovery().isPresent()) {
       words = name + " is the only computer that signs as an admin of " + o + ". Recover admin access on this "
-          + "computer with " + o + "'s recovery code (People › Recover admin access), take " + name + " out of "
+          + "computer with " + o + "'s recovery code (Team › Recover admin access), take " + name + " out of "
           + o + "'s admins, then remove it here.";
     } else {
       words = name + " is the only computer that signs as an admin of " + o + ", and " + o + " has no recovery code: "

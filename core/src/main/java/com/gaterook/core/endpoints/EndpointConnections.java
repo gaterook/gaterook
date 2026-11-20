@@ -211,8 +211,8 @@ public class EndpointConnections implements SmartInitializingSingleton {
     if (com.gaterook.core.connectors.TeamCopies.is(c.config())) {
       // Off its endpoint, the endpoint would no longer be a copy's, and could be passed on (docs/teams.md §8).
       throw ProblemException.unprocessable("A teammate's copy", connectionName + " came with a copy a teammate "
-          + "shared with you, and stays on the endpoint the copy made. Remove the copy under Teams › Shared with "
-          + "me.", "/connection");
+          + "shared with you, and stays on the endpoint the copy made. Remove the copy under Endpoint sharing › "
+          + "Shared with you.", "/connection");
     }
     return writeTx.execute(s -> {
       EndpointEntity e = endpoints.findBySlug(slug).orElseThrow(() -> EndpointService.notFound(slug));

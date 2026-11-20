@@ -830,7 +830,7 @@ describe('TeamsPage', () => {
 
   // ── Sharing with people the organization doesn't name yet ──────────────────────────────────────────────────
   // Only members use a share (docs/teams.md §6): an admin's GateRook invites them first, by Invite people's
-  // confirmed action, so that they show under People as Invited; a member who isn't an admin can't.
+  // confirmed action, so that they appear in Team under Pending invitations; a member who isn't an admin can't.
 
   const flatText = (node: Element | null | undefined): string => (node?.textContent ?? '').replace(/\s+/g, ' ').trim();
   const pbtest = (over: Partial<Org> = {}): Org => org({ kind: 'group', name: 'pbtest', sources: [], ...over });
@@ -960,12 +960,12 @@ describe('TeamsPage', () => {
     const dialog = await sharing(el, 'dev', 'jules@outside.example');
     expect(dialog.querySelector('#tm-share-joining')).toBeNull();
     await finishShare(dialog);
-    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('jules@outside.example isn’t in Acme. An admin invites them under People.');
+    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('jules@outside.example isn’t in Acme. An admin can invite them from Team.');
     expect(actions).toEqual([]);
     expect(created).toEqual([]);
     type(dialog, '#tm-share-people', 'jules@outside.example, lena@partner.example, priya@acme.example');
     await settle();
-    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('jules@outside.example and lena@partner.example aren’t in Acme. An admin invites them under People.');
+    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('jules@outside.example and lena@partner.example aren’t in Acme. An admin can invite them from Team.');
   });
 
   it('a host of a company that lets hosts admit shares with a colleague, whom approving admits', async () => {
@@ -980,7 +980,7 @@ describe('TeamsPage', () => {
     created.length = 0;
     const again = await sharing(el, 'dev', 'dana@acme.example, jules@outside.example');
     await finishShare(again);
-    expect(again.querySelector('#tm-share-people-err')?.textContent).toContain('jules@outside.example isn’t in Acme. An admin invites them under People.');
+    expect(again.querySelector('#tm-share-people-err')?.textContent).toContain('jules@outside.example isn’t in Acme. An admin can invite them from Team.');
     expect(created).toEqual([]);
   });
 
@@ -989,7 +989,7 @@ describe('TeamsPage', () => {
     const el = await render();
     const dialog = await sharing(el, 'dev', 'dana@acme.example');
     await finishShare(dialog);
-    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('dana@acme.example isn’t in Acme. Invite them under People, on the computer you administer Acme from.');
+    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('dana@acme.example isn’t in Acme. Use Invite people in Team on the computer you administer Acme from.');
     expect(actions).toEqual([]);
   });
 
@@ -1001,7 +1001,7 @@ describe('TeamsPage', () => {
     dialog.querySelector<HTMLInputElement>('#tm-share-outside')!.click();
     await settle();
     await finishShare(dialog);
-    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('jonas@partner.example is outside Acme’s domains, and Acme doesn’t allow external members. Turn on Allow external members under People first.');
+    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('jonas@partner.example is outside Acme’s domains, and Acme doesn’t allow external members. Turn on Allow external members in Company settings first.');
     expect(actions).toEqual([]);
     expect(created).toEqual([]);
 
@@ -1049,7 +1049,7 @@ describe('TeamsPage', () => {
     expect(el.textContent).not.toContain('Nobody has access yet');
     button(table.querySelector('tbody tr') as HTMLElement, 'Withdraw').click();
     await settle();
-    expect(toasts()).toEqual(['Invitation of dana@acme.example withdrawn | dana@acme.example is still invited to Acme: withdraw that under People.']);
+    expect(toasts()).toEqual(['Invitation of dana@acme.example withdrawn | dana@acme.example still has an invitation to Acme. You can withdraw it in Team › Pending invitations.']);
   });
 
   it('a personal account: everyone it shares with is outside its organization, and production isn’t shared at all', async () => {
@@ -1330,7 +1330,7 @@ describe('what a teammate shares with the person', () => {
     expect(el.querySelector('#received article')?.textContent).toContain('Waiting for priya@acme.example');
   });
 
-  it('accepting names what was shown, confirms in the browser, then waits for the host under Shared with me', async () => {
+  it('accepting names what was shown, confirms in the browser, then waits for the host in Endpoint sharing', async () => {
     world.inbox = inbox({ offers: [OFFER], count: 1 });
     const el = await render();
     button(el, 'Accept').click();
@@ -1366,7 +1366,7 @@ describe('what a teammate shares with the person', () => {
     events.emit('team.sign-in', { id: 'tsi_confirm00001', state: 'confirmed' });
     await settle();
     const asked = (): string[] => toasts().filter((t) => t.startsWith('You asked to use'));
-    expect(asked()).toEqual(['You asked to use “Stage analytics” | priya@acme.example approves it on their computer. Until then it waits under Shared with me.']);
+    expect(asked()).toEqual(['You asked to use “Stage analytics” | priya@acme.example approves it on their computer. You can track it in Endpoint sharing › Shared with you.']);
 
     // Teams is opened again, later: the store still lives, and nothing is said twice.
     fixture.destroy();
@@ -1933,7 +1933,7 @@ describe('copies', () => {
     button(el, 'Approve').click();
     await settle();
     const toasts = TestBed.inject(ToastService).toasts();
-    expect(toasts.at(-1)?.body).toBe('A sealed copy goes to their GateRook and runs there. Revoking their access under Shared deletes it there.');
+    expect(toasts.at(-1)?.body).toBe('A sealed copy goes to their GateRook and runs there. Revoking their access in Endpoint sharing removes the copy from their computer.');
   });
 
   it('Invite people asks for the role they take once they join, a client unless the admin says otherwise', async () => {
@@ -2140,7 +2140,7 @@ describe('copies', () => {
     button(el, 'Share an endpoint').click();
     await settle();
     const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
-    expect(dialog.querySelector('#tm-share-route')?.textContent).toContain('Clients use what hosts and admins share. An admin can make you a host under People.');
+    expect(dialog.querySelector('#tm-share-route')?.textContent).toContain('Clients use what hosts and admins share. An admin can assign you the Host role in Team › Members.');
     choose(dialog, '#tm-share-endpoint', 'dev');
     const people = dialog.querySelector<HTMLTextAreaElement>('#tm-share-people')!;
     people.value = 'sam@acme.example';
@@ -3142,7 +3142,7 @@ describe('organizations as signed histories', () => {
     await settle();
     expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'admin', member: sam.id } }]);
     expect(el.querySelector<HTMLSelectElement>('select[aria-label="Role of Sam Lee"]')!.value).toBe('client');
-    expect(toasts()).toEqual(['Your proposal waits for the other admins | Making Sam Lee an admin takes 2 of 2 admins. It waits under People, Company key, for up to 7 days.']);
+    expect(toasts()).toEqual(['Your proposal waits for the other admins | Making Sam Lee an admin takes 2 of 2 admins. Other admins can sign it in Company settings › Proposals for up to 7 days.']);
   });
 
   it('a host becomes a client at once, by ending the role: nothing is confirmed', async () => {
@@ -3365,7 +3365,8 @@ describe('organizations as signed histories', () => {
 
   it('a group has a group key and a group code', async () => {
     world.orgs = [org({ kind: 'group', sources: [] })];
-    const el = await render();
+    const el = await render({ company: ACME, companyView: 'settings' });
+    expect(el.querySelector('h1')?.textContent).toBe('Company settings');
     const card = el.querySelector('#company-key') as HTMLElement;
     expect(card.querySelector('#tm-key-title')?.textContent).toBe('Group key');
     expect(card.querySelector('#tm-key-code-label')?.textContent).toBe('Group code');
@@ -3412,7 +3413,7 @@ describe('organizations as signed histories', () => {
     expect(actions[1]).toEqual({ kind: 'org-root', org: ACME, change: { what: 'threshold', threshold: 3 } });
     // It became a proposal, since two are needed now: the select shows the rule as it still is.
     expect(card.querySelector<HTMLSelectElement>('#tm-key-need')!.value).toBe('2');
-    expect(toasts().at(-1)).toBe('Your proposal waits for the other admins | Requiring 3 of 3 admins takes 2 of 3 admins. It waits under People, Company key, for up to 7 days.');
+    expect(toasts().at(-1)).toBe('Your proposal waits for the other admins | Requiring 3 of 3 admins takes 2 of 3 admins. Other admins can sign it in Company settings › Proposals for up to 7 days.');
   });
 
   it('creating a recovery code shows it once after the prompt, then asks three of its groups back', async () => {
@@ -3487,7 +3488,7 @@ describe('organizations as signed histories', () => {
     button(shown, 'Skip the check').click();
     await settle();
     expect([shown.open, check.open]).toEqual([false, false]);
-    expect(toasts()).toEqual(['Recovery code not checked | If you didn’t write it down, replace it under People, Company key. It can’t be shown again.']);
+    expect(toasts()).toEqual(['Recovery code not checked | If you didn’t write it down, select Replace in Company settings › Recovery code. It can’t be shown again.']);
     expect(el.querySelector('#tm-recovery-value')).toBeNull();
   });
 
@@ -3498,7 +3499,10 @@ describe('organizations as signed histories', () => {
     button(el.querySelector('#company-key') as HTMLElement, 'Replace').click();
     await settle();
     const shown = el.querySelector<HTMLDialogElement>('#tm-recovery')!;
-    expect(flat(shown)).toContain('It works once the other admins signed. Acme needs 2 of 2 admins for this, so it waits as your proposal under People, Company key. Until then the code in use works, and this one doesn\'t.');
+    expect(flat(shown)).toContain('It works once the other admins signed. Acme needs 2 of 2 admins for this, so other admins must sign your proposal in Company settings › Proposals. Until then the code in use works, and this one doesn\'t.');
+    button(shown, 'Skip the check').click();
+    await settle();
+    expect(toasts().at(-1)).toContain('withdraw any open proposal for it in Company settings › Proposals');
   });
 
   it('says so when no code came back with the answer: nobody saw it', async () => {
@@ -3507,7 +3511,7 @@ describe('organizations as signed histories', () => {
     await settle();
     expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'recovery' } }]);
     expect(el.querySelector<HTMLDialogElement>('#tm-recovery')!.open).toBe(false);
-    expect(toasts()).toEqual(['A recovery code was made, but it wasn’t shown | GateRook couldn’t show it here, so nobody has it. Replace it again under People, Company key.']);
+    expect(toasts()).toEqual(['A recovery code was made, but it wasn’t shown | Select Replace in Company settings › Recovery code.']);
   });
 
   it('proposals wait in the key’s card: Sign for one the person hasn’t signed, Withdraw for their own', async () => {
@@ -3528,7 +3532,7 @@ describe('organizations as signed histories', () => {
     button(rows()[0], 'Sign').click();
     await settle();
     expect(actions).toEqual([{ kind: 'org-root', org: ACME, change: { what: 'sign', proposal: PROPOSAL_1 } }]);
-    expect(toasts()).toEqual(['You signed the proposal | It waits for more admins of Acme under People, Company key.']);
+    expect(toasts()).toEqual(['You signed the proposal | Other admins of Acme can sign it in Company settings › Proposals.']);
     button(rows()[1], 'Withdraw').click();
     await settle();
     expect(calls).toEqual([`withdraw-proposal ${PROPOSAL_2}`]);
@@ -3613,7 +3617,7 @@ describe('organizations as signed histories', () => {
     button(waiting(el), 'Accept').click();
     await settle();
     expect(actions).toEqual([{ kind: 'accept-host', org: ACME }]);
-    expect(toasts()).toEqual(['This computer hosts for Platform | Stop at any time under Account.']);
+    expect(toasts()).toEqual(['This computer hosts for Platform | You can end this role in Account and devices.']);
     button(waiting(el), 'Decline').click();
     await settle();
     expect(calls).toEqual([`withdraw ${me.id}`]);
@@ -4019,6 +4023,7 @@ describe('organizations as signed histories', () => {
     ]);
     expect(dialog.textContent).toContain('it is what Partner Co\'s own history says');
     expect(dialog.querySelector('#tm-join-code-label')?.textContent).toBe('Company code');
+    expect(dialog.querySelector('#tm-join-code-hint')?.textContent).toContain('Company settings under Company key');
     expect(dialog.querySelector('#tm-join-code')?.textContent).toBe('31904 77215 06638 59120 44873');
     button(dialog, 'Join Partner Co').click();
     await settle();
@@ -4087,7 +4092,7 @@ describe('organizations as signed histories', () => {
     button(el, 'Share an endpoint').click();
     await settle();
     const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
-    expect(dialog.querySelector('#tm-share-route')?.textContent).toContain('This computer hasn’t checked Acme yet. Open it under People and compare its company code first.');
+    expect(dialog.querySelector('#tm-share-route')?.textContent).toContain('This computer hasn’t checked Acme yet. Open Team and compare its company code first.');
     choose(dialog, '#tm-share-endpoint', 'dev');
     type(dialog, '#tm-share-people', 'sam@acme.example');
     await settle();
@@ -4469,7 +4474,7 @@ describe('organizations as signed histories', () => {
     await settle();
     expect(actions).toEqual([{ kind: 'org-recovery', org: ACME, change: { code: CODE } }]);
     expect(dialog.open).toBe(false);
-    expect(toasts()).toEqual(['Alex’s MacBook Pro signs for you in Acme | Replace the recovery code under People, Company key if someone else may have seen it.']);
+    expect(toasts()).toEqual(['Alex’s MacBook Pro signs for you in Acme | If someone else may have seen the recovery code, replace it in Company settings › Recovery code.']);
     // The code isn't kept for the next opening.
     button(people(el), 'Recover admin access').click();
     await settle();
@@ -4584,6 +4589,33 @@ describe('organizations as signed histories', () => {
     expect(shown.querySelector('#tm-recovery-label')?.textContent).toBe('Recovery code of Acme');
     expect(Array.from(shown.querySelectorAll('#tm-recovery-value code'), (e) => e.textContent).join(' ')).toBe(CODE);
     expect(el.querySelector('#tm-members-cap')?.textContent).toBe('Members of Acme');
+    button(shown, 'Skip the check').click();
+    await settle();
+    expect(toasts().at(-1)).toContain('select Replace in Company settings › Recovery code');
+  });
+
+  it.each(['company', 'group'] as const)('points to the available recovery action when a new %s returns no code', async kind => {
+    world.orgs = [];
+    world.shares = [];
+    confirm = async () => {
+      world.orgs = [org({ kind, name: 'Acme Lab' })];
+      return { done: true, answer: { org: { id: ACME } } };
+    };
+    const el = await render();
+    button(el, 'Create a company or group').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-org-new')!;
+    dialog.querySelector<HTMLInputElement>(`input[name="tm-org-kind"][value="${kind}"]`)!.click();
+    type(dialog, '#tm-org-name', 'Acme Lab');
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(toasts().at(-1)).toContain('Open Company settings for Acme Lab and select Replace under Recovery code.');
+    fixture.componentRef.setInput('company', ACME);
+    fixture.componentRef.setInput('companyView', 'settings');
+    await settle();
+    expect(el.querySelector('h1')?.textContent).toBe('Company settings');
+    expect(el.querySelector('#company-key [aria-label="Replace the recovery code of Acme Lab"]')).not.toBeNull();
   });
 
   it('saying no to the prompt creates nothing and keeps the dialog', async () => {
@@ -4673,7 +4705,7 @@ describe('organizations as signed histories', () => {
     button(dialog, 'Propose to delete Acme').click();
     await settle();
     expect(dialog.open).toBe(false);
-    expect(toasts()).toEqual(['Deletion requested | Waiting for the remaining admin signatures. See the request under Company key.']);
+    expect(toasts()).toEqual(['Deletion requested | Waiting for the remaining admin signatures. Review the request in Company settings › Proposals.']);
     expect(el.querySelector('#tm-members-cap')).not.toBeNull();
   });
 
@@ -4692,7 +4724,7 @@ describe('organizations as signed histories', () => {
     expect(dialog.textContent).toContain('the signature of the company creator (Priya Nair)');
     button(dialog, 'Request deletion of Acme').click();
     await settle();
-    expect(toasts()).toEqual(['Deletion requested | Waiting for the company creator (Priya Nair) to sign. See the request under Company key.']);
+    expect(toasts()).toEqual(['Deletion requested | Waiting for the company creator (Priya Nair) to sign. Review the request in Company settings › Proposals.']);
   });
 
   it('shows the creator the outstanding signature in the inbox and Company key at threshold one', async () => {
@@ -4830,7 +4862,7 @@ describe('removing another computer of the account', () => {
   it('a removal the core refuses is said in the dialog, which stays open', async () => {
     world.devices = [...world.devices, thinkpad];
     (TestBed.inject(TeamsApi) as { removeDevice: TeamsApi['removeDevice'] }).removeDevice = () =>
-      Promise.reject(new ApiError('conflict', 409, { title: 'An admin computer', detail: 'That computer signs as an admin of Beta. Take it out of the admins first, under People › Company key, then remove it here.' }));
+      Promise.reject(new ApiError('conflict', 409, { title: 'An admin computer', detail: 'That computer signs as an admin of Beta. Open the organization’s Team page to check its code, then choose Remove again in Account and devices to see which signing computer can make the change.' }));
     const el = await render();
     button(el, 'Remove Alex’s ThinkPad').click();
     await settle();

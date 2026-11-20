@@ -326,8 +326,8 @@ class ConnectionsController {
   ResponseEntity<Row> create(@RequestBody Create request) {
     if (PeerEndpoints.is(request.type())) {
       // A share's connection is made from its grant, never from settings somebody typed (docs/teams.md §7).
-      throw ApiRequestException.unprocessable("Shared by a teammate", "A teammate's share is added under Teams, "
-          + "once they approved your request.", "/type");
+      throw ApiRequestException.unprocessable("Shared by a teammate", "Once your teammate approves the "
+          + "request, open the share under Endpoint sharing › Shared with you.", "/type");
     }
     Map<String, SecretInput> secrets = secrets(request.secrets());
     try {
@@ -406,7 +406,7 @@ class ConnectionsController {
     if (request.version() == null) {
       throw ApiRequestException.unprocessable("Version missing", "Send the version you edited.", "/version");
     }
-    requireOwn(name, "has no settings to edit: it follows the share. Remove it under Teams to stop using it.");
+    requireOwn(name, "has no settings to edit: it follows the share. Remove it under Endpoint sharing › Shared with you.");
     Env env = env(request.env());
     String reason = Reasons.check(request.reason());
     // An external MCP server is checked as adding one checks it: its sign-in, prefix and catalog entry.

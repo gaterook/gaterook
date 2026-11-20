@@ -1602,8 +1602,10 @@ public class Shares {
             + "a moment.";
       } else if (host == Hosts.Verdict.NOT_HOST) {
         problem = "A copy goes only to a host, and " + address + " doesn't host " + scope(s) + " on the computer "
-            + "that asks. An admin makes them its host under People; once they accept on that computer, this "
-            + "request can be approved.";
+            + "that asks. " + (assignment == null
+            ? "An admin can choose a host on the organization's Team page."
+            : "Check the host assignment under Endpoint sharing.")
+            + " The recipient must use a computer authorized for that role.";
       }
     }
     Admission admission = Admission.NOTHING;
@@ -1641,7 +1643,7 @@ public class Shares {
     if (!o.followed() || o.key().problem() != null) {
       throw ProblemException.conflict("Check the company code first", "This computer hasn't verified the history of "
           + (o.name().isEmpty() ? "this organization" : o.name()) + ", so it can't tell what you may share there. "
-          + "Open it under Teams, People.");
+          + "Open the organization's Team page to check its code.");
     }
     var owner = accounts.current().orElseThrow(() -> ProblemException.conflict("Role unavailable", "Sign in before sharing."));
     if (logs.trusted(org).filter(state -> !state.deleted() && !state.removed(owner.deviceId())).isEmpty()) {
@@ -1670,12 +1672,12 @@ public class Shares {
           .map(t -> "“" + t.name() + "”").orElse("your team");
       throw ProblemException.conflict("Only a host shares here", "A team's host shares with its team: share this "
           + "with " + hosted + ". Sharing with the whole organization takes an admin or a host of the organization; "
-          + "an admin of " + o.name() + " can make you one under Teams, People.");
+          + "an admin of " + o.name() + " can make you one on its Team page under Members.");
     }
     if (!"host".equals(access)) {
       throw ProblemException.conflict("Only a host shares here", "Clients use what hosts and admins share. An admin "
           + "of " + o.name() + " can make you a host " + (team == null ? "of the organization" : "of the team")
-          + " under Teams, People.");
+          + " on the organization's Team page.");
     }
   }
 

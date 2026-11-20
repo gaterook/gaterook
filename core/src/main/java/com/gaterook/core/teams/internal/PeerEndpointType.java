@@ -63,7 +63,7 @@ public class PeerEndpointType implements Connector {
   @Override
   public Classification classify(ToolCall call, ConnectionConfig cfg, PolicyView policy) {
     return Classification.deny(policy.rule("no-catalog"), cfg.name() + " shares no tools right now: the share ended, "
-        + "or what it lists isn't here yet.", "Open Teams to see the share.");
+        + "or what it lists isn't here yet.", "Open Endpoint sharing › Shared with you to see the share.");
   }
 
   @Override
@@ -74,12 +74,12 @@ public class PeerEndpointType implements Connector {
   @Override
   public TestResult test(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     return TestResult.failure("not-shared", cfg.name() + " comes from a teammate's share that isn't shared with this "
-        + "computer any more, or whose tools aren't here yet. Open Teams to see it.", null);
+        + "computer any more, or whose tools aren't here yet. Open Endpoint sharing › Shared with you to see it.", null);
   }
 
   @Override
   public HealthResult health(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
-    return HealthResult.unreachable("The share isn't available. Open Teams to see it.");
+    return HealthResult.unreachable("The share isn't available. Open Endpoint sharing › Shared with you to see it.");
   }
 
   @Override

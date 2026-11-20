@@ -130,7 +130,7 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     }
     Added added = store.write(() -> {
       TeamGrantEntity current = store.grant(grantId).filter(store::usable).filter(grants::sourced)
-          .orElseThrow(() -> ProblemException.conflict("Share changed", "Review this share again in Teams."));
+          .orElseThrow(() -> ProblemException.conflict("Share changed", "Review this share again under Endpoint sharing › Shared with you."));
       return addToEndpoint(current, slug, prefix);
     });
     grants.changed();
