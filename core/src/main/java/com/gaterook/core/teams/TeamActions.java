@@ -587,7 +587,7 @@ public class TeamActions {
       // Only an admin adds people (the owner's decision of 2026-11-20): hosts admit nobody, and the Team Service takes
       // no entry that would let them.
       case "admission" -> throw ProblemException.conflict("Only an admin adds people", "Only an admin of " + name
-          + " adds people to it. Hosts serve what admins share; they admit nobody.");
+          + " adds people to it: hosts admit nobody.");
       case "invite-teams" -> {
         if (!"admin".equals(org.role()) || !org.key().signsHere() || !org.version().equals(c.version())) {
           throw ProblemException.conflict("Review the current invitation", "Use a current signing computer of an organization admin.");
