@@ -73,9 +73,12 @@ class RemoteAccessTransportIT {
       assertThat(world.startedSessions).as("a rendezvous was made").isNotEmpty();
       String rendezvous = world.startedSessions.keySet().iterator().next();
       assertThat(world.startedSessions.get(rendezvous)).containsExactly(bobDevice, hostDevice);
-      assertThat(bobDesktop.iceServers.get(rendezvous).toString()).as("only the Team Service's own servers")
-          .contains("stun:").contains("turn:").contains("turn-credential").doesNotContain("elsewhere.example");
-      assertThat(hostDesktop.iceServers).containsKey(rendezvous);
+      JsonNode ice = bobDesktop.iceServers.get(rendezvous);
+      assertThat(ice.toString()).as("only the offered ICE servers on allowed hosts")
+          .contains("turn-credential", "stun:stun.cloudflare.com:3478", "turn:turn.cloudflare.com:3478?transport=udp",
+              "turns:turn.cloudflare.com:443?transport=tcp", "fixture-cloudflare-credential")
+          .doesNotContain("elsewhere.example");
+      assertThat(hostDesktop.iceServers.get(rendezvous)).isEqualTo(ice);
       List<EndpointTools.ToolRow> tools = bob.bean(EndpointTools.class).list("my-dev").stream()
           .filter(g -> added.connection().equals(g.connection())).findFirst().orElseThrow().tools();
       assertThat(tools).extracting(EndpointTools.ToolRow::name).contains("stage_sql_query", "stage_sql_execute");

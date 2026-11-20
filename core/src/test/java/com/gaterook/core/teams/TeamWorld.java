@@ -582,6 +582,10 @@ final class TeamWorld implements AutoCloseable {
       ObjectNode turn = ice.addObject().put("username", Instant.now().plusSeconds(600).getEpochSecond() + ":" + id)
           .put("credential", "turn-credential");
       turn.putArray("urls").add("turn:" + url.getHost() + ":3478?transport=udp");
+      ice.addObject().putArray("urls").add("stun:stun.cloudflare.com:3478");
+      ice.addObject().put("username", "fixture-user").put("credential", "fixture-cloudflare-credential")
+          .putArray("urls").add("turn:turn.cloudflare.com:3478?transport=udp")
+          .add("turns:turn.cloudflare.com:443?transport=tcp");
       // A server the Team Service has no business naming: the core must not hand it to the transport.
       ice.addObject().putArray("urls").add("stun:elsewhere.example:3478");
       ObjectNode mine = TeamsJson.object().put("id", id).put("grant", grant).put("share", p.path("share").asString())

@@ -529,7 +529,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
 
   /**
    * The STUN and TURN servers of a rendezvous as the transport gets them: a few, each a {@code stun:}, {@code turn:}
-   * or {@code turns:} address on a host of the Team Service's own, with its credential. Anything else is left out.
+   * or {@code turns:} address on an allowed ICE host, with its credential. Anything else is left out.
    */
   ArrayNode iceServers(JsonNode servers) {
     ArrayNode out = TeamsJson.MAPPER.createArrayNode();

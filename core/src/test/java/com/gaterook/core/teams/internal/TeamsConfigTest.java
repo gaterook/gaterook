@@ -45,6 +45,8 @@ class TeamsConfigTest {
     assertThat(c.iceHost("teams.gaterook.com")).isTrue();
     assertThat(c.iceHost("turn.gaterook.com")).isTrue();
     assertThat(c.iceHost("TURN.GateRook.com")).isTrue();
+    assertThat(c.iceHost("stun.cloudflare.com")).isTrue();
+    assertThat(c.iceHost("turn.cloudflare.com")).isTrue();
   }
 
   @Test
@@ -63,6 +65,9 @@ class TeamsConfigTest {
   void aHostElsewhereIsLeftOut() {
     TeamsConfig c = config("https://teams.gaterook.com", TeamsConfig.ICE_HOSTS);
     assertThat(c.iceHost("turn.gaterook.com.example")).isFalse();
+    assertThat(c.iceHost("other.cloudflare.com")).isFalse();
+    assertThat(c.iceHost("turn.cloudflare.com.example")).isFalse();
+    assertThat(c.iceHost("a.stun.cloudflare.com")).isFalse();
     assertThat(c.iceHost("evilgaterook.com")).isFalse();
     assertThat(c.iceHost("192.168.1.1")).isFalse();
     assertThat(c.iceHost("localhost")).isFalse();
@@ -85,5 +90,7 @@ class TeamsConfigTest {
     assertThat(c.iceHost("eu.turn.example.org")).isTrue();
     assertThat(c.iceHost("turn.example.org")).as("a leading dot names what is under it").isFalse();
     assertThat(c.iceHost("turn.gaterook.com")).as("hosts named replace the default").isFalse();
+    assertThat(c.iceHost("stun.cloudflare.com")).isFalse();
+    assertThat(c.iceHost("turn.cloudflare.com")).isFalse();
   }
 }
