@@ -35,8 +35,8 @@ public class TeamsConfig {
   public static final String GOOGLE_CLIENT_ID =
       "1095451952221-q0qf2s56cr2eh2gk297153fg5tbu65is.apps.googleusercontent.com";
 
-  /** The STUN and TURN hosts of GateRook's own Team Service, besides its own host. */
-  public static final String ICE_HOSTS = "turn.gaterook.com";
+  /** Exact ICE hosts the Team Service may offer in addition to its own hostname. */
+  public static final String ICE_HOSTS = "turn.gaterook.com,stun.cloudflare.com,turn.cloudflare.com";
 
   /** How the browser signs in at one identity provider. */
   public record Endpoints(String provider, URI authorize, URI token, String scopes, String loopbackHost,
