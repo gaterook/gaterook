@@ -223,15 +223,6 @@ public class CopyTransfers implements DisposableBean {
     PeerSession session = null;
     CopyPackages.Built built = null;
     try {
-      if (authority == null || authority.donorGrant() == null) {
-        built = packages.build(share, g);
-      } else {
-        var row = copies.copy(authority.donorGrant()).filter(r -> !r.suspended()
-            && java.util.Objects.equals(r.appliedVersion(), r.shareVersion())).orElseThrow();
-        byte[] original = copies.open(row);
-        try { built = packages.forward(share, g, authority, row.shareVersion(), original); }
-        finally { Arrays.fill(original, (byte) 0); }
-      }
       PeerCarrier.Channel channel = c.openTransfer(g, OPENING);
       session = PeerSession.initiate(logs.showing(new Gsp.Params(accounts.key(), null, channel.session(), g.id(),
           Gsp.Purpose.TRANSFER, g.counterpartDevice(), (device, certificate) -> pins.key(device).orElseThrow(() ->
@@ -250,6 +241,16 @@ public class CopyTransfers implements DisposableBean {
       }
       if (hosts.ofGrant(g, false) != Hosts.Verdict.HOST) {
         throw new IllegalStateException("The recipient's computer is no longer a host by the organization's history");
+      }
+      stillServed(g);
+      if (authority == null || authority.donorGrant() == null) {
+        built = packages.build(share, g);
+      } else {
+        var row = copies.copy(authority.donorGrant()).filter(r -> !r.suspended()
+            && java.util.Objects.equals(r.appliedVersion(), r.shareVersion())).orElseThrow();
+        byte[] original = copies.open(row);
+        try { built = packages.forward(share, g, authority, row.shareVersion(), original); }
+        finally { Arrays.fill(original, (byte) 0); }
       }
       stillServed(g);
       int parts = (built.bytes().length + PART - 1) / PART;
@@ -313,6 +314,7 @@ public class CopyTransfers implements DisposableBean {
   }
 
   private void stillServed(TeamGrantEntity g) {
+    requireTransferHistory(g.orgId());
     if (store.grant(g.id()).filter(store::usable).isEmpty() || !accounts.mayServe()) {
       throw new IllegalStateException("The grant ended while its package was sent");
     }
@@ -324,6 +326,14 @@ public class CopyTransfers implements DisposableBean {
     if (!OrgPolicies.permits(logs.policy(g), "copy", g.env(), g.external())
         || !reconfirmations.current(g, false)) {
       throw new IllegalStateException("The recipient has to confirm who they are again");
+    }
+  }
+
+  private void requireTransferHistory(String org) {
+    try {
+      authorities.trusted(org);
+    } catch (ProtocolException unavailable) {
+      throw new ProtocolException("org-unverified", "Refresh the company's signed history before transferring credentials.");
     }
   }
 
@@ -514,6 +524,7 @@ public class CopyTransfers implements DisposableBean {
           done = true;
           return error("grant-ended");
         }
+        requireTransferHistory(g.orgId());
         return switch (message.path("type").asString("")) {
           case "package.begin" -> begin(g, message);
           case "package.part" -> part(message);

@@ -103,7 +103,8 @@ public class AssignedAuthorities {
     String assignment = TeamsJson.id(proof, "assignment", "The host authority");
     String subject = "copy".equals(mode) ? targetAccount : sourceAccount;
     String device = "copy".equals(mode) ? targetDevice : sourceDevice;
-    if (!host(state, root, subject, device, now)) throw invalid();
+    if (!host(state, root, subject, device, now)
+        || !OrgPolicies.hostCopiesAllowed(state, root.plan().audience(), env, state.members().get(subject).external())) throw invalid();
     var role = changes.members().get(subject);
     if (!assignment.equals(role == null ? root.offer().id() : role.assignment())) throw invalid();
     if ("copy".equals(mode)) {
@@ -131,7 +132,8 @@ public class AssignedAuthorities {
           || !me.deviceId().equals(body.path("recipient").path("device").asString(""))
           || !me.accountKey().equals(body.path("recipient").path("account").asString(""))
           || state.attested(me.deviceId(), now).filter(a -> me.accountKey().equals(a.account())).isEmpty()
-          || !d.assigned(me.email(), "host") || !hostAddress(state, d, me.email())) throw invalid();
+          || !d.assigned(me.email(), "host") || !hostAddress(state, d, me.email())
+          || !OrgPolicies.hostCopiesAllowed(state, d.audience(), grant.env(), grant.external())) throw invalid();
       var owner = state.attested(grant.counterpartDevice(), now)
           .filter(a -> a.account().equals(grant.counterpartAccount()) && state.admin(a.account())).orElseThrow(AssignedAuthorities::invalid);
       return new Authority(d.root(), owner.device(), owner.key(), grant.env(), grant.expiresAt(), null);

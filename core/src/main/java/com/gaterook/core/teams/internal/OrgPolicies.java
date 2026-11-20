@@ -144,9 +144,21 @@ public final class OrgPolicies {
 
   static Map<String, JsonNode> enforced(com.gaterook.teams.protocol.OrgState state, String team,
       com.gaterook.teams.protocol.Distribution plan) {
+    return enforcedScopes(state, team, plan == null ? List.of() : plan.audience().teams());
+  }
+
+  /** Both copying credentials and serving from an assigned host must be allowed in every selected scope. */
+  public static boolean hostCopiesAllowed(com.gaterook.teams.protocol.OrgState state,
+      com.gaterook.teams.protocol.Distribution.Audience audience, String env, boolean external) {
+    var policy = enforcedScopes(state, audience.team(), audience.teams());
+    var serve = policy.get("proxies.serve." + env);
+    return !"prod".equals(env) && permits(policy, "copy", env, external) && serve != null && "allowed".equals(serve.asString());
+  }
+
+  private static Map<String, JsonNode> enforcedScopes(com.gaterook.teams.protocol.OrgState state, String team,
+      List<String> scopes) {
     Map<String, JsonNode> values = enforced(state, team);
-    if (plan == null) return values;
-    for (String scope : plan.audience().teams()) {
+    for (String scope : scopes) {
       Map<String, JsonNode> limits = enforced(state, scope);
       if (limits.isEmpty() || values.isEmpty()) return Map.of();
       var route = SETTINGS.get("transport.relay");

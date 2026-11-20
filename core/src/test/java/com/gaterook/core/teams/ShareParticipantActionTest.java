@@ -54,6 +54,7 @@ class ShareParticipantActionTest {
     when(organizations.get("org")).thenReturn(org);
     when(org.name()).thenReturn("Engineers");
     when(roles.describe("org", SHARE)).thenReturn(root);
+    when(roles.reviewHead("org")).thenReturn("reviewed-head");
     when(root.id()).thenReturn(SHARE);
     when(root.title()).thenReturn("Stage logs");
     when(root.owner()).thenReturn(JO);
@@ -67,18 +68,24 @@ class ShareParticipantActionTest {
     assertThat(prompt.text()).contains("request", "Engineers", "Stage logs", JO, SAM, "client", "host", "credentials");
     when(root.ownerDevice()).thenReturn("new-owner-key");
     assertThatThrownBy(() -> actions.run(proposal, prompt.confirmed())).isInstanceOf(ProblemException.class);
-    verify(roles, never()).submit("org", SHARE, SAM, "host", 2L, 0L);
+    verify(roles, never()).submitConfirmed("org", SHARE, SAM, "host", 2L, 0L, "reviewed-head");
     actions.run(proposal, actions.describe(proposal).confirmed());
-    verify(roles).submit("org", SHARE, SAM, "host", 2L, 0L);
+    verify(roles).submitConfirmed("org", SHARE, SAM, "host", 2L, 0L, "reviewed-head");
     when(org.followed()).thenReturn(true);
     when(org.hostApproval()).thenReturn("admins");
-    when(root.ownedHere()).thenReturn(true);
+    var ownerOnly = actions.describe(proposal);
+    assertThat(ownerOnly.text()).contains("request", JO).doesNotContain("while the owner is offline");
+    when(root.hostExchange()).thenReturn(true);
+    assertThatThrownBy(() -> actions.run(proposal, ownerOnly.confirmed())).isInstanceOf(ProblemException.class);
     var delegate = actions.describe(proposal);
     assertThat(delegate.text()).contains("authorize", "offline", "signed credential");
     when(root.assignmentRevision()).thenReturn(1L);
     assertThatThrownBy(() -> actions.run(proposal, delegate.confirmed())).isInstanceOf(ProblemException.class);
+    var enrolled = actions.describe(proposal);
+    when(roles.reviewHead("org")).thenReturn("new-head");
+    assertThatThrownBy(() -> actions.run(proposal, enrolled.confirmed())).isInstanceOf(ProblemException.class);
     actions.run(proposal, actions.describe(proposal).confirmed());
-    verify(roles).submit("org", SHARE, SAM, "host", 2L, 1L);
+    verify(roles).submitConfirmed("org", SHARE, SAM, "host", 2L, 1L, "new-head");
   }
 
   @Test

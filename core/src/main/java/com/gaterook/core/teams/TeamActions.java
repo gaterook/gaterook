@@ -187,8 +187,8 @@ public class TeamActions {
       case "resume-share" -> shares.resume(a.share());
       case "share-settings" -> shares.update(a.share(), a.approvals(), a.access(), a.updates());
       case "share-participant" -> shares.participant(a.share(), p.address(), a.role(), a.revision());
-      case "org-share-participant" -> roles.submit(a.org(), a.share(), p.address(), a.role(), a.revision(),
-          p.facts().path("assignmentRevision").asLong());
+      case "org-share-participant" -> roles.submitConfirmed(a.org(), a.share(), p.address(), a.role(), a.revision(),
+          p.facts().path("assignmentRevision").asLong(), p.facts().get("head").asString());
       case "share-role-approve" -> roles.approve(a.org(), a.request());
       case "share-create-hosts" -> hostCreation.create(a.create());
       case "share-new-tools" -> shares.shareNewTools(a.share(), p.tools());
@@ -639,16 +639,18 @@ public class TeamActions {
     }
     var facts = TeamsJson.object().put("org", a.org()).put("share", share).put("revision", revision)
         .put("owner", root.owner()).put("ownerDevice", root.ownerDevice()).put("from", participant.role()).put("to", role);
-    facts.put("adminsApproveHosts", delegated).put("assignmentRevision", root.assignmentRevision());
+    facts.put("adminsApproveHosts", delegated).put("hostExchange", root.hostExchange())
+        .put("assignmentRevision", root.assignmentRevision());
+    if (!ownerApproval) facts.put("head", roles.reviewHead(a.org()));
     String shareName = quoted(root.title()) + " in " + quoted(organization.name());
     String text;
     if (ownerApproval) {
       facts.put("request", request.id()).put("requester", request.requester());
       text = "approve " + label(request.requester()) + "’s request to make " + label(who) + " a host of " + shareName;
-    } else if (delegated && "host".equals(role)) {
+    } else if (delegated && "host".equals(role) && root.hostExchange()) {
       text = "authorize " + label(who) + " to host " + shareName
           + ". Current hosts may send the original owner's signed credential package even while the owner is offline";
-    } else if (delegated) {
+    } else if (delegated && "client".equals(role)) {
       text = "remove host access for " + label(who) + " on " + shareName;
     } else if ("client".equals(role)) {
       text = "suspend hosting by " + label(who) + " on " + shareName + " and ask " + label(root.owner())

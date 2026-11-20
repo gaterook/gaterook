@@ -6,6 +6,7 @@ import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolDefinition.Mode;
+import com.gaterook.core.endpoints.internal.ToolPairs;
 import com.gaterook.core.policy.PairView;
 import java.time.Instant;
 import java.util.List;
@@ -68,6 +69,11 @@ public record EndpointSnapshot(String id, String slug, String description, Env e
         List<JsonNode> contributions, Instant bypassUntil) {
       this(rowId, rowVersion, toolKey, tool, manifest, config, mode, storedMode, overrides, declaredBy,
           readOnlyConfirmed, provenanceVersion, template, view, contributions, bypassUntil, null);
+    }
+
+    /** The definition hash used to bind an approval to the tool the user reviewed. */
+    public String definitionHash() {
+      return ToolPairs.definitionHash(tool);
     }
 
     public String connectionName() {

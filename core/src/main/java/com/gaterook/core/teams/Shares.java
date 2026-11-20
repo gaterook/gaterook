@@ -98,7 +98,11 @@ public class Shares {
    */
   public record Create(String endpoint, String org, String team, String title, String mode, List<Invitee> invitees,
       List<Offered> tools, String access, String updates, String approvals, String expiresAt,
-      Distribution.Audience audience, List<Distribution.Participant> participants, boolean hostExchange) {}
+      Distribution.Audience audience, List<Distribution.Participant> participants, Boolean hostExchange) {
+    public Create {
+      hostExchange = Boolean.TRUE.equals(hostExchange);
+    }
+  }
 
   /** Effective tool permission as seen by the share, with only the connection's display name. */
   public record ToolAccess(String connection, String tool, Mode mode) {}
@@ -401,7 +405,9 @@ public class Shares {
     body.set("invitees", list);
     if (hostExchange) {
       if (plan == null || !id.equals(plan.root()) || prod || !trusted(org).adminsApproveHosts()
-          || !"host".equals(plan.approvals()) || endpoint.holdsCopies()) throw invalidRoster("This endpoint cannot authorize host exchange");
+          || !"host".equals(plan.approvals()) || endpoint.holdsCopies() || !logs.distributionAllowed(org, plan, "copy", env, false)) {
+        throw invalidRoster("This endpoint cannot authorize host exchange");
+      }
       body.put("hostExchange", true);
     }
     if (plan != null) body.set("distribution", plan.toJson());

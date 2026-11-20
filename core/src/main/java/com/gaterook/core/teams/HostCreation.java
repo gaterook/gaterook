@@ -2,7 +2,6 @@ package com.gaterook.core.teams;
 
 import com.gaterook.core.connections.ConnectionConfigs;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
-import com.gaterook.core.endpoints.internal.ToolPairs;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.platform.HmacKeys;
 import com.gaterook.teams.protocol.B64;
@@ -66,7 +65,7 @@ public class HostCreation {
       var pair = endpoint.pairs().stream().filter(p -> p.on() && p.connectionName().equals(selected.connection())
           && p.tool().name().equals(selected.tool())).findFirst().orElseThrow(HostCreation::changed);
       tools.addObject().put("id", pair.rowId()).put("version", pair.rowVersion()).put("mode", pair.mode().name())
-          .put("definition", ToolPairs.definitionHash(pair.tool()));
+          .put("definition", pair.definitionHash());
       services.add(pair.connectionName());
     }
     var configs = facts.putArray("connections");

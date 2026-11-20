@@ -18,6 +18,7 @@ class DistributedShareIT {
   @Test
   void aRemoteOnlyRootNeedsOwnerConsentBeforeCompanyAdminsCanCreateAHostCopy() throws Exception {
     try (var world = new TeamWorld(); var alice = world.start("authority-owner"); var bob = world.start("authority-admin")) {
+      world.logs.checkpointTime = java.time.Instant.now().minus(java.time.Duration.ofMinutes(20));
       world.signIn(alice, "alice");
       world.signIn(bob, "bob");
       var policy = TeamsJson.object().put("version", 2);
@@ -39,12 +40,36 @@ class DistributedShareIT {
       var old = shares.create("local-data", world.org, null, "Development", "remote", List.of(), tools,
           "anytime", "confirm", "host", null, people, roles);
       var admin = bob.bean(ShareRoleRequests.class);
+      assertThat(bob.bean(OrgLogs.class).fresh(world.org, java.time.Duration.ofMinutes(10))).isFalse();
+      assertThatThrownBy(() -> admin.submit(world.org, old.id(), "bob@acme.test", "host", old.revision()))
+          .hasMessageContaining("current company history");
+      world.logs.checkpointTime = null;
+      bob.bean(OrgLogs.class).sync(world.org);
       var request = admin.submit(world.org, old.id(), "bob@acme.test", "host", old.revision());
       assertThat(request.state()).isEqualTo("pending");
       assertThat(alice.bean(ShareRoleRequests.class).forOwner(world.org)).extracting(ShareRoleRequests.Request::id).contains(request.id());
       var consent = shares.create("local-data", world.org, null, "Development", "remote", List.of(), tools,
           "anytime", "confirm", "host", null, people, roles, true);
       assertThat(admin.describe(world.org, consent.id()).hostExchange()).isTrue();
+      long policyVersion = 2;
+      for (String setting : List.of("copy", "serve")) {
+        var revision = TeamsJson.object().put("version", ++policyVersion);
+        var restrictive = revision.putObject("policy");
+        restrictive.putObject("hosting").put("approval", "admins");
+        restrictive.putObject("copy".equals(setting) ? "modes" : "proxies").putObject(setting).put("dev", "not-allowed");
+        world.logs.append(world.org, world.logs.sign(world.org, com.gaterook.teams.protocol.OrgOperation.Op.POLICY_SET,
+            revision, com.gaterook.teams.protocol.OrgSigner.of(world.rootKey)));
+        alice.bean(OrgLogs.class).sync(world.org);
+        assertThatThrownBy(() -> shares.create("local-data", world.org, null, "Development", "remote", List.of(), tools,
+            "anytime", "confirm", "host", null, people, roles, true)).hasMessageContaining("cannot authorize host exchange");
+        bob.bean(OrgLogs.class).sync(world.org);
+        assertThatThrownBy(() -> admin.submit(world.org, consent.id(), "bob@acme.test", "host", 1, 0))
+            .hasMessageContaining("does not allow an additional host");
+      }
+      policy.put("version", ++policyVersion);
+      world.logs.append(world.org, world.logs.sign(world.org, com.gaterook.teams.protocol.OrgOperation.Op.POLICY_SET,
+          policy, com.gaterook.teams.protocol.OrgSigner.of(world.rootKey)));
+      bob.bean(OrgLogs.class).sync(world.org);
       assertThat(admin.submit(world.org, consent.id(), "bob@acme.test", "host", 1, 0).state()).isEqualTo("approved");
       assertThatThrownBy(() -> admin.submit(world.org, consent.id(), "alice@acme.test", "client", 1, 0)).hasMessageContaining("current");
       alice.bean(OrgLogs.class).sync(world.org);

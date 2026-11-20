@@ -4,12 +4,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gaterook.core.secrets.SecretService;
-import com.gaterook.core.teams.internal.AssignedAuthorities;
+import com.gaterook.core.endpoints.EndpointSnapshotService;
+import com.gaterook.core.playground.PlaygroundService;
 import com.gaterook.core.teams.internal.AssignedHostRoutes;
 import com.gaterook.core.teams.internal.CopyPackages;
 import com.gaterook.core.teams.internal.CopyStore;
 import com.gaterook.core.teams.internal.CopyTransfers;
 import com.gaterook.core.teams.internal.OrgLogs;
+import com.gaterook.core.teams.internal.PeerUnavailable;
+import com.gaterook.core.teams.internal.RemoteSessions;
 import com.gaterook.core.teams.internal.ShareAssignments;
 import com.gaterook.core.teams.internal.ShareStore;
 import com.gaterook.teams.protocol.Distribution;
@@ -17,6 +20,7 @@ import com.gaterook.teams.protocol.OrgOperation;
 import com.gaterook.teams.protocol.OrgSigner;
 import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.TestCore;
+import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -33,7 +37,7 @@ class HostArchiveTransferIT {
         var d = new FakeDesktop(dave, air, 'D'); var a = new FakeDesktop(alice, air, 'A')) {
       a.attached(alice); b.attached(bob); c.attached(carol); d.attached(dave);
       world.signIn(alice, "alice"); world.signIn(bob, "bob"); world.signIn(carol, "carol"); world.signIn(dave, "dave");
-      for (String member : List.of("bob", "carol", "dave")) world.makeClient(member);
+      for (String member : List.of("bob", "carol")) world.makeClient(member);
       var policy = TeamsJson.object().put("version", 2);
       policy.putObject("policy").putObject("hosting").put("approval", "admins");
       world.logs.append(world.org, world.logs.sign(world.org, OrgOperation.Op.POLICY_SET, policy, OrgSigner.of(world.rootKey)));
@@ -85,15 +89,19 @@ class HostArchiveTransferIT {
       var recoveredCopy = bob.bean(CopyStore.class).copy(donor.id()).orElseThrow();
       assertThat(recoveredCopy.hash()).isEqualTo(existingCopy.hash());
       assertThat(recoveredCopy.endpointId()).isEqualTo(existingCopy.endpointId());
-      var ownerDevice = alice.bean(Teams.class).status().device().id();
       a.close();
       alice.close();
 
-      var assign = TeamsJson.object().put("share", offered.id()).put("owner", ownerDevice)
-          .put("anchor", AssignedAuthorities.hash(world.offers.get(offered.id()))).put("baseRevision", offered.revision())
-          .put("revision", 1).put("address", CAROL).put("device", carol.bean(Teams.class).status().device().id()).put("role", "host");
-      assign.set("account", OrgOperation.account("test", "test:carol"));
-      world.logs.append(world.org, world.logs.sign(world.org, OrgOperation.Op.SHARE_HOST, assign, OrgSigner.of(world.rootKey)));
+      // Dave receives only remote client access, but signs independently as a company administrator.
+      var appoint = new TeamActions.Action("org-share-participant", offered.id(), null, world.org, null, null,
+          null, null, null, null, CAROL, "host", offered.revision());
+      assertThatThrownBy(() -> bob.bean(TeamActions.class).describe(appoint)).hasMessageContaining("administrator");
+      var administrator = dave.bean(TeamActions.class);
+      var authorization = administrator.describe(appoint);
+      assertThat(authorization.text()).contains("authorize", CAROL, "offline");
+      var decision = (ShareRoleRequests.Request) administrator.run(appoint, authorization.confirmed());
+      assertThat(decision.state()).isEqualTo("approved");
+      assertThat(decision.requester()).isEqualTo("dave@acme.test");
       for (var home : List.of(bob, carol, dave)) home.bean(OrgLogs.class).sync(world.org);
       var donorStore = bob.bean(ShareStore.class);
       bob.bean(AssignedHostRoutes.class).membershipChanged();
@@ -110,14 +118,34 @@ class HostArchiveTransferIT {
       var delegated = donorStore.grantsOf(route).stream().filter(g -> enrollment.equals(g.requestId())).findFirst().orElseThrow();
       applied(carol, delegated.id());
       assertThat(data(carol, delegated.id())).isEqualTo(data(bob, donor.id())).contains("approved-source-value", "READ_ONLY");
-      var carolGrant = carol.bean(ShareStore.class).grant(delegated.id()).orElseThrow();
       var hostCopy = carol.bean(ReceivedShares.class).list().stream().filter(r -> delegated.id().equals(r.id())).findFirst().orElseThrow();
-      var secondRoute = carol.bean(Shares.class).publishAssignedRoute(hostCopy.copy().endpoint(), world.org,
-          offered.id(), delegated.id(), ShareAssignments.grant(carolGrant).toJson(), carolGrant.expiresAt());
+      carol.bean(AssignedHostRoutes.class).membershipChanged();
+      var published = carol.bean(Shares.class);
+      TestCore.await(() -> published.list().stream().anyMatch(s -> offered.id().equals(s.root()) && "remote".equals(s.mode())),
+          "the new host to publish its received endpoint");
+      var secondRoute = published.list().stream().filter(s -> offered.id().equals(s.root()) && "remote".equals(s.mode()))
+          .findFirst().orElseThrow();
       var backup = TeamFixtures.approve(carol, secondRoute.id(), accept(dave, secondRoute.id()));
       TestCore.await(() -> client.list().stream().anyMatch(r -> backup.id().equals(r.grant())
           && r.endpoints().equals(List.of("grshare-analytics"))), "the second-generation host to back the same client endpoint");
-      assertThat(dave.bean(com.gaterook.core.endpoints.EndpointSnapshotService.class).bySlug("grshare-analytics-2")).isEmpty();
+      var snapshots = dave.bean(EndpointSnapshotService.class);
+      assertThat(snapshots.bySlug("grshare-analytics-2")).isEmpty();
+      // An old data channel can linger after the source goes away. Report the closure, then let a real
+      // rendezvous to the stopped source fail and the client's failover probe authenticate its new host.
+      var sessions = dave.bean(RemoteSessions.class);
+      sessions.close(clientGrant.id(), "The original host went offline");
+      assertThatThrownBy(() -> sessions.refresh(clientGrant.id(), Duration.ofSeconds(5))).isInstanceOf(PeerUnavailable.class);
+      TestCore.await(() -> snapshots.bySlug("grshare-analytics").orElseThrow().connections().stream()
+          .anyMatch(cn -> backup.id().equals(cn.config().string("/grant"))), "the client endpoint to switch to the new host");
+      var tool = snapshots.bySlug("grshare-analytics").orElseThrow().pairs().stream()
+          .map(p -> p.tool().name()).filter(name -> name.endsWith("sql_query")).findFirst().orElseThrow();
+      var connection = carol.bean(EndpointSnapshotService.class).bySlug(hostCopy.copy().endpoint()).orElseThrow()
+          .connections().getFirst().config().name();
+      var query = dave.bean(PlaygroundService.class).call("grshare-analytics", tool,
+          TeamsJson.object().put("host_connection", connection).put("sql", "select 1"), PlaygroundService.LEGACY);
+      assertThat(query.isError()).as(query.text()).isFalse();
+      assertThat(carol.jdbc().queryForObject("SELECT count(*) FROM tool_call WHERE principal_kind='TEAM_PEER' "
+          + "AND tool_name='sql_query' AND token_label='dave@acme.test'", Integer.class)).isPositive();
       assertThat(dave.bean(CopyStore.class).all()).isEmpty();
 
       try (var owner = world.reopen(alice.home()); var restarted = new FakeDesktop(owner, air, 'E')) {
@@ -145,6 +173,18 @@ class HostArchiveTransferIT {
           assertThat(r.has("nonce")).isFalse();
         });
       }
+      var remove = new TeamActions.Action("org-share-participant", offered.id(), null, world.org, null, null,
+          null, null, null, null, CAROL, "client", offered.revision());
+      var removal = administrator.describe(remove);
+      assertThat(removal.text()).contains("remove host access", CAROL);
+      assertThat(((ShareRoleRequests.Request) administrator.run(remove, removal.confirmed())).state()).isEqualTo("approved");
+      for (var home : List.of(bob, carol, dave)) home.bean(OrgLogs.class).sync(world.org);
+      TestCore.await(() -> carol.bean(CopyStore.class).copy(delegated.id()).isEmpty(),
+          "the former host to erase the delegated credential package");
+      TestCore.await(() -> carol.bean(EndpointSnapshotService.class).bySlug(hostCopy.copy().endpoint()).isEmpty(),
+          "the former host to remove its copied endpoint");
+      TestCore.await(() -> dave.bean(ShareStore.class).grant(backup.id()).orElseThrow().state().equals("revoked"),
+          "the client to end its remote grant to the removed host");
     }
   }
 

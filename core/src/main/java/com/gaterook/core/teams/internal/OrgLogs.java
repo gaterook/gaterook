@@ -178,8 +178,8 @@ public class OrgLogs {
 
   public boolean distributionAllowed(String org, com.gaterook.teams.protocol.Distribution plan, String mode, String env,
       boolean external) {
-    return trusted(org).map(s -> OrgPolicies.permits(OrgPolicies.enforced(s, plan.audience().team(), plan),
-        mode, env, external)).orElse(false);
+    return trusted(org).map(s -> "copy".equals(mode) ? OrgPolicies.hostCopiesAllowed(s, plan.audience(), env, external)
+        : OrgPolicies.permits(OrgPolicies.enforced(s, plan.audience().team(), plan), mode, env, external)).orElse(false);
   }
 
   public Map<String, JsonNode> policy(com.gaterook.core.teams.internal.persistence.TeamShareEntity share) {
@@ -193,6 +193,8 @@ public class OrgLogs {
   }
 
   public boolean sharingAllowed(com.gaterook.core.teams.internal.persistence.TeamShareEntity share, boolean external) {
+    var plan = ShareAssignments.offer(share);
+    if (plan != null && "copy".equals(share.mode())) return distributionAllowed(share.orgId(), plan, "copy", share.env(), external);
     return OrgPolicies.permits(policy(share), share.mode(), share.env(), external);
   }
 

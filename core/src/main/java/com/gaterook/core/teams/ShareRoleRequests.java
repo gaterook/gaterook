@@ -2,6 +2,7 @@ package com.gaterook.core.teams;
 
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.OrgLogs;
+import com.gaterook.core.teams.internal.OrgPolicies;
 import com.gaterook.core.teams.internal.AssignedAuthorities;
 import com.gaterook.teams.protocol.OrgOperation;
 import com.gaterook.core.teams.internal.ShareAssignments;
@@ -52,6 +53,7 @@ public class ShareRoleRequests implements DisposableBean {
   private static final Set<String> FIELDS = Set.of("share", "address", "role", "revision");
   private final TeamAccounts accounts;
   private final OrgLogs logs;
+  private final AssignedAuthorities authorities;
   private final ShareStore store;
   private final Shares shares;
   private final ReceivedGrants received;
@@ -61,9 +63,11 @@ public class ShareRoleRequests implements DisposableBean {
   private final java.util.concurrent.ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(
       Thread.ofVirtual().name("share-role-requests").factory());
 
-  public ShareRoleRequests(TeamAccounts accounts, OrgLogs logs, ShareStore store, Shares shares, ReceivedGrants received, TeamEvents events, Clock clock) {
+  public ShareRoleRequests(TeamAccounts accounts, OrgLogs logs, AssignedAuthorities authorities, ShareStore store,
+      Shares shares, ReceivedGrants received, TeamEvents events, Clock clock) {
     this.accounts = accounts;
     this.logs = logs;
+    this.authorities = authorities;
     this.store = store;
     this.shares = shares;
     this.received = received;
@@ -215,12 +219,28 @@ public class ShareRoleRequests implements DisposableBean {
         .orElseThrow(() -> conflict("This endpoint's current assignments cannot be verified."));
   }
 
+  String reviewHead(String org) {
+    return currentState(org).head();
+  }
+
+  Request submitConfirmed(String org, String root, String address, String role, long revision,
+      long assignmentRevision, String head) {
+    var state = currentState(org);
+    if (!state.head().equals(head)) throw conflict("The company history changed. Review the share roles again.");
+    return logs.atHead(org, head, () -> submit(org, root, address, role, revision, assignmentRevision, state));
+  }
+
   public Request submit(String org, String root, String address, String role, long revision) {
     return submit(org, root, address, role, revision, describe(org, root).assignmentRevision());
   }
 
   public Request submit(String org, String root, String address, String role, long revision, long expectedAssignmentRevision) {
-    var state = state(org);
+    var state = currentState(org);
+    return logs.atHead(org, state.head(), () -> submit(org, root, address, role, revision, expectedAssignmentRevision, state));
+  }
+
+  private Request submit(String org, String root, String address, String role, long revision,
+      long expectedAssignmentRevision, OrgState state) {
     Managed route = describe(org, root);
     if (route.ownedHere() && !state.adminsApproveHosts() || route.revision() != revision
         || route.assignmentRevision() != expectedAssignmentRevision) throw conflict("Review the current share roles.");
@@ -237,6 +257,10 @@ public class ShareRoleRequests implements DisposableBean {
     if (state.adminsApproveHosts() && !"prod".equals(route.env()) && ("client".equals(role) || route.hostExchange())) {
       var member = state.members().values().stream().filter(m -> m.address().equals(target.address())).findFirst()
           .orElseThrow(() -> conflict("The selected host must first enroll a device with the company."));
+      if ("host".equals(role) && !Addresses.same(route.owner(), member.address())
+          && !OrgPolicies.hostCopiesAllowed(state, route.audience(), route.env(), member.external())) {
+        throw conflict("The company or a selected team does not allow an additional host for this endpoint.");
+      }
       var active = state.shareHosts(root).filter(g -> g.baseRevision() == revision).orElse(null);
       var prior = active == null ? null : active.members().get(member.account().key());
       String device = prior != null && "client".equals(role) ? prior.device()
@@ -350,10 +374,25 @@ public class ShareRoleRequests implements DisposableBean {
   }
 
   private OrgState state(String org) {
+    return administrator(logs.trusted(Teams.segment(org))
+        .orElseThrow(() -> conflict("Verify the company's signed history before managing share roles.")));
+  }
+
+  private OrgState currentState(String org) {
+    try {
+      return administrator(authorities.trusted(Teams.segment(org)));
+    } catch (ProtocolException e) {
+      throw conflict("The current company history could not be verified. Reconnect and review the share roles again.");
+    }
+  }
+
+  private OrgState administrator(OrgState state) {
     var me = accounts.current().orElseThrow(() -> conflict("Sign in to view share assignments."));
-    return logs.trusted(Teams.segment(org)).filter(s -> !s.deleted() && s.admin(me.accountKey())
-        && s.attested(me.deviceId(), clock.instant()).filter(a -> me.accountKey().equals(a.account())).isPresent())
-        .orElseThrow(() -> conflict("A current administrator on an enrolled device is required."));
+    if (state.deleted() || !state.admin(me.accountKey())
+        || state.attested(me.deviceId(), clock.instant()).filter(a -> me.accountKey().equals(a.account())).isEmpty()) {
+      throw conflict("A current administrator on an enrolled device is required.");
+    }
+    return state;
   }
 
   private static ProblemException conflict(String detail) {
