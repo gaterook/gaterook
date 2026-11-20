@@ -103,9 +103,10 @@ export class CompanyShareAccess {
     return !this.incoming() && s && (!s.root || s.root === s.id) && ['active', 'paused'].includes(s.state) && Date.parse(s.expiresAt) > this.time.now() ? s : null;
   });
   protected readonly editable = computed(() => {
-    if (this.incoming() || !this.canEdit()) return false;
-    const expiresAt = this.hosted()?.expiresAt ?? this.managed()?.expiresAt;
-    return (this.hosted()?.state ?? this.directoryRoot()?.state) === 'active' && !!expiresAt && Date.parse(expiresAt) > this.time.now();
+    if (!this.canEdit()) return false;
+    const root = this.hosted()?.id === this.shareId() ? this.hosted() : null;
+    const expiresAt = root?.expiresAt ?? this.managed()?.expiresAt;
+    return (root?.state ?? this.directoryRoot()?.state) === 'active' && !!expiresAt && Date.parse(expiresAt) > this.time.now();
   });
   protected readonly exchange = computed(() => this.company().hostApproval === 'admins' && !!this.managed()?.hostExchange);
   protected readonly pendingByAddress = computed(() => new Map(this.requests().map(request => [request.address.toLowerCase(), request])));

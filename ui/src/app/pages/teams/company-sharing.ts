@@ -112,10 +112,12 @@ export class CompanySharing {
   });
   protected readonly accessLabel = computed(() => {
     const endpoint = this.current();
-    if (endpoint?.direction === 'incoming') return 'View access';
-    const key = this.company().key;
-    return endpoint?.hosted || (this.canConfirm() && key && !key.problem && (key.signsHere || key.namedHere))
-      ? 'Manage access' : 'View access';
+    const org = this.company();
+    const key = org.key;
+    const admin = this.canConfirm() && ['admin', 'owner'].includes(org.role ?? '') && key && !key.problem
+      && (key.signsHere || (org.hostApproval !== 'admins' && key.namedHere));
+    const managed = admin && endpoint?.directory.some(s => s.id === endpoint.id && s.state === 'active' && s.participants.length);
+    return (endpoint?.direction === 'outgoing' && endpoint.hosted) || managed ? 'Manage access' : 'View access';
   });
   protected readonly canAssignHost = computed(() => {
     const source = this.current()?.hosted;

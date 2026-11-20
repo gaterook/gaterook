@@ -112,6 +112,65 @@ describe('TeamsStore', () => {
     expect(store.companies()).toEqual([]);
   });
 
+  it('drops pending decisions and delayed inbox responses when another account signs in', async () => {
+    const store = TestBed.inject(TeamsStore);
+    const api = TestBed.inject(TeamsApi);
+    await settle();
+    let finishFirst!: (value: TeamInbox) => void;
+    vi.spyOn(api, 'inbox').mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }));
+    const previous = store.refreshInbox(true);
+    world.status = { ...world.status, account: { ...world.status.account!, id: 'ac_sam' } };
+    world.inbox = inbox(1);
+    await store.refresh();
+    expect(store.inbox()).toBeNull();
+    await settle();
+    expect(store.waiting()).toBe(1);
+    finishFirst(inbox(7));
+    await previous;
+    expect(store.waiting()).toBe(1);
+  });
+
+  it('clears the pending browser confirmation and share details on account switch', async () => {
+    const store = TestBed.inject(TeamsStore);
+    await settle();
+    await store.confirmInBrowser({ id: 'tsi_test', state: 'waiting', provider: 'google', message: null, email: null },
+      { title: 'Internal reports', host: 'host@example.test' });
+    world.status = { ...world.status, account: { ...world.status.account!, id: 'ac_sam' } };
+    await store.refresh();
+    expect(store.confirmation()).toBeNull();
+    expect(store.confirmationFor()).toBeNull();
+    expect(store.confirmationEnded()).toBeNull();
+  });
+
+  it('ignores an older account status delivered after sign-out', async () => {
+    const store = TestBed.inject(TeamsStore);
+    const api = TestBed.inject(TeamsApi);
+    await settle();
+    let finishFirst!: (value: TeamsStatus) => void;
+    vi.spyOn(api, 'status').mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }));
+    const previous = store.refresh();
+    world.status = { ...world.status, account: null };
+    await store.refresh();
+    finishFirst(status('signed-in'));
+    await previous;
+    expect(store.signedIn()).toBe(false);
+    expect(store.inbox()).toBeNull();
+  });
+
+  it('keeps a fresh inbox when a slower request returns after a decision', async () => {
+    const store = TestBed.inject(TeamsStore);
+    const api = TestBed.inject(TeamsApi);
+    await settle();
+    let finishFirst!: (value: TeamInbox) => void;
+    vi.spyOn(api, 'inbox').mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }));
+    const previous = store.refreshInbox();
+    world.inbox = inbox(0);
+    await store.refreshInbox(true);
+    finishFirst(inbox(2));
+    await previous;
+    expect(store.waiting()).toBe(0);
+  });
+
   it('an account its identity provider no longer confirms still shares until its deadline', async () => {
     world.status = status('revalidation-failed', '2026-10-22T17:30:00Z');
     const store = TestBed.inject(TeamsStore);

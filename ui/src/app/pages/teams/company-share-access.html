@@ -3,7 +3,7 @@
     <ol>
       <li><svg lucideIcon="building-2" class="gw-icon"></svg><span>{{ company().name }}</span></li>
       <li><svg lucideIcon="chevron-right" class="gw-icon"></svg><a [routerLink]="['/companies', company().id, 'shares']" [queryParams]="{selected: shareId(), direction: direction()}">Endpoint sharing</a></li>
-      <li><svg lucideIcon="chevron-right" class="gw-icon"></svg><span aria-current="page">{{ incoming() || (!hosted() && !canEdit()) ? 'View access' : 'Manage access' }}</span></li>
+      <li><svg lucideIcon="chevron-right" class="gw-icon"></svg><span aria-current="page">{{ editable() || activeSource() ? 'Manage access' : 'View access' }}</span></li>
     </ol>
   </nav>
   <div class="gw-page-header__row">
@@ -133,7 +133,7 @@
   } @else if (editable() && managed() && !managed()?.ownedHere) {
     <p class="gw-field__hint">Choosing Host sends a request to the endpoint owner for approval.</p>
   }
-  @if (!incoming() && managed() && company().hostApproval === 'admins' && !company().key?.signsHere) {
+  @if (managed() && company().hostApproval === 'admins' && !company().key?.signsHere) {
     <p class="gw-field__hint">To authorize a host, use a computer that signs for {{ company().name }}.</p>
   }
   @if (draft(); as change) {

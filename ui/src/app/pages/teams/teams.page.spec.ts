@@ -1,3 +1,4 @@
+import { TeamsStore } from '../../core/stores/teams.store';
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
@@ -431,7 +432,7 @@ async function settle(): Promise<void> {
   fixture.detectChanges();
 }
 
-async function render(scope?: { company: string; companyView: 'people' | 'shares' | 'detail'; shareId?: string; selected?: string; direction?: string }): Promise<HTMLElement> {
+async function render(scope?: { company: string; companyView: 'people' | 'shares' | 'detail' | 'settings' | 'logs'; shareId?: string; selected?: string; direction?: string }): Promise<HTMLElement> {
   fixture = TestBed.createComponent(TeamsPage);
   if (scope) for (const [key, value] of Object.entries(scope)) fixture.componentRef.setInput(key, value);
   document.body.appendChild(fixture.nativeElement);
@@ -666,6 +667,17 @@ describe('TeamsPage', () => {
       invitees: [{ address: 'sam@acme.example', external: true }, { address: 'jonas@partner.example', external: true }],
       tools: [{ connection: 'dev-db', tool: 'sql_query', ceiling: 'READ_ONLY' }],
     });
+  });
+
+  it('closes the previous account’s open share draft when another member signs in', async () => {
+    const el = await render();
+    const dialog = await sharing(el, 'dev', priya.email);
+    expect(dialog.open).toBe(true);
+    world.status = { ...world.status, account: { ...world.status.account!, id: 'ac_other' } };
+    await TestBed.inject(TeamsStore).refresh();
+    await settle();
+    expect(dialog.open).toBe(false);
+    expect(created).toHaveLength(0);
   });
 
   /** Opens Share an endpoint, chooses `slug` and names `people`. */
@@ -2103,7 +2115,7 @@ describe('company workspace', () => {
     expect(list.textContent).toContain('Administrator');
     const map = el.querySelector('gw-company-share-map')!;
     expect(map.querySelector('[data-map-client]')?.textContent).toContain(jonas.email);
-    expect(map.querySelectorAll('[data-map-host]')).toHaveLength(2);
+    expect(map.querySelectorAll('[data-map-host]')).toHaveLength(1);
     expect(map.textContent).toContain(priya.name!);
     expect(map.textContent).toContain('no session reported');
     expect(map.textContent).toContain('Service list unavailable');
@@ -2292,6 +2304,22 @@ describe('company workspace', () => {
     expect(el.querySelector('#people')).toBeNull();
   });
 
+  it('keeps settings and history scoped to the company selected in the sidebar', async () => {
+    rolesWorld();
+    const el = await render({ company: ACME, companyView: 'settings' });
+    expect(el.querySelector('h1')?.textContent).toBe('Company settings');
+    expect(el.querySelector('#policy')).not.toBeNull();
+    expect(el.querySelector('#history, #tm-members-title')).toBeNull();
+    fixture.componentRef.setInput('companyView', 'logs');
+    await settle();
+    expect(el.querySelector('#history')).not.toBeNull();
+    expect(el.querySelector('#policy, #tm-members-title')).toBeNull();
+    fixture.componentRef.setInput('company', 'unrelated-company');
+    await settle();
+    expect(el.textContent).toContain('This company or group is unavailable');
+    expect(el.querySelector('#history')).toBeNull();
+  });
+
   it('restores the mapped endpoint from a deep link and remembers it when switching directions', async () => {
     world.shares = [share(), share({ id: 'prod', title: 'Order service', endpoint: 'incident-prod' })];
     world.received = [receivedShare({ org: ACME, share: 'incoming' })];
@@ -2368,9 +2396,10 @@ describe('company workspace', () => {
     expect(world.orgs[0].members.some(m => m.person.id === sam.id)).toBe(true);
   });
 
-  it('keeps incoming access read-only for an administrator who can manage other company shares', async () => {
+  it.each(['admin', 'member'])('keeps personal receipt separate from trusted company host authority for a %s', async role => {
     const audience = { kind: 'teams' as const, teams: [PLATFORM], addresses: [] };
     rolesWorld();
+    world.orgs = world.orgs.map(o => ({ ...o, role, hostApproval: 'admins', key: key({ signsHere: role === 'admin' }) }));
     world.shares = [];
     world.directory = async () => [remote];
     world.managed = [{ id: remote.id, title: remote.title, env: remote.env, revision: 5, audience,
@@ -2379,10 +2408,20 @@ describe('company workspace', () => {
       assignment: { root: remote.id, revision: 5, audience, participants: remote.participants } })];
     const el = await render({ company: ACME, companyView: 'detail', shareId: remote.id });
     const detail = el.querySelector<HTMLElement>('gw-company-share-access')!;
-    expect(detail.textContent).toContain('View access');
     expect(detail.querySelector('a')?.getAttribute('href')).toContain('direction=incoming');
     expect(detail.textContent).toContain('Platform');
-    expect(detail.querySelector('input, button')).toBeNull();
+    expect(detail.querySelector('[aria-label="More sharing actions"]')).toBeNull();
+    if (role === 'member') {
+      expect(detail.textContent).toContain('View access');
+      expect(detail.querySelector('input, button')).toBeNull();
+    } else {
+      expect(detail.textContent).toContain('Manage access');
+      detail.querySelector<HTMLInputElement>(`[aria-label="Host access for ${jonas.email}"]`)!.click();
+      await settle();
+      button(detail, 'Save changes').click();
+      await settle();
+      expect(actions).toContainEqual({ kind: 'org-share-participant', org: ACME, share: remote.root, address: jonas.email, role: 'host', revision: 5 });
+    }
   });
 
   it('identifies both ends of an older incoming grant without an assignment roster', async () => {

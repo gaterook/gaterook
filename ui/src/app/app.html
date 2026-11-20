@@ -87,7 +87,27 @@
               }
               <ul class="gw-nav__list">
                 @for (link of group.links; track link.label) {
-                  <li><a class="gw-nav__item" [routerLink]="link.route" [fragment]="link.fragment" routerLinkActive [ariaCurrentWhenActive]="link.route !== '/connectors' || (link.fragment === 'mcp-servers') === mcpServersSelected() ? 'page' : undefined"><svg [lucideIcon]="link.icon" class="gw-icon gw-nav__icon"></svg><span class="gw-nav__label">{{ link.label }}</span>@if (waiting(link.route); as n) {<span class="gw-nav__counter gw-counter gw-counter--attention"><span class="gw-sr-only">, </span>{{ n }}<span class="gw-sr-only"> waiting</span></span>}</a></li>
+                  <li><a class="gw-nav__item" [routerLink]="link.route" [fragment]="link.fragment" routerLinkActive [ariaCurrentWhenActive]="link.route !== '/connectors' || (link.fragment === 'mcp-servers') === mcpServersSelected() ? 'page' : undefined"><svg [lucideIcon]="link.icon" class="gw-icon gw-nav__icon"></svg><span class="gw-nav__label">{{ link.label }}</span>@if (link.route === '/teams') {<span class="gw-sr-only"> in Enterprise</span>}@if (waiting(link.route); as n) {<span class="gw-nav__counter gw-counter gw-counter--attention"><span class="gw-sr-only">, </span>{{ n }}<span class="gw-sr-only"> waiting</span></span>}</a></li>
+                }
+                @if (group.id === 'gw-nav-enterprise') {
+                  @for (company of teams.companies(); track company.id) {
+                    <li>
+                      <button class="gw-nav__item" type="button" [attr.aria-expanded]="expandedCompanies().has(company.id)"
+                        [attr.aria-controls]="'gw-nav-company-' + company.id" [attr.aria-label]="company.name" (click)="toggleCompany(company.id)">
+                        <svg lucideIcon="building-complex" class="gw-icon gw-nav__icon"></svg><span class="gw-nav__label">{{ company.name }}</span>
+                        <svg lucideIcon="chevron-right" class="gw-icon gw-icon--sm gw-nav__chevron"></svg>
+                      </button>
+                      <ul class="gw-nav__list gw-nav__list--nested" [id]="'gw-nav-company-' + company.id"
+                        [attr.aria-label]="company.name" [hidden]="!expandedCompanies().has(company.id)">
+                        @for (link of companyLinks; track link.path) {
+                          <li><a class="gw-nav__item" [routerLink]="['/companies', company.id, link.path]" routerLinkActive
+                            ariaCurrentWhenActive="page" [attr.aria-label]="link.label + ' in ' + company.name">
+                            <svg [lucideIcon]="link.icon" class="gw-icon gw-nav__icon"></svg><span class="gw-nav__label">{{ link.label }}</span>
+                          </a></li>
+                        }
+                      </ul>
+                    </li>
+                  }
                 }
               </ul>
             </div>
@@ -103,17 +123,6 @@
                   }
                 </ul>
               </div>
-            }
-            @if (group.id === 'gw-nav-enterprise') {
-              @for (company of teams.companies(); track company.id) {
-                <div class="gw-nav__group" role="group" [attr.aria-labelledby]="'gw-nav-company-' + company.id">
-                  <p class="gw-nav__group-label" [id]="'gw-nav-company-' + company.id">{{ company.name }}</p>
-                  <ul class="gw-nav__list">
-                    <li><a class="gw-nav__item" [routerLink]="['/companies', company.id, 'people']" routerLinkActive ariaCurrentWhenActive="page" [attr.aria-label]="company.name + ' · People and teams'"><svg lucideIcon="users" class="gw-icon gw-nav__icon"></svg><span class="gw-nav__label">People and teams</span></a></li>
-                    <li><a class="gw-nav__item" [routerLink]="['/companies', company.id, 'shares']" routerLinkActive ariaCurrentWhenActive="page" [attr.aria-label]="company.name + ' · Endpoint sharing'"><svg lucideIcon="share-2" class="gw-icon gw-nav__icon"></svg><span class="gw-nav__label">Endpoint sharing</span></a></li>
-                  </ul>
-                </div>
-              }
             }
           }
         </nav>

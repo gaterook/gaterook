@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, Injector, afterNextRender, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, Injector, afterNextRender, computed, effect, inject, input, signal, untracked, viewChild, viewChildren } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { NgTemplateOutlet } from '@angular/common';
 import { CompanySharing, companyEndpoints } from './company-sharing';
@@ -380,7 +380,17 @@ export class TeamsPage {
   /** Query parameter `org`: the company or group open on the People tab. */
   readonly org = input<string | null>(null);
   readonly company = input<string | null>(null);
-  readonly companyView = input<'people' | 'shares' | 'detail' | null>(null);
+  readonly companyView = input<'people' | 'shares' | 'detail' | 'settings' | 'logs' | null>(null);
+  protected readonly companyTitle = computed(() => {
+    switch (this.companyView()) {
+      case 'people': return 'Team';
+      case 'settings': return 'Company settings';
+      case 'logs': return 'Logs';
+      case 'shares': return 'Endpoint sharing';
+      case 'detail': return 'Share details';
+      default: return 'Enterprise overview';
+    }
+  });
   readonly shareId = input<string | null>(null);
   readonly selected = input<string | null>(null);
   readonly direction = input<string | null>(null);
@@ -401,7 +411,7 @@ export class TeamsPage {
   private readonly roleEditor = computed(() => {
     const s = this.selectedShare();
     const c = this.companyRecord();
-    if (this.detail()?.direction === 'incoming' || !c?.key || c.key.problem || !['admin', 'owner'].includes(c.role ?? '') || !this.canConfirm()) return null;
+    if (!c?.key || c.key.problem || !['admin', 'owner'].includes(c.role ?? '') || !this.canConfirm()) return null;
     const delegated = c.hostApproval === 'admins';
     const mine = s && s.root === this.shareId() && s.id === s.root ? s : null;
     if (mine && (!delegated || mine.revision === 0)) {
@@ -478,6 +488,7 @@ export class TeamsPage {
   protected readonly accessEnds = ACCESS_ENDS;
   protected readonly providerName = providerName;
 
+  private readonly dialogs = viewChildren(GwDialog);
   private readonly shareDialog = viewChild<GwDialog>('shareDialog');
   private readonly inviteDialog = viewChild<GwDialog>('inviteDialog');
   private readonly orgDialog = viewChild<GwDialog>('orgDialog');
@@ -992,7 +1003,7 @@ export class TeamsPage {
     const view = this.companyView();
     if (!inbox || !view) return inbox;
     const company = this.companyRecord();
-    if (!company) return null;
+    if (!company || view === 'settings' || view === 'logs') return null;
     const people = view === 'people';
     const sources = view === 'detail' ? this.selectedHosted() : this.companyShares();
     const ids = new Set(people ? [] : sources.map(s => s.id));
@@ -1330,6 +1341,12 @@ export class TeamsPage {
       const account = this.shownAccount();
       untracked(() => {
         this.generation++;
+        this.toolsRequest++;
+        this.shareOrgRequest++;
+        this.shareOrgInfo.set(null);
+        this.confirming.set(null);
+        this.reconfirming = null;
+        for (const dialog of this.dialogs()) dialog.close();
         this.orgs.set([]);
         this.open.set(null);
         this.hostsOf.set({});
@@ -2110,10 +2127,12 @@ export class TeamsPage {
    */
   protected async accept(o: ShareOffer): Promise<void> {
     if (!this.canConfirm() || this.busy() || this.teams.confirmation()) return;
+    const account = this.shownAccount();
     this.busy.set('offer');
     this.problem.set(null);
     try {
       const flow = await this.api.acceptOffer(o);
+      if (this.shownAccount() !== account) return;
       const about = { title: o.title, host: this.hostOf(o) };
       if (flow.state === 'confirmed') {
         await this.afterConfirmation({ ...flow, message: null, about });
@@ -2320,9 +2339,11 @@ export class TeamsPage {
       this.toasts.show({ tone: 'warning', title: 'A confirmation is open', body: 'Finish or cancel the confirmation that waits in your browser first.' });
       return;
     }
+    const account = this.shownAccount();
     this.busy.set('reconfirm');
     try {
       const flow = await this.api.reconfirm();
+      if (this.shownAccount() !== account) return;
       this.reconfirming = flow.id;
       await this.teams.confirmInBrowser(flow, null);
     } catch (e) {
@@ -2407,11 +2428,13 @@ export class TeamsPage {
    * one made since the page loaded (a copy just added) is offered too.
    */
   protected async startShare(slug: string | null = null, opener?: HTMLElement | null): Promise<void> {
+    const account = this.shownAccount();
     try {
       this.endpoints.set(await this.endpointsApi.list());
     } catch {
       // The list the page has stands.
     }
+    if (!account || account !== this.shownAccount()) return;
     const orgs = this.myOrgs();
     this.dialogError.set(null);
     this.shareTried.set(false);
@@ -2628,6 +2651,7 @@ export class TeamsPage {
       this.dialogError.set(`Inviting ${listOf(joining)} to ${org?.name ?? 'the organization'} is confirmed in the GateRook desktop app.`);
       return;
     }
+    const account = this.shownAccount();
     this.busy.set('share');
     let invited = false;
     try {
@@ -2635,7 +2659,7 @@ export class TeamsPage {
         const role = this.shareRole();
         const result = await this.prompt({ kind: 'org-admit', org: this.shareOrg(), change: { what: 'invite', addresses: [...joining], ...(team ? { team } : {}), ...(role !== 'client' ? { role } : {}) } });
         // Saying no to the invitation shares nothing: the dialog stays as it was.
-        if (!result.done) return;
+        if (!result.done || account !== this.shownAccount()) return;
         invited = true;
       }
       const share: NewShare = {
@@ -2660,7 +2684,8 @@ export class TeamsPage {
         const created = await this.api.createShare(share);
         selected = created.root || created.id;
       }
-      this.shareDialog()?.element.close();
+      if (account !== this.shownAccount()) return;
+      this.shareDialog()?.close();
       const name = org?.name ?? 'the organization';
       const emailed = `${invitees.length === 1 ? invitees[0].address + ' gets' : 'The people you invited get'} an email. When they ask from their GateRook, you approve them here.`;
       const body = managed && !invitees.length ? 'You are the only participant.' : !invited ? emailed

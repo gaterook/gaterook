@@ -96,6 +96,19 @@ describe('Company endpoint connection map', () => {
     expect(root.querySelectorAll('[data-map-service]')).toHaveLength(3);
   });
 
+  it('counts the assigned host when the endpoint owner shares the credentials but serves no requests', async () => {
+    const share = { id: 'reports', org: 'company', title: 'Reports', env: 'dev', state: 'active', mode: 'copy',
+      participants: [{ address: me, role: 'client' }, { address: backup, role: 'host' }],
+      grants: [{ id: 'copy', email: backup, state: 'live', delivered: true }], services: ['reports-db'] };
+    fixture.componentRef.setInput('hosted', share);
+    fixture.componentRef.setInput('sources', [share]);
+    await settle();
+    expect([...root.querySelectorAll('[data-map-host]')].map(h => h.getAttribute('data-key'))).toEqual([backup]);
+    expect([...root.querySelectorAll('[data-map-client]')].map(c => c.getAttribute('data-key'))).toEqual([me]);
+    expect(root.querySelector('[data-map-service]')?.textContent).toContain('reports-db');
+    expect(root.textContent).toContain('No backup host');
+  });
+
   it('removes expired grant observations, including a stale copy of the grant in the directory', async () => {
     const when = '2026-11-01T00:00:10Z';
     const hosted: Share = { id: 'reports', state: 'active', mode: 'remote', endpoint: 'reports', title: 'Reports', env: 'dev',

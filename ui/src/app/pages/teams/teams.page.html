@@ -1,23 +1,22 @@
 @if (!detail()) {
 <header class="gw-page-header">
-  @if ((companyView() === 'shares' || companyView() === 'detail') && companyRecord(); as c) {
+  @if (companyView() && companyRecord(); as c) {
     <nav class="gw-breadcrumb gw-page-header__breadcrumb" aria-label="Breadcrumb"><ol>
       <li><svg lucideIcon="building-complex" class="gw-icon"></svg>{{ c.name }}</li>
       <li><svg lucideIcon="chevron-right" class="gw-icon"></svg>
         @if (companyView() === 'detail') {<a [routerLink]="['/companies', c.id, 'shares']">Endpoint sharing</a>}
-        @else {<span aria-current="page">Endpoint sharing</span>}
+        @else {<span aria-current="page">{{ companyTitle() }}</span>}
       </li>
     </ol></nav>
   }
   <div class="gw-page-header__row">
     <div class="gw-page-header__heading">
       @if (companyView()) {
-        @if (companyView() === 'people' && companyRecord(); as c) {<p class="gw-text-small gw-fg-muted">{{ c.name }}</p>}
-        <h1 class="gw-page-header__title">{{ companyView() === 'people' ? 'People and teams' : companyView() === 'shares' ? 'Endpoint sharing' : 'Share details' }}</h1>
+        <h1 class="gw-page-header__title">{{ companyTitle() }}</h1>
         @if (companyView() === 'shares') {<p class="gw-page-header__description">See who can use each endpoint and where their requests run.</p>}
       } @else {
-      <h1 class="gw-page-header__title">Teams</h1>
-      <p class="gw-page-header__description">Share an endpoint with people in your company or group. Their calls run through this computer, under your modes and policies: credentials never leave it.</p>
+      <h1 class="gw-page-header__title">Enterprise overview</h1>
+      <p class="gw-page-header__description">Share endpoints with your company or group. Authorized hosts run remote tools and keep the service credentials.</p>
       }
     </div>
     @if (teams.signedIn() && loaded() && myOrgs().length > 0 && (!companyView() || (companyView() === 'shares' && companyRecord()))) {
@@ -820,7 +819,7 @@
     </div>
 
     }
-    @if (!companyView() || companyView() === 'people') {
+    @if (!companyView() || companyView() === 'people' || companyView() === 'settings' || companyView() === 'logs') {
     <!-- ───────────────────────────── People ───────────────────────────── -->
     <div class="gw-tabs__panel" [attr.role]="companyView() ? null : 'tabpanel'" id="people" [attr.aria-labelledby]="companyView() ? null : 'teams-tab-people'" tabindex="0" [hidden]="!companyView()">
       <div class="gw-stack">
@@ -844,7 +843,7 @@
               <div class="gw-empty__actions"><button class="gw-btn gw-btn--primary" type="button" aria-haspopup="dialog" (click)="startOrg(target($event))"><svg lucideIcon="plus" class="gw-icon"></svg> Create a company or group</button></div>
             </div>
           </section>
-        } @else if (open(); as o) {
+        } @else if ((!companyView() || open()?.id === company()) && open(); as o) {
           @let key = o.key;
           <div class="gw-toolbar">
             <div class="gw-toolbar__start">
@@ -917,6 +916,7 @@
                 }
               </div>
             }
+            @if (!companyView() || companyView() === 'people') {
             @for (m of withoutComputer(); track m.person.id) {
               <!-- For an admin: a member whose computer the history names was removed from their account. Until
                    another computer of theirs takes its place, what they sign themselves counts only from an admin
@@ -1116,6 +1116,8 @@
               </div>
             </section>
 
+            }
+            @if (!companyView() || companyView() === 'settings') {
             @if (o.kind === 'company') {
               <section class="gw-card" aria-labelledby="tm-domains-title">
                 <header class="gw-card__header">
@@ -1349,6 +1351,11 @@
               </section>
             }
 
+            @if (companyView() === 'settings' && !admin() && o.kind !== 'company') {
+              <p class="gw-text-small">Only company administrators can manage these settings.</p>
+            }
+            }
+            @if (!companyView() || companyView() === 'logs') {
             <!-- ───────── History (every member) ─────────
                  The organization's changes in words, newest first, each with who signed it. Every line is one this
                  computer verified. The status in the header says when the history was last checked; with a problem
@@ -1408,6 +1415,8 @@
               </div>
             </section>
 
+            }
+            @if (!companyView() || companyView() === 'settings') {
             <!-- Delete is an admin's, and needs as many admins as a change to the admins. Anyone else gets Leave in
                  the same place: the person's own act, signed on a computer the history names for them. On any other
                  computer Leave is unavailable and described by the visible line under it. -->
@@ -1422,6 +1431,7 @@
             </div>
             @if (!admin() && !key.problem && !key.namedHere) {
               <p class="gw-text-caption gw-fg-muted" id="tm-leave-elsewhere">@if (key.namedNowhere) {{{ o.name }}'s history names none of your computers now: the computer you joined from was removed from your account. Ask an admin to put this computer in its place, or to remove you.} @else if (namedElsewhere(); as named) {Leave from {{ named }}, which {{ o.name }}'s history names for you, or ask an admin to remove you.} @else {Leave from the computer {{ o.name }}'s history names for you, the one you joined it from, or ask an admin to remove you.}</p>
+            }
             }
           }
         }

@@ -1,4 +1,4 @@
-import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import { Injectable, computed, effect, inject, linkedSignal, signal, untracked } from '@angular/core';
 import { isApiError } from '../api/api-error';
 import { Org, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus } from '../api/teams.api';
 import { DesktopBridge } from '../desktop/desktop-bridge';
@@ -38,8 +38,6 @@ export class TeamsStore {
   readonly status = signal<TeamsStatus | null>(null);
   readonly signIn = signal<TeamSignIn | null>(null);
   readonly error = signal<string | null>(null);
-  /** What waits for the person; null until it was read, and while signed out. */
-  readonly inbox = signal<TeamInbox | null>(null);
   /**
    * A confirmation under way in the browser: the signed-in person confirms who they are for one action (accepting a
    * share). Apart from a sign-in: nobody is signed in or out by it.
@@ -75,6 +73,11 @@ export class TeamsStore {
     const state = this.account()?.state;
     return state === 'signed-in' || state === 'revalidation-failed';
   });
+  private readonly signedInAccount = computed(() => this.signedIn() ? this.account()?.id ?? null : null);
+  /** Clear decisions as soon as the account changes, including while the next inbox loads. */
+  readonly inbox = linkedSignal<string | null, TeamInbox | null>({ source: this.signedInAccount, computation: () => null });
+  private inboxRead = 0;
+  private statusRead = 0;
   /** When the session ends unless the person signs in again; null while nothing is asked of them. */
   readonly signInAgainBy = computed(() => {
     const a = this.account();
@@ -119,18 +122,14 @@ export class TeamsStore {
       if (this.core.running()) untracked(() => void this.refresh());
     });
     effect((onCleanup) => {
-      if (!this.signedIn()) {
-        untracked(() => {
-          this.inbox.set(null);
-          this.confirmation.set(null);
-          this.confirmationFor.set(null);
-        });
-        return;
-      }
+      if (!this.signedInAccount()) return;
       untracked(() => void this.refreshInbox());
       // The status too: a session the Team Service ended shows as signed out here, not only after a restart.
       const timer = setInterval(() => void this.refresh().then(() => this.refreshInbox()), INBOX_REFRESH_MS);
-      onCleanup(() => clearInterval(timer));
+      onCleanup(() => {
+        ++this.inboxRead;
+        clearInterval(timer);
+      });
     });
   }
 
@@ -145,22 +144,33 @@ export class TeamsStore {
 
   /** Reads who is signed in. True when the core answered; a failed read keeps what was known and says why. */
   async refresh(): Promise<boolean> {
+    const read = ++this.statusRead;
     try {
-      this.status.set(await this.api.status());
+      const status = await this.api.status();
+      if (read !== this.statusRead) return false;
+      const previous = this.signedInAccount();
+      this.status.set(status);
+      if (previous !== this.signedInAccount()) {
+        this.confirmation.set(null);
+        this.confirmationFor.set(null);
+        this.confirmationEnded.set(null);
+      }
       return true;
     } catch (e) {
       // A core without team features (an older build) answers 404: the account row stays hidden.
-      if (!isApiError(e) || e.status !== 404) this.error.set(message(e));
+      if (read === this.statusRead && (!isApiError(e) || e.status !== 404)) this.error.set(message(e));
       return false;
     }
   }
 
   /** Reads what waits for the person; `fresh` asks the Team Service again right now. */
   async refreshInbox(fresh = false): Promise<void> {
-    if (!this.signedIn()) return;
+    const account = this.signedInAccount();
+    if (!account) return;
+    const read = ++this.inboxRead;
     try {
       const inbox = await this.api.inbox(fresh);
-      if (this.signedIn()) this.inbox.set(inbox);
+      if (read === this.inboxRead && account === this.signedInAccount()) this.inbox.set(inbox);
     } catch {
       // The last answer stays: the next look, or the Teams page, says what is wrong.
     }
@@ -213,7 +223,7 @@ export class TeamsStore {
     try {
       await this.desktop.openTeamSignIn(flow.id);
     } catch (e) {
-      await this.cancelConfirmation();
+      if (this.confirmation()?.id === flow.id) await this.cancelConfirmation();
       throw e;
     }
   }

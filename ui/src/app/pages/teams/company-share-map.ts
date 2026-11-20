@@ -198,6 +198,7 @@ export class CompanyShareMap {
     const hosts = new Map<string, MapHost>();
     const clients = new Map<string, MapClient>();
     const services = new Set<string>();
+    const copiedServices = new Map<string, Set<string>>();
     const people = this.participants();
     const assignedHosts = new Set(people.filter(p => p.role === 'host').map(p => p.address.toLowerCase()));
     const invited = new Set(this.company().invitations.filter(i => this.current(i.until)).map(i => i.address.toLowerCase()));
@@ -206,6 +207,17 @@ export class CompanyShareMap {
     const closedLabel = this.paused() ? 'Sharing paused' : 'Sharing stopped';
     const sources = this.mapSources();
     for (const source of sources) {
+      for (const name of source.services ?? []) services.add(name);
+      if (source.copy && people.length) {
+        for (const route of source.routes) {
+          if (!assignedHosts.has(route.key)) continue;
+          const names = copiedServices.get(route.key) ?? new Set<string>();
+          for (const name of source.services ?? []) names.add(name);
+          copiedServices.set(route.key, names);
+        }
+        // The owner can give another participant the only hosting role and use the endpoint as a client.
+        if (!source.address || !assignedHosts.has(source.address.toLowerCase())) continue;
+      }
       let host = hosts.get(source.key);
       if (!host) {
         const proxy = source.device && this.proxies().find(p => p.device === source.device && p.state === 'active' && this.current(p.until) && p.roles.includes('serve'));
@@ -214,7 +226,7 @@ export class CompanyShareMap {
           live: !closed && !source.closed && !!proxy && proxy.online, status: closed ? closedLabel : source.closed ?? status };
         hosts.set(source.key, host);
       }
-      for (const name of source.services ?? []) { host.services.add(name); services.add(name); }
+      for (const name of source.services ?? []) host.services.add(name);
       for (const route of source.routes) {
         // A copy sent to an assigned host provisions the host. It is never a client session.
         if (source.copy && assignedHosts.has(route.key)) continue;
@@ -238,9 +250,12 @@ export class CompanyShareMap {
         hosts.set(key, { key, name, address: p.address, services: new Set(), live: false,
           status: closed ? closedLabel : invited.has(key) ? 'Invitation pending' : 'Availability unknown' });
       }
-      if (p.role === 'client' && !clients.has(key)) {
+      if (p.role === 'client' && !clients.has(key) && ![...hosts.values()].some(h => h.address?.toLowerCase() === key)) {
         clients.set(key, { key, name, address: p.address, paths: [] });
       }
+    }
+    for (const host of hosts.values()) {
+      for (const name of copiedServices.get(host.address?.toLowerCase() ?? '') ?? []) host.services.add(name);
     }
     for (const c of clients.values()) {
       if (c.paths.length) continue;

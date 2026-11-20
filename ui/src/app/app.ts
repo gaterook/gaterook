@@ -1,5 +1,5 @@
 import { DOCUMENT } from '@angular/common';
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, linkedSignal, signal, untracked, viewChild } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRouteSnapshot, NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { filter, map } from 'rxjs';
@@ -84,14 +84,14 @@ const NAV: readonly NavGroup[] = [
     links: [
       { label: 'Activity', route: '/activity', icon: 'activity' },
       { label: 'Insights', route: '/insights', icon: 'chart-column' },
+      { label: 'Request map', route: '/request-map', icon: 'network' },
     ],
   },
   {
     id: 'gw-nav-enterprise',
     label: 'Enterprise',
     links: [
-      { label: 'Teams', route: '/teams', icon: 'users' },
-      { label: 'Request map', route: '/request-map', icon: 'network' },
+      { label: 'Overview', route: '/teams', icon: 'house' },
     ],
   },
   { id: null, label: null, end: true, links: [{ label: 'Settings', route: '/settings', icon: 'settings' }] },
@@ -184,13 +184,38 @@ export class App {
   );
 
   /** The deepest route's data after each navigation: the titlebar title and the frame (null before the first). */
-  private readonly routeData = toSignal(
+  private readonly currentRoute = toSignal(
     this.router.events.pipe(
       filter((e): e is NavigationEnd => e instanceof NavigationEnd),
-      map(() => deepest(this.router.routerState.snapshot.root).data as Partial<GwRouteData>),
+      map(() => deepest(this.router.routerState.snapshot.root)),
     ),
     { initialValue: null },
   );
+  private readonly routeData = computed(() => this.currentRoute()?.data as Partial<GwRouteData> | undefined);
+  protected readonly companyLinks = [
+    { label: 'Team', path: 'people', icon: 'users' },
+    { label: 'Endpoint sharing', path: 'shares', icon: 'share-2' },
+    { label: 'Company settings', path: 'settings', icon: 'settings' },
+    { label: 'Logs', path: 'logs', icon: 'scroll-text' },
+  ];
+  protected readonly expandedCompanies = linkedSignal({
+    source: () => ({ route: this.currentRoute(), account: this.teams.account()?.id }),
+    computation: (state, previous): Set<string> => {
+      const expanded = new Set<string>(previous?.source.account === state.account ? previous?.value : []);
+      const selected = state.route?.paramMap.get('company');
+      if (selected) expanded.add(selected);
+      return expanded;
+    },
+  });
+  protected toggleCompany(id: string): void {
+    this.expandedCompanies.update(current => {
+      const expanded = new Set(current);
+      if (expanded.has(id)) expanded.delete(id);
+      else expanded.add(id);
+      return expanded;
+    });
+  }
+
   protected readonly section = computed(() => this.routeData()?.section ?? '');
   /**
    * `app`, `welcome` or `none`; null until the first navigation ends — on a first run it may still turn out to be

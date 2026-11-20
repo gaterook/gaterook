@@ -156,8 +156,8 @@ export const routes: Routes = [
       },
       {
         path: 'companies/:company/people',
-        title: 'People and teams',
-        data: { ...data('People and teams'), companyView: 'people' },
+        title: 'Team',
+        data: { ...data('Team'), companyView: 'people' },
         loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
       },
       {
@@ -173,9 +173,21 @@ export const routes: Routes = [
         loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
       },
       {
+        path: 'companies/:company/settings',
+        title: 'Company settings',
+        data: { ...data('Company settings'), companyView: 'settings' },
+        loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
+      },
+      {
+        path: 'companies/:company/logs',
+        title: 'Logs',
+        data: { ...data('Logs'), companyView: 'logs' },
+        loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
+      },
+      {
         path: 'teams',
-        title: 'Teams',
-        data: data('Teams'),
+        title: 'Enterprise overview',
+        data: data('Enterprise overview'),
         loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
       },
       {

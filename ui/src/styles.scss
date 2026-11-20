@@ -28,3 +28,30 @@ gw-schema-section + .gw-form__section {
   padding-block-start: var(--gw-space-8);
   border-block-start: var(--gw-border-width-default) solid var(--gw-color-border-subtle);
 }
+
+// Company destinations use the same navigation items in the full sidebar and the icon rail.
+.gw-nav button.gw-nav__item {
+  width: 100%;
+  text-align: start;
+  cursor: pointer;
+  font-weight: var(--gw-font-weight-semibold);
+}
+
+.gw-nav__item[aria-expanded="true"] .gw-nav__chevron {
+  transform: rotate(90deg);
+}
+
+.gw-nav__chevron { display: none; }
+
+@media (min-width: 960px) {
+  .gw-shell:not([data-collapsed]) {
+    .gw-nav__chevron { display: block; }
+    .gw-nav__list--nested {
+      margin-block: var(--gw-space-0-5) var(--gw-space-1);
+      margin-inline-start: var(--gw-space-4);
+      padding-inline-start: var(--gw-space-4);
+      border-inline-start: var(--gw-border-width-default) solid var(--gw-color-border-default);
+      .gw-nav__icon { display: none; }
+    }
+  }
+}
