@@ -227,12 +227,13 @@ const NOOP = (): void => undefined;
  * `share-settings` a share and the settings to change; `share-new-tools` a share; `share-tools` a share and the
  * tools whose ceilings change, a change that widens access. In an organization: `org-create`
  * makes one; `org-admit` invites addresses (with the role they take once they join, a host or an admin, which this
- * computer gives then) or admits somebody who asked to join; `org-host` makes a member's computer
+ * computer gives then) or puts another computer of a member in place of theirs; `org-host` makes a member's computer
  * a host or relay; `accept-host` takes that role on this computer; `org-root` changes who administers (make or
  * unmake an admin, the number of admins a change needs, the recovery code, deleting the organization, signing
  * another admin's proposal); `org-recovery` recovers admin access with the recovery code; `org-widen` lets more
- * people in or gives them more (external members on, hosts admitting colleagues, the person's own domain or tenant
- * bound to a company, a looser policy, a member put in a team or made its admin). What narrows has routes of its own.
+ * people in or gives them more (external members on, hosts admitting colleagues, a domain or tenant the company
+ * trusts, a looser policy, a member put in a team or made its admin). What narrows has routes of its own. People join
+ * an organization only by accepting an invitation.
  */
 export type TeamAction =
   | { readonly kind: 'approve-request'; readonly share: string; readonly request: string }
@@ -254,8 +255,6 @@ export type TeamAction =
   | { readonly kind: 'org-admit'; readonly org: string;
       readonly change: { readonly what: 'invite'; readonly addresses: readonly string[]; readonly team?: string; readonly teams?: readonly string[];
         readonly role?: 'host' | 'admin' } }
-  | { readonly kind: 'org-admit'; readonly org: string; readonly request: string;
-      readonly change: { readonly what: 'join' } }
   | { readonly kind: 'org-admit'; readonly org: string;
       readonly change: { readonly what: 'device'; readonly member: string; readonly device: string } }
   | { readonly kind: 'org-host'; readonly org: string;
@@ -273,6 +272,7 @@ export type TeamAction =
   | { readonly kind: 'org-widen'; readonly org: string;
       readonly change:
         | { readonly what: 'external' | 'admission' | 'source' }
+        | { readonly what: 'domain'; readonly domain: string }
         | { readonly what: 'team'; readonly team: string; readonly member: string; readonly role?: 'member' | 'admin' }
         | { readonly what: 'invite-teams'; readonly invitation: string; readonly teams: readonly string[]; readonly version: string }
         | { readonly what: 'policy'; readonly team?: string; readonly policy: PolicySettings } };

@@ -115,8 +115,12 @@ public final class TeamServiceWords {
           + "own organization, not as a guest of another.")),
       Map.entry("no-organization", new Words("Work account needed", "A company needs a work account: sign in with "
           + "your company's Google Workspace or Microsoft 365 account.")),
-      Map.entry("not-signed-in-to-source", new Words("Work account needed", "Add a domain or tenant to the company "
-          + "while signed in with a work account of it.")),
+      Map.entry("not-signed-in-to-source", new Words("Work account needed", "Trust a Microsoft tenant while signed "
+          + "in with a work account of it. Any admin can trust a domain.")),
+      Map.entry("members-behind", new Words("Members need a newer GateRook", "Before a domain is trusted, every "
+          + "member's computer needs a GateRook that reads it. " + MEMBERSHIP + " names who has to update.")),
+      Map.entry("update-required", new Words("Update GateRook", "This company's history needs a newer GateRook on "
+          + "the computer this is for. Once GateRook is updated there, try again.")),
       Map.entry("reconfirmation-required", new Words("Confirm who you are", "Your identity has to be confirmed again: "
           + "open Teamwork › Overview and choose Confirm who I am.")),
       Map.entry("stale-sequence", NEWER),

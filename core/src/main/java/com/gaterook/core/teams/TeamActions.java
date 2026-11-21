@@ -23,17 +23,17 @@ import tools.jackson.databind.node.ObjectNode;
  * The team actions a person confirms to the operating system before they happen (docs/teams.md §6): everything that
  * gives someone access to this computer or widens it. Approving a teammate's request, opening access for one use of
  * an "ask me each time" share, resuming a paused share, loosening how a share runs, sharing more tools; and, in an
- * organization, the operations that give or widen access (docs/teams.md §11): creating it, inviting and admitting
+ * organization, the operations that give or widen access (docs/teams.md §11): creating it, inviting
  * people, making someone's computer a host, accepting that role on the computer it names, everything about the
  * admins, recovering admin access, and what lets more people in or gives them more: turning external members on,
- * letting hosts admit colleagues, binding a domain or tenant, loosening a policy, and putting a member in a team. The
+ * letting hosts admit colleagues, trusting a domain or tenant, loosening a policy, and putting a member in a team. The
  * desktop's main process asks for the action's description, shows it in the system's verification prompt, and only
  * then runs it.
  *
  * <p>The description is made here, from what this home verified itself, never from words the page sent. It comes
  * with {@code confirmed}, a digest of everything the description stands for (the share's terms, the requester's
- * device and address, the designation, the tools to add, the operation a proposal carries, the certificate of
- * somebody who asked to join, the policy and what it loosens). Running the action takes that digest back and
+ * device and address, the designation, the tools to add, the operation a proposal carries, the members a trusted
+ * domain makes the company's own, the policy and what it loosens). Running the action takes that digest back and
  * happens only if the same facts still hold, so what the Team Service or the page changed in between is never what
  * runs.
  */
@@ -99,7 +99,8 @@ public class TeamActions {
    * <li>{@code org-create}: {@code name}, {@code orgKind} ({@code company}, {@code group}), {@code recovery};</li>
    * <li>{@code org-admit}: {@code what} {@code invite} with {@code addresses}, an optional {@code team} and an
    * optional {@code role} ({@code host} or {@code admin}: what they take once they join; without one, clients),
-   * {@code join} with the action's {@code request} (a request to join), or {@code device} with {@code member} and
+   * {@code accepted} with the action's {@code request}, the id of an invitation that somebody whose address only an
+   * emailed code vouches for accepted (an admin lets them in by hand), or {@code device} with {@code member} and
    * {@code device} (another computer of a member in the place of the one the history names);</li>
    * <li>{@code org-host}: {@code member}, {@code roles}, optional {@code team}, {@code device} and {@code until};</li>
    * <li>{@code org-root}: {@code what} {@code admin} or {@code member} with {@code member}, {@code computer} with
@@ -107,14 +108,24 @@ public class TeamActions {
    * {@code delete}, or {@code sign} with {@code proposal};</li>
    * <li>{@code org-recovery}: {@code code};</li>
    * <li>{@code org-widen}: {@code what} {@code external} (external members on), {@code admission} (hosts admit
-   * colleagues again), {@code source} (the signed-in person's own domain or tenant joins a company's), {@code policy}
-   * with {@code policy} and an optional {@code team} (a looser policy), or {@code team} with {@code team},
-   * {@code member} and an optional {@code role} (somebody put in a team, or made its admin).</li>
+   * colleagues again), {@code source} (the company trusts the signed-in person's own domain or tenant), {@code domain}
+   * with {@code domain} (the company trusts a domain an admin typed), {@code policy} with
+   * {@code policy} and an optional {@code team} (a looser policy), or {@code team} with {@code team}, {@code member}
+   * and an optional {@code role} (somebody put in a team, or made its admin).</li>
    * </ul>
    */
   public record OrgChange(String what, String name, String orgKind, Boolean recovery, List<String> addresses,
       String team, String member, List<String> roles, String device, String until, Integer threshold,
-      String proposal, String code, String role, JsonNode policy, String invitation, List<String> teams, String version) {
+      String proposal, String code, String role, JsonNode policy, String invitation, List<String> teams, String version,
+      String domain) {
+
+    public OrgChange(String what, String name, String orgKind, Boolean recovery, List<String> addresses,
+        String team, String member, List<String> roles, String device, String until, Integer threshold,
+        String proposal, String code, String role, JsonNode policy, String invitation, List<String> teams,
+        String version) {
+      this(what, name, orgKind, recovery, addresses, team, member, roles, device, until, threshold, proposal, code,
+          role, policy, invitation, teams, version, null);
+    }
 
     public OrgChange(String what, String name, String orgKind, Boolean recovery, List<String> addresses,
         String team, String member, List<String> roles, String device, String until, Integer threshold,
@@ -141,8 +152,8 @@ public class TeamActions {
 
   /**
    * The description and the facts an action will be run with. {@code facts}: what else the description stands for,
-   * which the digest covers; {@code basis}: what this computer verified to describe it (a proposal, a request to
-   * join, a policy), which the action then does as it is.
+   * which the digest covers; {@code basis}: what this computer verified to describe it (a proposal, a domain to
+   * trust, a policy), which the action then does as it is.
    */
   private record Prepared(String text, String device, String address, String designation, String certificate,
       List<String> tools, ObjectNode facts, Object basis) {
@@ -158,7 +169,8 @@ public class TeamActions {
       "org-create", "org-admit", "org-host", "accept-host", "org-root", "org-recovery", "org-widen");
   private static final Set<String> ORG_KINDS = Set.of("org-create", "org-admit", "org-host", "accept-host",
       "org-root", "org-recovery", "org-widen");
-  private static final Set<String> WIDENINGS = Set.of("external", "admission", "source", "policy", "team", "invite-teams");
+  private static final Set<String> WIDENINGS = Set.of("external", "admission", "source", "domain", "policy", "team",
+      "invite-teams");
   private static final Map<String, Duration> WINDOWS = Map.of("1h", Duration.ofHours(1), "8h", Duration.ofHours(8));
   private static final int LABEL = 80;
   /** Code points that are letters or marks by category and draw nothing. */
@@ -238,7 +250,7 @@ public class TeamActions {
       case "org-admit" -> {
         if ("device".equals(c.what())) {
           orgs.replaceComputer(a.org(), c.member(), c.device());
-        } else if ("join".equals(c.what())) {
+        } else if ("accepted".equals(c.what())) {
           orgs.admit(a.org(), (Organizations.Admission) p.basis());
         } else {
           orgs.inviteTeams(a.org(), c.addresses(), Organizations.invitationTeams(c.team(), c.teams()), inviteRole(c.role()));
@@ -256,6 +268,7 @@ public class TeamActions {
           case "external" -> orgs.allowExternal(a.org());
           case "admission" -> orgs.letHostsAdmit(a.org());
           case "source" -> orgs.bindSource(a.org(), (Organizations.Source) p.basis());
+          case "domain" -> orgs.bindTrusted(a.org(), (Organizations.TrustedDomain) p.basis());
           case "policy" -> orgs.putPolicy(a.org(), (Organizations.PolicyChange) p.basis());
           default -> orgs.putTeamMember(a.org(), (Organizations.TeamChange) p.basis());
         }
@@ -519,21 +532,24 @@ public class TeamActions {
               ? "their computer " + quoted(computer.name()) : "another computer of theirs") + ", in place of "
               + place, computer.id(), m.person().email(), null, null, List.of());
         }
-        if ("join".equals(c.what())) {
-          // The person as the certificate that the admission will name says, never as the Team Service lists the
-          // request: the address their identity provider vouches for, their organization, whether that makes them
-          // external, and the computer they asked from.
-          Organizations.Admission r = orgs.admission(a.org(), a.request());
+        if ("accepted".equals(c.what())) {
+          // An invitation accepted by somebody whose address only an emailed code vouches for: an admin lets them in
+          // by hand (the owner's decision of 2026-11-21), and the prompt says so, since the admin's word is the one
+          // check of who they are besides that code. The person as the certificate the admission will name says,
+          // never as the Team Service lists them: the address, whether that makes them external, the computer.
+          Organizations.Admission r = orgs.accepted(a.org(), a.request());
           ObjectNode facts = TeamsJson.object().put("account", r.identity().accountKey())
               .put("organization", r.organization()).put("external", r.external())
-              .put("invitation", r.invitation() == null ? null : r.invitation().id());
-          // Whom only GateRook's emailed code vouches for is said so: the admin's word is the one check of who they
-          // are besides that code (the owner's decision of 2026-11-21).
-          String vouched = r.invitation() != null ? ", who accepted its invitation; only a code GateRook emailed "
-              + "vouches for the address, not Google or Microsoft" : "";
+              .put("invitation", r.invitation().id());
           yield new Prepared("let " + label(r.address()) + " join " + name + (r.external() ? " as an external "
-              + "member, from outside its own domains" : "") + vouched, r.device(), r.address(), null,
+              + "member, from outside its own domains" : "") + ", who accepted its invitation; only a code GateRook "
+              + "emailed vouches for the address, not Google or Microsoft", r.device(), r.address(), null,
               r.certificate(), List.of(), facts, r);
+        }
+        if (!"invite".equals(c.what())) {
+          // Joining is by invitation only (docs/teams.md §11): nobody asks to join, so nothing else admits anybody.
+          throw ProblemException.unprocessable("Unknown change", "People join an organization by accepting an "
+              + "invitation.", "/change/what");
         }
         // The addresses as they will be signed: what the prompt shows is what the invitations say.
         List<String> who = c.addresses() == null ? List.of() : c.addresses().stream().map(TeamActions::address)
@@ -667,11 +683,29 @@ public class TeamActions {
             + " so they join " + teamList + " upon admission", null, invite.address(), null, null, selected);
       }
       case "source" -> {
-        // The signed-in person's own domain or tenant, which the rules let an admin bind from their enrollment.
+        // The signed-in person's own domain or tenant, which the rules let an admin bind from their enrollment. A
+        // domain brings nobody in: it only says which of the people the company invites are its own.
         Organizations.Source s = orgs.ownSource(a.org());
-        String what = s.domain() != null ? label(s.domain()) : "the Microsoft tenant " + label(s.tenant());
-        yield new Prepared("bind " + what + " to " + name + ": its people join as the company's own", null, null,
-            null, null, List.of(), TeamsJson.object().put("provider", s.provider()).put("source", s.id()), s);
+        List<String> internal = orgs.becomeInternal(a.org(), s);
+        ObjectNode facts = TeamsJson.object().put("provider", s.provider()).put("source", s.id());
+        internal.forEach(facts.withArray("internal")::add);
+        yield new Prepared(s.domain() != null
+            ? "trust " + label(s.domain()) + ", your account's domain, in " + name + ": people it invites at "
+                + label(s.domain()) + " count as its own" + alsoInternal(internal)
+            : "trust your Microsoft tenant " + label(s.tenant()) + " in " + name + ": people it invites from that "
+                + "tenant count as its own" + alsoInternal(internal), null, null, null, null, List.of(), facts, s);
+      }
+      case "domain" -> {
+        // Any domain an admin types, without proof (the owner's decision of 2026-11-21): joining is by invitation
+        // only, so a trusted domain admits nobody; it only classifies the invited.
+        Organizations.TrustedDomain d = orgs.trustedDomain(a.org(), c.domain());
+        Organizations.Source s = d.source();
+        ObjectNode facts = TeamsJson.object().put("provider", s.provider()).put("source", s.id())
+            .put("own", d.own());
+        d.becomeInternal().forEach(facts.withArray("internal")::add);
+        String domain = label(s.unicode() != null ? s.unicode() : s.domain());
+        yield new Prepared("trust " + domain + " in " + name + ": people it invites at " + domain + " count as its "
+            + "own" + alsoInternal(d.becomeInternal()), null, null, null, null, List.of(), facts, d);
       }
       case "policy" -> {
         Organizations.PolicyChange p = orgs.policyChange(a.org(), c.team(), c.policy());
@@ -700,6 +734,26 @@ public class TeamActions {
             .put("team", t.team()).put("account", t.account().key()).put("now", t.now()), t);
       }
     };
+  }
+
+  /**
+   * The members a trusted domain or tenant makes the company's own, as the prompt names them: nothing when there are none, otherwise
+   * ", including X, who was external until now", naming three at most.
+   */
+  static String alsoInternal(List<String> addresses) {
+    if (addresses.isEmpty()) {
+      return "";
+    }
+    List<String> named = addresses.stream().limit(3).map(TeamActions::label).toList();
+    String who;
+    if (addresses.size() > 3) {
+      who = String.join(", ", named) + " and " + (addresses.size() - 3) + " more";
+    } else if (named.size() == 1) {
+      who = named.getFirst();
+    } else {
+      who = String.join(", ", named.subList(0, named.size() - 1)) + " and " + named.getLast();
+    }
+    return ", including " + who + (addresses.size() == 1 ? ", who was" : ", who were") + " external until now";
   }
 
   private static String teamNames(Organizations.Org org, List<String> ids) {
@@ -860,6 +914,7 @@ public class TeamActions {
       if (c.teams() != null) c.teams().forEach(change.putArray("teams")::add);
       if (c.invitation() != null) change.put("invitation", c.invitation());
       if (c.version() != null) change.put("version", c.version());
+      if (c.domain() != null) change.put("domain", c.domain());
       (c.roles() == null ? List.<String>of() : c.roles()).forEach(change.putArray("roles")::add);
     }
     return B64.encode(Hashes.sha256(TeamsJson.MAPPER.writeValueAsBytes(facts)));

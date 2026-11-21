@@ -7,12 +7,12 @@ import com.gaterook.core.admin.AdminMvc;
 import com.gaterook.core.platform.LocalListener;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.OrgLogs;
-import com.gaterook.teams.protocol.DeviceKey;
 import com.gaterook.teams.protocol.Jcs;
 import com.gaterook.teams.protocol.OrgOperation;
 import com.gaterook.teams.protocol.OrgState;
 import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.TestCore;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import tools.jackson.databind.JsonNode;
@@ -40,8 +40,9 @@ class OrgWideningIT {
         null);
   }
 
-  private static TeamActions.OrgChange join() {
-    return widen("join");
+  private static TeamActions.OrgChange invite(String address) {
+    return new TeamActions.OrgChange("invite", null, null, null, List.of(address), null, null, null, null, null, null,
+        null, null);
   }
 
   private static TeamActions.OrgChange widen(String what) {
@@ -74,15 +75,18 @@ class OrgWideningIT {
     return actions.run(a, actions.describe(a).confirmed());
   }
 
-  /** {@code sub} asks to join {@code org} from {@code core}, the admin's computer lets them in, and theirs follows. */
+  /**
+   * The admin invites {@code address} to {@code org} as the prompt {@code text} says; they accept on {@code core}, the
+   * admin's computer admits them, and theirs follows the history.
+   */
   private static void joins(TestCore core, TestCore admin, String org, String address, String text) {
     Organizations theirs = core.bean(Organizations.class);
-    theirs.askToJoin(org);
-    Organizations.JoinRequest asked = admin.bean(Organizations.class).joinRequests(org).stream()
-        .filter(j -> j.person().email().equals(address)).findFirst().orElseThrow();
-    assertThat(asked.problem()).isNull();
-    confirm(admin.bean(TeamActions.class), action("org-admit", org, asked.id(), join()), text);
-    theirs.follow(org, theirs.firstContact(org).genesis());
+    confirm(admin.bean(TeamActions.class), action("org-admit", org, null, invite(address)), text);
+    String invitation = theirs.invitations().stream().filter(i -> i.org().equals(org)).findFirst().orElseThrow().id();
+    theirs.accept(invitation, org, theirs.firstContact(org).genesis());
+    TestCore.await(() -> admin.bean(Organizations.class).get(org).members().stream()
+        .anyMatch(m -> m.person().email().equals(address)), "the admin's computer admits " + address);
+    TestCore.await(() -> theirs.get(org).followed(), address + "'s computer verifies the history");
   }
 
   private static String canonical(JsonNode node) {
@@ -129,14 +133,13 @@ class OrgWideningIT {
           .isInstanceOf(ProblemException.class).hasMessageContaining("Only an admin of “Acme” adds people to it");
       assertThat(world.logs.state(org).admissionHosts()).isEqualTo("none");
 
-      // Bob of the company's domain joins; Carol, of another one, joins as an external member.
+      // Bob of the company's domain joins; Carol, of another one, joins as an external member. Both are invited.
       world.signIn(second, "bob");
-      joins(second, first, org, "bob@acme.test", "let bob@acme.test join “Acme”");
+      joins(second, first, org, "bob@acme.test", "invite bob@acme.test to “Acme”");
       world.domain = "beta.test";
       world.signIn(third, "carol");
       world.domain = "acme.test";
-      joins(third, first, org, "carol@beta.test", "let carol@beta.test join “Acme” as an external member, from "
-          + "outside its own domains");
+      joins(third, first, org, "carol@beta.test", "invite carol@beta.test to “Acme”");
       assertThat(world.logs.state(org).members().get("test:carol").external()).isTrue();
       String bob = Organizations.memberId("test:bob");
       String alice = Organizations.memberId("test:alice");
@@ -207,16 +210,18 @@ class OrgWideningIT {
           + "“Platform” in “Acme”: production shares last up to 7 days");
       assertThat(world.logs.state(org).teams().get(platform.id()).policy().isEmpty()).isTrue();
 
-      // Carol, an admin now, binds the domain of her own account: its people join as the company's own. The page's
-      // route only says that it is confirmed.
+      // Carol, an admin now, trusts the domain of her own account: the people the company invites there count as its
+      // own, Carol among them. The page's route only says that it is confirmed.
       confirm(alices, action("org-root", org, null, root("admin", Organizations.memberId("test:carol"), null, null)),
           "make carol@beta.test an admin of “Acme”");
       AdminMvc carolsPage = new AdminMvc(third.context(), third.bean(LocalListener.class).port());
       carolsPage.expect(422, HttpMethod.POST, "/api/orgs/" + org + "/sources", null);
       TeamActions carols = third.bean(TeamActions.class);
-      confirm(carols, action("org-widen", org, null, widen("source")), "bind beta.test to “Acme”: its people join as "
-          + "the company's own");
+      confirm(carols, action("org-widen", org, null, widen("source")), "trust beta.test, your account's domain, in "
+          + "“Acme”: people it invites at beta.test count as its own, including carol@beta.test, who was external "
+          + "until now");
       assertThat(world.logs.state(org).sources()).contains(new OrgState.Source("test", "beta.test"));
+      assertThat(world.logs.state(org).members().get("test:carol").external()).isFalse();
       assertThatThrownBy(() -> carols.describe(action("org-widen", org, null, widen("source"))))
           .isInstanceOf(ProblemException.class).hasMessageContaining("already");
       // Bob's own domain is bound since the company was made.
@@ -298,9 +303,9 @@ class OrgWideningIT {
       Organizations alicesOrgs = first.bean(Organizations.class);
       String org = ((Organizations.Created) run(alices, action("org-create", null, null, create("Acme")))).org().id();
       world.signIn(second, "bob");
-      joins(second, first, org, "bob@acme.test", "let bob@acme.test join “Acme”");
+      joins(second, first, org, "bob@acme.test", "invite bob@acme.test to “Acme”");
       world.signIn(third, "carol");
-      joins(third, first, org, "carol@acme.test", "let carol@acme.test join “Acme”");
+      joins(third, first, org, "carol@acme.test", "invite carol@acme.test to “Acme”");
       run(alices, action("org-root", org, null, root("admin", Organizations.memberId("test:bob"), null, null)));
       run(alices, action("org-root", org, null, root("admin", Organizations.memberId("test:carol"), null, null)));
       run(alices, action("org-root", org, null, root("threshold", null, 3, null)));
@@ -363,53 +368,6 @@ class OrgWideningIT {
           + "that another admin proposed: make changes to the admins need 1");
       assertThat(done.state()).isEqualTo("appended");
       assertThat(world.logs.state(org).k()).isEqualTo(1);
-      assertThat(world.problems).isEmpty();
-    }
-  }
-
-  @Test
-  void aRequestToJoinIsListedAndDescribedAsItsCertificateSays() throws Exception {
-    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("join-a")) {
-      world.joinOnSignIn = false;
-      world.signIn(core, "alice");
-      TeamActions alices = core.bean(TeamActions.class);
-      Organizations alicesOrgs = core.bean(Organizations.class);
-      String org = ((Organizations.Created) run(alices, action("org-create", null, null, create("Acme")))).org().id();
-
-      // Mallory asked to join from her computer; the Team Service lists the request under Bob's account and address.
-      DeviceKey mallory = DeviceKey.generate(world.random);
-      world.enroll(mallory, "mallory");
-      String request = "jr_" + "m".repeat(12);
-      world.logs.org(org).joinRequests.put(request, new String[] {"test:mallory", mallory.id()});
-      ReviewServiceTap tap = new ReviewServiceTap(world);
-      tap.on(r -> {
-        if (!"GET".equals(r.getMethod()) || !r.getTarget().equals("/v1/orgs/" + org + "/admissions")) {
-          return null;
-        }
-        ObjectNode a = TeamsJson.object().put("kind", "request").put("id", request).put("device", mallory.id())
-            .put("at", java.time.Instant.now().toString());
-        a.putObject("account").put("id", "ac_test_bob").put("accountKey", "test:bob").put("provider", "test")
-            .put("organization", "acme.test").put("email", "bob@acme.test").put("name", "Bob");
-        a.set("certificate", world.enrollCertificates.get(mallory.id()));
-        return TeamWorld.json(200, TeamsJson.MAPPER.createArrayNode().add(a));
-      });
-
-      // The request names her by her certificate, says why it can't be admitted, and waits for nobody.
-      assertThat(alicesOrgs.joinRequests(org)).singleElement().satisfies(j -> {
-        assertThat(j.person().email()).isEqualTo("mallory@acme.test");
-        assertThat(j.person().name()).isNull();
-        assertThat(j.problem()).contains("another account");
-      });
-      TeamInbox.Inbox inbox = core.bean(TeamInbox.class).inbox(true);
-      assertThat(inbox.joins()).singleElement().satisfies(j -> assertThat(j.problem()).isNotNull());
-      assertThat(inbox.count()).isZero();
-      // The prompt names whom the admission would name, and admitting refuses a request listed for somebody else.
-      TeamActions.Action admitting = action("org-admit", org, request, join());
-      TeamActions.Described prompt = alices.describe(admitting);
-      assertThat(prompt.text()).isEqualTo("let mallory@acme.test join “Acme”");
-      assertThatThrownBy(() -> alices.run(admitting, prompt.confirmed())).isInstanceOf(ProblemException.class)
-          .hasMessageContaining("another account");
-      assertThat(world.logs.state(org).members()).containsOnlyKeys("test:alice");
       assertThat(world.problems).isEmpty();
     }
   }

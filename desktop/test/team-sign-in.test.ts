@@ -175,13 +175,15 @@ test('an organization’s action keeps the shapes of its kind and nothing else',
     role: 'owner' } }), null, 'no other role');
   assert.deepEqual(teamAction({ kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['a@b.example'],
     role: null } }), { kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['a@b.example'] } });
-  assert.deepEqual(teamAction({ kind: 'org-admit', org: ORG, request: 'jr_abcdef012345', change: { what: 'join' } }),
-    { kind: 'org-admit', org: ORG, request: 'jr_abcdef012345', change: { what: 'join' } });
-  // An invitation accepted by somebody whose address only an emailed code vouches for, named by its operation's digest.
-  assert.deepEqual(teamAction({ kind: 'org-admit', org: ORG, request: DIGEST, change: { what: 'join' } }),
-    { kind: 'org-admit', org: ORG, request: DIGEST, change: { what: 'join' } });
-  assert.equal(teamAction({ kind: 'org-admit', org: ORG, request: DIGEST + 'x', change: { what: 'join' } }), null);
-  assert.equal(teamAction({ kind: 'org-admit', org: ORG, request: 'req_abc123def456', change: { what: 'join' } }),
+  // People join only by accepting an invitation: no action admits somebody who asked to join.
+  assert.equal(teamAction({ kind: 'org-admit', org: ORG, request: 'jr_abcdef012345', change: { what: 'join' } }),
+    null);
+  // An invitation accepted by somebody whose address only an emailed code vouches for, named by its operation's
+  // digest, which an admin lets in by hand.
+  assert.deepEqual(teamAction({ kind: 'org-admit', org: ORG, request: DIGEST, change: { what: 'accepted' } }),
+    { kind: 'org-admit', org: ORG, request: DIGEST, change: { what: 'accepted' } });
+  assert.equal(teamAction({ kind: 'org-admit', org: ORG, request: DIGEST + 'x', change: { what: 'accepted' } }), null);
+  assert.equal(teamAction({ kind: 'org-admit', org: ORG, request: 'jr_abcdef012345', change: { what: 'accepted' } }),
     null);
   assert.deepEqual(teamAction({ kind: 'org-host', org: ORG, change: { member: MEMBER, roles: ['relay', 'serve'],
     device: 'D'.repeat(43), until: '2027-01-01T00:00:00Z', name: 'x' } }), { kind: 'org-host', org: ORG,
@@ -234,6 +236,13 @@ test('an organization’s widening keeps the shape of its change and nothing els
   assert.equal(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'policy' } }), null, 'no policy');
   assert.equal(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'policy', policy, team: 'x' } }), null);
   assert.equal(teamAction({ kind: 'org-widen', org: 'og_x', change: { what: 'external' } }), null);
+  assert.deepEqual(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'domain', domain: 'acme.io', member: MEMBER } }),
+    { kind: 'org-widen', org: ORG, change: { what: 'domain', domain: 'acme.io' } });
+  assert.deepEqual(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'domain', domain: 'bücher.example' } }),
+    { kind: 'org-widen', org: ORG, change: { what: 'domain', domain: 'bücher.example' } });
+  for (const domain of [undefined, '', 'acme io', 'alex@acme.io', 'https://acme.io', 'acme.io/x', 'a\u200bcme.io', 'x'.repeat(254)]) {
+    assert.equal(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'domain', domain } }), null, String(domain));
+  }
   assert.equal(teamAction({ kind: 'org-widen', org: ORG, change: { what: 'everything' } }), null);
   assert.equal(teamAction({ kind: 'org-widen', org: ORG }), null);
 });

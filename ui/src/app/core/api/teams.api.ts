@@ -244,19 +244,48 @@ export function intendedTeamIds(invitation: OrgWaiting): readonly string[] {
   return invitation.teams ?? (invitation.team ? [invitation.team] : []);
 }
 
+/**
+ * A Workspace domain or Entra tenant a company trusts, and how its history says it was added: `how` `create` (the
+ * creator's own, when the company was made), `account` (an admin's own domain or tenant) or `trusted` (any other
+ * domain an admin added), `by` the address of that admin, `at` when; `unicode` an internationalized domain as people
+ * read it. One the company doesn't trust (the person's own, offered) has none of them.
+ */
+export interface OrgSource {
+  readonly id: string;
+  readonly provider: string;
+  readonly domain: string | null;
+  readonly tenant: string | null;
+  readonly how?: 'create' | 'account' | 'trusted' | null;
+  readonly by?: string | null;
+  readonly at?: string | null;
+  readonly unicode?: string | null;
+}
+
+/**
+ * What a company's trusted-domain field shows its admin: their own domain or tenant while the company doesn't trust
+ * it, the provider a typed domain is trusted for, the members whose computers must run a newer GateRook before a
+ * domain that isn't the admin's own is trusted, and whether the team service takes such a domain at all.
+ */
+export interface OrgTrustedDomains {
+  readonly own: OrgSource | null;
+  readonly provider: string;
+  readonly behind: readonly { readonly address: string; readonly devices: readonly { readonly name: string; readonly appVersion: string }[] }[];
+  readonly serviceReady: boolean;
+}
+
 /** A company or a group (docs/teams.md §6). */
 export interface Org {
   readonly id: string;
   /** `company` or `group`. */
   readonly kind: string;
   readonly name: string;
-  /** The person's role, `admin` or `member`; null for a company of their domain they may ask to join. */
+  /** The person's role, `admin` or `member`; null while it isn't known (the history doesn't confirm it yet). */
   readonly role: string | null;
   /** What the person is to it. */
   readonly access?: TeamAccess | null;
   readonly allowExternal: boolean;
   readonly version: string;
-  readonly sources: readonly { readonly id: string; readonly provider: string; readonly domain: string | null; readonly tenant: string | null }[];
+  readonly sources: readonly OrgSource[];
   readonly members: readonly OrgMember[];
   readonly teams: readonly OrgTeam[];
   /** Members it may have (5 unless support raised it), and members plus the invitations that wait now. */
@@ -330,18 +359,6 @@ export interface OrgInvitation {
   readonly role: string;
   readonly invitedBy: string;
   readonly expiresAt: Iso | null;
-}
-
-/**
- * A request to join a company, the person as the certificate of the computer they asked from says. `problem`: why it
- * can't be admitted (that certificate doesn't verify, or the Team Service lists it under another account); such a
- * request can only be declined.
- */
-export interface JoinRequest {
-  readonly id: string;
-  readonly person: OrgPerson;
-  readonly createdAt: Iso | null;
-  readonly problem?: string | null;
 }
 
 /**
@@ -581,25 +598,19 @@ export interface NewShare {
 }
 
 /**
- * Someone asking to join an organization the person administers, as the certificate of the computer they asked from
- * says: `email` is the address it vouches for. `problem`: why the request can't be admitted; it can only be declined.
+ * An invitation to an organization the person administers, accepted by somebody whose address only a code GateRook
+ * emailed vouches for (not Google or Microsoft), which waits for an admin to let them in. `email` is the address the
+ * certificate of the computer they accepted from vouches for. `problem`: why they can't be let in; the invitation can
+ * then only be withdrawn.
  */
-export interface InboxJoin {
-  /** The request's id, or with `via` `invitation` the invitation's. */
+export interface InboxAccepted {
+  /** The invitation's id. */
   readonly id: string;
   readonly org: string;
   readonly orgName: string;
-  readonly name: string | null;
   readonly email: string;
   readonly at: Iso | null;
   readonly problem?: string | null;
-  /** The person's identity provider: `email` when only a code GateRook emailed vouches for the address. */
-  readonly provider?: string | null;
-  /**
-   * `request` (asks to join a company), or `invitation`: an invitation accepted by somebody whose address only an
-   * emailed code vouches for, whom an admin lets in by hand. Absent on older cores: `request`.
-   */
-  readonly via?: 'request' | 'invitation' | null;
 }
 
 /** An admin asking this computer to be a host (or a relay) of an organization. It names this very computer. */
@@ -786,7 +797,8 @@ export interface TeamInbox {
   /** Shares offered to the person. Absent on a core without the recipient's side. */
   readonly offers?: readonly ShareOffer[];
   readonly invitations: readonly OrgInvitation[];
-  readonly joins: readonly InboxJoin[];
+  /** Invitations accepted by emailed codes' people, waiting for this admin to let them in. Absent on older cores. */
+  readonly accepted?: readonly InboxAccepted[];
   /** Admins asking this computer to be a host. */
   readonly proxies: readonly InboxProxyAsk[];
   /** Changes to admins that wait for this computer's signature. Absent on older cores. */
@@ -981,17 +993,17 @@ export class TeamsApi {
     return this.api.post<void>(`/api/orgs/${encodeURIComponent(org)}/leave`);
   }
 
-  askToJoin(org: string): Promise<void> {
-    return this.api.post<void>(`/api/orgs/${encodeURIComponent(org)}/join-requests`);
+  /**
+   * The company's trusted-domain field: the admin's own domain or tenant while it isn't trusted, and who must update
+   * GateRook before a domain that isn't theirs is trusted. Trusting one is a team action the person confirms.
+   */
+  domains(org: string): Promise<OrgTrustedDomains> {
+    return this.api.get<OrgTrustedDomains>(`/api/orgs/${encodeURIComponent(org)}/domains`);
   }
 
-  joinRequests(org: string): Promise<JoinRequest[]> {
-    return this.api.get<JoinRequest[]>(`/api/orgs/${encodeURIComponent(org)}/join-requests`);
-  }
-
-  /** Declines a request to join. Admitting someone is a team action the person confirms in the desktop app. */
-  denyJoin(request: string): Promise<void> {
-    return this.api.post<void>(`/api/org-join-requests/${encodeURIComponent(request)}/decision`, { approve: false });
+  /** Removes a trusted domain or tenant from a company: it narrows, so it applies at once. Its members stay as they are. */
+  removeSource(org: string, source: string): Promise<void> {
+    return this.api.delete<void>(`/api/orgs/${encodeURIComponent(org)}/sources/${encodeURIComponent(source)}`);
   }
 
   invitations(): Promise<OrgInvitation[]> {

@@ -26,8 +26,8 @@ class TeamServiceWordsTest {
       "admin-required", "op-required", "signer-not-allowed", "wrong-org", "expired", "overtaken",
       "proposal-required", "proposal-limit", "signed-already", "exists", "unknown-account", "unknown-certificate",
       "address-mismatch", "organization-mismatch", "invitation-not-accepted", "request-not-pending",
-      "offer-mismatch", "not-a-team-member", "leave-organizations-first", "root-device",
-      "email-code-not-offered", "wrong-code", "code-expired", "email-code-account"
+      "offer-mismatch", "not-a-team-member", "leave-organizations-first", "root-device", "members-behind",
+      "update-required", "email-code-not-offered", "wrong-code", "code-expired", "email-code-account"
   };
 
   /** What a service could write: none of it may show. */

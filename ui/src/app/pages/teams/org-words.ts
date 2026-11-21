@@ -261,9 +261,10 @@ export function historyLines(newestFirst: readonly OrgHistoryEntry[], org: Pick<
         break;
       case 'source.add':
       case 'source.remove': {
+        // A domain or tenant the company trusts: the people it invites there count as its own (docs/teams.md §6).
         const tenant = text(f['tenant']);
-        const what = tenant ? `the Microsoft tenant ${tenant}` : `the work domain ${text(f['domain']) ?? ''}`.trimEnd();
-        line = `${who} ${e.op === 'source.add' ? 'added' : 'removed'} ${what}`;
+        const what = tenant ? `the Microsoft tenant ${tenant}` : `the domain ${text(f['domain']) ?? ''}`.trimEnd();
+        line = `${who} ${e.op === 'source.add' ? 'trusted' : 'stopped trusting'} ${what}`;
         break;
       }
       case 'policy.set':

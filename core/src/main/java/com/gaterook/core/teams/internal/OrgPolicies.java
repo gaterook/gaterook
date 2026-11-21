@@ -24,7 +24,8 @@ import tools.jackson.databind.node.ObjectNode;
  * setting, each by the order of its values that the Team Service applies when it takes a team's policy, which may only
  * be stricter than its organization's: a lower number, a choice further along its list, a switch on its stricter
  * side. Whatever can't be shown to be as strict as before counts as looser: a value of a kind its setting doesn't
- * take, and a change of a setting this version doesn't know.
+ * take, and a change of a setting this version doesn't know. A retired setting ({@link #RETIRED}) is neither: older
+ * histories may state it, and nothing reads it any more.
  */
 public final class OrgPolicies {
 
@@ -87,6 +88,13 @@ public final class OrgPolicies {
    * state: an organization's empty policy is exactly these.
    */
   private static final ObjectNode DEFAULTS = defaults();
+  /**
+   * Settings older versions knew that nothing reads any more: {@code join.auto}, which let people of a company's
+   * domains join without an admin, until joining became by invitation only (the owner's decision of 2026-11-21). A
+   * policy this computer signs states none of them, and what an older history states is left out of every
+   * comparison.
+   */
+  private static final Set<String> RETIRED = Set.of("join.auto");
   /** How many loosened settings a prompt names; it says how many more there are. */
   private static final int NAMED = 3;
 
@@ -101,7 +109,32 @@ public final class OrgPolicies {
     if (policy != null && policy.isObject()) {
       merge(out, policy);
     }
-    return out;
+    return withoutRetired(out);
+  }
+
+  /**
+   * {@code policy} without the {@linkplain #RETIRED retired settings} it states, in place: an object they leave empty
+   * goes too.
+   */
+  public static ObjectNode withoutRetired(ObjectNode policy) {
+    for (String path : RETIRED) {
+      String[] parts = path.split("\\.");
+      List<ObjectNode> chain = new ArrayList<>();
+      ObjectNode at = policy;
+      for (int i = 0; i < parts.length - 1 && at != null; i++) {
+        chain.add(at);
+        at = at.get(parts[i]) instanceof ObjectNode inner ? inner : null;
+      }
+      if (at == null || !at.has(parts[parts.length - 1])) {
+        continue;
+      }
+      at.remove(parts[parts.length - 1]);
+      for (int i = parts.length - 2; i >= 0 && at.isEmpty(); i--) {
+        chain.get(i).remove(parts[i]);
+        at = chain.get(i);
+      }
+    }
+    return policy;
   }
 
   /** The settings {@code next}, an organization's new policy, loosens against {@code now}, the one in force. */
@@ -253,12 +286,16 @@ public final class OrgPolicies {
     return out;
   }
 
-  /** The values of a policy by their dotted paths: every member that isn't an object of further members. */
+  /**
+   * The values of a policy by their dotted paths: every member that isn't an object of further members, but the
+   * {@linkplain #RETIRED retired settings}.
+   */
   private static Map<String, JsonNode> leaves(JsonNode policy) {
     Map<String, JsonNode> out = new LinkedHashMap<>();
     if (policy != null && policy.isObject()) {
       walk(policy, "", out);
     }
+    out.keySet().removeAll(RETIRED);
     return out;
   }
 
@@ -345,8 +382,6 @@ public final class OrgPolicies {
         default -> "sessions go directly or through a relay";
       };
       case "invite.members" -> v.booleanValue() ? "members may invite people" : "only admins invite people";
-      case "join.auto" -> v.booleanValue() ? "people of the company's domains join without an admin"
-          : "an admin lets people of the company's domains join";
       default -> null;
     };
   }
@@ -399,7 +434,6 @@ public final class OrgPolicies {
     add(m, "recipient.showSettings", Kind.SWITCH, "true", "false");
     add(m, "transport.relay", Kind.RELAY, "auto", "relay-only", "direct-only");
     add(m, "invite.members", Kind.SWITCH, "true", "false");
-    add(m, "join.auto", Kind.SWITCH, "true", "false");
     return Collections.unmodifiableMap(m);
   }
 
@@ -442,7 +476,6 @@ public final class OrgPolicies {
     p.putObject("recipient").put("showSettings", false);
     p.putObject("transport").put("relay", "auto");
     p.putObject("invite").put("members", true);
-    p.putObject("join").put("auto", false);
     ObjectNode maxDays = p.putObject("share").putObject("maxDays");
     maxDays.put("dev", 365);
     maxDays.put("stage", 365);

@@ -55,7 +55,20 @@ public final class OrgState {
   }
 
   /** A company's source: a provider and a Workspace domain or an Entra tenant. */
-  public record Source(String provider, String value) {}
+  public record Source(String provider, String value) {
+
+    /** Whether it is a domain (every provider's but Entra's, whose sources are tenants). */
+    public boolean domain() {
+      return "domain".equals(OrgOperation.sourceMember(provider));
+    }
+  }
+
+  /**
+   * How a source was bound: {@code create} (the creator's own, at the genesis), {@code account} (an admin's own domain
+   * or tenant, from their enroll certificate) or {@code trusted} (a domain an admin trusts that isn't their own); by
+   * the admin {@code account} with the address {@code address}, at {@code at}.
+   */
+  public record Binding(String how, String account, String address, Instant at) {}
 
   /**
    * A member: the account, the address, the Workspace domain or Entra tenant their certificate named ({@code null}
@@ -72,6 +85,11 @@ public final class OrgState {
     /** The same member on another computer: what {@code member.device} leaves. */
     Member on(String device, ECPublicKey key, String certificate) {
       return new Member(account, address, external, organization, device, key, certificate, how, by, since);
+    }
+
+    /** The same member as one of the company's own: what binding a source of theirs leaves. */
+    Member internal() {
+      return new Member(account, address, false, organization, device, key, certificate, how, by, since);
     }
   }
 
@@ -199,6 +217,7 @@ public final class OrgState {
   private final Map<String, Signer> roots;
   private final int k;
   private final List<Source> sources;
+  private final Map<Source, Binding> bindings;
   private final ObjectNode policy;
   private final int policyVersion;
   private final Map<String, Member> members;
@@ -237,6 +256,7 @@ public final class OrgState {
     this.roots = Collections.unmodifiableMap(view ? b.roots : new LinkedHashMap<>(b.roots));
     this.k = b.k;
     this.sources = view ? Collections.unmodifiableList(b.sources) : List.copyOf(b.sources);
+    this.bindings = Collections.unmodifiableMap(view ? b.bindings : new LinkedHashMap<>(b.bindings));
     this.policy = view ? b.policy : b.policy.deepCopy();
     this.policyVersion = b.policyVersion;
     this.members = Collections.unmodifiableMap(view ? b.members : new LinkedHashMap<>(b.members));
@@ -329,6 +349,32 @@ public final class OrgState {
 
   public List<Source> sources() {
     return sources;
+  }
+
+  /** How and by whom a bound source was bound; empty for a source that isn't bound. */
+  public Optional<Binding> binding(Source source) {
+    return Optional.ofNullable(bindings.get(source));
+  }
+
+  /**
+   * Whether a person is one of the company's own by what their certificate names (docs/teams.md §6): the Workspace
+   * domain or Entra tenant {@code organization} of {@code provider} is a source, or the domain of {@code address}, the
+   * address their identity provider vouches for, is one of the company's domains (whichever provider's). A group
+   * has no sources.
+   */
+  public boolean own(String provider, String organization, String address) {
+    return byOrganization(provider, organization) || byAddress(address);
+  }
+
+  /** Whether the Workspace domain or Entra tenant {@code organization} of {@code provider} is a source. */
+  public boolean byOrganization(String provider, String organization) {
+    return organization != null && sources.contains(new Source(provider, organization));
+  }
+
+  /** Whether the domain of {@code address} is one of the company's domains, whichever provider's. */
+  public boolean byAddress(String address) {
+    String domain = DomainNames.ofAddress(address);
+    return domain != null && sources.stream().anyMatch(s -> s.domain() && s.value().equals(domain));
   }
 
   public ObjectNode policy() {
@@ -611,7 +657,15 @@ public final class OrgState {
     roots.values().forEach(s -> r.add(s.toJson()));
     o.put("k", k);
     ArrayNode src = o.putArray("sources");
-    sources.forEach(s -> src.add(OrgOperation.source(s.provider(), s.value())));
+    sources.forEach(s -> {
+      ObjectNode e = OrgOperation.source(s.provider(), s.value());
+      Binding how = bindings.get(s);
+      e.put("how", how.how());
+      e.put("account", how.account());
+      e.put("address", how.address());
+      e.put("at", OrgEntry.formatTime(how.at()));
+      src.add(e);
+    });
     o.set("policy", policy.deepCopy());
     o.put("policyVersion", policyVersion);
     ArrayNode m = o.putArray("members");
@@ -718,7 +772,13 @@ public final class OrgState {
       }
       b.k = number(o, "k").intValue();
       for (JsonNode source : array(o, "sources")) {
-        b.sources.add(new Source(text(source, "provider"), OrgOperation.sourceValue(source)));
+        Source bound = new Source(text(source, "provider"), OrgOperation.sourceValue(source));
+        b.sources.add(bound);
+        // A state kept before sources said how they were bound was replayed by older rules, under which binding a
+        // source or an address of a trusted domain left people external: it isn't read, and the log is replayed from
+        // its genesis instead.
+        b.bindings.put(bound, new Binding(text(source, "how"), text(source, "account"), text(source, "address"),
+            time(source, "at")));
       }
       b.policy = object(o, "policy").deepCopy();
       b.policyVersion = number(o, "policyVersion").intValue();
@@ -890,6 +950,7 @@ public final class OrgState {
     final Map<String, Signer> roots = new LinkedHashMap<>();
     int k;
     final List<Source> sources = new ArrayList<>();
+    final Map<Source, Binding> bindings = new LinkedHashMap<>();
     ObjectNode policy = TeamsJson.object();
     int policyVersion;
     final Map<String, Member> members = new LinkedHashMap<>();
@@ -922,6 +983,7 @@ public final class OrgState {
       roots.putAll(s.roots);
       k = s.k;
       sources.addAll(s.sources);
+      bindings.putAll(s.bindings);
       policy = s.policy.deepCopy();
       policyVersion = s.policyVersion;
       members.putAll(s.members);

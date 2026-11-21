@@ -23,7 +23,8 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RegisterReflectionForBinding({Teams.Status.class, Teams.Account.class, Teams.ThisDevice.class, Teams.SignIn.class,
-    Teams.Device.class, Teams.AdminOf.class, Teams.Removed.class, TeamInbox.Inbox.class, TeamInbox.Join.class, TeamInbox.ProxyAsk.class,
+    Teams.Device.class, Teams.AdminOf.class, Teams.Removed.class, TeamInbox.Inbox.class, TeamInbox.Accepted.class,
+    TeamInbox.ProxyAsk.class,
     com.gaterook.core.teams.ReceivedShares.Offer.class,
     TeamsController.StartSignIn.class, TeamsController.SignOut.class, TeamsController.AuthorizationPage.class,
     TeamsController.Code.class})

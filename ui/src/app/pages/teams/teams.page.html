@@ -262,7 +262,7 @@
   }
   <!-- Everything that waits for the person's decision, from every share and organization, in one place. -->
   @let incompleteInbox = box && !box.complete && !teams.verifyingSignIn();
-  @if (box && (waitingCount() > 0 || unapprovable().length > 0 || inadmissible().length > 0 || brokenOffers().length > 0 || pageJoining().length > 0 || pageHostAsks().length > 0 || incompleteInbox)) {
+  @if (box && (waitingCount() > 0 || unapprovable().length > 0 || brokenOffers().length > 0 || pageJoining().length > 0 || pageHostAsks().length > 0 || incompleteInbox)) {
     <section class="gw-section" aria-labelledby="tm-waiting-title">
       <header class="gw-section__header">
         <h2 class="gw-section__title" id="tm-waiting-title" tabindex="-1">{{ workspaceOverview() ? 'Requests and invitations' : 'Waiting for you' }} @if (waitingCount() > 0) {<span class="gw-counter gw-counter--attention">{{ waitingCount() }}</span>}</h2>
@@ -386,32 +386,25 @@
             </div>
           </li>
         }
-        @for (j of admissible(); track j.id) {
-          <!-- Named as the certificate of the computer they asked from names them: the address their identity
-               provider vouches for, which is the one the prompt names and the history will hold. -->
+        @for (j of box.accepted ?? []; track j.id) {
+          <!-- An invitation accepted by somebody whose address only a code GateRook emailed vouches for: an admin lets
+               them in by hand (the owner's decision of 2026-11-21), and the row says who vouched. Named as the
+               certificate of the computer they accepted from names them, which the prompt and the history repeat. -->
           <li class="gw-alert gw-alert--warning">
-            @if (j.via === 'invitation') {
-              <!-- An invitation accepted by somebody whose address only an emailed code vouches for: an admin lets
-                   them in by hand (the owner's decision of 2026-11-21), and the row says who vouched. -->
-              <svg lucideIcon="mail-check" class="gw-icon gw-alert__icon"></svg>
-              <div class="gw-alert__content">
-                <p class="gw-alert__title">{{ j.email }} accepted the invitation to {{ j.orgName }}</p>
-                <p class="gw-alert__body"><span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>&ngsp;<span class="gw-badge gw-badge--neutral gw-badge--sm"><svg lucideIcon="mail" class="gw-icon gw-badge__icon"></svg>Email code</span> Only a code GateRook emailed vouches for this address, not Google or Microsoft. Let them in if you know it is them.</p>
-              </div>
-            } @else {
-              <svg lucideIcon="user-plus" class="gw-icon gw-alert__icon"></svg>
-              <div class="gw-alert__content">
-                <p class="gw-alert__title">{{ j.name || j.email }} asks to join {{ j.orgName }}</p>
-                <p class="gw-alert__body">{{ j.email }}</p>
-              </div>
-            }
-            <div class="gw-alert__actions">
-              <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="canConfirm() && !prompting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="letJoin(j)"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg>Let them join<span class="gw-sr-only"> {{ j.orgName }}: {{ j.name || j.email }}</span></button>
-              @if (j.via === 'invitation') {
-                <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="withdrawAccepted(j)">Withdraw invitation<span class="gw-sr-only"> of {{ j.email }} to {{ j.orgName }}</span></button>
+            <svg lucideIcon="mail-check" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">{{ j.email }} accepted the invitation to {{ j.orgName }}</p>
+              @if (j.problem) {
+                <p class="gw-alert__body">{{ j.problem }}</p>
               } @else {
-                <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="declineJoin(j)">Decline<span class="gw-sr-only"> {{ j.name || j.email }} for {{ j.orgName }}</span></button>
+                <p class="gw-alert__body"><span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>&ngsp;<span class="gw-badge gw-badge--neutral gw-badge--sm"><svg lucideIcon="mail" class="gw-icon gw-badge__icon"></svg>Email code</span> Only a code GateRook emailed vouches for this address, not Google or Microsoft. Let them in if you know it is them.</p>
               }
+            </div>
+            <div class="gw-alert__actions">
+              @if (!j.problem) {
+                <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="canConfirm() && !prompting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="letIn(j)"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg>Let them join<span class="gw-sr-only"> {{ j.orgName }}: {{ j.email }}</span></button>
+              }
+              <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="withdrawAccepted(j)">Withdraw invitation<span class="gw-sr-only"> of {{ j.email }} to {{ j.orgName }}</span></button>
             </div>
           </li>
         }
@@ -463,16 +456,6 @@
             <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="deny(r)">Decline<span class="gw-sr-only"> the request for {{ r.title }}</span></button></div>
           </li>
         }
-        @for (j of inadmissible(); track j.id) {
-          <li class="gw-alert gw-alert--danger">
-            <svg lucideIcon="user-x" class="gw-icon gw-alert__icon"></svg>
-            <div class="gw-alert__content">
-              <p class="gw-alert__title">A request to join {{ j.orgName }} can't be admitted</p>
-              <p class="gw-alert__body">{{ j.email }} · {{ j.problem }}</p>
-            </div>
-            <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="declineJoin(j)">Decline<span class="gw-sr-only"> the request of {{ j.email }} to join {{ j.orgName }}</span></button></div>
-          </li>
-        }
         @for (o of brokenOffers(); track o.invitation) {
           <li class="gw-alert gw-alert--danger">
             <svg lucideIcon="shield-x" class="gw-icon gw-alert__icon"></svg>
@@ -497,15 +480,7 @@
     </section>
   }
 
-  @if (workspaceOverview()) {
-    @for (o of joinable(); track o.id) {
-      <div class="gw-alert gw-alert--info gw-alert--compact"><svg lucideIcon="building-2" class="gw-icon gw-alert__icon"></svg>
-        <div class="gw-alert__content"><p class="gw-alert__title">{{ o.name }} is your work domain’s company.</p><p class="gw-alert__body">Its admins decide who joins.</p></div>
-        <div class="gw-alert__actions"><button type="button" class="gw-btn gw-btn--sm" (click)="askToJoin(o)">Ask to join {{ o.name }}</button></div>
-      </div>
-    }
-  }
-  @if (workspaceOverview() && !waitingCount() && !unapprovable().length && !inadmissible().length && !brokenOffers().length && !pageJoining().length && !pageHostAsks().length && box?.complete && myOrgs().length) {
+  @if (workspaceOverview() && !waitingCount() && !unapprovable().length && !brokenOffers().length && !pageJoining().length && !pageHostAsks().length && box?.complete && myOrgs().length) {
     <section class="gw-section"><h2 class="gw-section__title">Requests and invitations</h2><p class="gw-text-small gw-fg-secondary">No requests need a decision.</p></section>
   }
   @if (workspaceOverview() && share() && loaded() && !myOrgs().length && box?.complete && !problem() && !teams.verifyingSignIn()) {
@@ -898,17 +873,6 @@
     <!-- ───────────────────────────── People ───────────────────────────── -->
     <div class="gw-tabs__panel" [attr.role]="companyView() ? null : 'tabpanel'" id="people" [attr.aria-labelledby]="companyView() ? null : 'teams-tab-people'" tabindex="0" [hidden]="!companyView()">
       <div class="gw-stack">
-        @for (o of (companyView() ? [] : joinable()); track o.id) {
-          <div class="gw-alert gw-alert--info gw-alert--compact">
-            <svg lucideIcon="building-2" class="gw-icon gw-alert__icon"></svg>
-            <div class="gw-alert__content">
-              <p class="gw-alert__title">{{ o.name }} is your work domain's company.</p>
-              <p class="gw-alert__body">Its admins decide who joins.</p>
-            </div>
-            <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="askToJoin(o)">Ask to join<span class="gw-sr-only"> {{ o.name }}</span></button></div>
-          </div>
-        }
-
         @if (myOrgs().length === 0) {
           <section class="gw-card" aria-labelledby="tm-noorg-title">
             <div class="gw-empty">
@@ -1499,10 +1463,53 @@
             }
 
             <ng-template #membershipControls>
-                  @if (o.sources.length > 0) {
-                    <ul class="gw-tag-list" aria-label="Work domains and tenants">
-                      @for (src of o.sources; track src.id) {<li class="gw-tag gw-tag--mono"><span class="gw-tag__label">{{ src.domain ?? src.tenant }}</span></li>}
+                  <!-- One field of the company's trusted domains and tenants (kit pages/teams.html › Who counts as
+                       internal). Enter trusts a typed domain, confirmed in the desktop's prompt: the admin's own as
+                       theirs, any other once every member's computer reads such a domain. A trusted domain lets nobody
+                       in: people join only by invitation, and those invited there count as the company's own. Removing
+                       one asks first and applies at once; the last one stays. A member sees the tags only. -->
+                  @let domains = admin() ? domainsShown() : null;
+                  @if (admin()) {
+                    <div class="gw-field">
+                      <label class="gw-field__label" for="tm-domain">Trusted domains and tenants</label>
+                      <div class="gw-input-group gw-input-group--picker">
+                        <svg lucideIcon="globe" class="gw-icon gw-icon--sm"></svg>
+                        <div class="gw-input-group__values">
+                          <ul class="gw-tag-list" [attr.aria-label]="'Trusted domains and tenants of ' + o.name">
+                            @for (src of o.sources; track src.id) {
+                              <li class="gw-tag gw-tag--mono"><span class="gw-tag__label" [attr.title]="src.unicode ? src.domain : null">{{ sourceName(src) }}</span>@if (o.sources.length > 1) {<button class="gw-tag__remove" type="button" aria-haspopup="dialog" [attr.aria-label]="'Remove ' + sourceName(src)" [attr.aria-disabled]="adminOff() || busy() ? 'true' : null" [attr.aria-describedby]="adminOff()" (click)="adminOff() || askRemoveSource(o, src, $event)"><svg lucideIcon="x" class="gw-icon"></svg></button>}</li>
+                            }
+                          </ul>
+                          <input class="gw-input" id="tm-domain" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" placeholder="Add a domain, like acme.com" [value]="domainDraft()" (input)="domainDraft.set(value($event)); domainError.set(null)" (keydown.enter)="trustDomain(o, $event)" [attr.aria-invalid]="domainError() ? 'true' : null" [attr.aria-describedby]="domainError() ? 'tm-domain-error tm-domain-hint' : 'tm-domain-hint'">
+                        </div>
+                      </div>
+                      @if (domainError(); as err) {<p class="gw-field__error" id="tm-domain-error"><svg lucideIcon="circle-alert" class="gw-icon gw-icon--sm"></svg>{{ err }}</p>}
+                      <p class="gw-field__hint" id="tm-domain-hint">Press Enter to add it. A trusted domain lets nobody in: people join only by invitation.</p>
+                    </div>
+                    @if (domains?.own; as own) {
+                      <div><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="confirmOff() || busy() || prompting() ? 'true' : null" [attr.aria-describedby]="ids('tm-own-source', confirmOff())" (click)="confirmOff() || bindSource(o)"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add {{ own.domain ?? 'your Microsoft tenant' }}</button></div>
+                      <p class="gw-field__hint" id="tm-own-source">Your account's {{ own.domain ? 'domain' : 'tenant' }}.</p>
+                    }
+                    @if (domains && domains.behind.length > 0) {
+                      <div class="gw-alert gw-alert--warning" role="status">
+                        <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+                        <div class="gw-alert__content">
+                          <p class="gw-alert__title">Trusting another domain waits for {{ behindNames(o, domains) }} to update GateRook</p>
+                          <p class="gw-alert__body">{{ behindDevices(domains) }}, which can't read such a domain: {{ o.name }}'s history would stop verifying there.@if (domains.own) { Your account's own domain can be added now.}</p>
+                        </div>
+                      </div>
+                    }
+                  } @else if (o.sources.length > 0) {
+                    <ul class="gw-tag-list" aria-label="Trusted domains and tenants">
+                      @for (src of o.sources; track src.id) {<li class="gw-tag gw-tag--mono"><span class="gw-tag__label" [attr.title]="src.unicode ? src.domain : null">{{ sourceName(src) }}</span></li>}
                     </ul>
+                  }
+                  @if (o.sources.length > 0) {
+                    <dl class="gw-kv gw-kv--dense" [attr.aria-label]="'How ' + o.name + '\'s domains were added'">
+                      @for (src of o.sources; track src.id) {
+                        <div class="gw-kv__row"><dt class="gw-kv__key"><span class="gw-mono">{{ sourceName(src) }}</span></dt><dd class="gw-kv__value">{{ sourceHow(o, src) }}</dd></div>
+                      }
+                    </dl>
                   } @else {
                     <p class="gw-text-small gw-fg-muted">No domain yet: nobody counts as internal.</p>
                   }
@@ -1525,11 +1532,8 @@
                 <header class="gw-card__header">
                   <div class="gw-card__heading">
                     <h2 class="gw-card__title" id="tm-domains-title">Who counts as internal</h2>
-                    <p class="gw-card__description">People who sign in with these work domains or Microsoft tenants. Everyone else is marked External wherever they appear.</p>
+                    <p class="gw-card__description">People a company invites at these domains, or from these Microsoft tenants, count as its own. Everyone else is marked External wherever they appear.</p>
                   </div>
-                  @if (admin()) {
-                    <div class="gw-card__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="confirmOff() || busy() || prompting() ? 'true' : null" [attr.aria-describedby]="confirmOff()" (click)="bindSource(o)"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add my account's domain</button></div>
-                  }
                 </header>
                 <div class="gw-card__body gw-stack"><ng-container [ngTemplateOutlet]="membershipControls" /></div>
               </section>
@@ -1549,16 +1553,15 @@
                           <div class="gw-toolbar__end"><button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-label="Edit membership" aria-haspopup="dialog" (click)="membershipDialog.open(target($event))"><svg lucideIcon="pencil" class="gw-icon gw-icon--sm"></svg>Edit</button></div>
                         </div>
                         <dl class="gw-kv gw-kv--dense">
-                          <div class="gw-kv__row"><dt class="gw-kv__key">Verified identity sources</dt><dd class="gw-kv__value">@for (source of o.sources; track source.id; let last = $last) {{{ source.domain ?? source.tenant }}@if (!last) {, }} @empty {None}</dd></div>
+                          <div class="gw-kv__row"><dt class="gw-kv__key">Trusted domains and tenants</dt><dd class="gw-kv__value">@for (source of o.sources; track source.id; let last = $last) {{{ sourceName(source) }}@if (!last) {, }} @empty {None}</dd></div>
                           <div class="gw-kv__row"><dt class="gw-kv__key">External members</dt><dd class="gw-kv__value">{{ o.allowExternal ? 'By admin invitation' : 'Blocked' }}</dd></div>
                           <div class="gw-kv__row"><dt class="gw-kv__key">Admit colleagues</dt><dd class="gw-kv__value">Admins</dd></div>
                         </dl>
                         <dialog class="gw-dialog gw-dialog--md" gwDialog #membershipDialog="gwDialog" aria-labelledby="tm-membership-edit">
                           <header class="gw-dialog__header"><h2 class="gw-dialog__title" id="tm-membership-edit">Edit membership</h2>
-                            <p class="gw-dialog__description">Verified work domains and Microsoft tenants identify internal members.</p></header>
+                            <p class="gw-dialog__description">People a company invites at these domains, or from these Microsoft tenants, count as its own.</p></header>
                           <div class="gw-dialog__body gw-stack">
                             <ng-container [ngTemplateOutlet]="membershipControls" />
-                            <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="confirmOff() || busy() || prompting() ? 'true' : null" [attr.aria-describedby]="confirmOff()" (click)="bindSource(o)"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add my account's domain</button>
                           </div>
                           <footer class="gw-dialog__footer"><button class="gw-btn" type="button" gwDialogClose>Done</button></footer>
                         </dialog>
