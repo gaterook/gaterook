@@ -1474,17 +1474,9 @@
                       <label class="gw-switch__label" for="tm-external">Allow external members</label>
                       <p class="gw-switch__hint" id="tm-external-hint">Admins may invite addresses outside these domains. Production endpoints are never shared with them.</p>
                     </div>
-                    @if (o.admissionHosts === 'internal') {
-                      <!-- Only an admin adds people (the owner's decision of 2026-11-20): hosts admit nobody, and the
-                           Team Service takes no entry that would let them. A company whose history still says hosts may
-                           only turns that off, which is the page's. -->
-                      <div class="gw-switch">
-                        <input class="gw-switch__input" type="checkbox" role="switch" id="tm-admission" checked [disabled]="!!adminOff() || prompting()" [attr.aria-describedby]="ids('tm-admission-hint', adminOff())" (change)="setAdmission(o, checked($event), $any($event.target))">
-                        <span class="gw-switch__control" aria-hidden="true"></span>
-                        <label class="gw-switch__label" for="tm-admission">Hosts admit colleagues</label>
-                        <p class="gw-switch__hint" id="tm-admission-hint">No longer used: only admins add people to {{ o.name }}. Turn it off to keep its history in line.</p>
-                      </div>
-                    }
+                    <!-- Whom hosts admit has no switch: only an admin adds people (the owner's decision of 2026-11-20),
+                         and the Team Service refuses an admission no admin signed, whatever a company's history still
+                         says about its hosts. -->
                   }
             </ng-template>
             @if (o.kind === 'company' && (!companyView() || !admin())) {

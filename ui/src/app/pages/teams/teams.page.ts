@@ -381,7 +381,7 @@ function outsideCompany(o: Org, address: string): boolean {
   templateUrl: './teams.page.html',
   styles: [`
     .recovery-groups { display: flex; flex-wrap: wrap; gap: var(--gw-space-3, .75rem); grid-column: 1 / -1; }
-    .recovery-group { display: grid; gap: .25rem; }
+    .recovery-group { display: grid; justify-items: center; gap: .25rem; }
   `],
 })
 export class TeamsPage {
@@ -3318,23 +3318,6 @@ export class TeamsPage {
     } finally {
       // The switch shows what the organization allows, also when the change was refused or never started.
       input.checked = this.open()?.allowExternal ?? o.allowExternal;
-    }
-  }
-
-  /**
-   * Lets the company's hosts admit colleagues of its own domains again, which lets people in: the desktop confirms
-   * it. Keeping admissions to the admins narrows, so it applies at once.
-   */
-  protected async setAdmission(o: Org, hosts: boolean, input: HTMLInputElement): Promise<void> {
-    try {
-      if (hosts) {
-        await this.confirmed({ kind: 'org-widen', org: o.id, change: { what: 'admission' } }, () => this.reloadOrgs());
-      } else {
-        await this.act('org', async () => this.showOrg(await this.api.admissionOff(o.id)));
-      }
-    } finally {
-      // The switch shows whom the company lets its hosts admit, also when the change was refused or never started.
-      input.checked = (this.open()?.admissionHosts ?? o.admissionHosts) === 'internal';
     }
   }
 

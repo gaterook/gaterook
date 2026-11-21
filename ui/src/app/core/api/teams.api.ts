@@ -904,14 +904,6 @@ export class TeamsApi {
     return this.api.patch<Org>(`/api/orgs/${encodeURIComponent(org)}`, { allowExternal: false });
   }
 
-  /**
-   * Keeps admissions to the admins: hosts no longer admit colleagues through their shares. It narrows, so it applies
-   * at once; letting hosts admit again is a team action the person confirms in the desktop app.
-   */
-  admissionOff(org: string): Promise<Org> {
-    return this.api.patch<Org>(`/api/orgs/${encodeURIComponent(org)}`, { admissionHosts: 'none' });
-  }
-
   /** The organization's policy as this computer verified it: every setting, and the version it has. */
   orgPolicy(org: string): Promise<OrgPolicy> {
     return this.api.get<OrgPolicy>(`/api/orgs/${encodeURIComponent(org)}/policy`);
