@@ -439,48 +439,66 @@ class MongoChangesIT {
 
   // ── what the gateway and the server refuse ────────────────────────────────────────────────────────────────────
 
-  @Test
-  void nothingRunsWithoutAnApprovedPayload() {
-    for (String[] c : List.of(new String[] {"mongo_insert", "{\"documents\":[{\"_id\":50}]}"},
-        new String[] {"mongo_delete_many", "{\"filter\":{}}"},
-        new String[] {"mongo_create_index", "{\"keys\":{\"sku\":1}}"},
-        new String[] {"mongo_drop_collection", "{}"})) {
-      assertThatThrownBy(() -> CONNECTOR.execute(call(c[0], c[1]), config("gw_rw"), secrets("gw_rw"),
-          Fixtures.Context.of(Env.DEV))).as(c[0]).isInstanceOfSatisfying(ConnectorException.class,
-          e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
-    }
-    assertThat(documents(COLLECTION)).hasSize(3);
-    assertThat(indexes(COLLECTION)).containsExactly("_id_");
+  /** Arguments of each change tool on change_cases that would change something there. */
+  private static String sample(String tool) {
+    return switch (tool) {
+      case "mongo_insert" -> "{\"documents\":[{\"_id\":60}]}";
+      case "mongo_delete" -> "{\"filter\":{\"_id\":1}}";
+      case "mongo_delete_many" -> "{\"filter\":{}}";
+      case "mongo_create_index" -> "{\"keys\":{\"status\":1}}";
+      case "mongo_drop_index" -> "{\"name\":\"sku_1\"}";
+      default -> "{}";
+    };
   }
 
-  @Test
-  void aNamespaceTheConnectionDoesntAllowNeverReachesTheServer() {
+  /** An index for the drop to find, then the state that no refused change may alter. */
+  private static void unchanged(Runnable refused) {
+    try (MongoClient root = mongod.root()) {
+      root.getDatabase("orders").getCollection(COLLECTION).createIndex(new Document("sku", 1));
+    }
+    refused.run();
+    assertThat(documents(COLLECTION)).extracting(d -> d.get("_id")).containsExactly(1, 2, 3);
+    assertThat(indexes(COLLECTION)).containsExactly("_id_", "sku_1");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"mongo_insert", "mongo_delete", "mongo_delete_many", "mongo_create_index",
+      "mongo_drop_index", "mongo_drop_collection"})
+  void nothingRunsWithoutAnApprovedPayload(String tool) {
+    unchanged(() -> assertThatThrownBy(() -> CONNECTOR.execute(call(tool, sample(tool)), config("gw_rw"),
+        secrets("gw_rw"), Fixtures.Context.of(Env.DEV))).isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED);
+          assertThat(e.getMessage()).endsWith("require a prepared payload authorized by approval or Bypass.");
+        }));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"mongo_insert", "mongo_delete", "mongo_delete_many", "mongo_create_index",
+      "mongo_drop_index", "mongo_drop_collection"})
+  void aNamespaceTheConnectionDoesntAllowNeverReachesTheServer(String tool) {
     ConnectionConfig scoped = Fixtures.config("scoped-mongo", Env.DEV, "{\"connection\":{\"uri\":\""
         + mongod.uri("orders") + "\"},\"credentials\":{\"user\":\"gw_rw\",\"authSource\":\"admin\"},"
         + "\"advanced\":{\"namespaceAllowlist\":[\"orders.orders\"]}}", 1);
-    ToolCall call = call("mongo_delete_many", "{\"filter\":{}}");
+    ToolCall call = call(tool, sample(tool));
+    // A payload approved before the allowlist changed, or edited: execute checks it again.
+    ObjectNode payload = MongoArgs.parse(tool, call.arguments(), "orders").canonical().put("maxTimeMS", 5_000);
 
     assertThat(CONNECTOR.classify(call, scoped, Fixtures.policy(Env.DEV)).ruleId())
         .isEqualTo("dev.mongodb.namespace-not-allowed");
-    ObjectNode payload = Fixtures.json("{\"database\":\"orders\",\"collection\":\"" + COLLECTION + "\",\"filter\":"
-        + "\"{}\",\"many\":true,\"maxTimeMS\":5000}");
-    assertThatThrownBy(() -> CONNECTOR.execute(call, scoped, secrets("gw_rw"), Fixtures.Context.approved(Env.DEV,
-        payload))).isInstanceOfSatisfying(ConnectorException.class,
-        e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
-    assertThat(documents(COLLECTION)).hasSize(3);
+    assertThat(CONNECTOR.prepare(call, scoped, secrets("gw_rw"), Fixtures.Context.of(Env.DEV)).outcome())
+        .isEqualTo(PreparedAction.Outcome.REJECT);
+    unchanged(() -> assertThatThrownBy(() -> CONNECTOR.execute(call, scoped, secrets("gw_rw"),
+        Fixtures.Context.approved(Env.DEV, payload))).isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED);
+          assertThat(e.getMessage()).contains("isn't in the collections this connection may read");
+        }));
   }
 
   @ParameterizedTest
   @ValueSource(strings = {"mongo_insert", "mongo_delete_many", "mongo_create_index", "mongo_drop_index",
       "mongo_drop_collection"})
   void aReadOnlyUserIsStillRefusedByTheServer(String tool) {
-    String args = switch (tool) {
-      case "mongo_insert" -> "{\"documents\":[{\"_id\":60}]}";
-      case "mongo_delete_many" -> "{\"filter\":{}}";
-      case "mongo_create_index" -> "{\"keys\":{\"sku\":1}}";
-      case "mongo_drop_index" -> "{\"name\":\"sku_1\"}";
-      default -> "{}";
-    };
+    String args = sample(tool);
     ToolCall call = call(tool, args);
     ConnectionConfig config = config("gw_ro");
     PreparedAction prepared = CONNECTOR.prepare(call, config, secrets("gw_ro"), Fixtures.Context.of(Env.DEV));

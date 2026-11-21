@@ -344,6 +344,21 @@ class MongoIT {
   }
 
   @Test
+  void aCountOrExplanationOfANamespaceTheConnectionDoesntAllowNeverReachesTheServer() {
+    ConnectionConfig limited = cfg("gw_ro", Env.DEV, "\"advanced\":{\"namespaceAllowlist\":[\"orders.orders\"]}");
+    for (String[] c : List.of(new String[] {"mongo_count", "{\"collection\":\"events\",\"estimate\":true}"},
+        new String[] {"mongo_count", "{\"database\":\"admin\",\"collection\":\"system.users\"}"},
+        new String[] {"mongo_explain", "{\"collection\":\"events\",\"verbosity\":\"executionStats\"}"},
+        new String[] {"mongo_explain", "{\"collection\":\"orders\",\"pipeline\":[{\"$unionWith\":\"events\"}]}"})) {
+      assertThat(CONNECTOR.classify(Fixtures.call(c[0], c[1]), limited, Fixtures.policy(Env.DEV)).ruleId())
+          .as(c[1]).isEqualTo("dev.mongodb.namespace-not-allowed");
+      assertThatThrownBy(() -> CONNECTOR.execute(Fixtures.call(c[0], c[1]), limited, secrets("gw_ro"),
+          Fixtures.Context.of(Env.DEV))).as(c[1]).isInstanceOfSatisfying(ConnectorException.class,
+          e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    }
+  }
+
+  @Test
   void theServersTimeLimitStopsACountAndAnExecutedExplanation() {
     for (String[] c : List.of(new String[] {"mongo_count", "{\"collection\":\"events\",\"filter\":{\"pad\":"
         + "{\"$exists\":true}}}"}, new String[] {"mongo_explain", "{\"collection\":\"events\",\"filter\":{\"pad\":"
