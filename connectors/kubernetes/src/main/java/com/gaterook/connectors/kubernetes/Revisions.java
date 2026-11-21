@@ -103,9 +103,9 @@ final class Revisions {
   }
 
   /**
-   * The pod template of a ControllerRevision's data: {@code {"spec":{"template":{…,"$patch":"replace"}}}}, the strategic
-   * merge patch the statefulset and daemonset controllers record. {@code null} when the data holds anything else, which
-   * a rollback would apply unseen.
+   * The pod template of a ControllerRevision's data: {@code {"spec":{"template":{…,"$patch":"replace"}}}}, the
+   * strategic merge patch the statefulset and daemonset controllers record. {@code null} when the data holds anything
+   * else, which a rollback would apply unseen.
    */
   static ObjectNode recorded(JsonNode data) {
     JsonNode spec = data.path("spec");

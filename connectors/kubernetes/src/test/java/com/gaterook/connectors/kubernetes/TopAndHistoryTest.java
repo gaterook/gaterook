@@ -123,7 +123,8 @@ class TopAndHistoryTest {
     assertThat(specs.query()).containsEntry("limit", "500").doesNotContainKey("labelSelector");
     String text = r.content().get(0).text();
     assertThat(text).startsWith("pods in app-dev on dev-cluster · 3 pods · by cpu · the first 2: raise limit or "
-        + "narrow with labelSelector\n").contains("NAME       CPU(CORES)   MEMORY(BYTES)   CPU REQ/LIM   MEMORY REQ/LIM")
+        + "narrow with labelSelector\n")
+        .contains("NAME       CPU(CORES)   MEMORY(BYTES)   CPU REQ/LIM   MEMORY REQ/LIM")
         .contains("worker-1   900m         64Mi            250m/-        -/-")
         .contains("api-1      125m         272Mi           110m/550m     160Mi/576Mi");
   }

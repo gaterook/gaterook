@@ -174,8 +174,8 @@ class ScaleAndDeleteTest {
     PreparedAction up = prepare(call("k8s_scale", "{\"kind\":\"statefulset\",\"name\":\"db\",\"replicas\":4}"));
 
     assertThat(values(down.preview().impact())).contains("db-2 to db-1 stop, the highest ordinal first");
-    assertThat(down.preview().warnings()).anySatisfy(w -> assertThat(w).startsWith("persistentVolumeClaimRetentionPolicy"
-        + " whenScaled: Delete"));
+    assertThat(down.preview().warnings()).anySatisfy(w -> assertThat(w)
+        .startsWith("persistentVolumeClaimRetentionPolicy whenScaled: Delete"));
     assertThat(values(up.preview().impact())).contains("db-3 start");
     assertThat(up.preview().warnings()).isEmpty();
   }

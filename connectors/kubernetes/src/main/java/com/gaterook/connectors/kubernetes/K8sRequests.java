@@ -25,7 +25,10 @@ final class K8sRequests {
       "scheduling.k8s.io/PriorityClass", "certificates.k8s.io/CertificateSigningRequest");
   private static final Set<String> FORBIDDEN_APPLY_GROUPS = Set.of("rbac.authorization.k8s.io",
       "admissionregistration.k8s.io", "apiextensions.k8s.io", "apiregistration.k8s.io");
-  /** Workloads {@code k8s_rollout_restart} and {@code deployment/<name>} of {@code k8s_logs} name. */
+  /**
+   * Workloads with rollouts: what {@code k8s_rollout_restart}, {@code k8s_rollout_history} and
+   * {@code k8s_rollout_undo} name, and {@code deployment/<name>} of {@code k8s_logs}.
+   */
   static final Set<String> RESTARTABLE = Set.of("Deployment", "StatefulSet", "DaemonSet");
   /** Workloads {@code k8s_scale} scales, through their {@code scale} subresource. */
   static final Set<String> SCALABLE = Set.of("Deployment", "StatefulSet", "ReplicaSet");

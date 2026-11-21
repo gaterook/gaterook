@@ -70,9 +70,9 @@ final class KubernetesTools {
             .build(),
         ToolDefinition.builder(HISTORY)
             .title("Show rollout history")
-            .description("The revisions of a deployment, statefulset or daemonset like kubectl rollout history: number, "
-                + "age, change cause, images and which one is current. With revision, that revision's pod template; "
-                + "environment values are masked.")
+            .description("The revisions of a deployment, statefulset or daemonset like kubectl rollout history: "
+                + "number, age, change cause, images and which one is current. With revision, that revision's pod "
+                + "template; environment values are masked.")
             .inputSchema(schemas.load("k8s_rollout_history.input"))
             .outputSchema(schemas.load("k8s_rollout_history.output"))
             .annotations(Annotations.read())
