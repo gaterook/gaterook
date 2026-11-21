@@ -11404,17 +11404,20 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           "method": {
             "enum": [
               "password",
-              "privateKeyFile"
+              "privateKeyFile",
+              "privateKey"
             ],
             "default": "password",
             "x-enumTitles": [
               "Password",
-              "Private key file"
+              "Private key file",
+              "Private key"
             ],
             "title": "Authentication"
           },
           "password": true,
           "privateKeyPath": true,
+          "privateKey": true,
           "passphrase": true
         },
         "allOf": [
@@ -11461,6 +11464,38 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
                   "minLength": 1,
                   "maxLength": 4096,
                   "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                },
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048. Stored encrypted by GateRook."
                 },
                 "passphrase": {
                   "type": "string",
@@ -34102,6 +34137,12 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/credentials/passphrase"
+        ],
+        [
+          "/credentials/privateKey"
+        ],
+        [
+          "/credentials/passphrase"
         ]
       ],
       "/logs": [
@@ -34230,7 +34271,8 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "unit": null,
         "options": [
           "password",
-          "privateKeyFile"
+          "privateKeyFile",
+          "privateKey"
         ],
         "when": [],
         "multiline": false,
@@ -34286,6 +34328,42 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "options": [],
         "when": [
           "credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "credentials.method in [\"privateKey\"]"
         ],
         "multiline": false,
         "envDefault": {},

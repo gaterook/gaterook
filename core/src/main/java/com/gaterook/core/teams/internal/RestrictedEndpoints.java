@@ -185,11 +185,14 @@ public class RestrictedEndpoints {
     var distribution = ShareAssignments.offer(share);
     String parent = distribution == null ? null : distribution.parentGrant();
     List<ShareStore.Pair> decided = ShareStore.pairs(share.pairs());
+    // A connection the share left out for good: none of its tools serves, whatever the share follows.
+    Set<String> left = ShareStore.leftOut(decided);
     Map<String, Boolean> served = new java.util.HashMap<>();
     List<EndpointSnapshot.Pair> pairs = new ArrayList<>();
     Set<String> connections = new HashSet<>();
     for (EndpointSnapshot.Pair p : s.pairs()) {
-      if (p.mode() == Mode.OFF || parent != null && !parent.equals(com.gaterook.core.connectors.TeamCopies.grant(p.config()))) {
+      if (p.mode() == Mode.OFF || left.contains(p.config().id())
+          || parent != null && !parent.equals(com.gaterook.core.connectors.TeamCopies.grant(p.config()))) {
         continue;
       }
       if (PeerEndpoints.is(p.config().type()) || com.gaterook.core.connectors.TeamCopies.is(p.config())

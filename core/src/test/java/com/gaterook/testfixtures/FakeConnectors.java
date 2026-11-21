@@ -89,6 +89,51 @@ public class FakeConnectors {
     return new Fake(sql("myfake", "FakeMy"), false);
   }
 
+  /**
+   * A connection with credentials of this computer as SSH has them (docs/teams.md §8): a key file, a stored key, a
+   * password, certificates from Vault, and trusted host keys.
+   */
+  @Bean
+  Connector fakeKeys() {
+    return new Fake(ConnectorManifest.builder("keyfake", "1.0.0", ConnectorManifest.Kind.BUILT_IN).name("FakeKeys")
+        .group("Remote access").description("Key files for tests.").configSchema(read("""
+            {"type":"object","additionalProperties":false,"required":["connection","credentials"],"properties":{
+             "connection":{"type":"object","additionalProperties":false,"required":["host"],"properties":{
+               "host":{"type":"string","minLength":1},"port":{"type":"integer","minimum":1}}},
+             "credentials":{"type":"object","additionalProperties":false,"required":["method"],"properties":{
+               "method":{"enum":["privateKeyFile","privateKey","password","vaultSshCa"]},
+               "privateKeyPath":{"type":"string","x-file-picker":"ssh-private-key"},
+               "privateKey":{"type":"string","writeOnly":true,"x-gateway-secret":"pem"},
+               "passphrase":{"type":"string","writeOnly":true,"x-gateway-secret":"value"},
+               "password":{"type":"string","writeOnly":true,"x-gateway-secret":"value"}}},
+             "hostKeys":{"type":"object","additionalProperties":false,"properties":{
+               "pinned":{"type":"array","x-person-only":true,"items":{"type":"string"}}}}}}"""))
+        .tools(List.of(ToolDefinition.builder("key_read").title("Read").description("Reads a file.")
+            .inputSchema(input("path")).annotations(Annotations.read()).nature(Nature.READ)
+            .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY).resultShape(ResultShape.TEXT).build()))
+        .build(), false);
+  }
+
+  /** A cluster reached as Kubernetes does: a token, a pasted kubeconfig, or a kubeconfig file of this computer. */
+  @Bean
+  Connector fakeKube() {
+    return new Fake(ConnectorManifest.builder("kubefake", "1.0.0", ConnectorManifest.Kind.BUILT_IN).name("FakeKube")
+        .group("Cloud").description("Clusters for tests.").configSchema(read("""
+            {"type":"object","additionalProperties":false,"required":["auth"],"properties":{
+             "auth":{"enum":["token","kubeconfig","kubeconfig-file"]},
+             "server":{"type":"string"},
+             "token":{"type":"string","writeOnly":true,"x-gateway-secret":"value"},
+             "kubeconfig":{"type":"string","writeOnly":true,"x-gateway-secret":"value"},
+             "kubeconfigPath":{"type":"string","x-local-path":true},
+             "context":{"type":"string"},
+             "allowExecPlugin":{"type":"boolean","x-person-only":true},
+             "trustedExec":{"type":"string","x-person-only":true}}}"""))
+        .tools(List.of(ToolDefinition.builder("kube_get").title("Get").description("Gets a resource.")
+            .inputSchema(input("name")).annotations(Annotations.read()).nature(Nature.READ)
+            .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY).resultShape(ResultShape.TEXT).build()))
+        .build(), false);
+  }
+
   @Bean
   Connector fakeSsh() {
     return new Fake(ConnectorManifest.builder("sshfake", "1.0.0", ConnectorManifest.Kind.BUILT_IN).name("FakeSSH")

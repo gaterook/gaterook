@@ -532,6 +532,29 @@ export interface Share {
   readonly orgDeleted?: boolean;
   readonly deliveryPending?: boolean;
   readonly deliveryRejected?: boolean;
+  /**
+   * The connections the share leaves out because a copy can't take them to another computer, with the reason; also
+   * the ones its last copy left out because what they read here changed since sharing. Absent on older cores.
+   */
+  readonly leftOut?: readonly { readonly connection: string; readonly reason: string }[];
+}
+
+/**
+ * What a share that gives a copy takes from this computer (docs/teams.md §8), for the person sharing to confirm:
+ * per connection what goes sealed, in words, or why it stays here. Only connections with something to say are
+ * listed; `digest` is null when nothing is listed, and otherwise is what the share is made with.
+ */
+export interface TransferPlan {
+  readonly connections: readonly TransferItem[];
+  readonly digest: string | null;
+}
+
+/** One connection of a {@link TransferPlan}: `sends` what goes sealed, or `skip` why it stays on this computer. */
+export interface TransferItem {
+  readonly connection: string;
+  readonly type: string;
+  readonly sends: readonly string[];
+  readonly skip: string | null;
 }
 
 /** A request to a share, as this computer verified it. */
@@ -587,6 +610,8 @@ export interface NewShare {
   readonly updates: 'auto' | 'confirm';
   readonly approvals: 'host' | 'recipient';
   readonly expiresAt: Iso | null;
+  /** The digest of the {@link TransferPlan} the person was shown, for a share that gives a copy. */
+  readonly transfers?: string;
 }
 
 /** An admin asking this computer to be a host (or a relay) of an organization. It names this very computer. */
@@ -1081,6 +1106,11 @@ export class TeamsApi {
 
   createShare(share: NewShare): Promise<Share> {
     return this.api.post<Share>('/api/teams/shares', share);
+  }
+
+  /** What sharing `tools` of `endpoint` takes to another computer when the share gives a copy; nothing is shared. */
+  transferPlan(endpoint: string, tools: readonly { readonly connection: string; readonly tool: string }[]): Promise<TransferPlan> {
+    return this.api.post<TransferPlan>('/api/teams/shares/transfers', { endpoint, tools });
   }
 
   requests(share: string): Promise<ShareRequest[]> {

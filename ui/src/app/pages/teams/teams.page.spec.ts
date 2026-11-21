@@ -8,7 +8,7 @@ import { ApiError } from '../../core/api/api-error';
 import { EndpointsApi } from '../../core/api/endpoints.api';
 import {
   CopyPreview, DirectoryShare, FirstContact, MailDomains, ManagedShare, NewShare, Org, OrgComputer, OrgHistoryEntry, OrgKey, OrgMember, OrgPerson, OrgPolicy, OrgProposal, OrgProxy, OrgTrustedDomains, PeerPath, ProxyRole, ReceivedShare, Share, ShareInvitation, ShareOffer, ShareRoleRequest,
-  TeamDevice, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus, ShareToolChange, ShareToolChoice,
+  TeamDevice, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus, ShareToolChange, ShareToolChoice, TransferPlan,
 } from '../../core/api/teams.api';
 import { DesktopBridge, IncomingAnswer, IncomingConnections, TeamAction, TeamActionResult } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
@@ -255,6 +255,8 @@ let world: {
   invitedTo: Org[];
   history: OrgHistoryEntry[]; proposals: OrgProposal[]; computers: Record<string, OrgComputer[]>; contact: FirstContact; devices: TeamDevice[]; roles: ProxyRole[];
   endpoints: { slug: string; env: string }[]; connections: Record<string, { name: string; type: string }[]>;
+  /** What the core answers for a copy's transfer plan; none: everything goes as it is. */
+  transfers?: TransferPlan;
   /** The invitations of the shares offered from here that wait for their people. */
   shareInvitations: ShareInvitation[];
   directory?: (org: string) => Promise<DirectoryShare[]>;
@@ -459,6 +461,8 @@ function configure(): void {
       return Promise.resolve(world.shares[0]);
     },
     createShare: (s) => (created.push(s), Promise.resolve(share({ title: s.title }))),
+    transferPlan: (endpoint, tools) => (calls.push(`transfers ${endpoint} ${tools.map((t) => t.connection + '/' + t.tool).join(',')}`),
+      Promise.resolve(world.transfers ?? { connections: [], digest: null })),
     signOut: (remove) => (calls.push(`sign-out ${remove}`), Promise.reject(new Error('The core is locked.'))),
   };
   const endpoints: Partial<EndpointsApi> = {
@@ -2441,9 +2445,14 @@ describe('copies', () => {
     expect(people).not.toContain('alice@acme.example');
   });
 
-  it('a copy of an endpoint whose connections are database files warns that it would find nothing', async () => {
+  const flat = (node: Element | null | undefined): string => (node?.textContent ?? '').replace(/\s+/g, ' ').trim();
+
+  it('a copy names what goes sealed from this computer and what stays, and shares with the plan shown', async () => {
     rolesWorld();
-    world.connections = { dev: [{ name: 'shop-db', type: 'sqlite' }] };
+    world.transfers = { digest: 'plan-digest-1', connections: [
+      { connection: 'dev-db', type: 'postgres', sends: ['the SSH key of its tunnel from ~/.ssh/id_ed25519'], skip: null },
+      { connection: 'gke-dev', type: 'kubernetes', sends: [], skip: 'its kubeconfig signs in with gke-gcloud-auth-plugin, a program on this computer' },
+    ] };
     const el = await render();
     button(el, 'Share an endpoint').click();
     await settle();
@@ -2452,12 +2461,68 @@ describe('copies', () => {
     choose(dialog, '#tm-share-team', PLATFORM);
     await settle();
     expect(dialog.querySelector('#tm-share-privacy')?.textContent).toContain('A sealed copy runs on the host’s computer.');
-    expect(dialog.querySelector('#tm-share-files')?.textContent).toContain('shop-db is a file on this computer. The copy runs on Priya Nair\'s computer, where it would find nothing to open');
-    world.connections = { dev: [{ name: 'shop-db', type: 'sqlite' }, { name: 'api', type: 'http' }] };
-    choose(dialog, '#tm-share-endpoint', 'incident-prod');
+    // Step 1 asks nothing of this: the plan follows the tools chosen on the review step.
+    expect(dialog.querySelector('#tm-share-left-out')).toBeNull();
+    await reviewShare(dialog);
+    expect(calls).toContain('transfers dev dev-db/sql_query');
+    expect(flat(dialog.querySelector('#tm-share-transfers'))).toContain('dev-db: the SSH key of its tunnel from ~/.ssh/id_ed25519.');
+    const left = dialog.querySelector('#tm-share-left-out')!;
+    expect(flat(left.querySelector('.gw-alert__title'))).toBe('1 service stays on this computer');
+    expect(flat(left)).toContain('gke-dev: its kubeconfig signs in with gke-gcloud-auth-plugin, a program on this computer.');
+    expect(flat(left)).toContain('Sharing leaves it out');
+    submit(dialog);
+    await settle();
+    expect(created).toHaveLength(1);
+    expect(created[0].transfers).toBe('plan-digest-1');
+  });
+
+  it('a copy that takes nothing from this computer shows nothing more, and a remote share asks nothing', async () => {
+    rolesWorld();
+    const el = await render();
+    button(el, 'Share an endpoint').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
+    choose(dialog, '#tm-share-endpoint', 'dev');
+    choose(dialog, '#tm-share-team', PLATFORM);
+    await settle();
+    await reviewShare(dialog);
+    expect(dialog.querySelector('#tm-share-transfers')).toBeNull();
+    expect(dialog.querySelector('#tm-share-left-out')).toBeNull();
+    submit(dialog);
+    await settle();
+    expect(created[0].transfers).toBeUndefined();
+
+    // Through this computer nothing moves: no plan is asked for.
+    calls.length = 0;
+    button(el, 'Share an endpoint').click();
+    await settle();
     choose(dialog, '#tm-share-endpoint', 'dev');
     await settle();
-    expect(dialog.querySelector('#tm-share-files')).toBeNull();
+    await reviewShare(dialog);
+    expect(calls.filter((c) => c.startsWith('transfers'))).toEqual([]);
+  });
+
+  it('a plan that changed while sharing is read again, and nothing is shared', async () => {
+    rolesWorld();
+    world.transfers = { digest: 'plan-digest-1', connections: [
+      { connection: 'dev-db', type: 'postgres', sends: ['the SSH key from ~/.ssh/id_ed25519'], skip: null }] };
+    const el = await render();
+    button(el, 'Share an endpoint').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-share')!;
+    choose(dialog, '#tm-share-endpoint', 'dev');
+    choose(dialog, '#tm-share-team', PLATFORM);
+    await settle();
+    await reviewShare(dialog);
+    TestBed.inject(TeamsApi).createShare = () => Promise.reject(new ApiError('conflict', 409, { title: 'What goes changed',
+      detail: 'What goes with the copy changed while you were sharing. Look at it again, then share.' }));
+    world.transfers = { digest: 'plan-digest-2', connections: [
+      { connection: 'dev-db', type: 'postgres', sends: ['the SSH key from ~/.ssh/id_other'], skip: null }] };
+    submit(dialog);
+    await settle();
+    expect(dialog.open).toBe(true);
+    expect(flat(dialog.querySelector('#tm-share-transfers'))).toContain('the SSH key from ~/.ssh/id_other');
+    expect(dialog.textContent).toContain('What the copy takes from this computer changed. Look at it again, then share.');
   });
 
   it('a copy whose lease ran out says so, and a later version waits for an update', async () => {

@@ -57,17 +57,20 @@
         "method": {
           "enum": [
             "password",
-            "privateKeyFile"
+            "privateKeyFile",
+            "privateKey"
           ],
           "default": "password",
           "x-enumTitles": [
             "Password",
-            "Private key file"
+            "Private key file",
+            "Private key"
           ],
           "title": "Authentication"
         },
         "password": true,
         "privateKeyPath": true,
+        "privateKey": true,
         "passphrase": true
       },
       "allOf": [
@@ -114,6 +117,38 @@
                 "minLength": 1,
                 "maxLength": 4096,
                 "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+              },
+              "passphrase": {
+                "type": "string",
+                "title": "Key passphrase",
+                "writeOnly": true,
+                "x-gateway-secret": "value",
+                "format": "password"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "privateKey"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "privateKey"
+            ],
+            "properties": {
+              "privateKey": {
+                "type": "string",
+                "title": "Private key",
+                "writeOnly": true,
+                "x-gateway-secret": "pem",
+                "x-widget": "textarea",
+                "maxLength": 20000,
+                "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048. Stored encrypted by GateRook."
               },
               "passphrase": {
                 "type": "string",

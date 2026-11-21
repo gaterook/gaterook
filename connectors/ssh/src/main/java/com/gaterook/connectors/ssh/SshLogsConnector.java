@@ -108,7 +108,8 @@ public final class SshLogsConnector implements Connector {
       SshLogSettings settings = SshLogSettings.of(cfg, true);
       validateCall(call, settings, policy.limits());
       List<String> methods = policy.strings("allowedCredentialMethods");
-      String method = settings.privateKeyPath() == null ? "password" : "privateKey";
+      // A key file and a stored key are both private keys to the policy.
+      String method = "password".equals(cfg.string("/credentials/method")) ? "password" : "privateKey";
       boolean allowed = policy.section().has("allowedCredentialMethods") ? methods.contains(method)
           : !cfg.env().id().equals("prod") || method.equals("privateKey");
       if (!allowed) {

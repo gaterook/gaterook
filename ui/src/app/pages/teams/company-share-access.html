@@ -44,6 +44,10 @@
     <div class="gw-kv__row"><dt class="gw-kv__key">Shared services</dt><dd class="gw-kv__value">{{ services()?.join(', ') ?? 'Unavailable on this computer' }}@if (services()?.length === 0) {No services}</dd></div>
     @if (hosted(); as s) {
       <div class="gw-kv__row"><dt class="gw-kv__key">Tool access</dt><dd class="gw-kv__value">{{ s.tools }} {{ s.tools === 1 ? 'tool' : 'tools' }}@if (s.bypass) { · {{ s.bypass }} with Bypass}</dd></div>
+      <!-- Services a copy can't take to another computer, which the share leaves out (docs/teams.md §8). -->
+      @if (s.leftOut?.length) {
+        <div class="gw-kv__row" id="access-left-out"><dt class="gw-kv__key">Left out</dt><dd class="gw-kv__value">@for (l of s.leftOut; track l.connection; let last = $last) {<span class="gw-mono">{{ l.connection }}</span>: {{ l.reason }}@if (!last) {<br>}}</dd></div>
+      }
     }
   </dl>
 </div>

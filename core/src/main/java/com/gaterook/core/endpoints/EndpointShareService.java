@@ -89,11 +89,24 @@ public class EndpointShareService {
 
   /** The contents of an encrypted package for an explicitly assigned host. */
   public ObjectNode forAssignedHost(String slug, List<String> selected) {
-    return export(slug, selected, true, false, true);
+    return export(slug, selected, true, false, true, null);
+  }
+
+  /**
+   * The contents of a teammate's copy (docs/teams.md §8) made by the rules of a share whose person confirmed what
+   * goes ({@link ConnectionShares#forCopy}): the selected connections with their secrets and what they read here.
+   */
+  public ObjectNode forCopy(String slug, List<String> selected, ConnectionShares.CopyRules rules) {
+    return export(slug, selected, true, false, true, rules);
   }
 
   private ObjectNode export(String slug, List<String> selected, boolean includeSecrets, boolean templateSecrets,
       boolean assignedHost) {
+    return export(slug, selected, includeSecrets, templateSecrets, assignedHost, null);
+  }
+
+  private ObjectNode export(String slug, List<String> selected, boolean includeSecrets, boolean templateSecrets,
+      boolean assignedHost, ConnectionShares.CopyRules copy) {
     return tx.execute(status -> {
       EndpointSnapshot snapshot = endpoints.uncachedSnapshot(slug);
       if (snapshot.blocked()) throw invalid("Review the endpoint's integrity before sharing it.");
@@ -113,7 +126,8 @@ public class EndpointShareService {
       endpoint.set("settings", snapshot.settings().deepCopy());
       ArrayNode entries = out.putArray("connections");
       for (var wired : snapshot.connections()) if (names.contains(wired.config().name())) {
-        ObjectNode entry = assignedHost ? connections.forAssignedHost(wired.config().id())
+        ObjectNode entry = copy != null ? connections.forCopy(wired.config().id(), copy)
+            : assignedHost ? connections.forAssignedHost(wired.config().id())
             : connections.export(wired.config().id(), includeSecrets);
         var sharedTemplates = connections.supported(wired.config().type()) ? templates.exportFor(wired.config().id(), templateSecrets)
             : new TemplateShares.Exported(JsonNodeFactory.instance.arrayNode(), List.of());
@@ -135,6 +149,15 @@ public class EndpointShareService {
   }
 
   public ObjectNode preview(JsonNode bundle) {
+    return preview(bundle, false);
+  }
+
+  /** {@link #preview} of a teammate's copy, which keeps its source's pins ({@link ConnectionShares#forCopy}). */
+  public ObjectNode previewCopy(JsonNode bundle) {
+    return preview(bundle, true);
+  }
+
+  private ObjectNode preview(JsonNode bundle, boolean copy) {
     validate(bundle);
     ObjectNode out = object();
     ObjectNode endpointPreview = (ObjectNode) bundle.path("endpoint").deepCopy();
@@ -174,7 +197,7 @@ public class EndpointShareService {
       ArrayNode warnings = row.putArray("warnings");
       if (adjustedModes) warnings.add("The shown tool modes include destination restrictions. Bypass and template Read only confirmations are not transferred.");
       // Made from the installed connector's schema: the file's own warnings below can say anything.
-      connections.trustNote(entry).ifPresent(warnings::add);
+      connections.trustNote(entry, copy).ifPresent(warnings::add);
       entry.path("warnings").forEach(n -> warnings.add(masker.text(n.asString(), null, MaskPolicy.SECRETS_ONLY).text()));
       if (!row.path("supported").asBoolean()) warnings.add("This connector is unavailable for import. Use its dedicated setup flow.");
       if (!omitted.isEmpty()) warnings.add("Some credentials were omitted and must be supplied locally.");
@@ -202,7 +225,15 @@ public class EndpointShareService {
    * (docs/teams.md §8), whose endpoint, with the clients connected to it, stays.
    */
   public ObjectNode importInto(JsonNode bundle, List<String> selected, String endpointSlug, String reason) {
-    return importBundle(bundle, selected, false, true, null, reason, null, endpointSlug);
+    return importBundle(bundle, selected, false, true, null, reason, null, endpointSlug, true);
+  }
+
+  /**
+   * Imports a teammate's copy as a new endpoint {@code requestedSlug} (or the one it suggests), with its connections,
+   * their secrets and the pins its source's signed package carries ({@link ConnectionShares#prepareImport}).
+   */
+  public ObjectNode importCopy(JsonNode bundle, List<String> selected, String requestedSlug, String reason) {
+    return importBundle(bundle, selected, true, true, requestedSlug, reason, null, null, true);
   }
 
   public record CopyToolChoice(Mode mode, Map<String, Object> overrides) {}
@@ -240,6 +271,11 @@ public class EndpointShareService {
 
   private ObjectNode importBundle(JsonNode bundle, List<String> selected, boolean includeEndpoint,
       boolean includeSecrets, String requestedSlug, String reason, String confirm, String into) {
+    return importBundle(bundle, selected, includeEndpoint, includeSecrets, requestedSlug, reason, confirm, into, false);
+  }
+
+  private ObjectNode importBundle(JsonNode bundle, List<String> selected, boolean includeEndpoint,
+      boolean includeSecrets, String requestedSlug, String reason, String confirm, String into, boolean copy) {
     validate(bundle);
     Set<String> ids = selection(selected);
     Map<String, JsonNode> entries = new LinkedHashMap<>();
@@ -253,7 +289,7 @@ public class EndpointShareService {
     Map<String, ConnectionShares.Prepared> prepared = new LinkedHashMap<>();
     try {
       Set<String> reservedNames = new HashSet<>();
-      for (String id : ids) prepared.put(id, connections.prepareImport(entries.get(id), includeSecrets, reservedNames));
+      for (String id : ids) prepared.put(id, connections.prepareImport(entries.get(id), includeSecrets, reservedNames, copy));
       if (includeEndpoint && prepared.values().stream().anyMatch(p -> p.env() == Env.PROD)
           && prepared.values().stream().anyMatch(p -> p.env() != Env.PROD))
         throw invalid("Production connections cannot share an endpoint with development or stage connections.");

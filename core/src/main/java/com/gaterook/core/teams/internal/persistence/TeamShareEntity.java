@@ -59,6 +59,14 @@ public class TeamShareEntity {
   @Column(name = "catalog_hash", length = 43)
   private String catalogHash;
 
+  /**
+   * For a share that moves connections to another computer: what its person confirmed goes sealed with them, and
+   * the connections left out because they can't go (docs/teams.md §8), as JSON; {@code null} for a share made before
+   * this was asked, whose copies take what they took then.
+   */
+  @Column(name = "transfers", length = 65536)
+  private String transfers;
+
   @Column(name = "state", length = 10, nullable = false)
   private String state;
 
@@ -116,6 +124,8 @@ public class TeamShareEntity {
   public String offerJws() { return offerJws; }
   public long shareVersion() { return shareVersion; }
   public String lastPromotions() { return lastPromotions; }
+  public String transfers() { return transfers; }
+  public void transfers(String value) { this.transfers = value; }
   public void lastPromotions(String value) { this.lastPromotions = value; }
   public String catalogHash() { return catalogHash; }
   public String state() { return state; }
