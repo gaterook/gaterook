@@ -406,6 +406,18 @@ test('of an organization’s action, the page gets the state, the new organizati
   assert.equal(await runTeamAction(share.core, async () => true, approve), 'done');
 });
 
+test('a change of a share\'s tools reaches the core only as tools, each a connection, a tool and a known ceiling', () => {
+  const tools = [{ connection: 'shop-db', tool: 'sql_query', ceiling: 'APPROVAL' }, { connection: 'shop-db', tool: 'sql_execute', ceiling: 'OFF' }];
+  assert.deepEqual(teamAction({ kind: 'share-tools', share: SHARE, tools, title: 'ignored' }), { kind: 'share-tools', share: SHARE, tools });
+  assert.deepEqual(teamAction({ kind: 'share-tools', share: SHARE, tools: [{ ...tools[0], extra: 'dropped' }] }),
+    { kind: 'share-tools', share: SHARE, tools: [tools[0]] });
+  for (const bad of [[], [{ ...tools[0], ceiling: 'FORWARD' }], [{ ...tools[0], tool: '' }], [{ ...tools[0], connection: 'a\u202eb' }],
+    [{ connection: 'x', tool: 'y' }], 'sql_query', Array.from({ length: 501 }, () => tools[0])]) {
+    assert.equal(teamAction({ kind: 'share-tools', share: SHARE, tools: bad }), null, JSON.stringify(bad).slice(0, 80));
+  }
+  assert.equal(teamAction({ kind: 'share-tools', share: '../x', tools }), null);
+});
+
 test('a recovery code reaches the page only as the core writes one: groups of eight now, an earlier code in fives', () => {
   for (const code of ['ABCDEFGH IJKLMNOP QRSTUVWX YZ234567 ABCDEFGH', 'AAAQE AYEAU DAOCA JBIFQ YDIOB 4']) {
     assert.deepEqual(actionAnswer('org-create', { recoveryCode: code, org: { id: ORG } }), { org: { id: ORG }, recoveryCode: code });

@@ -46,20 +46,123 @@
       <div class="gw-kv__row"><dt class="gw-kv__key">Tool access</dt><dd class="gw-kv__value">{{ s.tools }} {{ s.tools === 1 ? 'tool' : 'tools' }}@if (s.bypass) { · {{ s.bypass }} with Bypass}</dd></div>
     }
   </dl>
-  @if (permissions(); as tools) {
-    @if (tools.length) {
-      <details>
-        <summary class="gw-text-small">View tool permissions</summary>
-        <dl class="gw-kv gw-kv--dense">
-          @for (tool of tools; track $index) {
-            <div class="gw-kv__row"><dt class="gw-kv__key"><code class="gw-mono">{{ tool.tool }}</code></dt>
-              <dd class="gw-kv__value">{{ tool.connection }} · {{ modes[tool.mode]?.text || tool.mode }}</dd></div>
-          }
-        </dl>
-      </details>
-    }
-  }
 </div>
+@if (toolsEditable() && activeSource() && toolRows().length) {
+  <!-- The owner changes the share's tools here (the owner's request of 2026-11-21): a draft, saved at once when it
+       only narrows, confirmed in the desktop when it shares more. -->
+  <section class="gw-section" aria-labelledby="access-tools-title">
+    <header class="gw-section__header">
+      <h2 class="gw-section__title" id="access-tools-title">Tools <span class="gw-counter">{{ sharedCount() }}/{{ toolRows().length }}<span class="gw-sr-only"> shared</span></span></h2>
+      <p class="gw-section__description">Choose the tools people may call and how each runs. Turning a tool off or making it stricter applies at once; sharing more asks for your confirmation on this computer.</p>
+    </header>
+    @if (activeSource()?.newTools?.length; as count) {
+      <div class="gw-alert gw-alert--warning gw-alert--compact">
+        <svg lucideIcon="wrench" class="gw-icon gw-alert__icon"></svg>
+        <div class="gw-alert__content"><p class="gw-alert__title">{{ count === 1 ? '1 new tool of the endpoint isn’t shared.' : count + ' new tools of the endpoint aren’t shared.' }}</p>
+          <p class="gw-alert__body">They are marked New below. Share them one by one, or all at once: reads run, changes wait for approval.</p></div>
+        <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="canConfirm() && !busy() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="canConfirm() && !busy() && shareNewTools.emit(activeSource()!)">Share them</button></div>
+      </div>
+    }
+    <div class="gw-table-wrap" role="region" aria-labelledby="access-tools-cap" tabindex="0">
+      <table class="gw-table gw-table--dense">
+        <caption class="gw-sr-only" id="access-tools-cap">Tools of {{ title() }}: whether each is shared and how it runs</caption>
+        <thead><tr><th scope="col">Tool</th><th scope="col" class="gw-table__cell--optional">Service</th><th scope="col">Shared</th><th scope="col">Runs</th></tr></thead>
+        <tbody>
+          @for (t of toolRows(); track t.key; let i = $index) {
+            <tr>
+              <th scope="row" class="gw-table__cell--wrap"><code class="gw-mono">{{ t.choice.tool }}</code>@if (t.choice.added) {&ngsp;<span class="gw-badge gw-badge--sm gw-badge--info">New</span>}@if (t.changed) {&ngsp;<span class="gw-badge gw-badge--sm gw-badge--warning">Not saved</span>}</th>
+              <td class="gw-table__cell--optional gw-table__cell--wrap">
+                <div class="gw-toolbar__start">
+                  @let mark = t.choice.type ? connectorMark(t.choice.type) : null;
+                  <span class="gw-icon-tile gw-icon-tile--sm" [class.gw-icon-tile--mark]="mark" [class.gw-icon-tile--neutral]="!mark">
+                    @if (mark) {<img [src]="mark" alt="">} @else {<svg [lucideIcon]="t.choice.type ? connectorIcon(t.choice.type) : 'server'" class="gw-icon gw-icon--sm" aria-hidden="true"></svg>}
+                  </span>
+                  <span>{{ t.choice.connection }}</span>
+                </div>
+              </td>
+              <td>
+                <div class="gw-switch">
+                  <input class="gw-switch__input" type="checkbox" role="switch" [id]="'access-tool-' + i" [checked]="t.ceiling !== 'OFF'" [disabled]="busy()"
+                    [attr.aria-label]="'Share ' + t.choice.tool + ' of ' + t.choice.connection" (change)="toggleTool(t, checked($event))">
+                  <span class="gw-switch__control" aria-hidden="true"></span>
+                </div>
+              </td>
+              <td>
+                @if (t.ceiling !== 'OFF') {
+                  <fieldset class="gw-segmented gw-segmented--sm" [disabled]="busy()">
+                    <legend class="gw-sr-only">How {{ t.choice.tool }} runs for the people it is shared with</legend>
+                    @for (m of modesOf(t.choice); track m) {
+                      <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" [name]="'access-tool-mode-' + i" [value]="m" [checked]="m === t.ceiling" (change)="setTool(t, m)"><span class="gw-segmented__label">{{ ceilingWords[m] }}</span></label>
+                    }
+                  </fieldset>
+                  @if (t.choice.endpointMode !== 'OFF' && t.choice.endpointMode !== t.ceiling && (t.choice.endpointMode === 'READ_ONLY' || t.ceiling === 'BYPASS')) {
+                    <p class="gw-text-caption gw-fg-muted">The endpoint runs it {{ ceilingWords[t.choice.endpointMode] }}, so do they.</p>
+                  }
+                } @else {<span class="gw-fg-muted">Not shared</span>}
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+    @if (toolChanges().length; as count) {
+      <div class="gw-toolbar" role="status">
+        <p class="gw-toolbar__start gw-text-small">{{ count }} {{ count === 1 ? 'change' : 'changes' }} not saved@if (toolsWiden()) { · sharing more asks for your confirmation}.</p>
+        <div class="gw-toolbar__end">
+          <button type="button" class="gw-btn" [disabled]="busy()" (click)="discardTools()">Discard</button>
+          <button type="button" class="gw-btn gw-btn--primary" [attr.aria-disabled]="busy() || (toolsWiden() && !canConfirm()) ? 'true' : null"
+            [attr.aria-describedby]="toolsWiden() && !canConfirm() ? 'tm-desktop-only' : null" (click)="saveTools()">Save tool changes</button>
+        </div>
+      </div>
+    }
+  </section>
+
+  @if (activeSource(); as s) {
+    <!-- How the share runs: immediate settings, so switches. Turning one towards looser asks for a confirmation. -->
+    <section class="gw-section" aria-labelledby="access-runs-title">
+      <header class="gw-section__header"><h2 class="gw-section__title" id="access-runs-title">How it runs</h2></header>
+      <div [class]="s.mode === 'copy' ? 'gw-grid gw-grid--2' : 'gw-grid gw-grid--3'">
+        @if (s.mode === 'copy') {
+          <p class="gw-text-small">A copy runs on their computer: their GateRook asks them before a call that needs approval, and the copy runs while this computer renews its lease.</p>
+        } @else {
+          <div class="gw-switch">
+            <input class="gw-switch__input" type="checkbox" role="switch" id="access-approve" [checked]="s.approvals === 'host'" [disabled]="s.env === 'prod' || busy()" aria-describedby="access-approve-h"
+              (change)="settingChange.emit({ share: s, setting: 'approvals', on: checked($event), input: $any($event.target) })">
+            <span class="gw-switch__control" aria-hidden="true"></span>
+            <label class="gw-switch__label" for="access-approve">I approve their calls</label>
+            <p class="gw-switch__hint" id="access-approve-h">@if (s.env === 'prod') {In production, calls that need approval always wait for you.} @else if (s.approvals === 'host') {Calls that need approval wait for you in Approvals.} @else {Off: calls run here as they arrive. Only their own GateRook asks them.}</p>
+          </div>
+          <div class="gw-switch">
+            <input class="gw-switch__input" type="checkbox" role="switch" id="access-ask" [checked]="s.access === 'ask'" [disabled]="busy()" aria-describedby="access-ask-h"
+              (change)="settingChange.emit({ share: s, setting: 'access', on: checked($event), input: $any($event.target) })">
+            <span class="gw-switch__control" aria-hidden="true"></span>
+            <label class="gw-switch__label" for="access-ask">Ask me before each use</label>
+            <p class="gw-switch__hint" id="access-ask-h">@if (s.access === 'ask') {They ask to connect; you open access for a while.} @else {Off: approved people connect at any time.}</p>
+          </div>
+        }
+        <div class="gw-switch">
+          <input class="gw-switch__input" type="checkbox" role="switch" id="access-auto" [checked]="s.updates === 'auto'" [disabled]="s.env === 'prod' || busy()" aria-describedby="access-auto-h"
+            (change)="settingChange.emit({ share: s, setting: 'updates', on: checked($event), input: $any($event.target) })">
+          <span class="gw-switch__control" aria-hidden="true"></span>
+          <label class="gw-switch__label" for="access-auto">Share new tools automatically</label>
+          <p class="gw-switch__hint" id="access-auto-h">@if (s.env === 'prod') {In production, new tools always wait for you.} @else if (s.updates === 'auto') {@if (s.mode === 'copy') {Tools added to the endpoint go out with the next version of the copy: reads run, changes wait for their approval.} @else if (s.approvals === 'recipient') {Tools added to the endpoint join and run as they are called, like the rest.} @else {Tools added to the endpoint join: reads run, changes wait.}} @else {Off: tools added to the endpoint wait for you.}</p>
+        </div>
+      </div>
+    </section>
+  }
+} @else if (permissions(); as tools) {
+  @if (tools.length) {
+    <section class="gw-section" aria-labelledby="access-tools-title">
+      <header class="gw-section__header"><h2 class="gw-section__title" id="access-tools-title">Tools <span class="gw-counter">{{ tools.length }}</span></h2></header>
+      <dl class="gw-kv gw-kv--dense">
+        @for (tool of tools; track $index) {
+          <div class="gw-kv__row"><dt class="gw-kv__key"><code class="gw-mono">{{ tool.tool }}</code></dt>
+            <dd class="gw-kv__value">{{ tool.connection }} · {{ modes[tool.mode]?.text || tool.mode }}</dd></div>
+        }
+      </dl>
+    </section>
+  }
+}
 @if (!incoming()) {
   <section class="gw-section" aria-labelledby="access-audience-title">
     <header class="gw-section__header"><h2 id="access-audience-title" class="gw-section__title">Audience</h2></header>
@@ -135,6 +238,8 @@
                   @if (canRemovePerson(p)) {
                     <button type="button" class="gw-btn gw-btn--sm gw-btn--danger-ghost" [disabled]="!!draft() || busy() || !!pending()"
                       (click)="removePerson(p)">{{ audienceDraft() ? 'Remove' : 'Revoke access' }}<span class="gw-sr-only"> for {{ p.name }}</span></button>
+                  } @else if (invitationOf(p); as invitation) {
+                    <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [disabled]="busy()" (click)="withdrawInvitation.emit({ share: activeSource()!, invitation })">Withdraw<span class="gw-sr-only"> the invitation of {{ p.name }}</span></button>
                   } @else if (!audienceDraft() && canRevoke(p) && activeSource(); as s) {
                     @for (grant of p.grants; track grant.id) {
                       <button class="gw-btn gw-btn--sm gw-btn--danger-ghost" type="button" aria-haspopup="dialog" [disabled]="busy() || !!draft()" (click)="revokeGrant.emit({share: s, grant, event: $event})">

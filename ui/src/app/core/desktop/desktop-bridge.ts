@@ -224,7 +224,8 @@ const NOOP = (): void => undefined;
  * A team action main runs after the person confirmed it (docs/teams.md §6): ids and settings, and the few words the
  * person typed for the action itself (a new organization's name, addresses to invite, a recovery code).
  * `approve-request` names a share and a request; `open-window` a grant and how long; `resume-share` a share;
- * `share-settings` a share and the settings to change; `share-new-tools` a share. In an organization: `org-create`
+ * `share-settings` a share and the settings to change; `share-new-tools` a share; `share-tools` a share and the
+ * tools whose ceilings change, a change that widens access. In an organization: `org-create`
  * makes one; `org-admit` invites addresses (with the role they take once they join, a host or an admin, which this
  * computer gives then) or admits somebody who asked to join; `org-host` makes a member's computer
  * a host or relay; `accept-host` takes that role on this computer; `org-root` changes who administers (make or
@@ -245,6 +246,8 @@ export type TeamAction =
   | { readonly kind: 'org-share-participant'; readonly org: string; readonly share: string; readonly address: string; readonly role: 'host' | 'client'; readonly revision: number }
   | { readonly kind: 'share-role-approve'; readonly org: string; readonly request: string }
   | { readonly kind: 'share-new-tools'; readonly share: string }
+  | { readonly kind: 'share-tools'; readonly share: string;
+      readonly tools: readonly { readonly connection: string; readonly tool: string; readonly ceiling: 'OFF' | 'READ_ONLY' | 'APPROVAL' | 'BYPASS' }[] }
   | { readonly kind: 'org-create';
       readonly change: { readonly name: string; readonly orgKind: 'company' | 'group'; readonly recovery: boolean } }
   | { readonly kind: 'org-admit'; readonly org: string;

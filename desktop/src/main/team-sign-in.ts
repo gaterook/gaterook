@@ -222,7 +222,7 @@ export interface PolicySettings {
 
 /** A team action as the core takes it (`TeamActions.Action`): ids and settings, never words of the page's own. */
 export interface TeamAction {
-  readonly kind: 'approve-request' | 'open-window' | 'resume-share' | 'share-settings' | 'share-new-tools' | 'share-participant' | 'share-audience'
+  readonly kind: 'approve-request' | 'open-window' | 'resume-share' | 'share-settings' | 'share-new-tools' | 'share-tools' | 'share-participant' | 'share-audience'
     | 'org-share-participant' | 'share-role-approve' | 'share-create-hosts' | 'org-create' | 'org-admit' | 'org-host' | 'accept-host'
     | 'org-root' | 'org-recovery' | 'org-widen';
   readonly share?: string;
@@ -239,6 +239,32 @@ export interface TeamAction {
   readonly duration?: string;
   readonly change?: OrgChange;
   readonly create?: Record<string, unknown>;
+  /** For `share-tools`: each tool to change, by its connection's name and its own, with the ceiling to set. */
+  readonly tools?: readonly ShareToolChange[];
+}
+
+/** One tool of a share to change: `OFF` stops sharing it; the others are the modes a shared tool runs in. */
+export interface ShareToolChange {
+  readonly connection: string;
+  readonly tool: string;
+  readonly ceiling: 'OFF' | 'READ_ONLY' | 'APPROVAL' | 'BYPASS';
+}
+
+const CEILINGS: ReadonlySet<string> = new Set(['OFF', 'READ_ONLY', 'APPROVAL', 'BYPASS']);
+
+/** Up to 500 tool changes, each a connection's name, a tool's name and a ceiling; or null. */
+function toolChanges(raw: unknown): ShareToolChange[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 500) return null;
+  const out: ShareToolChange[] = [];
+  for (const item of raw) {
+    const t = record(item);
+    const connection = typed(t?.['connection'], 200);
+    const tool = typed(t?.['tool'], 200);
+    const ceiling = t?.['ceiling'];
+    if (!connection || !tool || typeof ceiling !== 'string' || !CEILINGS.has(ceiling)) return null;
+    out.push({ connection, tool, ceiling: ceiling as ShareToolChange['ceiling'] });
+  }
+  return out;
 }
 
 const HOST_ROLES: ReadonlySet<string> = new Set(['relay', 'serve']);
@@ -576,6 +602,11 @@ export function teamAction(raw: unknown): TeamAction | null {
     case 'share-new-tools': {
       const share = shareId(r['share']);
       return share ? { kind: 'share-new-tools', share } : null;
+    }
+    case 'share-tools': {
+      const share = shareId(r['share']);
+      const tools = toolChanges(r['tools']);
+      return share && tools ? { kind: 'share-tools', share, tools } : null;
     }
     default:
       return null;

@@ -109,10 +109,23 @@ public class Shares {
   /** Effective tool permission as seen by the share, with only the connection's display name. */
   public record ToolAccess(String connection, String tool, Mode mode) {}
 
+  /**
+   * One tool of a share's endpoint as the share's owner may set it after sharing: the connection it belongs to and
+   * that connection's type, the endpoint's own mode of the tool, the share's ceiling for it ({@code OFF}: not shared),
+   * whether it may run Read only, whether it changes data, and whether it came to the endpoint after the share decided
+   * ({@code added}: a new tool, which joins as the share's updates setting says).
+   */
+  public record ToolChoice(String connection, String type, String tool, Mode endpointMode, Mode ceiling,
+      boolean readOnlyAllowed, boolean mutating, boolean added) {}
+
+  /** A change to a share's tools: the decisions it makes, and in words what it widens and what it narrows. */
+  public record ToolChange(List<ShareStore.Pair> pairs, List<String> widened, List<String> narrowed) {}
+
   public record Share(String id, String org, String team, String endpointId, String endpoint, String mode, String env,
       String title, String access, String updates, String approvals, String state, Instant expiresAt, long version,
       List<Grant> grants, List<String> newTools, int tools, int bypass, String orgName, boolean orgDeleted, boolean deliveryPending, List<String> services,
-      Distribution.Audience audience, List<Distribution.Participant> participants, long revision, String root, boolean deliveryRejected, List<ToolAccess> toolAccess) {}
+      Distribution.Audience audience, List<Distribution.Participant> participants, long revision, String root, boolean deliveryRejected, List<ToolAccess> toolAccess,
+      List<ToolChoice> toolChoices) {}
 
   /**
    * A request to a share, as this home verified it.
@@ -840,6 +853,9 @@ public class Shares {
         s.offer(offer.jws());
         revocations.replaceOffer(s, offer, () -> {});
       }
+      if (!root) {
+        reconcileRouteTools(s, plan);
+      }
       if (root && copy && plan.assigned(creator, "host") && AssignedAuthorities.hostAddress(state, plan, creator)) {
         snapshots.get(s.endpointId()).ifPresent(ep ->
             publishAssignedRoute(ep.slug(), s.orgId(), s.id(), null, plan.toJson(), s.expiresAt()));
@@ -1302,6 +1318,202 @@ public class Shares {
     TeamShareEntity saved = store.save(s);
     announce(saved, true);
     return view(saved);
+  }
+
+  /**
+   * What changing the ceilings of {@code changes} on {@code share} does (the owner's request of 2026-11-21: a share's
+   * tools are changed after sharing): the decisions it makes and, in words, which tools it widens (shared where they
+   * weren't, or let run more freely) and which it narrows. A tool the share hasn't decided counts as Read only when
+   * the share follows its endpoint, as the gate takes it, and as not shared otherwise.
+   */
+  public ToolChange toolChange(String share, List<Offered> changes) {
+    return toolChange(changeable(share), changes);
+  }
+
+  private ToolChange toolChange(TeamShareEntity s, List<Offered> changes) {
+    if ("revoked".equals(s.state()) || !clock.instant().isBefore(s.expiresAt())) {
+      throw ProblemException.conflict("Share ended", "“" + s.title() + "” ended: its tools can't change any more.");
+    }
+    if (changes == null || changes.isEmpty() || changes.size() > 1000) {
+      throw ProblemException.unprocessable("Nothing to change", "Choose the tools to change.", "/tools");
+    }
+    EndpointSnapshot endpoint = s.endpointId() == null ? null : snapshots.get(s.endpointId()).orElse(null);
+    if (endpoint == null) {
+      throw ProblemException.conflict("Endpoint unavailable", "“" + s.title() + "” has no endpoint any more.");
+    }
+    boolean prod = "prod".equals(s.env());
+    boolean follows = "auto".equals(s.updates()) && !prod;
+    List<ShareStore.Pair> pairs = new ArrayList<>(ShareStore.pairs(s.pairs()));
+    List<String> widened = new ArrayList<>();
+    List<String> narrowed = new ArrayList<>();
+    java.util.Set<String> seen = new java.util.HashSet<>();
+    for (Offered o : changes) {
+      if (o == null) {
+        throw ProblemException.unprocessable("Unknown tool", "Choose tools of the share's endpoint.", "/tools");
+      }
+      EndpointSnapshot.Pair p = endpoint.pairs().stream().filter(x -> x.on() && x.connectionName().equals(o.connection())
+          && x.tool().name().equals(o.tool()) && !com.gaterook.core.connectors.PeerEndpoints.is(x.config().type()))
+          .findFirst().orElseThrow(() -> ProblemException.unprocessable("Not on this endpoint", o.tool() + " of "
+              + o.connection() + " isn't on in " + endpoint.slug() + ".", "/tools"));
+      Mode ceiling;
+      try {
+        ceiling = Mode.valueOf(o.ceiling() == null ? "" : o.ceiling());
+      } catch (IllegalArgumentException e) {
+        throw ProblemException.unprocessable("Unknown mode", "A shared tool is off, or runs Read only, with Approval "
+            + "or, outside production, with Bypass.", "/tools");
+      }
+      if (ceiling == Mode.BYPASS && prod) {
+        throw ProblemException.unprocessable("Not for teammates", "In production a shared tool runs Read only or with "
+            + "Approval.", "/tools");
+      }
+      if (ceiling == Mode.READ_ONLY && !p.tool().readOnlyModeAllowed()) {
+        throw ProblemException.unprocessable("Not Read only", p.tool().name() + " changes data, so teammates call it "
+            + "with Approval or not at all.", "/tools");
+      }
+      if (!seen.add(p.config().id() + "/" + p.tool().name())) {
+        continue;
+      }
+      int i = -1;
+      for (int k = 0; k < pairs.size(); k++) {
+        if (pairs.get(k).connectionId().equals(p.config().id()) && pairs.get(k).tool().equals(p.tool().name())) {
+          i = k;
+          break;
+        }
+      }
+      Mode before = i >= 0 ? pairs.get(i).ceiling() : follows ? Mode.READ_ONLY : Mode.OFF;
+      ShareStore.Pair now = new ShareStore.Pair(p.config().id(), p.tool().name(), ceiling);
+      if (i >= 0) {
+        pairs.set(i, now);
+      } else {
+        pairs.add(now);
+      }
+      if (ceiling != before) {
+        (ceiling.ordinal() > before.ordinal() ? widened : narrowed).add(p.tool().name() + " on " + p.connectionName()
+            + ": " + ceilingWords(ceiling));
+      }
+    }
+    if (widened.isEmpty() && narrowed.isEmpty()) {
+      throw ProblemException.conflict("Nothing to change", "“" + s.title() + "” already shares these tools so.");
+    }
+    if (pairs.stream().noneMatch(x -> x.ceiling() != Mode.OFF)) {
+      throw ProblemException.conflict("Nothing left to share", "Keep at least one tool on, or stop sharing “"
+          + s.title() + "” instead.");
+    }
+    return new ToolChange(pairs, List.copyOf(widened), List.copyOf(narrowed));
+  }
+
+  private static String ceilingWords(Mode ceiling) {
+    return switch (ceiling) {
+      case OFF -> "not shared";
+      case READ_ONLY -> "Read only";
+      case APPROVAL -> "Approval";
+      case BYPASS -> "Bypass";
+    };
+  }
+
+  /**
+   * Makes {@code share}'s tools stricter, as the page may by itself: a tool no longer shared, or one that runs less
+   * freely, applies at once. A change that widens anything is the desktop's confirmed action ({@link #setTools}).
+   */
+  public Share narrowTools(String share, List<Offered> changes) {
+    TeamShareEntity s = changeable(share);
+    ToolChange change = toolChange(s, changes);
+    if (!change.widened().isEmpty()) {
+      throw ProblemException.unprocessable("Confirm in the desktop app", "Sharing a tool, or letting one run more "
+          + "freely, needs your confirmation in the GateRook desktop app.", "/tools");
+    }
+    return applyTools(s, change);
+  }
+
+  /**
+   * Changes {@code share}'s tools as the person confirmed in the desktop's prompt: {@code widened} is what that prompt
+   * said the change widens, which must still be exactly what it widens now. The person must still be allowed to share
+   * there.
+   */
+  public Share setTools(String share, List<Offered> changes, List<String> widened) {
+    TeamShareEntity s = changeable(share);
+    Distribution plan = ShareAssignments.offer(s);
+    if (plan == null || plan.parentGrant() == null) {
+      mayOffer(s.orgId(), s.teamId(), "copy".equals(s.mode()));
+    }
+    ToolChange change = toolChange(s, changes);
+    if (!change.widened().equals(widened == null ? List.of() : widened)) {
+      throw ProblemException.conflict("Changed meanwhile", "The tools of “" + s.title() + "” changed while you were "
+          + "confirming. Look at them again, then save.");
+    }
+    return applyTools(s, change);
+  }
+
+  private Share applyTools(TeamShareEntity s, ToolChange change) {
+    s.pairs(ShareStore.pairs(change.pairs()));
+    // What teammates get is a new version at once: a stricter one takes access away before it is told.
+    s.catalog(versions.hash(s, s.shareVersion() + 1), s.shareVersion() + 1);
+    TeamShareEntity saved = change.narrowed().isEmpty() ? store.save(s) : changes.narrowing(() -> store.save(s));
+    announce(saved, !change.widened().isEmpty());
+    // A route this computer serves of this share, as its original computer, follows it at once.
+    for (TeamShareEntity route : store.shares()) {
+      Distribution plan = ShareAssignments.offer(route);
+      if (plan != null && plan.parentGrant() == null && saved.id().equals(plan.root()) && !route.id().equals(saved.id())
+          && "active".equals(route.state())) {
+        reconcileRouteTools(route, plan);
+      }
+    }
+    return view(saved);
+  }
+
+  /**
+   * Keeps the tools of a route this computer serves in step with the administrator's share behind it (the owner's
+   * decision of 2026-11-20: the administrator decides, the host carries it out): the tools and modes the copy's
+   * package now holds on a host, or the administrator's own choices on the share's original computer. Only those are
+   * served; every other tool of the endpoint is decided off.
+   */
+  private void reconcileRouteTools(TeamShareEntity route, Distribution plan) {
+    EndpointSnapshot endpoint = route.endpointId() == null ? null : snapshots.get(route.endpointId()).orElse(null);
+    if (endpoint == null) {
+      return;
+    }
+    List<ShareStore.Pair> source = null;
+    if (plan.parentGrant() == null) {
+      TeamShareEntity root = store.share(plan.root()).orElse(null);
+      if (root == null || !"active".equals(root.state())) {
+        return;
+      }
+      source = ShareStore.pairs(root.pairs());
+    }
+    List<ShareStore.Pair> desired = new ArrayList<>();
+    for (EndpointSnapshot.Pair p : endpoint.pairs()) {
+      if (!p.on()) {
+        continue;
+      }
+      Mode ceiling = Mode.OFF;
+      if (plan.parentGrant() != null) {
+        if (plan.parentGrant().equals(com.gaterook.core.connectors.TeamCopies.grant(p.config()))) {
+          ceiling = p.mode();
+        }
+      } else {
+        ceiling = source.stream().filter(c -> c.connectionId().equals(p.config().id()) && c.tool().equals(p.tool().name()))
+            .map(ShareStore.Pair::ceiling).findFirst().orElse(Mode.OFF);
+      }
+      desired.add(new ShareStore.Pair(p.config().id(), p.tool().name(), ceiling));
+    }
+    java.util.Map<String, Mode> before = new java.util.HashMap<>();
+    ShareStore.pairs(route.pairs()).forEach(x -> before.put(x.connectionId() + "/" + x.tool(), x.ceiling()));
+    boolean widens = false;
+    boolean narrows = false;
+    for (ShareStore.Pair d : desired) {
+      Mode was = before.remove(d.connectionId() + "/" + d.tool());
+      Mode old = was == null ? Mode.OFF : was;
+      widens |= d.ceiling().ordinal() > old.ordinal();
+      narrows |= d.ceiling().ordinal() < old.ordinal();
+    }
+    narrows |= before.values().stream().anyMatch(m -> m != Mode.OFF);
+    if (!widens && !narrows) {
+      return;
+    }
+    route.pairs(ShareStore.pairs(desired));
+    route.catalog(versions.hash(route, route.shareVersion() + 1), route.shareVersion() + 1);
+    TeamShareEntity saved = narrows ? changes.narrowing(() -> store.save(route)) : store.save(route);
+    announce(saved, widens);
   }
 
   /**
@@ -2033,7 +2245,31 @@ public class Shares {
             .distinct().sorted().toList(), plan == null ? null : plan.audience(),
         plan == null ? List.of() : visibleParticipants(s, plan), signed == null ? 0 : signed.revision(), plan == null ? null : plan.root(), revocations.rejected(s.id()),
         restricted.map(snapshot -> snapshot.pairs().stream().map(p -> new ToolAccess(p.connectionName(), p.tool().name(), p.mode()))
-            .toList()).orElse(null));
+            .toList()).orElse(null), toolChoices(s, endpoint, signed));
+  }
+
+  /**
+   * The tools of the share's endpoint that its owner may share, each with the share's decision: none for a share that
+   * ended or lost its endpoint, and none for a route this computer serves for an administrator's distribution, which
+   * follows the administrator's share (the owner's decision of 2026-11-20).
+   */
+  private List<ToolChoice> toolChoices(TeamShareEntity s, EndpointSnapshot endpoint, Distribution signed) {
+    if (endpoint == null || "revoked".equals(s.state()) || signed != null && !signed.root().equals(s.id())) {
+      return List.of();
+    }
+    List<ShareStore.Pair> decided = ShareStore.pairs(s.pairs());
+    List<ToolChoice> out = new ArrayList<>();
+    for (EndpointSnapshot.Pair p : endpoint.pairs()) {
+      if (!p.on() || com.gaterook.core.connectors.PeerEndpoints.is(p.config().type())) {
+        continue;
+      }
+      Optional<ShareStore.Pair> o = decided.stream().filter(x -> x.connectionId().equals(p.config().id())
+          && x.tool().equals(p.tool().name())).findFirst();
+      out.add(new ToolChoice(p.connectionName(), p.config().type(), p.tool().name(), p.mode(),
+          o.map(ShareStore.Pair::ceiling).orElse(Mode.OFF), p.tool().readOnlyModeAllowed(), p.tool().mutating(),
+          o.isEmpty()));
+    }
+    return out;
   }
 
   private Grant grant(TeamGrantEntity g) {

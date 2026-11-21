@@ -8,7 +8,7 @@ import { ApiError } from '../../core/api/api-error';
 import { EndpointsApi } from '../../core/api/endpoints.api';
 import {
   CopyPreview, DirectoryShare, FirstContact, ManagedShare, NewShare, Org, OrgComputer, OrgHistoryEntry, OrgKey, OrgMember, OrgPerson, OrgPolicy, OrgProposal, OrgProxy, PeerPath, ProxyRole, ReceivedShare, Share, ShareInvitation, ShareOffer, ShareRoleRequest,
-  TeamDevice, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus,
+  TeamDevice, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus, ShareToolChange, ShareToolChoice,
 } from '../../core/api/teams.api';
 import { DesktopBridge, IncomingAnswer, IncomingConnections, TeamAction, TeamActionResult } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
@@ -2805,6 +2805,54 @@ describe('company workspace', () => {
     expect(el.querySelector('#account')).toBeNull();
   });
 
+  it('lets the owner change a share’s tools and how it runs on its access page, with nothing hidden', async () => {
+    const choices: ShareToolChoice[] = [
+      { connection: 'dev-db', type: 'postgres', tool: 'sql_query', endpointMode: 'READ_ONLY', ceiling: 'READ_ONLY', readOnlyAllowed: true, mutating: false, added: false },
+      { connection: 'dev-db', type: 'postgres', tool: 'sql_execute', endpointMode: 'APPROVAL', ceiling: 'OFF', readOnlyAllowed: false, mutating: true, added: false },
+    ];
+    world.orgs = [org({ members: [person(me, 'admin'), person(sam)] })];
+    world.shares = [share({ root: SHARE, revision: 1, audience: { kind: 'people', teams: [], addresses: [sam.email] },
+      participants: [{ address: me.email, role: 'host' }, { address: sam.email, role: 'client' }], toolChoices: choices })];
+    const narrow = vi.fn(async (_id: string, tools: readonly ShareToolChange[]) => {
+      world.shares = world.shares.map(s => ({ ...s, version: s.version + 1,
+        toolChoices: s.toolChoices?.map(c => ({ ...c, ceiling: tools.find(t => t.tool === c.tool)?.ceiling ?? c.ceiling })) }));
+      return world.shares[0];
+    });
+    TestBed.inject(TeamsApi).narrowShareTools = narrow;
+    const el = await render({ company: ACME, companyView: 'detail', shareId: SHARE });
+    const detail = el.querySelector<HTMLElement>('gw-company-share-access')!;
+    expect(el.textContent).not.toContain('Additional share options');
+    expect(detail.querySelector('#access-tools-title')?.textContent).toContain('1/2');
+    expect(detail.querySelector('#access-runs-title')?.closest('section')?.textContent).toContain('I approve their calls');
+    // A tool that changes data runs with Approval or Bypass, never Read only.
+    const toolSwitch = (tool: string) => detail.querySelector<HTMLInputElement>(`input[aria-label="Share ${tool} of dev-db"]`)!;
+    const bar = () => detail.querySelector('#access-tools-title')!.closest('section')!.querySelector('.gw-toolbar[role="status"]')?.textContent ?? '';
+    expect(toolSwitch('sql_query').checked).toBe(true);
+    expect(toolSwitch('sql_execute').checked).toBe(false);
+
+    // Turning sql_query off is stricter: the page saves it at once, nothing to confirm.
+    toolSwitch('sql_query').click();
+    await settle();
+    expect(bar()).toContain('1 change not saved');
+    expect(bar()).not.toContain('asks for your confirmation');
+    button(detail, 'Save tool changes').click();
+    await settle();
+    expect(narrow.mock.calls).toEqual([[SHARE, [{ connection: 'dev-db', tool: 'sql_query', ceiling: 'OFF' }]]]);
+    expect(actions).toEqual([]);
+    expect(bar()).toBe('');
+
+    // Sharing sql_execute shares more: the desktop confirms it, with exactly that change.
+    toolSwitch('sql_execute').click();
+    await settle();
+    const modes = Array.from(detail.querySelectorAll<HTMLInputElement>('input[name^="access-tool-mode-"]')).map(i => i.value);
+    expect(modes).toEqual(['APPROVAL', 'BYPASS']);
+    expect(bar()).toContain('sharing more asks for your confirmation');
+    button(detail, 'Save tool changes').click();
+    await settle();
+    expect(actions).toEqual([{ kind: 'share-tools', share: SHARE, tools: [{ connection: 'dev-db', tool: 'sql_execute', ceiling: 'APPROVAL' }] }]);
+    expect(narrow).toHaveBeenCalledTimes(1);
+  });
+
   it('confirms revocation for one device grant while preserving the company membership', async () => {
     const grant = { id: 'device-grant', share: SHARE, person: sam.name, email: sam.email, external: false,
       state: 'live', expiresAt: '2027-01-10T00:00:00Z', windowOpen: false, windowUntil: null, sessions: 1 };
@@ -2820,8 +2868,10 @@ describe('company workspace', () => {
     const detail = el.querySelector<HTMLElement>('gw-company-share-access')!;
     expect(detail.querySelector('h1')?.textContent).toBe('Dev databases');
     expect(detail.querySelector('code')?.textContent).toBe('/mcp/dev');
-    expect(detail.querySelector('details')?.textContent).toContain('sql_query');
-    expect(detail.querySelector('details')?.textContent).toContain('dev-db · Approval');
+    // A share without tool choices from this core lists its tools in the open, not under a disclosure.
+    expect(detail.querySelector('details')).toBeNull();
+    expect(detail.querySelector('#access-tools-title')?.closest('section')?.textContent).toContain('sql_query');
+    expect(detail.querySelector('#access-tools-title')?.closest('section')?.textContent).toContain('dev-db · Approval');
     const confirmDialog = el.querySelector<HTMLDialogElement>('#tm-confirm')!;
     button(detail, 'Revoke access').click();
     await settle();

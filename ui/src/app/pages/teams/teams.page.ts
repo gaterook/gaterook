@@ -44,6 +44,7 @@ import {
   ShareParticipant,
   ShareRoleRequest,
   ShareInvitation,
+  ShareToolChange,
   ShareOffer,
   ShareRequest,
   RemovedTeamDevice,
@@ -2955,6 +2956,26 @@ export class TeamsPage {
   /** Puts one share, as the core just described it, into the list. */
   private showShare(share: Share): void {
     this.shares.update((list) => list.map((x) => (x.id === share.id ? share : x)));
+  }
+
+  /**
+   * A change of a share's tools from its access page: what only narrows is the page's and applies at once; sharing a
+   * tool, or letting one run more freely, is confirmed in the desktop app (`share-tools`).
+   */
+  protected async setTools(change: { share: Share; changes: ShareToolChange[]; widens: boolean }): Promise<void> {
+    const s = change.share;
+    if (!change.widens) {
+      await this.act('share', async () => {
+        await this.api.narrowShareTools(s.id, change.changes);
+        this.toasts.show({ tone: 'success', title: `Tools of “${s.title}” changed`, body: 'It applies to the next call.' });
+        await this.reloadShares();
+      });
+      return;
+    }
+    await this.confirmed({ kind: 'share-tools', share: s.id, tools: change.changes }, async () => {
+      this.toasts.show({ tone: 'success', title: `Tools of “${s.title}” changed`, body: 'People get the new tools with their next session.' });
+      await this.reloadShares();
+    });
   }
 
   protected shareNewTools(s: Share): Promise<void> {

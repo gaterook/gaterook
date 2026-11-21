@@ -114,6 +114,32 @@ export interface OrgPerson {
  */
 export type TeamAccess = 'admin' | 'host' | 'client';
 
+/** A tool's ceiling as a share decides it: `OFF` is not shared, the others are the modes it runs in. */
+export type ShareCeiling = 'OFF' | 'READ_ONLY' | 'APPROVAL' | 'BYPASS';
+
+/**
+ * One tool of a share's endpoint as the share's owner may set it after sharing: the endpoint's own mode of it, the
+ * share's ceiling, whether it may run Read only, whether it changes data, and whether it came to the endpoint after the
+ * share decided (`added`).
+ */
+export interface ShareToolChoice {
+  readonly connection: string;
+  readonly type: string;
+  readonly tool: string;
+  readonly endpointMode: ShareCeiling;
+  readonly ceiling: ShareCeiling;
+  readonly readOnlyAllowed: boolean;
+  readonly mutating: boolean;
+  readonly added: boolean;
+}
+
+/** One tool of a share to change, by its connection's name and its own. */
+export interface ShareToolChange {
+  readonly connection: string;
+  readonly tool: string;
+  readonly ceiling: ShareCeiling;
+}
+
 export interface OrgMember {
   readonly person: OrgPerson;
   /** `admin` or `member`. */
@@ -470,6 +496,8 @@ export interface Share {
   readonly bypass: number;
   /** Current effective permissions in the restricted endpoint. Older cores return only the counts. */
   readonly toolAccess?: readonly { readonly connection: string; readonly tool: string; readonly mode: string }[] | null;
+  /** The endpoint's tools as the share's owner may set them after sharing; empty for a route an admin's share decides. */
+  readonly toolChoices?: readonly ShareToolChoice[];
   /**
    * The organization's name as the history this computer verified has it, which names an organization the Team
    * Service no longer lists, and whether that history says it was deleted. Absent on older cores.
@@ -1063,6 +1091,14 @@ export class TeamsApi {
 
   deny(request: string): Promise<void> {
     return this.api.post<void>(`/api/teams/requests/${encodeURIComponent(request)}/denial`);
+  }
+
+  /**
+   * Makes a share's tools stricter: a tool no longer shared, or one that runs less freely. Sharing a tool, or letting
+   * one run more freely, is a team action the person confirms in the desktop app (`share-tools`).
+   */
+  narrowShareTools(share: string, tools: readonly ShareToolChange[]): Promise<Share> {
+    return this.api.patch<Share>(`/api/teams/shares/${encodeURIComponent(share)}/tools`, { tools });
   }
 
   /**

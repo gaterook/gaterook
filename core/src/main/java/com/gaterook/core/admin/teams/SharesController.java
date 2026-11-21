@@ -42,6 +42,9 @@ class SharesController {
   /** Settings of a share the page may change by itself: only towards the stricter value. */
   record Stricter(String approvals, String access, String updates) {}
 
+  /** The tools to change: each one's ceiling ({@code OFF} for not shared). */
+  record Tools(List<Shares.Offered> tools) {}
+
   private final Shares shares;
   private final TeamActions actions;
 
@@ -121,6 +124,15 @@ class SharesController {
           + "in the GateRook desktop app.", null);
     }
     return shares.update(share, r.approvals(), r.access(), r.updates());
+  }
+
+  /**
+   * The page makes a share's tools stricter by itself: a tool no longer shared, or one that runs less freely. Anything
+   * wider is main's ({@code share-tools}).
+   */
+  @PatchMapping("/api/teams/shares/{share}/tools")
+  Shares.Share stricterTools(@PathVariable String share, @RequestBody Tools r) {
+    return shares.narrowTools(share, r == null ? null : r.tools());
   }
 
   @PostMapping("/api/teams/requests/{request}/denial")

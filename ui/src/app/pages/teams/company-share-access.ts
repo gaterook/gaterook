@@ -1,8 +1,10 @@
 import { ChangeDetectionStrategy, Component, ElementRef, afterNextRender, computed, inject, input, linkedSignal, output, resource, signal, viewChild } from '@angular/core';
 import { ActivatedRoute, RouterLink } from '@angular/router';
-import { DirectoryShare, ManagedShare, Org, OrgPolicy, ReceivedShare, Share, ShareAudience, ShareGrant, ShareParticipant, ShareRoleRequest, TeamsApi } from '../../core/api/teams.api';
+import { DirectoryShare, ManagedShare, Org, OrgPolicy, ReceivedShare, Share, ShareAudience, ShareCeiling, ShareGrant, ShareInvitation, ShareParticipant, ShareRoleRequest, ShareToolChange, ShareToolChoice, TeamsApi } from '../../core/api/teams.api';
 import { initials } from '../../core/stores/teams.store';
 import { TimeService } from '../../core/time/time.service';
+import { connectorMark } from '../../kit/elements/shared/connector-categories';
+import { connectorIcon, connectorName } from '../../kit/elements/shared/connector-icons';
 import { MODES } from '../../kit/elements/shared/dictionaries';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
@@ -11,6 +13,17 @@ import { audienceRoster } from './share-audience';
 import { ShareAudienceSelect } from './share-audience-select';
 
 type Role = ShareParticipant['role'];
+
+/** One tool of the share in the owner's editor: its choice, the ceiling the editor shows, and whether that is a change. */
+interface ToolRow {
+  key: string;
+  choice: ShareToolChoice;
+  ceiling: ShareCeiling;
+  changed: boolean;
+}
+
+/** How freely a ceiling lets a tool run: a higher one gives teammates more. */
+const RANK: Readonly<Record<ShareCeiling, number>> = { OFF: 0, READ_ONLY: 1, APPROVAL: 2, BYPASS: 3 };
 
 interface AccessRow {
   address: string;
@@ -53,11 +66,48 @@ export class CompanyShareAccess {
   readonly resumeShare = output<Share>();
   readonly stopShare = output<{ share: Share; event: Event }>();
   readonly revokeGrant = output<{ share: Share; grant: ShareGrant; event: Event }>();
+  /** Whether the person changes this share's tools and how it runs here: its owner's computer, not a route it serves. */
+  readonly toolsEditable = input(false);
+  /** Whether the desktop app can confirm a change that widens access. */
+  readonly canConfirm = input(false);
+  /** The invitations of this computer's shares that wait for their people. */
+  readonly invitations = input<readonly ShareInvitation[]>([]);
+  readonly toolsChange = output<{ share: Share; changes: ShareToolChange[]; widens: boolean }>();
+  readonly settingChange = output<{ share: Share; setting: 'approvals' | 'access' | 'updates'; on: boolean; input: HTMLInputElement }>();
+  readonly shareNewTools = output<Share>();
+  readonly withdrawInvitation = output<{ share: Share; invitation: ShareInvitation }>();
 
   private readonly participants = viewChild.required<ElementRef<HTMLElement>>('participants');
   private readonly time = inject(TimeService);
   private readonly api = inject(TeamsApi);
   protected readonly initials = initials;
+  protected readonly connectorMark = connectorMark;
+  protected readonly connectorIcon = connectorIcon;
+  protected readonly connectorName = connectorName;
+  protected readonly ceilingWords: Readonly<Record<ShareCeiling, string>> = { OFF: 'Off', READ_ONLY: 'Read only', APPROVAL: 'Approval', BYPASS: 'Bypass' };
+  /** The owner's unsaved tool choices by connection and tool, dropped when the share changes. */
+  protected readonly toolDraft = linkedSignal<string, ReadonlyMap<string, ShareCeiling>>({
+    source: () => JSON.stringify([this.hosted()?.id, this.hosted()?.version]),
+    computation: () => new Map(),
+  });
+  /** A share that follows its endpoint takes in new tools Read only, as the gate does; others leave them off. */
+  private readonly follows = computed(() => this.hosted()?.updates === 'auto' && this.hosted()?.env !== 'prod');
+  protected readonly toolRows = computed<ToolRow[]>(() => {
+    const draft = this.toolDraft();
+    return (this.hosted()?.toolChoices ?? []).map(choice => {
+      const key = choice.connection + '/' + choice.tool;
+      const now = this.runsAs(choice);
+      const ceiling = draft.get(key) ?? now;
+      return { key, choice, ceiling, changed: ceiling !== now };
+    });
+  });
+  protected readonly sharedCount = computed(() => this.toolRows().filter(t => t.ceiling !== 'OFF').length);
+  protected readonly toolChanges = computed(() => this.toolRows().filter(t => t.changed));
+  protected readonly toolsWiden = computed(() => this.toolChanges().some(t => RANK[t.ceiling] > RANK[this.runsAs(t.choice)]));
+  /** Invitations of this share that wait, by address: a plain share's owner withdraws them here. */
+  private readonly waiting = computed(() => new Map(this.invitations()
+    .filter(i => i.share === this.hosted()?.id && Date.parse(i.expiresAt) > this.time.minute())
+    .map(i => [i.address.toLowerCase(), i])));
   protected readonly modes = MODES;
   protected readonly roles = ['client', 'host'] as const;
   protected readonly incoming = computed(() => this.direction() === 'incoming');
@@ -142,6 +192,7 @@ export class CompanyShareAccess {
         if (assigned) assigned.endedGrant = true;
       }
     }
+    for (const invitation of this.waiting().values()) ensure(invitation.address).invited = true;
     for (const s of this.directory()) {
       for (const recipient of s.recipients) {
         if (recipient.state === 'sent') ensure(recipient.address).invited = true;
@@ -163,7 +214,7 @@ export class CompanyShareAccess {
     }
     return [...rows.values()];
   });
-  protected readonly hasGrants = computed(() => !!this.activeSource() && this.rows().some(row => this.canRevoke(row)));
+  protected readonly hasGrants = computed(() => !!this.activeSource() && this.rows().some(row => this.canRevoke(row) || this.invitationOf(row)));
   protected readonly hostCount = computed(() => this.rows().filter(p => p.role === 'host').length);
 
   protected readonly audienceEditable = computed(() => this.canEditAudience() && this.editable() && !!this.activeSource() && !this.hosted()?.team && !!this.audience());
@@ -265,6 +316,49 @@ export class CompanyShareAccess {
         target.scrollIntoView?.({ block: 'start' });
       }
     });
+  }
+
+  /** What a tool runs as for teammates now: its decision, or for a tool that came later what the share does with it. */
+  protected runsAs(choice: ShareToolChoice): ShareCeiling {
+    return choice.added ? (this.follows() ? 'READ_ONLY' : 'OFF') : choice.ceiling;
+  }
+
+  /** The modes a shared tool may run in: Read only only where the tool allows it, no Bypass in production. */
+  protected modesOf(choice: ShareToolChoice): ShareCeiling[] {
+    const prod = this.hosted()?.env === 'prod';
+    return (['READ_ONLY', 'APPROVAL', 'BYPASS'] as const).filter(m => (m !== 'READ_ONLY' || choice.readOnlyAllowed) && (m !== 'BYPASS' || !prod));
+  }
+
+  protected toggleTool(row: ToolRow, on: boolean): void {
+    this.setTool(row, on ? (row.choice.readOnlyAllowed ? 'READ_ONLY' : 'APPROVAL') : 'OFF');
+  }
+
+  protected setTool(row: ToolRow, ceiling: ShareCeiling): void {
+    const next = new Map(this.toolDraft());
+    if (ceiling === this.runsAs(row.choice)) next.delete(row.key);
+    else next.set(row.key, ceiling);
+    this.toolDraft.set(next);
+  }
+
+  protected discardTools(): void {
+    this.toolDraft.set(new Map());
+  }
+
+  protected saveTools(): void {
+    const share = this.hosted();
+    const changes = this.toolChanges();
+    if (!share || changes.length === 0 || this.busy() || (this.toolsWiden() && !this.canConfirm())) return;
+    this.toolsChange.emit({ share, widens: this.toolsWiden(),
+      changes: changes.map(t => ({ connection: t.choice.connection, tool: t.choice.tool, ceiling: t.ceiling })) });
+  }
+
+  protected checked(event: Event): boolean {
+    return (event.target as HTMLInputElement).checked;
+  }
+
+  /** The invitation of a plain share that waits for this person, which its owner may withdraw here. */
+  protected invitationOf(row: AccessRow): ShareInvitation | undefined {
+    return this.activeSource() && !this.hosted()?.participants?.length ? this.waiting().get(row.address.toLowerCase()) : undefined;
   }
 
   protected canRevoke(row: AccessRow): boolean {

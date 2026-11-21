@@ -525,15 +525,17 @@
         [canEdit]="editParticipants()" [canEditAudience]="!!editShareAudience()" (audienceChange)="setShareAudience($event)" [pending]="participantPending()" [busy]="!!busy() || prompting()"
         [canResume]="canConfirm()" [status]="endpoint.hosted ? shareStatus(endpoint.hosted) : endpoint.received.length ? receivedStatus(endpoint.received[0]) : null"
         (roleChange)="setParticipant($event)" (pauseShare)="pause($event)" (resumeShare)="resume($event)"
-        (stopShare)="askRevokeShare($event.share, $event.event)" (revokeGrant)="askRevokeGrant($event.share, $event.grant, $event.event)" />
+        (stopShare)="askRevokeShare($event.share, $event.event)" (revokeGrant)="askRevokeGrant($event.share, $event.grant, $event.event)"
+        [toolsEditable]="!!endpoint.hosted?.toolChoices?.length" [canConfirm]="canConfirm()" [invitations]="shareInvitations()"
+        (toolsChange)="setTools($event)" (settingChange)="setShare($event.share, $event.setting, $event.on, $event.input)"
+        (shareNewTools)="shareNewTools($event)" (withdrawInvitation)="withdrawShareInvitation($event.share, $event.invitation)" />
     } @else if (!directoryLoading() && !directoryFailed()) { <p role="status">This share is unavailable in {{ c.name }}.</p> }
   }
   @if (companyView() === 'detail') {
-    @if (selectedHosted().length || selectedReceived().length) {
-      <details>
-        <summary class="gw-link">Additional share options</summary>
-        <ng-container [ngTemplateOutlet]="panels" />
-      </details>
+    <!-- The owner's share is changed on the access page above, nothing hidden (the owner's request of 2026-11-21).
+         A share received from somebody else keeps its own card, with Add to an endpoint and Leave. -->
+    @if (selectedReceived().length && !selectedHosted().length) {
+      <ng-container [ngTemplateOutlet]="panels" />
     }
   } @else if (companyView() !== 'shares' && !workspaceOverview()) {
     <ng-container [ngTemplateOutlet]="panels" />
