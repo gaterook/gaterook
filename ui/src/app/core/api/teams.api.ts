@@ -51,13 +51,21 @@ export interface TeamsStatus {
 
 export interface TeamSignIn {
   readonly id: string;
-  /** `waiting`, `signed-in`, `confirmed` (a confirmation went through), `failed`, `cancelled` or `expired`. */
+  /**
+   * `waiting` (in the browser), `code-sent` (an emailed code is awaited), `signed-in`, `confirmed` (a confirmation went
+   * through), `failed`, `cancelled` or `expired`.
+   */
   readonly state: string;
+  /** `google`, `entra`, `email` (a code GateRook emails) or a development build's `test`. */
   readonly provider: string;
   readonly message: string | null;
   readonly email: string | null;
   /** `sign-in`, or `confirm`: the signed-in person confirms who they are for one action (accepting a share). */
   readonly kind?: string;
+  /** A sign-in by emailed code: until when its code can be typed. The code itself never comes back. */
+  readonly codeExpiresAt?: Iso | null;
+  /** A sign-in by emailed code: from when another code may be asked for. */
+  readonly resendAfter?: Iso | null;
 }
 
 export interface TeamDevice {
@@ -568,6 +576,7 @@ export interface NewShare {
  * says: `email` is the address it vouches for. `problem`: why the request can't be admitted; it can only be declined.
  */
 export interface InboxJoin {
+  /** The request's id, or with `via` `invitation` the invitation's. */
   readonly id: string;
   readonly org: string;
   readonly orgName: string;
@@ -575,6 +584,13 @@ export interface InboxJoin {
   readonly email: string;
   readonly at: Iso | null;
   readonly problem?: string | null;
+  /** The person's identity provider: `email` when only a code GateRook emailed vouches for the address. */
+  readonly provider?: string | null;
+  /**
+   * `request` (asks to join a company), or `invitation`: an invitation accepted by somebody whose address only an
+   * emailed code vouches for, whom an admin lets in by hand. Absent on older cores: `request`.
+   */
+  readonly via?: 'request' | 'invitation' | null;
 }
 
 /** An admin asking this computer to be a host (or a relay) of an organization. It names this very computer. */
@@ -832,8 +848,19 @@ export class TeamsApi {
   }
 
   /** `account`: `same` keeps this computer's key for the account it serves, `new` signs in another account. */
-  startSignIn(provider: string, account: 'same' | 'new'): Promise<TeamSignIn> {
-    return this.api.post<TeamSignIn>('/api/teams/sign-ins', { provider, account });
+  startSignIn(provider: string, account: 'same' | 'new', address?: string): Promise<TeamSignIn> {
+    return this.api.post<TeamSignIn>('/api/teams/sign-ins', address === undefined ? { provider, account }
+      : { provider, account, address });
+  }
+
+  /** The emailed code of sign-in `id`, as the person typed it: it goes to GateRook's team service once. */
+  submitCode(id: string, code: string): Promise<TeamSignIn> {
+    return this.api.post<TeamSignIn>(`/api/teams/sign-ins/${encodeURIComponent(id)}/code`, { code });
+  }
+
+  /** Another emailed code for sign-in `id`; the earlier one stops working. */
+  resendCode(id: string): Promise<TeamSignIn> {
+    return this.api.post<TeamSignIn>(`/api/teams/sign-ins/${encodeURIComponent(id)}/resend`, {});
   }
 
   signIn(id: string): Promise<TeamSignIn> {

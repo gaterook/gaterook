@@ -177,6 +177,10 @@ test('an organization’s action keeps the shapes of its kind and nothing else',
     role: null } }), { kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['a@b.example'] } });
   assert.deepEqual(teamAction({ kind: 'org-admit', org: ORG, request: 'jr_abcdef012345', change: { what: 'join' } }),
     { kind: 'org-admit', org: ORG, request: 'jr_abcdef012345', change: { what: 'join' } });
+  // An invitation accepted by somebody whose address only an emailed code vouches for, named by its operation's digest.
+  assert.deepEqual(teamAction({ kind: 'org-admit', org: ORG, request: DIGEST, change: { what: 'join' } }),
+    { kind: 'org-admit', org: ORG, request: DIGEST, change: { what: 'join' } });
+  assert.equal(teamAction({ kind: 'org-admit', org: ORG, request: DIGEST + 'x', change: { what: 'join' } }), null);
   assert.equal(teamAction({ kind: 'org-admit', org: ORG, request: 'req_abc123def456', change: { what: 'join' } }),
     null);
   assert.deepEqual(teamAction({ kind: 'org-host', org: ORG, change: { member: MEMBER, roles: ['relay', 'serve'],

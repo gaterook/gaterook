@@ -457,7 +457,9 @@ export function teamAction(raw: unknown): TeamAction | null {
       const c = record(r['change']);
       if (!org || !c) return null;
       if (c['what'] === 'join') {
-        const request = joinRequestId(r['request']);
+        // A request to join, or an invitation that somebody whose address only an emailed code vouches for accepted,
+        // named by its operation's digest: an admin lets them in by hand. The core admits nobody else by that id.
+        const request = joinRequestId(r['request']) ?? digestId(r['request']);
         return request ? { kind: 'org-admit', org, request, change: { what: 'join' } } : null;
       }
       if (c['what'] === 'device') {

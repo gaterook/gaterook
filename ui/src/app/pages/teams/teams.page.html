@@ -59,14 +59,14 @@
   </div>
 }
 
-@if (teams.signInAgainBy() !== null || (teams.signedIn() && teams.signIn())) {
+@if (teams.signInAgainBy() !== null || (teams.signedIn() && teams.browserSignIn())) {
   <!-- The identity provider no longer vouches for the account: sharing goes on until the deadline, and everything
        that stops it stays in reach below. -->
   @let deadline = teams.signInAgainBy();
   <div class="gw-alert gw-alert--warning" role="status">
     <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
     <div class="gw-alert__content">
-      @if (teams.signIn(); as s) {
+      @if (teams.browserSignIn(); as s) {
         <p class="gw-alert__title">Finish signing in in your browser</p>
         <p class="gw-alert__body">Waiting for you at {{ providerName(s.provider) }}.</p>
       } @else {
@@ -75,11 +75,11 @@
       }
     </div>
     <div class="gw-alert__actions">
-      @if (teams.signIn()) {
+      @if (teams.browserSignIn()) {
         <button class="gw-btn gw-btn--sm" type="button" (click)="teams.reopen()">Open the sign-in page again</button>
         <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" (click)="teams.cancel()">Cancel</button>
       } @else if (teams.previousProvider(); as provider) {
-        <button class="gw-btn gw-btn--sm" type="button" (click)="teams.start(provider, 'same')"><svg lucideIcon="log-in" class="gw-icon gw-icon--sm"></svg>Sign in again</button>
+        <button class="gw-btn gw-btn--sm" type="button" (click)="signInAgain(provider)"><svg lucideIcon="log-in" class="gw-icon gw-icon--sm"></svg>Sign in again</button>
       }
     </div>
   </div>
@@ -105,7 +105,7 @@
 @if (!teams.signedIn()) {
   <!-- Signed out: the one thing to do here is to sign in (kit: the centred call of a step, as an MCP server's sign-in). -->
   <section class="gw-card" aria-labelledby="tm-signin-title">
-    @if (teams.signIn(); as s) {
+    @if (teams.browserSignIn(); as s) {
       <div class="gw-empty">
         <span class="gw-empty__icon gw-icon-tile--brand"><span class="gw-spinner" aria-hidden="true"></span></span>
         <h2 class="gw-empty__title" id="tm-signin-title">Finish signing in in your browser</h2>
@@ -126,11 +126,11 @@
         <div class="gw-empty__actions">
           @if (teams.previous(); as previous) {
             @if (teams.previousProvider(); as provider) {
-              <button class="gw-btn gw-btn--primary gw-btn--lg" type="button" (click)="teams.start(provider, 'same')"><svg lucideIcon="log-in" class="gw-icon"></svg> Sign in again as {{ previous }}</button>
+              <button class="gw-btn gw-btn--primary gw-btn--lg" type="button" (click)="signInAgain(provider)"><svg lucideIcon="log-in" class="gw-icon"></svg> Sign in again as {{ previous }}</button>
             }
           }
           @for (p of teams.providers(); track p) {
-            <button class="gw-btn gw-btn--lg" [class.gw-btn--primary]="!teams.previous() && teams.providers().length === 1" type="button" (click)="teams.start(p)">{{ teams.previous() ? 'Use another account with ' : 'Continue with ' }}{{ providerName(p) }}</button>
+            <button class="gw-btn gw-btn--lg" [class.gw-btn--primary]="!teams.previous() && teams.providers().length === 1" type="button" (click)="chooseProvider(p)">@if (emailCode(p)) {<svg lucideIcon="mail" class="gw-icon"></svg>&ngsp;}{{ teams.previous() ? 'Use another account with ' : 'Continue with ' }}{{ providerName(p) }}</button>
           }
         </div>
         @if (teams.error(); as e) {
@@ -139,7 +139,7 @@
             <div class="gw-empty__actions"><button class="gw-btn" type="button" (click)="teams.refresh()">Try again</button></div>
           }
         }
-        <p class="gw-text-caption gw-fg-muted">Use your work account: Google Workspace or Microsoft. Sign-in opens in your browser.</p>
+        <p class="gw-text-caption gw-fg-muted">@if (teams.providers().includes('email')) {Google and Microsoft open in your browser. A personal address such as Outlook, Yahoo or iCloud signs in with a code GateRook emails.} @else {Use your work account: Google Workspace or Microsoft. Sign-in opens in your browser.}</p>
       </div>
     }
   </section>
@@ -274,7 +274,7 @@
             <svg lucideIcon="user-check" class="gw-icon gw-alert__icon"></svg>
             <div class="gw-alert__content">
               <p class="gw-alert__title">{{ r.name || r.email }} asks to use “{{ r.title }}”</p>
-              <p class="gw-alert__body">{{ r.email }}@if (r.organization) { · {{ r.organization }}}@if (r.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>}@if (r.newDevice) {&ngsp;<span class="gw-badge gw-badge--info gw-badge--sm">New device</span>}</p>
+              <p class="gw-alert__body">{{ r.email }}@if (r.organization) { · {{ r.organization }}}@if (r.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>}@if (emailCode(r.provider)) {&ngsp;<span class="gw-badge gw-badge--neutral gw-badge--sm"><svg lucideIcon="mail" class="gw-icon gw-badge__icon"></svg>Email code</span>}@if (r.newDevice) {&ngsp;<span class="gw-badge gw-badge--info gw-badge--sm">New device</span>}</p>
               @if (r.joinsOrg || r.joinsTeam) {
                 <!-- Somebody who isn't in the organization, or in the share's team, yet: approving signs them in. -->
                 <p class="gw-alert__body">@if (r.joinsOrg && r.joinsTeam) {Approving also makes them a member of {{ r.joinsOrg }} and adds them to the team {{ r.joinsTeam }}.} @else if (r.joinsOrg) {Approving also makes them a member of {{ r.joinsOrg }}.} @else {Approving also adds them to the team {{ r.joinsTeam }}.}</p>
@@ -390,14 +390,28 @@
           <!-- Named as the certificate of the computer they asked from names them: the address their identity
                provider vouches for, which is the one the prompt names and the history will hold. -->
           <li class="gw-alert gw-alert--warning">
-            <svg lucideIcon="user-plus" class="gw-icon gw-alert__icon"></svg>
-            <div class="gw-alert__content">
-              <p class="gw-alert__title">{{ j.name || j.email }} asks to join {{ j.orgName }}</p>
-              <p class="gw-alert__body">{{ j.email }}</p>
-            </div>
+            @if (j.via === 'invitation') {
+              <!-- An invitation accepted by somebody whose address only an emailed code vouches for: an admin lets
+                   them in by hand (the owner's decision of 2026-11-21), and the row says who vouched. -->
+              <svg lucideIcon="mail-check" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content">
+                <p class="gw-alert__title">{{ j.email }} accepted the invitation to {{ j.orgName }}</p>
+                <p class="gw-alert__body"><span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>&ngsp;<span class="gw-badge gw-badge--neutral gw-badge--sm"><svg lucideIcon="mail" class="gw-icon gw-badge__icon"></svg>Email code</span> Only a code GateRook emailed vouches for this address, not Google or Microsoft. Let them in if you know it is them.</p>
+              </div>
+            } @else {
+              <svg lucideIcon="user-plus" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content">
+                <p class="gw-alert__title">{{ j.name || j.email }} asks to join {{ j.orgName }}</p>
+                <p class="gw-alert__body">{{ j.email }}</p>
+              </div>
+            }
             <div class="gw-alert__actions">
               <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="canConfirm() && !prompting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="letJoin(j)"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg>Let them join<span class="gw-sr-only"> {{ j.orgName }}: {{ j.name || j.email }}</span></button>
-              <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="declineJoin(j)">Decline<span class="gw-sr-only"> {{ j.name || j.email }} for {{ j.orgName }}</span></button>
+              @if (j.via === 'invitation') {
+                <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="withdrawAccepted(j)">Withdraw invitation<span class="gw-sr-only"> of {{ j.email }} to {{ j.orgName }}</span></button>
+              } @else {
+                <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="declineJoin(j)">Decline<span class="gw-sr-only"> {{ j.name || j.email }} for {{ j.orgName }}</span></button>
+              }
             </div>
           </li>
         }
@@ -1029,7 +1043,7 @@
                             <div class="gw-toolbar">
                               <span class="gw-avatar" aria-hidden="true">{{ initialsOf(m.person.name, m.person.email) }}</span>
                               <div>
-                                <div class="gw-toolbar"><strong>{{ m.person.name || m.person.email }}</strong>@if (mine) {&ngsp;<span class="gw-badge gw-badge--sm gw-badge--info">You</span>}@if (m.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>}</div>
+                                <div class="gw-toolbar"><strong>{{ m.person.name || m.person.email }}</strong>@if (mine) {&ngsp;<span class="gw-badge gw-badge--sm gw-badge--info">You</span>}@if (m.external) {&ngsp;<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="globe" class="gw-icon gw-badge__icon"></svg>External</span>}@if (emailCode(m.person.provider)) {&ngsp;<span class="gw-badge gw-badge--neutral gw-badge--sm"><svg lucideIcon="mail" class="gw-icon gw-badge__icon"></svg>Email code</span>}</div>
                                 @if (m.person.name && m.person.name !== m.person.email) {<span class="gw-text-caption gw-fg-muted">{{ m.person.email }}</span>}
                               </div>
                             </div>
@@ -1058,7 +1072,7 @@
                                       <button class="gw-menu__item" type="button" role="menuitemradio" tabindex="-1" [attr.aria-checked]="access === choice.value"
                                         [attr.aria-disabled]="roleChoiceOff(m, choice.value) ? 'true' : null" (click)="setAccess(m, choice.value, roleTrigger)">
                                         <svg [lucideIcon]="choice.icon" class="gw-icon gw-menu__icon"></svg>
-                                        <span class="gw-menu__label">{{ choice.label }}<span class="gw-menu__hint">{{ choice.hint }}</span></span>
+                                        <span class="gw-menu__label">{{ choice.label }}<span class="gw-menu__hint">{{ roleChoiceWhy(m, choice.value) ?? choice.hint }}</span></span>
                                         <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg>
                                       </button>
                                     }
@@ -2305,6 +2319,80 @@
 <!-- ═════════════════════════════ New company or group ═════════════════════════════
      Creating is confirmed in the prompt: this computer becomes the first one that signs for the new organization.
      Its recovery code is shown next, once. -->
+<!-- ═════════════════════════════ Sign in with an emailed code ═════════════════════════════
+     A personal address that no identity provider vouches for (Outlook, Yahoo, iCloud and the other public mail
+     services but Gmail) signs in with a code GateRook emails (docs/teams.md §3): first the address, then the code.
+     The code is typed here, goes to GateRook's team service once and is forgotten; the page never gets it back. -->
+<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #emailDialog="gwDialog" id="tm-email" aria-labelledby="tm-email-title" aria-describedby="tm-email-desc" (closed)="emailClosed()">
+  @if (teams.emailSignIn(); as s) {
+    <form method="dialog" novalidate (submit)="submitEmailCode($event)">
+      <header class="gw-dialog__header">
+        <span class="gw-icon-tile"><svg lucideIcon="mail-check" class="gw-icon"></svg></span>
+        <h2 class="gw-dialog__title" id="tm-email-title">Check your email</h2>
+        <p class="gw-dialog__description" id="tm-email-desc">GateRook sent an 8-digit code to <strong>{{ s.email }}</strong>. It works for 10 minutes, on this computer only.</p>
+        <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+      </header>
+      <div class="gw-dialog__body">
+        <div class="gw-stack">
+          <div class="gw-field">
+            <label class="gw-field__label" for="tm-email-code">Code</label>
+            <input class="gw-input gw-input--mono" id="tm-email-code" type="text" inputmode="numeric" maxlength="9" autocomplete="one-time-code" spellcheck="false" placeholder="0000 0000" autofocus [value]="emailCodeTyped()" (input)="emailCodeTyped.set(value($event))" [attr.aria-invalid]="codeWrong() ? 'true' : null" [attr.aria-describedby]="codeWrong() ? 'tm-email-code-wrong tm-email-code-hint' : 'tm-email-code-hint'">
+            <p class="gw-field__hint" id="tm-email-code-hint">Not there? Look in spam.@if (resendIn() > 0) { A new code can be sent in {{ resendIn() }} seconds.} @else { You can send a new code.}</p>
+            @if (codeWrong()) {
+              <p class="gw-field__error" id="tm-email-code-wrong"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ s.message }}</p>
+            }
+          </div>
+          @if (s.state === 'expired') {
+            <div class="gw-alert gw-alert--warning gw-alert--compact" role="alert">
+              <svg lucideIcon="clock-alert" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content"><p class="gw-alert__title">The code ran out</p><p class="gw-alert__body">{{ s.message || 'Send a new code, then type the new one.' }}</p></div>
+            </div>
+          }
+          @if (emailError(); as err) {
+            <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+              <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content"><p class="gw-alert__title">Not signed in</p><p class="gw-alert__body">{{ err }}</p></div>
+            </div>
+          }
+        </div>
+      </div>
+      <footer class="gw-dialog__footer">
+        <button class="gw-btn gw-btn--ghost" type="button" (click)="useAnotherAddress()">Use another address</button>
+        <button class="gw-btn" type="button" [attr.aria-disabled]="resendIn() > 0 || emailBusy() ? 'true' : null" aria-describedby="tm-email-code-hint" [attr.aria-busy]="emailBusy() === 'resend' ? 'true' : null" (click)="resendEmailCode()">Send a new code</button>
+        <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="emailBusy() === 'code' ? 'true' : null" [attr.aria-disabled]="s.state !== 'code-sent' || !codeComplete() || emailBusy() ? 'true' : null">@if (emailBusy() === 'code') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Sign in</button>
+      </footer>
+    </form>
+  } @else {
+    <form method="dialog" novalidate (submit)="sendEmailCode($event)">
+      <header class="gw-dialog__header">
+        <span class="gw-icon-tile"><svg lucideIcon="mail" class="gw-icon"></svg></span>
+        <h2 class="gw-dialog__title" id="tm-email-title">Sign in with an emailed code</h2>
+        <p class="gw-dialog__description" id="tm-email-desc">For a personal address at Outlook, Yahoo, iCloud or another mail service. GateRook emails you a code. In a company you are an external member.</p>
+        <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+      </header>
+      <div class="gw-dialog__body">
+        <div class="gw-stack">
+          <div class="gw-field">
+            <label class="gw-field__label" for="tm-email-address">Email address</label>
+            <input class="gw-input" id="tm-email-address" type="email" maxlength="320" autocomplete="email" spellcheck="false" placeholder="name@outlook.com" autofocus [value]="emailAddress()" (input)="emailAddress.set(value($event))" aria-describedby="tm-email-address-hint">
+            <p class="gw-field__hint" id="tm-email-address-hint">Gmail and work addresses sign in with Google or Microsoft.</p>
+          </div>
+          @if (emailError(); as err) {
+            <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+              <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content"><p class="gw-alert__title">No code was sent</p><p class="gw-alert__body">{{ err }}</p></div>
+            </div>
+          }
+        </div>
+      </div>
+      <footer class="gw-dialog__footer">
+        <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
+        <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="emailBusy() === 'send' ? 'true' : null" [attr.aria-disabled]="!emailAddress().trim() || emailBusy() ? 'true' : null">@if (emailBusy() === 'send') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Send code</button>
+      </footer>
+    </form>
+  }
+</dialog>
+
 <dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #orgDialog="gwDialog" id="tm-org-new" aria-labelledby="tm-org-new-title" aria-describedby="tm-org-new-desc">
   <form method="dialog" novalidate (submit)="createOrg($event)">
     <header class="gw-dialog__header">
