@@ -858,7 +858,9 @@ class S3ConnectorTest {
     on("GET", "acme-odd", null, r -> has(r, "versioning")
         ? xml(200, "<ListBucketResult " + NS + "><Name>acme-odd</Name></ListBucketResult>")
         : has(r, "encryption") ? xml(400, "<Error><Code>InvalidArgument</Code><Message>Invalid query parameter(s): "
-            + "[encryption]</Message></Error>") : new MockResponse.Builder().code(405).build());
+            + "[encryption]</Message></Error>")
+        : has(r, "cors") ? xml(200, "<GetBucketCorsResponse " + NS + "><CORSRule><AllowedMethod>GET</AllowedMethod>"
+            + "</CORSRule></GetBucketCorsResponse>") : new MockResponse.Builder().code(405).build());
     JsonNode odd = valid("s3_get_bucket", connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-odd\"}"), cfg,
         secrets, TestCtx.of())).structuredContent();
     assertThat(odd.at("/versioning/state").asString()).isEqualTo("not supported");
@@ -866,6 +868,8 @@ class S3ConnectorTest {
         + "VersioningConfiguration");
     assertThat(odd.at("/encryption/state").asString()).isEqualTo("not supported");
     assertThat(odd.at("/lifecycle/state").asString()).isEqualTo("not supported");
+    assertThat(odd.at("/cors/rules/0/allowedMethods").toString()).as("a root named after the operation, as moto "
+        + "writes it").isEqualTo("[\"GET\"]");
     assertThat(sent(KEY_SECRET)).extracting(RecordedRequest::getMethod).containsOnly("GET");
     assertThat(sent(KEY_SECRET)).allSatisfy(x -> assertThat(List.of("policy", "acl", "notification", "replication",
         "inventory", "logging", "website")).noneMatch(sub -> has(x, sub)));

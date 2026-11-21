@@ -251,7 +251,8 @@ final class BucketSettings {
     } catch (IOException e) {
       return state(NOT_SUPPORTED, s.target() + " answered " + r.operation() + " with something other than S3's XML.");
     }
-    if (!S3Xml.name(root).equals(section.root)) {
+    // Servers that write answers from AWS's API models may name the root after the operation (moto 5.2.4 does).
+    if (!S3Xml.name(root).equals(section.root) && !S3Xml.name(root).equals(section.operation + "Response")) {
       return state(NOT_SUPPORTED, s.target() + " answered " + r.operation() + " with " + Names.brief(S3Xml.name(root))
           + " instead of S3's " + section.root + ".");
     }
