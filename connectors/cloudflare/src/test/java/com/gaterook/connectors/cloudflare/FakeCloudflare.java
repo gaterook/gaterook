@@ -150,6 +150,29 @@ final class FakeCloudflare implements AutoCloseable {
     return b.build();
   }
 
+  /**
+   * A D1 database: by uuid ({@code GET …/d1/database/{uuid}}) and in the account's list, which {@code name} narrows as
+   * Cloudflare's search does, to the databases whose name contains it.
+   */
+  FakeCloudflare d1Database(String account, String uuid, String name) {
+    String db = "{\"uuid\":\"" + uuid + "\",\"name\":\"" + name + "\",\"version\":\"production\",\"created_at\":"
+        + "\"2026-01-05T10:00:00.000Z\",\"file_size\":12288,\"num_tables\":3,\"read_replication\":{\"mode\":"
+        + "\"disabled\"}}";
+    ok("GET", "/accounts/" + account + "/d1/database/" + uuid, db);
+    return on("GET", "/accounts/" + account + "/d1/database", r -> {
+      String q = r.getUrl().queryParameter("name");
+      boolean hit = q == null || name.contains(q);
+      return envelope(200, hit ? "[" + db + "]" : "[]", "{\"page\":1,\"per_page\":1000,\"count\":" + (hit ? 1 : 0)
+          + ",\"total_count\":" + (hit ? 1 : 0) + "}");
+    });
+  }
+
+  /** The answer of D1's raw endpoint to one statement: its columns, rows and meta. */
+  static String d1Raw(String columns, String rows, String meta) {
+    return "[{\"results\":{\"columns\":" + columns + ",\"rows\":" + rows + "},\"meta\":" + meta
+        + ",\"success\":true}]";
+  }
+
   /** A KV namespace: by ID ({@code GET …/namespaces/{id}}) and in the account's list. */
   FakeCloudflare kvNamespace(String account, String id, String title, Boolean urlDecoding) {
     String ns = "{\"id\":\"" + id + "\",\"title\":\"" + title + "\"" + (urlDecoding == null ? ""

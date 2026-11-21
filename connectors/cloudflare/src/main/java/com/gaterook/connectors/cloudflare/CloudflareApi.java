@@ -423,6 +423,7 @@ final class CloudflareApi implements AutoCloseable {
       case "Workers Logs" -> "The token needs Account · Workers Observability · Edit: Cloudflare requires it to run "
           + "log queries.";
       case "Workers KV" -> "The token needs Account · Workers KV Storage · Read, or Edit to write or delete values.";
+      case "D1" -> "The token needs Account · D1 · Read, or D1 · Edit to change data or schema.";
       case "Pages" -> "The token needs Account · Cloudflare Pages · Read, or Edit to retry or roll back.";
       case "analytics" -> "The token needs Zone · Analytics · Read on the zone.";
       case "tunnels" -> "The token needs Account · Cloudflare Tunnel · Read.";

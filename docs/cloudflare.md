@@ -1,12 +1,12 @@
 # Control AI access to Cloudflare
 
-GateRook's MCP Firewall lets AI apps read a Cloudflare account — zones and DNS records, Workers with their logs and KV, Pages, security and traffic analytics, tunnels and Logpush jobs — and holds every change for your review: a DNS record, a cache purge, a Worker deployment, a Pages retry or rollback. The API token's permissions remain the boundary; GateRook's checks narrow what agents may ask for within them. The [security model](security.md) explains execution controls, explicit Bypass, and the append-only, tamper-evident audit trail.
+GateRook's MCP Firewall lets AI apps read a Cloudflare account — zones and DNS records, Workers with their logs and KV, D1 databases, Pages, security and traffic analytics, tunnels and Logpush jobs — and holds every change for your review: a DNS record, a cache purge, a Worker deployment, a KV value, a Pages retry or rollback. The API token's permissions remain the boundary; GateRook's checks narrow what agents may ask for within them. The [security model](security.md) explains execution controls, explicit Bypass, and the append-only, tamper-evident audit trail.
 
 ## Connect with an API token
 
 The built-in **Cloudflare** connector (`cloudflare`) calls Cloudflare's v4 API and its GraphQL Analytics API at `https://api.cloudflare.com/client/v4` over HTTPS. There is no Cloudflare SDK in GateRook. Agents never pass a URL, GraphQL text or code: GateRook builds every request from checked arguments, redirects are never followed and no proxy is used.
 
-- **Account ID**: the 32-character ID of the account. Workers, Workers Logs, KV, Pages, tunnels and account Logpush jobs are read in this account, and every zone a call reaches must belong to it.
+- **Account ID**: the 32-character ID of the account. Workers, Workers Logs, KV, D1, Pages, tunnels and account Logpush jobs are read in this account, and every zone a call reaches must belong to it.
 - **Zones**: the zone names agents may use, such as `example.com`. Empty: every zone of the account that the token can see. Agents name a zone by name or by its ID; a zone outside the list is refused before any request about it.
 - **API token**: a user or account API token, stored encrypted in GateRook. Create it under **My Profile → API Tokens** or **Manage Account → Account API Tokens**, limited to this account and the zones you list. The Global API Key is not accepted.
 
@@ -22,10 +22,11 @@ Give the token read permissions for the families agents should read, and add an 
 | `cloudflare_workers`, `cloudflare_workers_deploy` | Account · Workers Scripts · Read; Edit to deploy. Routes need Zone · Workers Routes · Read |
 | `cloudflare_workers_logs` | Account · Workers Observability · Edit: Cloudflare requires it to run log queries |
 | `cloudflare_kv`, `cloudflare_kv_change` | Account · Workers KV Storage · Read; Edit to write or delete values |
+| `cloudflare_d1` | Account · D1 · Read. It doesn't keep a query read-only: [GateRook's reading of the statement](#d1-statements) does |
 | `cloudflare_pages`, `cloudflare_pages_deployment` | Account · Cloudflare Pages · Read; Edit to retry or roll back |
 | `cloudflare_tunnels` | Account · Cloudflare Tunnel · Read |
 
-**Test connection** verifies the token (`/user/tokens/verify`, or `/accounts/{id}/tokens/verify` for an account token) and lists the accounts and the zones of the account it can see. It then reads once per family — DNS, Workers, KV, Pages, tunnels, Logpush, analytics — and reports which tools will work. When the token may read its own policies, it reports the Edit permissions it holds: a token that can change resources is a warning on prod, and one that can create API tokens is a danger. A token that expires within two weeks is a warning. Health verifies the token. The zones the test found are recorded, so a zone given by ID is checked against the list before any request.
+**Test connection** verifies the token (`/user/tokens/verify`, or `/accounts/{id}/tokens/verify` for an account token) and lists the accounts and the zones of the account it can see. It then reads once per family — DNS, Workers, KV, D1, Pages, tunnels, Logpush, analytics — and reports which tools will work. When the token may read its own policies, it reports the Edit permissions it holds: a token that can change resources is a warning on prod, and one that can create API tokens is a danger. A token that expires within two weeks is a warning. Health verifies the token. The zones the test found are recorded, so a zone given by ID is checked against the list before any request.
 
 While you fill in the form, it takes the account ID from a pasted dashboard link or from `CLOUDFLARE_ACCOUNT_ID`, and says when a token is the Global API Key or carries `Bearer`. Once the form holds a token, it lists the accounts the token can see, filling in Account ID when the token sees only one, and the zones of the account, with a note for each list the token may not read.
 
@@ -38,6 +39,7 @@ While you fill in the form, it takes the account ID from a pasted dashboard link
 | `cloudflare_workers` | Workers; one Worker's settings and bindings; its versions and deployments; a zone's Worker routes; custom domains | Read only |
 | `cloudflare_workers_logs` | Workers Logs: events of one Worker or all, by time, text and field filters, or their count by fields | Read only |
 | `cloudflare_kv` | KV namespaces, the keys of one (named by its ID or its title), and the value of one key (text, up to 64 KB) | Read only |
+| `cloudflare_d1` | D1 databases; one database's details; its tables, views, indexes and triggers with their `CREATE` statements; one statement that reads, with its parameters | Read only |
 | `cloudflare_pages` | Pages projects, one project, its deployments, one deployment, and a deployment's build log | Read only |
 | `cloudflare_analytics` | Security events (WAF, rate limiting and the rest), their count by dimension, and HTTP requests by dimension, through the GraphQL Analytics API | Read only |
 | `cloudflare_tunnels` | Cloudflare Tunnels with their status and connections, one tunnel's connectors, a remotely managed tunnel's ingress rules | Read only |
@@ -48,6 +50,20 @@ Record names may be written as Cloudflare reads them: `www.example.com`, `www` i
 - **Workers Logs** queries are GateRook's own: `from` (default `-1h`) and `to`, `search` (text or an RE2 expression), up to ten field filters such as `{"key": "$metadata.statusCode", "operation": "gte", "value": 500}`, and `view: count` with `groupBy`. They are sent as dry runs, so they aren't saved among the account's queries. Workers Logs keeps events for at most seven days; the environment's longest log range applies too.
 - **Analytics** queries are GateRook's own too, one fixed template per dataset (`firewallEventsAdaptive`, `firewallEventsAdaptiveGroups`, `httpRequestsAdaptiveGroups`), with dimensions from a fixed list and filter values written as GraphQL string literals. Counts of the adaptive datasets are sampled estimates on busy zones, and how far back a zone can be read depends on its plan.
 - **Build logs** of Pages show the last lines within the environment's line limit.
+- **D1 databases** are named by uuid or by name. Rows of a query come back as a table within the call's row limit, response size and cell size, and the core masks them like any other result. The answer reports D1's `meta`: rows read and written, and the duration. The `tables` view reads `sqlite_schema` without Cloudflare's own `_cf_` tables and SQLite's automatic indexes; the `num_tables` of a database's details is Cloudflare's count, which its reference says is no longer accurate.
+
+### D1 statements
+
+D1's HTTP API runs whatever SQL the token may run. Cloudflare's reference accepts D1 · Read, and even D1 Metadata Read, for its query endpoints and doesn't say that D1 then refuses a statement that writes, so the token can't keep a query read-only. GateRook reads each statement itself, by its tokens in SQLite's dialect, before anything is sent, and that reading is the boundary of `cloudflare_d1`:
+
+- The tokens are SQLite's: strings in single quotes with `''` doubled; names in double quotes or backticks with the quote doubled, or in square brackets; `--` and `/* */` comments; blob literals `X'…'`; the parameters `?` and `?NNN`. A keyword is a word outside all of these, in any case.
+- What can't be read with certainty is refused: an open string, name or comment, a comment inside a comment, control or invisible characters anywhere, a character outside ASCII outside quotes and comments, named parameters (`:name`, `@name`, `$name`), a `$` inside a name.
+- A read is one `SELECT`, `WITH … SELECT` or `VALUES`, `EXPLAIN` or `EXPLAIN QUERY PLAN` of one of those, or `PRAGMA name(argument)` of `table_info`, `table_xinfo`, `table_list`, `index_list`, `index_info`, `index_xinfo` or `foreign_key_list`. More than one statement is refused.
+- None of `INSERT`, `UPDATE`, `DELETE`, `REPLACE`, `CREATE`, `DROP`, `ALTER`, `ATTACH`, `DETACH`, `VACUUM`, `REINDEX`, `ANALYZE`, `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` and `PRAGMA` may stand anywhere in a read as a keyword, since in SQLite a `WITH` may come before a write; `replace(…)` is the function and stays allowed. A name spelled like one of these words is quoted: `"release"`.
+- `load_extension`, `writefile`, `readfile`, `edit` and `fts3_tokenizer` are never called, also under a quoted name.
+- Values go in `params`, one per `?`, as text, numbers, booleans or null. They are sent as D1's `params` and never written into the statement.
+
+If D1 reports that a statement GateRook read as a read wrote rows or changed the database, the answer says so first, so that the agent tells the person.
 
 ## Review exact changes
 
@@ -81,7 +97,7 @@ Before the core's masker sees an answer, the connector masks values that Cloudfl
 - credentials in the query of request URLs in logs and security events, such as `?token=`;
 - everywhere, text under keys that name a secret, such as `token`, `tunnel_secret` or `password`.
 
-GateRook never reads Worker script code, Worker secrets, tunnel or management tokens, Pages upload tokens, or values of KV keys named like credentials (`*token*`, `*secret*`, `.env`, `*.pem` and similar). R2 objects and D1 databases are outside this connector. Cloudflare's own remote MCP server runs generated code in its `execute` tool, so GateRook can't classify those calls one by one; its [verified profile](mcp-servers.md#verified-profiles-for-cloud-platforms) starts `execute` in Approval.
+GateRook never reads Worker script code, Worker secrets, tunnel or management tokens, Pages upload tokens, or values of KV keys named like credentials (`*token*`, `*secret*`, `.env`, `*.pem` and similar). Rows of D1 are data like any result, masked by the core. R2 objects stay outside this connector: the [S3-compatible connector](s3.md) reads and writes them. Cloudflare's own remote MCP server runs generated code in its `execute` tool, so GateRook can't classify those calls one by one; its [verified profile](mcp-servers.md#verified-profiles-for-cloud-platforms) starts `execute` in Approval.
 
 GateRook takes a share of the account's API budget per minute (Cloudflare allows 1,200 requests per five minutes for each user, shared with the dashboard and other tools) and refuses a call when it is used up.
 

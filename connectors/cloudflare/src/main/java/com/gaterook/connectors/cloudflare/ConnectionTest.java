@@ -28,7 +28,7 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>the accounts it can see ({@code GET /accounts}): the connection's must be one of them for the account
  *       tools;</li>
  *   <li>the zones of the account it can see ({@code GET /zones?account.id=…}), and each listed zone among them;</li>
- *   <li>one read per family (DNS, Workers, KV, Pages, tunnels, Logpush, analytics): which tools will work;</li>
+ *   <li>one read per family (DNS, Workers, KV, D1, Pages, tunnels, Logpush, analytics): which tools will work;</li>
  *   <li>the token's own permissions, when the token may read them: changes it could make, a token that creates
  *       tokens.</li>
  * </ol>
@@ -93,7 +93,7 @@ final class ConnectionTest {
     }
     if (!accountVisible) {
       hints.add(new TestResult.Hint(TestResult.Severity.WARNING, "cloudflare.account-hidden", "/accountId",
-          "The token doesn't see account " + s.accountId() + ": Workers, Workers Logs, KV, Pages, tunnels and "
+          "The token doesn't see account " + s.accountId() + ": Workers, Workers Logs, KV, D1, Pages, tunnels and "
               + "account Logpush jobs won't work. Check the Account ID and the token's account resources."));
     }
 
@@ -158,6 +158,8 @@ final class ConnectionTest {
       probe("Workers", api.uri("accounts", a, "workers", "scripts"), "cloudflare_workers", readable, denied);
       probe("Workers KV", api.uri(List.of("accounts", a, "storage", "kv", "namespaces"), Map.of("per_page", "5")),
           "cloudflare_kv", readable, denied);
+      probe("D1", api.uri(List.of("accounts", a, "d1", "database"), Map.of("per_page", "10")), "cloudflare_d1",
+          readable, denied);
       probe("Pages", api.uri(List.of("accounts", a, "pages", "projects"), Map.of("per_page", "1")), "cloudflare_pages",
           readable, denied);
       probe("tunnels", api.uri(List.of("accounts", a, "cfd_tunnel"), Map.of("per_page", "1")), "cloudflare_tunnels",

@@ -19,6 +19,7 @@ class ConnectionTestTest extends CloudflareTestBase {
     cf.ok("GET", "/zones/" + ZONE + "/dns_records", "[]");
     cf.ok("GET", "/accounts/" + ACCOUNT + "/workers/scripts", "[]");
     cf.ok("GET", "/accounts/" + ACCOUNT + "/storage/kv/namespaces", "[]");
+    cf.ok("GET", "/accounts/" + ACCOUNT + "/d1/database", "[]");
     cf.ok("GET", "/accounts/" + ACCOUNT + "/pages/projects", "[]");
     cf.ok("GET", "/accounts/" + ACCOUNT + "/cfd_tunnel", "[]");
     cf.fail("GET", "/accounts/" + ACCOUNT + "/logpush/jobs", 403, 10000, "Authentication error");
@@ -42,7 +43,9 @@ class ConnectionTestTest extends CloudflareTestBase {
     assertThat(r.permissions().level()).isEqualTo(TestResult.Level.WRITE);
     assertThat(r.permissions().admin()).containsExactly("DNS Write");
     assertThat(r.checks()).extracting(TestResult.Check::name).containsExactly("token", "accounts", "zones", "DNS",
-        "Workers", "Workers KV", "Pages", "tunnels", "Logpush", "analytics", "permissions");
+        "Workers", "Workers KV", "D1", "Pages", "tunnels", "Logpush", "analytics", "permissions");
+    assertThat(cf.sent("GET", "/accounts/" + ACCOUNT + "/d1/database").getFirst().getUrl().queryParameter("per_page"))
+        .isEqualTo("10");
     assertThat(r.checks().stream().filter(c -> c.name().equals("Logpush")).findFirst().orElseThrow().ok()).isFalse();
     assertThat(r.hints()).extracting(TestResult.Hint::code).contains("cloudflare.expires-soon",
         "cloudflare.zone-hidden", "cloudflare.families-denied", "cloudflare.can-write");
@@ -52,7 +55,7 @@ class ConnectionTestTest extends CloudflareTestBase {
     assertThat(r.metadataUpdate().at("/zones/0/name").asString()).isEqualTo("example.com");
     assertThat(r.metadataUpdate().path("tokenKind").asString()).isEqualTo("user");
     assertThat(r.details().path("accounts")).hasSize(2);
-    assertThat(r.details().path("readable").toString()).contains("DNS", "Workers", "analytics")
+    assertThat(r.details().path("readable").toString()).contains("DNS", "Workers", "D1", "analytics")
         .doesNotContain("Logpush");
     assertThat(r.toString()).doesNotContain(FakeCloudflare.TOKEN);
     assertThat(cf.changes()).as("the test changes nothing").isEmpty();

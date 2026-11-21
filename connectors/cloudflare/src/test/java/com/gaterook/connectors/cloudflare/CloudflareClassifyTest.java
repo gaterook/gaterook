@@ -25,6 +25,11 @@ class CloudflareClassifyTest extends CloudflareTestBase {
         new String[] {CloudflareTools.WORKERS, "{\"view\":\"deployments\",\"script\":\"api\"}"},
         new String[] {CloudflareTools.WORKERS_LOGS, "{\"script\":\"api\",\"from\":\"-2h\"}"},
         new String[] {CloudflareTools.KV, "{\"view\":\"keys\",\"namespace\":\"" + RECORD + "\"}"},
+        new String[] {CloudflareTools.KV, "{\"view\":\"keys\",\"namespace\":\"CACHE\"}"},
+        new String[] {CloudflareTools.D1, "{}"},
+        new String[] {CloudflareTools.D1, "{\"view\":\"tables\",\"database\":\"app\"}"},
+        new String[] {CloudflareTools.D1, "{\"view\":\"query\",\"database\":\"app\",\"sql\":\"SELECT * FROM users "
+            + "WHERE id = ?\",\"params\":[7]}"},
         new String[] {CloudflareTools.PAGES, "{\"view\":\"deployments\",\"project\":\"site\"}"},
         new String[] {CloudflareTools.ANALYTICS, "{\"zone\":\"example.com\",\"dataset\":\"security_events\"}"},
         new String[] {CloudflareTools.TUNNELS, "{\"status\":\"down\"}"},
@@ -96,6 +101,15 @@ class CloudflareClassifyTest extends CloudflareTestBase {
       kv metadata with an invisible character | cloudflare_kv_change | {"action":"put","namespace":"CACHE","key":"a","value":"x","metadata":{"owner":"a\\u200bb"}} | dev.cloudflare.bad_input
       kv change without namespace | cloudflare_kv_change | {"action":"delete","key":"a"} | dev.cloudflare.bad_input
       kv change without action | cloudflare_kv_change | {"namespace":"CACHE","key":"a"} | dev.cloudflare.bad_input
+      d1 write as a read | cloudflare_d1 | {"view":"query","database":"app","sql":"DELETE FROM users"} | dev.cloudflare.d1_not_a_read
+      d1 write after a WITH | cloudflare_d1 | {"view":"query","database":"app","sql":"WITH x AS (SELECT 1) DELETE FROM users"} | dev.cloudflare.d1_not_a_read
+      d1 two statements | cloudflare_d1 | {"view":"query","database":"app","sql":"SELECT 1; SELECT 2"} | dev.cloudflare.d1_one_statement
+      d1 attach | cloudflare_d1 | {"view":"query","database":"app","sql":"ATTACH other AS y"} | dev.cloudflare.d1_refused
+      d1 pragma that writes | cloudflare_d1 | {"view":"query","database":"app","sql":"PRAGMA foreign_keys = OFF"} | dev.cloudflare.d1_refused
+      d1 open name | cloudflare_d1 | {"view":"query","database":"app","sql":"SELECT [open"} | dev.cloudflare.d1_unreadable
+      d1 query without sql | cloudflare_d1 | {"view":"query","database":"app"} | dev.cloudflare.bad_input
+      d1 params for no parameter | cloudflare_d1 | {"view":"query","database":"app","sql":"SELECT 1","params":[1]} | dev.cloudflare.bad_input
+      d1 database view with params | cloudflare_d1 | {"view":"database","database":"app","params":[1]} | dev.cloudflare.bad_input
       logs range too long | cloudflare_workers_logs | {"from":"-8d"} | dev.cloudflare.range
       logs bare number | cloudflare_workers_logs | {"from":"1731000000"} | dev.cloudflare.range
       logs groupBy on events | cloudflare_workers_logs | {"groupBy":["$metadata.level"]} | dev.cloudflare.bad_input
@@ -168,6 +182,6 @@ class CloudflareClassifyTest extends CloudflareTestBase {
       }
       assertThat(t.inputSchema().path("properties").has("url")).as(t.name() + " takes no URL").isFalse();
     }
-    assertThat(connector.manifest().tools()).hasSize(14);
+    assertThat(connector.manifest().tools()).hasSize(15);
   }
 }
