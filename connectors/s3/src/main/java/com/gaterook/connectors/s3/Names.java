@@ -1,5 +1,6 @@
 package com.gaterook.connectors.s3;
 
+import com.gaterook.connectors.support.OutputSanitizer;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -54,6 +55,9 @@ final class Names {
       + "|xml|md|markdown|rst|adoc|sql|ini|cfg|conf|toml|properties|html?|css|js|mjs|cjs|ts|tsx|jsx|py|java|kt|go|rb"
       + "|rs|c|h|cpp|hpp|cs|php|sh|bash|zsh|ps1|gradle|tf|hcl|graphql|proto|svg|srt|vtt|diff|patch)$");
   private static final Pattern CHARSET = Pattern.compile("(?i);\\s*charset=\"?([a-z0-9._:-]+)\"?");
+  /** User metadata and object tags whose name says they hold a secret: their values are masked. */
+  private static final Pattern SECRET_NAME = Pattern.compile("(?i)(secret|passw|pwd|token|credential|auth"
+      + "|signature|private|api[-_]?key|access[-_]?key|session|cookie|bearer)");
 
   private Names() {}
 
@@ -218,6 +222,18 @@ final class Names {
   /** Whether an object of this key holds keys, credentials, {@code .env} settings or Terraform state, by its name. */
   static boolean sensitive(String key) {
     return SENSITIVE_NAME.matcher(key).find();
+  }
+
+  /** Whether user metadata or a tag of this name holds a secret, such as {@code api-token} or {@code db-password}. */
+  static boolean secretName(String name) {
+    return SECRET_NAME.matcher(name).find();
+  }
+
+  /** A name an agent or a server sent, for a message: cut to 40 characters, invisible ones made visible. */
+  static String brief(String name) {
+    String shown = name.codePointCount(0, name.length()) <= 40 ? name
+        : name.substring(0, name.offsetByCodePoints(0, 39)) + "…";
+    return OutputSanitizer.sanitize(shown);
   }
 
   /** A key as a URL path: every byte but unreserved characters and {@code /} percent-encoded, once. */

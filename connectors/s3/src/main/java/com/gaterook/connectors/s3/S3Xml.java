@@ -15,10 +15,11 @@ import org.xml.sax.SAXParseException;
 import org.xml.sax.helpers.DefaultHandler;
 
 /**
- * S3's XML answers ({@code ListAllMyBucketsResult}, {@code ListBucketResult}, {@code CopyObjectResult},
- * {@code Error}), read by local element names so that every S3-compatible service's namespace, or none, works. The
- * parser refuses a DOCTYPE outright and never resolves an external entity, DTD, schema or XInclude: an answer is
- * data from a server, never a reason to open another file or connection.
+ * S3's XML answers ({@code ListAllMyBucketsResult}, {@code ListBucketResult}, {@code ListVersionsResult}, a bucket's
+ * configurations, {@code Tagging}, {@code CopyObjectResult}, {@code Error}), read by local element names so that
+ * every S3-compatible service's namespace, or none, works. The parser refuses a DOCTYPE outright and never resolves an
+ * external entity, DTD, schema or XInclude: an answer is data from a server, never a reason to open another file or
+ * connection.
  */
 final class S3Xml {
 
@@ -86,5 +87,16 @@ final class S3Xml {
   static String text(Element e, String name) {
     Element c = child(e, name);
     return c == null ? null : c.getTextContent();
+  }
+
+  /** Every child element of {@code e}, in the order of the answer. */
+  static List<Element> elements(Element e) {
+    List<Element> out = new ArrayList<>();
+    for (Node c = e.getFirstChild(); c != null; c = c.getNextSibling()) {
+      if (c instanceof Element el) {
+        out.add(el);
+      }
+    }
+    return out;
   }
 }

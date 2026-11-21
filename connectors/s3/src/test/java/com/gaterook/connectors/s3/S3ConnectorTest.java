@@ -16,6 +16,10 @@ import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudEndpoints;
+import com.networknt.schema.Schema;
+import com.networknt.schema.SchemaLocation;
+import com.networknt.schema.SchemaRegistry;
+import com.networknt.schema.SpecificationVersion;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
@@ -161,6 +165,24 @@ class S3ConnectorTest {
     return r.getUrl().queryParameter(name);
   }
 
+  /** Whether the request names the query parameter, such as a subresource ({@code ?versioning}). */
+  private static boolean has(RecordedRequest r, String name) {
+    return r.getUrl().queryParameterNames().contains(name);
+  }
+
+  private static final SchemaRegistry SCHEMAS = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
+
+  /** The answer keeps to the outputSchema its tool publishes, as an MCP client checks it. */
+  private ToolResult valid(String tool, ToolResult r) {
+    JsonNode output = connector.manifest().tools().stream().filter(t -> t.name().equals(tool)).findFirst()
+        .orElseThrow().outputSchema();
+    Schema schema = SCHEMAS.getSchema(SchemaLocation.of("urn:mcp-gateway:test:" + tool + ".output"), output);
+    assertThat(r.isError()).isFalse();
+    assertThat(schema.validate(r.structuredContent())).as(r.structuredContent().toString()).isEmpty();
+    assertThat(r.content()).as("the answer as text too").isNotEmpty();
+    return r;
+  }
+
   // ── Configurations ──────────────────────────────────────────────────────────────────────────────────────────
 
   private static ConnectionConfig aws(Env env, boolean role, String... buckets) {
@@ -229,15 +251,39 @@ class S3ConnectorTest {
     assertThat(connector.manifest().id()).isEqualTo("s3");
     assertThat(connector.manifest().group()).isEqualTo("Cloud");
     assertThat(connector.manifest().tools()).extracting(ToolDefinition::name).containsExactly("s3_list_buckets",
-        "s3_list_objects", "s3_head_object", "s3_read_object", "s3_put_object", "s3_copy_object", "s3_delete_object");
+        "s3_get_bucket", "s3_list_objects", "s3_list_object_versions", "s3_head_object", "s3_get_object_tags",
+        "s3_read_object", "s3_put_object", "s3_copy_object", "s3_delete_object");
+    Set<String> withOutput = Set.of("s3_get_bucket", "s3_list_object_versions", "s3_get_object_tags");
+    SchemaRegistry registry = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
+    Schema meta = registry.getSchema(SchemaLocation.of("https://json-schema.org/draft/2020-12/schema"));
     for (ToolDefinition t : connector.manifest().tools()) {
       boolean change = S3Tools.CHANGES.contains(t.name());
+      assertThat(t.name()).matches("^[a-z][a-z0-9_]{0,63}$").startsWith("s3_");
+      assertThat(t.title()).as(t.name()).isNotBlank().isNotEqualTo(t.name());
+      assertThat(t.description()).as(t.name()).isNotBlank();
       assertThat(t.mutating()).as(t.name()).isEqualTo(change);
+      assertThat(t.nature()).as(t.name()).isEqualTo(change ? ToolDefinition.Nature.MUTATION
+          : ToolDefinition.Nature.READ);
+      assertThat(t.annotations()).as(t.name()).isEqualTo(change ? ToolDefinition.Annotations.write(true)
+          : ToolDefinition.Annotations.read());
       assertThat(t.defaultMode()).as(t.name()).isEqualTo(change ? ToolDefinition.Mode.APPROVAL
           : ToolDefinition.Mode.READ_ONLY);
       assertThat(t.prodDefaultMode()).as(t.name()).isEqualTo(t.defaultMode());
       assertThat(t.readOnlyModeAllowed()).as(t.name()).isEqualTo(!change);
-      assertThat(t.outputSchema()).as(t.name()).isNull();
+      assertThat(t.outputSchema() != null).as(t.name() + " publishes an outputSchema")
+          .isEqualTo(withOutput.contains(t.name()));
+      JsonNode input = t.inputSchema();
+      assertThat(input.path("$schema").asString()).as(t.name()).isEqualTo(
+          "https://json-schema.org/draft/2020-12/schema");
+      assertThat(input.path("type").asString()).as(t.name()).isEqualTo("object");
+      assertThat(input.path("additionalProperties").asBoolean(true)).as(t.name()).isFalse();
+      assertThat(input.at("/properties/connection")).as(t.name())
+          .isEqualTo(JsonNodeFactory.instance.objectNode().put("type", "string"));
+      assertThat(List.of("oneOf", "anyOf", "allOf")).as(t.name()).noneMatch(input::has);
+      assertThat(meta.validate(input)).as(t.name()).isEmpty();
+      if (t.outputSchema() != null) {
+        assertThat(meta.validate(t.outputSchema())).as(t.name() + " output").isEmpty();
+      }
     }
   }
 
@@ -655,6 +701,278 @@ class S3ConnectorTest {
             e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN));
     assertThat(classify(cfg, "s3_copy_object", "{\"sourceBucket\": \"acme-reports\", \"sourceKey\": \"x.csv\", "
         + "\"bucket\": \"acme-reports\", \"key\": \"x.csv\"}").reason()).contains("onto itself");
+  }
+
+  // ── Bucket settings, versions and tags ──────────────────────────────────────────────────────────────────────
+
+  /** Amazon S3's answers to the seven sections of acme-reports: three set, one absent, one denied, one missing. */
+  private void bucketSettings() {
+    on("GET", "acme-reports", null, r -> {
+      if (has(r, "location")) {
+        return xml(200, "<LocationConstraint " + NS + ">eu-central-1</LocationConstraint>");
+      }
+      if (has(r, "versioning")) {
+        return xml(200, "<VersioningConfiguration " + NS + "><Status>Enabled</Status><MfaDelete>Disabled</MfaDelete>"
+            + "</VersioningConfiguration>");
+      }
+      if (has(r, "encryption")) {
+        return xml(200, "<ServerSideEncryptionConfiguration " + NS + "><Rule><ApplyServerSideEncryptionByDefault>"
+            + "<SSEAlgorithm>aws:kms</SSEAlgorithm><KMSMasterKeyID>arn:aws:kms:eu-central-1:412398765012:key/1a2b"
+            + "</KMSMasterKeyID></ApplyServerSideEncryptionByDefault><BucketKeyEnabled>true</BucketKeyEnabled></Rule>"
+            + "</ServerSideEncryptionConfiguration>");
+      }
+      if (has(r, "lifecycle")) {
+        return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/xml")
+            .addHeader("x-amz-transition-default-minimum-object-size", "all_storage_classes_128K")
+            .body("<LifecycleConfiguration " + NS + "><Rule><ID>expire-tmp</ID><Filter><Prefix>tmp/</Prefix></Filter>"
+                + "<Status>Enabled</Status><Expiration><Days>7</Days></Expiration><Transition><Days>1</Days>"
+                + "<StorageClass>STANDARD_IA</StorageClass></Transition></Rule><Rule><ID>old-versions</ID><Filter>"
+                + "</Filter><Status>Disabled</Status><NoncurrentVersionExpiration><NoncurrentDays>30</NoncurrentDays>"
+                + "</NoncurrentVersionExpiration><AbortIncompleteMultipartUpload><DaysAfterInitiation>2"
+                + "</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule></LifecycleConfiguration>").build();
+      }
+      if (has(r, "cors")) {
+        return xml(404, "<Error><Code>NoSuchCORSConfiguration</Code><Message>The CORS configuration does not exist"
+            + "</Message></Error>");
+      }
+      if (has(r, "object-lock")) {
+        return xml(403, "<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>");
+      }
+      if (has(r, "publicAccessBlock")) {
+        return xml(501, "<Error><Code>NotImplemented</Code><Message>A header you provided implies functionality "
+            + "that is not implemented</Message></Error>");
+      }
+      return xml(400, "<Error><Code>InvalidRequest</Code><Message>not a test route</Message></Error>");
+    });
+  }
+
+  @Test
+  void aBucketsSettingsAreReadOneSectionAtATimeUnderTheirOwnActions() throws Exception {
+    bucketSettings();
+    ConnectionConfig cfg = aws(Env.DEV, true, "acme-*");
+    assertThat(classify(cfg, "s3_get_bucket", "{\"bucket\": \"acme-reports\"}").kind())
+        .isEqualTo(Classification.Kind.READ);
+    ToolResult r = valid("s3_get_bucket", connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-reports\"}"),
+        cfg, secrets, TestCtx.of()));
+
+    List<String> targets = new ArrayList<>();
+    sent(SESSION_SECRET).forEach(x -> targets.add(x.getMethod() + " " + x.getTarget()));
+    assertThat(targets).containsExactly("GET /?location=", "GET /?versioning=", "GET /?encryption=",
+        "GET /?lifecycle=", "GET /?cors=", "GET /?object-lock=", "GET /?publicAccessBlock=");
+    assertThat(s3.getFirst().getHeaders().get("Host")).isEqualTo("acme-reports.s3.mock.test:" + port);
+    String policy = policyOf(assumeRoles().getLast());
+    assertThat(JSON.readTree(policy).path("Statement")).hasSize(1);
+    assertThat(JSON.readTree(policy).at("/Statement/0/Action").toString()).isEqualTo("[\"s3:GetBucketLocation\","
+        + "\"s3:GetBucketVersioning\",\"s3:GetEncryptionConfiguration\",\"s3:GetLifecycleConfiguration\","
+        + "\"s3:GetBucketCORS\",\"s3:GetBucketObjectLockConfiguration\",\"s3:GetBucketPublicAccessBlock\"]");
+    assertThat(JSON.readTree(policy).at("/Statement/0/Resource").toString())
+        .isEqualTo("[\"arn:aws:s3:::acme-reports\"]");
+
+    JsonNode out = r.structuredContent();
+    assertThat(out.at("/location/region").asString()).isEqualTo("eu-central-1");
+    assertThat(out.at("/versioning/status").asString()).isEqualTo("Enabled");
+    assertThat(out.at("/versioning/mfaDelete").asString()).isEqualTo("Disabled");
+    assertThat(out.at("/encryption/rules/0/applyServerSideEncryptionByDefault/sseAlgorithm").asString())
+        .isEqualTo("aws:kms");
+    assertThat(out.at("/encryption/rules/0/applyServerSideEncryptionByDefault/kmsMasterKeyId").asString())
+        .endsWith(":key/1a2b");
+    assertThat(out.at("/encryption/rules/0/bucketKeyEnabled").isBoolean()).isTrue();
+    JsonNode lifecycle = out.path("lifecycle");
+    assertThat(lifecycle.path("rules")).hasSize(2);
+    assertThat(lifecycle.at("/rules/0/id").asString()).isEqualTo("expire-tmp");
+    assertThat(lifecycle.at("/rules/0/filter/prefix").asString()).isEqualTo("tmp/");
+    assertThat(lifecycle.at("/rules/0/expiration/days").isIntegralNumber()).isTrue();
+    assertThat(lifecycle.at("/rules/0/transitions/0/storageClass").asString()).isEqualTo("STANDARD_IA");
+    assertThat(lifecycle.at("/rules/1/filter").isObject()).as("an empty filter: every object").isTrue();
+    assertThat(lifecycle.at("/rules/1/noncurrentVersionExpiration/noncurrentDays").asInt()).isEqualTo(30);
+    assertThat(lifecycle.at("/rules/1/abortIncompleteMultipartUpload/daysAfterInitiation").asInt()).isEqualTo(2);
+    assertThat(lifecycle.path("transitionDefaultMinimumObjectSize").asString()).isEqualTo("all_storage_classes_128K");
+    // A section S3 has nothing for, may not show or doesn't implement is reported, not a failed call.
+    assertThat(out.at("/cors/state").asString()).isEqualTo("absent");
+    assertThat(out.at("/cors/message").asString()).isEqualTo("The bucket has no CORS rules.");
+    assertThat(out.at("/objectLock/state").asString()).isEqualTo("not readable");
+    assertThat(out.at("/objectLock/message").asString()).contains("Access Denied");
+    assertThat(out.at("/publicAccessBlock/state").asString()).isEqualTo("not supported");
+    assertThat(out.has("notes")).isFalse();
+    assertThat(TestCtx.lines(r.content().getFirst().text())).contains("versioning: Enabled, MFA delete Disabled",
+        "lifecycle: 2 rules", "cors: absent: The bucket has no CORS rules.",
+        "encryption: aws:kms with key arn:aws:kms:eu-central-1:412398765012:key/1a2b, bucket key on");
+
+    // Two sections: two requests, and a session for exactly their two actions.
+    s3.clear();
+    ToolResult two = valid("s3_get_bucket", connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-reports\", "
+        + "\"sections\": [\"cors\", \"versioning\"]}"), cfg, secrets, TestCtx.of()));
+    assertThat(sent(SESSION_SECRET)).extracting(RecordedRequest::getTarget)
+        .containsExactly("/?versioning=", "/?cors=");
+    assertThat(JSON.readTree(policyOf(assumeRoles().getLast())).at("/Statement/0/Action").toString())
+        .isEqualTo("[\"s3:GetBucketVersioning\",\"s3:GetBucketCORS\"]");
+    assertThat(two.structuredContent().has("location")).isFalse();
+  }
+
+  @Test
+  void bucketSettingsKeepToTheBucketAndFailOnlyForTheWholeBucket() throws Exception {
+    ConnectionConfig cfg = aws(Env.DEV, false, "acme-*");
+    for (String args : List.of("{\"bucket\": \"acme-reports\", \"sections\": []}",
+        "{\"bucket\": \"acme-reports\", \"sections\": [\"policy\"]}",
+        "{\"bucket\": \"acme-reports\", \"sections\": [\"acl\", \"versioning\"]}",
+        "{\"bucket\": \"acme-reports\", \"sections\": \"versioning\"}")) {
+      Classification c = classify(cfg, "s3_get_bucket", args);
+      assertThat(c.kind()).as(args).isEqualTo(Classification.Kind.DENY);
+      assertThat(c.ruleId()).as(args).isEqualTo("dev.s3.bad-argument");
+    }
+    assertThat(classify(cfg, "s3_get_bucket", "{\"bucket\": \"payroll\"}").ruleId())
+        .isEqualTo("dev.s3.bucket-not-allowed");
+    assertThat(s3).isEmpty();
+
+    on("GET", "acme-gone", null, r -> xml(404, "<Error><Code>NoSuchBucket</Code><Message>The specified bucket does "
+        + "not exist</Message></Error>"));
+    assertThatThrownBy(() -> connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-gone\"}"), cfg, secrets,
+        TestCtx.of())).hasMessageContaining("There is no bucket acme-gone");
+    assertThat(s3).as("the first section says it all").hasSize(1);
+    on("GET", "acme-moved", null, r -> new MockResponse.Builder().code(301)
+        .addHeader("x-amz-bucket-region", "us-west-2").build());
+    assertThatThrownBy(() -> connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-moved\"}"), cfg, secrets,
+        TestCtx.of())).hasMessageContaining("is in us-west-2, not eu-central-1");
+    on("GET", "acme-keyless", null, r -> xml(403, "<Error><Code>SignatureDoesNotMatch</Code><Message>The request "
+        + "signature we calculated does not match</Message></Error>"));
+    assertThatThrownBy(() -> connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-keyless\"}"), cfg, secrets,
+        TestCtx.of())).isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_UNAVAILABLE));
+
+    // Every section denied: each says so, and a note sums it up; a provider's other answers are no settings.
+    on("GET", "acme-locked", null, r -> xml(403, "<Error><Code>AccessDenied</Code><Message>Access Denied</Message>"
+        + "</Error>"));
+    JsonNode locked = valid("s3_get_bucket", connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-locked\"}"),
+        cfg, secrets, TestCtx.of())).structuredContent();
+    assertThat(locked.at("/versioning/state").asString()).isEqualTo("not readable");
+    assertThat(locked.path("notes").toString()).contains("may read none of these settings");
+    on("GET", "acme-odd", null, r -> has(r, "versioning")
+        ? xml(200, "<ListBucketResult " + NS + "><Name>acme-odd</Name></ListBucketResult>")
+        : has(r, "encryption") ? xml(400, "<Error><Code>InvalidArgument</Code><Message>Invalid query parameter(s): "
+            + "[encryption]</Message></Error>") : new MockResponse.Builder().code(405).build());
+    JsonNode odd = valid("s3_get_bucket", connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-odd\"}"), cfg,
+        secrets, TestCtx.of())).structuredContent();
+    assertThat(odd.at("/versioning/state").asString()).isEqualTo("not supported");
+    assertThat(odd.at("/versioning/message").asString()).contains("ListBucketResult instead of S3's "
+        + "VersioningConfiguration");
+    assertThat(odd.at("/encryption/state").asString()).isEqualTo("not supported");
+    assertThat(odd.at("/lifecycle/state").asString()).isEqualTo("not supported");
+    assertThat(sent(KEY_SECRET)).extracting(RecordedRequest::getMethod).containsOnly("GET");
+    assertThat(sent(KEY_SECRET)).allSatisfy(x -> assertThat(List.of("policy", "acl", "notification", "replication",
+        "inventory", "logging", "website")).noneMatch(sub -> has(x, sub)));
+  }
+
+  @Test
+  void versionsAndDeleteMarkersPageWithASealedCursorOnTheirOwnBucket() throws Exception {
+    on("GET", "acme-reports", null, r -> query(r, "key-marker") == null
+        ? xml(200, "<ListVersionsResult " + NS + "><Name>acme-reports</Name><Prefix>reports%2F</Prefix>"
+            + "<EncodingType>url</EncodingType><IsTruncated>true</IsTruncated><NextKeyMarker>reports%2Fold+copy.csv"
+            + "</NextKeyMarker><NextVersionIdMarker>v1</NextVersionIdMarker><Version><Key>reports%2Fq3+final%2B.csv"
+            + "</Key><VersionId>v2</VersionId><IsLatest>true</IsLatest><LastModified>2026-11-10T14:02:11.000Z"
+            + "</LastModified><ETag>&quot;9b2c&quot;</ETag><Size>1204</Size><StorageClass>STANDARD</StorageClass>"
+            + "<Owner><ID>75aa57f0</ID></Owner></Version><DeleteMarker><Key>reports%2Fold+copy.csv</Key><VersionId>"
+            + "dm1</VersionId><IsLatest>true</IsLatest><LastModified>2026-11-11T09:00:00.000Z</LastModified>"
+            + "</DeleteMarker><Version><Key>reports%2Fold+copy.csv</Key><VersionId>v1</VersionId><IsLatest>false"
+            + "</IsLatest><LastModified>2026-11-01T09:00:00.000Z</LastModified><ETag>&quot;77aa&quot;</ETag><Size>3"
+            + "</Size><StorageClass>STANDARD</StorageClass></Version></ListVersionsResult>")
+        : xml(200, "<ListVersionsResult " + NS + "><Name>acme-reports</Name><IsTruncated>false</IsTruncated><Version>"
+            + "<Key>reports/z.json</Key><VersionId>null</VersionId><IsLatest>true</IsLatest><Size>2</Size></Version>"
+            + "</ListVersionsResult>"));
+    ConnectionConfig cfg = aws(Env.DEV, true, "acme-*");
+    String args = "{\"bucket\": \"acme-reports\", \"prefix\": \"reports/\", \"limit\": 3}";
+    assertThat(classify(cfg, "s3_list_object_versions", args).kind()).isEqualTo(Classification.Kind.READ);
+    TestCtx ctx = TestCtx.of();
+    ToolResult first = valid("s3_list_object_versions", connector.execute(call("s3_list_object_versions", args), cfg,
+        secrets, ctx));
+
+    RecordedRequest list = sent(SESSION_SECRET).getFirst();
+    assertThat(list.getTarget()).startsWith("/?");
+    assertThat(has(list, "versions")).isTrue();
+    assertThat(query(list, "encoding-type")).isEqualTo("url");
+    assertThat(query(list, "max-keys")).isEqualTo("3");
+    assertThat(query(list, "prefix")).isEqualTo("reports/");
+    assertThat(JSON.readTree(policyOf(assumeRoles().getLast())).path("Statement").toString())
+        .isEqualTo("[{\"Effect\":\"Allow\",\"Action\":[\"s3:ListBucketVersions\"],\"Resource\":"
+            + "[\"arn:aws:s3:::acme-reports\"]}]");
+
+    JsonNode out = first.structuredContent();
+    assertThat(out.path("versions")).hasSize(3);
+    assertThat(out.at("/versions/0/key").asString()).as("decoded as S3 encoded it").isEqualTo("reports/q3 final+.csv");
+    assertThat(out.at("/versions/0/size").asLong()).isEqualTo(1204);
+    assertThat(out.at("/versions/0/isLatest").asBoolean()).isTrue();
+    assertThat(out.at("/versions/1/deleteMarker").asBoolean()).isTrue();
+    assertThat(out.at("/versions/1/versionId").asString()).isEqualTo("dm1");
+    assertThat(out.at("/versions/1").has("size")).as("a delete marker has no size").isFalse();
+    assertThat(out.at("/versions/2/isLatest").asBoolean()).isFalse();
+    assertThat(out.toString()).as("owners aren't shown").doesNotContain("75aa57f0");
+    String cursor = out.path("nextCursor").asString();
+    assertThat(cursor).startsWith("s31.").doesNotContain("old copy");
+    assertThat(first.content().getFirst().text()).contains("2 versions, 1 delete marker", "delete marker dm1 (latest)");
+
+    ObjectNode more = (ObjectNode) JSON.readTree(args);
+    more.put("cursor", cursor);
+    ToolResult second = valid("s3_list_object_versions", connector.execute(call("s3_list_object_versions",
+        more.toString()), cfg, secrets, ctx.next()));
+    RecordedRequest page = sent(SESSION_SECRET).getLast();
+    assertThat(query(page, "key-marker")).isEqualTo("reports/old copy.csv");
+    assertThat(query(page, "version-id-marker")).isEqualTo("v1");
+    assertThat(second.structuredContent().at("/versions/0/versionId").asString()).isEqualTo("null");
+    assertThat(second.structuredContent().has("nextCursor")).isFalse();
+
+    // A cursor of this request works on no other, nor on s3_list_objects.
+    ObjectNode other = (ObjectNode) JSON.readTree(args);
+    other.put("prefix", "secrets/").put("cursor", cursor);
+    assertThatThrownBy(() -> connector.execute(call("s3_list_object_versions", other.toString()), cfg, secrets,
+        ctx.next())).isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT));
+    assertThatThrownBy(() -> connector.execute(call("s3_list_objects", "{\"bucket\": \"acme-reports\", \"cursor\": \""
+        + cursor + "\"}"), cfg, secrets, ctx.next())).hasMessageContaining("invalid or older than 24 hours");
+    assertThat(classify(cfg, "s3_list_object_versions", "{\"bucket\": \"payroll\"}").ruleId())
+        .isEqualTo("dev.s3.bucket-not-allowed");
+    assertThat(classify(cfg, "s3_list_object_versions", "{\"bucket\": \"acme-reports\", \"prefix\": \"a\\u0001\"}")
+        .ruleId()).isEqualTo("dev.s3.bad-argument");
+  }
+
+  @Test
+  void tagsAreReadWithTheValuesOfSecretsMasked() throws Exception {
+    on("GET", "acme-reports", "reports/q3.csv", r -> has(r, "tagging")
+        ? new MockResponse.Builder().code(200).addHeader("Content-Type", "application/xml")
+            .addHeader("x-amz-version-id", query(r, "versionId") == null ? "v3" : query(r, "versionId"))
+            .body("<Tagging " + NS + "><TagSet><Tag><Key>env</Key><Value>test</Value></Tag><Tag><Key>api-token</Key>"
+                + "<Value>tok-very-secret</Value></Tag><Tag><Key>note</Key><Value>a\u202eb</Value></Tag></TagSet>"
+                + "</Tagging>").build()
+        : xml(400, "<Error><Code>InvalidRequest</Code><Message>not a test route</Message></Error>"));
+    ConnectionConfig cfg = aws(Env.DEV, true, "acme-*");
+    String args = "{\"bucket\": \"acme-reports\", \"key\": \"reports/q3.csv\"}";
+    assertThat(classify(cfg, "s3_get_object_tags", args).kind()).isEqualTo(Classification.Kind.READ);
+    ToolResult r = valid("s3_get_object_tags", connector.execute(call("s3_get_object_tags", args), cfg, secrets,
+        TestCtx.of()));
+    RecordedRequest get = sent(SESSION_SECRET).getLast();
+    assertThat(get.getMethod() + " " + get.getTarget()).isEqualTo("GET /reports/q3.csv?tagging=");
+    String policy = policyOf(assumeRoles().getLast());
+    assertThat(JSON.readTree(policy).path("Statement").toString()).isEqualTo("[{\"Effect\":\"Allow\",\"Action\":"
+        + "[\"s3:GetObjectTagging\"],\"Resource\":[\"arn:aws:s3:::acme-reports/*\"]}]");
+    JsonNode out = r.structuredContent();
+    assertThat(out.at("/tags/env").asString()).isEqualTo("test");
+    assertThat(out.at("/tags/api-token").asString()).isEqualTo("‹masked›");
+    assertThat(out.at("/tags/note").asString()).as("invisible characters made visible").isEqualTo("a\\u202Eb");
+    assertThat(out.path("count").asInt()).isEqualTo(3);
+    assertThat(out.path("maskedTags").asInt()).isEqualTo(1);
+    assertThat(out.path("versionId").asString()).isEqualTo("v3");
+    assertThat(out.toString() + r.content().getFirst().text()).doesNotContain("tok-very-secret");
+
+    ToolResult version = valid("s3_get_object_tags", connector.execute(call("s3_get_object_tags", "{\"bucket\": "
+        + "\"acme-reports\", \"key\": \"reports/q3.csv\", \"versionId\": \"v1\"}"), cfg, secrets, TestCtx.of()));
+    assertThat(query(sent(SESSION_SECRET).getLast(), "versionId")).isEqualTo("v1");
+    assertThat(policyOf(assumeRoles().getLast())).contains("\"s3:GetObjectTagging\"", "\"s3:GetObjectVersionTagging\"");
+    assertThat(version.structuredContent().path("versionId").asString()).isEqualTo("v1");
+    assertThatThrownBy(() -> connector.execute(call("s3_get_object_tags", "{\"bucket\": \"acme-reports\", \"key\": "
+        + "\"reports/none.csv\"}"), cfg, secrets, TestCtx.of())).hasMessageContaining("There is no object "
+            + "reports/none.csv");
+    for (String bad : List.of("{\"bucket\": \"payroll\", \"key\": \"a\"}", "{\"bucket\": \"acme-reports\", \"key\": "
+        + "\"a/../b\"}", "{\"bucket\": \"acme-reports\", \"key\": \"a\", \"versionId\": \"v 1\"}")) {
+      assertThat(classify(cfg, "s3_get_object_tags", bad).kind()).as(bad).isEqualTo(Classification.Kind.DENY);
+    }
   }
 
   // ── Other providers ─────────────────────────────────────────────────────────────────────────────────────────

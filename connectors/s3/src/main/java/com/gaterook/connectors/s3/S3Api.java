@@ -250,7 +250,8 @@ final class S3Api {
 
   /**
    * S3's error as what the agent can do about it. A change that failed with a server error (other than
-   * {@code SlowDown}, which S3 sends before it starts) may still have been applied: its outcome is unknown.
+   * {@code SlowDown}, which S3 sends before it starts, and {@code NotImplemented}) may still have been applied: its
+   * outcome is unknown.
    */
   static ConnectorException error(Answer a, S3Request r, Call c, boolean change) {
     S3Error e = parseError(a);
@@ -286,6 +287,7 @@ final class S3Api {
       case "EntityTooLarge", "InvalidArgument", "InvalidRequest", "InvalidBucketName", "KeyTooLongError",
           "MetadataTooLarge", "InvalidStorageClass", "MalformedXML" ->
           ConnectorException.badInput(c.settings().target() + " refused " + r.operation() + ": " + said + ".");
+      case "NotImplemented" -> notImplemented(r, c, change, said);
       default -> {
         if (a.status() == 404) {
           yield ConnectorException.badInput(r.key() != null ? "There is no object " + Names.shown(r.key()) + " in "
@@ -298,6 +300,9 @@ final class S3Api {
           yield ConnectorException.resourceError("The object at " + what + " isn't what the request expected, so "
               + "nothing changed.", null);
         }
+        if (a.status() == 501) {
+          yield notImplemented(r, c, change, said);
+        }
         if (a.status() >= 500) {
           yield change ? ConnectorException.outcomeUnknown(c.settings().target() + " failed with " + a.status()
               + " during the " + r.operation() + ", so whether it ran is not known. Check the object with "
@@ -309,6 +314,12 @@ final class S3Api {
             + a.status() + "): " + said + ".", null);
       }
     };
+  }
+
+  /** A provider without the operation ({@code 501 NotImplemented}): it ran nothing, and the same call never will. */
+  private static ConnectorException notImplemented(S3Request r, Call c, boolean change, String said) {
+    return ConnectorException.badInput(c.settings().target() + " doesn't implement " + r.operation()
+        + (change ? ", so nothing changed" : "") + ": " + said + ".");
   }
 
   private static ConnectorException denied(Call c, S3Request r, String said) {

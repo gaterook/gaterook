@@ -38,17 +38,17 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * S3-compatible object storage (docs/s3.md): {@code s3_list_buckets}, {@code s3_list_objects},
- * {@code s3_head_object} and {@code s3_read_object} read; {@code s3_put_object}, {@code s3_copy_object} and
- * {@code s3_delete_object} run one request a person approved.
+ * S3-compatible object storage (docs/s3.md): {@code s3_list_buckets}, {@code s3_get_bucket}, {@code s3_list_objects},
+ * {@code s3_list_object_versions}, {@code s3_head_object}, {@code s3_get_object_tags} and {@code s3_read_object} read;
+ * {@code s3_put_object}, {@code s3_copy_object} and {@code s3_delete_object} run one request a person approved.
  *
  * <p>The route of a call comes from {@link #classify} without I/O: buckets on the connection's list, keys and
  * metadata the connector can send as they are ({@link Names}), a text body within the endpoint's request size. A read
  * sends only {@code GET} and {@code HEAD}; a change is built from its arguments and the connection alone
  * ({@link Change}), shown exactly as it will be sent, and built again and compared with the approved payload before
  * {@code execute} sends it. On Amazon S3 with an IAM role, AWS enforces the same: each call assumes the role under a
- * session policy for its tool on the listed buckets, or for a change its one action on the one object
- * ({@link SessionPolicies}). No presigned URL is ever made.
+ * session policy for its tool on the listed buckets or the one bucket it reads, or for a change its one action on the
+ * one object ({@link SessionPolicies}). No presigned URL is ever made.
  */
 public final class S3Connector implements Connector {
 
@@ -58,6 +58,7 @@ public final class S3Connector implements Connector {
   private final CloudCredentials cloud;
   private final S3Api api;
   private final Reads reads;
+  private final BucketSettings buckets;
   private final ConnectorManifest manifest;
   /** What the setup helpers read of this computer: AWS profiles and regions. */
   private final CloudLocal local;
@@ -72,13 +73,14 @@ public final class S3Connector implements Connector {
     this.local = Objects.requireNonNull(local, "local");
     this.api = new S3Api(cloud);
     this.reads = new Reads(api);
+    this.buckets = new BucketSettings(api);
     SchemaResources schemas = SchemaResources.of(S3Connector.class, TYPE);
     this.manifest = ConnectorManifest.builder(TYPE, BuiltIn.VERSION, ConnectorManifest.Kind.BUILT_IN)
         .name("S3 object storage")
         .icon("archive")
         .group("Cloud")
-        .description("Buckets, objects and text reads on Amazon S3 and S3-compatible storage. Writes wait for "
-            + "approval.")
+        .description("Buckets and their settings, objects, versions, tags and text reads on Amazon S3 and "
+            + "S3-compatible storage. Writes wait for approval.")
         .configSchema(schemas.load("config"))
         .tools(S3Tools.definitions(schemas))
         .access(new ConnectorManifest.RequiredAccess(List.of("s3.*.amazonaws.com", "*.s3.*.amazonaws.com",
@@ -108,7 +110,12 @@ public final class S3Connector implements Connector {
           Reads.bucketPrefix(a);
           return Classification.read();
         }
-        case S3Tools.LIST_OBJECTS -> {
+        case S3Tools.GET_BUCKET -> {
+          Args.bucket(a, "bucket", s);
+          BucketSettings.sections(a);
+          return Classification.read();
+        }
+        case S3Tools.LIST_OBJECTS, S3Tools.LIST_OBJECT_VERSIONS -> {
           Args.bucket(a, "bucket", s);
           for (String field : List.of("prefix", "delimiter", "startAfter")) {
             String problem = Names.listTextProblem(Args.text(a, field), field);
@@ -118,7 +125,7 @@ public final class S3Connector implements Connector {
           }
           return Classification.read();
         }
-        case S3Tools.HEAD_OBJECT -> {
+        case S3Tools.HEAD_OBJECT, S3Tools.GET_OBJECT_TAGS -> {
           Args.bucket(a, "bucket", s);
           Args.key(a, "key", false);
           Args.version(a, "versionId");
@@ -167,12 +174,17 @@ public final class S3Connector implements Connector {
     ObjectNode payload = F.objectNode().put("tool", call.tool());
     payload.set("arguments", args);
     String bucket = call.string("bucket");
+    String reads = switch (call.tool()) {
+      case S3Tools.READ_OBJECT -> "Up to maxBytes of one object's text, no change";
+      case S3Tools.GET_BUCKET -> "The bucket's settings, no change";
+      case S3Tools.GET_OBJECT_TAGS -> "The object's tags, no change";
+      default -> "Names and metadata, no change";
+    };
     return ActionPreview.of(ActionPreview.Kind.JSON, "json", args.toString(), cfg.name() + " · " + s.target()
             + (bucket == null ? "" : " · " + bucket), shorten(call.tool() + " on " + cfg.name(), 120))
         .withPayload(payload)
         .withFacets(Map.of("tool", call.tool()))
-        .withImpact(List.of(new Field("Reads", S3Tools.READ_OBJECT.equals(call.tool())
-            ? "Up to maxBytes of one object's text, no change" : "Names and metadata, no change")));
+        .withImpact(List.of(new Field("Reads", reads)));
   }
 
   private static ActionPreview notRunnable(ToolCall call, ConnectionConfig cfg, String why) {
@@ -239,8 +251,11 @@ public final class S3Connector implements Connector {
     try {
       return switch (call.tool()) {
         case S3Tools.LIST_BUCKETS -> reads.listBuckets(c, arguments(call, ctx));
+        case S3Tools.GET_BUCKET -> buckets.read(c, arguments(call, ctx));
         case S3Tools.LIST_OBJECTS -> reads.listObjects(c, arguments(call, ctx));
+        case S3Tools.LIST_OBJECT_VERSIONS -> reads.listObjectVersions(c, arguments(call, ctx));
         case S3Tools.HEAD_OBJECT -> reads.headObject(c, arguments(call, ctx));
+        case S3Tools.GET_OBJECT_TAGS -> reads.getObjectTags(c, arguments(call, ctx));
         case S3Tools.READ_OBJECT -> reads.readObject(c, arguments(call, ctx));
         case S3Tools.PUT_OBJECT, S3Tools.COPY_OBJECT, S3Tools.DELETE_OBJECT -> change(c, call);
         default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
@@ -407,8 +422,9 @@ public final class S3Connector implements Connector {
       ArrayNode a = out.putArray("buckets");
       s.buckets().forEach(a::add);
     }
-    out.put("reads", "s3_list_buckets, s3_list_objects (prefix and delimiter), s3_head_object, and s3_read_object "
-        + "for up to 256 KB of a text object per call");
+    out.put("reads", "s3_list_buckets, s3_get_bucket (region, versioning, default encryption, lifecycle and CORS "
+        + "rules, object lock, public access block), s3_list_objects (prefix and delimiter), s3_list_object_versions, "
+        + "s3_head_object, s3_get_object_tags, and s3_read_object for up to 256 KB of a text object per call");
     out.put("changes", "One s3_put_object (text), s3_copy_object or s3_delete_object per call, after approval");
     if (object != null && !object.isBlank()) {
       out.put("bucket", "Call s3_list_objects with bucket " + object + ".");
