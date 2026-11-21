@@ -70,10 +70,12 @@ class ConnectorCatalogApiIT {
           "A SQLite database file on this computer. Read queries and schema."),
       new KitCard("Databases", "spanner", null, "Google Cloud Spanner", "database", "built-in", 4,
           "Tables and GoogleSQL or PostgreSQL queries in read-only transactions. Changes wait for approval."),
-      new KitCard("Databases", "mongodb", null, "MongoDB", "leaf", "built-in", 4,
-          "Find, aggregate and update documents. Updates require approval by default."),
-      new KitCard("Databases", "redis", null, "Redis", "layers", "built-in", 8,
-          "Read and write values, and scan keys by pattern. Writes require approval by default."),
+      new KitCard("Databases", "mongodb", null, "MongoDB", "leaf", "built-in", 12,
+          "Find, count, aggregate and explain queries; insert, update and delete documents; manage indexes. Changes "
+              + "require approval by default."),
+      new KitCard("Databases", "redis", null, "Redis", "layers", "built-in", 19,
+          "Read, write and delete values, scan keys by pattern, publish messages and read server info. Changes require "
+              + "approval by default."),
       new KitCard("Databases", "dynamodb", null, "Amazon DynamoDB", "database", "built-in", 6,
           "Tables, Query, Scan and PartiQL. Changes wait for approval."),
       new KitCard("Databases", "bigquery", null, "Google BigQuery", "database", "built-in", 5,

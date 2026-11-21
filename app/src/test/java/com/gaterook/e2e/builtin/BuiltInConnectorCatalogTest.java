@@ -41,7 +41,7 @@ class BuiltInConnectorCatalogTest {
 
   /** Current built-in tool counts used by the runtime connector catalog. */
   private static final Map<String, Integer> TOOLS_PER_CONNECTOR = orderedMap(
-      "PostgreSQL", 4, "MySQL", 4, "Oracle Database", 4, "SQL Server", 4, "SQLite", 4, "MongoDB", 4, "Redis", 8, "Amazon DynamoDB", 6, "Google BigQuery", 5, "Google Cloud Spanner", 4, "Snowflake", 4, "Amazon Redshift", 5, "Databricks SQL", 6, "Trino / Presto", 6, "Amazon Athena", 6, "Cloud Firestore", 4, "Firebase Realtime Database", 2, "Azure Cosmos DB", 6, "Apache Cassandra", 4, "Neo4j", 3, "Prometheus", 9, "InfluxDB", 5, "Pinecone", 6, "Qdrant", 6, "Milvus", 6, "Weaviate", 6, "Chroma", 6, "Algolia", 6, "Meilisearch", 6, "Typesense", 6, "Azure AI Search", 6, "SSH", 2, "Logs", 5, "SSH log files", 3,
+      "PostgreSQL", 4, "MySQL", 4, "Oracle Database", 4, "SQL Server", 4, "SQLite", 4, "MongoDB", 12, "Redis", 19, "Amazon DynamoDB", 6, "Google BigQuery", 5, "Google Cloud Spanner", 4, "Snowflake", 4, "Amazon Redshift", 5, "Databricks SQL", 6, "Trino / Presto", 6, "Amazon Athena", 6, "Cloud Firestore", 4, "Firebase Realtime Database", 2, "Azure Cosmos DB", 6, "Apache Cassandra", 4, "Neo4j", 3, "Prometheus", 9, "InfluxDB", 5, "Pinecone", 6, "Qdrant", 6, "Milvus", 6, "Weaviate", 6, "Chroma", 6, "Algolia", 6, "Meilisearch", 6, "Typesense", 6, "Azure AI Search", 6, "SSH", 2, "Logs", 5, "SSH log files", 3,
       "Kubernetes", 4, "GCP", 7, "AWS", 4, "Azure", 11, "Cloudflare", 13, "S3 object storage", 7, "HTTP API", 2, "GCP Cloud Logging", 2, "AWS CloudWatch", 2,
       "Azure Monitor Logs", 2, "Loki", 2, "OpenSearch", 3, "Elasticsearch", 3);
 
@@ -58,11 +58,22 @@ class BuiltInConnectorCatalogTest {
   private static final Map<String, Map<String, Mode>> DEV_ENDPOINT = Map.of(
       "postgres", Map.of("sql_list_schemas", Mode.READ_ONLY, "sql_describe_table", Mode.READ_ONLY,
           "sql_query", Mode.READ_ONLY, "sql_execute", Mode.APPROVAL),
-      "mongodb", Map.of("mongo_find", Mode.READ_ONLY, "mongo_aggregate", Mode.READ_ONLY,
-          "mongo_update", Mode.APPROVAL, "mongo_update_many", Mode.APPROVAL),
-      "redis", Map.of("redis_get", Mode.READ_ONLY, "redis_scan", Mode.READ_ONLY,
-          "redis_set", Mode.APPROVAL, "redis_hset", Mode.APPROVAL, "redis_lpush", Mode.APPROVAL,
-          "redis_rpush", Mode.APPROVAL, "redis_sadd", Mode.APPROVAL, "redis_zadd", Mode.APPROVAL),
+      "mongodb", Map.ofEntries(Map.entry("mongo_find", Mode.READ_ONLY), Map.entry("mongo_aggregate", Mode.READ_ONLY),
+          Map.entry("mongo_count", Mode.READ_ONLY), Map.entry("mongo_explain", Mode.READ_ONLY),
+          Map.entry("mongo_insert", Mode.APPROVAL), Map.entry("mongo_update", Mode.APPROVAL),
+          Map.entry("mongo_update_many", Mode.APPROVAL), Map.entry("mongo_delete", Mode.APPROVAL),
+          Map.entry("mongo_delete_many", Mode.APPROVAL), Map.entry("mongo_create_index", Mode.APPROVAL),
+          Map.entry("mongo_drop_index", Mode.APPROVAL), Map.entry("mongo_drop_collection", Mode.APPROVAL)),
+      "redis", Map.ofEntries(Map.entry("redis_get", Mode.READ_ONLY), Map.entry("redis_scan", Mode.READ_ONLY),
+          Map.entry("redis_info", Mode.READ_ONLY), Map.entry("redis_set", Mode.APPROVAL),
+          Map.entry("redis_hset", Mode.APPROVAL), Map.entry("redis_lpush", Mode.APPROVAL),
+          Map.entry("redis_rpush", Mode.APPROVAL), Map.entry("redis_sadd", Mode.APPROVAL),
+          Map.entry("redis_zadd", Mode.APPROVAL), Map.entry("redis_del", Mode.APPROVAL),
+          Map.entry("redis_expire", Mode.APPROVAL), Map.entry("redis_hdel", Mode.APPROVAL),
+          Map.entry("redis_srem", Mode.APPROVAL), Map.entry("redis_zrem", Mode.APPROVAL),
+          Map.entry("redis_lpop", Mode.APPROVAL), Map.entry("redis_rpop", Mode.APPROVAL),
+          Map.entry("redis_incrby", Mode.APPROVAL), Map.entry("redis_publish", Mode.APPROVAL),
+          Map.entry("redis_xadd", Mode.APPROVAL)),
       "ssh", Map.of("ssh_run", Mode.READ_ONLY, "ssh_exec", Mode.APPROVAL),
       "logs", Map.of("logs_search", Mode.READ_ONLY, "logs_tail", Mode.READ_ONLY),
       "kubernetes", Map.of("k8s_get", Mode.READ_ONLY, "k8s_logs", Mode.READ_ONLY, "k8s_rollout_restart", Mode.APPROVAL,
@@ -171,7 +182,7 @@ class BuiltInConnectorCatalogTest {
 
   @Test
   void devEndpointUsesTheCurrentDefaultModes() {
-    // The demo endpoint has 32 tools, 17 read only · 14 approval · 1 off. Defaults of its 8 connection types (none
+    // The demo endpoint has 51 tools, 20 read only · 30 approval · 1 off. Defaults of its 8 connection types (none
     // Off), then the Setup change of 10:40 (http_get on billing-api: Read only → Off), plus the core tools
     // list_connections and describe_connection, both Read only.
     Map<Mode, Integer> modes = new EnumMap<>(Mode.class);
@@ -194,7 +205,7 @@ class BuiltInConnectorCatalogTest {
     modes.merge(Mode.READ_ONLY, 2, Integer::sum);
 
     assertThat(modes).containsExactlyInAnyOrderEntriesOf(
-        Map.of(Mode.READ_ONLY, 17, Mode.APPROVAL, 14, Mode.OFF, 1));
+        Map.of(Mode.READ_ONLY, 20, Mode.APPROVAL, 30, Mode.OFF, 1));
   }
 
   @Test
@@ -215,10 +226,10 @@ class BuiltInConnectorCatalogTest {
         }
       }
     }
-    // 168 with every connector; the tools of a module-delivered one are its own (no shared family).
+    // 187 with every connector; the tools of a module-delivered one are its own (no shared family).
     int absent = ConnectorDelivery.inProcess() ? 0
         : MODULE_DELIVERED_NAMES.stream().mapToInt(TOOLS_PER_CONNECTOR::get).sum();
-    assertThat(seen).hasSize(168 - absent);
+    assertThat(seen).hasSize(187 - absent);
   }
 
   @Test
