@@ -20,8 +20,9 @@
     },
     "namespace": {
       "type": "string",
-      "pattern": "^[0-9a-f]{32}$",
-      "description": "The namespace ID, from view namespaces."
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "The namespace: its ID or its title, from view namespaces."
     },
     "prefix": {
       "type": "string",

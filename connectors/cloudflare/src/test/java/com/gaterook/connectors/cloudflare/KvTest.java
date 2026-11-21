@@ -1,7 +1,9 @@
 package com.gaterook.connectors.cloudflare;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gaterook.connector.api.ConnectorException;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -64,6 +66,26 @@ class KvTest extends CloudflareTestBase {
         + "\"big\"}"), cfg(null)));
     assertThat(s.at("/item/bytes").asInt()).isEqualTo(KvRead.MAX_VALUE);
     assertThat(s.at("/item/cut").asBoolean()).isTrue();
+  }
+
+  @Test
+  void aNamespaceIsNamedByItsIdOrItsTitle() throws Exception {
+    cf.ok("GET", NS, "[{\"id\":\"" + ZONE2 + "\",\"title\":\"SESSIONS\"},{\"id\":\"" + RECORD + "\",\"title\":"
+        + "\"CACHE\",\"supports_url_encoding\":true}]", "{\"page\":1,\"per_page\":1000,\"count\":2,\"total_count\":2,"
+        + "\"total_pages\":1}");
+    cf.ok("GET", NS + "/" + RECORD + "/keys", "[{\"name\":\"flags/checkout\"}]", "{\"count\":1,\"cursor\":\"\"}");
+    JsonNode keys = s(read(call(CloudflareTools.KV, "{\"view\":\"keys\",\"namespace\":\"CACHE\"}"), cfg(null)));
+    assertThat(keys.at("/items/0/name").asString()).isEqualTo("flags/checkout");
+    assertThat(cf.sent("GET", NS).getFirst().getUrl().queryParameter("per_page")).isEqualTo("1000");
+    // An ID is sent as it is, without looking it up.
+    read(call(CloudflareTools.KV, "{\"view\":\"keys\",\"namespace\":\"" + RECORD + "\"}"), cfg(null));
+    assertThat(cf.sent("GET", NS)).hasSize(1);
+    assertThat(cf.sent("GET", NS + "/" + RECORD + "/keys")).hasSize(2);
+    assertThatThrownBy(() -> connector.execute(call(CloudflareTools.KV, "{\"view\":\"keys\",\"namespace\":"
+        + "\"MISSING\"}"), cfg(null), secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind())
+            .isEqualTo(ConnectorException.Kind.BAD_INPUT))
+        .hasMessageContaining("no KV namespace titled \"MISSING\"");
   }
 
   @Test

@@ -37,7 +37,7 @@ While you fill in the form, it takes the account ID from a pasted dashboard link
 | `cloudflare_dns_records` | A zone's records, filtered by type, name, content, search or proxied; or one record | Read only |
 | `cloudflare_workers` | Workers; one Worker's settings and bindings; its versions and deployments; a zone's Worker routes; custom domains | Read only |
 | `cloudflare_workers_logs` | Workers Logs: events of one Worker or all, by time, text and field filters, or their count by fields | Read only |
-| `cloudflare_kv` | KV namespaces, the keys of one, and the value of one key (text, up to 64 KB) | Read only |
+| `cloudflare_kv` | KV namespaces, the keys of one (named by its ID or its title), and the value of one key (text, up to 64 KB) | Read only |
 | `cloudflare_pages` | Pages projects, one project, its deployments, one deployment, and a deployment's build log | Read only |
 | `cloudflare_analytics` | Security events (WAF, rate limiting and the rest), their count by dimension, and HTTP requests by dimension, through the GraphQL Analytics API | Read only |
 | `cloudflare_tunnels` | Cloudflare Tunnels with their status and connections, one tunnel's connectors, a remotely managed tunnel's ingress rules | Read only |
