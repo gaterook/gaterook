@@ -34,6 +34,12 @@ import tools.jackson.databind.node.ObjectNode;
  * vector queries, documents by key, and batches of uploads, merges and deletes. The service's host is fixed by the
  * connection ({@code <service>.search.windows.net} or a sovereign cloud's).
  *
+ * <p>An index is created with a key field and fields of search_*'s vocabulary, and deleted under {@code If-Match}
+ * with the ETag the approver's definition had. Azure AI Search changes little of a definition in place, so
+ * search_update_settings only adds fields: it sends the definition read before the approval with the new fields
+ * appended, under {@code If-Match} too, and refuses a definition whose vectorizers or encryption key hold credentials
+ * the service doesn't return.
+ *
  * <p>A connection signs in one of two ways ({@code auth}):
  * <ul>
  *   <li>an API key in {@code api-key}, the default: a query key may only search and read documents — Test connection
@@ -59,6 +65,7 @@ final class AzureSearchBackend extends SearchBackend {
   static final String DATA_READER = "Search Index Data Reader";
   static final String DATA_CONTRIBUTOR = "Search Index Data Contributor";
   static final String DEFINITIONS_ROLES = "Reader or Search Service Contributor";
+  static final String SERVICE_CONTRIBUTOR = "Search Service Contributor";
   /** What a 401 to an Entra ID token means: the service doesn't take role-based sign-ins, or not this tenant's. */
   static final String TOKEN_REFUSED = "The service didn't accept the Entra ID token: allow role-based access on it "
       + "(Keys: Role-based access control, or Both), and sign in to the tenant the service belongs to.";
@@ -140,7 +147,7 @@ final class AzureSearchBackend extends SearchBackend {
   @Override
   String description() {
     return "Indexes and documents of an Azure AI Search service: full-text, filtered and vector search, documents by "
-        + "key. Document writes and deletes wait for approval.";
+        + "key. Writes and deletes of documents and indexes, and new fields, wait for approval.";
   }
 
   /** Whether the connection signs in with Microsoft Entra ID rather than an API key. */
@@ -253,9 +260,16 @@ final class AzureSearchBackend extends SearchBackend {
     }
   }
 
-  /** With Entra ID, a 401 and a 403 say what to allow on the service and which role the request needed. */
+  /**
+   * With Entra ID, a 401 and a 403 say what to allow on the service and which role the request needed. A 412 is a
+   * definition that changed after the approval: the {@code If-Match} of a deletion or a new field refused it.
+   */
   @Override
   ConnectorException failure(ConnectionConfig cfg, ServiceHttp.Request r, ServiceHttp.Response response) {
+    if (response.status() == 412) {
+      return ConnectorException.badInput(name() + " refused " + r.what() + " (412): the index changed after the "
+          + "approval, so nothing changed. Ask for the change again.");
+    }
     if (!entra(cfg) || (response.status() != 401 && response.status() != 403)) {
       return super.failure(cfg, r, response);
     }
@@ -270,16 +284,19 @@ final class AzureSearchBackend extends SearchBackend {
   }
 
   /**
-   * The role a request of an Entra ID identity needs, by what it does: a batch of documents (the one change) writes,
-   * {@code /indexes/<name>/docs/…} searches or reads documents, anything else lists indexes or reads definitions.
+   * The role a request of an Entra ID identity needs, by what it does: a batch of documents writes them, another change
+   * creates, changes or deletes an index, {@code /indexes/<name>/docs/…} searches or reads documents, anything else
+   * lists indexes or reads definitions.
    */
   static String roleNeeded(ServiceHttp.Request r) {
-    if (r.change()) {
-      return "Writing documents needs " + DATA_CONTRIBUTOR + " on the search service.";
-    }
     List<String> segments = List.of(r.uri().getRawPath().split("/", -1));
     int at = segments.indexOf("indexes");
-    if (at >= 0 && segments.size() > at + 2 && segments.get(at + 2).equals("docs")) {
+    boolean docs = at >= 0 && segments.size() > at + 2 && segments.get(at + 2).equals("docs");
+    if (r.change()) {
+      return docs ? "Writing documents needs " + DATA_CONTRIBUTOR + " on the search service."
+          : "Creating, changing and deleting indexes needs " + SERVICE_CONTRIBUTOR + " on the search service.";
+    }
+    if (docs) {
       return "Searching and reading documents needs " + DATA_READER + " (or " + DATA_CONTRIBUTOR + ") on the search "
           + "service.";
     }
@@ -676,6 +693,201 @@ final class AzureSearchBackend extends SearchBackend {
     return new Documents(docs, missing);
   }
 
+  // ── Indexes and new fields ──────────────────────────────────────────────────────────────────────────────────
+
+  /** A field of a new index or a new field: a top-level name, as Azure AI Search allows one. */
+  private static final Pattern NEW_FIELD = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,127}");
+
+  @Override
+  Pattern newFieldPattern() {
+    return NEW_FIELD;
+  }
+
+  @Override
+  String createProblem(String primaryKey, List<IndexFields.Field> fields) {
+    for (IndexFields.Field f : fields) {
+      if (f.name().equals(primaryKey) && !f.type().equals("string")) {
+        return "The key field " + primaryKey + " of an Azure AI Search index is a string.";
+      }
+    }
+    return null;
+  }
+
+  /** The EDM type of a type of the vocabulary. */
+  private static String edm(String type) {
+    return switch (type) {
+      case "string[]" -> "Collection(Edm.String)";
+      case "integer" -> "Edm.Int64";
+      case "number" -> "Edm.Double";
+      case "boolean" -> "Edm.Boolean";
+      case "date" -> "Edm.DateTimeOffset";
+      default -> "Edm.String";
+    };
+  }
+
+  /**
+   * A field as Azure AI Search defines it, every attribute written out rather than left to the service's defaults; the
+   * key is also filterable, as GateRook looks documents up by it.
+   */
+  private static ObjectNode azureField(IndexFields.Field f, boolean key) {
+    ObjectNode o = F.objectNode().put("name", f.name()).put("type", edm(f.type()));
+    if (key) {
+      o.put("key", true);
+    }
+    return o.put("searchable", f.search()).put("filterable", key || f.filter()).put("sortable", f.sort())
+        .put("facetable", f.facet()).put("retrievable", true);
+  }
+
+  /** {@code + rating: Edm.Double (filterable, sortable)} for the approver. */
+  private static String describeField(ObjectNode f) {
+    List<String> attributes = new ArrayList<>();
+    for (String a : List.of("key", "searchable", "filterable", "sortable", "facetable")) {
+      if (f.path(a).asBoolean(false)) {
+        attributes.add(a);
+      }
+    }
+    return f.path("name").asString("") + ": " + f.path("type").asString("") + (attributes.isEmpty() ? ""
+        : " (" + String.join(", ", attributes) + ")");
+  }
+
+  /** The fields of a new index: its key field first when the call's fields don't name it, a string. */
+  private static ArrayNode newFields(Change change) throws ConnectorException {
+    String key = primaryKeyOf(change);
+    List<IndexFields.Field> fields = fieldsOf(change.spec().get("fields"));
+    ArrayNode out = F.arrayNode();
+    if (fields.stream().noneMatch(f -> f.name().equals(key))) {
+      out.add(azureField(new IndexFields.Field(key, "string", false, true, false, false, false), true));
+    }
+    for (IndexFields.Field f : fields) {
+      out.add(azureField(f, f.name().equals(key)));
+    }
+    return out;
+  }
+
+  @Override
+  boolean exists(Call c, String index) throws ConnectorException {
+    ServiceHttp.Request r = get(c.cfg(), index(index), "Azure AI Search's definition of " + index);
+    ServiceHttp.Response response = send(c, r, MAX_READ);
+    if (response.status() == 404) {
+      return false;
+    }
+    if (!response.ok()) {
+      throw failure(c.cfg(), r, response);
+    }
+    return true;
+  }
+
+  /** The definition of an index as it is now; a missing one is {@code missing}'s refusal. */
+  private JsonNode definitionNow(Call c, String index, java.util.function.Supplier<ConnectorException> missing)
+      throws ConnectorException {
+    ServiceHttp.Request r = get(c.cfg(), index(index), "Azure AI Search's definition of " + index);
+    ServiceHttp.Response response = send(c, r, MAX_READ);
+    if (response.status() == 404) {
+      throw missing.get();
+    }
+    if (!response.ok()) {
+      throw failure(c.cfg(), r, response);
+    }
+    return ServiceHttp.json(response, r.what());
+  }
+
+  /** The documents of an index to delete, by its statistics, and the ETag its deletion is sent under. */
+  @Override
+  Dropping dropping(Call c, String index) throws ConnectorException {
+    JsonNode d = definitionNow(c, index, () -> missing(c.cfg(), index));
+    ObjectNode resolved = F.objectNode();
+    if (d.path("@odata.etag").isString()) {
+      resolved.put("etag", d.get("@odata.etag").asString());
+    }
+    List<String> warnings = new ArrayList<>();
+    Long documents = null;
+    try {
+      JsonNode stats = json(c, get(c.cfg(), index(index) + "/stats", "Azure AI Search's statistics of " + index),
+          1 << 20);
+      documents = stats.path("documentCount").isNumber() ? stats.get("documentCount").asLong() : null;
+    } catch (ConnectorException e) {
+      warnings.add("GateRook couldn't count the documents of " + index + ": " + e.getMessage());
+    }
+    return new Dropping(documents, warnings, null, resolved);
+  }
+
+  /** {@code {"fields": [...]}} only: new fields in search_create_index's words. */
+  @Override
+  String settingsProblem(JsonNode settings) {
+    if (settings.size() != 1 || !settings.has("fields")) {
+      return "Azure AI Search changes little of an index definition in place, so GateRook only adds fields: "
+          + "settings is {\"fields\": [...]}, each as " + SearchTools.CREATE + " takes it. For another change, "
+          + "create the index anew with " + SearchTools.CREATE + ".";
+    }
+    try {
+      IndexFields.parse(settings.get("fields"), NEW_FIELD, fieldRule());
+    } catch (Args.Refused r) {
+      return r.getMessage();
+    }
+    return null;
+  }
+
+  @Override
+  JsonNode currentSettings(Call c, String index) throws ConnectorException {
+    return definitionNow(c, index, () -> ConnectorException.badInput(index + " doesn't exist on " + c.cfg().name()
+        + ": " + SearchTools.CREATE + " creates it."));
+  }
+
+  /**
+   * Each new field, which must be new; a definition with vectorizers or an encryption key is refused, as the service
+   * doesn't return their credentials and sending the definition back would lose them.
+   */
+  @Override
+  List<String> settingsDiff(Change change, JsonNode current) throws ConnectorException {
+    JsonNode vectorizers = current.path("vectorSearch").path("vectorizers");
+    if (current.path("encryptionKey").isObject() || vectorizers.isArray() && !vectorizers.isEmpty()) {
+      throw ConnectorException.badInput(change.target() + " has " + (current.path("encryptionKey").isObject()
+          ? "an encryption key" : "vectorizers") + " whose credentials Azure AI Search doesn't return with the "
+          + "definition, so GateRook can't send the definition back unchanged with new fields: add them in Azure.");
+    }
+    java.util.Set<String> existing = new java.util.HashSet<>();
+    current.path("fields").forEach(f -> existing.add(f.path("name").asString("")));
+    List<String> out = new ArrayList<>();
+    for (IndexFields.Field f : fieldsOf(settingsOf(change).get("fields"))) {
+      if (existing.contains(f.name())) {
+        throw ConnectorException.badInput(change.target() + " already has a field " + f.name() + ": Azure AI Search "
+            + "can't change a field in place.");
+      }
+      out.add("+ " + describeField(azureField(f, false)));
+    }
+    return out;
+  }
+
+  /** The definition as it was read, without its OData annotations, and its ETag for {@code If-Match}. */
+  @Override
+  ObjectNode resolveSettings(Change change, JsonNode current) {
+    ObjectNode definition = current.isObject() ? ((ObjectNode) current).deepCopy() : F.objectNode();
+    String etag = definition.path("@odata.etag").asString(null);
+    definition.remove("@odata.context");
+    definition.remove("@odata.etag");
+    ObjectNode out = F.objectNode();
+    out.set("definition", definition);
+    if (etag != null) {
+      out.put("etag", etag);
+    }
+    return out;
+  }
+
+  @Override
+  String settingsNoun() {
+    return "field";
+  }
+
+  @Override
+  String settingsUndo() {
+    return "None: a field stays until the index is deleted";
+  }
+
+  @Override
+  void forgetIndex(ConnectionConfig cfg, String index) {
+    definitions.remove(cfg.id() + "|" + cfg.version() + "|" + index);
+  }
+
   // ── Changes ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Override
@@ -687,11 +899,57 @@ final class AzureSearchBackend extends SearchBackend {
   @Override
   ObjectNode resolvedWithoutIo(ConnectionConfig cfg, Change change) {
     Definition d = definitions.get(cfg.id() + "|" + cfg.version() + "|" + change.target());
-    return F.objectNode().put("idField", d == null ? "id" : d.key());
+    switch (change.op()) {
+      case Change.CREATE -> {
+        return F.objectNode();
+      }
+      case Change.DROP -> {
+        String etag = d == null ? null : d.body().path("@odata.etag").asString(null);
+        return etag == null ? F.objectNode() : F.objectNode().put("etag", etag);
+      }
+      case Change.SETTINGS -> {
+        return d == null ? F.objectNode() : resolveSettings(change, d.body());
+      }
+      default -> {
+        return F.objectNode().put("idField", d == null ? "id" : d.key());
+      }
+    }
   }
 
   @Override
   ServiceHttp.Request request(ConnectionConfig cfg, Change change) throws ConnectorException {
+    switch (change.op()) {
+      case Change.CREATE -> {
+        ObjectNode body = F.objectNode().put("name", change.target());
+        body.set("fields", newFields(change));
+        return post(cfg, "/indexes", body, "Azure AI Search's creation of index " + change.target(), true);
+      }
+      case Change.DROP -> {
+        return new ServiceHttp.Request("DELETE", endpoint(cfg).uri(index(change.target()), "api-version",
+            API_VERSION), ServiceHttp.headers("If-Match", change.resolved().path("etag").asString(null)), null,
+            "Azure AI Search's deletion of index " + change.target(), true);
+      }
+      case Change.SETTINGS -> {
+        JsonNode definition = change.resolved().get("definition");
+        if (definition == null || !definition.isObject() || !change.target().equals(definition.path("name")
+            .asString(""))) {
+          throw ConnectorException.badInput("GateRook reads the definition of " + change.target() + " before it adds "
+              + "fields to it: ask for the change again.");
+        }
+        ObjectNode body = ((ObjectNode) definition).deepCopy();
+        ArrayNode fields = body.path("fields").isArray() ? (ArrayNode) body.get("fields") : body.putArray("fields");
+        for (IndexFields.Field f : fieldsOf(settingsOf(change).get("fields"))) {
+          fields.add(azureField(f, false));
+        }
+        return ServiceHttp.Request.json("PUT", endpoint(cfg).uri(index(change.target()), "api-version",
+            API_VERSION), ServiceHttp.headers("If-Match", change.resolved().path("etag").asString(null), "Prefer",
+            "return=representation"), body, "Azure AI Search's definition of " + change.target() + " with new "
+            + "fields", true);
+      }
+      default -> {
+        // Documents, below.
+      }
+    }
     String key = idFieldOf(change);
     if (!FIELD.matcher(key).matches()) {
       throw ConnectorException.badInput("Azure AI Search named no usable key field of " + change.target() + ".");
@@ -718,6 +976,26 @@ final class AzureSearchBackend extends SearchBackend {
 
   @Override
   ObjectNode changed(Call c, Change change, ServiceHttp.Response r) throws ConnectorException {
+    switch (change.op()) {
+      case Change.CREATE -> {
+        // 201 with the definition.
+        return F.objectNode().put("created", true).put("key", primaryKeyOf(change)).put("applied", true);
+      }
+      case Change.DROP -> {
+        // 204.
+        return F.objectNode().put("deleted", true).put("applied", true);
+      }
+      case Change.SETTINGS -> {
+        ObjectNode out = F.objectNode();
+        out.putArray("updated").add("fields");
+        ArrayNode added = out.putArray("added");
+        fieldsOf(settingsOf(change).get("fields")).forEach(f -> added.add(f.name()));
+        return out.put("applied", true);
+      }
+      default -> {
+        // Documents, below.
+      }
+    }
     JsonNode answer = ServiceHttp.json(r, "Azure AI Search's answer");
     int ok = 0;
     ArrayNode failed = F.arrayNode();

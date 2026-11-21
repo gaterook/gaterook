@@ -173,5 +173,25 @@ class ConfigSchemaTest {
         + "\"mode\":\"merge\",\"note\":\"fix\"}"))).isEmpty();
     assertThat(index.validate(JSON.readTree("{\"connection\":\"c\",\"index\":\"movies\",\"documents\":[{}]}")))
         .isNotEmpty();
+    Schema createIndex = REGISTRY.getSchema(SCHEMAS.load("search_create_index.input"));
+    assertThat(createIndex.validate(JSON.readTree("{\"connection\":\"c\",\"index\":\"books\",\"primaryKey\":\"id\","
+        + "\"fields\":[{\"name\":\"title\",\"type\":\"string\",\"facet\":true},{\"name\":\"year\",\"type\":\"integer\","
+        + "\"sort\":true,\"filter\":true,\"optional\":true,\"search\":false}],\"note\":\"a test\"}"))).isEmpty();
+    for (String bad : List.of("{\"connection\":\"c\",\"index\":\"b\",\"fields\":[{\"name\":\"t\",\"type\":\"text\"}]}",
+        "{\"connection\":\"c\",\"index\":\"b\",\"fields\":[{\"name\":\"t\"}]}",
+        "{\"connection\":\"c\",\"index\":\"b\",\"fields\":[{\"name\":\"t\",\"type\":\"string\",\"infix\":true}]}",
+        "{\"connection\":\"c\",\"index\":\"b\",\"fields\":[]}")) {
+      assertThat(createIndex.validate(JSON.readTree(bad))).as(bad).isNotEmpty();
+    }
+    Schema dropIndex = REGISTRY.getSchema(SCHEMAS.load("search_delete_index.input"));
+    assertThat(dropIndex.validate(JSON.readTree("{\"connection\":\"c\",\"index\":\"b\",\"note\":\"x\"}"))).isEmpty();
+    assertThat(dropIndex.validate(JSON.readTree("{\"connection\":\"c\",\"index\":\"b\",\"ids\":[\"1\"]}")))
+        .isNotEmpty();
+    Schema settings = REGISTRY.getSchema(SCHEMAS.load("search_update_settings.input"));
+    assertThat(settings.validate(JSON.readTree("{\"connection\":\"c\",\"index\":\"b\",\"settings\":"
+        + "{\"filterableAttributes\":[\"genre\"]},\"note\":\"x\"}"))).isEmpty();
+    assertThat(settings.validate(JSON.readTree("{\"connection\":\"c\",\"index\":\"b\"}"))).isNotEmpty();
+    assertThat(settings.validate(JSON.readTree("{\"connection\":\"c\",\"index\":\"b\",\"settings\":{}}")))
+        .isNotEmpty();
   }
 }

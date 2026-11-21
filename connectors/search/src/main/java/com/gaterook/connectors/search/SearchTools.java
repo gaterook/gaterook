@@ -8,7 +8,10 @@ import com.gaterook.connector.api.ToolDefinition.ResultShape;
 import com.gaterook.connectors.support.SchemaResources;
 import java.util.List;
 
-/** The search_* tools (docs/search-engines.md): four reads, and a write and a delete of documents a person approves. */
+/**
+ * The search_* tools (docs/search-engines.md): four reads, and five changes a person approves: a write and a delete of
+ * documents, the creation and deletion of a whole index, and a change of its settings.
+ */
 final class SearchTools {
 
   static final String LIST = "search_list_indexes";
@@ -17,6 +20,9 @@ final class SearchTools {
   static final String GET = "search_get_documents";
   static final String INDEX = "search_index_documents";
   static final String DELETE = "search_delete_documents";
+  static final String CREATE = "search_create_index";
+  static final String DROP = "search_delete_index";
+  static final String SETTINGS = "search_update_settings";
 
   private SearchTools() {}
 
@@ -38,7 +44,19 @@ final class SearchTools {
                 + "approve the exact documents. Never retried.", false),
         change(schemas, DELETE, "Delete documents (needs approval)",
             "Deletes documents by id, up to 1,000 of one index. You approve the exact ids; nothing else is deleted. "
-                + "Never retried.", true));
+                + "Never retried.", true),
+        change(schemas, CREATE, "Create a search index (needs approval)",
+            "Creates an empty index (a collection on Typesense) with its id field and, on an engine with a schema, "
+                + "its fields: their type and whether each is searched, filtered, faceted or sorted. Algolia creates "
+                + "an index by writing its settings. You approve the exact request. Never retried.", false),
+        change(schemas, DROP, "Delete a search index (needs approval)",
+            "Deletes one index with every document it holds. You approve the exact request after seeing how many "
+                + "documents go with it; this can't be undone. Never retried.", true),
+        change(schemas, SETTINGS, "Change index settings (needs approval)",
+            "Changes how an index searches, filters, facets and sorts: Meilisearch's and Algolia's own settings "
+                + "(never keys or credentials), fields added to or dropped from a Typesense collection, fields "
+                + "added to an Azure AI Search index. You approve the exact request and see each setting before and "
+                + "after. Never retried.", false));
   }
 
   private static ToolDefinition read(SchemaResources schemas, String name, String title, String description) {
