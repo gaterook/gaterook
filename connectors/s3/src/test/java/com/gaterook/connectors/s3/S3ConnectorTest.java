@@ -1153,7 +1153,7 @@ class S3ConnectorTest {
         + "\"tmp/run-42/d.csv\"], \"note\": \"clean up after the test\"}";
     Classification c = classify(cfg, "s3_delete_objects", args);
     assertThat(c.kind()).isEqualTo(Classification.Kind.MUTATION);
-    assertThat(c.reason()).isEqualTo("Deletes 3 objects of acme-reports");
+    assertThat(c.reason()).isEqualTo("Deletes the objects at 3 keys of acme-reports");
     assertThat(c.facts().path("keys").asInt()).isEqualTo(3);
 
     String body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Delete xmlns=\"http://s3.amazonaws.com/doc/"
@@ -1170,7 +1170,7 @@ class S3ConnectorTest {
     p.fields().forEach(f -> fields.put(f.label(), f.value()));
     assertThat(fields.get("Objects")).isEqualTo("3 objects: tmp/run-42/a.csv, tmp/run-42/b&c.csv, tmp/run-42/d.csv");
     assertThat(fields.get("Session limited to")).isEqualTo("s3:DeleteObject on exactly these 3 objects");
-    assertThat(p.warnings()).contains("Deletes 3 objects of acme-reports.");
+    assertThat(p.warnings()).contains("Deletes the objects at 3 keys of acme-reports.");
     assertThat(p.payload().path("tool").asString()).isEqualTo("s3_delete_objects");
     assertThat(p.payload().path("url").asString()).isEqualTo("http://acme-reports.s3.mock.test:" + port
         + "/?delete=");

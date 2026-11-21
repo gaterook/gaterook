@@ -81,7 +81,7 @@ record BatchDelete(S3Request request, String bucket, List<String> keys) {
 
   /** What Activity and the approval list say the change does. */
   String reason() {
-    return "Deletes " + count(keys.size()) + " of " + Names.shown(bucket);
+    return deletes(keys.size()) + " of " + Names.shown(bucket);
   }
 
   ObjectNode facts() {
@@ -120,7 +120,7 @@ record BatchDelete(S3Request request, String bucket, List<String> keys) {
     fields.add(new Field("Identity", s.identity()));
     List<Field> impact = new ArrayList<>();
     List<String> warnings = new ArrayList<>();
-    warnings.add("Deletes " + count(keys.size()) + " of " + bucket + ".");
+    warnings.add(deletes(keys.size()) + " of " + bucket + ".");
     if (look != null) {
       String exist = look.checked() == 0 ? "Not known: GateRook couldn't look at the keys"
           : (look.checked() == keys.size() ? "" : "Of the " + look.checked() + " keys looked at, ") + look.existing()
@@ -287,6 +287,11 @@ record BatchDelete(S3Request request, String bucket, List<String> keys) {
     if (value != null && !value.isBlank()) {
       n.put(field, OutputSanitizer.sanitize(value.strip()));
     }
+  }
+
+  /** Before the approval only the keys are certain: an object may or may not exist at each of them. */
+  private static String deletes(int n) {
+    return n == 1 ? "Deletes the object at 1 key" : "Deletes the objects at " + n + " keys";
   }
 
   private static String count(int n) {
