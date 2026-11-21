@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.Env;
+import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
@@ -15,7 +16,9 @@ import com.gaterook.connectors.cloudauth.CloudEndpoints;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
@@ -43,6 +46,7 @@ class MotoS3IT {
   private static final TestSecrets SECRETS = new TestSecrets().with("/credentials/secretAccessKey", "moto-secret");
   private static final String BUCKET = "gw-s3-it-" + HexFormat.of().toHexDigits(ThreadLocalRandom.current().nextInt());
   private static final String ARCHIVE = BUCKET + "-archive";
+  private static final String VERSIONED = BUCKET + "-versions";
   private static URI base;
   private static CloudCredentials cloud;
   private static S3Connector s3;
@@ -58,12 +62,15 @@ class MotoS3IT {
     s3 = new S3Connector(cloud);
     ObjectNode c = JsonNodeFactory.instance.objectNode().put("endpoint", base.toString()).put("region", "us-east-1");
     c.putObject("credentials").put("accessKeyId", "moto-access-key");
-    c.putArray("buckets").add(BUCKET).add(ARCHIVE);
+    c.putArray("buckets").add(BUCKET).add(ARCHIVE).add(VERSIONED);
     custom = new ConnectionConfig("conn-moto", "moto-s3", "s3", Env.DEV, 1, c, Set.of("/credentials/secretAccessKey"),
         null);
-    for (String b : new String[] {BUCKET, ARCHIVE}) {
+    for (String b : new String[] {BUCKET, ARCHIVE, VERSIONED}) {
       expect(raw(S3Request.of("CreateBucket", "PUT", b, null)), 200);
     }
+    expect(raw(S3Request.of("PutBucketVersioning", "PUT", VERSIONED, null).param("versioning", "")
+        .withBody(("<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Enabled"
+            + "</Status></VersioningConfiguration>").getBytes(StandardCharsets.UTF_8))), 200);
     expect(raw(S3Request.of("PutObject", "PUT", BUCKET, "img/logo.png").header("content-type", "image/png")
         .withBody(new byte[] {(byte) 0x89, 'P', 'N', 'G', 0, 0, 0, 13})), 200);
   }
@@ -73,10 +80,15 @@ class MotoS3IT {
     if (s3 == null) {
       return;
     }
-    for (String b : new String[] {BUCKET, ARCHIVE}) {
-      S3Api.Answer list = raw(S3Request.of("ListObjectsV2", "GET", b, null).param("list-type", "2"));
-      for (org.w3c.dom.Element o : S3Xml.children(S3Xml.parse(list.body()), "Contents")) {
-        raw(S3Request.of("DeleteObject", "DELETE", b, S3Xml.text(o, "Key")));
+    // Every version and delete marker, so that a versioned bucket can go too.
+    for (String b : new String[] {BUCKET, ARCHIVE, VERSIONED}) {
+      S3Api.Answer list = raw(S3Request.of("ListObjectVersions", "GET", b, null).param("versions", ""));
+      for (org.w3c.dom.Element v : S3Xml.elements(S3Xml.parse(list.body()))) {
+        String version = S3Xml.text(v, "VersionId");
+        if (S3Xml.name(v).equals("Version") || S3Xml.name(v).equals("DeleteMarker")) {
+          S3Request delete = S3Request.of("DeleteObject", "DELETE", b, S3Xml.text(v, "Key"));
+          raw(version == null || version.equals("null") ? delete : delete.param("versionId", version));
+        }
       }
       raw(S3Request.of("DeleteBucket", "DELETE", b, null));
     }
@@ -164,6 +176,88 @@ class MotoS3IT {
   }
 
   @Test
+  void bucketSettingsVersionsTagsAndDeletesOfSeveralObjects() throws Exception {
+    // Settings: what moto has of each section, each in its own state; nothing fails the call.
+    JsonNode plain = run(custom, "s3_get_bucket", "{\"bucket\": \"" + BUCKET + "\"}").structuredContent();
+    assertThat(plain.at("/versioning/state").asString()).isEqualTo("read");
+    assertThat(plain.at("/versioning/status").asString()).isEqualTo("Unversioned");
+    assertThat(plain.at("/cors/state").asString()).isEqualTo("absent");
+    assertThat(plain.at("/lifecycle/state").asString()).isEqualTo("absent");
+    for (String section : List.of("location", "encryption", "objectLock", "publicAccessBlock")) {
+      assertThat(plain.at("/" + section + "/state").asString()).as(section)
+          .isIn("read", "absent", "not readable", "not supported");
+    }
+    assertThat(run(custom, "s3_get_bucket", "{\"bucket\": \"" + VERSIONED + "\", \"sections\": [\"versioning\"]}")
+        .structuredContent().at("/versioning/status").asString()).isEqualTo("Enabled");
+
+    // Versions: two puts and a delete of the same key leave two versions behind a delete marker.
+    String key = "runs/42/out put.json";
+    for (String content : List.of("{\"run\": 1}", "{\"run\": 2}")) {
+      approved(custom, "s3_put_object", JSON.writeValueAsString(Map.of("bucket", VERSIONED, "key", key, "content",
+          content, "contentType", "application/json")));
+    }
+    PreparedAction look = s3.prepare(call("s3_delete_objects", JSON.writeValueAsString(Map.of("bucket", VERSIONED,
+        "keys", List.of(key, "runs/42/never.json")))), custom, SECRETS, TestCtx.of());
+    assertThat(look.preview().impact()).anySatisfy(f -> assertThat(f.value()).isEqualTo("1 holds an object now, 10 "
+        + "bytes in all"));
+    assertThat(look.preview().impact()).anySatisfy(f -> assertThat(f.value()).startsWith("On: each object gets a "
+        + "delete marker"));
+    JsonNode deleted = approved(custom, "s3_delete_objects", JSON.writeValueAsString(Map.of("bucket", VERSIONED,
+        "keys", List.of(key, "runs/42/never.json")))).structuredContent();
+    assertThat(deleted.path("errorCount").asInt()).isZero();
+    assertThat(deleted.path("deleted").toString()).contains("\"deleteMarker\":true");
+    JsonNode versions = run(custom, "s3_list_object_versions", "{\"bucket\": \"" + VERSIONED + "\", \"prefix\": "
+        + "\"runs/42/out\"}").structuredContent();
+    List<JsonNode> all = new ArrayList<>();
+    versions.path("versions").forEach(all::add);
+    assertThat(all).hasSize(3).allSatisfy(v -> assertThat(v.path("key").asString()).isEqualTo(key));
+    assertThat(all).filteredOn(v -> v.path("deleteMarker").asBoolean()).singleElement()
+        .satisfies(v -> assertThat(v.path("isLatest").asBoolean()).as("the marker is the latest").isTrue());
+    assertThat(all).filteredOn(v -> !v.path("deleteMarker").asBoolean())
+        .allSatisfy(v -> assertThat(v.path("size").asLong()).isEqualTo(10))
+        .allSatisfy(v -> assertThat(v.path("isLatest").asBoolean()).isFalse());
+    JsonNode page = run(custom, "s3_list_object_versions", "{\"bucket\": \"" + VERSIONED + "\", \"limit\": 1}")
+        .structuredContent();
+    assertThat(page.path("count").asInt()).isEqualTo(1);
+    JsonNode next = run(custom, "s3_list_object_versions", "{\"bucket\": \"" + VERSIONED + "\", \"limit\": 1, "
+        + "\"cursor\": \"" + page.path("nextCursor").asString() + "\"}").structuredContent();
+    assertThat(next.at("/versions/0/versionId").asString()).isNotEqualTo(page.at("/versions/0/versionId").asString());
+
+    // Tags: set, read with the secret masked, then replaced by a smaller set. (moto 5.2.4 fails a PutObjectTagging
+    // with an empty TagSet, which removes every tag on Amazon S3: the unit tests cover that request.)
+    String tagged = "reports/tagged.csv";
+    approved(custom, "s3_put_object", JSON.writeValueAsString(Map.of("bucket", BUCKET, "key", tagged, "content",
+        "a,b\n")));
+    PreparedAction before = s3.prepare(call("s3_put_object_tags", JSON.writeValueAsString(Map.of("bucket", BUCKET,
+        "key", tagged, "tags", Map.of("env", "test", "api-token", "tok-moto")))), custom, SECRETS, TestCtx.of());
+    assertThat(before.preview().impact()).anySatisfy(f -> assertThat(f.value()).isEqualTo("None"));
+    approved(custom, "s3_put_object_tags", JSON.writeValueAsString(Map.of("bucket", BUCKET, "key", tagged, "tags",
+        Map.of("env", "test", "api-token", "tok-moto"))));
+    JsonNode tags = run(custom, "s3_get_object_tags", "{\"bucket\": \"" + BUCKET + "\", \"key\": \"" + tagged + "\"}")
+        .structuredContent();
+    assertThat(tags.at("/tags/env").asString()).isEqualTo("test");
+    assertThat(tags.at("/tags/api-token").asString()).isEqualTo("‹masked›");
+    assertThat(tags.toString()).doesNotContain("tok-moto");
+    approved(custom, "s3_put_object_tags", JSON.writeValueAsString(Map.of("bucket", BUCKET, "key", tagged, "tags",
+        Map.of("env", "prod"))));
+    JsonNode replaced = run(custom, "s3_get_object_tags", "{\"bucket\": \"" + BUCKET + "\", \"key\": \"" + tagged
+        + "\"}").structuredContent();
+    assertThat(replaced.path("tags").toString()).isEqualTo("{\"env\":\"prod\"}");
+
+    // Several objects at once, a key that held nothing among them: S3 reports it as deleted too.
+    for (String k : List.of("tmp/a.txt", "tmp/b&c.txt")) {
+      approved(custom, "s3_put_object", JSON.writeValueAsString(Map.of("bucket", BUCKET, "key", k, "content", "x")));
+    }
+    JsonNode gone = approved(custom, "s3_delete_objects", JSON.writeValueAsString(Map.of("bucket", BUCKET, "keys",
+        List.of("tmp/a.txt", "tmp/b&c.txt", "tmp/never.txt", tagged)))).structuredContent();
+    assertThat(gone.path("errorCount").asInt()).isZero();
+    assertThat(gone.path("deletedCount").asInt()).isEqualTo(4);
+    assertThat(gone.path("deleted").toString()).contains("tmp/b&c.txt");
+    assertThat(run(custom, "s3_list_objects", "{\"bucket\": \"" + BUCKET + "\", \"prefix\": \"tmp/\"}")
+        .structuredContent().path("count").asInt()).isZero();
+  }
+
+  @Test
   void amazonS3WithAndWithoutARole() throws Exception {
     for (boolean role : new boolean[] {false, true}) {
       ObjectNode c = JsonNodeFactory.instance.objectNode().put("region", "us-east-1").put("pathStyle", true);
@@ -180,6 +274,11 @@ class MotoS3IT {
       // Without a bucket list, requests carry the account STS names as the expected owner.
       assertThat(run(cfg, "s3_list_objects", "{\"bucket\": \"" + BUCKET + "\"}").structuredContent().path("count")
           .asInt()).isGreaterThanOrEqualTo(0);
+      // The new reads, each under its own session policy with a role.
+      assertThat(run(cfg, "s3_get_bucket", "{\"bucket\": \"" + VERSIONED + "\", \"sections\": [\"location\", "
+          + "\"versioning\"]}").structuredContent().at("/versioning/status").asString()).isEqualTo("Enabled");
+      assertThat(run(cfg, "s3_list_object_versions", "{\"bucket\": \"" + VERSIONED + "\"}").structuredContent()
+          .path("count").asInt()).isGreaterThanOrEqualTo(0);
     }
   }
 }

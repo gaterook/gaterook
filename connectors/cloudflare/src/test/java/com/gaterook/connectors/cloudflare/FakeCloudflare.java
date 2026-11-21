@@ -140,6 +140,48 @@ final class FakeCloudflare implements AutoCloseable {
         .body(new okio.Buffer().write(bytes)).build();
   }
 
+  /** A value as KV returns it, with headers such as {@code expiration} given as name, value, name, value… */
+  static MockResponse raw(String contentType, byte[] bytes, String... headers) {
+    MockResponse.Builder b = new MockResponse.Builder().code(200).addHeader("Content-Type", contentType)
+        .body(new okio.Buffer().write(bytes));
+    for (int i = 0; i + 1 < headers.length; i += 2) {
+      b.addHeader(headers[i], headers[i + 1]);
+    }
+    return b.build();
+  }
+
+  /**
+   * A D1 database: by uuid ({@code GET …/d1/database/{uuid}}) and in the account's list, which {@code name} narrows as
+   * Cloudflare's search does, to the databases whose name contains it.
+   */
+  FakeCloudflare d1Database(String account, String uuid, String name) {
+    String db = "{\"uuid\":\"" + uuid + "\",\"name\":\"" + name + "\",\"version\":\"production\",\"created_at\":"
+        + "\"2026-01-05T10:00:00.000Z\",\"file_size\":12288,\"num_tables\":3,\"read_replication\":{\"mode\":"
+        + "\"disabled\"}}";
+    ok("GET", "/accounts/" + account + "/d1/database/" + uuid, db);
+    return on("GET", "/accounts/" + account + "/d1/database", r -> {
+      String q = r.getUrl().queryParameter("name");
+      boolean hit = q == null || name.contains(q);
+      return envelope(200, hit ? "[" + db + "]" : "[]", "{\"page\":1,\"per_page\":1000,\"count\":" + (hit ? 1 : 0)
+          + ",\"total_count\":" + (hit ? 1 : 0) + "}");
+    });
+  }
+
+  /** The answer of D1's raw endpoint to one statement: its columns, rows and meta. */
+  static String d1Raw(String columns, String rows, String meta) {
+    return "[{\"results\":{\"columns\":" + columns + ",\"rows\":" + rows + "},\"meta\":" + meta
+        + ",\"success\":true}]";
+  }
+
+  /** A KV namespace: by ID ({@code GET …/namespaces/{id}}) and in the account's list. */
+  FakeCloudflare kvNamespace(String account, String id, String title, Boolean urlDecoding) {
+    String ns = "{\"id\":\"" + id + "\",\"title\":\"" + title + "\"" + (urlDecoding == null ? ""
+        : ",\"supports_url_encoding\":" + urlDecoding) + "}";
+    ok("GET", "/accounts/" + account + "/storage/kv/namespaces/" + id, ns);
+    return ok("GET", "/accounts/" + account + "/storage/kv/namespaces", "[" + ns + "]", "{\"page\":1,\"per_page\":"
+        + "1000,\"count\":1,\"total_count\":1,\"total_pages\":1}");
+  }
+
   /** The requests sent to {@code method path}, path under {@code /client/v4}. */
   List<RecordedRequest> sent(String method, String path) {
     return requests.stream().filter(r -> r.getMethod().equals(method)

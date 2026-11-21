@@ -19,7 +19,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeAll;
@@ -31,8 +33,9 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * The connectors against real servers of the search Compose profile (scripts/test-services.sh up search, then
  * {@code -Pservices,search-it}): Qdrant, Milvus, Weaviate, Chroma and Pinecone's last local image behind the vector_*
- * tools, Meilisearch and Typesense behind the search_* tools. Each test makes its own collection or index through the
- * store's own API, runs the tools as the core does — classify, prepare, the approved payload, execute — and drops it.
+ * tools, Meilisearch and Typesense behind the search_* tools. Each test makes its own collection or index — through the
+ * store's own API, or through the tools that create, change and delete them — runs the tools as the core does —
+ * classify, prepare, the approved payload, execute — and drops it.
  */
 @Tag("search-it")
 class StoresIT {
@@ -113,21 +116,54 @@ class StoresIT {
   /** Classify, prepare (the approver's preview), then execute the approved payload. */
   private static JsonNode change(Connector c, ConnectionConfig cfg, TestSecrets secrets, String tool, String args,
       List<String> warnings) throws ConnectorException {
+    Approved a = approved(c, cfg, secrets, tool, args);
+    if (warnings != null) {
+      warnings.addAll(a.preview().warnings());
+    }
+    return a.answer();
+  }
+
+  /** What the approver saw, and what the approved run answered. */
+  private record Approved(ActionPreview preview, JsonNode answer) {
+
+    /** The preview's fields by label. */
+    Map<String, String> fields() {
+      Map<String, String> out = new LinkedHashMap<>();
+      preview.fields().forEach(f -> out.put(f.label(), f.value()));
+      return out;
+    }
+  }
+
+  /** {@link #change}, with the approver's preview too. */
+  private static Approved approved(Connector c, ConnectionConfig cfg, TestSecrets secrets, String tool, String args)
+      throws ConnectorException {
     ToolCall call = TestCtx.call(tool, args);
     Classification cl = c.classify(call, cfg, TestCtx.policy(cfg.type()));
     assertThat(cl.kind()).as(tool + " " + cl.reason()).isEqualTo(Classification.Kind.MUTATION);
     PreparedAction prepared = c.prepare(call, cfg, secrets, TestCtx.of());
     assertThat(prepared.outcome()).as(String.valueOf(prepared.message())).isEqualTo(PreparedAction.Outcome.APPROVAL);
-    ActionPreview preview = prepared.preview();
+    return run(c, cfg, secrets, call, prepared.preview());
+  }
+
+  /** Execute an approved preview: refused without the approval, run once with it. */
+  private static Approved run(Connector c, ConnectionConfig cfg, TestSecrets secrets, ToolCall call,
+      ActionPreview preview) throws ConnectorException {
     assertThat(preview.kind()).isEqualTo(ActionPreview.Kind.HTTP);
-    assertThat(preview.text()).doesNotContain("test-key-0001").doesNotContain("root:Milvus");
-    if (warnings != null) {
-      warnings.addAll(preview.warnings());
-    }
+    assertThat(preview.text()).doesNotContain("test-key-0001").doesNotContain("root:Milvus")
+        .doesNotContain("master-key-0001");
     assertThatThrownBy(() -> c.execute(call, cfg, secrets, TestCtx.of())).hasMessageContaining("Not approved");
     ToolResult r = c.execute(call, cfg, secrets, TestCtx.of().approved(preview.payload()));
-    assertThat(r.isError()).as(tool).isFalse();
-    return r.structuredContent();
+    assertThat(r.isError()).as(call.tool()).isFalse();
+    return new Approved(preview, r.structuredContent());
+  }
+
+  private static PreparedAction prepare(Connector c, ConnectionConfig cfg, TestSecrets secrets, String tool,
+      String args) {
+    try {
+      return c.prepare(TestCtx.call(tool, args), cfg, secrets, TestCtx.of());
+    } catch (ConnectorException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   private static List<String> ids(JsonNode records) {
@@ -325,6 +361,172 @@ class StoresIT {
     }
   }
 
+  // ── Vector collections through the tools ────────────────────────────────────────────────────────────────────
+
+  /**
+   * A collection as an agent's test makes it: created through vector_create_collection (a taken name refused), filled
+   * and read by {@link #journey}, its Berlin record deleted by a filter — counted first where the store counts, and
+   * refused in the store's words where it can't delete by one ({@code filterRefusal}) — and deleted through
+   * vector_delete_collection, after which there is nothing left to delete.
+   */
+  private static void collectionJourney(Connector c, ConnectionConfig cfg, TestSecrets secrets, String collection,
+      String createArgs, List<String> idJson, boolean filterGet, String filterRefusal) throws Exception {
+    JsonNode created = change(c, cfg, secrets, VectorTools.CREATE, "{\"collection\": \"" + collection + "\""
+        + createArgs + ", \"note\": \"IT\"}", null);
+    assertThat(created.path("created").asBoolean()).isTrue();
+    PreparedAction taken = prepare(c, cfg, secrets, VectorTools.CREATE, "{\"collection\": \"" + collection + "\""
+        + createArgs + "}");
+    assertThat(taken.outcome()).isEqualTo(PreparedAction.Outcome.REJECT);
+    assertThat(taken.message()).contains("already exists");
+
+    journey(c, cfg, secrets, collection, idJson, filterGet);
+
+    // Left: the first record (Berlin) and the second (London).
+    String byFilter = "{\"collection\": \"" + collection + "\", \"filter\": {\"city\": \"Berlin\"}}";
+    ToolCall delete = TestCtx.call(VectorTools.DELETE, byFilter);
+    if (filterRefusal != null) {
+      PreparedAction p = prepare(c, cfg, secrets, VectorTools.DELETE, byFilter);
+      assertThat(p.outcome()).isEqualTo(PreparedAction.Outcome.APPROVAL);
+      assertThatThrownBy(() -> c.execute(delete, cfg, secrets, TestCtx.of().approved(p.preview().payload())))
+          .hasMessageContaining(filterRefusal);
+    } else {
+      PreparedAction counted = eventually(() -> prepare(c, cfg, secrets, VectorTools.DELETE, byFilter),
+          p -> p.preview() != null && "1 record".equals(new Approved(p.preview(), null).fields().get("Matching now")));
+      assertThat(new Approved(counted.preview(), null).fields()).containsEntry("Matching now", "1 record");
+      run(c, cfg, secrets, delete, counted.preview());
+      JsonNode gone = eventually(() -> readQuietly(c, cfg, secrets, VectorTools.GET, "{\"collection\": \""
+          + collection + "\", \"ids\": [" + idJson.get(0) + ", " + idJson.get(1) + "]}"), r -> r.path("missing")
+          .size() == 1);
+      assertThat(ids(gone.path("records"))).containsExactly(idJson.get(1).replace("\"", ""));
+      PreparedAction none = eventually(() -> prepare(c, cfg, secrets, VectorTools.DELETE, byFilter),
+          p -> p.outcome() == PreparedAction.Outcome.NO_CHANGE);
+      assertThat(none.outcome()).isEqualTo(PreparedAction.Outcome.NO_CHANGE);
+    }
+
+    Approved dropped = approved(c, cfg, secrets, VectorTools.DROP, "{\"collection\": \"" + collection + "\"}");
+    assertThat(dropped.fields().get("Records")).isNotEqualTo("Not counted");
+    assertThat(dropped.preview().warnings()).anySatisfy(w -> assertThat(w).contains("can't be undone"));
+    assertThat(dropped.answer().path("deleted").asBoolean()).isTrue();
+    JsonNode listed = eventually(() -> readQuietly(c, cfg, secrets, VectorTools.LIST, "{}"),
+        r -> !r.path("collections").toString().contains("\"" + collection + "\""));
+    assertThat(listed.path("collections").toString()).doesNotContain("\"" + collection + "\"");
+    PreparedAction again = eventually(() -> prepare(c, cfg, secrets, VectorTools.DROP, "{\"collection\": \""
+        + collection + "\"}"), p -> p.outcome() == PreparedAction.Outcome.REJECT);
+    assertThat(again.message()).contains("doesn't exist");
+  }
+
+  @Test
+  void qdrantCollectionThroughTheTools() throws Exception {
+    String base = "http://127.0.0.1:" + TestServices.port("GW_QDRANT_PORT");
+    String key = TestServices.value("GW_QDRANT_API_KEY");
+    ready(base + "/collections", "api-key", key);
+    String collection = "gr_it_" + UUID.randomUUID().toString().substring(0, 8);
+    Connector c = Connectors.qdrant();
+    ConnectionConfig cfg = TestCtx.config("qdrant", "{\"url\": \"" + base + "\", \"auth\": {\"method\": \"apiKey\"}, "
+        + "\"collections\": [\"gr_it_*\"]}");
+    try {
+      // Qdrant's read-only key may not create one: Qdrant refuses it after the approval, and nothing changed.
+      TestSecrets reader = new TestSecrets().with(QdrantBackend.API_KEY, TestServices.value("GW_QDRANT_READ_KEY"));
+      ToolCall create = TestCtx.call(VectorTools.CREATE, "{\"collection\": \"" + collection + "\", \"dimension\": 3}");
+      PreparedAction p = c.prepare(create, cfg, reader, TestCtx.of());
+      assertThatThrownBy(() -> c.execute(create, cfg, reader, TestCtx.of().approved(p.preview().payload())))
+          .hasMessageContaining("may not change data");
+      collectionJourney(c, cfg, new TestSecrets().with(QdrantBackend.API_KEY, key), collection, ", \"dimension\": 3, "
+          + "\"metric\": \"cosine\"", List.of("1", "2", "3", "99"), true, null);
+    } finally {
+      // Answers {"result": false} when the tools deleted it already.
+      http("DELETE", base + "/collections/" + collection, null, "api-key", key);
+    }
+  }
+
+  @Test
+  void milvusCollectionThroughTheTools() throws Exception {
+    String base = "http://127.0.0.1:" + TestServices.port("GW_MILVUS_PORT");
+    String root = "root:Milvus";
+    eventually(() -> {
+      try {
+        return http("POST", base + "/v2/vectordb/collections/list", "{}", "Authorization", "Bearer " + root);
+      } catch (Exception e) {
+        return null;
+      }
+    }, r -> r != null && r.path("code").asInt(-1) == 0);
+    String collection = "gr_it_" + UUID.randomUUID().toString().substring(0, 8).replace("-", "");
+    Connector c = Connectors.milvus();
+    ConnectionConfig cfg = TestCtx.config("milvus", "{\"url\": \"" + base + "\", \"auth\": {\"method\": "
+        + "\"password\", \"username\": \"root\"}, \"collections\": [\"gr_it_*\"]}");
+    TestSecrets secrets = new TestSecrets().with(MilvusBackend.PASSWORD, "Milvus");
+    try {
+      collectionJourney(c, cfg, secrets, collection, ", \"dimension\": 3", List.of("1", "2", "3", "99"), true, null);
+    } finally {
+      http("POST", base + "/v2/vectordb/collections/drop", "{\"collectionName\": \"" + collection + "\"}",
+          "Authorization", "Bearer " + root);
+    }
+  }
+
+  @Test
+  void weaviateCollectionThroughTheTools() throws Exception {
+    String base = "http://127.0.0.1:" + TestServices.port("GW_WEAVIATE_PORT");
+    String key = TestServices.value("GW_WEAVIATE_API_KEY");
+    ready(base + "/v1/meta", "Authorization", "Bearer " + key);
+    String collection = "GrIt" + UUID.randomUUID().toString().substring(0, 8).replace("-", "");
+    Connector c = Connectors.weaviate();
+    ConnectionConfig cfg = TestCtx.config("weaviate", "{\"url\": \"" + base + "\", \"auth\": {\"method\": "
+        + "\"apiKey\"}, \"collections\": [\"GrIt*\"]}");
+    List<String> ids = List.of("\"00000000-0000-4000-8000-000000000001\"", "\"00000000-0000-4000-8000-000000000002\"",
+        "\"00000000-0000-4000-8000-000000000003\"", "\"00000000-0000-4000-8000-000000000099\"");
+    try {
+      // No dimension: Weaviate takes it from the first object. Auto-schema then types year as a number.
+      collectionJourney(c, cfg, new TestSecrets().with(WeaviateBackend.API_KEY, key), collection, ", \"metric\": "
+          + "\"cosine\"", ids, true, null);
+    } finally {
+      http("DELETE", base + "/v1/schema/" + collection, null, "Authorization", "Bearer " + key);
+    }
+  }
+
+  @Test
+  void chromaCollectionThroughTheTools() throws Exception {
+    String base = "http://127.0.0.1:" + TestServices.port("GW_CHROMA_PORT");
+    ready(base + "/api/v2/heartbeat");
+    String collection = "gr-it-" + UUID.randomUUID().toString().substring(0, 8);
+    Connector c = Connectors.chroma();
+    ConnectionConfig cfg = TestCtx.config("chroma", "{\"url\": \"" + base + "\", \"auth\": {\"method\": \"none\"}, "
+        + "\"collections\": [\"gr-it-*\"]}");
+    try {
+      collectionJourney(c, cfg, new TestSecrets(), collection, ", \"metric\": \"dot\"", List.of("\"a\"", "\"b\"",
+          "\"c\"", "\"zz\""), true, null);
+    } finally {
+      try {
+        http("DELETE", base + "/api/v2/tenants/default_tenant/databases/default_database/collections/" + collection,
+            null);
+      } catch (IllegalStateException e) {
+        // 404: the tools deleted it.
+      }
+    }
+  }
+
+  @Test
+  void pineconeLocalIndexThroughTheTools() throws Exception {
+    int port = TestServices.port("GW_PINECONE_PORT");
+    String base = "http://localhost:" + port;
+    ready(base + "/indexes", "Api-Key", "local", "X-Pinecone-API-Version", PineconeBackend.API_VERSION);
+    String index = "gr-it-" + UUID.randomUUID().toString().substring(0, 8);
+    Connector c = new VectorConnector(new PineconeBackend(URI.create(base)));
+    ConnectionConfig cfg = TestCtx.config("pinecone", "{\"collections\": [\"gr-it-*\"]}");
+    try {
+      // The local image refuses a delete by filter on a serverless index: GateRook passes its words on.
+      collectionJourney(c, cfg, new TestSecrets().with(PineconeBackend.API_KEY, "local-key-0001"), index,
+          ", \"dimension\": 3, \"cloud\": \"aws\", \"region\": \"us-east-1\"", List.of("\"a\"", "\"b\"", "\"c\"",
+              "\"zz\""), false, "do not support deleting with metadata filtering");
+    } finally {
+      try {
+        http("DELETE", base + "/indexes/" + index, null, "Api-Key", "local", "X-Pinecone-API-Version",
+            PineconeBackend.API_VERSION);
+      } catch (IllegalStateException e) {
+        // 404: the tools deleted it.
+      }
+    }
+  }
+
   // ── Search engines ──────────────────────────────────────────────────────────────────────────────────────────
 
   private static void searchJourney(Connector c, ConnectionConfig cfg, TestSecrets secrets, String index)
@@ -441,6 +643,108 @@ class StoresIT {
           + "\"searchFields\": [\"title\"]}").path("hits")).hasSize(1);
     } finally {
       http("DELETE", base + "/collections/" + index, null, "X-TYPESENSE-API-KEY", key);
+    }
+  }
+
+  // ── Search indexes through the tools ────────────────────────────────────────────────────────────────────────
+
+  /** Deletes an index through search_delete_index; afterwards there is nothing left to delete. */
+  private static void dropIndex(Connector c, ConnectionConfig cfg, TestSecrets secrets, String index,
+      String documents) throws Exception {
+    Approved dropped = approved(c, cfg, secrets, SearchTools.DROP, "{\"index\": \"" + index + "\"}");
+    assertThat(dropped.fields()).containsEntry("Documents", documents);
+    assertThat(dropped.preview().warnings()).anySatisfy(w -> assertThat(w).contains("can't be undone"));
+    assertThat(dropped.answer().path("deleted").asBoolean()).isTrue();
+    assertThat(dropped.answer().path("applied").asBoolean()).isTrue();
+    PreparedAction again = eventually(() -> prepare(c, cfg, secrets, SearchTools.DROP, "{\"index\": \"" + index
+        + "\"}"), p -> p.outcome() == PreparedAction.Outcome.REJECT);
+    assertThat(again.message()).contains("doesn't exist");
+  }
+
+  @Test
+  void meilisearchIndexThroughTheTools() throws Exception {
+    String base = "http://127.0.0.1:" + TestServices.port("GW_MEILISEARCH_PORT");
+    String master = TestServices.value("GW_MEILISEARCH_MASTER_KEY");
+    ready(base + "/health");
+    String index = "gr_it_" + UUID.randomUUID().toString().substring(0, 8);
+    Connector c = Connectors.meilisearch();
+    ConnectionConfig cfg = TestCtx.config("meilisearch", "{\"url\": \"" + base + "\", \"auth\": {\"method\": "
+        + "\"apiKey\"}, \"indexes\": [\"gr_it_*\"]}");
+    TestSecrets secrets = new TestSecrets().with(MeilisearchBackend.API_KEY, master);
+    try {
+      JsonNode created = change(c, cfg, secrets, SearchTools.CREATE, "{\"index\": \"" + index + "\", \"primaryKey\": "
+          + "\"id\", \"note\": \"IT\"}", null);
+      assertThat(created.path("applied").asBoolean()).isTrue();
+      PreparedAction taken = prepare(c, cfg, secrets, SearchTools.CREATE, "{\"index\": \"" + index + "\"}");
+      assertThat(taken.outcome()).isEqualTo(PreparedAction.Outcome.REJECT);
+
+      String settings = "{\"index\": \"" + index + "\", \"settings\": {\"filterableAttributes\": [\"genre\", "
+          + "\"year\"], \"sortableAttributes\": [\"year\"]}}";
+      Approved configured = approved(c, cfg, secrets, SearchTools.SETTINGS, settings);
+      assertThat(configured.fields().get("Changes")).contains("filterableAttributes: [] → [\"genre\",\"year\"]")
+          .contains("sortableAttributes: [] → [\"year\"]");
+      assertThat(configured.answer().path("applied").asBoolean()).isTrue();
+      // The same settings again change nothing, so they need no approval.
+      assertThat(prepare(c, cfg, secrets, SearchTools.SETTINGS, settings).outcome())
+          .isEqualTo(PreparedAction.Outcome.NO_CHANGE);
+      // An embedder with a key never reaches Meilisearch.
+      assertThat(c.classify(TestCtx.call(SearchTools.SETTINGS, "{\"index\": \"" + index + "\", \"settings\": "
+          + "{\"embedders\": {\"oa\": {\"source\": \"openAi\", \"apiKey\": \"sk-test\"}}}}"), cfg,
+          TestCtx.policy("meilisearch")).kind()).isEqualTo(Classification.Kind.DENY);
+
+      searchJourney(c, cfg, secrets, index);
+      dropIndex(c, cfg, secrets, index, "2");
+    } finally {
+      http("DELETE", base + "/indexes/" + index, null, "Authorization", "Bearer " + master);
+    }
+  }
+
+  @Test
+  void typesenseCollectionThroughTheTools() throws Exception {
+    String base = "http://127.0.0.1:" + TestServices.port("GW_TYPESENSE_PORT");
+    String key = TestServices.value("GW_TYPESENSE_API_KEY");
+    ready(base + "/health");
+    String index = "gr_it_" + UUID.randomUUID().toString().substring(0, 8);
+    Connector c = Connectors.typesense();
+    ConnectionConfig cfg = TestCtx.config("typesense", "{\"url\": \"" + base + "\", \"indexes\": [\"gr_it_*\"]}");
+    TestSecrets secrets = new TestSecrets().with(TypesenseBackend.API_KEY, key);
+    try {
+      JsonNode created = change(c, cfg, secrets, SearchTools.CREATE, "{\"index\": \"" + index + "\", \"fields\": ["
+          + "{\"name\": \"title\", \"type\": \"string\"}, {\"name\": \"genre\", \"type\": \"string\", \"facet\": "
+          + "true}, {\"name\": \"year\", \"type\": \"integer\", \"facet\": true, \"sort\": true}]}", null);
+      assertThat(created.path("fields").asInt()).isEqualTo(3);
+      PreparedAction taken = prepare(c, cfg, secrets, SearchTools.CREATE, "{\"index\": \"" + index + "\", \"fields\": "
+          + "[{\"name\": \"title\", \"type\": \"string\"}]}");
+      assertThat(taken.outcome()).isEqualTo(PreparedAction.Outcome.REJECT);
+
+      searchJourney(c, cfg, secrets, index);
+
+      // A field added and one dropped: what search_query may facet changes with them.
+      Approved altered = approved(c, cfg, secrets, SearchTools.SETTINGS, "{\"index\": \"" + index + "\", "
+          + "\"settings\": {\"fields\": [{\"name\": \"lang\", \"type\": \"string\", \"facet\": true, \"optional\": "
+          + "true}, {\"name\": \"genre\", \"drop\": true}]}}");
+      assertThat(altered.fields().get("Changes")).contains("- genre: string, faceted")
+          .contains("+ lang: string, faceted, optional");
+      assertThat(altered.answer().path("applied").asBoolean()).isTrue();
+      change(c, cfg, secrets, SearchTools.INDEX, "{\"index\": \"" + index + "\", \"documents\": [{\"id\": \"4\", "
+          + "\"title\": \"Amélie\", \"year\": 2001, \"lang\": \"fr\"}]}", null);
+      JsonNode french = eventually(() -> readQuietly(c, cfg, secrets, SearchTools.QUERY, "{\"index\": \"" + index
+          + "\", \"facets\": [\"lang\"]}"), r -> r.path("facets").path("lang").path("fr").asInt() == 1);
+      assertThat(french.path("facets").path("lang").path("fr").asInt()).isEqualTo(1);
+      assertThatThrownBy(() -> read(c, cfg, secrets, SearchTools.QUERY, "{\"index\": \"" + index + "\", \"facets\": "
+          + "[\"genre\"]}")).hasMessageContaining("genre");
+      PreparedAction twice = prepare(c, cfg, secrets, SearchTools.SETTINGS, "{\"index\": \"" + index + "\", "
+          + "\"settings\": {\"fields\": [{\"name\": \"lang\", \"type\": \"string\"}]}}");
+      assertThat(twice.outcome()).isEqualTo(PreparedAction.Outcome.REJECT);
+      assertThat(twice.message()).contains("already has a field lang");
+
+      dropIndex(c, cfg, secrets, index, "3");
+    } finally {
+      try {
+        http("DELETE", base + "/collections/" + index, null, "X-TYPESENSE-API-KEY", key);
+      } catch (IllegalStateException e) {
+        // 404: the tools deleted it.
+      }
     }
   }
 }

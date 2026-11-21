@@ -16,15 +16,22 @@ import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudEndpoints;
+import com.networknt.schema.Schema;
+import com.networknt.schema.SchemaLocation;
+import com.networknt.schema.SchemaRegistry;
+import com.networknt.schema.SpecificationVersion;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -161,6 +168,29 @@ class S3ConnectorTest {
     return r.getUrl().queryParameter(name);
   }
 
+  /** Whether the request names the query parameter, such as a subresource ({@code ?versioning}). */
+  private static boolean has(RecordedRequest r, String name) {
+    return r.getUrl().queryParameterNames().contains(name);
+  }
+
+  private static final SchemaRegistry SCHEMAS = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
+
+  /** The answer keeps to the outputSchema its tool publishes, as an MCP client checks it. */
+  private ToolResult valid(String tool, ToolResult r) {
+    JsonNode output = connector.manifest().tools().stream().filter(t -> t.name().equals(tool)).findFirst()
+        .orElseThrow().outputSchema();
+    Schema schema = SCHEMAS.getSchema(SchemaLocation.of("urn:mcp-gateway:test:" + tool + ".output"), output);
+    assertThat(r.isError()).isFalse();
+    assertThat(schema.validate(r.structuredContent())).as(r.structuredContent().toString()).isEmpty();
+    assertThat(r.content()).as("the answer as text too").isNotEmpty();
+    return r;
+  }
+
+  /** Content-MD5 as S3 computes it on its side. */
+  private static String md5(byte[] body) throws Exception {
+    return Base64.getEncoder().encodeToString(MessageDigest.getInstance("MD5").digest(body));
+  }
+
   // ── Configurations ──────────────────────────────────────────────────────────────────────────────────────────
 
   private static ConnectionConfig aws(Env env, boolean role, String... buckets) {
@@ -229,15 +259,40 @@ class S3ConnectorTest {
     assertThat(connector.manifest().id()).isEqualTo("s3");
     assertThat(connector.manifest().group()).isEqualTo("Cloud");
     assertThat(connector.manifest().tools()).extracting(ToolDefinition::name).containsExactly("s3_list_buckets",
-        "s3_list_objects", "s3_head_object", "s3_read_object", "s3_put_object", "s3_copy_object", "s3_delete_object");
+        "s3_get_bucket", "s3_list_objects", "s3_list_object_versions", "s3_head_object", "s3_get_object_tags",
+        "s3_read_object", "s3_put_object", "s3_put_object_tags", "s3_copy_object", "s3_delete_object",
+        "s3_delete_objects");
+    Set<String> withOutput = Set.of("s3_get_bucket", "s3_list_object_versions", "s3_get_object_tags");
+    SchemaRegistry registry = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
+    Schema meta = registry.getSchema(SchemaLocation.of("https://json-schema.org/draft/2020-12/schema"));
     for (ToolDefinition t : connector.manifest().tools()) {
       boolean change = S3Tools.CHANGES.contains(t.name());
+      assertThat(t.name()).matches("^[a-z][a-z0-9_]{0,63}$").startsWith("s3_");
+      assertThat(t.title()).as(t.name()).isNotBlank().isNotEqualTo(t.name());
+      assertThat(t.description()).as(t.name()).isNotBlank();
       assertThat(t.mutating()).as(t.name()).isEqualTo(change);
+      assertThat(t.nature()).as(t.name()).isEqualTo(change ? ToolDefinition.Nature.MUTATION
+          : ToolDefinition.Nature.READ);
+      assertThat(t.annotations()).as(t.name()).isEqualTo(change ? ToolDefinition.Annotations.write(true)
+          : ToolDefinition.Annotations.read());
       assertThat(t.defaultMode()).as(t.name()).isEqualTo(change ? ToolDefinition.Mode.APPROVAL
           : ToolDefinition.Mode.READ_ONLY);
       assertThat(t.prodDefaultMode()).as(t.name()).isEqualTo(t.defaultMode());
       assertThat(t.readOnlyModeAllowed()).as(t.name()).isEqualTo(!change);
-      assertThat(t.outputSchema()).as(t.name()).isNull();
+      assertThat(t.outputSchema() != null).as(t.name() + " publishes an outputSchema")
+          .isEqualTo(withOutput.contains(t.name()));
+      JsonNode input = t.inputSchema();
+      assertThat(input.path("$schema").asString()).as(t.name()).isEqualTo(
+          "https://json-schema.org/draft/2020-12/schema");
+      assertThat(input.path("type").asString()).as(t.name()).isEqualTo("object");
+      assertThat(input.path("additionalProperties").asBoolean(true)).as(t.name()).isFalse();
+      assertThat(input.at("/properties/connection")).as(t.name())
+          .isEqualTo(JsonNodeFactory.instance.objectNode().put("type", "string"));
+      assertThat(List.of("oneOf", "anyOf", "allOf")).as(t.name()).noneMatch(input::has);
+      assertThat(meta.validate(input)).as(t.name()).isEmpty();
+      if (t.outputSchema() != null) {
+        assertThat(meta.validate(t.outputSchema())).as(t.name() + " output").isEmpty();
+      }
     }
   }
 
@@ -655,6 +710,756 @@ class S3ConnectorTest {
             e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN));
     assertThat(classify(cfg, "s3_copy_object", "{\"sourceBucket\": \"acme-reports\", \"sourceKey\": \"x.csv\", "
         + "\"bucket\": \"acme-reports\", \"key\": \"x.csv\"}").reason()).contains("onto itself");
+  }
+
+  // ── Bucket settings, versions and tags ──────────────────────────────────────────────────────────────────────
+
+  /** Amazon S3's answers to the seven sections of acme-reports: three set, one absent, one denied, one missing. */
+  private void bucketSettings() {
+    on("GET", "acme-reports", null, r -> {
+      if (has(r, "location")) {
+        return xml(200, "<LocationConstraint " + NS + ">eu-central-1</LocationConstraint>");
+      }
+      if (has(r, "versioning")) {
+        return xml(200, "<VersioningConfiguration " + NS + "><Status>Enabled</Status><MfaDelete>Disabled</MfaDelete>"
+            + "</VersioningConfiguration>");
+      }
+      if (has(r, "encryption")) {
+        return xml(200, "<ServerSideEncryptionConfiguration " + NS + "><Rule><ApplyServerSideEncryptionByDefault>"
+            + "<SSEAlgorithm>aws:kms</SSEAlgorithm><KMSMasterKeyID>arn:aws:kms:eu-central-1:412398765012:key/1a2b"
+            + "</KMSMasterKeyID></ApplyServerSideEncryptionByDefault><BucketKeyEnabled>true</BucketKeyEnabled></Rule>"
+            + "</ServerSideEncryptionConfiguration>");
+      }
+      if (has(r, "lifecycle")) {
+        return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/xml")
+            .addHeader("x-amz-transition-default-minimum-object-size", "all_storage_classes_128K")
+            .body("<LifecycleConfiguration " + NS + "><Rule><ID>expire-tmp</ID><Filter><Prefix>tmp/</Prefix></Filter>"
+                + "<Status>Enabled</Status><Expiration><Days>7</Days></Expiration><Transition><Days>1</Days>"
+                + "<StorageClass>STANDARD_IA</StorageClass></Transition></Rule><Rule><ID>old-versions</ID><Filter>"
+                + "</Filter><Status>Disabled</Status><NoncurrentVersionExpiration><NoncurrentDays>30</NoncurrentDays>"
+                + "</NoncurrentVersionExpiration><AbortIncompleteMultipartUpload><DaysAfterInitiation>2"
+                + "</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule></LifecycleConfiguration>").build();
+      }
+      if (has(r, "cors")) {
+        return xml(404, "<Error><Code>NoSuchCORSConfiguration</Code><Message>The CORS configuration does not exist"
+            + "</Message></Error>");
+      }
+      if (has(r, "object-lock")) {
+        return xml(403, "<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>");
+      }
+      if (has(r, "publicAccessBlock")) {
+        return xml(501, "<Error><Code>NotImplemented</Code><Message>A header you provided implies functionality "
+            + "that is not implemented</Message></Error>");
+      }
+      return xml(400, "<Error><Code>InvalidRequest</Code><Message>not a test route</Message></Error>");
+    });
+  }
+
+  @Test
+  void aBucketsSettingsAreReadOneSectionAtATimeUnderTheirOwnActions() throws Exception {
+    bucketSettings();
+    ConnectionConfig cfg = aws(Env.DEV, true, "acme-*");
+    assertThat(classify(cfg, "s3_get_bucket", "{\"bucket\": \"acme-reports\"}").kind())
+        .isEqualTo(Classification.Kind.READ);
+    ToolResult r = valid("s3_get_bucket", connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-reports\"}"),
+        cfg, secrets, TestCtx.of()));
+
+    List<String> targets = new ArrayList<>();
+    sent(SESSION_SECRET).forEach(x -> targets.add(x.getMethod() + " " + x.getTarget()));
+    assertThat(targets).containsExactly("GET /?location=", "GET /?versioning=", "GET /?encryption=",
+        "GET /?lifecycle=", "GET /?cors=", "GET /?object-lock=", "GET /?publicAccessBlock=");
+    assertThat(s3.getFirst().getHeaders().get("Host")).isEqualTo("acme-reports.s3.mock.test:" + port);
+    String policy = policyOf(assumeRoles().getLast());
+    assertThat(JSON.readTree(policy).path("Statement")).hasSize(1);
+    assertThat(JSON.readTree(policy).at("/Statement/0/Action").toString()).isEqualTo("[\"s3:GetBucketLocation\","
+        + "\"s3:GetBucketVersioning\",\"s3:GetEncryptionConfiguration\",\"s3:GetLifecycleConfiguration\","
+        + "\"s3:GetBucketCORS\",\"s3:GetBucketObjectLockConfiguration\",\"s3:GetBucketPublicAccessBlock\"]");
+    assertThat(JSON.readTree(policy).at("/Statement/0/Resource").toString())
+        .isEqualTo("[\"arn:aws:s3:::acme-reports\"]");
+
+    JsonNode out = r.structuredContent();
+    assertThat(out.at("/location/region").asString()).isEqualTo("eu-central-1");
+    assertThat(out.at("/versioning/status").asString()).isEqualTo("Enabled");
+    assertThat(out.at("/versioning/mfaDelete").asString()).isEqualTo("Disabled");
+    assertThat(out.at("/encryption/rules/0/applyServerSideEncryptionByDefault/sseAlgorithm").asString())
+        .isEqualTo("aws:kms");
+    assertThat(out.at("/encryption/rules/0/applyServerSideEncryptionByDefault/kmsMasterKeyId").asString())
+        .endsWith(":key/1a2b");
+    assertThat(out.at("/encryption/rules/0/bucketKeyEnabled").isBoolean()).isTrue();
+    JsonNode lifecycle = out.path("lifecycle");
+    assertThat(lifecycle.path("rules")).hasSize(2);
+    assertThat(lifecycle.at("/rules/0/id").asString()).isEqualTo("expire-tmp");
+    assertThat(lifecycle.at("/rules/0/filter/prefix").asString()).isEqualTo("tmp/");
+    assertThat(lifecycle.at("/rules/0/expiration/days").isIntegralNumber()).isTrue();
+    assertThat(lifecycle.at("/rules/0/transitions/0/storageClass").asString()).isEqualTo("STANDARD_IA");
+    assertThat(lifecycle.at("/rules/1/filter").isObject()).as("an empty filter: every object").isTrue();
+    assertThat(lifecycle.at("/rules/1/noncurrentVersionExpiration/noncurrentDays").asInt()).isEqualTo(30);
+    assertThat(lifecycle.at("/rules/1/abortIncompleteMultipartUpload/daysAfterInitiation").asInt()).isEqualTo(2);
+    assertThat(lifecycle.path("transitionDefaultMinimumObjectSize").asString()).isEqualTo("all_storage_classes_128K");
+    // A section S3 has nothing for, may not show or doesn't implement is reported, not a failed call.
+    assertThat(out.at("/cors/state").asString()).isEqualTo("absent");
+    assertThat(out.at("/cors/message").asString()).isEqualTo("The bucket has no CORS rules.");
+    assertThat(out.at("/objectLock/state").asString()).isEqualTo("not readable");
+    assertThat(out.at("/objectLock/message").asString()).contains("Access Denied");
+    assertThat(out.at("/publicAccessBlock/state").asString()).isEqualTo("not supported");
+    assertThat(out.has("notes")).isFalse();
+    assertThat(TestCtx.lines(r.content().getFirst().text())).contains("versioning: Enabled, MFA delete Disabled",
+        "lifecycle: 2 rules", "cors: absent: The bucket has no CORS rules.",
+        "encryption: aws:kms with key arn:aws:kms:eu-central-1:412398765012:key/1a2b, bucket key on");
+
+    // Two sections: two requests, and a session for exactly their two actions.
+    s3.clear();
+    ToolResult two = valid("s3_get_bucket", connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-reports\", "
+        + "\"sections\": [\"cors\", \"versioning\"]}"), cfg, secrets, TestCtx.of()));
+    assertThat(sent(SESSION_SECRET)).extracting(RecordedRequest::getTarget)
+        .containsExactly("/?versioning=", "/?cors=");
+    assertThat(JSON.readTree(policyOf(assumeRoles().getLast())).at("/Statement/0/Action").toString())
+        .isEqualTo("[\"s3:GetBucketVersioning\",\"s3:GetBucketCORS\"]");
+    assertThat(two.structuredContent().has("location")).isFalse();
+  }
+
+  @Test
+  void bucketSettingsKeepToTheBucketAndFailOnlyForTheWholeBucket() throws Exception {
+    ConnectionConfig cfg = aws(Env.DEV, false, "acme-*");
+    for (String args : List.of("{\"bucket\": \"acme-reports\", \"sections\": []}",
+        "{\"bucket\": \"acme-reports\", \"sections\": [\"policy\"]}",
+        "{\"bucket\": \"acme-reports\", \"sections\": [\"acl\", \"versioning\"]}",
+        "{\"bucket\": \"acme-reports\", \"sections\": \"versioning\"}")) {
+      Classification c = classify(cfg, "s3_get_bucket", args);
+      assertThat(c.kind()).as(args).isEqualTo(Classification.Kind.DENY);
+      assertThat(c.ruleId()).as(args).isEqualTo("dev.s3.bad-argument");
+    }
+    assertThat(classify(cfg, "s3_get_bucket", "{\"bucket\": \"payroll\"}").ruleId())
+        .isEqualTo("dev.s3.bucket-not-allowed");
+    assertThat(s3).isEmpty();
+
+    on("GET", "acme-gone", null, r -> xml(404, "<Error><Code>NoSuchBucket</Code><Message>The specified bucket does "
+        + "not exist</Message></Error>"));
+    assertThatThrownBy(() -> connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-gone\"}"), cfg, secrets,
+        TestCtx.of())).hasMessageContaining("There is no bucket acme-gone");
+    assertThat(s3).as("the first section says it all").hasSize(1);
+    on("GET", "acme-moved", null, r -> new MockResponse.Builder().code(301)
+        .addHeader("x-amz-bucket-region", "us-west-2").build());
+    assertThatThrownBy(() -> connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-moved\"}"), cfg, secrets,
+        TestCtx.of())).hasMessageContaining("is in us-west-2, not eu-central-1");
+    on("GET", "acme-keyless", null, r -> xml(403, "<Error><Code>SignatureDoesNotMatch</Code><Message>The request "
+        + "signature we calculated does not match</Message></Error>"));
+    assertThatThrownBy(() -> connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-keyless\"}"), cfg, secrets,
+        TestCtx.of())).isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_UNAVAILABLE));
+
+    // Every section denied: each says so, and a note sums it up; a provider's other answers are no settings.
+    on("GET", "acme-locked", null, r -> xml(403, "<Error><Code>AccessDenied</Code><Message>Access Denied</Message>"
+        + "</Error>"));
+    JsonNode locked = valid("s3_get_bucket", connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-locked\"}"),
+        cfg, secrets, TestCtx.of())).structuredContent();
+    assertThat(locked.at("/versioning/state").asString()).isEqualTo("not readable");
+    assertThat(locked.path("notes").toString()).contains("may read none of these settings");
+    on("GET", "acme-odd", null, r -> has(r, "versioning")
+        ? xml(200, "<ListBucketResult " + NS + "><Name>acme-odd</Name></ListBucketResult>")
+        : has(r, "encryption") ? xml(400, "<Error><Code>InvalidArgument</Code><Message>Invalid query parameter(s): "
+            + "[encryption]</Message></Error>")
+        : has(r, "cors") ? xml(200, "<GetBucketCorsResponse " + NS + "><CORSRule><AllowedMethod>GET</AllowedMethod>"
+            + "</CORSRule></GetBucketCorsResponse>") : new MockResponse.Builder().code(405).build());
+    JsonNode odd = valid("s3_get_bucket", connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-odd\"}"), cfg,
+        secrets, TestCtx.of())).structuredContent();
+    assertThat(odd.at("/versioning/state").asString()).isEqualTo("not supported");
+    assertThat(odd.at("/versioning/message").asString()).contains("ListBucketResult instead of S3's "
+        + "VersioningConfiguration");
+    assertThat(odd.at("/encryption/state").asString()).isEqualTo("not supported");
+    assertThat(odd.at("/lifecycle/state").asString()).isEqualTo("not supported");
+    assertThat(odd.at("/cors/rules/0/allowedMethods").toString()).as("a root named after the operation, as moto "
+        + "writes it").isEqualTo("[\"GET\"]");
+    assertThat(sent(KEY_SECRET)).extracting(RecordedRequest::getMethod).containsOnly("GET");
+    assertThat(sent(KEY_SECRET)).allSatisfy(x -> assertThat(List.of("policy", "acl", "notification", "replication",
+        "inventory", "logging", "website")).noneMatch(sub -> has(x, sub)));
+  }
+
+  @Test
+  void rulesBeyondTheResponseSizeAreLeftOutWithTheirCount() throws Exception {
+    StringBuilder rules = new StringBuilder();
+    for (int i = 0; i < 300; i++) {
+      rules.append("<Rule><ID>expire-").append(i).append("</ID><Filter><Prefix>tmp/").append(i).append("/</Prefix>"
+          + "</Filter><Status>Enabled</Status><Expiration><Days>7</Days></Expiration></Rule>");
+    }
+    on("GET", "acme-reports", null, r -> xml(200, "<LifecycleConfiguration " + NS + ">" + rules
+        + "</LifecycleConfiguration>"));
+    TestCtx small = TestCtx.of().with(new com.gaterook.connector.api.Limits(100, 200, 8 * 1024, 64 * 1024,
+        256 * 1024, 64 * 1024, 8 * 1024, java.time.Duration.ofSeconds(3), java.time.Duration.ofSeconds(30),
+        java.time.Duration.ofSeconds(5), null));
+    ToolResult r = valid("s3_get_bucket", connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-reports\", "
+        + "\"sections\": [\"lifecycle\"]}"), aws(Env.DEV, false, "acme-*"), secrets, small));
+    JsonNode lifecycle = r.structuredContent().path("lifecycle");
+    assertThat(lifecycle.path("ruleCount").asInt()).isEqualTo(300);
+    assertThat(lifecycle.path("truncated").asBoolean()).isTrue();
+    assertThat(lifecycle.path("rules").size()).isBetween(1, 299);
+    assertThat(lifecycle.at("/rules/0/id").asString()).as("the first rules stay").isEqualTo("expire-0");
+    assertThat((long) r.structuredContent().toString().length()).isLessThanOrEqualTo(Reads.budget(small) + 64);
+    assertThat(r.truncated()).isTrue();
+    assertThat(r.content().getFirst().text()).contains("lifecycle: 300 rules (", " shown)", "Rules were left out");
+  }
+
+  @Test
+  void versionsAndDeleteMarkersPageWithASealedCursorOnTheirOwnBucket() throws Exception {
+    on("GET", "acme-reports", null, r -> query(r, "key-marker") == null
+        ? xml(200, "<ListVersionsResult " + NS + "><Name>acme-reports</Name><Prefix>reports%2F</Prefix>"
+            + "<EncodingType>url</EncodingType><IsTruncated>true</IsTruncated><NextKeyMarker>reports%2Fold+copy.csv"
+            + "</NextKeyMarker><NextVersionIdMarker>v1</NextVersionIdMarker><Version><Key>reports%2Fq3+final%2B.csv"
+            + "</Key><VersionId>v2</VersionId><IsLatest>true</IsLatest><LastModified>2026-11-10T14:02:11.000Z"
+            + "</LastModified><ETag>&quot;9b2c&quot;</ETag><Size>1204</Size><StorageClass>STANDARD</StorageClass>"
+            + "<Owner><ID>75aa57f0</ID></Owner></Version><DeleteMarker><Key>reports%2Fold+copy.csv</Key><VersionId>"
+            + "dm1</VersionId><IsLatest>true</IsLatest><LastModified>2026-11-11T09:00:00.000Z</LastModified>"
+            + "</DeleteMarker><Version><Key>reports%2Fold+copy.csv</Key><VersionId>v1</VersionId><IsLatest>false"
+            + "</IsLatest><LastModified>2026-11-01T09:00:00.000Z</LastModified><ETag>&quot;77aa&quot;</ETag><Size>3"
+            + "</Size><StorageClass>STANDARD</StorageClass></Version></ListVersionsResult>")
+        : xml(200, "<ListVersionsResult " + NS + "><Name>acme-reports</Name><IsTruncated>false</IsTruncated><Version>"
+            + "<Key>reports/z.json</Key><VersionId>null</VersionId><IsLatest>true</IsLatest><Size>2</Size></Version>"
+            + "</ListVersionsResult>"));
+    ConnectionConfig cfg = aws(Env.DEV, true, "acme-*");
+    String args = "{\"bucket\": \"acme-reports\", \"prefix\": \"reports/\", \"limit\": 3}";
+    assertThat(classify(cfg, "s3_list_object_versions", args).kind()).isEqualTo(Classification.Kind.READ);
+    TestCtx ctx = TestCtx.of();
+    ToolResult first = valid("s3_list_object_versions", connector.execute(call("s3_list_object_versions", args), cfg,
+        secrets, ctx));
+
+    RecordedRequest list = sent(SESSION_SECRET).getFirst();
+    assertThat(list.getTarget()).startsWith("/?");
+    assertThat(has(list, "versions")).isTrue();
+    assertThat(query(list, "encoding-type")).isEqualTo("url");
+    assertThat(query(list, "max-keys")).isEqualTo("3");
+    assertThat(query(list, "prefix")).isEqualTo("reports/");
+    assertThat(JSON.readTree(policyOf(assumeRoles().getLast())).path("Statement").toString())
+        .isEqualTo("[{\"Effect\":\"Allow\",\"Action\":[\"s3:ListBucketVersions\"],\"Resource\":"
+            + "[\"arn:aws:s3:::acme-reports\"]}]");
+
+    JsonNode out = first.structuredContent();
+    assertThat(out.path("versions")).hasSize(3);
+    assertThat(out.at("/versions/0/key").asString()).as("decoded as S3 encoded it").isEqualTo("reports/q3 final+.csv");
+    assertThat(out.at("/versions/0/size").asLong()).isEqualTo(1204);
+    assertThat(out.at("/versions/0/isLatest").asBoolean()).isTrue();
+    assertThat(out.at("/versions/1/deleteMarker").asBoolean()).isTrue();
+    assertThat(out.at("/versions/1/versionId").asString()).isEqualTo("dm1");
+    assertThat(out.at("/versions/1").has("size")).as("a delete marker has no size").isFalse();
+    assertThat(out.at("/versions/2/isLatest").asBoolean()).isFalse();
+    assertThat(out.toString()).as("owners aren't shown").doesNotContain("75aa57f0");
+    String cursor = out.path("nextCursor").asString();
+    assertThat(cursor).startsWith("s31.").doesNotContain("old copy");
+    assertThat(first.content().getFirst().text()).contains("2 versions, 1 delete marker", "delete marker dm1 (latest)");
+
+    ObjectNode more = (ObjectNode) JSON.readTree(args);
+    more.put("cursor", cursor);
+    ToolResult second = valid("s3_list_object_versions", connector.execute(call("s3_list_object_versions",
+        more.toString()), cfg, secrets, ctx.next()));
+    RecordedRequest page = sent(SESSION_SECRET).getLast();
+    assertThat(query(page, "key-marker")).isEqualTo("reports/old copy.csv");
+    assertThat(query(page, "version-id-marker")).isEqualTo("v1");
+    assertThat(second.structuredContent().at("/versions/0/versionId").asString()).isEqualTo("null");
+    assertThat(second.structuredContent().has("nextCursor")).isFalse();
+
+    // A cursor of this request works on no other, nor on s3_list_objects.
+    ObjectNode other = (ObjectNode) JSON.readTree(args);
+    other.put("prefix", "secrets/").put("cursor", cursor);
+    assertThatThrownBy(() -> connector.execute(call("s3_list_object_versions", other.toString()), cfg, secrets,
+        ctx.next())).isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT));
+    assertThatThrownBy(() -> connector.execute(call("s3_list_objects", "{\"bucket\": \"acme-reports\", \"cursor\": \""
+        + cursor + "\"}"), cfg, secrets, ctx.next())).hasMessageContaining("invalid or older than 24 hours");
+    assertThat(classify(cfg, "s3_list_object_versions", "{\"bucket\": \"payroll\"}").ruleId())
+        .isEqualTo("dev.s3.bucket-not-allowed");
+    assertThat(classify(cfg, "s3_list_object_versions", "{\"bucket\": \"acme-reports\", \"prefix\": \"a\\u0001\"}")
+        .ruleId()).isEqualTo("dev.s3.bad-argument");
+  }
+
+  @Test
+  void tagsAreReadWithTheValuesOfSecretsMasked() throws Exception {
+    on("GET", "acme-reports", "reports/q3.csv", r -> has(r, "tagging")
+        ? new MockResponse.Builder().code(200).addHeader("Content-Type", "application/xml")
+            .addHeader("x-amz-version-id", query(r, "versionId") == null ? "v3" : query(r, "versionId"))
+            .body("<Tagging " + NS + "><TagSet><Tag><Key>env</Key><Value>test</Value></Tag><Tag><Key>api-token</Key>"
+                + "<Value>tok-very-secret</Value></Tag><Tag><Key>note</Key><Value>a\u202eb</Value></Tag></TagSet>"
+                + "</Tagging>").build()
+        : xml(400, "<Error><Code>InvalidRequest</Code><Message>not a test route</Message></Error>"));
+    ConnectionConfig cfg = aws(Env.DEV, true, "acme-*");
+    String args = "{\"bucket\": \"acme-reports\", \"key\": \"reports/q3.csv\"}";
+    assertThat(classify(cfg, "s3_get_object_tags", args).kind()).isEqualTo(Classification.Kind.READ);
+    ToolResult r = valid("s3_get_object_tags", connector.execute(call("s3_get_object_tags", args), cfg, secrets,
+        TestCtx.of()));
+    RecordedRequest get = sent(SESSION_SECRET).getLast();
+    assertThat(get.getMethod() + " " + get.getTarget()).isEqualTo("GET /reports/q3.csv?tagging=");
+    String policy = policyOf(assumeRoles().getLast());
+    assertThat(JSON.readTree(policy).path("Statement").toString()).isEqualTo("[{\"Effect\":\"Allow\",\"Action\":"
+        + "[\"s3:GetObjectTagging\"],\"Resource\":[\"arn:aws:s3:::acme-reports/*\"]}]");
+    JsonNode out = r.structuredContent();
+    assertThat(out.at("/tags/env").asString()).isEqualTo("test");
+    assertThat(out.at("/tags/api-token").asString()).isEqualTo("‹masked›");
+    assertThat(out.at("/tags/note").asString()).as("invisible characters made visible").isEqualTo("a\\u202Eb");
+    assertThat(out.path("count").asInt()).isEqualTo(3);
+    assertThat(out.path("maskedTags").asInt()).isEqualTo(1);
+    assertThat(out.path("versionId").asString()).isEqualTo("v3");
+    assertThat(out.toString() + r.content().getFirst().text()).doesNotContain("tok-very-secret");
+
+    ToolResult version = valid("s3_get_object_tags", connector.execute(call("s3_get_object_tags", "{\"bucket\": "
+        + "\"acme-reports\", \"key\": \"reports/q3.csv\", \"versionId\": \"v1\"}"), cfg, secrets, TestCtx.of()));
+    assertThat(query(sent(SESSION_SECRET).getLast(), "versionId")).isEqualTo("v1");
+    assertThat(policyOf(assumeRoles().getLast())).contains("\"s3:GetObjectTagging\"", "\"s3:GetObjectVersionTagging\"");
+    assertThat(version.structuredContent().path("versionId").asString()).isEqualTo("v1");
+    assertThatThrownBy(() -> connector.execute(call("s3_get_object_tags", "{\"bucket\": \"acme-reports\", \"key\": "
+        + "\"reports/none.csv\"}"), cfg, secrets, TestCtx.of())).hasMessageContaining("There is no object "
+            + "reports/none.csv");
+    for (String bad : List.of("{\"bucket\": \"payroll\", \"key\": \"a\"}", "{\"bucket\": \"acme-reports\", \"key\": "
+        + "\"a/../b\"}", "{\"bucket\": \"acme-reports\", \"key\": \"a\", \"versionId\": \"v 1\"}")) {
+      assertThat(classify(cfg, "s3_get_object_tags", bad).kind()).as(bad).isEqualTo(Classification.Kind.DENY);
+    }
+  }
+
+  // ── Tag changes ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void aTagChangeIsApprovedExactlyShowsBeforeAndAfterAndIsComparedBeforeItIsSent() throws Exception {
+    on("GET", "acme-reports", "reports/q3.csv", r -> xml(200, "<Tagging " + NS + "><TagSet><Tag><Key>env</Key><Value>"
+        + "old</Value></Tag><Tag><Key>team</Key><Value>data</Value></Tag><Tag><Key>api-token</Key><Value>"
+        + "tok-current-secret</Value></Tag></TagSet></Tagging>"));
+    on("PUT", "acme-reports", "reports/q3.csv", r -> new MockResponse.Builder().code(200)
+        .addHeader("x-amz-version-id", "v3").build());
+    ConnectionConfig cfg = aws(Env.DEV, true, "acme-*");
+    String args = "{\"bucket\": \"acme-reports\", \"key\": \"reports/q3.csv\", \"tags\": {\"env\": \"test\", "
+        + "\"api-token\": \"tok-new\", \"run\": \"42\"}, \"note\": \"label the test run\"}";
+    Classification c = classify(cfg, "s3_put_object_tags", args);
+    assertThat(c.kind()).isEqualTo(Classification.Kind.MUTATION);
+    assertThat(c.reason()).isEqualTo("Replaces the tags of acme-reports/reports/q3.csv");
+    assertThat(c.facts().path("tags").asInt()).isEqualTo(3);
+
+    String body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Tagging xmlns=\"http://s3.amazonaws.com/doc/"
+        + "2006-03-01/\">\n  <TagSet>\n    <Tag><Key>api-token</Key><Value>tok-new</Value></Tag>\n    <Tag><Key>env"
+        + "</Key><Value>test</Value></Tag>\n    <Tag><Key>run</Key><Value>42</Value></Tag>\n  </TagSet>\n</Tagging>\n";
+    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+    ActionPreview p = connector.describeAction(call("s3_put_object_tags", args), cfg);
+    assertThat(p.kind()).isEqualTo(ActionPreview.Kind.HTTP);
+    assertThat(p.text()).isEqualTo("PUT http://acme-reports.s3.mock.test:" + port + "/reports/q3.csv?tagging=\n"
+        + "content-md5: " + md5(bytes) + "\ncontent-type: application/xml\ncontent-length: " + bytes.length
+        + "\nx-amz-content-sha256: " + S3Request.sha256(bytes) + "\nauthorization: AWS4-HMAC-SHA256 ‹masked› (" + ROLE
+        + ")\n\n" + body);
+    assertThat(p.payload().path("headers").path("content-md5").asString()).isEqualTo(md5(bytes));
+    assertThat(p.payload().path("bodySha256").asString()).isEqualTo(S3Request.sha256(bytes));
+    assertThat(p.warnings()).contains("Replaces every tag of acme-reports/reports/q3.csv: a tag that isn't listed is "
+        + "removed.");
+    assertThat(p.fields()).anySatisfy(f -> assertThat(f.value()).isEqualTo("api-token=tok-new, env=test, run=42"));
+
+    // Before the approval: the tags now, the secret's value masked and never compared.
+    PreparedAction prepared = connector.prepare(call("s3_put_object_tags", args), cfg, secrets, TestCtx.of());
+    assertThat(prepared.outcome()).isEqualTo(PreparedAction.Outcome.APPROVAL);
+    Map<String, String> impact = new LinkedHashMap<>();
+    prepared.preview().impact().forEach(f -> impact.put(f.label(), f.value()));
+    assertThat(impact.get("Tags now")).isEqualTo("api-token=‹masked›, env=old, team=data");
+    assertThat(impact.get("Tags after")).isEqualTo("api-token=tok-new, env=test, run=42");
+    assertThat(impact.get("Changes")).isEqualTo("sets api-token (its current value is masked); env: old → test; adds "
+        + "run; removes team");
+    assertThat(prepared.preview().toString()).doesNotContain("tok-current-secret");
+    assertThat(prepared.preview().payload()).isEqualTo(p.payload());
+    RecordedRequest look = sent(SESSION_SECRET).getLast();
+    assertThat(look.getMethod() + " " + look.getTarget()).isEqualTo("GET /reports/q3.csv?tagging=");
+    assertThat(policyOf(assumeRoles().getLast())).contains("s3:GetObjectTagging").doesNotContain("PutObjectTagging");
+
+    s3.clear();
+    assertThatThrownBy(() -> connector.execute(call("s3_put_object_tags", args), cfg, secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    ObjectNode otherTags = (ObjectNode) JSON.readTree(args);
+    ((ObjectNode) otherTags.get("tags")).put("env", "prod");
+    assertThatThrownBy(() -> connector.execute(call("s3_put_object_tags", otherTags.toString()), cfg, secrets,
+        TestCtx.of().approved(p.payload()))).hasMessageContaining("doesn't match the request that was approved");
+    assertThat(s3).isEmpty();
+
+    ToolResult done = connector.execute(call("s3_put_object_tags", args), cfg, secrets,
+        TestCtx.of().approved(p.payload()));
+    RecordedRequest put = sent(SESSION_SECRET).getLast();
+    assertThat(put.getMethod() + " " + put.getTarget()).isEqualTo("PUT /reports/q3.csv?tagging=");
+    assertThat(put.getBody().utf8()).isEqualTo(body);
+    assertThat(put.getHeaders().get("Content-MD5")).isEqualTo(md5(put.getBody().toByteArray()));
+    assertThat(put.getHeaders().get("Content-Type")).isEqualTo("application/xml");
+    assertThat(done.structuredContent().path("changed").asBoolean()).isTrue();
+    assertThat(done.structuredContent().path("operation").asString()).isEqualTo("tag");
+    assertThat(done.structuredContent().path("versionId").asString()).isEqualTo("v3");
+    assertThat(done.content().getFirst().text()).isEqualTo("Set 3 tags on acme-reports/reports/q3.csv.");
+    assertThat(JSON.readTree(policyOf(assumeRoles().getLast())).path("Statement").toString())
+        .isEqualTo("[{\"Effect\":\"Allow\",\"Action\":[\"s3:PutObjectTagging\"],\"Resource\":"
+            + "[\"arn:aws:s3:::acme-reports/reports/q3.csv\"]}]");
+  }
+
+  @Test
+  void anEmptyTagSetRemovesEveryTagAndAVersionNeedsItsOwnAction() throws Exception {
+    on("PUT", "acme-reports", "a b.csv", r -> new MockResponse.Builder().code(200).build());
+    ConnectionConfig cfg = aws(Env.DEV, true, "acme-*");
+    String args = "{\"bucket\": \"acme-reports\", \"key\": \"a b.csv\", \"versionId\": \"v1\", \"tags\": {}}";
+    assertThat(classify(cfg, "s3_put_object_tags", args).reason())
+        .isEqualTo("Removes every tag of acme-reports/a b.csv (version v1)");
+    ActionPreview p = connector.describeAction(call("s3_put_object_tags", args), cfg);
+    assertThat(TestCtx.lines(p.text())).contains("PUT http://acme-reports.s3.mock.test:" + port
+        + "/a%20b.csv?tagging=&versionId=v1", "  <TagSet>", "  </TagSet>");
+    assertThat(p.warnings()).contains("Removes every tag of acme-reports/a b.csv.");
+    assertThat(p.fields()).anySatisfy(f -> assertThat(f.value()).isEqualTo("None: every tag is removed"));
+    ToolResult done = connector.execute(call("s3_put_object_tags", args), cfg, secrets,
+        TestCtx.of().approved(p.payload()));
+    assertThat(done.content().getFirst().text()).isEqualTo("Removed every tag of version v1 of acme-reports/a b.csv.");
+    assertThat(query(sent(SESSION_SECRET).getLast(), "versionId")).isEqualTo("v1");
+    assertThat(JSON.readTree(policyOf(assumeRoles().getLast())).at("/Statement/0/Action").toString())
+        .isEqualTo("[\"s3:PutObjectTagging\",\"s3:PutObjectVersionTagging\"]");
+  }
+
+  @Test
+  void tagsOutsideS3sRulesAreRefusedBeforeAnyRequest() {
+    ConnectionConfig cfg = aws(Env.DEV, false, "acme-*");
+    Map<String, Object> eleven = new LinkedHashMap<>();
+    for (int i = 0; i < 11; i++) {
+      eleven.put("t" + i, "v");
+    }
+    List<Object> bad = List.of(eleven, Map.of("k".repeat(129), "v"), Map.of("k", "v".repeat(257)),
+        Map.of("aws:created", "x"), Map.of("AWS:x", "y"), Map.of("a<b", "c"), Map.of("env", "a\nb"),
+        Map.of(" env", "x"), Map.of("env", "x "), Map.of("env", 3), Map.of("", "x"), Map.of("en\u200bv", "x"),
+        Map.of("env", "x\u00a0y"), List.of("env"), "env=test");
+    for (Object tags : bad) {
+      Map<String, Object> args = new LinkedHashMap<>();
+      args.put("bucket", "acme-reports");
+      args.put("key", "a.csv");
+      args.put("tags", tags);
+      Classification c = classify(cfg, "s3_put_object_tags", JSON.writeValueAsString(args));
+      assertThat(c.kind()).as(String.valueOf(tags)).isEqualTo(Classification.Kind.DENY);
+      assertThat(c.ruleId()).as(String.valueOf(tags)).isEqualTo("dev.s3.bad-argument");
+    }
+    assertThat(classify(cfg, "s3_put_object_tags", "{\"bucket\": \"acme-reports\", \"key\": \"a.csv\"}").reason())
+        .contains("needs tags");
+    assertThat(classify(cfg, "s3_put_object_tags", "{\"bucket\": \"payroll\", \"key\": \"a.csv\", \"tags\": {}}")
+        .ruleId()).isEqualTo("dev.s3.bucket-not-allowed");
+    // Letters of any script, digits and S3's punctuation are fine; ten tags of the longest names too.
+    Map<String, Object> ten = new LinkedHashMap<>();
+    for (int i = 0; i < 10; i++) {
+      ten.put(i + "k".repeat(127), "Größe 1 + 2 = 3 @ a.b_c:d/é");
+    }
+    assertThat(classify(cfg, "s3_put_object_tags", JSON.writeValueAsString(Map.of("bucket", "acme-reports", "key",
+        "a.csv", "tags", ten))).kind()).isEqualTo(Classification.Kind.MUTATION);
+    assertThat(s3).isEmpty();
+  }
+
+  // ── Deleting several objects ────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void aDeleteOfSeveralObjectsIsOneExactRequestThatReportsEachKey() throws Exception {
+    on("POST", "acme-reports", null, r -> xml(200, "<DeleteResult " + NS + "><Deleted><Key>tmp/run-42/a.csv</Key>"
+        + "<DeleteMarker>true</DeleteMarker><DeleteMarkerVersionId>dm1</DeleteMarkerVersionId></Deleted><Deleted>"
+        + "<Key>tmp/run-42/b&amp;c.csv</Key></Deleted><Error><Key>tmp/run-42/d.csv</Key><Code>AccessDenied</Code>"
+        + "<Message>Access Denied</Message></Error></DeleteResult>"));
+    ConnectionConfig cfg = aws(Env.DEV, true, "acme-*");
+    String args = "{\"bucket\": \"acme-reports\", \"keys\": [\"tmp/run-42/a.csv\", \"tmp/run-42/b&c.csv\", "
+        + "\"tmp/run-42/d.csv\"], \"note\": \"clean up after the test\"}";
+    Classification c = classify(cfg, "s3_delete_objects", args);
+    assertThat(c.kind()).isEqualTo(Classification.Kind.MUTATION);
+    assertThat(c.reason()).isEqualTo("Deletes the objects at 3 keys of acme-reports");
+    assertThat(c.facts().path("keys").asInt()).isEqualTo(3);
+
+    String body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Delete xmlns=\"http://s3.amazonaws.com/doc/"
+        + "2006-03-01/\">\n  <Object><Key>tmp/run-42/a.csv</Key></Object>\n  <Object><Key>tmp/run-42/b&amp;c.csv"
+        + "</Key></Object>\n  <Object><Key>tmp/run-42/d.csv</Key></Object>\n</Delete>\n";
+    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+    ActionPreview p = connector.describeAction(call("s3_delete_objects", args), cfg);
+    assertThat(p.text()).isEqualTo("POST http://acme-reports.s3.mock.test:" + port + "/?delete=\ncontent-md5: "
+        + md5(bytes) + "\ncontent-type: application/xml\ncontent-length: " + bytes.length + "\nx-amz-content-sha256: "
+        + S3Request.sha256(bytes) + "\nauthorization: AWS4-HMAC-SHA256 ‹masked› (" + ROLE + ")\n\n" + body);
+    assertThat(body).as("no version ids, and no Quiet: S3 answers for every key").doesNotContain("VersionId",
+        "Quiet");
+    Map<String, String> fields = new LinkedHashMap<>();
+    p.fields().forEach(f -> fields.put(f.label(), f.value()));
+    assertThat(fields.get("Objects")).isEqualTo("3 objects: tmp/run-42/a.csv, tmp/run-42/b&c.csv, tmp/run-42/d.csv");
+    assertThat(fields.get("Session limited to")).isEqualTo("s3:DeleteObject on exactly these 3 objects");
+    assertThat(p.warnings()).contains("Deletes the objects at 3 keys of acme-reports.");
+    assertThat(p.payload().path("tool").asString()).isEqualTo("s3_delete_objects");
+    assertThat(p.payload().path("url").asString()).isEqualTo("http://acme-reports.s3.mock.test:" + port
+        + "/?delete=");
+
+    assertThatThrownBy(() -> connector.execute(call("s3_delete_objects", args), cfg, secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    String fewer = "{\"bucket\": \"acme-reports\", \"keys\": [\"tmp/run-42/a.csv\", \"tmp/run-42/b&c.csv\"]}";
+    assertThatThrownBy(() -> connector.execute(call("s3_delete_objects", fewer), cfg, secrets,
+        TestCtx.of().approved(p.payload()))).hasMessageContaining("doesn't match the request that was approved");
+    assertThat(s3).isEmpty();
+
+    ToolResult done = connector.execute(call("s3_delete_objects", args), cfg, secrets,
+        TestCtx.of().approved(p.payload()));
+    RecordedRequest post = sent(SESSION_SECRET).getLast();
+    assertThat(s3).as("one request, never retried").hasSize(1);
+    assertThat(post.getMethod() + " " + post.getTarget()).isEqualTo("POST /?delete=");
+    assertThat(post.getBody().utf8()).isEqualTo(body);
+    assertThat(post.getHeaders().get("Content-MD5")).isEqualTo(md5(post.getBody().toByteArray()));
+    JsonNode policy = JSON.readTree(policyOf(assumeRoles().getLast()));
+    assertThat(policy.path("Statement").toString()).isEqualTo("[{\"Effect\":\"Allow\",\"Action\":"
+        + "[\"s3:DeleteObject\"],\"Resource\":[\"arn:aws:s3:::acme-reports/tmp/run-42/a.csv\","
+        + "\"arn:aws:s3:::acme-reports/tmp/run-42/b&c.csv\",\"arn:aws:s3:::acme-reports/tmp/run-42/d.csv\"]}]");
+    JsonNode out = done.structuredContent();
+    assertThat(out.path("changed").asBoolean()).isTrue();
+    assertThat(out.path("deletedCount").asInt()).isEqualTo(2);
+    assertThat(out.path("errorCount").asInt()).isEqualTo(1);
+    assertThat(out.at("/deleted/0/deleteMarker").asBoolean()).isTrue();
+    assertThat(out.at("/deleted/0/deleteMarkerVersionId").asString()).isEqualTo("dm1");
+    assertThat(out.at("/deleted/1/key").asString()).isEqualTo("tmp/run-42/b&c.csv");
+    assertThat(out.at("/errors/0/code").asString()).isEqualTo("AccessDenied");
+    assertThat(out.has("unreported")).isFalse();
+    assertThat(TestCtx.lines(done.content().getFirst().text())).containsExactly("Deleted 2 of the 3 objects of "
+        + "acme-reports. 1 got a delete marker: its versions stay. 1 failed:",
+        "tmp/run-42/d.csv: AccessDenied (Access Denied)");
+  }
+
+  @Test
+  void theSessionOfADeleteNamesTheObjectsOrTheirCommonPrefix() throws Exception {
+    S3Settings s = S3Settings.of(aws(Env.DEV, true, "acme-*"));
+    List<String> many = new ArrayList<>();
+    for (int i = 0; i < 100; i++) {
+      many.add(String.format("tmp/run*42/file-%03d.csv", i));
+    }
+    SessionPolicies.Batch prefix = SessionPolicies.deleteMany(s, "acme-reports", many);
+    assertThat(JSON.readTree(prefix.policy()).at("/Statement/0/Resource").toString())
+        .as("IAM's * in the prefix as a literal").isEqualTo("[\"arn:aws:s3:::acme-reports/tmp/run${*}42/file-0*\"]");
+    assertThat(prefix.limitedTo()).isEqualTo("the objects of acme-reports whose keys start with tmp/run*42/file-0 "
+        + "(the 100 objects' ARNs don't fit STS's 2,048 characters)");
+    List<String> apart = new ArrayList<>();
+    for (int i = 0; i < 100; i++) {
+      apart.add((char) ('a' + i % 26) + "/" + "x".repeat(40) + i);
+    }
+    SessionPolicies.Batch bucket = SessionPolicies.deleteMany(s, "acme-reports", apart);
+    assertThat(JSON.readTree(bucket.policy()).at("/Statement/0/Resource").toString())
+        .isEqualTo("[\"arn:aws:s3:::acme-reports/*\"]");
+    assertThat(bucket.limitedTo()).startsWith("every object of acme-reports");
+    assertThat(SessionPolicies.deleteMany(s, "acme-reports", List.of("one.csv")).limitedTo())
+        .isEqualTo("the one object");
+    assertThat(SessionPolicies.commonPrefix(List.of("a😀x", "a😃y"))).as("never half a character").isEqualTo("a");
+    assertThat(SessionPolicies.deleteMany(S3Settings.of(aws(Env.DEV, false, "acme-*")), "acme-reports", many))
+        .isEqualTo(new SessionPolicies.Batch(null, null));
+
+    // The approval says so, and the same session is what the delete runs under.
+    on("POST", "acme-reports", null, r -> xml(200, "<DeleteResult " + NS + "></DeleteResult>"));
+    ConnectionConfig cfg = aws(Env.DEV, true, "acme-*");
+    String args = JSON.writeValueAsString(Map.of("bucket", "acme-reports", "keys", many));
+    ActionPreview p = connector.describeAction(call("s3_delete_objects", args), cfg);
+    assertThat(p.fields()).anySatisfy(f -> assertThat(f.value()).isEqualTo("s3:DeleteObject on " + prefix.limitedTo()));
+    ToolResult done = connector.execute(call("s3_delete_objects", args), cfg, secrets,
+        TestCtx.of().approved(p.payload()));
+    assertThat(policyOf(assumeRoles().getLast())).isEqualTo(prefix.policy());
+    assertThat(done.structuredContent().path("unreported")).as("S3 said nothing about them").hasSize(100);
+    assertThat(done.content().getFirst().text()).contains("S3 didn't report 100 keys");
+    ActionPreview keyOnly = connector.describeAction(call("s3_delete_objects", args), aws(Env.DEV, false, "acme-*"));
+    assertThat(keyOnly.warnings()).contains("AWS doesn't limit this change to these objects: the credentials' own "
+        + "permissions apply.");
+  }
+
+  @Test
+  void prepareLooksAtTheKeysAndTheBucketsVersioning() throws Exception {
+    on("GET", "acme-reports", null, r -> {
+      if (has(r, "versioning")) {
+        return xml(200, "<VersioningConfiguration " + NS + "><Status>Enabled</Status></VersioningConfiguration>");
+      }
+      return xml(200, "<ListBucketResult " + NS + "><Name>acme-reports</Name><EncodingType>url</EncodingType>"
+          + "<IsTruncated>false</IsTruncated><Contents><Key>t%2Fk2</Key><Size>20</Size></Contents><Contents><Key>"
+          + "t%2Fk2-other</Key><Size>5000</Size></Contents><Contents><Key>t%2Fk4</Key><Size>40</Size></Contents>"
+          + "<Contents><Key>t%2Fk7</Key><Size>70</Size></Contents></ListBucketResult>");
+    });
+    on("HEAD", "acme-reports", "t/k1", r -> new MockResponse.Builder().code(200).setHeader("Content-Length", "10")
+        .build());
+    on("HEAD", "acme-reports", "a.csv", r -> new MockResponse.Builder().code(200).setHeader("Content-Length", "1204")
+        .build());
+    ConnectionConfig cfg = aws(Env.DEV, false, "acme-*");
+
+    // A few keys: one HeadObject each.
+    PreparedAction few = connector.prepare(call("s3_delete_objects", "{\"bucket\": \"acme-reports\", \"keys\": "
+        + "[\"a.csv\", \"gone.csv\"]}"), cfg, secrets, TestCtx.of());
+    assertThat(few.outcome()).isEqualTo(PreparedAction.Outcome.APPROVAL);
+    Map<String, String> impact = new LinkedHashMap<>();
+    few.preview().impact().forEach(f -> impact.put(f.label(), f.value()));
+    assertThat(impact.get("Objects now")).isEqualTo("1 holds an object now, 1,204 bytes in all");
+    assertThat(impact.get("Versioning")).isEqualTo("On: each object gets a delete marker and its versions stay");
+    List<String> looks = new ArrayList<>();
+    sent(KEY_SECRET).forEach(x -> looks.add(x.getMethod() + " " + x.getTarget()));
+    assertThat(looks).containsExactly("GET /?versioning=", "HEAD /a.csv", "HEAD /gone.csv");
+
+    // Many keys: the first one, then one listing from it under their common prefix covers the rest.
+    s3.clear();
+    List<String> keys = List.of("t/k7", "t/k1", "t/k2", "t/k3", "t/k4", "t/k5", "t/k6", "t/k8");
+    PreparedAction many = connector.prepare(call("s3_delete_objects", JSON.writeValueAsString(Map.of("bucket",
+        "acme-reports", "keys", keys))), cfg, secrets, TestCtx.of());
+    impact.clear();
+    many.preview().impact().forEach(f -> impact.put(f.label(), f.value()));
+    assertThat(impact.get("Objects now")).as("another object under the prefix isn't counted")
+        .isEqualTo("4 hold objects now, 140 bytes in all");
+    looks.clear();
+    sent(KEY_SECRET).forEach(x -> looks.add(x.getMethod() + " " + x.getTarget().replaceAll("\\?.*", "?…")));
+    assertThat(looks).containsExactly("GET /?…", "HEAD /t/k1", "GET /?…");
+    RecordedRequest listing = s3.getLast();
+    assertThat(query(listing, "prefix")).isEqualTo("t/k");
+    assertThat(query(listing, "start-after")).isEqualTo("t/k1");
+    assertThat(many.preview().payload()).isEqualTo(connector.describeAction(call("s3_delete_objects",
+        JSON.writeValueAsString(Map.of("bucket", "acme-reports", "keys", keys))), cfg).payload());
+
+    // Without versioning the delete is permanent, and the approval says so; a look that fails says it isn't known.
+    on("GET", "acme-plain", null, r -> xml(200, "<VersioningConfiguration " + NS + "/>"));
+    PreparedAction plain = connector.prepare(call("s3_delete_objects", "{\"bucket\": \"acme-plain\", \"keys\": "
+        + "[\"x\"]}"), cfg, secrets, TestCtx.of());
+    assertThat(plain.preview().warnings()).contains("acme-plain keeps no versions: the objects are deleted "
+        + "permanently.");
+    on("GET", "acme-r2", null, r -> xml(501, "<Error><Code>NotImplemented</Code><Message>GetBucketVersioning not "
+        + "implemented</Message></Error>"));
+    on("HEAD", "acme-r2", "x", r -> new MockResponse.Builder().code(403).build());
+    PreparedAction unknown = connector.prepare(call("s3_delete_objects", "{\"bucket\": \"acme-r2\", \"keys\": "
+        + "[\"x\"]}"), cfg, secrets, TestCtx.of());
+    impact.clear();
+    unknown.preview().impact().forEach(f -> impact.put(f.label(), f.value()));
+    assertThat(impact.get("Objects now")).isEqualTo("Not known: GateRook couldn't look at the keys");
+    assertThat(unknown.preview().warnings()).anySatisfy(w -> assertThat(w).contains("isn't known: without "
+        + "versioning the objects are deleted permanently"));
+    assertThat(s3).extracting(RecordedRequest::getMethod).containsOnly("GET", "HEAD");
+  }
+
+  @Test
+  void keysOfADeleteAreCheckedLikeOneObjectsKey() {
+    ConnectionConfig cfg = aws(Env.DEV, false, "acme-*");
+    List<Object> bad = new ArrayList<>(List.of(List.of(), List.of("a.csv", "a.csv"), List.of("a/../b.csv"),
+        List.of("ok", "back\\slash"), List.of("tab\there"), List.of("x\uffff"), List.of(3), "a.csv"));
+    List<String> hundredOne = new ArrayList<>();
+    for (int i = 0; i <= 100; i++) {
+      hundredOne.add("k" + i);
+    }
+    bad.add(hundredOne);
+    for (Object keys : bad) {
+      Map<String, Object> args = new LinkedHashMap<>();
+      args.put("bucket", "acme-reports");
+      args.put("keys", keys);
+      Classification c = classify(cfg, "s3_delete_objects", JSON.writeValueAsString(args));
+      assertThat(c.kind()).as(String.valueOf(keys)).isEqualTo(Classification.Kind.DENY);
+      assertThat(c.ruleId()).as(String.valueOf(keys)).isEqualTo("dev.s3.bad-argument");
+    }
+    assertThat(classify(cfg, "s3_delete_objects", "{\"bucket\": \"payroll\", \"keys\": [\"a\"]}").ruleId())
+        .isEqualTo("dev.s3.bucket-not-allowed");
+    // A request larger than the endpoint takes (prod: 64 KB).
+    List<String> long100 = new ArrayList<>();
+    for (int i = 0; i < 100; i++) {
+      long100.add(i + "-" + "k".repeat(1000));
+    }
+    Classification big = connector.classify(call("s3_delete_objects", JSON.writeValueAsString(Map.of("bucket",
+        "acme-reports", "keys", long100))), aws(Env.PROD, false, "acme-*"), policy(Env.PROD));
+    assertThat(big.ruleId()).isEqualTo("prod.s3.too-large");
+    assertThat(classify(cfg, "s3_delete_objects", "{\"bucket\": \"acme-reports\", \"keys\": [\"in\u200bvisible\", "
+        + "\"ü\"]}").kind()).as("what s3_delete_object takes").isEqualTo(Classification.Kind.MUTATION);
+    assertThat(s3).isEmpty();
+  }
+
+  @Test
+  void aLostOrFailedAnswerToANewChangeIsUnknownAndNeverRetried() throws Exception {
+    ConnectionConfig cfg = aws(Env.DEV, false, "acme-*");
+    String delete = "{\"bucket\": \"acme-lost\", \"keys\": [\"a\", \"b\"]}";
+    on("POST", "acme-lost", null, r -> new MockResponse.Builder().onResponseStart(new SocketEffect.CloseSocket())
+        .build());
+    assertThatThrownBy(() -> connector.execute(call("s3_delete_objects", delete), cfg, secrets,
+        TestCtx.of().approved(connector.describeAction(call("s3_delete_objects", delete), cfg).payload())))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN);
+          assertThat(e.getMessage()).contains("List the keys with s3_list_objects before retrying");
+        });
+    assertThat(s3).hasSize(1);
+    Map<String, MockResponse> answers = new LinkedHashMap<>();
+    answers.put("acme-500", xml(500, "<Error><Code>InternalError</Code><Message>We encountered an internal error."
+        + "</Message></Error>"));
+    answers.put("acme-late", xml(200, "<Error><Code>InternalError</Code><Message>We encountered an internal error."
+        + "</Message></Error>"));
+    // Throttled after the 200 status: some keys may be gone already.
+    answers.put("acme-slow", xml(200, "<Error><Code>SlowDown</Code><Message>Please reduce your request rate."
+        + "</Message></Error>"));
+    answers.put("acme-garbled", new MockResponse.Builder().code(200).body("<DeleteResult><Deleted>").build());
+    for (Map.Entry<String, MockResponse> a : answers.entrySet()) {
+      on("POST", a.getKey(), null, r -> a.getValue());
+      String args = "{\"bucket\": \"" + a.getKey() + "\", \"keys\": [\"a\"]}";
+      JsonNode approved = connector.describeAction(call("s3_delete_objects", args), cfg).payload();
+      assertThatThrownBy(() -> connector.execute(call("s3_delete_objects", args), cfg, secrets,
+          TestCtx.of().approved(approved))).as(a.getKey()).isInstanceOfSatisfying(ConnectorException.class,
+              e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN));
+    }
+    // A refusal said with a 200 status, or by a provider without DeleteObjects, changed nothing.
+    on("POST", "acme-refused", null, r -> xml(200, "<Error><Code>MalformedXML</Code><Message>The XML you provided "
+        + "was not well-formed</Message></Error>"));
+    on("POST", "acme-without", null, r -> xml(501, "<Error><Code>NotImplemented</Code><Message>A header you provided "
+        + "implies functionality that is not implemented</Message></Error>"));
+    for (String bucket : List.of("acme-refused", "acme-without")) {
+      String args = "{\"bucket\": \"" + bucket + "\", \"keys\": [\"a\"]}";
+      JsonNode approved = connector.describeAction(call("s3_delete_objects", args), cfg).payload();
+      assertThatThrownBy(() -> connector.execute(call("s3_delete_objects", args), cfg, secrets,
+          TestCtx.of().approved(approved))).as(bucket).isInstanceOfSatisfying(ConnectorException.class,
+              e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT));
+    }
+    assertThatThrownBy(() -> {
+      String args = "{\"bucket\": \"acme-without\", \"keys\": [\"a\"]}";
+      connector.execute(call("s3_delete_objects", args), cfg, secrets, TestCtx.of().approved(
+          connector.describeAction(call("s3_delete_objects", args), cfg).payload()));
+    }).hasMessageContaining("doesn't implement DeleteObjects, so nothing changed")
+        .hasMessageContaining("one at a time with s3_delete_object");
+
+    on("PUT", "acme-lost", "a.csv", r -> new MockResponse.Builder().onResponseStart(new SocketEffect.CloseSocket())
+        .build());
+    on("PUT", "acme-500", "a.csv", r -> xml(503, "<Error><Code>InternalError</Code><Message>Please try again."
+        + "</Message></Error>"));
+    for (String bucket : List.of("acme-lost", "acme-500")) {
+      String tags = "{\"bucket\": \"" + bucket + "\", \"key\": \"a.csv\", \"tags\": {\"env\": \"test\"}}";
+      JsonNode approved = connector.describeAction(call("s3_put_object_tags", tags), cfg).payload();
+      s3.clear();
+      assertThatThrownBy(() -> connector.execute(call("s3_put_object_tags", tags), cfg, secrets,
+          TestCtx.of().approved(approved))).as(bucket).isInstanceOfSatisfying(ConnectorException.class, e -> {
+            assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN);
+            assertThat(e.getMessage()).contains("Check the tags with s3_get_object_tags before retrying");
+          });
+      assertThat(s3).as("never retried").hasSize(1);
+    }
+  }
+
+  @Test
+  void theNewToolsUseAnotherProvidersAddressingAndKey() throws Exception {
+    on("GET", "media", null, r -> xml(200, "<VersioningConfiguration><Status>Suspended</Status>"
+        + "</VersioningConfiguration>"));
+    on("POST", "media", null, r -> xml(200, "<DeleteResult><Deleted><Key>a.txt</Key></Deleted></DeleteResult>"));
+    ConnectionConfig cfg = custom("http://r2.mock.test:" + port, "auto", null, "media");
+    JsonNode settings = valid("s3_get_bucket", connector.execute(call("s3_get_bucket", "{\"bucket\": \"media\", "
+        + "\"sections\": [\"location\", \"versioning\"]}"), cfg, secrets, TestCtx.of())).structuredContent();
+    assertThat(settings.at("/versioning/status").asString()).isEqualTo("Suspended");
+    assertThat(settings.at("/location/state").asString()).as("a provider's answer of another shape")
+        .isEqualTo("not supported");
+    assertThat(sent(KEY_SECRET)).extracting(RecordedRequest::getTarget)
+        .containsExactly("/media?location=", "/media?versioning=");
+    String args = "{\"bucket\": \"media\", \"keys\": [\"a.txt\"]}";
+    PreparedAction prepared = connector.prepare(call("s3_delete_objects", args), cfg, secrets, TestCtx.of());
+    assertThat(prepared.preview().text()).startsWith("POST http://r2.mock.test:" + port + "/media?delete=\n");
+    assertThat(prepared.preview().impact()).anySatisfy(f -> assertThat(f.value())
+        .isEqualTo("The access key's own permissions on r2.mock.test:" + port));
+    assertThat(prepared.preview().warnings()).anySatisfy(w -> assertThat(w).contains("null version is deleted "
+        + "permanently"));
+    assertThat(prepared.preview().fields()).noneSatisfy(f -> assertThat(f.label()).isEqualTo("Session limited to"));
+    ToolResult done = connector.execute(call("s3_delete_objects", args), cfg, secrets,
+        TestCtx.of().approved(prepared.preview().payload()));
+    assertThat(done.content().getFirst().text()).isEqualTo("Deleted 1 object of media.");
+    assertThat(sent(KEY_SECRET).getLast().getHeaders().get("Authorization"))
+        .contains("Credential=r2-key-0123456789abcdef0123456789abcd/", "/auto/s3/aws4_request");
+    assertThat(sts).as("no STS for another provider").isEmpty();
+  }
+
+  @Test
+  void withoutABucketListTheNewRequestsCarryTheExpectedOwner() throws Exception {
+    on("GET", "acme-reports", null, r -> xml(200, "<VersioningConfiguration " + NS + "/>"));
+    on("POST", "acme-reports", null, r -> xml(200, "<DeleteResult " + NS + "><Deleted><Key>a</Key></Deleted>"
+        + "</DeleteResult>"));
+    ConnectionConfig cfg = aws(Env.DEV, false);
+    connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-reports\", \"sections\": [\"versioning\"]}"), cfg,
+        secrets, TestCtx.of());
+    String args = "{\"bucket\": \"acme-reports\", \"keys\": [\"a\"]}";
+    JsonNode approved = connector.prepare(call("s3_delete_objects", args), cfg, secrets, TestCtx.of()).preview()
+        .payload();
+    assertThat(connector.describeAction(call("s3_delete_objects", args), cfg).text())
+        .contains("x-amz-expected-bucket-owner: 412398765012");
+    connector.execute(call("s3_delete_objects", args), cfg, secrets, TestCtx.of().approved(approved));
+    assertThat(sent(KEY_SECRET)).allSatisfy(r -> assertThat(r.getHeaders().get("x-amz-expected-bucket-owner"))
+        .isEqualTo("412398765012"));
   }
 
   // ── Other providers ─────────────────────────────────────────────────────────────────────────────────────────

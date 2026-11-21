@@ -23,7 +23,8 @@ import tools.jackson.databind.node.ObjectNode;
  */
 final class CachePurge extends Change {
 
-  static final Set<String> ARGS = Set.of("connection", "zone", "files", "tags", "prefixes", "hosts", "everything");
+  static final Set<String> ARGS = Set.of("connection", "zone", "files", "tags", "prefixes", "hosts", "everything",
+      "note");
   /** Cloudflare takes up to 30 targets per request on every plan (more on Enterprise). */
   static final int MAX = 30;
   private static final java.util.regex.Pattern HOST = java.util.regex.Pattern.compile(
@@ -42,6 +43,7 @@ final class CachePurge extends Change {
   static CachePurge parse(ObjectNode args, CloudflareSettings s, String connection, JsonNode metadata)
       throws Refusal {
     Args.only(args, CloudflareTools.CACHE_PURGE, ARGS);
+    Args.note(args);
     Zones.Ref ref = Zones.Ref.parse(Args.string(args, "zone", 253));
     Zones.allowed(ref, s, connection, metadata);
     List<String> kinds = new ArrayList<>();

@@ -13,12 +13,12 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Firestore's REST API v1: {@code POST https://firestore.googleapis.com/v1/<name>:<method>} with
- * {@code listCollectionIds}, {@code batchGet}, {@code runQuery} and {@code commit}, and for the form's suggestions
- * {@code GET} of the project's databases; nothing else. {@code <name>} is the connection's database or one of its
- * document paths, each ID checked and percent-encoded ({@link FirestorePath}). A development build's test endpoint
- * {@code gcp.firestore} replaces the base, with the test credentials that go with it; a token goes only where
- * {@code CloudCredentials.sendsGoogleTokensTo} allows. The streaming answers of {@code runQuery} and {@code batchGet},
- * a JSON array, are read one element at a time within a cap.
+ * {@code listCollectionIds}, {@code batchGet}, {@code runQuery}, {@code runAggregationQuery} and {@code commit}, and
+ * for the form's suggestions {@code GET} of the project's databases; nothing else. {@code <name>} is the connection's
+ * database or one of its document paths, each ID checked and percent-encoded ({@link FirestorePath}). A development
+ * build's test endpoint {@code gcp.firestore} replaces the base, with the test credentials that go with it; a token
+ * goes only where {@code CloudCredentials.sendsGoogleTokensTo} allows. The streaming answers of {@code runQuery},
+ * {@code runAggregationQuery} and {@code batchGet}, a JSON array, are read one element at a time within a cap.
  */
 final class FirestoreApi {
 
@@ -95,6 +95,30 @@ final class FirestoreApi {
         }
       }
       return a.json(GoogleHttp.MAX_BODY);
+    }
+  }
+
+  /**
+   * One approved commit of a batch, as {@link #post(GoogleHttp.Caller, URI, byte[], boolean)} for a change and never
+   * retried; a refusal names the write it is about as far as Firestore's message names its document
+   * ({@link #batchError}).
+   *
+   * @param names     the documents' full names, in the order of the writes
+   * @param described each write for a message, such as {@code the update of users/bob}, in the same order
+   */
+  JsonNode commit(GoogleHttp.Caller c, URI uri, byte[] body, List<String> names, List<String> described)
+      throws ConnectorException {
+    Map<String, List<String>> headers = headers(c, uri);
+    try (GoogleHttp.Answer a = http.send(c.ctx(), "POST", uri, headers, body, WHAT, true)) {
+      if (!a.ok()) {
+        throw batchError(a.status, a.error(), c, names, described);
+      }
+      // Committed: an answer cut short now changes nothing about that.
+      try {
+        return a.json(GoogleHttp.MAX_BODY);
+      } catch (ConnectorException e) {
+        return null;
+      }
     }
   }
 
@@ -180,11 +204,77 @@ final class FirestoreApi {
     }
   }
 
+  /** The {@code error} of an error answer, an object or the first element of a list; {@code null} when it has none. */
+  private static JsonNode errorOf(JsonNode tree) {
+    JsonNode body = tree == null ? null : tree.isArray() ? tree.path(0) : tree;
+    return body == null ? null : body.path("error");
+  }
+
+  /** What Firestore said, to go on inside a sentence: its message, else its status, else that it gave no reason. */
+  private static String said(JsonNode error) {
+    String message = error == null ? "" : GoogleHttp.excerpt(error.path("message").asString(""));
+    String code = error == null ? "" : error.path("status").asString("");
+    return message.isBlank() ? (code.isBlank() ? "no reason given" : code) : GoogleHttp.sentence(message);
+  }
+
+  /**
+   * What a refusal of a batch's commit means. Firestore applies all of a commit's writes or none, so a refusal leaves
+   * every document as it was; it is about the write whose document Firestore's message names ({@link #named}), as
+   * far as it names one. A failure of the service leaves the outcome unknown, as for one write.
+   */
+  static ConnectorException batchError(int status, JsonNode tree, GoogleHttp.Caller c, List<String> names,
+      List<String> described) {
+    ConnectorException e = error(status, tree, c, true);
+    if (e.kind() == ConnectorException.Kind.OUTCOME_UNKNOWN) {
+      return ConnectorException.outcomeUnknown("Firestore failed with " + status + " during the batch, so whether "
+          + "its writes ran is not known: Firestore applies all of them or none. Check the documents before "
+          + "retrying.", null);
+    }
+    JsonNode error = errorOf(tree);
+    String code = error == null ? "" : error.path("status").asString("");
+    int i = named(error == null ? "" : error.path("message").asString(""), names);
+    String where = i < 0 ? "" : " at writes[" + i + "], " + described.get(i);
+    String none = " No write of the batch was applied.";
+    if (status == 404) {
+      return ConnectorException.resourceError("Firestore refused the batch" + where + ": " + (i < 0
+          ? "a document it updates or deletes doesn't exist (" + said(error) + ")" : "the document doesn't exist")
+          + "." + none, null);
+    }
+    if (status == 409 && code.equals("ALREADY_EXISTS")) {
+      return ConnectorException.resourceError("Firestore refused the batch" + where + ": " + (i < 0
+          ? "a document it creates already exists (" + said(error) + ")" : "the document already exists") + "."
+          + none, null);
+    }
+    return new ConnectorException(e.kind(), (i < 0 ? "" : "Firestore refused the batch" + where + ". ")
+        + e.getMessage() + none, null);
+  }
+
+  /**
+   * The index of the write whose document {@code message} names, or -1: of the full names that occur in it whole,
+   * not followed by a further segment, the longest, so that {@code users/alice} is not taken for
+   * {@code users/alice2}.
+   */
+  static int named(String message, List<String> names) {
+    int best = -1;
+    for (int i = 0; i < names.size(); i++) {
+      String n = names.get(i);
+      if (best >= 0 && n.length() <= names.get(best).length()) {
+        continue;
+      }
+      for (int at = message.indexOf(n); at >= 0; at = message.indexOf(n, at + 1)) {
+        int end = at + n.length();
+        if (end == message.length() || message.charAt(end) != '/') {
+          best = i;
+          break;
+        }
+      }
+    }
+    return best;
+  }
+
   /** What a refusal of Firestore means, and what to do about it. */
   static ConnectorException error(int status, JsonNode tree, GoogleHttp.Caller c, boolean change) {
-    JsonNode body = tree == null ? null : tree.isArray() ? tree.path(0) : tree;
-    JsonNode error = body == null ? null : body.path("error");
-    String message = error == null ? "" : GoogleHttp.excerpt(error.path("message").asString(""));
+    JsonNode error = errorOf(tree);
     String code = error == null ? "" : error.path("status").asString("");
     String reason = "";
     String consumer = "";
@@ -196,7 +286,7 @@ final class FirestoreApi {
         }
       }
     }
-    String said = message.isBlank() ? (code.isBlank() ? "no reason given" : code) : GoogleHttp.sentence(message);
+    String said = said(error);
     String identity = c.spec().identity();
     if (status == 403 && (reason.equals("SERVICE_DISABLED") || reason.equals("API_DISABLED"))) {
       String project = consumer.startsWith("projects/") ? consumer.substring("projects/".length())

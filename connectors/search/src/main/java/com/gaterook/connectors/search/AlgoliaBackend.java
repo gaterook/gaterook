@@ -26,15 +26,36 @@ import tools.jackson.dataformat.toml.TomlMapper;
 /**
  * Algolia's Search REST API v1 (docs/search-engines.md): indices, their settings, search with {@code filters} GateRook
  * writes from the filter tree, records by objectID, and batches of record writes and deletes, which Algolia applies as
- * tasks: GateRook waits a few seconds for each. Reads go to {@code <APP>-dsn.algolia.net}, writes to
- * {@code <APP>.algolia.net}: fixed hosts of the application, never one a person or an agent types. The key goes in
- * {@code X-Algolia-API-Key}; a Search API key is the engine's own boundary, and Test connection reads the key's own
- * ACL to say so.
+ * tasks: GateRook waits a few seconds for each. An index comes into being with its first settings or records, so
+ * GateRook creates one by writing its settings; it deletes one that isn't a replica, and changes settings by the keys
+ * of an allowlist ({@link #SETTINGS}), never {@code replicas}, which makes indices. Reads go to
+ * {@code <APP>-dsn.algolia.net}, writes to {@code <APP>.algolia.net}: fixed hosts of the application, never one a
+ * person or an agent types. The key goes in {@code X-Algolia-API-Key}; a Search API key is the engine's own boundary,
+ * and Test connection reads the key's own ACL to say so.
  */
 final class AlgoliaBackend extends SearchBackend {
 
   static final String TYPE = "algolia";
   static final String API_KEY = "/apiKey";
+  /**
+   * The settings search_update_settings changes: Algolia's index settings but replicas (which creates indices) and the
+   * AI features that bill or train on queries (mode, semanticSearch, enablePersonalization, enableReRanking,
+   * reRankingApplyFilter).
+   */
+  static final Set<String> SETTINGS = Set.of("advancedSyntax", "advancedSyntaxFeatures",
+      "allowCompressionOfIntegerArray", "allowTyposOnNumericTokens", "alternativesAsExact",
+      "attributeCriteriaComputedBy", "attributeCriteriaComputedByMinProximity", "attributeForDistinct",
+      "attributesForFaceting", "attributesToHighlight", "attributesToRetrieve", "attributesToSnippet",
+      "attributesToTransliterate", "camelCaseAttributes", "customNormalization", "customRanking",
+      "decompoundedAttributes", "decompoundQuery", "disableExactOnAttributes", "disablePrefixOnAttributes",
+      "disableTypoToleranceOnAttributes", "disableTypoToleranceOnWords", "distinct", "enableRules",
+      "exactOnSingleWordQuery", "highlightPostTag", "highlightPreTag", "hitsPerPage", "ignorePlurals",
+      "indexLanguages", "keepDiacriticsOnCharacters", "maxFacetHits", "maxValuesPerFacet", "minProximity",
+      "minWordSizefor1Typo", "minWordSizefor2Typos", "numericAttributesForFiltering", "optionalWords",
+      "paginationLimitedTo", "queryLanguages", "queryType", "ranking", "relevancyStrictness", "removeStopWords",
+      "removeWordsIfNoResults", "renderingContent", "replaceSynonymsInHighlight", "responseFields",
+      "restrictHighlightAndSnippetArrays", "searchableAttributes", "separatorsToIndex", "snippetEllipsisText",
+      "sortFacetValuesBy", "typoTolerance", "unretrievableAttributes", "userData");
   private static final Pattern APP = Pattern.compile("[A-Za-z0-9]{6,32}");
   /** An index name: Algolia takes almost anything; GateRook refuses control characters, / and *. */
   private static final Pattern NAME = Pattern.compile("[^\\x00-\\x1f\\x7f/*]{1,256}");
@@ -74,8 +95,8 @@ final class AlgoliaBackend extends SearchBackend {
 
   @Override
   String description() {
-    return "Indices and records of Algolia: search with filters and facets, records by objectID. Record writes and "
-        + "deletes wait for approval.";
+    return "Indices and records of Algolia: search with filters and facets, records by objectID. Writes and deletes "
+        + "of records, indices and settings wait for approval.";
   }
 
   @Override
@@ -479,10 +500,171 @@ final class AlgoliaBackend extends SearchBackend {
     return new Documents(docs, missing);
   }
 
+  // ── Indices and settings ────────────────────────────────────────────────────────────────────────────────────
+
+  @Override
+  String defaultPrimaryKey() {
+    return "objectID";
+  }
+
+  @Override
+  String createProblem(String primaryKey, List<IndexFields.Field> fields) {
+    if (!primaryKey.equals("objectID")) {
+      return "Algolia's records carry their id in objectID: leave primaryKey out.";
+    }
+    for (IndexFields.Field f : fields) {
+      if (f.sort()) {
+        return "Algolia sorts by replica indices, not by a field of the index: leave sort out of " + f.name() + ".";
+      }
+      if (f.type().equals("date")) {
+        return "Algolia has no date type: store " + f.name() + " as a number (seconds since 1970) and give it type "
+            + "integer.";
+      }
+    }
+    return null;
+  }
+
+  @Override
+  String createNote() {
+    return "Algolia has no call that makes an empty index: an index comes into being with its first settings, so "
+        + "GateRook writes its searchable attributes and attributes for faceting.";
+  }
+
+  private ServiceHttp.Request settingsRequest(ConnectionConfig cfg, String index) throws ConnectorException {
+    return ServiceHttp.Request.get(endpoint(cfg).uri(index(index) + "/settings", "getVersion", "2"), null,
+        "Algolia's settings of " + index);
+  }
+
+  @Override
+  boolean exists(Call c, String index) throws ConnectorException {
+    ServiceHttp.Request r = settingsRequest(c.cfg(), index);
+    ServiceHttp.Response response = send(c, r, MAX_READ);
+    if (response.status() == 404) {
+      return false;
+    }
+    if (!response.ok()) {
+      throw failure(c.cfg(), r, response);
+    }
+    return true;
+  }
+
+  /**
+   * What an index to delete holds: its records (a query that returns none), and, from its settings, whether it is a
+   * replica — which Algolia deletes only once it's unlinked from its primary — or has replicas, which then stand alone.
+   */
+  @Override
+  Dropping dropping(Call c, String index) throws ConnectorException {
+    List<String> warnings = new ArrayList<>();
+    String refusal = null;
+    ServiceHttp.Request r = settingsRequest(c.cfg(), index);
+    ServiceHttp.Response response = send(c, r, MAX_READ);
+    if (response.status() == 404) {
+      throw missing(c.cfg(), index);
+    }
+    if (response.ok()) {
+      JsonNode s = ServiceHttp.json(response, r.what());
+      if (s.path("primary").isString()) {
+        refusal = index + " is a replica of " + s.get("primary").asString() + ": Algolia deletes a replica only once "
+            + "it's taken out of the replicas of " + s.get("primary").asString() + ", which GateRook doesn't change. "
+            + "Do that in Algolia first.";
+      }
+      if (s.path("replicas").isArray() && !s.get("replicas").isEmpty()) {
+        warnings.add("The replicas of " + index + " (" + shorten(s.get("replicas").toString(), 200) + ") stay: "
+            + "Algolia makes them indices of their own.");
+      }
+    } else {
+      warnings.add("GateRook couldn't read the settings of " + index + " (" + response.status() + "), so it didn't "
+          + "check its replicas.");
+    }
+    Long documents = null;
+    try {
+      ObjectNode body = F.objectNode().put("query", "").put("hitsPerPage", 0);
+      JsonNode answer = json(c, ServiceHttp.Request.json("POST", endpoint(c.cfg()).uri(index(index) + "/query"), null,
+          body, "Algolia's count of " + index, false), 1 << 20);
+      documents = answer.path("nbHits").isNumber() ? answer.get("nbHits").asLong() : null;
+    } catch (ConnectorException e) {
+      warnings.add("GateRook couldn't count the records of " + index + ": " + e.getMessage());
+    }
+    return new Dropping(documents, warnings, refusal, F.objectNode());
+  }
+
+  @Override
+  String settingsProblem(JsonNode settings) {
+    for (String key : settings.propertyNames()) {
+      if (key.equals("replicas")) {
+        return "replicas makes Algolia create and link indices, which GateRook doesn't do: create a replica in "
+            + "Algolia.";
+      }
+      if (!SETTINGS.contains(key)) {
+        return "Algolia's setting " + shorten(key, 60) + " isn't one GateRook changes: it changes "
+            + String.join(", ", new java.util.TreeSet<>(SETTINGS)) + ".";
+      }
+    }
+    return null;
+  }
+
+  @Override
+  JsonNode currentSettings(Call c, String index) throws ConnectorException {
+    ServiceHttp.Request r = settingsRequest(c.cfg(), index);
+    ServiceHttp.Response response = send(c, r, MAX_READ);
+    if (response.status() == 404) {
+      // Writing the settings of a missing index would create it: a change of settings changes an index only.
+      throw ConnectorException.badInput(index + " doesn't exist on " + c.cfg().name() + ": " + SearchTools.CREATE
+          + " creates it.");
+    }
+    if (!response.ok()) {
+      throw failure(c.cfg(), r, response);
+    }
+    return ServiceHttp.json(response, r.what());
+  }
+
+  /** Each key before and after: Algolia replaces a setting whole. */
+  @Override
+  List<String> settingsDiff(Change change, JsonNode current) {
+    return keyDiff(current, settingsOf(change), false);
+  }
+
+  /** The settings that make a new index: its searchable attributes and attributes for faceting, from its fields. */
+  private static ObjectNode newSettings(Change change) throws ConnectorException {
+    ObjectNode body = F.objectNode();
+    ArrayNode searchable = body.putArray("searchableAttributes");
+    ArrayNode faceting = body.putArray("attributesForFaceting");
+    for (IndexFields.Field f : fieldsOf(change.spec().get("fields"))) {
+      if (f.search()) {
+        searchable.add(f.name());
+      }
+      boolean number = f.type().equals("integer") || f.type().equals("number");
+      if (f.facet()) {
+        faceting.add(f.name());
+      } else if (f.filter() && !number) {
+        // Algolia filters text and booleans as facets, numbers with comparisons of their own.
+        faceting.add("filterOnly(" + f.name() + ")");
+      }
+    }
+    return body;
+  }
+
   // ── Changes ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Override
   ServiceHttp.Request request(ConnectionConfig cfg, Change change) throws ConnectorException {
+    switch (change.op()) {
+      case Change.CREATE -> {
+        return ServiceHttp.Request.json("PUT", writes(cfg).uri(index(change.target()) + "/settings"), null,
+            newSettings(change), "Algolia's settings of the new index " + change.target(), true);
+      }
+      case Change.DROP -> {
+        return new ServiceHttp.Request("DELETE", writes(cfg).uri(index(change.target())), null, null,
+            "Algolia's deletion of index " + change.target(), true);
+      }
+      case Change.SETTINGS -> {
+        return ServiceHttp.Request.json("PUT", writes(cfg).uri(index(change.target()) + "/settings"), null,
+            settingsOf(change), "Algolia's settings of " + change.target(), true);
+      }
+      default -> {
+        // Records, below.
+      }
+    }
     ObjectNode body = F.objectNode();
     ArrayNode requests = body.putArray("requests");
     if ("delete".equals(change.op())) {
@@ -504,7 +686,13 @@ final class AlgoliaBackend extends SearchBackend {
   @Override
   ObjectNode changed(Call c, Change change, ServiceHttp.Response r) throws ConnectorException {
     JsonNode answer = ServiceHttp.json(r, "Algolia's answer");
-    ObjectNode out = F.objectNode().put("delete".equals(change.op()) ? "deleted" : "indexed", change.count());
+    ObjectNode out = F.objectNode();
+    switch (change.op()) {
+      case Change.CREATE -> out.put("created", true);
+      case Change.DROP -> out.put("deleted", true);
+      case Change.SETTINGS -> settingsOf(change).propertyNames().forEach(out.putArray("updated")::add);
+      default -> out.put("delete".equals(change.op()) ? "deleted" : "indexed", change.count());
+    }
     long task = answer.path("taskID").asLong(-1);
     out.put("task", task);
     if (task < 0) {
@@ -519,6 +707,10 @@ final class AlgoliaBackend extends SearchBackend {
           + task), null, "Algolia's task " + task);
       ServiceHttp.Response p = send(c, writes(c.cfg()), poll, 64 * 1024);
       if (!p.ok()) {
+        if (p.status() == 404 && Change.DROP.equals(change.op())) {
+          out.put("note", "Algolia accepted the deletion as task " + task + ", whose status isn't readable once the "
+              + "index is gone: " + SearchTools.LIST + " shows whether it is.");
+        }
         break;
       }
       status = ServiceHttp.json(p, poll.what()).path("status").asString(status);

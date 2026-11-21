@@ -18,9 +18,10 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * Typesense's REST API (docs/search-engines.md), Typesense Cloud's too: collections and their schemas, searches through
  * {@code /multi_search} (a read, so vectors fit in its body) with a {@code filter_by} GateRook writes from the filter
- * tree, documents fetched by id, JSONL imports ({@code upsert} replaces, {@code emplace} merges) and deletes by id. The
- * key goes in {@code X-TYPESENSE-API-KEY}; a key with documents:search and documents:get only is the engine's own
- * boundary.
+ * tree, documents fetched by id, JSONL imports ({@code upsert} replaces, {@code emplace} merges) and deletes by id, and
+ * collections created with their fields, deleted, and changed by fields added or dropped ({@code PATCH}, which
+ * Typesense applies before it answers). The key goes in {@code X-TYPESENSE-API-KEY}; a key with documents:search and
+ * documents:get only is the engine's own boundary.
  */
 final class TypesenseBackend extends SearchBackend {
 
@@ -48,7 +49,7 @@ final class TypesenseBackend extends SearchBackend {
   @Override
   String description() {
     return "Collections and documents of Typesense and Typesense Cloud: typo-tolerant search with filters, facets "
-        + "and sorting. Document writes and deletes wait for approval.";
+        + "and sorting. Writes and deletes of documents, collections and fields wait for approval.";
   }
 
   @Override
@@ -430,10 +431,246 @@ final class TypesenseBackend extends SearchBackend {
     return new Documents(docs, missing);
   }
 
+  // ── Collections and fields ──────────────────────────────────────────────────────────────────────────────────
+
+  @Override
+  String createProblem(String primaryKey, List<IndexFields.Field> fields) {
+    if (!primaryKey.equals("id")) {
+      return "Typesense keeps each document's id in id: leave primaryKey out.";
+    }
+    if (fields.isEmpty()) {
+      return "Typesense needs the collection's fields: name each with its type, such as {\"name\": \"title\", "
+          + "\"type\": \"string\"}.";
+    }
+    for (IndexFields.Field f : fields) {
+      String problem = fieldProblem(f);
+      if (problem != null) {
+        return problem;
+      }
+    }
+    return null;
+  }
+
+  private static String fieldProblem(IndexFields.Field f) {
+    return f.type().equals("date") ? "Typesense has no date type: store " + f.name() + " as an integer (seconds since "
+        + "1970) and give it type integer." : null;
+  }
+
+  /**
+   * A field as Typesense declares it. Typesense searches every string field it is asked to and filters every field it
+   * indexes, so search and filter need nothing more; facet, sort and optional are sent when asked for.
+   */
+  private static ObjectNode typesenseField(IndexFields.Field f) {
+    ObjectNode o = F.objectNode().put("name", f.name()).put("type", switch (f.type()) {
+      case "integer" -> "int64";
+      case "number" -> "float";
+      case "boolean" -> "bool";
+      default -> f.type();
+    });
+    if (f.facet()) {
+      o.put("facet", true);
+    }
+    if (f.sort()) {
+      o.put("sort", true);
+    }
+    if (f.optional()) {
+      o.put("optional", true);
+    }
+    return o;
+  }
+
+  /** {@code year: int64, faceted, sorted}, of a field as Typesense declares or describes it. */
+  private static String describeField(JsonNode f) {
+    StringBuilder out = new StringBuilder(f.path("name").asString("")).append(": ").append(f.path("type").asString(""));
+    for (String flag : List.of("facet", "sort", "optional")) {
+      if (f.path(flag).asBoolean(false)) {
+        out.append(", ").append(flag.equals("facet") ? "faceted" : flag.equals("sort") ? "sorted" : "optional");
+      }
+    }
+    return out.toString();
+  }
+
+  private ServiceHttp.Request schemaRequest(ConnectionConfig cfg, String name) throws ConnectorException {
+    return ServiceHttp.Request.get(endpoint(cfg).uri(collection(name)), null, "Typesense's schema of " + name);
+  }
+
+  @Override
+  boolean exists(Call c, String index) throws ConnectorException {
+    ServiceHttp.Request r = schemaRequest(c.cfg(), index);
+    ServiceHttp.Response response = send(c, r, MAX_READ);
+    if (response.status() == 404) {
+      return false;
+    }
+    if (!response.ok()) {
+      throw failure(c.cfg(), r, response);
+    }
+    return true;
+  }
+
+  @Override
+  Dropping dropping(Call c, String index) throws ConnectorException {
+    ServiceHttp.Request r = schemaRequest(c.cfg(), index);
+    ServiceHttp.Response response = send(c, r, MAX_READ);
+    if (response.status() == 404) {
+      throw missing(c.cfg(), index);
+    }
+    if (!response.ok()) {
+      throw failure(c.cfg(), r, response);
+    }
+    JsonNode n = ServiceHttp.json(response, r.what()).path("num_documents");
+    return new Dropping(n.isNumber() ? n.asLong() : null, List.of(), null, F.objectNode());
+  }
+
+  /** {@code {"fields": [...]}} only: fields to add, in search_create_index's words, and fields to drop by name. */
+  @Override
+  String settingsProblem(JsonNode settings) {
+    if (settings.size() != 1 || !settings.has("fields")) {
+      return "Typesense changes a collection by its fields: settings is {\"fields\": [...]}, each a field to add as "
+          + SearchTools.CREATE + " takes it, or {\"name\": \"…\", \"drop\": true}.";
+    }
+    JsonNode list = settings.get("fields");
+    if (!list.isArray() || list.isEmpty() || list.size() > IndexFields.MAX) {
+      return "fields is a list of 1 to " + IndexFields.MAX + " fields to add or drop.";
+    }
+    java.util.Set<String> added = new java.util.HashSet<>();
+    java.util.Set<String> dropped = new java.util.HashSet<>();
+    for (JsonNode f : list) {
+      if (f.isObject() && f.has("drop")) {
+        String name = f.path("name").asString("");
+        if (f.size() != 2 || !f.path("drop").isBoolean() || !f.get("drop").asBoolean()
+            || !FIELD.matcher(name).matches()) {
+          return "A field to drop is {\"name\": \"…\", \"drop\": true}.";
+        }
+        if (!dropped.add(name)) {
+          return "The field " + name + " is dropped twice.";
+        }
+        continue;
+      }
+      try {
+        IndexFields.Field field = IndexFields.field(f, FIELD, fieldRule());
+        String problem = fieldProblem(field);
+        if (problem != null) {
+          return problem;
+        }
+        if (!added.add(field.name())) {
+          return "The field " + field.name() + " is added twice.";
+        }
+      } catch (Args.Refused r) {
+        return r.getMessage();
+      }
+    }
+    return null;
+  }
+
+  @Override
+  JsonNode currentSettings(Call c, String index) throws ConnectorException {
+    ServiceHttp.Request r = schemaRequest(c.cfg(), index);
+    ServiceHttp.Response response = send(c, r, MAX_READ);
+    if (response.status() == 404) {
+      throw ConnectorException.badInput(index + " doesn't exist on " + c.cfg().name() + ": " + SearchTools.CREATE
+          + " creates it.");
+    }
+    if (!response.ok()) {
+      throw failure(c.cfg(), r, response);
+    }
+    return ServiceHttp.json(response, r.what());
+  }
+
+  /** The fields to drop and to add, in that order, as Typesense takes a change of one field: dropped, then added. */
+  private record FieldChange(List<String> drops, List<IndexFields.Field> adds) {}
+
+  private static FieldChange fieldChange(Change change) throws ConnectorException {
+    List<String> drops = new ArrayList<>();
+    List<JsonNode> adds = new ArrayList<>();
+    for (JsonNode f : settingsOf(change).path("fields")) {
+      if (f.has("drop")) {
+        drops.add(f.path("name").asString(""));
+      } else {
+        adds.add(f);
+      }
+    }
+    return new FieldChange(drops, adds.isEmpty() ? List.of() : fieldsOf(F.arrayNode().addAll(adds)));
+  }
+
+  /** Each field dropped, added, or dropped and added again (changed); a field must exist to drop and be new to add. */
+  @Override
+  List<String> settingsDiff(Change change, JsonNode current) throws ConnectorException {
+    java.util.Map<String, JsonNode> existing = new java.util.LinkedHashMap<>();
+    current.path("fields").forEach(f -> existing.put(f.path("name").asString(""), f));
+    FieldChange fc = fieldChange(change);
+    List<String> out = new ArrayList<>();
+    for (String name : fc.drops()) {
+      if (!existing.containsKey(name)) {
+        throw ConnectorException.badInput(change.target() + " has no field " + name + " to drop.");
+      }
+    }
+    for (IndexFields.Field f : fc.adds()) {
+      if (existing.containsKey(f.name()) && !fc.drops().contains(f.name())) {
+        throw ConnectorException.badInput(change.target() + " already has a field " + f.name() + ": drop it in the "
+            + "same change to change it.");
+      }
+    }
+    List<String> added = fc.adds().stream().map(IndexFields.Field::name).toList();
+    for (String name : fc.drops()) {
+      if (!added.contains(name)) {
+        out.add("- " + describeField(existing.get(name)));
+      }
+    }
+    for (IndexFields.Field f : fc.adds()) {
+      String now = describeField(typesenseField(f));
+      out.add(fc.drops().contains(f.name()) ? "~ " + describeField(existing.get(f.name())) + " → " + now
+          : "+ " + now);
+    }
+    return out;
+  }
+
+  @Override
+  String settingsNoun() {
+    return "field";
+  }
+
+  @Override
+  String settingsUndo() {
+    return "Drop a field added, or add a dropped one again: Typesense keeps a dropped field's values in the documents "
+        + "on disk and indexes them again";
+  }
+
+  @Override
+  void forgetIndex(ConnectionConfig cfg, String index) {
+    schemas.remove(cfg.id() + "|" + cfg.version() + "|" + index);
+  }
+
   // ── Changes ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Override
   ServiceHttp.Request request(ConnectionConfig cfg, Change change) throws ConnectorException {
+    switch (change.op()) {
+      case Change.CREATE -> {
+        ObjectNode body = F.objectNode().put("name", change.target());
+        ArrayNode fields = body.putArray("fields");
+        for (IndexFields.Field f : fieldsOf(change.spec().get("fields"))) {
+          fields.add(typesenseField(f));
+        }
+        return ServiceHttp.Request.json("POST", endpoint(cfg).uri("/collections"), null, body, "Typesense's creation "
+            + "of collection " + change.target(), true);
+      }
+      case Change.DROP -> {
+        return new ServiceHttp.Request("DELETE", endpoint(cfg).uri(collection(change.target())), null, null,
+            "Typesense's deletion of collection " + change.target(), true);
+      }
+      case Change.SETTINGS -> {
+        FieldChange fc = fieldChange(change);
+        ObjectNode body = F.objectNode();
+        ArrayNode fields = body.putArray("fields");
+        fc.drops().forEach(name -> fields.addObject().put("name", name).put("drop", true));
+        fc.adds().forEach(f -> fields.add(typesenseField(f)));
+        return ServiceHttp.Request.json("PATCH", endpoint(cfg).uri(collection(change.target())), null, body,
+            "Typesense's change of the fields of " + change.target(), true);
+      }
+      default -> {
+        // Documents, below.
+      }
+    }
     if ("delete".equals(change.op())) {
       List<JsonNode> ids = new ArrayList<>();
       change.ids().forEach(ids::add);
@@ -459,6 +696,39 @@ final class TypesenseBackend extends SearchBackend {
   @Override
   ObjectNode changed(Call c, Change change, ServiceHttp.Response r) throws ConnectorException {
     ObjectNode out = F.objectNode();
+    switch (change.op()) {
+      case Change.CREATE -> {
+        // 201 with the new collection's schema.
+        JsonNode schema = ServiceHttp.json(r, "Typesense's answer");
+        return out.put("created", true).put("fields", schema.path("fields").size()).put("applied", true);
+      }
+      case Change.DROP -> {
+        // 200 with the schema of the collection that was dropped.
+        JsonNode schema = ServiceHttp.json(r, "Typesense's answer");
+        out.put("deleted", true);
+        if (schema.path("num_documents").isNumber()) {
+          out.set("documents", schema.get("num_documents"));
+        }
+        return out.put("applied", true);
+      }
+      case Change.SETTINGS -> {
+        // Typesense alters the schema before it answers.
+        FieldChange fc = fieldChange(change);
+        out.putArray("updated").add("fields");
+        if (!fc.drops().isEmpty()) {
+          ArrayNode dropped = out.putArray("dropped");
+          fc.drops().forEach(dropped::add);
+        }
+        if (!fc.adds().isEmpty()) {
+          ArrayNode added = out.putArray("added");
+          fc.adds().forEach(f -> added.add(f.name()));
+        }
+        return out.put("applied", true);
+      }
+      default -> {
+        // Documents, below.
+      }
+    }
     if ("delete".equals(change.op())) {
       JsonNode answer = ServiceHttp.json(r, "Typesense's answer");
       out.put("deleted", answer.path("num_deleted").asInt(0));

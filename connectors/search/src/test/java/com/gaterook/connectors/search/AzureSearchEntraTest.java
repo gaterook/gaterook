@@ -298,6 +298,14 @@ class AzureSearchEntraTest {
     assertThat(AzureSearchBackend.roleNeeded(definition)).contains("Reader or Search Service Contributor");
     assertThat(AzureSearchBackend.roleNeeded(lookup)).contains("needs Search Index Data Reader");
     assertThat(AzureSearchBackend.roleNeeded(batch)).contains("needs Search Index Data Contributor");
+    // A change of an index itself, even one called docs, needs the service role.
+    ServiceHttp.Request create = ServiceHttp.Request.json("POST", URI.create(base + "/indexes?api-version=x"), null,
+        FakeServer.JSON.createObjectNode(), "c", true);
+    ServiceHttp.Request drop = new ServiceHttp.Request("DELETE", URI.create(base + "/indexes/docs?api-version=x"),
+        null, null, "d", true);
+    assertThat(AzureSearchBackend.roleNeeded(create)).isEqualTo("Creating, changing and deleting indexes needs "
+        + "Search Service Contributor on the search service.");
+    assertThat(AzureSearchBackend.roleNeeded(drop)).contains("needs Search Service Contributor");
   }
 
   // ── Sign-ins that wait for the person ───────────────────────────────────────────────────────────────────────

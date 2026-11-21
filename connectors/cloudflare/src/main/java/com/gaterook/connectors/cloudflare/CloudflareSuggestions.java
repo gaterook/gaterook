@@ -123,8 +123,8 @@ final class CloudflareSuggestions {
     String account = configured != null ? configured : accounts.size() == 1 ? accounts.getFirst().id() : null;
     Account known = accounts.stream().filter(a -> a.id().equals(account)).findFirst().orElse(null);
     if (accounts.isEmpty()) {
-      out.note("The API token sees no account: Workers, KV, Pages, tunnels and Logpush need a permission on it, such "
-          + "as Account · Workers Scripts · Read." + (configured == null ? " Enter the Account ID." : ""));
+      out.note("The API token sees no account: Workers, KV, D1, Pages, tunnels and Logpush need a permission on it, "
+          + "such as Account · Workers Scripts · Read." + (configured == null ? " Enter the Account ID." : ""));
     } else if (configured != null && known == null) {
       out.note("The API token doesn't see account " + configured + ": it sees " + String.join(", ", accounts.stream()
           .limit(3).map(Account::text).toList()) + (accounts.size() > 3 ? " and " + (accounts.size() - 3) + " more"

@@ -12,9 +12,11 @@ import java.security.KeyPairGenerator;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
@@ -23,14 +25,16 @@ import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import mockwebserver3.RecordedRequest;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Google on this computer: a token server for the sign-in and the key, IAM's {@code generateAccessToken} for the
  * impersonated service account, the token information, and whatever a test wires in by path prefix — Firestore's
- * {@code /v1/projects/…}, a database's {@code /<path>.json}, the Realtime Database Management API's
- * {@code /v1beta/projects/…}. The test endpoints {@code gcp.firestore}, {@code gcp.firebase-rtdb},
- * {@code gcp.firebasedatabase} and {@code gcp.oauth2} point here, with the test token endpoint that goes with them.
+ * {@code /v1/projects/…} (commits and reads of {@link Documents} among them), a database's {@code /<path>.json}, the
+ * Realtime Database Management API's {@code /v1beta/projects/…}. The test endpoints {@code gcp.firestore},
+ * {@code gcp.firebase-rtdb}, {@code gcp.firebasedatabase} and {@code gcp.oauth2} point here, with the test token
+ * endpoint that goes with them.
  */
 final class FakeGoogle implements AutoCloseable {
 
@@ -127,6 +131,105 @@ final class FakeGoogle implements AutoCloseable {
 
   static JsonNode body(RecordedRequest r) {
     return TestCtx.JSON.readTree(r.getBody().utf8());
+  }
+
+  /** Firestore's streaming answer to {@code runAggregationQuery}: one result of these {@code aggregateFields}. */
+  static MockResponse aggregation(String aggregateFields) {
+    return json(200, "[{\"result\": {\"aggregateFields\": " + aggregateFields + "}, \"readTime\": "
+        + "\"2026-01-04T00:00:00Z\"}]");
+  }
+
+  /**
+   * A Realtime Database's answer to a {@code POST}: the new child's key; anything but a {@code POST} is refused, as no
+   * other method may reach a push.
+   */
+  static MockResponse pushed(RecordedRequest r, String key) {
+    if (!"POST".equals(r.getMethod())) {
+      return json(405, "{\"error\": \"Only a push was expected here.\"}");
+    }
+    ObjectNode out = TestCtx.JSON.createObjectNode().put("name", key);
+    return json(200, out.toString());
+  }
+
+  /** A fake Firestore's documents behind {@code <api>:commit} and {@code <api>:batchGet}. */
+  Documents documents(String api) {
+    Documents d = new Documents();
+    on(api + ":commit", d::commit);
+    on(api + ":batchGet", d::batchGet);
+    return d;
+  }
+
+  /**
+   * The documents of a fake Firestore as commits and reads see them: the full names that exist. A commit checks the
+   * precondition of each write in order and applies all of its writes or none, as Firestore does, and refuses one as
+   * Firestore's REST API answers it, naming the document: 409 {@code ALREADY_EXISTS} for {@code exists: false} on a
+   * document that exists, 404 {@code NOT_FOUND} for {@code exists: true} on one that doesn't. {@code batchGet}
+   * answers each name found or missing.
+   */
+  static final class Documents {
+    static final String COMMIT_TIME = "2026-05-01T00:00:00.123456Z";
+    final Set<String> names = ConcurrentHashMap.newKeySet();
+    /** The bodies of the commits applied. */
+    final List<JsonNode> applied = new CopyOnWriteArrayList<>();
+
+    Documents with(String... fullNames) {
+      names.addAll(List.of(fullNames));
+      return this;
+    }
+
+    MockResponse commit(RecordedRequest r) {
+      JsonNode body = body(r);
+      Set<String> after = new HashSet<>(names);
+      ArrayNode results = TestCtx.JSON.createArrayNode();
+      for (JsonNode w : body.path("writes")) {
+        boolean delete = w.has("delete");
+        String name = delete ? w.get("delete").asString() : w.at("/update/name").asString();
+        JsonNode exists = w.at("/currentDocument/exists");
+        if (exists.isBoolean() && exists.booleanValue() && !after.contains(name)) {
+          return error(404, "No document to update: " + name, "NOT_FOUND");
+        }
+        if (exists.isBoolean() && !exists.booleanValue() && after.contains(name)) {
+          return error(409, "Document already exists: " + name, "ALREADY_EXISTS");
+        }
+        if (delete) {
+          after.remove(name);
+          results.addObject();
+        } else {
+          after.add(name);
+          results.addObject().put("updateTime", COMMIT_TIME);
+        }
+      }
+      names.retainAll(after);
+      names.addAll(after);
+      applied.add(body);
+      ObjectNode out = TestCtx.JSON.createObjectNode();
+      out.set("writeResults", results);
+      out.put("commitTime", COMMIT_TIME);
+      return json(200, out.toString());
+    }
+
+    MockResponse batchGet(RecordedRequest r) {
+      ArrayNode out = TestCtx.JSON.createArrayNode();
+      for (JsonNode n : body(r).path("documents")) {
+        String name = n.asString();
+        ObjectNode e = out.addObject();
+        if (names.contains(name)) {
+          e.putObject("found").put("name", name).put("createTime", "2026-01-02T03:04:05Z")
+              .put("updateTime", "2026-01-02T03:04:05Z").putObject("fields").putObject("a")
+              .put("stringValue", "kept");
+        } else {
+          e.put("missing", name);
+        }
+        e.put("readTime", "2026-05-01T00:00:00Z");
+      }
+      return json(200, out.toString());
+    }
+
+    private static MockResponse error(int code, String message, String status) {
+      ObjectNode e = TestCtx.JSON.createObjectNode();
+      e.putObject("error").put("code", code).put("message", message).put("status", status);
+      return json(code, e.toString());
+    }
   }
 
   /** The claims of the JWT a key signed for its token: its {@code scope}. */

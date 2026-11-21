@@ -32,7 +32,10 @@ class FirebaseConnectorsAutoConfigurationTest {
     RuntimeHints hints = new RuntimeHints();
     new FirebaseHints().registerHints(hints, getClass().getClassLoader());
     for (String schema : new String[] {"connectors/firestore/config.schema.json",
-        "connectors/firestore/firestore_query.input.schema.json", "connectors/firebase-rtdb/config.schema.json",
+        "connectors/firestore/firestore_query.input.schema.json",
+        "connectors/firestore/firestore_count.input.schema.json",
+        "connectors/firestore/firestore_count.output.schema.json",
+        "connectors/firestore/firestore_batch_write.input.schema.json", "connectors/firebase-rtdb/config.schema.json",
         "connectors/firebase-rtdb/rtdb_write.input.schema.json"}) {
       assertThat(RuntimeHintsPredicates.resource().forResource(schema)).as(schema).accepts(hints);
     }

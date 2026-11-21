@@ -3,7 +3,7 @@
   "title": "Meilisearch",
   "type": "object",
   "x-card": {
-    "description": "Indexes and documents of Meilisearch and Meilisearch Cloud: full-text search with filters, facets and sorting. Document writes and deletes wait for approval."
+    "description": "Indexes and documents of Meilisearch and Meilisearch Cloud: full-text search with filters, facets and sorting. Writes and deletes of documents, indexes and settings wait for approval."
   },
   "additionalProperties": false,
   "required": [

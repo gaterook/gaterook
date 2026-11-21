@@ -1,7 +1,12 @@
 package com.gaterook.connectors.s3;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.SortedMap;
 import java.util.TreeMap;
 import tools.jackson.databind.JsonNode;
 
@@ -94,6 +99,78 @@ final class Args {
       throw Refusal.badArgument("The metadata has " + bytes + " bytes; S3 takes " + Names.MAX_METADATA_BYTES);
     }
     return out;
+  }
+
+  /**
+   * The tag set of {@code s3_put_object_tags}: at most {@value Names#MAX_TAGS} names and texts {@link Names} accepts,
+   * sorted by name so that the same call always makes the same body; empty removes every tag.
+   */
+  static SortedMap<String, String> tags(JsonNode a, String field) throws Refusal {
+    JsonNode t = a.get(field);
+    if (t == null || t.isNull()) {
+      throw Refusal.badArgument("s3_put_object_tags needs " + field + ": an object of tag names and texts, {} to "
+          + "remove every tag");
+    }
+    if (!t.isObject()) {
+      throw Refusal.badArgument(field + " must be an object of tag names and texts, such as {\"env\": \"test\"}");
+    }
+    SortedMap<String, String> out = new TreeMap<>();
+    for (Map.Entry<String, JsonNode> e : t.properties()) {
+      String name = e.getKey();
+      String problem = Names.tagKeyProblem(name);
+      if (problem != null) {
+        throw Refusal.badArgument(problem);
+      }
+      if (!e.getValue().isString()) {
+        throw Refusal.badArgument("The value of the tag " + Names.shown(name) + " must be a string");
+      }
+      String value = e.getValue().asString();
+      problem = Names.tagValueProblem(name, value);
+      if (problem != null) {
+        throw Refusal.badArgument(problem);
+      }
+      out.put(name, value);
+    }
+    if (out.size() > Names.MAX_TAGS) {
+      throw Refusal.badArgument("S3 keeps at most " + Names.MAX_TAGS + " tags on an object; " + field + " has "
+          + out.size());
+    }
+    return out;
+  }
+
+  /**
+   * The keys of {@code s3_delete_objects}: 1 to {@code max} object keys, each as {@code s3_delete_object} takes it and
+   * XML can carry, none twice, in the order given.
+   */
+  static List<String> keys(JsonNode a, String field, int max) throws Refusal {
+    JsonNode k = a.get(field);
+    if (k == null || k.isNull() || !k.isArray() || k.isEmpty()) {
+      throw Refusal.badArgument(field + " lists the keys of the objects to delete: 1 to " + max + " of them");
+    }
+    if (k.size() > max) {
+      throw Refusal.badArgument(field + " lists " + k.size() + " keys; one call deletes at most " + max);
+    }
+    List<String> out = new ArrayList<>();
+    Set<String> seen = new HashSet<>();
+    for (JsonNode n : k) {
+      String at = field + "[" + out.size() + "]";
+      if (!n.isString()) {
+        throw Refusal.badArgument(at + " must be a string");
+      }
+      String key = n.asString();
+      String problem = Names.keyProblem(key);
+      if (problem == null) {
+        problem = Names.xmlProblem(key);
+      }
+      if (problem != null) {
+        throw Refusal.badArgument(at + ": " + problem);
+      }
+      if (!seen.add(key)) {
+        throw Refusal.badArgument(field + " lists " + Names.shown(key) + " twice");
+      }
+      out.add(key);
+    }
+    return List.copyOf(out);
   }
 
   /** A non-negative integer argument, {@code dflt} when absent. */

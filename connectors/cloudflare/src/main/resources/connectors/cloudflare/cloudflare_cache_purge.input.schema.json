@@ -68,6 +68,11 @@
       "type": "boolean",
       "const": true,
       "description": "Purge everything cached for the zone."
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Why you need this change. Shown to the approver as unverified."
     }
   }
 }

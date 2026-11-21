@@ -90,8 +90,8 @@ class ConnectorCatalogApiIT {
           "Catalogs, schemas and SQL reads checked by Trino's own plan. Changes wait for approval."),
       new KitCard("Databases", "athena", null, "Amazon Athena", "database", "built-in", 6,
           "Data catalogs, databases and SQL reads within a workgroup's limits. Changes wait for approval."),
-      new KitCard("Databases", "firestore", null, "Cloud Firestore", "database", "built-in", 4,
-          "Documents, collections and queries. Changes wait for approval."),
+      new KitCard("Databases", "firestore", null, "Cloud Firestore", "database", "built-in", 6,
+          "Documents, collections, queries and counts. Changes wait for approval."),
       new KitCard("Databases", "firebase-rtdb", null, "Firebase Realtime Database", "database", "built-in", 2,
           "Paths, shallow reads and queries. Changes wait for approval."),
       new KitCard("Databases", "cosmosdb", null, "Azure Cosmos DB", "database", "built-in", 6,
@@ -104,28 +104,28 @@ class ConnectorCatalogApiIT {
           "PromQL queries, series, labels, targets, rules and alerts of Prometheus-compatible servers. Read only."),
       new KitCard("Databases", "influxdb", null, "InfluxDB", "activity", "built-in", 5,
           "Databases, measurements and SQL or InfluxQL reads of InfluxDB 3, 2.x and 1.x. Writes wait for approval."),
-      new KitCard("Databases", "pinecone", null, "Pinecone", "scan-search", "built-in", 6,
-          "Indexes and records of Pinecone: metadata-filtered fetches, nearest-neighbour search by vector, record or text with integrated embedding. Upserts and deletes wait for approval."),
-      new KitCard("Databases", "qdrant", null, "Qdrant", "scan-search", "built-in", 6,
-          "Collections and points of Qdrant and Qdrant Cloud: filtered pages, nearest-neighbour search by vector or point. Upserts and deletes wait for approval."),
-      new KitCard("Databases", "milvus", null, "Milvus", "scan-search", "built-in", 6,
-          "Collections and entities of Milvus and Zilliz Cloud: filtered pages, vector and full-text search. Upserts and deletes wait for approval."),
-      new KitCard("Databases", "weaviate", null, "Weaviate", "scan-search", "built-in", 6,
-          "Collections and objects of Weaviate and Weaviate Cloud: filtered pages, vector, BM25 and hybrid search through GraphQL. Upserts and deletes wait for approval."),
-      new KitCard("Databases", "chroma", null, "Chroma", "scan-search", "built-in", 6,
-          "Collections and records of Chroma and Chroma Cloud: metadata-filtered pages and nearest-neighbour search by embedding or record. Upserts and deletes wait for approval."),
+      new KitCard("Databases", "pinecone", null, "Pinecone", "scan-search", "built-in", 8,
+          "Indexes and records of Pinecone: metadata-filtered fetches, nearest-neighbour search by vector, record or text with integrated embedding. Upserts, deletes and index changes wait for approval."),
+      new KitCard("Databases", "qdrant", null, "Qdrant", "scan-search", "built-in", 8,
+          "Collections and points of Qdrant and Qdrant Cloud: filtered pages, nearest-neighbour search by vector or point. Upserts, deletes and collection changes wait for approval."),
+      new KitCard("Databases", "milvus", null, "Milvus", "scan-search", "built-in", 8,
+          "Collections and entities of Milvus and Zilliz Cloud: filtered pages, vector and full-text search. Upserts, deletes and collection changes wait for approval."),
+      new KitCard("Databases", "weaviate", null, "Weaviate", "scan-search", "built-in", 8,
+          "Collections and objects of Weaviate and Weaviate Cloud: filtered pages, vector, BM25 and hybrid search through GraphQL. Upserts, deletes and collection changes wait for approval."),
+      new KitCard("Databases", "chroma", null, "Chroma", "scan-search", "built-in", 8,
+          "Collections and records of Chroma and Chroma Cloud: metadata-filtered pages and nearest-neighbour search by embedding or record. Upserts, deletes and collection changes wait for approval."),
       new KitCard("Databases", "opensearch", null, "OpenSearch", "database", "built-in", 3,
           "Query OpenSearch indices and use its REST API. Administrative requests require approval by default."),
       new KitCard("Databases", "elasticsearch", null, "Elasticsearch", "database", "built-in", 3,
           "Query Elasticsearch indices and use its REST API. Administrative requests require approval by default."),
-      new KitCard("Databases", "algolia", null, "Algolia", "search", "built-in", 6,
-          "Indices and records of Algolia: search with filters and facets, records by objectID. Record writes and deletes wait for approval."),
-      new KitCard("Databases", "meilisearch", null, "Meilisearch", "search", "built-in", 6,
-          "Indexes and documents of Meilisearch and Meilisearch Cloud: full-text search with filters, facets and sorting. Document writes and deletes wait for approval."),
-      new KitCard("Databases", "typesense", null, "Typesense", "search", "built-in", 6,
-          "Collections and documents of Typesense and Typesense Cloud: typo-tolerant search with filters, facets and sorting. Document writes and deletes wait for approval."),
-      new KitCard("Databases", "azure-ai-search", null, "Azure AI Search", "search", "built-in", 6,
-          "Indexes and documents of an Azure AI Search service: full-text, filtered and vector search, documents by key. Document writes and deletes wait for approval."),
+      new KitCard("Databases", "algolia", null, "Algolia", "search", "built-in", 9,
+          "Indices and records of Algolia: search with filters and facets, records by objectID. Writes and deletes of records, indices and settings wait for approval."),
+      new KitCard("Databases", "meilisearch", null, "Meilisearch", "search", "built-in", 9,
+          "Indexes and documents of Meilisearch and Meilisearch Cloud: full-text search with filters, facets and sorting. Writes and deletes of documents, indexes and settings wait for approval."),
+      new KitCard("Databases", "typesense", null, "Typesense", "search", "built-in", 9,
+          "Collections and documents of Typesense and Typesense Cloud: typo-tolerant search with filters, facets and sorting. Writes and deletes of documents, collections and fields wait for approval."),
+      new KitCard("Databases", "azure-ai-search", null, "Azure AI Search", "search", "built-in", 9,
+          "Indexes and documents of an Azure AI Search service: full-text, filtered and vector search, documents by key. Writes and deletes of documents and indexes, and new fields, wait for approval."),
       new KitCard("Remote access", "ssh", null, "SSH", "terminal", "built-in", 2,
           "Runbooks with typed parameters, through an SSH CA or a key."),
       new KitCard("Logs", "gcp-logging", null, "GCP Cloud Logging", "scroll-text", "built-in", 2,
@@ -148,9 +148,9 @@ class ConnectorCatalogApiIT {
       new KitCard("Cloud", "azure", null, "Azure", "cloud", "built-in", 11,
           "Resources, Resource Manager calls, Azure Monitor, Storage data, Service Bus dead letters and Key Vault "
               + "expiry, with the connection's Entra ID identity. Changes wait for approval."),
-      new KitCard("Cloud", "cloudflare", null, "Cloudflare", "cloud", "built-in", 13,
-          "DNS, cache, Workers, Pages, analytics and tunnels. Changes wait for approval."),
-      new KitCard("Cloud", "s3", null, "S3 object storage", "archive", "built-in", 7,
+      new KitCard("Cloud", "cloudflare", null, "Cloudflare", "cloud", "built-in", 16,
+          "DNS, cache, Workers, KV, D1, Pages, analytics and tunnels. Changes wait for approval."),
+      new KitCard("Cloud", "s3", null, "S3 object storage", "archive", "built-in", 12,
           "Buckets and objects on Amazon S3, Cloudflare R2, MinIO and other S3-compatible storage. Writes wait for "
               + "approval."),
       new KitCard("HTTP and MCP", "http", null, "HTTP API", "globe", "built-in", 2,
@@ -308,8 +308,9 @@ class ConnectorCatalogApiIT {
 
   private static final List<String> CLOUDFLARE_TOOLS = List.of("cloudflare_zones", "cloudflare_dns_records",
       "cloudflare_dns_change", "cloudflare_cache_purge", "cloudflare_workers", "cloudflare_workers_logs",
-      "cloudflare_workers_deploy", "cloudflare_kv", "cloudflare_pages", "cloudflare_pages_deployment",
-      "cloudflare_analytics", "cloudflare_tunnels", "cloudflare_logpush_jobs");
+      "cloudflare_workers_deploy", "cloudflare_kv", "cloudflare_kv_change", "cloudflare_d1", "cloudflare_d1_execute",
+      "cloudflare_pages", "cloudflare_pages_deployment", "cloudflare_analytics", "cloudflare_tunnels",
+      "cloudflare_logpush_jobs");
 
   @Test
   void aCloudflareConnectionPublishesItsCuratedToolsReadOnlyAndChangesWithApproval() throws Exception {
@@ -325,7 +326,7 @@ class ConnectorCatalogApiIT {
     JsonNode connection = get("/api/connections/catalog-cloudflare");
     assertThat(connection.toString()).doesNotContain("catalog-cloudflare-token-0001");
     List<String> changes = List.of("cloudflare_dns_change", "cloudflare_cache_purge", "cloudflare_workers_deploy",
-        "cloudflare_pages_deployment");
+        "cloudflare_pages_deployment", "cloudflare_kv_change", "cloudflare_d1_execute");
     assertThat(each(connection.path("usedBy"), "tool")).containsExactlyInAnyOrderElementsOf(CLOUDFLARE_TOOLS);
     for (JsonNode use : connection.path("usedBy")) {
       assertThat(use.path("mode").asString()).as(use.toString())

@@ -22,7 +22,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import org.w3c.dom.Element;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -30,10 +31,12 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The read tools: {@code s3_list_buckets} ({@code ListBuckets}), {@code s3_list_objects} ({@code ListObjectsV2}),
- * {@code s3_head_object} ({@code HeadObject}) and {@code s3_read_object} ({@code HeadObject}, then {@code GetObject}
- * of one byte range of a text object). Listings keep to the connection's buckets and page with sealed cursors;
- * answers stay within the call's response size; user metadata whose name says it is a secret is masked.
+ * The read tools on objects: {@code s3_list_buckets} ({@code ListBuckets}), {@code s3_list_objects}
+ * ({@code ListObjectsV2}), {@code s3_list_object_versions} ({@code ListObjectVersions}), {@code s3_head_object}
+ * ({@code HeadObject}), {@code s3_get_object_tags} ({@code GetObjectTagging}) and {@code s3_read_object}
+ * ({@code HeadObject}, then {@code GetObject} of one byte range of a text object); {@link BucketSettings} reads a
+ * bucket's settings. Listings keep to the connection's buckets and page with sealed cursors; answers stay within the
+ * call's response size; user metadata and tags whose name says they hold a secret are masked.
  */
 final class Reads {
 
@@ -41,9 +44,8 @@ final class Reads {
   static final long MAX_LIST = 8L * 1024 * 1024;
   static final int MAX_READ = 256 * 1024;
   static final int DEFAULT_READ = 64 * 1024;
-  /** User metadata whose name says it holds a secret. */
-  private static final Pattern SECRET_NAME = Pattern.compile("(?i)(secret|passw|pwd|token|credential|auth"
-      + "|signature|private|api[-_]?key|access[-_]?key|session|cookie|bearer)");
+  /** Most of a tag set's XML read: ten tags are a few KB. */
+  static final long MAX_TAGS = 64 * 1024;
   /** Storage classes S3 must restore before a read. */
   private static final Set<String> ARCHIVED = Set.of("GLACIER", "DEEP_ARCHIVE");
   private static final Set<String> SINGLE_BYTE = Set.of("iso-8859-1", "latin1", "windows-1252", "cp1252");
@@ -309,6 +311,204 @@ final class Reads {
     return cut ? result.truncated("size_limit") : result;
   }
 
+  // ── Versions ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** A version or a delete marker, as {@code ListObjectVersions} reports it. */
+  private record Version(String key, String versionId, boolean latest, boolean marker, long size, String modified,
+      String etag, String storageClass) {}
+
+  ToolResult listObjectVersions(S3Api.Call c, JsonNode args) throws ConnectorException, Refusal {
+    S3Settings s = c.settings();
+    ExecContext ctx = c.ctx();
+    String bucket = Args.bucket(args, "bucket", s);
+    String prefix = listText(args, "prefix");
+    int limit = (int) Math.min(Args.number(args, "limit", 100, 1, 1000), Math.max(1, ctx.limits().maxRows()));
+    String hash = Cursors.hash(F.objectNode().put("bucket", bucket).put("prefix", prefix).put("limit", limit));
+    String keyMarker = null;
+    String versionMarker = null;
+    int skip = 0;
+    String cursor = Args.text(args, "cursor");
+    if (cursor != null) {
+      JsonNode p = Cursors.open(ctx, S3Tools.LIST_OBJECT_VERSIONS, cursor, c.cfg().id(), hash);
+      keyMarker = p.path("k").asString(null);
+      versionMarker = p.path("v").asString(null);
+      skip = p.path("s").asInt(0);
+    }
+    S3Request r = S3Request.of("ListObjectVersions", "GET", bucket, null).param("versions", "")
+        .param("max-keys", String.valueOf(limit)).param("encoding-type", "url");
+    if (!prefix.isEmpty()) {
+      r = r.param("prefix", prefix);
+    }
+    if (keyMarker != null) {
+      r = r.param("key-marker", keyMarker);
+      if (versionMarker != null) {
+        r = r.param("version-id-marker", versionMarker);
+      }
+    }
+    S3Api.Answer a = api.send(c, r, SessionPolicies.listVersions(s, bucket), MAX_LIST);
+    if (a.status() != 200) {
+      throw S3Api.error(a, r, c, false);
+    }
+    Element root = xml(a, r, "ListVersionsResult", MAX_LIST);
+    boolean encoded = "url".equalsIgnoreCase(S3Xml.text(root, "EncodingType"));
+    List<Version> entries = new ArrayList<>();
+    for (Element v : S3Xml.elements(root)) {
+      boolean marker = S3Xml.name(v).equals("DeleteMarker");
+      if (!marker && !S3Xml.name(v).equals("Version")) {
+        continue;
+      }
+      String key = decode(S3Xml.text(v, "Key"), encoded);
+      if (key == null) {
+        continue;
+      }
+      long size = -1;
+      if (!marker) {
+        try {
+          size = Long.parseLong(S3Xml.text(v, "Size") == null ? "-1" : S3Xml.text(v, "Size").strip());
+        } catch (NumberFormatException e) {
+          size = -1;
+        }
+      }
+      entries.add(new Version(key, S3Xml.text(v, "VersionId"), "true".equalsIgnoreCase(S3Xml.text(v, "IsLatest")),
+          marker, size, S3Xml.text(v, "LastModified"), marker ? null : S3Xml.text(v, "ETag"),
+          marker ? null : S3Xml.text(v, "StorageClass")));
+    }
+    boolean more = "true".equalsIgnoreCase(S3Xml.text(root, "IsTruncated"));
+    String nextKey = decode(S3Xml.text(root, "NextKeyMarker"), encoded);
+    String nextVersion = S3Xml.text(root, "NextVersionIdMarker");
+    long budget = budget(ctx);
+    long bytes = 0;
+    ArrayNode versions = F.arrayNode();
+    int added = 0;
+    int markers = 0;
+    boolean cut = false;
+    for (int i = skip; i < entries.size(); i++) {
+      Version v = entries.get(i);
+      bytes += v.key().length() * 2L + (v.versionId() == null ? 0 : v.versionId().length()) + 160;
+      if (bytes > budget && added > 0) {
+        cut = true;
+        break;
+      }
+      ObjectNode n = versions.addObject().put("key", v.key());
+      put(n, "versionId", v.versionId());
+      n.put("isLatest", v.latest()).put("deleteMarker", v.marker());
+      if (v.size() >= 0) {
+        n.put("size", v.size());
+      }
+      put(n, "lastModified", v.modified());
+      put(n, "etag", v.etag());
+      put(n, "storageClass", v.storageClass());
+      markers += v.marker() ? 1 : 0;
+      added++;
+    }
+    JsonNode next = null;
+    if (cut) {
+      ObjectNode p = F.objectNode().put("s", skip + added);
+      if (keyMarker != null) {
+        p.put("k", keyMarker);
+        if (versionMarker != null) {
+          p.put("v", versionMarker);
+        }
+      }
+      next = p;
+    } else if (more && nextKey != null && !nextKey.isEmpty()) {
+      ObjectNode p = F.objectNode().put("k", nextKey);
+      if (nextVersion != null && !nextVersion.isBlank()) {
+        p.put("v", nextVersion);
+      }
+      next = p;
+    }
+    ObjectNode out = F.objectNode().put("bucket", bucket).put("prefix", prefix);
+    out.set("versions", versions);
+    out.put("count", added);
+    if (next != null) {
+      out.put("nextCursor", Cursors.seal(ctx, S3Tools.LIST_OBJECT_VERSIONS, c.cfg().id(), hash, next));
+    }
+    StringBuilder text = new StringBuilder(bucket);
+    if (!prefix.isEmpty()) {
+      text.append(" · prefix ").append(OutputSanitizer.sanitize(prefix));
+    }
+    text.append(" · ").append(count(added - markers, "version", "versions")).append(", ")
+        .append(count(markers, "delete marker", "delete markers"));
+    for (JsonNode v : versions) {
+      text.append('\n').append(OutputSanitizer.sanitize(v.path("key").asString())).append(" · ")
+          .append(v.path("deleteMarker").asBoolean() ? "delete marker " : "version ")
+          .append(v.path("versionId").asString("?"));
+      if (v.path("isLatest").asBoolean()) {
+        text.append(" (latest)");
+      }
+      if (v.has("size")) {
+        text.append(" · ").append(String.format(Locale.US, "%,d", v.get("size").asLong())).append(" B");
+      }
+      if (v.has("lastModified")) {
+        text.append(" · ").append(v.get("lastModified").asString());
+      }
+    }
+    if (next != null) {
+      text.append("\nMore: pass nextCursor.");
+    }
+    ToolResult result = ToolResult.json(out, text.toString());
+    return cut ? result.truncated("size_limit") : result;
+  }
+
+  // ── Tags ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** An object's tag set as {@code GetObjectTagging} reports it, and the version it belongs to. */
+  record Tags(SortedMap<String, String> tags, String versionId) {}
+
+  /** {@code GetObjectTagging} of one object, or of one version of it. */
+  Tags tags(S3Api.Call c, String bucket, String key, String versionId, String policy) throws ConnectorException {
+    S3Request r = S3Request.of("GetObjectTagging", "GET", bucket, key).param("tagging", "");
+    if (versionId != null) {
+      r = r.param("versionId", versionId);
+    }
+    S3Api.Answer a = api.send(c, r, policy, MAX_TAGS);
+    if (a.status() != 200) {
+      throw S3Api.error(a, r, c, false);
+    }
+    Element root = xml(a, r, "Tagging", MAX_TAGS);
+    Element set = S3Xml.child(root, "TagSet");
+    SortedMap<String, String> tags = new TreeMap<>();
+    for (Element t : set == null ? List.<Element>of() : S3Xml.children(set, "Tag")) {
+      String name = S3Xml.text(t, "Key");
+      if (name != null) {
+        String value = S3Xml.text(t, "Value");
+        tags.put(name, value == null ? "" : value);
+      }
+    }
+    return new Tags(tags, a.header("x-amz-version-id"));
+  }
+
+  /** The tags as an answer shows them: names and values sanitized, the values of secrets' names masked. */
+  static SortedMap<String, String> shown(SortedMap<String, String> tags) {
+    SortedMap<String, String> out = new TreeMap<>();
+    tags.forEach((name, value) -> out.put(OutputSanitizer.sanitize(name), Names.secretName(name) ? "‹masked›"
+        : OutputSanitizer.sanitize(value)));
+    return out;
+  }
+
+  ToolResult getObjectTags(S3Api.Call c, JsonNode args) throws ConnectorException, Refusal {
+    S3Settings s = c.settings();
+    String bucket = Args.bucket(args, "bucket", s);
+    String key = Args.key(args, "key", false);
+    String version = Args.version(args, "versionId");
+    Tags t = tags(c, bucket, key, version, SessionPolicies.objectTags(s, bucket, version != null));
+    ObjectNode out = F.objectNode().put("bucket", bucket).put("key", key);
+    put(out, "versionId", t.versionId() != null ? t.versionId() : version);
+    ObjectNode tags = out.putObject("tags");
+    shown(t.tags()).forEach(tags::put);
+    out.put("count", t.tags().size());
+    long masked = t.tags().keySet().stream().filter(Names::secretName).count();
+    if (masked > 0) {
+      out.put("maskedTags", masked);
+    }
+    List<String> pairs = new ArrayList<>();
+    tags.properties().forEach(p -> pairs.add(p.getKey() + "=" + p.getValue().asString()));
+    String text = bucket + "/" + OutputSanitizer.sanitize(key) + " · " + (pairs.isEmpty() ? "no tags"
+        : count(pairs.size(), "tag", "tags") + ": " + String.join(", ", pairs));
+    return ToolResult.json(out, text);
+  }
+
   private static String listText(JsonNode args, String field) throws Refusal {
     String v = Args.text(args, field);
     String problem = Names.listTextProblem(v, field);
@@ -319,7 +519,7 @@ final class Reads {
   }
 
   /** A key or prefix of a listing asked for with {@code encoding-type=url}, when S3 says it encoded them. */
-  private static String decode(String value, boolean encoded) {
+  static String decode(String value, boolean encoded) {
     if (value == null || !encoded) {
       return value;
     }
@@ -407,7 +607,7 @@ final class Reads {
     ObjectNode meta = out.putObject("metadata");
     int masked = 0;
     for (Map.Entry<String, String> m : S3Api.withPrefix(a, "x-amz-meta-").entrySet()) {
-      if (SECRET_NAME.matcher(m.getKey()).find()) {
+      if (Names.secretName(m.getKey())) {
         meta.put(m.getKey(), "‹masked›");
         masked++;
       } else {
@@ -589,9 +789,15 @@ final class Reads {
   // ── Shared ──────────────────────────────────────────────────────────────────────────────────────────────────
 
   private static Element xml(S3Api.Answer a, S3Request r, String rootName) throws ConnectorException {
+    return xml(a, r, rootName, MAX_LIST);
+  }
+
+  /** The root of S3's XML answer to {@code r}, read up to {@code maxBytes}. */
+  private static Element xml(S3Api.Answer a, S3Request r, String rootName, long maxBytes) throws ConnectorException {
     if (a.truncated()) {
       throw ConnectorException.resourceError("The answer to " + r.operation() + " is larger than "
-          + (MAX_LIST >> 20) + " MiB. Ask for fewer items with limit.", null);
+          + (maxBytes >= 1 << 20 ? (maxBytes >> 20) + " MiB. Ask for fewer items with limit."
+          : (maxBytes >> 10) + " KB."), null);
     }
     Element root;
     try {

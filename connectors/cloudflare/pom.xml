@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Cloudflare (docs/cloudflare.md): zones and DNS records, cache purges, Workers, Workers Logs and KV, Pages, security
-  and traffic analytics, tunnels and Logpush jobs of one account, with a scoped API token. Cloudflare's v4 REST API and
-  its GraphQL Analytics API over java.net.http; no Cloudflare SDK. Spring only in the .boot subpackage.
+  Cloudflare (docs/cloudflare.md): zones and DNS records, cache purges, Workers, Workers Logs and KV, D1 databases,
+  Pages, security and traffic analytics, tunnels and Logpush jobs of one account, with a scoped API token. Cloudflare's
+  v4 REST API and its GraphQL Analytics API over java.net.http; no Cloudflare SDK. Spring only in the .boot subpackage.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">

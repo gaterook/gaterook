@@ -19,7 +19,7 @@ import tools.jackson.databind.node.ObjectNode;
  */
 final class PagesDeployment extends Change {
 
-  static final Set<String> ARGS = Set.of("connection", "project", "deployment", "action");
+  static final Set<String> ARGS = Set.of("connection", "project", "deployment", "action", "note");
 
   private final String project;
   private final String deployment;
@@ -33,7 +33,8 @@ final class PagesDeployment extends Change {
 
   static PagesDeployment parse(ObjectNode args) throws Refusal {
     Args.only(args, CloudflareTools.PAGES_DEPLOYMENT, ARGS);
-    String project = Args.required(args, "project", Args.PROJECT, "a Pages project name", "Pass the project's name.");
+    Args.note(args);
+    String project =Args.required(args, "project", Args.PROJECT, "a Pages project name", "Pass the project's name.");
     String deployment = Args.required(args, "deployment", Args.UUID, "a deployment ID", "Pass a deployment ID from "
         + "cloudflare_pages view deployments.").toLowerCase(java.util.Locale.ROOT);
     String action = Args.choice(args, "action", Set.of("retry", "rollback"), null);

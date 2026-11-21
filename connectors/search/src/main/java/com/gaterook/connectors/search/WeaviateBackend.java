@@ -19,8 +19,10 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * Weaviate's REST and GraphQL APIs (docs/vector-databases.md): the schema's collections (classes), objects read and
  * searched through GraphQL {@code Get} — which has no mutations — with a query GateRook writes itself from checked
- * names, the filter tree and quoted values; upserts through {@code /v1/batch/objects} and deletes by id through a
- * batch delete. The API key goes in {@code Authorization: Bearer}; a read-only user or role is the store's own
+ * names, the filter tree and quoted values; upserts through {@code /v1/batch/objects} and deletes by id or by filter
+ * through a batch delete, whose {@code where} GateRook writes in the REST form, typed by the collection's schema like
+ * the GraphQL one; collections (classes) created without a vectorizer, their vectors' dimension fixed by the first
+ * object, and deleted. The API key goes in {@code Authorization: Bearer}; a read-only user or role is the store's own
  * boundary.
  */
 final class WeaviateBackend extends VectorBackend implements VectorConnector.Recorded {
@@ -66,7 +68,7 @@ final class WeaviateBackend extends VectorBackend implements VectorConnector.Rec
   @Override
   String description() {
     return "Collections and objects of Weaviate and Weaviate Cloud: filtered pages, vector, BM25 and hybrid search "
-        + "through GraphQL. Upserts and deletes wait for approval.";
+        + "through GraphQL. Upserts, deletes and collection changes wait for approval.";
   }
 
   @Override
@@ -576,10 +578,258 @@ final class WeaviateBackend extends VectorBackend implements VectorConnector.Rec
     return out;
   }
 
+  // ── Collections ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Weaviate's limit of objects one batch delete removes by default (QUERY_MAXIMUM_RESULTS). */
+  static final int DELETE_LIMIT = 10_000;
+
+  @Override
+  String createProblem(NewCollection n) {
+    if (n.dimension() != null) {
+      return "Weaviate takes the dimension from the first object's vector: leave dimension out.";
+    }
+    return n.cloud() != null || n.region() != null ? "cloud and region are Pinecone's: leave them out for Weaviate."
+        : null;
+  }
+
+  @Override
+  String metricName(String metric) {
+    return metric.equals("euclidean") ? "l2-squared" : metric;
+  }
+
+  private ServiceHttp.Request schemaRequest(ConnectionConfig cfg, String collection) throws ConnectorException {
+    return ServiceHttp.Request.get(endpoint(cfg).uri("/v1/schema/" + ServiceHttp.seg(collection)), null,
+        "Weaviate's schema of " + collection);
+  }
+
+  @Override
+  boolean exists(Call c, String collection) throws ConnectorException {
+    ServiceHttp.Request r = schemaRequest(c.cfg(), collection);
+    ServiceHttp.Response response = send(c, r, MAX_READ);
+    if (response.status() == 404) {
+      return false;
+    }
+    if (!response.ok()) {
+      throw failure(c.cfg(), r, response);
+    }
+    return true;
+  }
+
+  /** Weaviate states no dimension in a schema: the metric (distance) of each vector and the object count. */
+  @Override
+  Summary summary(Call c, String collection) throws ConnectorException {
+    ObjectNode d = describe(c, collection);
+    String metric = text(d.path("distance"));
+    if (metric == null && d.path("namedVectors").isObject()) {
+      List<String> named = new ArrayList<>();
+      d.get("namedVectors").properties().forEach(e -> named.add(e.getKey() + " " + e.getValue().path("distance")
+          .asString("")));
+      metric = named.isEmpty() ? null : String.join(", ", named);
+    }
+    return new Summary(d.path("records").isNumber() ? d.get("records").asLong() : null, null, metric);
+  }
+
+  /** The objects a delete by filter matches: GraphQL {@code Aggregate} with the same filter, in the same tenant. */
+  @Override
+  Matching matching(Call c, Change change) throws ConnectorException {
+    Schema s = schema(c, change.target());
+    String query = "{ Aggregate { " + s.name() + "(" + args("where: " + where(filterOf(change), s),
+        tenant(change.namespace())) + ") { meta { count } } } }";
+    JsonNode answer = json(c, ServiceHttp.Request.json("POST", endpoint(c.cfg()).uri("/v1/graphql"), null,
+        F.objectNode().put("query", query), "Weaviate's count of objects of " + change.target(), false), 1 << 20);
+    JsonNode errors = answer.path("errors");
+    if (errors.isArray() && !errors.isEmpty()) {
+      throw ConnectorException.badInput("Weaviate refused the filter of " + change.target() + ": "
+          + ServiceHttp.sentence(shorten(errors.get(0).path("message").asString(""), 500)));
+    }
+    JsonNode count = answer.path("data").path("Aggregate").path(s.name()).path(0).path("meta").path("count");
+    return count.isNumber() ? Matching.exactly(count.asLong()) : Matching.uncounted("Weaviate didn't say how many.");
+  }
+
+  @Override
+  String deleteWhereLimit() {
+    return "Weaviate deletes at most " + String.format(java.util.Locale.ROOT, "%,d", DELETE_LIMIT) + " matching "
+        + "objects per request (its QUERY_MAXIMUM_RESULTS): the answer says whether more remain.";
+  }
+
+  @Override
+  void forgetCollection(ConnectionConfig cfg, String collection) {
+    schemas.remove(cfg.id() + "|" + cfg.version() + "|" + collection);
+  }
+
+  /** The data types of a filter's fields, for its REST {@code where}: looked up from the collection's schema. */
+  @Override
+  ObjectNode resolve(Call c, Change change) throws ConnectorException {
+    if (!Change.DELETE_WHERE.equals(change.op())) {
+      return F.objectNode();
+    }
+    return typesOf(schema(c, change.target()), filterOf(change));
+  }
+
+  @Override
+  ObjectNode resolvedWithoutIo(ConnectionConfig cfg, Change change) {
+    Schema known = schemas.get(cfg.id() + "|" + cfg.version() + "|" + change.target());
+    if (!Change.DELETE_WHERE.equals(change.op()) || known == null) {
+      return F.objectNode();
+    }
+    try {
+      return typesOf(known, filterOf(change));
+    } catch (ConnectorException e) {
+      return F.objectNode();
+    }
+  }
+
+  private static ObjectNode typesOf(Schema s, Filter.Node filter) {
+    ObjectNode out = F.objectNode();
+    ObjectNode types = out.putObject("types");
+    for (String field : Filter.fields(filter)) {
+      String type = s.types().get(field);
+      if (type != null) {
+        types.put(field, type);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The filter as the REST API's {@code where} (a batch delete's {@code match}): the same operators and typing as the
+   * GraphQL {@link #where}, each value a JSON value under {@code valueText}, {@code valueInt}… or their arrays.
+   *
+   * @param types property → data type, of the properties the collection's schema has
+   */
+  static ObjectNode whereJson(Filter.Node node, Map<String, String> types) throws ConnectorException {
+    ObjectNode out = F.objectNode();
+    switch (node) {
+      case Filter.And a -> operandsJson(out, "And", a.nodes(), types);
+      case Filter.Or o -> operandsJson(out, "Or", o.nodes(), types);
+      case Filter.Cmp cmp -> {
+        out.putArray("path").add(cmp.field());
+        out.put("operator", switch (cmp.op()) {
+          case EQ -> "Equal";
+          case NE -> "NotEqual";
+          case GT -> "GreaterThan";
+          case GTE -> "GreaterThanEqual";
+          case LT -> "LessThan";
+          case LTE -> "LessThanEqual";
+        });
+        valueJson(out, cmp.field(), List.of(cmp.value()), types, false);
+      }
+      case Filter.In in -> {
+        ObjectNode any = in.not() ? F.objectNode() : out;
+        any.putArray("path").add(in.field());
+        any.put("operator", "ContainsAny");
+        valueJson(any, in.field(), in.values(), types, true);
+        if (in.not()) {
+          out.put("operator", "Not");
+          out.putArray("operands").add(any);
+        }
+      }
+      case Filter.Exists e -> {
+        out.putArray("path").add(e.field());
+        out.put("operator", "IsNull").put("valueBoolean", !e.exists());
+      }
+    }
+    return out;
+  }
+
+  private static void operandsJson(ObjectNode out, String op, List<Filter.Node> nodes, Map<String, String> types)
+      throws ConnectorException {
+    out.put("operator", op);
+    ArrayNode operands = out.putArray("operands");
+    for (Filter.Node n : nodes) {
+      operands.add(whereJson(n, types));
+    }
+  }
+
+  /** {@code "valueNumber": 2021.0}, {@code "valueTextArray": ["a"]}…, typed as {@link #value} types GraphQL's. */
+  private static void valueJson(ObjectNode out, String field, List<Filter.Value> values, Map<String, String> types,
+      boolean list) throws ConnectorException {
+    String type = field.equals("id") ? "uuid" : types.getOrDefault(field, "").replace("[]", "");
+    boolean known = types.containsKey(field) || field.equals("id");
+    ArrayNode rendered = F.arrayNode();
+    for (Filter.Value v : values) {
+      switch (type) {
+        case "int" -> {
+          if (!(v instanceof Filter.Int i)) {
+            throw ConnectorException.badInput(field + " holds integers: compare it with an integer.");
+          }
+          rendered.add(i.value());
+        }
+        case "number" -> {
+          if (v instanceof Filter.Int i) {
+            rendered.add((double) i.value());
+          } else if (v instanceof Filter.Num n) {
+            rendered.add(n.value());
+          } else {
+            throw ConnectorException.badInput(field + " holds numbers: compare it with a number.");
+          }
+        }
+        case "boolean" -> {
+          if (!(v instanceof Filter.Bool b)) {
+            throw ConnectorException.badInput(field + " is true or false.");
+          }
+          rendered.add(b.value());
+        }
+        default -> {
+          if (!(v instanceof Filter.Text) && known) {
+            throw ConnectorException.badInput(field + " holds text: compare it with text.");
+          }
+          rendered.add(v.json());
+        }
+      }
+    }
+    String key = switch (type) {
+      case "int" -> "valueInt";
+      case "number" -> "valueNumber";
+      case "boolean" -> "valueBoolean";
+      case "date" -> "valueDate";
+      default -> {
+        Filter.Value first = values.getFirst();
+        if (!known && !(first instanceof Filter.Text)) {
+          yield first instanceof Filter.Bool ? "valueBoolean" : first instanceof Filter.Int ? "valueInt"
+              : "valueNumber";
+        }
+        yield "valueText";
+      }
+    };
+    if (list) {
+      out.set(key + "Array", rendered);
+    } else {
+      out.set(key, rendered.get(0));
+    }
+  }
+
   // ── Changes ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Override
   ServiceHttp.Request request(ConnectionConfig cfg, Change change) throws ConnectorException {
+    switch (change.op()) {
+      case Change.CREATE -> {
+        NewCollection n = newCollectionOf(change);
+        ObjectNode body = F.objectNode().put("class", change.target()).put("vectorizer", "none");
+        body.putObject("vectorIndexConfig").put("distance", metricName(n.metric()));
+        return ServiceHttp.Request.json("POST", endpoint(cfg).uri("/v1/schema"), null, body, "Weaviate's creation of "
+            + "collection " + change.target(), true);
+      }
+      case Change.DROP -> {
+        return new ServiceHttp.Request("DELETE", endpoint(cfg).uri("/v1/schema/" + ServiceHttp.seg(change.target())),
+            null, null, "Weaviate's deletion of collection " + change.target(), true);
+      }
+      case Change.DELETE_WHERE -> {
+        Map<String, String> types = new LinkedHashMap<>();
+        change.resolved().path("types").properties().forEach(e -> types.put(e.getKey(), e.getValue().asString("")));
+        ObjectNode body = F.objectNode();
+        ObjectNode match = body.putObject("match").put("class", change.target());
+        match.set("where", whereJson(filterOf(change), types));
+        // Minimal: the counts and the objects that failed, not every object deleted (up to 10,000).
+        body.put("output", "minimal").put("dryRun", false);
+        return ServiceHttp.Request.json("DELETE", endpoint(cfg).uri("/v1/batch/objects", "tenant",
+            change.namespace()), null, body, "Weaviate's delete of objects from " + change.target(), true);
+      }
+      default -> {
+        // Objects by id, below.
+      }
+    }
     if ("delete".equals(change.op())) {
       ObjectNode body = F.objectNode();
       ObjectNode match = body.putObject("match").put("class", change.target());
@@ -614,9 +864,41 @@ final class WeaviateBackend extends VectorBackend implements VectorConnector.Rec
 
   @Override
   ObjectNode changed(Change change, ServiceHttp.Response r) throws ConnectorException {
+    if (change.ofTarget()) {
+      // 200 with the new class, or an empty 200 for a deletion (which Weaviate answers so for a missing class too).
+      return F.objectNode().put(Change.CREATE.equals(change.op()) ? "created" : "deleted", true);
+    }
     JsonNode answer = ServiceHttp.json(r, "Weaviate's answer");
     ObjectNode out = F.objectNode();
     ArrayNode failed = F.arrayNode();
+    if (Change.DELETE_WHERE.equals(change.op())) {
+      JsonNode results = answer.path("results");
+      for (JsonNode o : results.path("objects")) {
+        if (!"SUCCESS".equals(o.path("status").asString(""))) {
+          failed.addObject().put("id", o.path("id").asString("")).put("error", shorten(o.path("errors").path("error")
+              .path(0).path("message").asString(o.path("status").asString("")), 300));
+        }
+      }
+      long matches = results.path("matches").asLong(0);
+      long limit = results.path("limit").asLong(DELETE_LIMIT);
+      if (results.path("successful").asLong(0) == 0 && results.path("failed").asLong(0) > 0) {
+        throw ConnectorException.badInput("Weaviate refused to delete every object that matched, so nothing changed"
+            + (failed.isEmpty() ? "." : ": " + shorten(failed.get(0).path("error").asString(""), 300)));
+      }
+      out.put("deleted", results.path("successful").asLong(0));
+      out.put("matched", matches);
+      if (results.path("failed").asLong(0) > 0) {
+        out.put("failedCount", results.get("failed").asLong());
+      }
+      if (limit > 0 && matches >= limit) {
+        out.put("note", "Weaviate deletes at most " + limit + " objects per request, so more may match: run the "
+            + "same delete again for the rest.");
+      }
+      if (!failed.isEmpty()) {
+        out.set("failed", failed);
+      }
+      return out;
+    }
     if ("delete".equals(change.op())) {
       JsonNode results = answer.path("results");
       for (JsonNode o : results.path("objects")) {

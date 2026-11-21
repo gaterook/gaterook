@@ -137,6 +137,27 @@ final class Args {
     }
   }
 
+  /**
+   * The agent's note for the approver on a change: why it asks for it. The core reads it from the arguments and shows
+   * it as unverified; here it is only checked like other text, and it never becomes part of a request, of the approved
+   * payload or of the comparison before sending.
+   */
+  static void note(ObjectNode args) throws Refusal {
+    JsonNode n = args.get("note");
+    if (n == null || n.isNull()) {
+      return;
+    }
+    if (!n.isString()) {
+      throw Refusal.badInput("note must be text.", null);
+    }
+    if (n.asString().length() > 500) {
+      throw Refusal.badInput("note is longer than 500 characters.", null);
+    }
+    if (!OutputSanitizer.isClean(n.asString())) {
+      throw Refusal.badInput("note holds control or invisible characters.", null);
+    }
+  }
+
   /** Arguments that only some views take: refused for the others, so they never look applied when they aren't. */
   static void notFor(ObjectNode args, String view, String... fields) throws Refusal {
     for (String f : fields) {

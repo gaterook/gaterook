@@ -56,8 +56,13 @@ final class CloudflareApi implements AutoCloseable {
   /** Cloudflare's answer: the envelope's {@code result}, {@code result_info} and messages. */
   record Answer(int status, JsonNode result, JsonNode info, JsonNode body) {}
 
-  /** The bytes of a value Cloudflare returns as is (a KV value), up to the limit asked for. */
-  record Raw(byte[] bytes, boolean truncated, String contentType) {}
+  /**
+   * The bytes of a value Cloudflare returns as is (a KV value), up to the limit asked for.
+   *
+   * @param expiration the {@code expiration} header of a KV value that expires (seconds since the epoch), or
+   *                   {@code null}
+   */
+  record Raw(byte[] bytes, boolean truncated, String contentType, String expiration) {}
 
   /** A refusal of Cloudflare's, with its HTTP status and the first error code: Test connection reads them. */
   static final class CloudflareException extends ConnectorException {
@@ -152,14 +157,40 @@ final class CloudflareApi implements AutoCloseable {
   }
 
   /**
-   * One request of the v4 API.
+   * One request of the v4 API with a JSON body, or none.
    *
    * @param change whether it changes something: once it was sent, a lost answer is an unknown outcome, never a
    *               failure to retry
    */
   Answer send(Call c, String method, URI uri, JsonNode body, String what, boolean change) throws ConnectorException {
+    return send(c, method, uri, body, null, what, change);
+  }
+
+  /**
+   * One request of the v4 API.
+   *
+   * @param contentType {@code null} for a JSON body; otherwise the type of a text body, sent as the text of
+   *                    {@code body} in UTF-8 (a KV value's {@code multipart/form-data})
+   * @param change      whether it changes something: once it was sent, a lost answer or a server error is an unknown
+   *                    outcome, never a failure to retry
+   */
+  Answer send(Call c, String method, URI uri, JsonNode body, String contentType, String what, boolean change)
+      throws ConnectorException {
     quota(c, budget(c), PER_MINUTE);
-    Response r = exchange(c, method, uri, body, what, change, MAX_BODY);
+    Response r = exchange(c, method, uri, body, contentType, what, change, MAX_BODY);
+    if (change && r.status / 100 == 5) {
+      // The request reached Cloudflare: a server error doesn't say whether the change was applied.
+      JsonNode tree;
+      try {
+        tree = parse(r, what);
+      } catch (ConnectorException e) {
+        tree = JsonNodeFactory.instance.objectNode();
+      }
+      CloudflareException e = error(r.status, tree, what, r.retryAfter);
+      String said = e.getMessage().endsWith(".") ? e.getMessage() : e.getMessage() + ".";
+      throw ConnectorException.outcomeUnknown(said + " The change may have been applied: read the resource before "
+          + "trying again.", e);
+    }
     JsonNode tree = parse(r, what);
     if (r.status / 100 != 2 || tree.path("success").isBoolean() && !tree.path("success").asBoolean()) {
       throw error(r.status, tree, what, r.retryAfter);
@@ -170,7 +201,7 @@ final class CloudflareApi implements AutoCloseable {
   /** A value Cloudflare returns as it was stored (a KV value): at most {@code max} bytes of it. */
   Raw raw(Call c, URI uri, int max, String what) throws ConnectorException {
     quota(c, budget(c), PER_MINUTE);
-    Response r = exchange(c, "GET", uri, null, what, false, max);
+    Response r = exchange(c, "GET", uri, null, null, what, false, max);
     if (r.status / 100 != 2) {
       JsonNode tree;
       try {
@@ -180,7 +211,7 @@ final class CloudflareApi implements AutoCloseable {
       }
       throw error(r.status, tree, what, r.retryAfter);
     }
-    return new Raw(r.bytes, r.truncated, r.contentType);
+    return new Raw(r.bytes, r.truncated, r.contentType, r.expiration);
   }
 
   /**
@@ -190,7 +221,7 @@ final class CloudflareApi implements AutoCloseable {
   JsonNode graphql(Call c, String query, String what) throws ConnectorException {
     quota(c, budget(c) + ":graphql", GRAPHQL_PER_MINUTE);
     ObjectNode body = JsonNodeFactory.instance.objectNode().put("query", query);
-    Response r = exchange(c, "POST", graphqlUri(), body, what, false, MAX_BODY);
+    Response r = exchange(c, "POST", graphqlUri(), body, null, what, false, MAX_BODY);
     JsonNode tree = parse(r, what);
     if (r.status / 100 != 2) {
       throw error(r.status, tree, what, r.retryAfter);
@@ -229,10 +260,11 @@ final class CloudflareApi implements AutoCloseable {
     }
   }
 
-  private record Response(int status, byte[] bytes, boolean truncated, String contentType, String retryAfter) {}
+  private record Response(int status, byte[] bytes, boolean truncated, String contentType, String retryAfter,
+      String expiration) {}
 
-  private Response exchange(Call c, String method, URI uri, JsonNode body, String what, boolean change, long max)
-      throws ConnectorException {
+  private Response exchange(Call c, String method, URI uri, JsonNode body, String contentType, String what,
+      boolean change, long max) throws ConnectorException {
     requireOwn(uri);
     HttpRequest.Builder b = HttpRequest.newBuilder(uri)
         .header("Accept", "application/json")
@@ -240,7 +272,10 @@ final class CloudflareApi implements AutoCloseable {
     try (SecretResolver.Secret token = c.secrets().secret(CloudflareSettings.TOKEN)) {
       b.header("Authorization", "Bearer " + token.unsafeString());
     }
-    if (body != null) {
+    if (body != null && contentType != null) {
+      b.header("Content-Type", contentType);
+      b.method(method, HttpRequest.BodyPublishers.ofString(body.asString(), StandardCharsets.UTF_8));
+    } else if (body != null) {
       b.header("Content-Type", "application/json");
       b.method(method, HttpRequest.BodyPublishers.ofString(body.toString()));
     } else {
@@ -267,7 +302,7 @@ final class CloudflareApi implements AutoCloseable {
         }
       }
       return new Response(r.statusCode(), bytes, truncated, r.headers().firstValue("Content-Type").orElse(""),
-          r.headers().firstValue("Retry-After").orElse(null));
+          r.headers().firstValue("Retry-After").orElse(null), r.headers().firstValue("expiration").orElse(null));
     } catch (HttpConnectTimeoutException e) {
       throw ConnectorException.unavailable("Can't connect to " + host(uri) + " (timed out). Check that this computer "
           + "can reach Cloudflare's API.", e);
@@ -387,7 +422,8 @@ final class CloudflareApi implements AutoCloseable {
           + "Workers Routes · Read.";
       case "Workers Logs" -> "The token needs Account · Workers Observability · Edit: Cloudflare requires it to run "
           + "log queries.";
-      case "Workers KV" -> "The token needs Account · Workers KV Storage · Read.";
+      case "Workers KV" -> "The token needs Account · Workers KV Storage · Read, or Edit to write or delete values.";
+      case "D1" -> "The token needs Account · D1 · Read, or D1 · Edit to change data or schema.";
       case "Pages" -> "The token needs Account · Cloudflare Pages · Read, or Edit to retry or roll back.";
       case "analytics" -> "The token needs Zone · Analytics · Read on the zone.";
       case "tunnels" -> "The token needs Account · Cloudflare Tunnel · Read.";

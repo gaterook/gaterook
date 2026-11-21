@@ -15,10 +15,12 @@ import org.xml.sax.SAXParseException;
 import org.xml.sax.helpers.DefaultHandler;
 
 /**
- * S3's XML answers ({@code ListAllMyBucketsResult}, {@code ListBucketResult}, {@code CopyObjectResult},
- * {@code Error}), read by local element names so that every S3-compatible service's namespace, or none, works. The
- * parser refuses a DOCTYPE outright and never resolves an external entity, DTD, schema or XInclude: an answer is
- * data from a server, never a reason to open another file or connection.
+ * S3's XML answers ({@code ListAllMyBucketsResult}, {@code ListBucketResult}, {@code ListVersionsResult}, a bucket's
+ * configurations, {@code Tagging}, {@code CopyObjectResult}, {@code DeleteResult}, {@code Error}), read by local
+ * element names so that every S3-compatible service's namespace, or none, works. The parser refuses a DOCTYPE
+ * outright and never resolves an external entity, DTD, schema or XInclude: an answer is data from a server, never a
+ * reason to open another file or connection. The request bodies the connector writes ({@code Tagging},
+ * {@code Delete}) escape every value with {@link #escape}.
  */
 final class S3Xml {
 
@@ -86,5 +88,36 @@ final class S3Xml {
   static String text(Element e, String name) {
     Element c = child(e, name);
     return c == null ? null : c.getTextContent();
+  }
+
+  /** Every child element of {@code e}, in the order of the answer. */
+  static List<Element> elements(Element e) {
+    List<Element> out = new ArrayList<>();
+    for (Node c = e.getFirstChild(); c != null; c = c.getNextSibling()) {
+      if (c instanceof Element el) {
+        out.add(el);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * {@code text} as the content of an element: {@code & < > " '} as entities. The caller has checked that every
+   * character may appear in XML 1.0 ({@link Names#xmlProblem}, {@link Names#tagKeyProblem}).
+   */
+  static String escape(String text) {
+    StringBuilder out = new StringBuilder(text.length() + 16);
+    for (int i = 0; i < text.length(); i++) {
+      char c = text.charAt(i);
+      switch (c) {
+        case '&' -> out.append("&amp;");
+        case '<' -> out.append("&lt;");
+        case '>' -> out.append("&gt;");
+        case '"' -> out.append("&quot;");
+        case '\'' -> out.append("&apos;");
+        default -> out.append(c);
+      }
+    }
+    return out.toString();
   }
 }

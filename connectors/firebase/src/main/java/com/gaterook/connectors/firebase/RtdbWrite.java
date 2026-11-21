@@ -11,16 +11,17 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * One write of {@code rtdb_write}: exactly one request at one path, {@code PUT} for set (the data there replaced),
- * {@code PATCH} for update (the children named changed, a key may be a path further down, {@code null} removes one) or
- * {@code DELETE}, each with {@code print=silent}. Neither a set nor a delete reaches the root, and every path written
- * — each key of an update — must start with a top-level key on the connection's list.
+ * {@code PATCH} for update (the children named changed, a key may be a path further down, {@code null} removes one),
+ * {@code DELETE}, each with {@code print=silent}, or {@code POST} for push (a new child under a key the database
+ * chooses), whose answer names that key and so is read. Neither a set, a push nor a delete reaches the root, and every
+ * path written — each key of an update — must start with a top-level key on the connection's list.
  *
  * <p>The payload of the approval, {@link #payload}, is what runs: {@link #approved} reads it back through the same
  * checks.
  */
 record RtdbWrite(String operation, RtdbPath path, JsonNode value) {
 
-  static final Set<String> OPERATIONS = Set.of("set", "update", "delete");
+  static final Set<String> OPERATIONS = Set.of("set", "push", "update", "delete");
   /** Keys of a value that the database gives a meaning: server values and priorities. */
   static final Set<String> SPECIAL = Set.of(".sv", ".priority", ".value");
   private static final JsonNodeFactory F = JsonNodeFactory.instance;
@@ -29,7 +30,7 @@ record RtdbWrite(String operation, RtdbPath path, JsonNode value) {
   static RtdbWrite of(JsonNode args, RtdbSettings s, long maxBytes) throws Refusal {
     String operation = args.path("operation").isString() ? args.get("operation").asString() : null;
     if (operation == null || !OPERATIONS.contains(operation)) {
-      throw Refusal.bad("operation must be set, update or delete.", null);
+      throw Refusal.bad("operation must be set, push, update or delete.", null);
     }
     JsonNode p = args.path("path");
     if (!p.isString()) {
@@ -39,8 +40,12 @@ record RtdbWrite(String operation, RtdbPath path, JsonNode value) {
     JsonNode value = args.get("value");
     boolean hasValue = value != null && !value.isMissingNode();
     if (path.root() && !operation.equals("update")) {
-      throw new Refusal(Refusal.ROOT_WRITE, "rtdb_write doesn't " + (operation.equals("set") ? "replace" : "delete")
-          + " the whole database.", "Name a path below the root, such as /users/alice.");
+      throw new Refusal(Refusal.ROOT_WRITE, switch (operation) {
+        case "set" -> "rtdb_write doesn't replace the whole database.";
+        case "push" -> "rtdb_write doesn't push a child onto the root of the database.";
+        default -> "rtdb_write doesn't delete the whole database.";
+      }, operation.equals("push") ? "Name a list below the root, such as /messages."
+          : "Name a path below the root, such as /users/alice.");
     }
     switch (operation) {
       case "delete" -> {
@@ -54,6 +59,17 @@ record RtdbWrite(String operation, RtdbPath path, JsonNode value) {
           throw Refusal.bad("set needs a value; null would delete the data.", "Use operation delete to remove it.");
         }
         check(value, path.depth(), "value");
+      }
+      case "push" -> {
+        if (!hasValue || value.isNull()) {
+          throw Refusal.bad("push needs a value; null would add nothing.", null);
+        }
+        // The new child is one key deeper than the path.
+        if (path.depth() >= RtdbPath.MAX_DEPTH) {
+          throw Refusal.bad("A push at " + Names.shown(path.text()) + " would add a key deeper than the database's "
+              + RtdbPath.MAX_DEPTH + " levels.", null);
+        }
+        check(value, path.depth() + 1, "value");
       }
       default -> {
         if (!hasValue || !value.isObject() || value.isEmpty()) {
@@ -145,9 +161,15 @@ record RtdbWrite(String operation, RtdbPath path, JsonNode value) {
   String method() {
     return switch (operation) {
       case "set" -> "PUT";
+      case "push" -> "POST";
       case "update" -> "PATCH";
       default -> "DELETE";
     };
+  }
+
+  /** The request's query: {@code print=silent}, but for a push, whose answer names the new key. */
+  String query() {
+    return operation.equals("push") ? null : "print=silent";
   }
 
   /** The request's body, the approval's text and the wire alike; {@code null} for a delete. */

@@ -28,6 +28,11 @@
         "rollback"
       ],
       "description": "retry builds and deploys the deployment again; rollback makes an earlier production deployment live."
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Why you need this change. Shown to the approver as unverified."
     }
   }
 }

@@ -4,8 +4,7 @@
   "additionalProperties": false,
   "required": [
     "connection",
-    "collection",
-    "ids"
+    "collection"
   ],
   "properties": {
     "connection": {
@@ -34,7 +33,13 @@
         ],
         "description": "A record id: text, or an integer where the store's ids are integers (Qdrant, Milvus with Int64 keys)."
       },
-      "description": "The records to delete. A person approves the exact ids; nothing else is deleted."
+      "description": "The records to delete. A person approves the exact ids; nothing else is deleted. Give ids or filter, not both."
+    },
+    "filter": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 64,
+      "description": "Instead of ids: delete every record whose metadata match, in MongoDB's form: {\"genre\": \"drama\", \"year\": {\"$lt\": 2020}}. Operators $eq $ne $gt $gte $lt $lte $in $nin $exists, and $and / $or with a list. A person approves the exact filter, with how many records match where the store counts them. Not empty: vector_delete_collection removes a whole collection."
     },
     "note": {
       "type": "string",

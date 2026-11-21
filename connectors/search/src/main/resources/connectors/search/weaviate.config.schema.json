@@ -3,7 +3,7 @@
   "title": "Weaviate",
   "type": "object",
   "x-card": {
-    "description": "Collections and objects of Weaviate and Weaviate Cloud: filtered pages, vector, BM25 and hybrid search through GraphQL. Upserts and deletes wait for approval."
+    "description": "Collections and objects of Weaviate and Weaviate Cloud: filtered pages, vector, BM25 and hybrid search through GraphQL. Upserts, deletes and collection changes wait for approval."
   },
   "additionalProperties": false,
   "required": [

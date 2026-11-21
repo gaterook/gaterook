@@ -22,6 +22,10 @@ import tools.jackson.databind.node.JsonNodeFactory;
  */
 abstract class StoreBackend implements AutoCloseable {
 
+  /** What an answer that doesn't say whether a change applied asks of the agent: records, collections or indexes. */
+  private static final String UNKNOWN = " Whether it changed anything is not known. Check before trying again: read "
+      + "the records back, or list the collections or indexes.";
+
   static final JsonNodeFactory F = JsonNodeFactory.instance;
 
   /** The connector type: {@code qdrant}. */
@@ -178,12 +182,12 @@ abstract class StoreBackend implements AutoCloseable {
       case 403 -> ConnectorException.denied(text + (r.change() ? " The credentials may not change data: nothing "
           + "changed." : " The credentials may not do this."));
       case 404 -> ConnectorException.badInput(text);
-      case 408, 504 -> r.change() ? ConnectorException.outcomeUnknown(text + " Whether it changed anything is not "
-          + "known: read the records back before trying again.", null) : ConnectorException.timeout(text);
+      case 408, 504 -> r.change() ? ConnectorException.outcomeUnknown(text + UNKNOWN, null)
+          : ConnectorException.timeout(text);
       case 429 -> ConnectorException.unavailable(text + " The server is rate limiting: try again later.", null);
       default -> response.status() >= 500
-          ? (r.change() ? ConnectorException.outcomeUnknown(text + " Whether it changed anything is not known: read "
-              + "the records back before trying again.", null) : ConnectorException.unavailable(text, null))
+          ? (r.change() ? ConnectorException.outcomeUnknown(text + UNKNOWN, null)
+              : ConnectorException.unavailable(text, null))
           : ConnectorException.badInput(text);
     };
   }

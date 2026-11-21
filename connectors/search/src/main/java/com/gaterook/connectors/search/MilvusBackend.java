@@ -19,9 +19,10 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * Milvus's RESTful API v2 (docs/vector-databases.md), also Zilliz Cloud's: collections of one database, entities got by
  * primary key or by a filter expression GateRook writes from the filter tree, vector and full-text search, upserts and
- * deletes by primary key. Milvus answers HTTP 200 with a {@code code} of its own; anything but 0 is an error. The
- * token ({@code user:password}, or a Zilliz Cloud API key) goes in {@code Authorization: Bearer}; a user whose role may
- * only read is the store's own boundary.
+ * deletes by primary key or by filter, and collections created in quick setup (an Int64 primary key {@code id}, one
+ * vector field {@code vector}, dynamic fields, indexed and loaded by Milvus) and dropped. Milvus answers HTTP 200 with
+ * a {@code code} of its own; anything but 0 is an error. The token ({@code user:password}, or a Zilliz Cloud API key)
+ * goes in {@code Authorization: Bearer}; a user whose role may only read is the store's own boundary.
  */
 final class MilvusBackend extends VectorBackend {
 
@@ -62,7 +63,7 @@ final class MilvusBackend extends VectorBackend {
   @Override
   String description() {
     return "Collections and entities of Milvus and Zilliz Cloud: filtered pages, vector and full-text search. "
-        + "Upserts and deletes wait for approval.";
+        + "Upserts, deletes and collection changes wait for approval.";
   }
 
   @Override
@@ -606,10 +607,87 @@ final class MilvusBackend extends VectorBackend {
     return out.append('"').toString();
   }
 
+  // ── Collections ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** The fields of a collection made in quick setup: Milvus's own defaults, written out for the approver. */
+  static final String NEW_PRIMARY_KEY = "id";
+  static final String NEW_VECTOR_FIELD = "vector";
+
+  @Override
+  String createProblem(NewCollection n) {
+    if (n.dimension() == null) {
+      return "Milvus needs the dimension of the new collection's vectors.";
+    }
+    return n.cloud() != null || n.region() != null ? "cloud and region are Pinecone's: leave them out for Milvus."
+        : null;
+  }
+
+  @Override
+  String metricName(String metric) {
+    return switch (metric) {
+      case "dot" -> "IP";
+      case "euclidean" -> "L2";
+      default -> "COSINE";
+    };
+  }
+
+  @Override
+  boolean exists(Call c, String collection) throws ConnectorException {
+    JsonNode has = milvus(c, post(c.cfg(), "collections/has", body(c.cfg(), collection), "Milvus's check of "
+        + collection, false));
+    if (!has.path("has").isBoolean()) {
+      throw ConnectorException.resourceError("Milvus didn't say whether " + collection + " exists.", null);
+    }
+    return has.get("has").asBoolean();
+  }
+
+  /** The record count, the dimension of each vector field and the metric of each index, as describe reads them. */
+  @Override
+  Summary summary(Call c, String collection) throws ConnectorException {
+    ObjectNode d = describe(c, collection);
+    List<String> dimensions = new ArrayList<>();
+    for (JsonNode f : d.path("fields")) {
+      if (f.path("dimension").isNumber()) {
+        dimensions.add(f.path("name").asString("") + " " + f.get("dimension").asInt());
+      }
+    }
+    List<String> metrics = new ArrayList<>();
+    for (JsonNode i : d.path("indexes")) {
+      String metric = i.path("metric").asString("");
+      if (!metric.isEmpty()) {
+        metrics.add(i.path("field").asString("") + " " + metric);
+      }
+    }
+    return new Summary(d.path("records").isNumber() ? d.get("records").asLong() : null,
+        dimensions.isEmpty() ? null : String.join(", ", dimensions), metrics.isEmpty() ? null : String.join(", ",
+        metrics));
+  }
+
+  /** The entities a delete by filter matches: {@code count(*)} of the same expression, in the same partition. */
+  @Override
+  Matching matching(Call c, Change change) throws ConnectorException {
+    ObjectNode body = body(c.cfg(), change.target()).put("filter", expression(filterOf(change)));
+    body.putArray("outputFields").add("count(*)");
+    partition(body, change.namespace());
+    JsonNode rows = milvus(c, post(c.cfg(), "entities/query", body, "Milvus's count of entities of "
+        + change.target(), false));
+    JsonNode n = rows.path(0).path("count(*)");
+    return n.isNumber() ? Matching.exactly(n.asLong()) : Matching.uncounted("Milvus didn't say how many.");
+  }
+
+  @Override
+  void forgetCollection(ConnectionConfig cfg, String collection) {
+    schemas.remove(cfg.id() + "|" + cfg.version() + "|" + collection);
+  }
+
   // ── Changes ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Override
   ObjectNode resolve(Call c, Change change) throws ConnectorException {
+    if (change.ofTarget() || Change.DELETE_WHERE.equals(change.op())) {
+      // A collection by its name, a delete by an expression GateRook writes: nothing to look up.
+      return F.objectNode();
+    }
     Schema s = schema(c, change.target());
     ObjectNode out = F.objectNode().put("primaryKey", s.primaryKey()).put("primaryKeyType", s.primaryType());
     ArrayNode vectors = out.putArray("vectorFields");
@@ -619,6 +697,9 @@ final class MilvusBackend extends VectorBackend {
 
   @Override
   ObjectNode resolvedWithoutIo(ConnectionConfig cfg, Change change) {
+    if (change.ofTarget() || Change.DELETE_WHERE.equals(change.op())) {
+      return F.objectNode();
+    }
     Schema known = schemas.get(cfg.id() + "|" + cfg.version() + "|" + change.target());
     if (known == null) {
       ObjectNode out = F.objectNode().put("primaryKey", "id").put("primaryKeyType", "Int64");
@@ -633,6 +714,33 @@ final class MilvusBackend extends VectorBackend {
 
   @Override
   ServiceHttp.Request request(ConnectionConfig cfg, Change change) throws ConnectorException {
+    switch (change.op()) {
+      case Change.CREATE -> {
+        NewCollection n = newCollectionOf(change);
+        if (n.dimension() == null) {
+          throw ConnectorException.badInput("Milvus needs the dimension of the new collection's vectors.");
+        }
+        // Quick setup: Milvus indexes the vector field with the metric and loads the collection itself.
+        ObjectNode body = body(cfg, change.target()).put("dimension", n.dimension())
+            .put("metricType", metricName(n.metric())).put("idType", "Int64")
+            .put("primaryFieldName", NEW_PRIMARY_KEY).put("vectorFieldName", NEW_VECTOR_FIELD).put("autoId", false);
+        return post(cfg, "collections/create", body, "Milvus's creation of collection " + change.target(), true);
+      }
+      case Change.DROP -> {
+        return post(cfg, "collections/drop", body(cfg, change.target()), "Milvus's drop of collection "
+            + change.target(), true);
+      }
+      case Change.DELETE_WHERE -> {
+        ObjectNode body = body(cfg, change.target()).put("filter", expression(filterOf(change)));
+        if (change.namespace() != null) {
+          body.put("partitionName", change.namespace());
+        }
+        return post(cfg, "entities/delete", body, "Milvus's delete of entities from " + change.target(), true);
+      }
+      default -> {
+        // Entities by primary key, below.
+      }
+    }
     String pk = change.resolved().path("primaryKey").asString("");
     String pkType = change.resolved().path("primaryKeyType").asString("Int64");
     if (!FIELD.matcher(pk).matches()) {
@@ -702,10 +810,22 @@ final class MilvusBackend extends VectorBackend {
     }
     JsonNode data = answer.path("data");
     ObjectNode out = F.objectNode();
-    if ("delete".equals(change.op())) {
-      out.put("deleted", data.path("deleteCount").asInt(change.count()));
-    } else {
-      out.put("upserted", data.path("upsertCount").asInt(change.count()));
+    switch (change.op()) {
+      case Change.CREATE -> {
+        out.put("created", true).put("primaryKey", NEW_PRIMARY_KEY + " (Int64)").put("vectorField",
+            NEW_VECTOR_FIELD);
+        out.put("note", "Milvus indexes and loads the new collection itself; its records take integer ids.");
+      }
+      case Change.DROP -> out.put("deleted", true);
+      case Change.DELETE_WHERE -> {
+        if (data.path("deleteCount").isNumber()) {
+          out.put("deleted", data.get("deleteCount").asLong());
+        } else {
+          out.put("note", "Milvus deleted the entities that matched without saying how many.");
+        }
+      }
+      case Change.DELETE -> out.put("deleted", data.path("deleteCount").asInt(change.count()));
+      default -> out.put("upserted", data.path("upsertCount").asInt(change.count()));
     }
     return out;
   }

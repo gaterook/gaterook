@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   S3-compatible object storage (docs/s3.md): Amazon S3 and services that speak its API (Cloudflare R2, DigitalOcean
-  Spaces, Backblaze B2, Wasabi, MinIO and others). Buckets, object listings, metadata and bounded text reads; one
-  approved put, copy or delete per change. S3's REST API signed with SigV4 and sent through the core's guarded egress;
+  Spaces, Backblaze B2, Wasabi, MinIO and others). Buckets and their settings, object listings and versions, tags,
+  metadata and bounded text reads; one approved put, tag change, copy, delete, or delete of up to 100 objects per
+  change. S3's REST API signed with SigV4 and sent through the core's guarded egress;
   AWS credentials (access key or profile, AssumeRole with a generated session policy) come from connectors/cloud-auth.
   No S3 SDK module. Spring only in the .boot subpackage.
 -->

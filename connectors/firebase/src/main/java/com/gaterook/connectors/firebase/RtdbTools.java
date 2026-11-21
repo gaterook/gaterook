@@ -35,7 +35,8 @@ final class RtdbTools {
         // No outputSchema: the answer may be an approval handle (report 01).
         ToolDefinition.builder(WRITE)
             .title("Change Realtime Database data (needs approval)")
-            .description("Sets, updates or deletes the data at one path. You approve the exact request.")
+            .description("Sets, pushes, updates or deletes the data at one path; a push adds a child under a new "
+                + "key and answers with it. You approve the exact request.")
             .inputSchema(schemas.load(WRITE + ".input"))
             .annotations(Annotations.write(true))
             .nature(Nature.MUTATION)

@@ -255,8 +255,8 @@ final class ServiceHttp {
       if (e.kind() == ConnectorException.Kind.OUTCOME_UNKNOWN) {
         if (r.change()) {
           throw ConnectorException.outcomeUnknown("The connection to " + endpoint.target() + " ended after "
-              + r.what() + " was sent, so whether it changed anything is not known. Read the records back before "
-              + "trying again.", e);
+              + r.what() + " was sent, so whether it changed anything is not known. Check before trying again: read "
+              + "the records back, or list the collections or indexes.", e);
         }
         throw ConnectorException.unavailable("The connection to " + endpoint.target() + " ended before " + r.what()
             + " answered. Nothing changed; try again.", e);

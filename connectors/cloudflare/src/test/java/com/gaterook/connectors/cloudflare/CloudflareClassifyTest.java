@@ -25,6 +25,11 @@ class CloudflareClassifyTest extends CloudflareTestBase {
         new String[] {CloudflareTools.WORKERS, "{\"view\":\"deployments\",\"script\":\"api\"}"},
         new String[] {CloudflareTools.WORKERS_LOGS, "{\"script\":\"api\",\"from\":\"-2h\"}"},
         new String[] {CloudflareTools.KV, "{\"view\":\"keys\",\"namespace\":\"" + RECORD + "\"}"},
+        new String[] {CloudflareTools.KV, "{\"view\":\"keys\",\"namespace\":\"CACHE\"}"},
+        new String[] {CloudflareTools.D1, "{}"},
+        new String[] {CloudflareTools.D1, "{\"view\":\"tables\",\"database\":\"app\"}"},
+        new String[] {CloudflareTools.D1, "{\"view\":\"query\",\"database\":\"app\",\"sql\":\"SELECT * FROM users "
+            + "WHERE id = ?\",\"params\":[7]}"},
         new String[] {CloudflareTools.PAGES, "{\"view\":\"deployments\",\"project\":\"site\"}"},
         new String[] {CloudflareTools.ANALYTICS, "{\"zone\":\"example.com\",\"dataset\":\"security_events\"}"},
         new String[] {CloudflareTools.TUNNELS, "{\"status\":\"down\"}"},
@@ -48,6 +53,23 @@ class CloudflareClassifyTest extends CloudflareTestBase {
     Classification pages = classify(call(CloudflareTools.PAGES_DEPLOYMENT, "{\"project\":\"site\",\"deployment\":"
         + "\"bcf48806-b317-4351-9ee7-36e7d557d4de\",\"action\":\"rollback\"}"), LISTED);
     assertThat(pages.kind()).isEqualTo(Kind.MUTATION);
+    Classification kv = classify(call(CloudflareTools.KV_CHANGE, "{\"action\":\"put\",\"namespace\":\"CACHE\","
+        + "\"key\":\"flags/checkout\",\"value\":\"on\"}"), LISTED);
+    assertThat(kv.kind()).isEqualTo(Kind.MUTATION);
+    assertThat(kv.reason()).isEqualTo("Writes KV key flags/checkout in namespace CACHE");
+    assertThat(kv.facts().path("cloudflare.action").asString()).isEqualTo("kv.put");
+    assertThat(kv.facts().path("cloudflare.key").asString()).isEqualTo("flags/checkout");
+    assertThat(classify(call(CloudflareTools.KV_CHANGE, "{\"action\":\"delete\",\"namespace\":\"" + RECORD
+        + "\",\"key\":\"github_token\"}"), LISTED).reason()).as("a key named like a credential can be deleted")
+        .isEqualTo("Deletes KV key github_token from namespace " + RECORD);
+    Classification d1 = classify(call(CloudflareTools.D1_EXECUTE, "{\"database\":\"app\",\"sql\":\"DELETE FROM "
+        + "sessions WHERE expires_at < ?\",\"params\":[1731000000]}"), LISTED);
+    assertThat(d1.kind()).isEqualTo(Kind.MUTATION);
+    assertThat(d1.reason()).isEqualTo("Runs DELETE FROM sessions on D1 database app");
+    assertThat(d1.facts().path("cloudflare.statements").toString()).isEqualTo("[\"DELETE\"]");
+    assertThat(classify(call(CloudflareTools.D1_EXECUTE, "{\"database\":\"app\",\"sql\":\"CREATE TABLE a (x); "
+        + "CREATE INDEX a_x ON a (x); DROP VIEW v; DROP TABLE b\"}"), LISTED).reason())
+        .isEqualTo("Runs 4 statements (CREATE TABLE a, CREATE INDEX a_x, DROP VIEW v, …) on D1 database app");
     assertThat(cf.requests).as("no I/O").isEmpty();
   }
 
@@ -75,6 +97,36 @@ class CloudflareClassifyTest extends CloudflareTestBase {
       pages action missing | cloudflare_pages_deployment | {"project":"site","deployment":"bcf48806-b317-4351-9ee7-36e7d557d4de"} | dev.cloudflare.bad_input
       kv key named like a token | cloudflare_kv | {"view":"value","namespace":"372e67954025e0ba6aaa6d586b9e0b59","key":"github_token"} | dev.cloudflare.kv_credential
       kv dot key | cloudflare_kv | {"view":"value","namespace":"372e67954025e0ba6aaa6d586b9e0b59","key":".."} | dev.cloudflare.bad_input
+      kv put without value | cloudflare_kv_change | {"action":"put","namespace":"CACHE","key":"a"} | dev.cloudflare.bad_input
+      kv put of a number | cloudflare_kv_change | {"action":"put","namespace":"CACHE","key":"a","value":5} | dev.cloudflare.bad_input
+      kv delete with a value | cloudflare_kv_change | {"action":"delete","namespace":"CACHE","key":"a","value":"x"} | dev.cloudflare.bad_input
+      kv expiration under a minute | cloudflare_kv_change | {"action":"put","namespace":"CACHE","key":"a","value":"x","expirationTtl":59} | dev.cloudflare.bad_input
+      kv key with a space | cloudflare_kv_change | {"action":"put","namespace":"CACHE","key":"a b","value":"x"} | dev.cloudflare.bad_input
+      kv dot key to write | cloudflare_kv_change | {"action":"delete","namespace":"CACHE","key":"."} | dev.cloudflare.bad_input
+      kv metadata that isn't an object | cloudflare_kv_change | {"action":"put","namespace":"CACHE","key":"a","value":"x","metadata":[1]} | dev.cloudflare.bad_input
+      kv value with a control character | cloudflare_kv_change | {"action":"put","namespace":"CACHE","key":"a","value":"bell \\u0007"} | dev.cloudflare.bad_input
+      kv value with a carriage return | cloudflare_kv_change | {"action":"put","namespace":"CACHE","key":"a","value":"a\\r\\nb"} | dev.cloudflare.bad_input
+      kv metadata with an invisible character | cloudflare_kv_change | {"action":"put","namespace":"CACHE","key":"a","value":"x","metadata":{"owner":"a\\u200bb"}} | dev.cloudflare.bad_input
+      kv change without namespace | cloudflare_kv_change | {"action":"delete","key":"a"} | dev.cloudflare.bad_input
+      kv change without action | cloudflare_kv_change | {"namespace":"CACHE","key":"a"} | dev.cloudflare.bad_input
+      d1 write as a read | cloudflare_d1 | {"view":"query","database":"app","sql":"DELETE FROM users"} | dev.cloudflare.d1_not_a_read
+      d1 write after a WITH | cloudflare_d1 | {"view":"query","database":"app","sql":"WITH x AS (SELECT 1) DELETE FROM users"} | dev.cloudflare.d1_not_a_read
+      d1 two statements | cloudflare_d1 | {"view":"query","database":"app","sql":"SELECT 1; SELECT 2"} | dev.cloudflare.d1_one_statement
+      d1 attach | cloudflare_d1 | {"view":"query","database":"app","sql":"ATTACH other AS y"} | dev.cloudflare.d1_refused
+      d1 pragma that writes | cloudflare_d1 | {"view":"query","database":"app","sql":"PRAGMA foreign_keys = OFF"} | dev.cloudflare.d1_refused
+      d1 open name | cloudflare_d1 | {"view":"query","database":"app","sql":"SELECT [open"} | dev.cloudflare.d1_unreadable
+      d1 query without sql | cloudflare_d1 | {"view":"query","database":"app"} | dev.cloudflare.bad_input
+      d1 params for no parameter | cloudflare_d1 | {"view":"query","database":"app","sql":"SELECT 1","params":[1]} | dev.cloudflare.bad_input
+      d1 database view with params | cloudflare_d1 | {"view":"database","database":"app","params":[1]} | dev.cloudflare.bad_input
+      d1 execute of a read | cloudflare_d1_execute | {"database":"app","sql":"SELECT 1"} | dev.cloudflare.d1_not_a_change
+      d1 execute of a pragma | cloudflare_d1_execute | {"database":"app","sql":"PRAGMA foreign_keys = OFF"} | dev.cloudflare.d1_refused
+      d1 execute of transaction control | cloudflare_d1_execute | {"database":"app","sql":"BEGIN; DELETE FROM t; COMMIT"} | dev.cloudflare.d1_refused
+      d1 execute vacuum | cloudflare_d1_execute | {"database":"app","sql":"VACUUM"} | dev.cloudflare.d1_refused
+      d1 execute params with two statements | cloudflare_d1_execute | {"database":"app","sql":"DELETE FROM a WHERE id = ?; DELETE FROM b","params":[1]} | dev.cloudflare.d1_statements
+      d1 execute too few params | cloudflare_d1_execute | {"database":"app","sql":"DELETE FROM a WHERE id = ? OR id = ?","params":[1]} | dev.cloudflare.bad_input
+      d1 execute without sql | cloudflare_d1_execute | {"database":"app"} | dev.cloudflare.bad_input
+      d1 execute without database | cloudflare_d1_execute | {"sql":"DELETE FROM t"} | dev.cloudflare.bad_input
+      d1 execute of an unclosed trigger | cloudflare_d1_execute | {"database":"app","sql":"CREATE TRIGGER t AFTER INSERT ON x BEGIN DELETE FROM y;"} | dev.cloudflare.d1_unreadable
       logs range too long | cloudflare_workers_logs | {"from":"-8d"} | dev.cloudflare.range
       logs bare number | cloudflare_workers_logs | {"from":"1731000000"} | dev.cloudflare.range
       logs groupBy on events | cloudflare_workers_logs | {"groupBy":["$metadata.level"]} | dev.cloudflare.bad_input
@@ -147,6 +199,6 @@ class CloudflareClassifyTest extends CloudflareTestBase {
       }
       assertThat(t.inputSchema().path("properties").has("url")).as(t.name() + " takes no URL").isFalse();
     }
-    assertThat(connector.manifest().tools()).hasSize(13);
+    assertThat(connector.manifest().tools()).hasSize(16);
   }
 }
