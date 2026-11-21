@@ -5555,7 +5555,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "title": "Cloud Firestore",
     "type": "object",
     "x-card": {
-      "description": "Documents, collections and queries. Changes wait for approval."
+      "description": "Documents, collections, queries and counts. Changes wait for approval."
     },
     "additionalProperties": false,
     "required": [
