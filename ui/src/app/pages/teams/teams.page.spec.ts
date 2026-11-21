@@ -3431,6 +3431,168 @@ describe('organizations as signed histories', () => {
     expect(toasts()).toEqual([]);
   });
 
+  /** Opens Invite people from the Members card. */
+  async function openInvite(el: HTMLElement): Promise<HTMLDialogElement> {
+    button(el.querySelector('[aria-labelledby="tm-members-title"]') as HTMLElement, 'Invite people').click();
+    await settle();
+    return el.querySelector<HTMLDialogElement>('#tm-invite')!;
+  }
+
+  function flip(input: HTMLInputElement, on: boolean): void {
+    input.checked = on;
+    input.dispatchEvent(new Event('change'));
+  }
+
+  it('Invite people offers Allow external members where the company admits nobody from outside, and turns it on in the prompt while it stays open', async () => {
+    world.orgs = [org({ allowExternal: false })];
+    confirm = (a) => {
+      if (a.kind === 'org-widen' && a.change.what === 'external') world.orgs = world.orgs.map((x) => ({ ...x, allowExternal: true }));
+      return Promise.resolve(DONE);
+    };
+    const el = await render();
+    const dialog = await openInvite(el);
+    const offered = dialog.querySelector<HTMLInputElement>('#tm-invite-external')!;
+    expect(offered.checked).toBe(false);
+    expect(offered.disabled).toBe(false);
+    expect(offered.getAttribute('aria-describedby')).toBe('tm-invite-external-hint');
+    expect(flat(dialog.querySelector('label[for="tm-invite-external"]'))).toBe('Allow external members');
+    expect(flat(dialog.querySelector('#tm-invite-external-hint'))).toBe('Applies to all of Acme, not only these invitations: admins may invite addresses outside its domains. Production endpoints are never shared with them.');
+    expect(flat(dialog.querySelector('#tm-invite-hint'))).toBe('Separated by commas or spaces. Only addresses of your company\'s domains: external members are off.');
+
+    // An address of another domain points to the switch before anything is sent.
+    type(dialog, '#tm-invite-people', 'dana@partner.example');
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(flat(dialog.querySelector('#tm-invite-err'))).toBe('Acme admits only people of its own domains. To invite someone from outside, turn on Allow external members.');
+    expect(actions).toEqual([]);
+
+    // Turned on in the prompt: the dialog stays open with what was typed, the switch stays on, the hint follows.
+    flip(offered, true);
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-widen', org: ACME, change: { what: 'external' } }]);
+    expect(calls).toEqual([]);
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector<HTMLInputElement>('#tm-invite-external')!.checked).toBe(true);
+    expect(flat(dialog.querySelector('#tm-invite-hint'))).toBe('Separated by commas or spaces.');
+    expect(dialog.querySelector('#tm-invite-err')).toBeNull();
+    expect(dialog.querySelector('[role="alert"]')).toBeNull();
+    expect(dialog.querySelector<HTMLTextAreaElement>('#tm-invite-people')!.value).toBe('dana@partner.example');
+
+    // Sending the invitations is a prompt of its own.
+    submit(dialog);
+    await settle();
+    expect(actions[1]).toEqual({ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['dana@partner.example'] } });
+    expect(dialog.open).toBe(false);
+
+    // The next opening finds external members on: nothing to offer.
+    await openInvite(el);
+    expect(dialog.querySelector('#tm-invite-external')).toBeNull();
+  });
+
+  it('Invite people offers no external members switch where they are on, nor in a group', async () => {
+    let el = await render();
+    let dialog = await openInvite(el);
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('#tm-invite-external')).toBeNull();
+    expect(flat(dialog.querySelector('#tm-invite-hint'))).toBe('Separated by commas or spaces.');
+
+    fixture.destroy();
+    document.body.innerHTML = '';
+    world.orgs = [org({ kind: 'group', sources: [], allowExternal: false })];
+    el = await render();
+    dialog = await openInvite(el);
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('#tm-invite-external')).toBeNull();
+  });
+
+  it('a refusal of an address as outside the company points to the switch in Invite people, not to Company settings', async () => {
+    // Bound to an Entra tenant only: GateRook can't tell from an address, so the Team Service decides.
+    const tenant = '0d9f2c1e-5a7b-4c3d-9e8f-1a2b3c4d5e6f';
+    world.orgs = [org({ allowExternal: true, sources: [{ id: `entra:${tenant}`, provider: 'entra', domain: null, tenant }] })];
+    const refusals = [
+      'Not allowed in this organization: This address isn\'t of the company\'s domains or tenants. Invite it as someone outside the company, which an admin allows under Company settings › Membership › Edit (Allow external members).',
+      'Too many requests: Too many requests in a short time. Try again in a few minutes.',
+    ];
+    confirm = (a) => {
+      if (a.kind === 'org-widen' && a.change.what === 'external') {
+        world.orgs = world.orgs.map((x) => ({ ...x, allowExternal: true }));
+        return Promise.resolve(DONE);
+      }
+      return Promise.reject(new Error(refusals.shift() ?? 'unexpected'));
+    };
+    const el = await render();
+    const dialog = await openInvite(el);
+    expect(dialog.querySelector('#tm-invite-external')).toBeNull();
+    // Another admin turned external members off meanwhile: the refusal names the way out here, and the switch shows.
+    world.orgs = world.orgs.map((x) => ({ ...x, allowExternal: false }));
+    type(dialog, '#tm-invite-people', 'vd@partner.example');
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(dialog.open).toBe(true);
+    const alert = dialog.querySelector('[role="alert"]')!;
+    expect(flat(alert.querySelector('.gw-alert__title'))).toBe('Nobody was invited.');
+    expect(flat(alert.querySelector('.gw-alert__body'))).toBe('Acme admits only people of its own domains and tenants. To invite someone from outside, turn on Allow external members, then send the invitations again.');
+    const offered = dialog.querySelector<HTMLInputElement>('#tm-invite-external')!;
+    expect(offered.checked).toBe(false);
+
+    // Turning it on clears the alert, and the switch stays while the dialog is open.
+    flip(offered, true);
+    await settle();
+    expect(actions.at(-1)).toEqual({ kind: 'org-widen', org: ACME, change: { what: 'external' } });
+    expect(dialog.querySelector('[role="alert"]')).toBeNull();
+    expect(dialog.querySelector<HTMLInputElement>('#tm-invite-external')!.checked).toBe(true);
+
+    // Any other refusal says what the core said.
+    submit(dialog);
+    await settle();
+    expect(flat(dialog.querySelector('[role="alert"] .gw-alert__title'))).toBe('Nobody was invited.');
+    expect(flat(dialog.querySelector('[role="alert"] .gw-alert__body'))).toBe('Too many requests: Too many requests in a short time. Try again in a few minutes.');
+    expect(dialog.querySelector('#tm-invite-external')).not.toBeNull();
+  });
+
+  it('saying no to allowing external members, or its failure, leaves Invite people open with the switch off', async () => {
+    world.orgs = [org({ allowExternal: false })];
+    const answers: (() => Promise<TeamActionResult>)[] = [
+      () => Promise.resolve({ done: false, answer: null }),
+      () => Promise.reject(new Error('This changed meanwhile. Reload the page and try again.')),
+    ];
+    confirm = () => answers.shift()!();
+    const el = await render();
+    const dialog = await openInvite(el);
+    type(dialog, '#tm-invite-people', 'dana@acme.example');
+    const offered = dialog.querySelector<HTMLInputElement>('#tm-invite-external')!;
+    flip(offered, true);
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-widen', org: ACME, change: { what: 'external' } }]);
+    expect(dialog.open).toBe(true);
+    expect(offered.checked).toBe(false);
+    expect(dialog.querySelector('[role="alert"]')).toBeNull();
+
+    flip(offered, true);
+    await settle();
+    expect(actions).toHaveLength(2);
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector<HTMLInputElement>('#tm-invite-external')!.checked).toBe(false);
+    expect(flat(dialog.querySelector('[role="alert"] .gw-alert__title'))).toBe('External members weren’t turned on.');
+    expect(flat(dialog.querySelector('[role="alert"] .gw-alert__body'))).toBe('This changed meanwhile. Reload the page and try again.');
+    expect(dialog.querySelector<HTMLTextAreaElement>('#tm-invite-people')!.value).toBe('dana@acme.example');
+    expect(toasts()).toEqual([]);
+  });
+
+  it('in a browser the external members switch in Invite people is unavailable with its reason', async () => {
+    desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false };
+    world.orgs = [org({ allowExternal: false })];
+    const el = await render();
+    const dialog = await openInvite(el);
+    const offered = dialog.querySelector<HTMLInputElement>('#tm-invite-external')!;
+    expect(offered.checked).toBe(false);
+    expect(offered.disabled).toBe(true);
+    expect(offered.getAttribute('aria-describedby')).toBe('tm-invite-external-hint tm-desktop-only');
+    expect(button(dialog, 'Send invitations').getAttribute('aria-describedby')).toBe('tm-desktop-only');
+  });
+
   // ── The key ──────────────────────────────────────────────────────────────────────────────────────────────────
 
   it('an admin sees the key: the code to copy, the recovery code’s state, and the admins with the computers that sign for them', async () => {
