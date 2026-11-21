@@ -11,32 +11,46 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * One write of {@code firestore_write} as the body of {@code documents:commit}: exactly one write, on one document of
- * a collection on the connection's list, with a precondition that makes its outcome exact.
+ * a collection on the connection's list, with the precondition of its operation.
  *
  * <ul>
  *   <li>create: {@code update} of the whole document with {@code currentDocument.exists = false}: refused if it
  *       exists;</li>
+ *   <li>set: {@code update} of the whole document without a precondition: it creates the document, or replaces every
+ *       field of the one that exists. With merge, an {@code updateMask} of exactly the given fields: only they are
+ *       written and the others stay, and a missing document is still created;</li>
  *   <li>update: {@code update} with an {@code updateMask} of the given fields and {@code currentDocument.exists =
  *       true}: the other fields stay, refused if the document doesn't exist;</li>
  *   <li>delete: {@code delete} with {@code currentDocument.exists = true}: refused if there is nothing to delete.
  *       Firestore keeps the document's subcollections.</li>
  * </ul>
  *
- * <p>The body is the approval's payload and what runs: {@link #approved} reads a payload back and accepts exactly
- * these three shapes, nothing else.
+ * <p>A mask names the top-level fields given, so a map field is written whole. The body is the approval's payload and
+ * what runs: {@link #approved} reads a payload back and accepts exactly these shapes, nothing else.
+ *
+ * @param merge a set that writes only its fields ({@code updateMask}); false for every other operation
  */
-record FirestoreWrite(String operation, FirestorePath document, ObjectNode fields, ObjectNode commit) {
+record FirestoreWrite(String operation, FirestorePath document, ObjectNode fields, boolean merge, ObjectNode commit) {
 
-  static final Set<String> OPERATIONS = Set.of("create", "update", "delete");
+  static final Set<String> OPERATIONS = Set.of("create", "set", "update", "delete");
+  private static final String WHAT = "one Firestore write of firestore_write";
   private static final JsonNodeFactory F = JsonNodeFactory.instance;
 
-  /** The write the arguments of {@code firestore_write} ask for. */
+  /** The write the arguments of {@code firestore_write} ask for, or one write of {@code firestore_batch_write}. */
   static FirestoreWrite of(JsonNode args, FirestoreSettings s, long maxBytes) throws Refusal {
     String operation = args.path("operation").isString() ? args.get("operation").asString() : null;
     if (operation == null || !OPERATIONS.contains(operation)) {
-      throw Refusal.bad("operation must be create, update or delete.", null);
+      throw Refusal.bad("operation must be create, set, update or delete.", null);
     }
     FirestorePath document = document(args.path("document"), s);
+    JsonNode m = args.path("merge");
+    if (!m.isMissingNode() && !m.isNull() && !m.isBoolean()) {
+      throw Refusal.bad("merge must be true or false.", null);
+    }
+    boolean merge = m.isBoolean() && m.booleanValue();
+    if (merge && !operation.equals("set")) {
+      throw Refusal.bad("merge goes with set only.", "update writes only the fields it names already.");
+    }
     JsonNode given = args.path("fields");
     boolean hasFields = !given.isMissingNode() && !given.isNull();
     ObjectNode fields;
@@ -53,9 +67,16 @@ record FirestoreWrite(String operation, FirestorePath document, ObjectNode field
           throw Refusal.bad("update needs the fields to set.", null);
         }
       }
-      default -> fields = FirestoreValues.fields(given, s.documents(), "fields");
+      default -> {
+        fields = FirestoreValues.fields(given, s.documents(), "fields");
+        if (merge && fields.isEmpty()) {
+          throw Refusal.bad("set with merge needs the fields to write.", "Without merge, a set with no fields "
+              + "leaves the document without any.");
+        }
+      }
     }
-    FirestoreWrite w = new FirestoreWrite(operation, document, fields, commit(operation, document, fields, s));
+    FirestoreWrite w = new FirestoreWrite(operation, document, fields, merge,
+        commit(operation, document, fields, merge, s));
     long bytes = Names.utf8Length(w.text());
     if (maxBytes > 0 && bytes > maxBytes) {
       throw new Refusal(Refusal.TOO_LARGE, "The write is " + GoogleHttp.size(bytes) + ", larger than the "
@@ -64,40 +85,59 @@ record FirestoreWrite(String operation, FirestorePath document, ObjectNode field
     return w;
   }
 
-  /**
-   * The approved payload read back: one write of the three shapes on a document of this database whose collection
-   * the connection allows, every value one of Firestore's typed values, checked again. What runs is this write made
-   * again from its parts, so nothing the shapes don't name (a transform, another write) can ride along.
-   */
+  /** The approved payload read back: one write ({@link #readBack}) and nothing else. */
   static FirestoreWrite approved(JsonNode commit, FirestoreSettings s) throws Refusal {
     if (commit == null || !commit.isObject() || commit.size() != 1 || !commit.path("writes").isArray()
-        || commit.get("writes").size() != 1 || !commit.get("writes").get(0).isObject()) {
-      throw tampered();
+        || commit.get("writes").size() != 1) {
+      throw tampered(WHAT);
     }
-    JsonNode w = commit.get("writes").get(0);
-    JsonNode exists = w.path("currentDocument");
-    if (!exists.isObject() || exists.size() != 1 || !exists.path("exists").isBoolean()) {
-      throw tampered();
+    return readBack(commit.get("writes").get(0), s, WHAT);
+  }
+
+  /**
+   * One write of an approved commit read back: one of the four shapes on a document of this database whose collection
+   * the connection allows, every value one of Firestore's typed values, checked again. What runs is this write made
+   * again from its parts, so nothing the shapes don't name (a transform, another write) can ride along.
+   *
+   * @param what what the approved action is, for the refusal of anything else
+   */
+  static FirestoreWrite readBack(JsonNode w, FirestoreSettings s, String what) throws Refusal {
+    if (w == null || !w.isObject()) {
+      throw tampered(what);
     }
-    boolean mustExist = exists.get("exists").booleanValue();
+    JsonNode precondition = w.get("currentDocument");
+    Boolean mustExist = null;
+    if (precondition != null) {
+      if (!precondition.isObject() || precondition.size() != 1 || !precondition.path("exists").isBoolean()) {
+        throw tampered(what);
+      }
+      mustExist = precondition.get("exists").booleanValue();
+    }
+    boolean masked = w.has("updateMask");
     String operation;
     String name;
     JsonNode given;
     if (w.has("delete")) {
-      if (w.size() != 2 || !w.get("delete").isString() || !mustExist) {
-        throw tampered();
+      if (w.size() != 2 || !w.get("delete").isString() || !Boolean.TRUE.equals(mustExist)) {
+        throw tampered(what);
       }
       operation = "delete";
       name = w.get("delete").asString();
       given = F.objectNode();
     } else {
       JsonNode update = w.path("update");
-      boolean masked = w.has("updateMask");
       if (!update.isObject() || update.size() != 2 || !update.path("name").isString()
-          || !update.path("fields").isObject() || w.size() != (masked ? 3 : 2) || masked != mustExist) {
-        throw tampered();
+          || !update.path("fields").isObject() || w.size() != 1 + (masked ? 1 : 0) + (precondition == null ? 0 : 1)) {
+        throw tampered(what);
       }
-      operation = masked ? "update" : "create";
+      if (mustExist == null) {
+        // No precondition: a set, whole or with its mask.
+        operation = "set";
+      } else if (mustExist != masked) {
+        throw tampered(what);
+      } else {
+        operation = masked ? "update" : "create";
+      }
       name = update.get("name").asString();
       given = update.get("fields");
     }
@@ -107,22 +147,29 @@ record FirestoreWrite(String operation, FirestorePath document, ObjectNode field
     }
     FirestorePath document = document(F.stringNode(name.substring(s.documents().length() + 1)), s);
     ObjectNode fields = FirestoreValues.typedFields(given, s.documents(), "fields");
-    if (operation.equals("update")) {
+    if (masked) {
       JsonNode mask = w.get("updateMask");
+      JsonNode paths = mask.path("fieldPaths");
       Set<String> expected = new HashSet<>();
       fields.propertyNames().forEach(f -> expected.add(FieldPaths.quote(f)));
-      Set<String> masked = new HashSet<>();
-      mask.path("fieldPaths").forEach(p -> masked.add(p.asString("")));
-      if (!mask.isObject() || mask.size() != 1 || fields.isEmpty() || mask.path("fieldPaths").size() != fields.size()
-          || !masked.equals(expected)) {
-        throw tampered();
+      Set<String> named = new HashSet<>();
+      for (JsonNode p : paths) {
+        if (!p.isString()) {
+          throw tampered(what);
+        }
+        named.add(p.asString());
+      }
+      if (!mask.isObject() || mask.size() != 1 || !paths.isArray() || fields.isEmpty()
+          || paths.size() != fields.size() || !named.equals(expected)) {
+        throw tampered(what);
       }
     }
-    return new FirestoreWrite(operation, document, fields, commit(operation, document, fields, s));
+    boolean merge = operation.equals("set") && masked;
+    return new FirestoreWrite(operation, document, fields, merge, commit(operation, document, fields, merge, s));
   }
 
-  private static Refusal tampered() {
-    return Refusal.bad("The approved action isn't one Firestore write of firestore_write. Not executed.", null);
+  static Refusal tampered(String what) {
+    return Refusal.bad("The approved action isn't " + what + ". Not executed.", null);
   }
 
   private static FirestorePath document(JsonNode v, FirestoreSettings s) throws Refusal {
@@ -142,7 +189,7 @@ record FirestoreWrite(String operation, FirestorePath document, ObjectNode field
     return p;
   }
 
-  private static ObjectNode commit(String operation, FirestorePath document, ObjectNode fields,
+  private static ObjectNode commit(String operation, FirestorePath document, ObjectNode fields, boolean merge,
       FirestoreSettings s) {
     ObjectNode body = F.objectNode();
     ObjectNode w = body.putArray("writes").addObject();
@@ -153,13 +200,20 @@ record FirestoreWrite(String operation, FirestorePath document, ObjectNode field
       ObjectNode update = w.putObject("update");
       update.put("name", name);
       update.set("fields", fields.deepCopy());
-      if (operation.equals("update")) {
+      if (operation.equals("update") || merge) {
         ArrayNode mask = w.putObject("updateMask").putArray("fieldPaths");
         fields.propertyNames().forEach(f -> mask.add(FieldPaths.quote(f)));
       }
     }
-    w.putObject("currentDocument").put("exists", !operation.equals("create"));
+    if (!operation.equals("set")) {
+      w.putObject("currentDocument").put("exists", !operation.equals("create"));
+    }
     return body;
+  }
+
+  /** Firestore's {@code Write} of this write: the one element of {@link #commit}'s {@code writes}. */
+  ObjectNode write() {
+    return (ObjectNode) commit.get("writes").get(0);
   }
 
   /** The names of the fields written, for the approver. */

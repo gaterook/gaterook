@@ -11,6 +11,7 @@ import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.HealthResult;
 import com.gaterook.connector.api.PolicyView;
+import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.Suggestions;
 import com.gaterook.connector.api.TestResult;
@@ -38,8 +39,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Cloud Firestore (docs/firestore.md): {@code firestore_list_collections}, {@code firestore_get_document},
- * {@code firestore_query} and {@code firestore_count} read; {@code firestore_write} runs one create, update or delete
- * of one document that a person approved.
+ * {@code firestore_query} and {@code firestore_count} read; {@code firestore_write} runs one create, set, update or
+ * delete of one document that a person approved.
  *
  * <p>The route of a call comes from {@link #classify} without I/O: paths and field paths read strictly, the
  * collection on the connection's list, values that are values. {@link #execute} gets no policy and checks the same
@@ -128,6 +129,9 @@ public final class FirestoreConnector implements Connector {
               : policy.limits().maxRequestBytes());
           ObjectNode facts = F.objectNode().put("operation", w.operation())
               .put("collection", w.document().parent().text());
+          if (w.operation().equals("set")) {
+            facts.put("merge", w.merge());
+          }
           yield Classification.mutation(w.operation() + " of a document in " + w.document().parent()
               + " changes data", facts);
         }
@@ -178,12 +182,22 @@ public final class FirestoreConnector implements Connector {
 
   // ── The exact action ────────────────────────────────────────────────────────────────────────────────────────
 
+  /** Whether the document of a set exists now, as far as the approval knows it. */
+  enum Existence {
+    /** Not read: describeAction does no I/O. */
+    NOT_READ,
+    /** The read of prepare failed or ran out of time. */
+    UNKNOWN,
+    EXISTS,
+    MISSING
+  }
+
   @Override
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
     if (FirestoreTools.WRITE.equals(call.tool())) {
       try {
         FirestoreSettings s = FirestoreSettings.of(cfg);
-        return writePreview(cfg, s, FirestoreWrite.of(call.arguments(), s, 0));
+        return writePreview(cfg, s, FirestoreWrite.of(call.arguments(), s, 0), Existence.NOT_READ);
       } catch (ConnectorException e) {
         return notRunnable(cfg, e.getMessage());
       } catch (Refusal r) {
@@ -206,31 +220,109 @@ public final class FirestoreConnector implements Connector {
         shorten(FirestoreTools.WRITE + " on " + cfg.name() + ": not runnable", 120)).withPayload(F.objectNode());
   }
 
-  private static ActionPreview writePreview(ConnectionConfig cfg, FirestoreSettings s, FirestoreWrite w) {
+  /**
+   * For a set, whether its document exists now, read within prepare's budget, so that the approval says whether it
+   * creates the document or replaces it: the write itself carries no precondition. Any other call is its exact
+   * action, without I/O.
+   */
+  @Override
+  public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
+    if (!FirestoreTools.WRITE.equals(call.tool()) || !"set".equals(call.string("operation"))) {
+      return PreparedAction.approval(describeAction(call, cfg), null);
+    }
+    FirestoreSettings s;
+    FirestoreWrite w;
+    try {
+      s = FirestoreSettings.of(cfg);
+      w = FirestoreWrite.of(call.arguments(), s, 0);
+    } catch (ConnectorException | Refusal e) {
+      return PreparedAction.approval(describeAction(call, cfg), null);
+    }
+    GoogleHttp.Caller c = new GoogleHttp.Caller(cfg, s.credentials(), List.of(FirestoreApi.SCOPE), secrets, ctx);
+    return PreparedAction.approval(writePreview(cfg, s, w, exists(c, s, w.document())), null);
+  }
+
+  /** Whether {@code doc} exists, read with one batchGet; {@link Existence#UNKNOWN} when that read fails. */
+  private Existence exists(GoogleHttp.Caller c, FirestoreSettings s, FirestorePath doc) {
+    String name = doc.name(s.documents());
+    ObjectNode req = F.objectNode();
+    req.putArray("documents").add(name);
+    Existence now = Existence.UNKNOWN;
+    try (FirestoreApi.Elements e = api.stream(c, api.uri(s, "batchGet"), req, GoogleHttp.MAX_BODY)) {
+      JsonNode el;
+      while ((el = e.next()) != null) {
+        if (name.equals(el.path("found").path("name").asString(null))) {
+          now = Existence.EXISTS;
+        } else if (name.equals(el.path("missing").asString(null))) {
+          now = Existence.MISSING;
+        }
+      }
+      return e.exceeded() ? Existence.UNKNOWN : now;
+    } catch (ConnectorException e) {
+      return Existence.UNKNOWN;
+    }
+  }
+
+  private static ActionPreview writePreview(ConnectionConfig cfg, FirestoreSettings s, FirestoreWrite w,
+      Existence now) {
     String path = w.document().text();
     int n = w.fieldNames().size();
+    String count = n + (n == 1 ? " field" : " fields");
     List<Field> fields = new ArrayList<>();
+    List<String> warnings = new ArrayList<>();
     fields.add(new Field("Operation", switch (w.operation()) {
       case "create" -> "Create the document; refused if it exists";
-      case "update" -> "Update " + n + (n == 1 ? " field" : " fields") + "; the others stay. Refused if the document "
-          + "doesn't exist";
+      case "update" -> "Update " + count + "; the others stay. Refused if the document doesn't exist";
+      case "set" -> setOperation(w, now, count);
       default -> "Delete the document; refused if it doesn't exist";
     }));
     fields.add(new Field("Document", path));
+    if (w.operation().equals("set")) {
+      fields.add(new Field("Exists now", switch (now) {
+        case EXISTS -> "Yes, read when this request was made";
+        case MISSING -> "No, read when this request was made";
+        case UNKNOWN -> "Not known: the read when this request was made failed";
+        case NOT_READ -> "Not read";
+      }));
+      warnings.add("A set has no precondition: it applies whether or not the document exists when it runs.");
+      if (!w.merge() && now != Existence.MISSING) {
+        warnings.add("Every field of the document is replaced: a field the write doesn't name is removed.");
+      }
+    }
     if (n > 0) {
       fields.add(new Field("Fields", shorten(String.join(", ", w.fieldNames()), 2_000)));
     }
-    List<String> warnings = w.operation().equals("delete")
-        ? List.of("Firestore doesn't delete the document's subcollections: their documents stay.") : List.of();
+    if (w.operation().equals("delete")) {
+      warnings.add("Firestore doesn't delete the document's subcollections: their documents stay.");
+    }
     return ActionPreview.of(ActionPreview.Kind.JSON, "json", w.text(),
             cfg.name() + " · " + s.label() + " · " + path,
-            shorten(FirestoreTools.WRITE + " on " + cfg.name() + ": " + w.operation() + " " + path, 120))
+            shorten(FirestoreTools.WRITE + " on " + cfg.name() + ": " + w.operation() + (w.merge() ? " with merge "
+                : " ") + path, 120))
         .withFields(fields)
         .withImpact(List.of(new Field("Documents", "One: " + path),
             new Field("Retried", "No: a request whose answer is lost is reported as unknown")))
         .withWarnings(warnings)
         .withFacets(Map.of("operation", w.operation(), "collection", w.document().parent().text()))
         .withPayload(w.commit());
+  }
+
+  /** What a set does, plainly: it creates or it replaces, as far as the approval knows. */
+  private static String setOperation(FirestoreWrite w, Existence now, String count) {
+    if (w.merge()) {
+      return switch (now) {
+        case EXISTS -> "Set with merge: write " + count + " of the document, which exists; the others stay";
+        case MISSING -> "Set with merge: create the document with " + count + ", as it doesn't exist";
+        default -> "Set with merge: write " + count + " and keep the others, or create the document if it doesn't "
+            + "exist";
+      };
+    }
+    return switch (now) {
+      case EXISTS -> "Set: replace every field of the document, which exists";
+      case MISSING -> "Set: create the document, which doesn't exist";
+      default -> "Set: create the document, or replace every field of it if it exists";
+    };
   }
 
   static String shorten(String s, int max) {
@@ -584,6 +676,9 @@ public final class FirestoreConnector implements Connector {
     JsonNode r = api.post(c, api.uri(s, "commit"), body, true);
     String path = w.document().text();
     ObjectNode out = F.objectNode().put("committed", true).put("operation", w.operation()).put("document", path);
+    if (w.operation().equals("set")) {
+      out.put("merge", w.merge());
+    }
     if (r != null) {
       String updated = r.path("writeResults").path(0).path("updateTime").asString(null);
       if (updated != null) {
@@ -595,9 +690,12 @@ public final class FirestoreConnector implements Connector {
       }
     }
     int n = w.fieldNames().size();
+    String fields = n + (n == 1 ? " field" : " fields");
     String text = switch (w.operation()) {
       case "create" -> "Created " + path + ".";
-      case "update" -> "Updated " + n + (n == 1 ? " field of " : " fields of ") + path + ".";
+      case "set" -> w.merge() ? "Set " + fields + " of " + path + "; the others stay."
+          : "Set " + path + ": it holds " + (n == 0 ? "no fields" : "the " + fields + " written") + ".";
+      case "update" -> "Updated " + fields + " of " + path + ".";
       default -> "Deleted " + path + ".";
     };
     return ToolResult.json(out, text);
@@ -731,7 +829,7 @@ public final class FirestoreConnector implements Connector {
         + "field over them, without reading them; a count stops at " + FirestoreCount.MAX_COUNT + " (at least)");
     out.put("values", "Plain JSON, or one Firestore typed value such as {\"timestampValue\": \"2026-01-02T03:04:05Z\"}"
         + " or {\"referenceValue\": \"users/alice\"}");
-    out.put("changes", "One create, update or delete of one document per firestore_write, after approval");
+    out.put("changes", "One create, set, update or delete of one document per firestore_write, after approval");
     if (object != null && !object.isBlank()) {
       out.put("collection", "Call firestore_query with collection " + object + ".");
     }

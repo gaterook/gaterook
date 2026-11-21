@@ -11,6 +11,7 @@ import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.HealthResult;
 import com.gaterook.connector.api.Limits;
 import com.gaterook.connector.api.PolicyView;
+import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolDefinition;
@@ -692,6 +693,166 @@ class FirestoreConnectorTest {
     ObjectNode copy = tree.deepCopy();
     ((ObjectNode) (pointer.isEmpty() ? copy : copy.at(pointer))).putArray(key);
     return copy;
+  }
+
+  @Test
+  void aSetHasNoPreconditionAndAMergingSetMasksExactlyItsFields() throws Exception {
+    FakeGoogle.Documents docs = google.documents(API).with(DOCS + "/users/alice");
+    ConnectionConfig cfg = config(Env.DEV, "users");
+    ToolCall set = call("firestore_write", "{\"operation\": \"set\", \"document\": \"users/alice\", \"fields\": "
+        + "{\"name\": \"Alice\", \"age\": 42}}");
+    Classification c = firestore.classify(set, cfg, policy(Env.DEV));
+    assertThat(c.kind()).isEqualTo(Classification.Kind.MUTATION);
+    assertThat(c.facts().path("operation").asString()).isEqualTo("set");
+    assertThat(c.facts().path("merge").asBoolean(true)).isFalse();
+    ActionPreview whole = firestore.describeAction(set, cfg);
+    assertThat(whole.payload().toString()).as("the whole document, no precondition, no mask")
+        .isEqualTo("{\"writes\":[{\"update\":{\"name\":\"" + DOCS + "/users/alice\",\"fields\":{\"name\":"
+            + "{\"stringValue\":\"Alice\"},\"age\":{\"integerValue\":\"42\"}}}}]}");
+    assertThat(whole.text()).isEqualTo(GoogleHttp.PRETTY.writeValueAsString(whole.payload()));
+    assertThat(whole.fields()).contains(new ActionPreview.Field("Operation", "Set: create the document, or replace "
+        + "every field of it if it exists"), new ActionPreview.Field("Exists now", "Not read"));
+    assertThat(whole.warnings()).anySatisfy(w -> assertThat(w).contains("no precondition"))
+        .anySatisfy(w -> assertThat(w).contains("a field the write doesn't name is removed"));
+    assertThat(whole.auditFacets()).containsEntry("operation", "set");
+
+    ToolCall merge = call("firestore_write", "{\"operation\": \"set\", \"document\": \"users/bob\", \"merge\": true, "
+        + "\"fields\": {\"age\": 43, \"first-name\": \"Bob\", \"address\": {\"city\": \"Berlin\"}}}");
+    assertThat(firestore.classify(merge, cfg, policy(Env.DEV)).facts().path("merge").asBoolean()).isTrue();
+    ActionPreview merging = firestore.describeAction(merge, cfg);
+    JsonNode w = merging.payload().at("/writes/0");
+    assertThat(w.has("currentDocument")).as("no precondition").isFalse();
+    assertThat(w.at("/updateMask/fieldPaths").toString()).isEqualTo("[\"age\",\"`first-name`\",\"address\"]");
+    assertThat(w.at("/update/fields/address/mapValue/fields/city/stringValue").asString()).isEqualTo("Berlin");
+    assertThat(merging.warnings()).noneSatisfy(x -> assertThat(x).contains("is removed"));
+    assertThat(merging.summary()).isEqualTo("firestore_write on dev-firestore: set with merge users/bob");
+
+    // What runs is the approved body, sent unchanged; the merging set creates the document that is missing.
+    ToolCall other = call("firestore_write", "{\"operation\": \"delete\", \"document\": \"users/alice\"}");
+    ToolResult done = firestore.execute(other, cfg, secrets, TestCtx.of().approved(whole.payload()));
+    assertThat(google.to(API + ":commit").getLast().getBody().utf8()).isEqualTo(whole.text());
+    assertThat(done.content().getFirst().text()).isEqualTo("Set users/alice: it holds the 2 fields written.");
+    assertThat(done.structuredContent().path("merge").asBoolean(true)).isFalse();
+    ToolResult merged = firestore.execute(other, cfg, secrets, TestCtx.of().approved(merging.payload()));
+    assertThat(google.to(API + ":commit").getLast().getBody().utf8()).isEqualTo(merging.text());
+    assertThat(merged.content().getFirst().text()).isEqualTo("Set 3 fields of users/bob; the others stay.");
+    assertThat(merged.structuredContent().path("commitTime").asString())
+        .isEqualTo(FakeGoogle.Documents.COMMIT_TIME);
+    assertThat(docs.names).contains(DOCS + "/users/alice", DOCS + "/users/bob");
+
+    // merge belongs to set, and a merging set writes something.
+    for (String args : List.of(
+        "{\"operation\": \"update\", \"document\": \"users/a\", \"merge\": true, \"fields\": {\"a\": 1}}",
+        "{\"operation\": \"create\", \"document\": \"users/a\", \"merge\": true, \"fields\": {\"a\": 1}}",
+        "{\"operation\": \"delete\", \"document\": \"users/a\", \"merge\": true}",
+        "{\"operation\": \"set\", \"document\": \"users/a\", \"merge\": true}",
+        "{\"operation\": \"set\", \"document\": \"users/a\", \"merge\": true, \"fields\": {}}",
+        "{\"operation\": \"set\", \"document\": \"users/a\", \"merge\": \"yes\", \"fields\": {\"a\": 1}}",
+        "{\"operation\": \"set\", \"document\": \"users\", \"fields\": {\"a\": 1}}",
+        "{\"operation\": \"set\", \"document\": \"users/a\", \"fields\": {\"__x__\": 1}}",
+        "{\"operation\": \"upsert\", \"document\": \"users/a\", \"fields\": {\"a\": 1}}")) {
+      Classification refused = firestore.classify(call("firestore_write", args), cfg, policy(Env.DEV));
+      assertThat(refused.kind()).as(args).isEqualTo(Classification.Kind.DENY);
+      assertThat(refused.ruleId()).as(args).isEqualTo("dev.firestore.bad-argument");
+    }
+    assertThat(firestore.classify(call("firestore_write", "{\"operation\": \"set\", \"document\": \"orders/o-1\", "
+        + "\"merge\": true, \"fields\": {\"a\": 1}}"), cfg, policy(Env.DEV)).ruleId())
+        .isEqualTo("dev.firestore.collection-not-allowed");
+    assertThat(firestore.classify(call("firestore_write", "{\"operation\": \"set\", \"document\": \"users/a\"}"), cfg,
+        policy(Env.DEV)).kind()).as("a set without fields leaves the document without any")
+        .isEqualTo(Classification.Kind.MUTATION);
+    assertThat(firestore.classify(call("firestore_write", "{\"operation\": \"set\", \"document\": \"users/a\", "
+        + "\"fields\": {\"blob\": \"" + "z".repeat(300 * 1024) + "\"}}"), cfg, policy(Env.DEV)).ruleId())
+        .isEqualTo("dev.firestore.too-large");
+  }
+
+  @Test
+  void prepareReadsWhetherASetCreatesOrReplacesAndNothingElse() throws Exception {
+    google.documents(API).with(DOCS + "/users/alice");
+    ConnectionConfig cfg = config(Env.DEV, "users");
+    ToolCall existing = call("firestore_write", "{\"operation\": \"set\", \"document\": \"users/alice\", \"fields\": "
+        + "{\"a\": 1}}");
+    PreparedAction replaces = firestore.prepare(existing, cfg, secrets, TestCtx.of());
+    assertThat(replaces.outcome()).isEqualTo(PreparedAction.Outcome.APPROVAL);
+    assertThat(FakeGoogle.body(google.to(API + ":batchGet").getFirst()).toString())
+        .isEqualTo("{\"documents\":[\"" + DOCS + "/users/alice\"]}");
+    assertThat(replaces.preview().fields()).contains(new ActionPreview.Field("Operation", "Set: replace every field "
+        + "of the document, which exists"), new ActionPreview.Field("Exists now", "Yes, read when this request was "
+        + "made"));
+    assertThat(replaces.preview().warnings()).anySatisfy(w -> assertThat(w).contains("whether or not the document "
+        + "exists when it runs")).anySatisfy(w -> assertThat(w).contains("is removed"));
+    // The exact action is the same whatever the read found, and nothing the read found shows.
+    ActionPreview described = firestore.describeAction(existing, cfg);
+    assertThat(replaces.preview().payload()).isEqualTo(described.payload());
+    assertThat(replaces.preview().text()).isEqualTo(described.text()).doesNotContain("kept");
+
+    PreparedAction creates = firestore.prepare(call("firestore_write", "{\"operation\": \"set\", \"document\": "
+        + "\"users/bob\", \"merge\": true, \"fields\": {\"a\": 1}}"), cfg, secrets, TestCtx.of());
+    assertThat(creates.preview().fields()).contains(new ActionPreview.Field("Operation", "Set with merge: create the "
+        + "document with 1 field, as it doesn't exist"), new ActionPreview.Field("Exists now", "No, read when this "
+        + "request was made"));
+    assertThat(creates.preview().warnings()).noneSatisfy(w -> assertThat(w).contains("is removed"));
+
+    // A read that fails or runs out of time says the approval doesn't know.
+    google.on(API + ":batchGet", r -> FakeGoogle.json(503, "{\"error\": {\"code\": 503, \"message\": \"Unavailable.\","
+        + " \"status\": \"UNAVAILABLE\"}}"));
+    PreparedAction failed = firestore.prepare(existing, cfg, secrets, TestCtx.of());
+    assertThat(failed.preview().fields()).contains(new ActionPreview.Field("Operation", "Set: create the document, "
+        + "or replace every field of it if it exists"), new ActionPreview.Field("Exists now", "Not known: the read "
+        + "when this request was made failed"));
+    assertThat(failed.preview().payload()).isEqualTo(described.payload());
+    google.on(API + ":batchGet", r -> new MockResponse.Builder().onResponseStart(SocketEffect.Stall.INSTANCE).build());
+    PreparedAction stalled = firestore.prepare(existing, cfg, secrets, TestCtx.of().timeout(Duration.ofSeconds(1)));
+    assertThat(stalled.preview().fields()).contains(new ActionPreview.Field("Exists now", "Not known: the read when "
+        + "this request was made failed"));
+
+    // Any other call is its exact action without I/O, and nothing was written.
+    int sent = google.api().size();
+    for (String args : List.of("{\"operation\": \"create\", \"document\": \"users/c\", \"fields\": {\"a\": 1}}",
+        "{\"operation\": \"update\", \"document\": \"users/c\", \"fields\": {\"a\": 1}}",
+        "{\"operation\": \"delete\", \"document\": \"users/c\"}",
+        "{\"operation\": \"set\", \"document\": \"secrets/c\", \"fields\": {\"a\": 1}}")) {
+      ToolCall write = call("firestore_write", args);
+      assertThat(firestore.prepare(write, cfg, secrets, TestCtx.of()).preview().payload()).as(args)
+          .isEqualTo(firestore.describeAction(write, cfg).payload());
+    }
+    ToolCall query = call("firestore_query", "{\"collection\": \"users\"}");
+    assertThat(firestore.prepare(query, cfg, secrets, TestCtx.of()).preview().payload().path("tool").asString())
+        .isEqualTo("firestore_query");
+    assertThat(google.api()).hasSize(sent);
+    assertThat(google.to(API + ":commit")).isEmpty();
+  }
+
+  @Test
+  void anApprovedSetIsReadBackLikeTheOtherWrites() {
+    ConnectionConfig cfg = config(Env.DEV, "users");
+    ObjectNode set = (ObjectNode) firestore.describeAction(call("firestore_write", "{\"operation\": \"set\", "
+        + "\"document\": \"users/alice\", \"fields\": {\"age\": 43}}"), cfg).payload();
+    ObjectNode merge = (ObjectNode) firestore.describeAction(call("firestore_write", "{\"operation\": \"set\", "
+        + "\"document\": \"users/alice\", \"merge\": true, \"fields\": {\"age\": 43}}"), cfg).payload();
+    ObjectNode numberInMask = merge.deepCopy();
+    ((tools.jackson.databind.node.ArrayNode) numberInMask.at("/writes/0/updateMask/fieldPaths"))
+        .set(0, JsonNodeFactory.instance.numberNode(5));
+    ObjectNode emptyMerge = merge.deepCopy();
+    ((ObjectNode) emptyMerge.at("/writes/0/update")).putObject("fields");
+    ((ObjectNode) emptyMerge.at("/writes/0/updateMask")).putArray("fieldPaths");
+    ObjectNode maskedCreate = merge.deepCopy();
+    ((ObjectNode) maskedCreate.at("/writes/0")).putObject("currentDocument").put("exists", false);
+    ObjectNode unmaskedUpdate = set.deepCopy();
+    ((ObjectNode) unmaskedUpdate.at("/writes/0")).putObject("currentDocument").put("exists", true);
+    ObjectNode twoWrites = set.deepCopy();
+    ((tools.jackson.databind.node.ArrayNode) twoWrites.get("writes")).add(merge.at("/writes/0").deepCopy());
+    List<ObjectNode> tampered = List.of(add(set, "/writes/0", "updateTransforms"),
+        withAt(set, "/writes/0/update/name", DOCS + "/secrets/alice"),
+        withAt(set, "/writes/0/update/fields/age", "plain"),
+        withAt(merge, "/writes/0/updateMask/fieldPaths/0", "other"), numberInMask, emptyMerge, maskedCreate,
+        unmaskedUpdate, twoWrites);
+    for (ObjectNode t : tampered) {
+      assertThatThrownBy(() -> firestore.execute(call("firestore_write", "{}"), cfg, secrets,
+          TestCtx.of().approved(t))).as(t.toString()).isInstanceOfSatisfying(ConnectorException.class,
+              e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    }
+    assertThat(google.to(API + ":commit")).isEmpty();
   }
 
   @Test

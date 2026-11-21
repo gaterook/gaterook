@@ -43,7 +43,7 @@ final class FirestoreTools {
         // No outputSchema: the answer may be an approval handle (report 01).
         ToolDefinition.builder(WRITE)
             .title("Change a Firestore document (needs approval)")
-            .description("Creates, updates or deletes one document. You approve the exact write.")
+            .description("Creates, sets, updates or deletes one document. You approve the exact write.")
             .inputSchema(schemas.load(WRITE + ".input"))
             .annotations(Annotations.write(true))
             .nature(Nature.MUTATION)
