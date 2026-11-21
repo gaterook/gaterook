@@ -32,6 +32,11 @@
       <groupId>com.gaterook</groupId>
       <artifactId>teams-protocol</artifactId>
     </dependency>
+    <!-- The public suffix list a company's typed domains are checked against (InternetDomainName). -->
+    <dependency>
+      <groupId>com.google.guava</groupId>
+      <artifactId>guava</artifactId>
+    </dependency>
     <!-- Egress guard for the catalog, plugin downloads and OpenAPI by URL. -->
     <dependency>
       <groupId>com.gaterook</groupId>

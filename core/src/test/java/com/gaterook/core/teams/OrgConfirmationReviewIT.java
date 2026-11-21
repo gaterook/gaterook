@@ -1,6 +1,7 @@
 package com.gaterook.core.teams;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.OrgLogs;
@@ -36,6 +37,11 @@ class OrgConfirmationReviewIT {
 
   private static TeamActions.OrgChange join() {
     return new TeamActions.OrgChange("join", null, null, null, null, null, null, null, null, null, null, null, null);
+  }
+
+  private static TeamActions.OrgChange invite(String address) {
+    return new TeamActions.OrgChange("invite", null, null, null, List.of(address), null, null, null, null, null, null,
+        null, null);
   }
 
   private static TeamActions.OrgChange root(String what, String member, Integer threshold, String proposal) {
@@ -78,9 +84,10 @@ class OrgConfirmationReviewIT {
       world.signIn(second, "bob");
       TeamActions bobs = second.bean(TeamActions.class);
       Organizations bobsOrgs = second.bean(Organizations.class);
-      bobsOrgs.askToJoin(org);
-      run(alices, action("org-admit", org, alicesOrgs.joinRequests(org).getFirst().id(), join()));
-      bobsOrgs.follow(org, bobsOrgs.firstContact(org).genesis());
+      run(alices, action("org-admit", org, null, invite("bob@acme.test")));
+      bobsOrgs.accept(bobsOrgs.invitations().getFirst().id(), org, bobsOrgs.firstContact(org).genesis());
+      TestCore.await(() -> world.logs.state(org).member("test:bob"), "Alice's computer admits Bob");
+      TestCore.await(() -> bobsOrgs.get(org).followed(), "Bob's computer verifies the company's history");
       run(alices, action("org-root", org, null, root("admin", Organizations.memberId("test:bob"), null, null)));
       run(alices, action("org-root", org, null, root("threshold", null, 2, null)));
       assertThat(world.logs.state(org).k()).isEqualTo(2);
@@ -142,53 +149,46 @@ class OrgConfirmationReviewIT {
   }
 
   /**
-   * Finding: the prompt for admitting somebody who asked to join names them by the address the Team Service lists
-   * for the request ({@code account.email}), while the {@code member.add} the core then signs names whoever the
-   * request's certificate is of. A service that lists Mallory's request as Bob's gets Mallory admitted under a
-   * prompt that said "let bob@acme.test join".
+   * Joining is by invitation only (docs/teams.md §11), and the invitation the admin confirmed names the address. An
+   * acceptance the Team Service lists under Bob's account, with Mallory's computer and her certificate, admits
+   * nobody: her certificate doesn't vouch for the invited address. No action admits somebody who asked to join.
    */
   @Test
-  void admittingSomebodyWhoAskedToJoinAdmitsThePersonThePromptNamed() throws Exception {
+  void anAcceptanceListedForTheInvitedPersonAdmitsOnlyThePersonTheInvitationNamed() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore core = world.start("rv-join")) {
       world.joinOnSignIn = false;
       world.signIn(core, "alice");
       TeamActions alices = core.bean(TeamActions.class);
+      Organizations alicesOrgs = core.bean(Organizations.class);
       String org = ((Organizations.Created) run(alices, action("org-create", null, null, create("Acme")))).org().id();
+      TeamActions.Action inviting = action("org-admit", org, null, invite("bob@acme.test"));
+      assertThat(alices.describe(inviting).text()).isEqualTo("invite bob@acme.test to “Acme”");
+      run(alices, inviting);
+      String invitation = world.logs.state(org).invitations().keySet().iterator().next();
 
-      // Mallory, of the company's own domain, signed in to GateRook Teams on a computer of hers and asked to join.
+      // Mallory, of the company's own domain, signed in to GateRook Teams on a computer of hers. The service lists
+      // an acceptance of Bob's invitation under his account and address, with her computer and its certificate.
       DeviceKey mallory = DeviceKey.generate(world.random);
       world.enroll(mallory, "mallory");
-      String request = "jr_" + "m".repeat(12);
-      world.logs.org(org).joinRequests.put(request, new String[] {"test:mallory", mallory.id()});
-
-      // The service lists her request under Bob's account and address, with her computer and its certificate.
       ReviewServiceTap tap = new ReviewServiceTap(world);
       tap.on(r -> {
         if (!ReviewServiceTap.is(r, "GET", "/v1/orgs/" + org + "/admissions")) {
           return null;
         }
-        ObjectNode a = TeamsJson.object().put("kind", "request").put("id", request).put("device", mallory.id())
-            .put("at", java.time.Instant.now().toString());
+        ObjectNode a = TeamsJson.object().put("kind", "invitation").put("id", invitation).put("device", mallory.id())
+            .put("at", java.time.Instant.now().toString()).put("invitation", "oi_" + invitation)
+            .put("address", "bob@acme.test");
         a.putObject("account").put("id", "ac_test_bob").put("accountKey", "test:bob").put("provider", "test")
             .put("organization", "acme.test").put("email", "bob@acme.test").put("name", "Bob");
         a.set("certificate", world.enrollCertificates.get(mallory.id()));
         return TeamWorld.json(200, TeamsJson.MAPPER.createArrayNode().add(a));
       });
 
-      TeamActions.Action admitting = action("org-admit", org, request, join());
-      TeamActions.Described prompt = alices.describe(admitting);
-      try {
-        alices.run(admitting, prompt.confirmed());
-      } catch (ProblemException refused) {
-        // Refusing an admission whose certificate isn't of the person the prompt named is what the rules ask.
-      }
-
-      List<String> admitted = world.logs.state(org).members().values().stream()
-          .filter(m -> !m.account().key().equals("test:alice")).map(OrgState.Member::address).toList();
-      for (String address : admitted) {
-        assertThat(prompt.text()).as("the prompt Alice confirmed, after which %s became a member", address)
-            .contains(address);
-      }
+      assertThat(alicesOrgs.completeInvitations(org)).isZero();
+      assertThat(world.logs.state(org).members().keySet()).containsExactly("test:alice");
+      assertThat(world.logs.state(org).invitations()).containsOnlyKeys(invitation);
+      assertThatThrownBy(() -> alices.describe(action("org-admit", org, "jr_" + "m".repeat(12), join())))
+          .isInstanceOf(ProblemException.class).hasMessageContaining("accepting an invitation");
     }
   }
 }

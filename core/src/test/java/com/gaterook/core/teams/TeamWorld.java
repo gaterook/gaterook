@@ -106,6 +106,11 @@ final class TeamWorld implements AutoCloseable {
   final Map<String, String> access = new ConcurrentHashMap<>();
   /** The Workspace domain the identity provider reports; {@code null}: a personal account. */
   volatile String domain = "acme.test";
+  /**
+   * The domain of the address the identity provider vouches for, when it isn't {@link #domain}: a Workspace user of a
+   * secondary domain, or an account whose organization says nothing of its address.
+   */
+  volatile String mailDomain;
   /** While set, the service wants the identity provider to vouch again before it answers anything else. */
   final java.util.concurrent.atomic.AtomicBoolean revalidationRequired = new java.util.concurrent.atomic.AtomicBoolean();
   final java.util.concurrent.atomic.AtomicInteger revalidations = new java.util.concurrent.atomic.AtomicInteger();
@@ -166,6 +171,10 @@ final class TeamWorld implements AutoCloseable {
   final List<String> versions = new CopyOnWriteArrayList<>();
   /** The organizations the service keeps as logs (docs/teams.md §11). */
   final FakeOrgLogs logs = new FakeOrgLogs(this);
+  /** The organization log's version each device last told in its requests' header. */
+  final Map<String, Integer> logVersions = new ConcurrentHashMap<>();
+  /** Computers that count as running an older GateRook, whatever they send: a member who didn't update yet. */
+  final java.util.Set<String> olderComputers = ConcurrentHashMap.newKeySet();
   /** How many members an organization may have. */
   volatile int memberLimit = 5;
   volatile int offerUpdateStatus;
@@ -244,6 +253,11 @@ final class TeamWorld implements AutoCloseable {
 
   TestCore reopen(java.nio.file.Path home) {
     return TestCore.reopen(home, coreArgs());
+  }
+
+  /** The organization log's version a device reads, as the service knows it: what it last told, 1 before. */
+  int logVersion(String device) {
+    return olderComputers.contains(device) ? 1 : logVersions.getOrDefault(device, 1);
   }
 
   private String[] coreArgs() {
@@ -423,7 +437,8 @@ final class TeamWorld implements AutoCloseable {
       Instant now = Instant.now();
       String hd = domain;
       ObjectNode claims = TeamsJson.object().put("iss", ISSUER).put("aud", CLIENT).put("sub", subject)
-          .put("email", subject + "@" + (hd == null ? "mail.test" : hd)).put("email_verified", true)
+          .put("email", subject + "@" + (mailDomain != null ? mailDomain : hd == null ? "mail.test" : hd))
+          .put("email_verified", true)
           .put("name", subject).put("iat", now.getEpochSecond()).put("exp", now.plusSeconds(3600).getEpochSecond());
       if (hd != null) {
         claims.put("hd", hd);
@@ -497,6 +512,8 @@ final class TeamWorld implements AutoCloseable {
       return json(401, TeamsJson.object().put("code", "unauthorized").put("title", "Unauthorized"));
     }
     Dpop.Proof proof = Dpop.verify(r.getHeaders().get("DPoP"), method, url, token.substring(5), null, Instant.now());
+    String logVersion = r.getHeaders().get(com.gaterook.teams.protocol.OrgLog.VERSION_HEADER);
+    logVersions.put(proof.jkt(), logVersion != null && logVersion.matches("[1-9]") ? Integer.parseInt(logVersion) : 1);
     if (method.equals("GET") && target.startsWith("/v1/events") && "websocket".equalsIgnoreCase(
         r.getHeaders().get("Upgrade"))) {
       String device = proof.jkt();

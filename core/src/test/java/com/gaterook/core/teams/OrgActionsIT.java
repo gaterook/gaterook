@@ -89,9 +89,13 @@ class OrgActionsIT {
       assertThat(world.logs.state(org).invitations().values()).extracting(OrgState.Invitation::address)
           .containsExactlyInAnyOrder("carol@acme.test", "dave@acme.test");
 
-      // Bob asks to join from his computer. Alice's prompt names him by the address his identity provider vouched
-      // for; her computer verifies his certificate and signs him in. Then his computer shows him who administers
-      // the company and its code, and follows its history once he compared it.
+      // Joining is by invitation only: no action admits anybody else, whatever request it names.
+      assertThatThrownBy(() -> alices.describe(action("org-admit", org, "jr_abcdefghijkl", new TeamActions.OrgChange(
+          "join", null, null, null, null, null, null, null, null, null, null, null, null))))
+          .isInstanceOf(ProblemException.class).hasMessageContaining("accepting an invitation");
+
+      // Bob is invited and accepts on his computer once it showed him who administers the company and its code.
+      // Alice's computer verifies his certificate for the invited address and signs him in.
       world.signIn(second, "bob");
       Organizations bobsOrgs = second.bean(Organizations.class);
       TeamActions bobs = second.bean(TeamActions.class);
@@ -99,15 +103,14 @@ class OrgActionsIT {
       assertThatThrownBy(() -> bobs.describe(action("org-admit", org, null, invite("eve@acme.test"))))
           .as("a computer that hasn't verified the company's history confirms nothing about it")
           .isInstanceOf(ProblemException.class);
-      bobsOrgs.askToJoin(org);
-      String request = alicesOrgs.joinRequests(org).getFirst().id();
-      confirm(alices, action("org-admit", org, request, new TeamActions.OrgChange("join", null, null, null, null,
-          null, null, null, null, null, null, null, null)), "let bob@acme.test join “Acme”");
-      assertThat(world.logs.state(org).members().get("test:bob").device()).isEqualTo(bobsDevice);
-      assertThat(world.logs.state(org).members().get("test:bob").how()).isEqualTo("request");
+      confirm(alices, action("org-admit", org, null, invite("bob@acme.test")), "invite bob@acme.test to “Acme”");
       Organizations.FirstContact seen = bobsOrgs.firstContact(org);
       assertThat(seen.companyCode()).isEqualTo(made.org().key().companyCode());
-      bobsOrgs.follow(org, seen.genesis());
+      bobsOrgs.accept(bobsOrgs.invitations().getFirst().id(), org, seen.genesis());
+      TestCore.await(() -> world.logs.state(org).member("test:bob"), "Alice's computer admits Bob");
+      assertThat(world.logs.state(org).members().get("test:bob").device()).isEqualTo(bobsDevice);
+      assertThat(world.logs.state(org).members().get("test:bob").how()).isEqualTo("invite");
+      TestCore.await(() -> bobsOrgs.get(org).followed(), "Bob's computer verifies the company's history");
       String bob = Organizations.memberId("test:bob");
       String alice = Organizations.memberId("test:alice");
 
