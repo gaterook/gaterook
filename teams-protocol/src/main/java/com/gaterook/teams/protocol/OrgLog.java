@@ -39,6 +39,18 @@ import tools.jackson.databind.node.ObjectNode;
  */
 public final class OrgLog {
 
+  /**
+   * The version of these rules: 2 since an admin may bind any domain as a company's trusted domain and since somebody
+   * whose vouched address is at one is the company's own, which version 1 refuses, and since binding a source makes
+   * its earlier external members the company's own. A GateRook tells the Team Service the version it replays by
+   * (the request header {@value #VERSION_HEADER}), so that the service takes an entry that only a newer version
+   * replays ({@link #requiredVersion}) once every member's computer reads it.
+   */
+  public static final int VERSION = 2;
+
+  /** The request header in which a GateRook tells the Team Service the {@linkplain #VERSION version} it replays by. */
+  public static final String VERSION_HEADER = "GateRook-Org-Log";
+
   /** How far before its {@code iat} an operation may be appended (clock difference). */
   public static final Duration CLOCK_SKEW = Duration.ofMinutes(5);
 
@@ -441,9 +453,17 @@ public final class OrgLog {
           Signer s = admin();
           OrgState.Signer root = before.roots().get(s.id());
           String provider = op.text("provider");
-          if (!provider.equals(root.account().provider())
-              || !OrgOperation.sourceValue(op.payload()).equals(root.organization())) {
-            throw refuse(Rule.SIGNER, "An admin binds the domain or tenant of their own enroll certificate");
+          String value = OrgOperation.sourceValue(op.payload());
+          if (!provider.equals(root.account().provider()) || !value.equals(root.organization())) {
+            // A domain an admin trusts (docs/teams.md §6): it brings nobody in, since people join only by accepting
+            // an invitation; it only says who of them counts as the company's own. A tenant is bound only by an
+            // admin of it.
+            if (!"domain".equals(OrgOperation.sourceMember(provider))) {
+              throw refuse(Rule.SIGNER, "An admin binds the Entra tenant of their own enroll certificate");
+            }
+            if (!DomainNames.isName(value)) {
+              throw refuse(Rule.PRECONDITION, "A trusted domain is a name, not an address");
+            }
           }
         }
         case MEMBER_ADD -> {
@@ -678,7 +698,18 @@ public final class OrgLog {
           require(!b.sources.contains(source), "The source is bound already");
           require(b.sources.size() < OrgOperation.MAX_SOURCES, "A company binds at most "
               + OrgOperation.MAX_SOURCES + " sources");
+          OrgState.Signer by = before.roots().get(signers.getFirst().id());
+          boolean own = by.account().provider().equals(source.provider()) && source.value().equals(by.organization());
           b.sources.add(source);
+          b.bindings.put(source, new OrgState.Binding(own ? "account" : "trusted", by.account().key(), by.address(),
+              at));
+          // Its people are the company's own from now on, also those admitted earlier as external: whoever's
+          // certificate names it, or whose vouched address is at it. Unbinding it later leaves them as they are, as it
+          // leaves everybody admitted while it was bound.
+          String domain = source.domain() ? source.value() : null;
+          b.members.replaceAll((key, m) -> m.external() && (m.organization() != null
+              && m.account().provider().equals(source.provider()) && m.organization().equals(source.value())
+              || domain != null && domain.equals(DomainNames.ofAddress(m.address()))) ? m.internal() : m);
         }
         case SOURCE_REMOVE -> {
           require(before.company(), "A group has no sources");
@@ -686,6 +717,7 @@ public final class OrgLog {
           require(b.sources.contains(source), "The source isn't bound");
           require(b.sources.size() > 1, "A company keeps one source");
           b.sources.remove(source);
+          b.bindings.remove(source);
           b.narrowed.put(OrgState.SOURCE + source.provider() + ":" + source.value(), entry.seq());
         }
         case POLICY_SET -> {
@@ -942,6 +974,9 @@ public final class OrgLog {
       b.roots.putAll(roots);
       b.k = (int) k;
       b.sources.addAll(sources);
+      for (OrgState.Source source : sources) {
+        b.bindings.put(source, new OrgState.Binding("create", creator.account().key(), creator.address(), at));
+      }
       b.policy = ((ObjectNode) p.get("policy")).deepCopy();
       b.policyVersion = 1;
       b.members.put(creator.account().key(), new OrgState.Member(creator.account(), creator.address(), false,
@@ -1018,16 +1053,28 @@ public final class OrgLog {
       OrgOperation.Account account = op.account();
       String address = p.get("address").stringValue();
       boolean external = p.get("external").booleanValue();
+      // What the history keeps: the signed word, except that somebody of a trusted domain is the company's own.
+      boolean kept = external;
       String organization = p.has("organization") ? p.get("organization").stringValue() : null;
       require(!before.member(account.key()), "Already a member");
       if (before.company()) {
         // Whether somebody is the company's own is what their certificate says, as the signer read it, against the
-        // sources the log binds: not the signer's word, whoever signs.
-        boolean own = organization != null
-            && before.sources().contains(new OrgState.Source(account.provider(), organization));
-        require(external != own, "A member is external exactly when their certificate isn't of the company's own "
-            + "domains or tenants");
+        // sources the log binds: not the signer's word, whoever signs. Their Workspace domain or tenant decides, and
+        // so does the domain of the address their identity provider vouches for: a Microsoft account whose tenant
+        // verified an address at a trusted domain is the company's own (docs/teams.md §6). An admission of somebody
+        // of a trusted domain by their address alone may still say external, as version 1 required: they are the
+        // company's own all the same.
+        boolean byOrganization = before.byOrganization(account.provider(), organization);
+        boolean byAddress = before.byAddress(address);
+        if (byOrganization) {
+          require(!external, "A member is external exactly when their certificate isn't of the company's own "
+              + "domains or tenants");
+        } else if (!byAddress) {
+          require(external, "A member is external exactly when their certificate isn't of the company's own "
+              + "domains or tenants");
+        }
         require(!external || before.allowExternal(), "The company admits no external members");
+        kept = external && !byAddress;
       } else {
         require(!external, "Only a company tells its own people from external ones");
       }
@@ -1058,7 +1105,7 @@ public final class OrgLog {
       // However they came in, an invitation of their address has nothing left to do: none stays open to bring
       // them back after a removal.
       b.invitations.values().removeIf(i -> i.address().equals(address));
-      b.members.put(account.key(), new OrgState.Member(account, address, external, organization, device, key,
+      b.members.put(account.key(), new OrgState.Member(account, address, kept, organization, device, key,
           p.get("certificate").stringValue(), how, op.id(), at));
     }
 
@@ -1083,6 +1130,35 @@ public final class OrgLog {
     private Refused refuse(Rule rule, String message) {
       return new Refused(new Refusal(entry.seq(), rule, message));
     }
+  }
+
+  /**
+   * The lowest version of these rules that replays {@code op} against {@code before}, signed first by {@code signer}:
+   * {@link #VERSION} for what version 1 refuses (an admin's binding of a domain that isn't their own, and the
+   * admission as the company's own of somebody whose vouched address alone is at a trusted domain), 1 for everything
+   * else. The Team Service takes an entry of the newer version only once every member's computer reads it.
+   */
+  public static int requiredVersion(OrgState before, OrgOperation.Parsed op, String signer) {
+    if (before == null) {
+      return 1;
+    }
+    return switch (op.op()) {
+      case SOURCE_ADD -> {
+        OrgState.Signer root = before.roots().get(signer);
+        boolean own = root != null && !root.recovery() && op.text("provider").equals(root.account().provider())
+            && OrgOperation.sourceValue(op.payload()).equals(root.organization());
+        yield own ? 1 : VERSION;
+      }
+      case MEMBER_ADD -> {
+        ObjectNode p = op.payload();
+        if (!before.company() || p.get("external").booleanValue()) {
+          yield 1;
+        }
+        String organization = p.has("organization") ? p.get("organization").stringValue() : null;
+        yield before.byOrganization(op.account().provider(), organization) ? 1 : VERSION;
+      }
+      default -> 1;
+    };
   }
 
   /** A root set entry as the state keeps it. */

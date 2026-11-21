@@ -205,8 +205,9 @@ class OrgLogRevisionTest {
         .isEqualTo(Rule.PRECONDITION);
     assertThat(rule(w.op(MEMBER_ADD, w.add(eve, "request", "jr_0123456789ac", true), alex.signer())))
         .as("the company doesn't allow external members").isEqualTo(Rule.PRECONDITION);
-    // A certificate that names no organization at all is nobody's own.
-    ObjectNode none = w.add(priya, "request", "jr_0123456789ab", false);
+    // A certificate that names no organization at all is nobody's own, unless the address its provider vouches for
+    // is at one of the company's domains (version 2, docs/teams.md §6).
+    ObjectNode none = w.add(eve, "request", "jr_0123456789ac", false);
     none.remove("organization");
     assertThat(rule(w.op(MEMBER_ADD, none, alex.signer()))).isEqualTo(Rule.PRECONDITION);
 
