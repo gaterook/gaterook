@@ -388,10 +388,6 @@ function refusedAsOutside(error: string): boolean {
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page', '[class.gw-page--full]': "companyView() === 'detail'" },
   templateUrl: './teams.page.html',
-  styles: [`
-    .recovery-groups { display: flex; flex-wrap: wrap; gap: var(--gw-space-3, .75rem); grid-column: 1 / -1; }
-    .recovery-group { display: grid; justify-items: center; gap: .25rem; }
-  `],
 })
 export class TeamsPage {
   /** Query parameter `org`: the company or group open on the People tab. */
@@ -849,7 +845,7 @@ export class TeamsPage {
   private readonly sharePolicy = signal<OrgPolicy | null>(null);
   private readonly sharePolicyLoading = signal(false);
   protected readonly shareEndpointOptions = computed(() => this.endpoints().map(e => ({ value: e.slug, label: e.slug, detail: e.env })));
-  /** The roles a member's role menu offers, in the words of the Team page's legend. */
+  /** The roles a member's role menu offers, in the words of the role cards under Members. */
   protected readonly memberRoles = [
     { value: 'admin', label: 'Admin', icon: 'shield-check', hint: 'Manages people, teams and policy, and shares endpoints' },
     { value: 'host', label: 'Host', icon: 'server', hint: 'Serves shared endpoints and approves its clients’ calls' },

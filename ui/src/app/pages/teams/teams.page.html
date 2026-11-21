@@ -1101,18 +1101,45 @@
                   </table>
                 </div>
               </div>
-              <footer class="gw-card__footer">
-                <!-- The three roles. An admin shares anything and adds people; a host shares with its own teams. Choosing Host asks which
-                     of the member's computers takes the role and then asks the member to accept on that computer;
-                     choosing a team's host happens on its card below. Choosing Admin, or taking it away, is a change to
-                     the admins: it needs as many admins as the key's card says, and waits there as a proposal when that
-                     is more than one. -->
-                <dl class="gw-kv gw-kv--dense" aria-label="Roles">
-                  <div class="gw-kv__row"><dt class="gw-kv__key">Admin</dt><dd class="gw-kv__value">Manages {{ o.name }}: people, teams and policy. Shares endpoints, chooses who uses them and gives hosts the credentials they serve.</dd></div>
-                  <div class="gw-kv__row"><dt class="gw-kv__key">Host</dt><dd class="gw-kv__value">Shares their own endpoints with the teams they’re in, choosing people already there. Serves the endpoints admins share, without changing them: routes clients’ requests with the credentials admins provide and approves their tool calls when a tool asks for approval. The host’s computer must be able to reach the shared services.</dd></div>
-                  <div class="gw-kv__row"><dt class="gw-kv__key">Client</dt><dd class="gw-kv__value">Uses shared endpoints through a host. Never holds credentials.</dd></div>
-                </dl>
-              </footer>
+            </section>
+
+            <!-- The three roles, a card each right under Members as in the kit: the icon and tone of the role's chip, its
+                 name and what it lets a member do. An admin shares anything and adds people; a host shares with its own
+                 teams. Choosing Host asks which of the member's computers takes the role and then asks the member to
+                 accept on that computer; choosing a team's host happens on its card below. Choosing Admin, or taking it
+                 away, is a change to the admins: it needs as many admins as the key's card says, and waits there as a
+                 proposal when that is more than one. -->
+            <section class="gw-section" aria-labelledby="tm-member-roles-title">
+              <header class="gw-section__header">
+                <h2 class="gw-section__title" id="tm-member-roles-title">Roles</h2>
+                <p class="gw-section__description">Every member of {{ o.name }} has one of these roles.</p>
+              </header>
+              <ul class="gw-grid gw-grid--3" role="list">
+                <li class="gw-card">
+                  <div class="gw-card__header">
+                    <div class="gw-card__heading">
+                      <h3 class="gw-card__title"><span class="gw-icon-tile gw-icon-tile--sm"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg></span>Admin</h3>
+                      <p class="gw-card__description">Manages {{ o.name }}: people, teams and policy. Shares endpoints, chooses who uses them and gives hosts the credentials they serve.</p>
+                    </div>
+                  </div>
+                </li>
+                <li class="gw-card">
+                  <div class="gw-card__header">
+                    <div class="gw-card__heading">
+                      <h3 class="gw-card__title"><span class="gw-icon-tile gw-icon-tile--brand gw-icon-tile--sm"><svg lucideIcon="server" class="gw-icon gw-icon--sm"></svg></span>Host</h3>
+                      <p class="gw-card__description">Shares their own endpoints with the teams they’re in, choosing people already there. Serves the endpoints admins share, without changing them: routes clients’ requests with the credentials admins provide and approves their tool calls when a tool asks for approval. The host’s computer must be able to reach the shared services.</p>
+                    </div>
+                  </div>
+                </li>
+                <li class="gw-card">
+                  <div class="gw-card__header">
+                    <div class="gw-card__heading">
+                      <h3 class="gw-card__title"><span class="gw-icon-tile gw-icon-tile--sm"><svg lucideIcon="laptop" class="gw-icon gw-icon--sm"></svg></span>Client</h3>
+                      <p class="gw-card__description">Uses shared endpoints through a host. Never holds credentials.</p>
+                    </div>
+                  </div>
+                </li>
+              </ul>
             </section>
             <!-- A role as a chip: Admin, Host (the kit's brand badge with a server) or Client. -->
             <ng-template #roleChip let-a>
@@ -2867,11 +2894,11 @@
         <div class="gw-field">
           <p class="gw-field__label" id="tm-recovery-label">Recovery code of {{ r.name }}</p>
           <div class="gw-copy-field gw-copy-field--secret-once" role="group" aria-labelledby="tm-recovery-label">
-            <div class="recovery-groups" id="tm-recovery-value">
+            <ol class="gw-copy-field__groups" id="tm-recovery-value" aria-label="Recovery code groups">
               @for (group of r.code.split(' '); track $index) {
-                <span class="recovery-group"><code class="gw-code">{{ group }}</code><span class="gw-text-caption gw-fg-secondary">Group {{ $index + 1 }}</span></span>
+                <li class="gw-copy-field__group"><code class="gw-code">{{ group }}</code><span class="gw-text-caption gw-fg-secondary">Group {{ $index + 1 }}</span></li>
               }
-            </div>
+            </ol>
             <button class="gw-btn gw-btn--sm gw-copy-field__button" type="button" [gwCopy]="r.code" aria-describedby="tm-recovery-hint" autofocus>
               <span class="gw-copy-field__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg> Copy<span class="gw-sr-only"> recovery code</span></span>
               <span class="gw-copy-field__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg> Copied</span>
