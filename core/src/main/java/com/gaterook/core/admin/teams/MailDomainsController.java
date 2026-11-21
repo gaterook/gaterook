@@ -1,10 +1,12 @@
 package com.gaterook.core.admin.teams;
 
-import com.gaterook.core.teams.internal.TeamsConfig;
+import com.gaterook.core.teams.Teams;
 import com.gaterook.teams.protocol.MailDomains;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -24,16 +26,22 @@ class MailDomainsController {
    */
   record Domains(List<String> publicDomains, List<String> signInVouches) {}
 
-  private final TeamsConfig config;
+  /** Whether this build signs in by emailed code. */
+  private final BooleanSupplier emailCode;
 
-  MailDomainsController(TeamsConfig config) {
-    this.config = config;
+  @Autowired
+  MailDomainsController(Teams teams) {
+    this(teams::emailCodeOffered);
+  }
+
+  MailDomainsController(BooleanSupplier emailCode) {
+    this.emailCode = emailCode;
   }
 
   @GetMapping("/api/teams/mail-domains")
   Domains domains() {
     List<String> vouched = new ArrayList<>(MailDomains.signInVouchedDomains());
-    if (config.emailOffered()) {
+    if (emailCode.getAsBoolean()) {
       vouched.addAll(MailDomains.emailCodeDomains());
     }
     return new Domains(MailDomains.publicDomains(), vouched.stream().distinct().sorted().toList());

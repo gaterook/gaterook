@@ -104,6 +104,11 @@ public class Teams {
     accounts.started();
   }
 
+  /** Whether this build signs in by emailed code: it pins the Team Service's email-identity key (docs/teams.md §3). */
+  public boolean emailCodeOffered() {
+    return config.emailOffered();
+  }
+
   public Status status() {
     Account account = accounts.current().map(a -> new Account(a.accountId(), a.provider(), a.email(), a.name(),
         a.organization(), a.state(), a.signedInAt(), a.revalidateBy(), a.verificationPending())).orElse(null);
