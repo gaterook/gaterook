@@ -262,7 +262,7 @@
   }
   <!-- Everything that waits for the person's decision, from every share and organization, in one place. -->
   @let incompleteInbox = box && !box.complete && !teams.verifyingSignIn();
-  @if (box && (waitingCount() > 0 || unapprovable().length > 0 || brokenOffers().length > 0 || pageJoining().length > 0 || pageHostAsks().length > 0 || incompleteInbox)) {
+  @if (box && (waitingCount() > 0 || unapprovable().length > 0 || brokenOffers().length > 0 || acceptedWaiting().length > 0 || pageJoining().length > 0 || pageHostAsks().length > 0 || incompleteInbox)) {
     <section class="gw-section" aria-labelledby="tm-waiting-title">
       <header class="gw-section__header">
         <h2 class="gw-section__title" id="tm-waiting-title" tabindex="-1">{{ workspaceOverview() ? 'Requests and invitations' : 'Waiting for you' }} @if (waitingCount() > 0) {<span class="gw-counter gw-counter--attention">{{ waitingCount() }}</span>}</h2>
@@ -386,7 +386,7 @@
             </div>
           </li>
         }
-        @for (j of box.accepted ?? []; track j.id) {
+        @for (j of acceptedWaiting(); track j.id) {
           <!-- An invitation accepted by somebody whose address only a code GateRook emailed vouches for: an admin lets
                them in by hand (the owner's decision of 2026-11-21), and the row says who vouched. Named as the
                certificate of the computer they accepted from names them, which the prompt and the history repeat. -->
@@ -402,7 +402,7 @@
             </div>
             <div class="gw-alert__actions">
               @if (!j.problem) {
-                <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="canConfirm() && !prompting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="letIn(j)"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg>Let them join<span class="gw-sr-only"> {{ j.orgName }}: {{ j.email }}</span></button>
+                <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="canConfirm() && !prompting() ? null : 'true'" [attr.aria-describedby]="canConfirm() ? null : 'tm-desktop-only'" (click)="letIn(j)"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg>Let them in<span class="gw-sr-only"> {{ j.orgName }}: {{ j.email }}</span></button>
               }
               <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="withdrawAccepted(j)">Withdraw invitation<span class="gw-sr-only"> of {{ j.email }} to {{ j.orgName }}</span></button>
             </div>
@@ -480,7 +480,7 @@
     </section>
   }
 
-  @if (workspaceOverview() && !waitingCount() && !unapprovable().length && !brokenOffers().length && !pageJoining().length && !pageHostAsks().length && box?.complete && myOrgs().length) {
+  @if (workspaceOverview() && !waitingCount() && !unapprovable().length && !brokenOffers().length && !acceptedWaiting().length && !pageJoining().length && !pageHostAsks().length && box?.complete && myOrgs().length) {
     <section class="gw-section"><h2 class="gw-section__title">Requests and invitations</h2><p class="gw-text-small gw-fg-secondary">No requests need a decision.</p></section>
   }
   @if (workspaceOverview() && share() && loaded() && !myOrgs().length && box?.complete && !problem() && !teams.verifyingSignIn()) {

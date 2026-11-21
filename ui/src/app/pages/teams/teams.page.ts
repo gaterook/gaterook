@@ -1219,6 +1219,11 @@ export class TeamsPage {
   /** Requests that don't verify or weren't invited: they can only be declined, and come last. */
   protected readonly unapprovable = computed(() => (this.inbox()?.requests ?? []).filter((r) => !!r.problem));
   protected readonly waitingCount = computed(() => this.inbox()?.count ?? 0);
+  /**
+   * Invitations accepted by emailed codes' people that wait for this admin: one that can be let in counts in
+   * {@link waitingCount}; one with a problem doesn't, but is still shown, since it can be withdrawn.
+   */
+  protected readonly acceptedWaiting = computed(() => this.inbox()?.accepted ?? []);
   protected readonly pageJoining = computed(() => this.companyView() ? [] : this.joining());
   protected readonly pageHostAsks = computed(() => this.companyView() ?
     this.hostAsksElsewhere().filter(r => this.companyView() === 'people' && r.org.id === this.company()) : this.hostAsksElsewhere());

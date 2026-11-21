@@ -5829,7 +5829,7 @@ describe('signing in with an emailed code', () => {
     expect(el.textContent).toContain('not Google or Microsoft');
     const row = Array.from(el.querySelectorAll('li')).find((li) => li.textContent?.includes('accepted the invitation'))!;
     expect(Array.from(row.querySelectorAll('.gw-badge')).map((b) => b.textContent?.trim())).toEqual(['External', 'Email code']);
-    button(row, 'Let them join').click();
+    button(row, 'Let them in').click();
     await settle();
     expect(actions).toEqual([{ kind: 'org-admit', org: ACME, request: digest, change: { what: 'accepted' } }]);
     button(row, 'Withdraw invitation').click();
