@@ -3,7 +3,7 @@
   "title": "Pinecone",
   "type": "object",
   "x-card": {
-    "description": "Indexes and records of Pinecone: metadata-filtered fetches, nearest-neighbour search by vector, record or text with integrated embedding. Upserts and deletes wait for approval."
+    "description": "Indexes and records of Pinecone: metadata-filtered fetches, nearest-neighbour search by vector, record or text with integrated embedding. Upserts, deletes and index changes wait for approval."
   },
   "additionalProperties": false,
   "required": [

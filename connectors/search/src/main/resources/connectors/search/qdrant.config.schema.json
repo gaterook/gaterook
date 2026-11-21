@@ -3,7 +3,7 @@
   "title": "Qdrant",
   "type": "object",
   "x-card": {
-    "description": "Collections and points of Qdrant and Qdrant Cloud: filtered pages, nearest-neighbour search by vector or point. Upserts and deletes wait for approval."
+    "description": "Collections and points of Qdrant and Qdrant Cloud: filtered pages, nearest-neighbour search by vector or point. Upserts, deletes and collection changes wait for approval."
   },
   "additionalProperties": false,
   "required": [

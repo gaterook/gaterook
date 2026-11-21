@@ -3,7 +3,7 @@
   "title": "Chroma",
   "type": "object",
   "x-card": {
-    "description": "Collections and records of Chroma and Chroma Cloud: metadata-filtered pages and nearest-neighbour search by embedding or record. Upserts and deletes wait for approval."
+    "description": "Collections and records of Chroma and Chroma Cloud: metadata-filtered pages and nearest-neighbour search by embedding or record. Upserts, deletes and collection changes wait for approval."
   },
   "additionalProperties": false,
   "required": [

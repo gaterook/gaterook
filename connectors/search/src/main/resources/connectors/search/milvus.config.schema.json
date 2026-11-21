@@ -3,7 +3,7 @@
   "title": "Milvus",
   "type": "object",
   "x-card": {
-    "description": "Collections and entities of Milvus and Zilliz Cloud: filtered pages, vector and full-text search. Upserts and deletes wait for approval."
+    "description": "Collections and entities of Milvus and Zilliz Cloud: filtered pages, vector and full-text search. Upserts, deletes and collection changes wait for approval."
   },
   "additionalProperties": false,
   "required": [

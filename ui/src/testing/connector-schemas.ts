@@ -7544,7 +7544,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "title": "Pinecone",
     "type": "object",
     "x-card": {
-      "description": "Indexes and records of Pinecone: metadata-filtered fetches, nearest-neighbour search by vector, record or text with integrated embedding. Upserts and deletes wait for approval."
+      "description": "Indexes and records of Pinecone: metadata-filtered fetches, nearest-neighbour search by vector, record or text with integrated embedding. Upserts, deletes and index changes wait for approval."
     },
     "additionalProperties": false,
     "required": [
@@ -7587,7 +7587,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "title": "Qdrant",
     "type": "object",
     "x-card": {
-      "description": "Collections and points of Qdrant and Qdrant Cloud: filtered pages, nearest-neighbour search by vector or point. Upserts and deletes wait for approval."
+      "description": "Collections and points of Qdrant and Qdrant Cloud: filtered pages, nearest-neighbour search by vector or point. Upserts, deletes and collection changes wait for approval."
     },
     "additionalProperties": false,
     "required": [
@@ -8092,7 +8092,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "title": "Milvus",
     "type": "object",
     "x-card": {
-      "description": "Collections and entities of Milvus and Zilliz Cloud: filtered pages, vector and full-text search. Upserts and deletes wait for approval."
+      "description": "Collections and entities of Milvus and Zilliz Cloud: filtered pages, vector and full-text search. Upserts, deletes and collection changes wait for approval."
     },
     "additionalProperties": false,
     "required": [
@@ -8647,7 +8647,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "title": "Weaviate",
     "type": "object",
     "x-card": {
-      "description": "Collections and objects of Weaviate and Weaviate Cloud: filtered pages, vector, BM25 and hybrid search through GraphQL. Upserts and deletes wait for approval."
+      "description": "Collections and objects of Weaviate and Weaviate Cloud: filtered pages, vector, BM25 and hybrid search through GraphQL. Upserts, deletes and collection changes wait for approval."
     },
     "additionalProperties": false,
     "required": [
@@ -9152,7 +9152,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "title": "Chroma",
     "type": "object",
     "x-card": {
-      "description": "Collections and records of Chroma and Chroma Cloud: metadata-filtered pages and nearest-neighbour search by embedding or record. Upserts and deletes wait for approval."
+      "description": "Collections and records of Chroma and Chroma Cloud: metadata-filtered pages and nearest-neighbour search by embedding or record. Upserts, deletes and collection changes wait for approval."
     },
     "additionalProperties": false,
     "required": [
@@ -9680,7 +9680,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "title": "Algolia",
     "type": "object",
     "x-card": {
-      "description": "Indices and records of Algolia: search with filters and facets, records by objectID. Record writes and deletes wait for approval."
+      "description": "Indices and records of Algolia: search with filters and facets, records by objectID. Writes and deletes of records, indices and settings wait for approval."
     },
     "additionalProperties": false,
     "required": [
@@ -9737,7 +9737,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "title": "Meilisearch",
     "type": "object",
     "x-card": {
-      "description": "Indexes and documents of Meilisearch and Meilisearch Cloud: full-text search with filters, facets and sorting. Document writes and deletes wait for approval."
+      "description": "Indexes and documents of Meilisearch and Meilisearch Cloud: full-text search with filters, facets and sorting. Writes and deletes of documents, indexes and settings wait for approval."
     },
     "additionalProperties": false,
     "required": [
@@ -10242,7 +10242,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "title": "Typesense",
     "type": "object",
     "x-card": {
-      "description": "Collections and documents of Typesense and Typesense Cloud: typo-tolerant search with filters, facets and sorting. Document writes and deletes wait for approval."
+      "description": "Collections and documents of Typesense and Typesense Cloud: typo-tolerant search with filters, facets and sorting. Writes and deletes of documents, collections and fields wait for approval."
     },
     "additionalProperties": false,
     "required": [
@@ -10695,7 +10695,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "title": "Azure AI Search",
     "type": "object",
     "x-card": {
-      "description": "Indexes and documents of an Azure AI Search service: full-text, filtered and vector search, documents by key. Document writes and deletes wait for approval."
+      "description": "Indexes and documents of an Azure AI Search service: full-text, filtered and vector search, documents by key. Writes and deletes of documents and indexes, and new fields, wait for approval."
     },
     "additionalProperties": false,
     "required": [

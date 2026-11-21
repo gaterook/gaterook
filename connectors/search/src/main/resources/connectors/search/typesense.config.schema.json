@@ -3,7 +3,7 @@
   "title": "Typesense",
   "type": "object",
   "x-card": {
-    "description": "Collections and documents of Typesense and Typesense Cloud: typo-tolerant search with filters, facets and sorting. Document writes and deletes wait for approval."
+    "description": "Collections and documents of Typesense and Typesense Cloud: typo-tolerant search with filters, facets and sorting. Writes and deletes of documents, collections and fields wait for approval."
   },
   "additionalProperties": false,
   "required": [
