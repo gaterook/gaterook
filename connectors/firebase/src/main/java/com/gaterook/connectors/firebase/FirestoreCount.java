@@ -1,6 +1,7 @@
 package com.gaterook.connectors.firebase;
 
 import com.gaterook.connector.api.ConnectorException;
+import com.gaterook.connector.api.ExecContext;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -26,10 +27,14 @@ import tools.jackson.databind.node.ObjectNode;
 record FirestoreCount(FirestoreQuery query, List<Aggregation> aggregations, ObjectNode body) {
 
   /**
-   * One aggregation: {@code count} up to {@code upTo}, or {@code sum} or {@code avg} of {@code field} (canonical);
-   * {@code alias} names its result.
+   * One aggregation: {@code count} up to {@code upTo}, or {@code sum} or {@code avg} of {@code field} (canonical, its
+   * names in {@code names}); {@code alias} names its result.
    */
-  record Aggregation(String op, String alias, String field, long upTo) {
+  record Aggregation(String op, String alias, String field, List<String> names, long upTo) {
+
+    Aggregation {
+      names = names == null ? List.of() : List.copyOf(names);
+    }
 
     boolean count() {
       return op.equals("count");
@@ -43,6 +48,8 @@ record FirestoreCount(FirestoreQuery query, List<Aggregation> aggregations, Obje
   static final long MAX_COUNT = 100_000;
   /** The answer of an aggregation is a few numbers; more than this is no answer. */
   static final long MAX_ANSWER = 64 * 1024;
+  /** What stands for a value that masking took out, as the core shows it. */
+  static final String MASKED = "‹masked›";
   /** An alias: a simple field name. */
   private static final Pattern ALIAS = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,63}");
   private static final JsonNodeFactory F = JsonNodeFactory.instance;
@@ -81,7 +88,7 @@ record FirestoreCount(FirestoreQuery query, List<Aggregation> aggregations, Obje
   /** The aggregations asked for, or one count; aliases checked, the missing ones given. */
   private static List<Aggregation> aggregations(JsonNode given) throws Refusal {
     if (given.isMissingNode() || given.isNull()) {
-      return List.of(new Aggregation("count", "count", null, MAX_COUNT));
+      return List.of(new Aggregation("count", "count", null, null, MAX_COUNT));
     }
     if (!given.isArray() || given.isEmpty() || given.size() > MAX_AGGREGATIONS) {
       throw Refusal.bad("aggregations must be a list of 1 to " + MAX_AGGREGATIONS + " aggregations, such as "
@@ -120,6 +127,7 @@ record FirestoreCount(FirestoreQuery query, List<Aggregation> aggregations, Obje
       JsonNode f = a.get("field");
       boolean hasField = f != null && !f.isNull();
       String field = null;
+      List<String> names = null;
       if (op.equals("count")) {
         if (hasField) {
           throw Refusal.bad(at + ": count takes no field, it counts documents.", "Use sum or avg for the values of a "
@@ -129,7 +137,8 @@ record FirestoreCount(FirestoreQuery query, List<Aggregation> aggregations, Obje
         if (!hasField || !f.isString()) {
           throw Refusal.bad(at + ": " + op + " needs the field whose numbers it aggregates, such as total.", null);
         }
-        field = FieldPaths.canonical(f.asString());
+        names = FieldPaths.segments(f.asString());
+        field = FieldPaths.join(names);
         if (field.equals(FieldPaths.NAME)) {
           throw Refusal.bad(at + ": " + op + " aggregates the numbers of a field, and __name__ holds none.", null);
         }
@@ -156,19 +165,20 @@ record FirestoreCount(FirestoreQuery query, List<Aggregation> aggregations, Obje
         }
         taken.add(name);
       }
-      out.add(new Aggregation(op, name, field, upTo));
+      out.add(new Aggregation(op, name, field, names, upTo));
     }
     return out;
   }
 
   /**
    * The aggregations with their values as plain JSON, in the order asked; a count with its {@code upTo} and whether it
-   * reached it ({@code atLeast}), when it says only that there are at least that many.
+   * reached it ({@code atLeast}), when it says only that there are at least that many. A sum or an average is masked
+   * as the endpoint masks its field in a document ({@link #masked}).
    *
    * @param fields Firestore's {@code aggregateFields}, or {@code null} when its answer held no result: what nothing
    *               aggregates to, a count and a sum of 0 and an average of {@code null}
    */
-  ArrayNode results(JsonNode fields, String documents, int maxCellChars) throws ConnectorException {
+  ArrayNode results(JsonNode fields, String documents, ExecContext ctx) throws ConnectorException {
     ArrayNode out = F.arrayNode();
     for (Aggregation a : aggregations) {
       JsonNode raw;
@@ -180,10 +190,13 @@ record FirestoreCount(FirestoreQuery query, List<Aggregation> aggregations, Obje
           throw ConnectorException.resourceError("Firestore answered without the result of " + a.alias() + ".", null);
         }
       }
-      JsonNode value = FirestoreValues.plain(raw, documents, maxCellChars, 0);
+      JsonNode value = FirestoreValues.plain(raw, documents, ctx.limits().maxCellChars(), 0);
       if (!value.isNumber() && !value.isString() && !value.isNull()) {
         throw ConnectorException.resourceError("Firestore answered " + a.alias() + " with something that isn't a "
             + "number.", null);
+      }
+      if (!a.count()) {
+        value = masked(a.names(), value, ctx);
       }
       ObjectNode n = out.addObject().put("alias", a.alias()).put("op", a.op());
       if (a.field() != null) {
@@ -196,6 +209,32 @@ record FirestoreCount(FirestoreQuery query, List<Aggregation> aggregations, Obje
       }
     }
     return out;
+  }
+
+  /**
+   * {@code value} as the core would mask it at the field {@code names} of a document: a sum or an average over the one
+   * document a filter keeps is that document's value, so a field the endpoint masks in documents comes back masked
+   * here too ({@code ExecContext.masked}).
+   */
+  static JsonNode masked(List<String> names, JsonNode value, ExecContext ctx) {
+    if (names.isEmpty() || value.isNull()) {
+      return value;
+    }
+    ObjectNode doc = F.objectNode();
+    ObjectNode at = doc;
+    for (String name : names.subList(0, names.size() - 1)) {
+      at = at.putObject(name);
+    }
+    at.set(names.getLast(), value);
+    JsonNode shown = ctx.masked(doc);
+    for (String name : names) {
+      if (shown == null || !shown.isObject()) {
+        // A map above the field was masked whole.
+        return shown == null ? F.stringNode(MASKED) : shown;
+      }
+      shown = shown.get(name);
+    }
+    return shown == null || shown.isContainer() ? F.stringNode(MASKED) : shown;
   }
 
   /** Whether a count Firestore returned is its {@code upTo}: it stopped there. */

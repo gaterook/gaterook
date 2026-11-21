@@ -10,11 +10,10 @@ import tools.jackson.databind.JsonNode;
  * The Realtime Database's REST API: {@code https://<database host>/<path>.json}, read with {@code GET}, written with
  * one {@code PUT}, {@code PATCH} or {@code DELETE} and {@code print=silent}, or one {@code POST} whose small answer
  * names the key it created; the Google access token in {@code Authorization} and nothing else of google-auth's
- * headers. Its scopes are {@code firebase.database} and
- * {@code userinfo.email} for a key or an impersonated service account; a person's own sign-in keeps the scopes it was
- * given. A development build's test endpoint {@code gcp.firebase-rtdb} replaces the database's origin, with the test
- * credentials that go with it; a token goes only where {@code CloudCredentials.sendsGoogleTokensToRealtimeDatabase}
- * allows.
+ * headers. Its scopes are {@code firebase.database} and {@code userinfo.email} for a key or an impersonated service
+ * account; a person's own sign-in keeps the scopes it was given. A development build's test endpoint
+ * {@code gcp.firebase-rtdb} replaces the database's origin, with the test credentials that go with it; a token goes
+ * only where {@code CloudCredentials.sendsGoogleTokensToRealtimeDatabase} allows.
  */
 final class RtdbApi {
 

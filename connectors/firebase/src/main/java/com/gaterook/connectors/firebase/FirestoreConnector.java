@@ -711,7 +711,7 @@ public final class FirestoreConnector implements Connector {
             + GoogleHttp.size(FirestoreCount.MAX_ANSWER) + ".", null);
       }
     }
-    ArrayNode results = q.results(fields, s.documents(), c.ctx().limits().maxCellChars());
+    ArrayNode results = q.results(fields, s.documents(), c.ctx());
     ObjectNode out = F.objectNode();
     if (q.query().collection() != null) {
       out.put("collection", q.query().collection().text());

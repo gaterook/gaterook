@@ -39,7 +39,7 @@ final class FirestoreTools {
         read(schemas, COUNT, "Count Firestore documents",
             "Counts the documents of one collection, or of every collection with one ID, that match where filters, "
                 + "without reading them; or sums or averages a numeric field over them. A count stops at upTo, at "
-                + "most " + FirestoreCount.MAX_COUNT + ": then there are at least that many.",
+                + "most " + FirestoreCount.MAX_COUNT + "; one that reaches it means at least that many.",
             schemas.load(COUNT + ".output")),
         // No outputSchema: the answer may be an approval handle (report 01).
         ToolDefinition.builder(WRITE)

@@ -513,6 +513,25 @@ class FirestoreConnectorTest {
   }
 
   @Test
+  void aSumOfAFieldTheEndpointMasksComesBackMasked() throws Exception {
+    google.on(API + ":runAggregationQuery", r -> FakeGoogle.aggregation("{\"sum\": {\"integerValue\": \"4242\"}, "
+        + "\"avg\": {\"doubleValue\": 4242.0}, \"avg_2\": {\"doubleValue\": 12.5}, \"count\": {\"integerValue\": "
+        + "\"1\"}}"));
+    // One document's secret, spelled out by an aggregation over it alone, is masked as the document's field would be.
+    ToolResult r = firestore.execute(call("firestore_count", "{\"collection\": \"users\", \"where\": [{\"field\": "
+        + "\"__name__\", \"op\": \"==\", \"value\": \"alice\"}], \"aggregations\": [{\"op\": \"sum\", \"field\": "
+        + "\"secret\"}, {\"op\": \"avg\", \"field\": \"billing.apiKey\"}, {\"op\": \"avg\", \"field\": \"total\"}, "
+        + "{\"op\": \"count\"}]}"), config(Env.DEV), secrets, TestCtx.of());
+    JsonNode a = r.structuredContent().path("aggregations");
+    assertThat(a.get(0).path("value").asString()).isEqualTo(FirestoreCount.MASKED);
+    assertThat(a.get(1).path("value").asString()).isEqualTo(FirestoreCount.MASKED);
+    assertThat(a.get(2).path("value").asDouble()).isEqualTo(12.5);
+    assertThat(a.get(3).path("value").asInt()).isOne();
+    assertThat(r.content().getFirst().text()).doesNotContain("4242");
+    assertKeepsItsOutputSchema("firestore_count", r);
+  }
+
+  @Test
   void aCountKeepsToTheListAndReadsItsAggregationsStrictly() {
     String[] list = {"orders", "users/*/invoices"};
     assertThat(classify("firestore_count", "{\"collection\": \"users\"}", list).ruleId())
