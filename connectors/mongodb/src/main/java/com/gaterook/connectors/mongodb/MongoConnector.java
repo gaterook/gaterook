@@ -262,7 +262,7 @@ public final class MongoConnector implements Connector {
       SshTunnels.Route route = route(cfg, secrets, ctx);
       try (MongoLogin login = MongoLogin.resolve(s, secrets);
            MongoClientCache.Lease lease = clients.acquire(cfg, s, login, readTimeout(ctx.limits()), route)) {
-        return MongoChanges.impact(lease.client(), c, until, "gaterook " + ctx.callId());
+        return MongoChanges.impact(lease.client(), c, until, ctx.clock().millis(), "gaterook " + ctx.callId());
       }
     } catch (ConnectorException | MongoException | IllegalArgumentException | IllegalStateException e) {
       // No impact lines: the change can still be reviewed and approved as it is.

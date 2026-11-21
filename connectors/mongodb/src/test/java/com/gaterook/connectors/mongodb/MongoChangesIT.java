@@ -324,6 +324,27 @@ class MongoChangesIT {
   }
 
   @Test
+  void aTtlIndexSaysHowManyDocumentsItWouldExpireAtOnce() {
+    try (MongoClient root = mongod.root()) {
+      long now = System.currentTimeMillis();
+      root.getDatabase("orders").getCollection(COLLECTION).updateMany(new Document("_id", new Document("$in",
+          List.of(1, 2))), new Document("$set", new Document("at", new java.util.Date(now - 2 * 86_400_000L))));
+      root.getDatabase("orders").getCollection(COLLECTION).updateOne(new Document("_id", 3),
+          new Document("$set", new Document("at", new java.util.Date(now))));
+    }
+
+    PreparedAction p = prepare("mongo_create_index", "{\"keys\":{\"at\":1},\"expireAfterSeconds\":86400}");
+
+    assertThat(field(p.preview(), "Expired at once")).isEqualTo("2");
+    assertThat(p.preview().warnings()).contains("2 documents are already older than the TTL: MongoDB deletes them "
+        + "within about a minute of the build.").anyMatch(w -> w.startsWith("A TTL index deletes documents on its "
+        + "own"));
+    assertThat(field(prepare("mongo_create_index", "{\"keys\":{\"at\":1},\"expireAfterSeconds\":"
+        + (7 * 86_400) + "}").preview(), "Expired at once")).isEqualTo("none");
+    assertThat(indexes(COLLECTION)).as("prepare builds nothing").containsExactly("_id_");
+  }
+
+  @Test
   void anIndexOnACollectionThatIsntThereCreatesItAndSaysSo() throws Exception {
     PreparedAction p = prepare("mongo_create_index", "{\"collection\":\"created_by_index\",\"keys\":{\"a\":1}}");
     assertThat(p.preview().warnings()).contains("orders.created_by_index doesn't exist: MongoDB creates it with this "

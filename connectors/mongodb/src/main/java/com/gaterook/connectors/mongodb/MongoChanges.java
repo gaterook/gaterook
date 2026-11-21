@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import org.bson.BsonArray;
 import org.bson.BsonBoolean;
+import org.bson.BsonDateTime;
 import org.bson.BsonDocument;
 import org.bson.BsonInt32;
 import org.bson.BsonNull;
@@ -249,10 +250,11 @@ final class MongoChanges {
   /**
    * What the change would touch now, read on the primary until {@code untilNanos}: the matching documents of a
    * delete (counted up to {@link #COUNT_CAP}, estimated for {@code {}}), the documents and indexes of a collection to
-   * drop or index, an index's definition. A read that fails or runs out of time leaves its line out; only a definite
-   * answer that there is nothing to drop rejects the request.
+   * drop or index, the documents a TTL index would expire at once ({@code nowMillis}: the gateway's clock), an
+   * index's definition. A read that fails or runs out of time leaves its line out; only a definite answer that there
+   * is nothing to drop rejects the request.
    */
-  static Impact impact(MongoClient client, MongoArgs.Change c, long untilNanos, String comment) {
+  static Impact impact(MongoClient client, MongoArgs.Change c, long untilNanos, long nowMillis, String comment) {
     MongoDatabase db = client.getDatabase(c.database()).withReadPreference(ReadPreference.primary());
     String ns = c.database() + "." + c.collection();
     List<Field> fields = new ArrayList<>();
@@ -286,6 +288,21 @@ final class MongoChanges {
           break;
         }
         documents(db, i.collection(), untilNanos, comment, fields);
+        if (i.expireAfterSeconds() != null) {
+          // MongoDB's TTL monitor deletes a document once the earliest date in the field is this old; $lt matches
+          // dates only, as the monitor does.
+          String field = i.keys().getFirstKey();
+          Long expired = matching(db, i.collection(), new BsonDocument(field, new BsonDocument("$lt",
+              new BsonDateTime(nowMillis - i.expireAfterSeconds() * 1_000L))), untilNanos, comment);
+          if (expired != null) {
+            String n = expired > COUNT_CAP ? "more than " + numbers.format(COUNT_CAP) : numbers.format(expired);
+            fields.add(new Field("Expired at once", expired == 0 ? "none" : n));
+            if (expired > 0) {
+              warnings.add(n + (expired == 1 ? " document is" : " documents are") + " already older than the TTL: "
+                  + "MongoDB deletes " + (expired == 1 ? "it" : "them") + " within about a minute of the build.");
+            }
+          }
+        }
         Indexes indexes = indexes(db, i.collection(), untilNanos);
         if (indexes != null && indexes.specs() != null) {
           fields.add(new Field("Existing indexes", names(indexes.specs())));
@@ -453,9 +470,9 @@ final class MongoChanges {
     return switch (c) {
       case MongoArgs.Insert i -> insert(collection(client, i, timeoutMs), tool, cfg, i, comment, start, limits);
       case MongoArgs.Delete d -> delete(collection(client, d, timeoutMs), tool, cfg, d, comment, start);
-      case MongoArgs.CreateIndex i -> command(client, tool, cfg, i, timeoutMs, comment, start);
-      case MongoArgs.DropIndex d -> command(client, tool, cfg, d, timeoutMs, comment, start);
-      case MongoArgs.DropCollection d -> command(client, tool, cfg, d, timeoutMs, comment, start);
+      case MongoArgs.CreateIndex i -> runCommand(client, tool, cfg, i, timeoutMs, comment, start);
+      case MongoArgs.DropIndex d -> runCommand(client, tool, cfg, d, timeoutMs, comment, start);
+      case MongoArgs.DropCollection d -> runCommand(client, tool, cfg, d, timeoutMs, comment, start);
       case MongoArgs.Update u -> throw new IllegalArgumentException("Updates run in MongoConnector.");
     };
   }
@@ -569,7 +586,7 @@ final class MongoChanges {
    * {@code comment}; the driver adds {@code maxTimeMS} from the remaining time. A write concern error in the answer
    * means the change was made but may not last: an unknown outcome.
    */
-  private static ToolResult command(MongoClient client, String tool, ConnectionConfig cfg, MongoArgs.Change c,
+  private static ToolResult runCommand(MongoClient client, String tool, ConnectionConfig cfg, MongoArgs.Change c,
       int timeoutMs, String comment, long start) throws ConnectorException {
     BsonDocument command = MongoConnector.wireCommand(c, 1, 0).append("comment", new BsonString(comment));
     MongoDatabase db = client.getDatabase(c.database()).withTimeout(timeoutMs, TimeUnit.MILLISECONDS);
