@@ -175,7 +175,7 @@ class DemoWorldIT {
     EndpointService.Summary dev = endpoints.get("dev");
     assertThat(dev.url()).endsWith("/mcp/dev");
     assertThat(dev.connections()).isEqualTo(8);
-    assertThat(dev.tools()).as("20 read only · 30 approval · 1 off").isEqualTo(new EndpointService.ToolCounts(20, 30,
+    assertThat(dev.tools()).as("22 read only · 33 approval · 1 off").isEqualTo(new EndpointService.ToolCounts(22, 33,
         1));
     assertThat(dev.tokensActive()).isEqualTo(2);
     Map<String, Mode> modes = snapshots.bySlug("dev").orElseThrow().pairs().stream()
@@ -208,6 +208,9 @@ class DemoWorldIT {
         Map.entry("dev-cluster k8s_get", Mode.READ_ONLY), Map.entry("dev-cluster k8s_logs", Mode.READ_ONLY),
         Map.entry("dev-cluster k8s_rollout_restart", Mode.APPROVAL),
         Map.entry("dev-cluster k8s_apply", Mode.APPROVAL),
+        Map.entry("dev-cluster k8s_top", Mode.READ_ONLY), Map.entry("dev-cluster k8s_rollout_history", Mode.READ_ONLY),
+        Map.entry("dev-cluster k8s_rollout_undo", Mode.APPROVAL), Map.entry("dev-cluster k8s_scale", Mode.APPROVAL),
+        Map.entry("dev-cluster k8s_delete", Mode.APPROVAL),
         Map.entry("aws-stage aws_describe", Mode.READ_ONLY), Map.entry("aws-stage aws_metrics", Mode.READ_ONLY),
         Map.entry("aws-stage aws_api_read", Mode.READ_ONLY), Map.entry("aws-stage aws_api_change", Mode.APPROVAL),
         Map.entry("billing-api http_get", Mode.OFF), Map.entry("billing-api http_request", Mode.APPROVAL)));
@@ -405,7 +408,7 @@ class DemoWorldIT {
     EndpointService.Summary dev = endpoints.get("dev");
     assertThat(dev.connections()).isEqualTo(7);
     assertThat(dev.tools()).as("dev-db's 3 read only and 1 approval are gone").isEqualTo(
-        new EndpointService.ToolCounts(17, 29, 1));
+        new EndpointService.ToolCounts(19, 32, 1));
     assertThat(endpoints.get("sql-mix").connections()).isEqualTo(1);
   }
 
