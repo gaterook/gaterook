@@ -133,6 +133,15 @@ public class ReceivedGrants {
     return ending(g, g.endReason());
   }
 
+  /**
+   * Why received grant {@code grantId} serves no call any more, as a sentence of {@link #ending(TeamGrantEntity)},
+   * when it ended here for a reason this home recorded; empty otherwise.
+   */
+  public Optional<String> endedWords(String grantId) {
+    return store.grant(grantId).filter(g -> "recipient".equals(g.role()) && "revoked".equals(g.state())
+        && g.endReason() != null).map(g -> ending(g) + ".");
+  }
+
   /** {@link #ending(TeamGrantEntity)} for a grant that is about to end for {@code reason}. */
   public static String ending(TeamGrantEntity g, String reason) {
     String who = g.counterpartEmail() != null && !g.counterpartEmail().isBlank() ? g.counterpartEmail()

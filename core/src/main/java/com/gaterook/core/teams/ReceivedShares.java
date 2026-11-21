@@ -589,6 +589,8 @@ public class ReceivedShares {
       throw ProblemException.conflict("Still shared", "“" + g.title() + "” is still shared with you. Remove it "
           + "first.");
     }
+    // A route it held for the share's next revision goes too: once its line is gone, nothing takes it over.
+    peers.forgetting(g);
     grants.ended(g);
     store.delete(g);
     changed();

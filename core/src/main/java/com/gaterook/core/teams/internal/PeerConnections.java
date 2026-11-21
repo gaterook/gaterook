@@ -12,10 +12,13 @@ import com.gaterook.core.endpoints.EndpointService;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
+import com.gaterook.teams.protocol.Distribution;
 import com.gaterook.teams.protocol.Jws;
 import com.gaterook.teams.protocol.Statements;
 import com.gaterook.teams.protocol.TeamsJson;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -33,6 +36,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -44,6 +48,15 @@ public class PeerConnections implements ConnectionRemovalParticipant {
 
   private static final Logger log = LoggerFactory.getLogger(PeerConnections.class);
   private static final Duration FETCH = Duration.ofSeconds(30);
+  /**
+   * How long an ended grant holds its route for its share's next revision while nobody accepts one: as long as a
+   * request waits for its host.
+   */
+  private static final Duration HELD_FOR_REVISION = Duration.ofDays(7);
+  /** How long the Team Service's word that a held route's share is offered here again stands. */
+  private static final Duration OFFER_RECHECK = Duration.ofMinutes(5);
+  /** How long after a grant ends the Team Service is first asked whether its share is offered here again. */
+  private static final Duration OFFER_SETTLE = Duration.ofSeconds(5);
 
   /**
    * What adding a share to an endpoint did: its connection, how many tools it brought, of which {@code endpointTools}
@@ -65,9 +78,14 @@ public class PeerConnections implements ConnectionRemovalParticipant {
   private final RemoteSessions sessions;
   private final PeerEndpointSource source;
   private final ObjectProvider<DepartedTools> departed;
+  private final Clock clock;
   /** Grants whose connection this class is deleting itself: their removal isn't the person's. */
   private final Map<String, Boolean> removing = new ConcurrentHashMap<>();
   private final Set<String> probing = ConcurrentHashMap.newKeySet();
+  /** Held routes whose share the Team Service last listed as offered here again, with when it did. */
+  private final Map<String, Instant> offeredAgain = new ConcurrentHashMap<>();
+  /** Held routes whose offer is being looked up on the retry thread. */
+  private final Set<String> checking = ConcurrentHashMap.newKeySet();
   private final ScheduledExecutorService retry = Executors.newSingleThreadScheduledExecutor(
       Thread.ofVirtual().name("received-share-endpoints").factory());
 
@@ -75,9 +93,11 @@ public class PeerConnections implements ConnectionRemovalParticipant {
       ObjectProvider<EndpointConnections> endpoints, ObjectProvider<ConnectorRegistry> registry, ShareStore store,
       ReceivedGrants grants, PeerCatalogs catalogs, RemoteSessions sessions, PeerEndpointSource source,
       ObjectProvider<DepartedTools> departed, ObjectProvider<EndpointService> endpointService,
-      ObjectProvider<EndpointSnapshotService> snapshots, TeamAccounts accounts, TeamEvents events, DesktopTransport transport) {
+      ObjectProvider<EndpointSnapshotService> snapshots, TeamAccounts accounts, TeamEvents events, DesktopTransport transport,
+      Clock clock) {
     this.connections = connections;
     this.departed = departed;
+    this.clock = clock;
     this.configs = configs;
     this.endpoints = endpoints;
     this.endpointService = endpointService;
@@ -146,6 +166,8 @@ public class PeerConnections implements ConnectionRemovalParticipant {
           + "what “" + grant.title() + "” shares yet. Try again in a moment.");
     }
     ConnectionConfigs all = configs.getObject();
+    // The route the share's previous revision held here comes back first, with the endpoints it is in.
+    takeOver(grant);
     String name = grants.connectionName(grant).orElseGet(() -> create(grant, prefix, all));
     EndpointConnections.Preview preview = endpoints.getObject().preview(slug, name);
     if (preview.refusal() != null) {
@@ -228,10 +250,15 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     return catalogs.of(grant);
   }
 
-  /** The host's catalog of a grant changed: its connection gets a new version, and endpoints bring its tools in line. */
+  /**
+   * The host's catalog of a grant changed: its connection gets a new version, and endpoints bring its tools in line.
+   * A grant without a connection takes over the route its share's previous revision held here, now that the tools it
+   * brings are known.
+   */
   private void catalogChanged(TeamGrantEntity grant) {
     store.write(() -> {
-      store.grant(grant.id()).filter(g -> g.connectionId() != null).ifPresent(this::stamp);
+      TeamGrantEntity current = store.grant(grant.id()).orElse(null);
+      if (current != null && !takeOver(current) && current.connectionId() != null) stamp(current);
       return null;
     });
     grants.changed();
@@ -359,10 +386,13 @@ public class PeerConnections implements ConnectionRemovalParticipant {
         .sorted(Comparator.comparing(TeamGrantEntity::createdAt).thenComparing(TeamGrantEntity::id)).toList();
   }
 
-  /** Endpoint occupied by another accepted host of this share. A standby contributes no duplicate tools. */
+  /**
+   * Endpoint occupied by another accepted host of this share. A standby contributes no duplicate tools. A route that
+   * an ended grant holds for its share's next revision is no host serving it.
+   */
   public Optional<String> standbyEndpoint(TeamGrantEntity grant) {
     if (grant.connectionId() != null || grant.receivedEndpointId() == null || !"live".equals(grant.state())) return Optional.empty();
-    return sameRoutes(grant).stream().filter(g -> g.connectionId() != null
+    return sameRoutes(grant).stream().filter(g -> g.connectionId() != null && store.usable(g)
         && grant.receivedEndpointId().equals(g.receivedEndpointId())).findFirst()
         .flatMap(g -> snapshots.getObject().get(g.receivedEndpointId())).map(s -> s.slug());
   }
@@ -374,6 +404,16 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     if (existing.isPresent()) {
       grant.receivedEndpoint(existing.get().receivedEndpointId());
       store.save(grant);
+      return;
+    }
+    var held = sameRoutes(grant).stream().filter(this::awaitsRevision).findFirst();
+    if (held.isPresent()) {
+      // The share's previous revision held its route here: the endpoint its approval made stays the one AI apps use,
+      // and its connection comes over as soon as this grant's catalog is here.
+      if (!takeOver(grant) && held.get().receivedEndpointId() != null) {
+        grant.receivedEndpoint(held.get().receivedEndpointId());
+        store.save(grant);
+      }
       return;
     }
     String title = slug(grant.title());
@@ -405,8 +445,171 @@ public class PeerConnections implements ConnectionRemovalParticipant {
         stored.name(), ReceivedGrants.ending(grant, reason)));
   }
 
-  /** Release an ended route, retaining its connection while an accepted host can take it over. */
+  /** An ended route goes, unless it is held for its share's next revision ({@link #heldForRevision}). */
   private void ended(TeamGrantEntity grant) {
+    if (heldForRevision(grant)) return;
+    offeredAgain.remove(grant.id());
+    release(grant);
+  }
+
+  /**
+   * The person clears ended grant {@code grant} from their list: a route it held for its share's next revision goes
+   * with it, since nothing would take it over any more.
+   */
+  public void forgetting(TeamGrantEntity grant) {
+    offeredAgain.remove(grant.id());
+    store.grant(grant.id()).filter(this::awaitsRevision).ifPresent(this::release);
+  }
+
+  /**
+   * Whether ended grant {@code ended} keeps its route for its share's next revision (the owner's request of
+   * 2026-11-21): an admin who changes a share they manage ends every grant of it ({@code share-roles-changed}) and
+   * offers it again, and the grant the person then accepts takes this one's place. So the connection stays, in the
+   * endpoints the person put it in and with their tool choices there, and so does the endpoint the first approval
+   * made, with the tokens AI apps use. It runs nothing meanwhile: the session refuses an ended grant, in the words of
+   * its end, and the grant behind it never serves again. Held while a newer grant of the same route waits for its
+   * catalog, or while the Team Service lists the share as offered to this person again, for
+   * {@link #HELD_FOR_REVISION} at most. A newer grant with a connection of its own lets it go.
+   */
+  private boolean heldForRevision(TeamGrantEntity ended) {
+    TeamGrantEntity grant = store.grant(ended.id()).orElse(null);
+    if (!awaitsRevision(grant)) return false;
+    List<TeamGrantEntity> usable = sameRoutes(grant).stream().filter(store::usable).filter(grants::sourced).toList();
+    Optional<TeamGrantEntity> next = usable.stream().filter(g -> g.connectionId() == null).findFirst();
+    if (next.isPresent()) {
+      if (catalogs.of(next.get()).isPresent()) {
+        try {
+          store.write(() -> {
+            store.grant(next.get().id()).ifPresent(this::takeOver);
+            return null;
+          });
+          grants.changed();
+        } catch (RuntimeException e) {
+          // Held still: the next check, or the next grant's catalog, hands it over.
+          log.warn("Grant {} didn't take over the route of grant {}: {}", next.get().id(), grant.id(), e.toString());
+        }
+      }
+      return true;
+    }
+    if (!usable.isEmpty()) return false;
+    Instant seen = offeredAgain.get(grant.id());
+    if (seen == null || !clock.instant().isBefore(seen.plus(OFFER_RECHECK))) checkOffer(grant.id());
+    return true;
+  }
+
+  /**
+   * Whether {@code g} is an ended grant of a share an admin manages that holds its route for the share's next
+   * revision: received for remote access, ended by a new revision, still with its connection, within
+   * {@link #HELD_FOR_REVISION} of its end.
+   */
+  private boolean awaitsRevision(TeamGrantEntity g) {
+    if (g == null || !"recipient".equals(g.role()) || !"remote".equals(g.mode()) || !"revoked".equals(g.state())
+        || !"share-roles-changed".equals(g.endReason()) || g.connectionId() == null || g.revokedAt() == null
+        || !clock.instant().isBefore(g.revokedAt().plus(HELD_FOR_REVISION))) {
+      return false;
+    }
+    try {
+      if (RouteGroup.of(g) == null) return false;
+    } catch (RuntimeException e) {
+      return false;
+    }
+    // The connection names this grant back, as a hand-over to the next one requires.
+    return configs.getObject().byId(g.connectionId()).filter(c -> c.verified() && PeerEndpoints.is(c.config().type())
+        && g.id().equals(c.config().string("/grant"))).isPresent();
+  }
+
+  /**
+   * Gives {@code next}, once this home holds its catalog, the route an earlier grant of the same route holds for the
+   * share's next revision: its connection, the endpoints it is in, and the endpoint the first approval made. Called
+   * within a write: one that fails takes all of it back.
+   *
+   * @return whether it did
+   */
+  private boolean takeOver(TeamGrantEntity next) {
+    if (next.connectionId() != null || !store.usable(next) || !grants.sourced(next) || catalogs.of(next).isEmpty()) {
+      return false;
+    }
+    TeamGrantEntity held = sameRoutes(next).stream().filter(this::awaitsRevision).findFirst().orElse(null);
+    if (held == null) return false;
+    String connectionId = held.connectionId();
+    if (next.receivedEndpointId() == null && held.receivedEndpointId() != null) {
+      next.receivedEndpoint(held.receivedEndpointId());
+    }
+    transfer(held, next, "“" + next.title() + "” changed: " + RemoteSessions.who(next) + "'s new revision of it "
+        + "continues here");
+    catalogs.forget(held.id());
+    offeredAgain.remove(held.id());
+    departed.getObject().returned(connectionId);
+    return true;
+  }
+
+  /** Asks the Team Service, on the retry thread, whether held route {@code grantId}'s share is offered here again. */
+  private void checkOffer(String grantId) {
+    if (retry.isShutdown() || !checking.add(grantId)) return;
+    try {
+      retry.schedule(() -> {
+        try {
+          TeamGrantEntity grant = store.grant(grantId).orElse(null);
+          if (!awaitsRevision(grant)) return;
+          Boolean offered = offeredHere(grant);
+          if (Boolean.TRUE.equals(offered)) {
+            offeredAgain.put(grantId, clock.instant());
+          } else if (Boolean.FALSE.equals(offered) && sameRoutes(grant).stream().noneMatch(store::usable)) {
+            // The new revision leaves this person out, or the share ended: nothing will take the route over.
+            offeredAgain.remove(grantId);
+            release(grant);
+            grants.changed();
+          }
+        } catch (RuntimeException e) {
+          log.debug("Whether the share of grant {} is offered again wasn't checked: {}", grantId, e.toString());
+        } finally {
+          checking.remove(grantId);
+        }
+      }, OFFER_SETTLE.toMillis(), TimeUnit.MILLISECONDS);
+    } catch (java.util.concurrent.RejectedExecutionException e) {
+      checking.remove(grantId);
+    }
+  }
+
+  /**
+   * Whether the Team Service lists a share of {@code grant}'s distribution as offered to this person: one in the same
+   * organization whose offer names the same root, with an invitation of theirs that waits or that they accepted. The
+   * offer isn't verified here: the answer only decides how long a held route waits, never what anybody may use, and
+   * a new grant still comes only from an approval this home verifies. {@code null} when the Team Service can't say.
+   */
+  private Boolean offeredHere(TeamGrantEntity grant) {
+    Distribution held = ShareAssignments.grant(grant);
+    if (held == null || !accounts.active()) return null;
+    JsonNode shares;
+    try {
+      shares = accounts.call("GET", "/v1/shares?role=recipient", null);
+    } catch (RuntimeException e) {
+      return null;
+    }
+    if (shares == null || !shares.isArray()) return null;
+    for (JsonNode share : shares) {
+      if (!grant.orgId().equals(share.path("org").asString(""))
+          || !"active".equals(share.path("state").asString("active"))) {
+        continue;
+      }
+      boolean invited = false;
+      for (JsonNode i : share.path("invitations")) {
+        String state = i.path("state").asString("");
+        invited |= state.equals("sent") || state.equals("accepted");
+      }
+      if (!invited) continue;
+      try {
+        Distribution offered = ShareAssignments.of(ShareAssignments.payload(share.path("offer").asString("")));
+        if (offered != null && held.root().equals(offered.root())) return true;
+      } catch (RuntimeException e) {
+        // An offer this computer can't read offers it nothing.
+      }
+    }
+    return false;
+  }
+
+  /** Release an ended route, retaining its connection while an accepted host can take it over. */
+  private void release(TeamGrantEntity grant) {
     catalogs.forget(grant.id());
     String connectionId = grant.connectionId();
     if (connectionId == null) {
@@ -496,6 +699,11 @@ public class PeerConnections implements ConnectionRemovalParticipant {
 
   /** Move the local connection to another authenticated host. */
   private void transfer(TeamGrantEntity previous, TeamGrantEntity next) {
+    transfer(previous, next, "Share host changed to " + RemoteSessions.who(next));
+  }
+
+  /** Move the local connection to grant {@code next}, for {@code reason}, as the connection's history says. */
+  private void transfer(TeamGrantEntity previous, TeamGrantEntity next, String reason) {
     var connection = configs.getObject().byId(previous.connectionId()).filter(c -> c.verified()
         && PeerEndpoints.is(c.config().type()) && previous.id().equals(c.config().string("/grant"))).orElseThrow();
     var config = (ObjectNode) connection.config().config().deepCopy();
@@ -507,7 +715,7 @@ public class PeerConnections implements ConnectionRemovalParticipant {
     next.connection(connection.id());
     store.save(next);
     connections.getObject().update(connection.name(), connection.config().env(), config, connection.config().version(),
-        "Share host changed to " + RemoteSessions.who(next), ConnectionService.CONFIRM_DANGER);
+        reason, ConnectionService.CONFIRM_DANGER);
     source.forget(connection.id());
     if (catalogs.of(next).isPresent()) stamp(next);
     else connections.getObject().recordMetadata(connection.id(), TeamsJson.object());

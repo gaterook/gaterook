@@ -81,6 +81,15 @@ public class DepartedTools {
     }
   }
 
+  /**
+   * Connection {@code connectionId} serves again, under a new grant of the same share (docs/teams.md §7): what was
+   * noted of it as taken away goes, as it would if another connection brought those tools back.
+   */
+  public void returned(String connectionId) {
+    tools.values().removeIf(d -> d.connectionId().equals(connectionId));
+    connections.values().removeIf(d -> d.connectionId().equals(connectionId));
+  }
+
   /** Why tool {@code tool} isn't on endpoint {@code endpointId} any more, when it was taken away, for its agent. */
   public Optional<String> tool(String endpointId, String tool) {
     return find(tools, new Key(endpointId, tool)).map(d -> tool + " left this endpoint: " + d.why()

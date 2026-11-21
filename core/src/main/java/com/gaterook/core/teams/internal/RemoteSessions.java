@@ -271,7 +271,10 @@ public class RemoteSessions implements DisposableBean {
         return new PeerUnavailable("org-unverified", "This computer can't verify the history of this share's "
             + "organization right now, so nothing of it is used. Open GateRook Team › Overview to see what is wrong.");
       }
-      return new PeerUnavailable("grant-ended", "This share is no longer shared with you.");
+      // An agent whose tool stays published a while after its grant ended (a route held for the share's next
+      // revision) hears why, in the words of the end.
+      return new PeerUnavailable("grant-ended", grants.endedWords(grantId).orElse("This share is no longer shared "
+          + "with you."));
     });
   }
 
