@@ -9,13 +9,15 @@ import java.util.Set;
  * person, never a company (docs/teams.md §3). A company admits people at such a domain only as external members, and
  * such a domain can never be one of its sources.
  *
- * <p>Only some of them can sign in today. Google vouches for an address only inside a Workspace domain or at
- * gmail.com, and personal Microsoft accounts are refused ({@link IdentityProvider}). {@link #signInVouches} says which
- * public domains that leaves. It mirrors {@link IdentityProvider.Google} on purpose and never decides a sign-in itself,
- * so a change here can't weaken the identity check: change both together.
+ * <p>Google vouches for an address only inside a Workspace domain or at gmail.com, and personal Microsoft accounts are
+ * refused ({@link IdentityProvider}). {@link #signInVouches} says which public domains that leaves: it mirrors {@link
+ * IdentityProvider.Google} on purpose and never decides a sign-in itself, so change both together. Every other public
+ * domain is one an emailed code vouches for ({@link #emailCode}), and that one does decide: {@link
+ * IdentityProvider.Email} refuses an address at any domain it doesn't name.
  *
  * <p>The list holds the providers people use most. A public domain that isn't listed counts as anyone else's domain
- * would; a listed domain is never a company's, so add only domains whose every address is a personal one.
+ * would; a listed domain is never a company's, so add only domains whose every address is a personal one. Never
+ * remove one: the email-code accounts of its addresses would stop verifying on every computer.
  */
 public final class MailDomains {
 
@@ -58,6 +60,21 @@ public final class MailDomains {
   public static boolean signInVouches(String domain) {
     String d = canonical(domain);
     return d != null && SIGN_IN_VOUCHES.contains(d);
+  }
+
+  /**
+   * Whether an emailed code may vouch for addresses at {@code domain} (docs/teams.md §3): a public mail domain whose
+   * addresses no other sign-in vouches for, which is every public domain but gmail.com. A company's domain is never
+   * one, so the Team Service's email-identity key can never speak for a company's people.
+   */
+  public static boolean emailCode(String domain) {
+    String d = canonical(domain);
+    return d != null && PUBLIC.contains(d) && !SIGN_IN_VOUCHES.contains(d);
+  }
+
+  /** The public mail domains an emailed code vouches for, sorted. */
+  public static List<String> emailCodeDomains() {
+    return PUBLIC.stream().filter(d -> !SIGN_IN_VOUCHES.contains(d)).sorted().toList();
   }
 
   /** Every public mail domain, sorted. */
