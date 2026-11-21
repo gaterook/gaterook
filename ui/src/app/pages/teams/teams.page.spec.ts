@@ -7,7 +7,7 @@ import { ActivityApi } from '../../core/api/activity.api';
 import { ApiError } from '../../core/api/api-error';
 import { EndpointsApi } from '../../core/api/endpoints.api';
 import {
-  CopyPreview, DirectoryShare, FirstContact, MailDomains, ManagedShare, NewShare, Org, OrgComputer, OrgHistoryEntry, OrgKey, OrgMember, OrgPerson, OrgPolicy, OrgProposal, OrgProxy, PeerPath, ProxyRole, ReceivedShare, Share, ShareInvitation, ShareOffer, ShareRoleRequest,
+  CopyPreview, DirectoryShare, FirstContact, MailDomains, ManagedShare, NewShare, Org, OrgComputer, OrgHistoryEntry, OrgKey, OrgMember, OrgPerson, OrgPolicy, OrgProposal, OrgProxy, OrgTrustedDomains, PeerPath, ProxyRole, ReceivedShare, Share, ShareInvitation, ShareOffer, ShareRoleRequest,
   TeamDevice, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus, ShareToolChange, ShareToolChoice,
 } from '../../core/api/teams.api';
 import { DesktopBridge, IncomingAnswer, IncomingConnections, TeamAction, TeamActionResult } from '../../core/desktop/desktop-bridge';
@@ -188,7 +188,7 @@ function share(over: Partial<Share> = {}): Share {
 }
 
 function inbox(over: Partial<TeamInbox> = {}): TeamInbox {
-  return { requests: [], windows: [], invitations: [], joins: [], proxies: [], proposals: [], count: 0, complete: true, ...over };
+  return { requests: [], windows: [], invitations: [], proxies: [], proposals: [], count: 0, complete: true, ...over };
 }
 
 const request = {
@@ -264,6 +264,8 @@ let world: {
   shareRoles?: ShareRoleRequest[];
   /** The open organization's policy, and every policy the page set from its own route. */
   policy: OrgPolicy; policiesSet: OrgPolicy[];
+  /** The company's trusted-domain field as the core answers it. */
+  domains: OrgTrustedDomains;
 };
 let desktop: { teamActionResult?: (a: TeamAction) => Promise<TeamActionResult>; confirmsTeamActions: boolean; shareAudienceChanges?: boolean; multiTeamInvitations?: boolean; openTeamSignIn: (id: string) => Promise<void>;
   onIncomingChanged: (cb: () => void) => () => void; incomingConnections: () => Promise<IncomingConnections | null>; allowIncomingConnections: () => Promise<IncomingAnswer> };
@@ -297,6 +299,7 @@ function configure(): void {
     endpoints: [{ slug: 'dev', env: 'dev' }, { slug: 'incident-prod', env: 'prod' }], connections: {}, shareInvitations: [],
     policy: policy(), policiesSet: [],
     mailDomains: { publicDomains: ['gmail.com', 'googlemail.com', 'icloud.com', 'outlook.com', 'yahoo.com'], signInVouches: ['gmail.com'] },
+    domains: { own: null, provider: 'google', behind: [], serviceReady: true },
   };
   events = new FakeEvents();
   confirm = () => Promise.resolve(DONE);
@@ -381,6 +384,12 @@ function configure(): void {
       return Promise.resolve(world.orgs.find((x) => x.id === o)!);
     },
     orgPolicy: () => Promise.resolve(world.policy),
+    domains: () => Promise.resolve(world.domains),
+    removeSource: (o, source) => {
+      calls.push(`remove-source ${o} ${source}`);
+      world.orgs = world.orgs.map((x) => (x.id === o ? { ...x, sources: x.sources.filter((src) => src.id !== source) } : x));
+      return Promise.resolve();
+    },
     setOrgPolicy: (o, p) => {
       calls.push(`set-policy ${o}`);
       world.policiesSet.push(p);
@@ -388,7 +397,6 @@ function configure(): void {
       return Promise.resolve(world.policy);
     },
     leave: (o) => (calls.push(`leave ${o}`), Promise.resolve()),
-    denyJoin: (id) => (calls.push(`deny-join ${id}`), Promise.resolve()),
     shares: () => Promise.resolve(world.shares),
     shareInvitations: () => Promise.resolve(world.shareInvitations),
     withdrawShareInvitation: (s, id) => {
@@ -4410,39 +4418,11 @@ describe('organizations as signed histories', () => {
     expect(calls).toEqual([`withdraw ${me.id}`]);
   });
 
-  it('letting in somebody who asked to join is confirmed; declining applies at once', async () => {
-    world.inbox = inbox({ joins: [{ id: 'jr_abcdefgh', org: ACME, orgName: 'Acme', name: 'Sam Lee', email: sam.email, at: null }], count: 1 });
-    const el = await render();
-    button(waiting(el), 'Let them join').click();
-    await settle();
-    expect(actions).toEqual([{ kind: 'org-admit', org: ACME, request: 'jr_abcdefgh', change: { what: 'join' } }]);
-    expect(calls).toEqual([]);
-    button(waiting(el), 'Decline').click();
-    await settle();
-    expect(calls).toEqual(['deny-join jr_abcdefgh']);
-  });
-
-  it('a request to join that can’t be admitted says why and can only be declined; it isn’t counted', async () => {
-    world.inbox = inbox({ joins: [
-      { id: 'jr_abcdefgh', org: ACME, orgName: 'Acme', name: 'Sam Lee', email: sam.email, at: null, problem: null },
-      { id: 'jr_mallory0', org: ACME, orgName: 'Acme', name: null, email: 'mallory@acme.example', at: null,
-        problem: 'GateRook Teams lists this request under another account than the one mallory@acme.example signed in with on the computer that asked. Ask them to ask again.' },
-    ], count: 1 });
-    const el = await render();
-    const items = Array.from(waiting(el).querySelectorAll('li')).map((li) => flat(li.querySelector('.gw-alert__title')));
-    expect(items).toEqual(['Sam Lee asks to join Acme', 'A request to join Acme can\'t be admitted']);
-    const strange = Array.from(waiting(el).querySelectorAll('li')).find((li) => flat(li).includes('can\'t be admitted'))!;
-    expect(flat(strange.querySelector('.gw-alert__body'))).toBe('mallory@acme.example · GateRook Teams lists this request under another account than the one mallory@acme.example signed in with on the computer that asked. Ask them to ask again.');
-    expect(Array.from(strange.querySelectorAll('button')).map((b) => flat(b).split(' ')[0])).toEqual(['Decline']);
-    button(strange, 'Decline').click();
-    await settle();
-    expect(calls).toEqual(['deny-join jr_mallory0']);
-    expect(actions).toEqual([]);
-  });
-
-  it('turning external members on, binding a domain and putting somebody in a team are confirmed; turning external members off is not', async () => {
+  it('turning external members on, trusting a domain and putting somebody in a team are confirmed; turning external members off is not', async () => {
     const team = { id: PLATFORM, org: ACME, name: 'Platform', role: 'member' as const, access: 'admin' as const, members: [{ person: me, role: 'member' as const }] };
     world.orgs = [org({ allowExternal: false, members: [person(me, 'admin'), person(sam)], memberCount: 2, teams: [team] })];
+    // The person's own domain isn't trusted yet: the field offers it.
+    world.domains = { ...world.domains, own: { id: 'google:acme.io', provider: 'google', domain: 'acme.io', tenant: null } };
     confirm = (a) => {
       if (a.kind === 'org-widen' && a.change.what === 'external') world.orgs = world.orgs.map((x) => ({ ...x, allowExternal: true }));
       return Promise.resolve(DONE);
@@ -4465,7 +4445,7 @@ describe('organizations as signed histories', () => {
     expect(actions).toHaveLength(1);
     expect(people(el).querySelector<HTMLInputElement>('#tm-external')!.checked).toBe(false);
 
-    button(people(el), 'Add my account\'s domain').click();
+    button(people(el), 'Add acme.io').click();
     await settle();
     expect(actions[1]).toEqual({ kind: 'org-widen', org: ACME, change: { what: 'source' } });
     people(el).querySelector<HTMLButtonElement>(`#tm-team-${PLATFORM}-add .gw-menu__item`)!.click();
@@ -4478,17 +4458,26 @@ describe('organizations as signed histories', () => {
     desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false };
     const team = { id: PLATFORM, org: ACME, name: 'Platform', role: 'member' as const, access: 'admin' as const, members: [{ person: me, role: 'member' as const }] };
     world.orgs = [org({ allowExternal: false, members: [person(me, 'admin'), person(sam)], memberCount: 2, teams: [team] })];
+    world.domains = { ...world.domains, own: { id: 'google:acme.io', provider: 'google', domain: 'acme.io', tenant: null } };
     let el = await render();
     const off = people(el).querySelector<HTMLInputElement>('#tm-external')!;
     expect(off.disabled).toBe(true);
     expect(off.getAttribute('aria-describedby')).toBe('tm-external-hint tm-desktop-only');
-    for (const name of ['Add my account\'s domain', 'Add member']) {
-      expect(button(people(el), name).getAttribute('aria-disabled')).toBe('true');
-      expect(button(people(el), name).getAttribute('aria-describedby')).toBe('tm-desktop-only');
-    }
-    button(people(el), 'Add my account\'s domain').click();
+    expect(button(people(el), 'Add member').getAttribute('aria-disabled')).toBe('true');
+    expect(button(people(el), 'Add member').getAttribute('aria-describedby')).toBe('tm-desktop-only');
+    expect(button(people(el), 'Add acme.io').getAttribute('aria-disabled')).toBe('true');
+    expect(button(people(el), 'Add acme.io').getAttribute('aria-describedby')).toBe('tm-own-source tm-desktop-only');
+    button(people(el), 'Add acme.io').click();
     await settle();
     expect(calls).toEqual([]);
+    // A typed domain says in place that trusting it is the desktop app's.
+    const typed = people(el).querySelector<HTMLInputElement>('#tm-domain')!;
+    typed.value = 'partner.example';
+    typed.dispatchEvent(new Event('input'));
+    typed.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await settle();
+    expect(people(el).querySelector('#tm-domain-error')!.textContent).toContain('Trusting a domain is confirmed in the GateRook desktop app.');
+    expect(actions).toEqual([]);
 
     fixture.destroy();
     document.body.innerHTML = '';
@@ -4501,6 +4490,108 @@ describe('organizations as signed histories', () => {
     on.dispatchEvent(new Event('change'));
     await settle();
     expect(calls).toEqual([`external-off ${ACME}`]);
+  });
+
+  it('an admin types any domain: trusting it is confirmed, and what is never a company\'s domain is refused in place', async () => {
+    world.orgs = [org({ members: [person(me, 'admin'), person({ ...sam, email: 'sam@partner.example', organization: 'partner.example' }, 'member', { external: true })], memberCount: 2 })];
+    confirm = (a) => {
+      if (a.kind === 'org-widen' && a.change.what === 'domain' && a.change.domain === 'gmail.com') {
+        return Promise.reject(Object.assign(new Error('gmail.com is a public email domain: anyone can get an address there, so it is never a company\'s own. Its people join only as external members (Allow external members).'), { status: 422 }));
+      }
+      if (a.kind === 'org-widen' && a.change.what === 'domain') {
+        world.orgs = world.orgs.map((x) => ({ ...x, sources: [...x.sources, { id: 'google:partner.example', provider: 'google', domain: 'partner.example', tenant: null, how: 'trusted' as const, by: me.email, at: '2026-11-21T10:00:00Z' }] }));
+      }
+      return Promise.resolve(DONE);
+    };
+    const el = await render();
+    const field = people(el).querySelector<HTMLInputElement>('#tm-domain')!;
+    expect(field.getAttribute('aria-describedby')).toBe('tm-domain-hint');
+    expect(people(el).querySelector('#tm-domain-hint')!.textContent).toBe('Press Enter to add it. A trusted domain lets nobody in: people join only by invitation.');
+    expect(people(el).querySelector('label[for="tm-domain"]')!.textContent).toBe('Trusted domains and tenants');
+    // The company's one domain stays: no remove button.
+    const tags = () => Array.from(people(el).querySelectorAll('ul[aria-label="Trusted domains and tenants of Acme"] > li')).map((li) => li.querySelector('.gw-tag__label')!.textContent!.trim());
+    expect(tags()).toEqual(['acme.example']);
+    expect(people(el).querySelector('ul[aria-label="Trusted domains and tenants of Acme"] .gw-tag__remove')).toBeNull();
+
+    // A public email domain is refused in place, in the core's words, and nothing is trusted.
+    field.value = 'gmail.com';
+    field.dispatchEvent(new Event('input'));
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-widen', org: ACME, change: { what: 'domain', domain: 'gmail.com' } }]);
+    expect(field.getAttribute('aria-invalid')).toBe('true');
+    expect(people(el).querySelector('#tm-domain-error')!.textContent).toContain('gmail.com is a public email domain');
+    expect(field.getAttribute('aria-describedby')).toBe('tm-domain-error tm-domain-hint');
+    expect(tags()).toEqual(['acme.example']);
+
+    // Any other domain is trusted as typed, confirmed in the desktop's prompt.
+    field.value = 'Partner.Example';
+    field.dispatchEvent(new Event('input'));
+    await settle();
+    expect(field.getAttribute('aria-invalid')).toBeNull();
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await settle();
+    expect(actions[1]).toEqual({ kind: 'org-widen', org: ACME, change: { what: 'domain', domain: 'Partner.Example' } });
+    expect(calls).toEqual([]);
+    expect(tags()).toEqual(['acme.example', 'partner.example']);
+    expect(toasts()).toContain('Acme trusts partner.example | People it invites there count as its own.');
+    const how = Array.from(people(el).querySelectorAll('dl[aria-label="How Acme’s domains were added"] .gw-kv__row'))
+      .map((r) => `${r.querySelector('dt')!.textContent!.trim()}: ${r.querySelector('dd')!.textContent!.trim()}`);
+    expect(how).toEqual(['acme.example: Work domain', 'partner.example: Trusted by Alex Morgan, Nov 21']);
+  });
+
+  it('trusting another domain waits while a member\'s computer is behind; the account\'s own domain can be added', async () => {
+    world.orgs = [org({ members: [person(me, 'admin'), person(priya)], memberCount: 2 })];
+    world.domains = { ...world.domains, own: { id: 'google:acme.io', provider: 'google', domain: 'acme.io', tenant: null },
+      behind: [{ address: priya.email, devices: [{ name: 'Priya’s MacBook Air', appVersion: '2.0.0' }] }] };
+    const el = await render();
+    const warning = people(el).querySelector<HTMLElement>('.gw-alert--warning[role="status"]')!;
+    expect(warning.querySelector('.gw-alert__title')!.textContent).toBe('Trusting another domain waits for Priya Nair to update GateRook');
+    expect(warning.querySelector('.gw-alert__body')!.textContent).toBe('Priya’s MacBook Air runs GateRook 2.0.0, which can\'t read such a domain: Acme\'s history would stop verifying there. Your account\'s own domain can be added now.');
+    expect(people(el).querySelector('#tm-own-source')!.textContent).toBe('Your account\'s domain.');
+    // Typed, the account's own domain is trusted as theirs.
+    const field = people(el).querySelector<HTMLInputElement>('#tm-domain')!;
+    field.value = 'acme.io.';
+    field.dispatchEvent(new Event('input'));
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-widen', org: ACME, change: { what: 'source' } }]);
+  });
+
+  it('removing a trusted domain asks first, naming who counts as the company\'s own by it; the list says how each was added', async () => {
+    world.orgs = [org({
+      sources: [
+        { id: 'google:acme.example', provider: 'google', domain: 'acme.example', tenant: null, how: 'create', by: me.email, at: '2026-10-01T09:00:00Z' },
+        { id: 'google:partner.example', provider: 'google', domain: 'partner.example', tenant: null, how: 'trusted', by: me.email, at: '2026-10-20T09:40:00Z' },
+      ],
+      members: [person(me, 'admin'), person(priya), person({ ...sam, email: 'sam@partner.example', organization: 'partner-corp.example' })], memberCount: 3,
+    })];
+    const el = await render();
+    const how = Array.from(people(el).querySelectorAll('dl[aria-label="How Acme’s domains were added"] .gw-kv__row'))
+      .map((r) => `${r.querySelector('dt')!.textContent!.trim()}: ${r.querySelector('dd')!.textContent!.trim()}`);
+    expect(how).toEqual(['acme.example: Alex Morgan’s account, when Acme was created', 'partner.example: Trusted by Alex Morgan, Oct 20']);
+    people(el).querySelector<HTMLButtonElement>('[aria-label="Remove partner.example"]')!.click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-confirm')!;
+    expect(dialog.querySelector('#tm-confirm-title')!.textContent).toBe('Remove partner.example from Acme?');
+    expect(dialog.querySelector('#tm-confirm-desc')!.textContent).toBe('Sam Lee stays a member of Acme and stays its own. People invited at partner.example from now on are External.');
+    expect(calls).toEqual([]);
+    button(dialog, 'Remove domain').click();
+    await settle();
+    expect(calls).toEqual([`remove-source ${ACME} google:partner.example`]);
+    expect(actions).toEqual([]);
+    expect(toasts()).toContain('partner.example removed from Acme | Its members stay as they are.');
+  });
+
+  it('a member who isn\'t an admin sees the trusted domains and nothing to change, and nobody is offered a company to ask to join', async () => {
+    world.orgs = [org({ role: 'member', access: 'client', members: [person(me), person(priya, 'admin')], memberCount: 2 }),
+      org({ id: `og${'other'.padEnd(23, 'o')}`, name: 'Other Co', role: null, access: null, followed: false, key: null, members: [] })];
+    const el = await render();
+    expect(el.querySelector('#tm-domain')).toBeNull();
+    expect(Array.from(el.querySelectorAll('ul[aria-label="Trusted domains and tenants"] .gw-tag__label')).map((l) => l.textContent)).toEqual(['acme.example']);
+    expect(el.textContent).not.toContain('Ask to join');
+    expect(el.textContent).not.toContain('work domain');
+    expect(calls).toEqual([]);
   });
 
   // ── Whom hosts admit, and the policy ─────────────────────────────────────────────────────────────────────────
