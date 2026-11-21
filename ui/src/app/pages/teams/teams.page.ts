@@ -54,6 +54,7 @@ import {
   TeamDevice,
   TeamDeviceAdmin,
   TeamsApi,
+  TransferPlan,
   WindowRequest,
 } from '../../core/api/teams.api';
 import { DesktopBridge, IncomingConnections, TeamAction, TeamActionResult } from '../../core/desktop/desktop-bridge';
@@ -285,7 +286,6 @@ export function looksLikeAddress(address: string): boolean {
 }
 
 /** Connection types whose database is a file on this computer: a copy run on another computer finds nothing there. */
-const FILE_TYPES: ReadonlySet<string> = new Set(['sqlite', 'duckdb', 'access']);
 
 /**
  * What adding a received share to an endpoint brought, counted as the host's prompt counts it: the share's tools, and
@@ -989,8 +989,14 @@ export class TeamsPage {
   protected readonly shareEnds = signal('90');
   protected readonly shareTried = signal(false);
   protected readonly toolsLoading = signal(false);
-  /** The chosen endpoint's connections when every one is a database file on this computer, which a copy can't take. */
-  protected readonly shareFiles = signal<readonly string[] | null>(null);
+  /**
+   * What the share's copy takes from this computer for the selected tools, and what stays (docs/teams.md §8), as the
+   * core reads it now; null while the share gives no copy or before the answer.
+   */
+  protected readonly transferPlan = signal<TransferPlan | null>(null);
+  protected readonly transferLoading = signal(false);
+  protected readonly transferError = signal<string | null>(null);
+  private transferRequest = 0;
   protected readonly toolsError = signal<string | null>(null);
   /** The chosen company or group as the Team Service describes it now: its teams, domains and external rule. */
   protected readonly shareOrgInfo = signal<Org | null>(null);
@@ -1350,6 +1356,12 @@ export class TeamsPage {
   protected readonly sendsCopy = computed(() => this.credentialRecipients().length > 0);
   protected readonly adminHostPolicy = computed(() => this.managedShare() && !this.originalHostOnly() && this.shareIn()?.hostApproval === 'admins');
   protected readonly futureHosts = computed(() => this.adminHostPolicy() && !this.sendsCopy() && this.allowFutureHosts());
+  /** Whether the share being made moves connections to another computer: a copy for a host, now or later. */
+  protected readonly sharesCopy = computed(() => this.shareCopy() || this.sendsCopy() || this.futureHosts());
+  /** The connections whose copy sends something read on this computer, sealed. */
+  protected readonly transferSends = computed(() => this.transferPlan()?.connections.filter((c) => !c.skip && c.sends.length) ?? []);
+  /** The connections a copy can't take, which sharing leaves out. */
+  protected readonly transferLeft = computed(() => this.transferPlan()?.connections.filter((c) => !!c.skip) ?? []);
   protected readonly hostApprovalsRequired = computed(() => this.shareProd() || (this.managedShare() && this.sendsCopy()) || this.futureHosts());
   protected readonly effectiveShareApprovals = computed(() => this.hostApprovalsRequired() ? 'host' : this.shareApprovals());
   protected readonly shareMembers = computed(() => {
@@ -1572,6 +1584,13 @@ export class TeamsPage {
   protected readonly shareValid = computed(() => Object.keys(this.shareErrors()).length === 0);
 
   constructor() {
+    // What the copy takes follows the endpoint, the selected tools and whether the share gives a copy at all: read
+    // again on the review step whenever one of them changes.
+    effect(() => {
+      const endpoint = this.shareStep() === 2 && this.sharesCopy() ? this.shareEndpoint() : '';
+      const tools = this.offered().filter((r) => r.ceiling !== 'OFF').map((r) => ({ connection: r.connection, tool: r.tool }));
+      untracked(() => void this.readTransfers(endpoint, tools));
+    });
     effect(() => {
       const account = this.teams.verifyingSignIn() && this.shownAccount();
       this.verificationStartedAt.set(account ? untracked(this.time.now) : null);
@@ -2994,9 +3013,7 @@ export class TeamsPage {
     }
     this.shareEndpoint.set(slug);
     this.shareRows.set([]);
-    this.shareFiles.set(null);
     this.toolsError.set(null);
-    if (slug) void this.readFiles(slug, request);
     if (!slug) {
       this.toolsLoading.set(false);
       return;
@@ -3029,14 +3046,29 @@ export class TeamsPage {
     }
   }
 
-  /** Whether every connection of `slug` is a database file on this computer; a failed read warns of nothing. */
-  private async readFiles(slug: string, request: number): Promise<void> {
+  /**
+   * What sharing `tools` of `endpoint` as a copy takes from this computer; `endpoint` empty: the share gives no copy.
+   * The answer read last for the latest question is the one shown.
+   */
+  private async readTransfers(endpoint: string, tools: readonly { readonly connection: string; readonly tool: string }[]): Promise<void> {
+    const request = ++this.transferRequest;
+    this.transferError.set(null);
+    if (!endpoint || !tools.length) {
+      this.transferPlan.set(null);
+      this.transferLoading.set(false);
+      return;
+    }
+    this.transferLoading.set(true);
     try {
-      const d = await this.endpointsApi.get(slug);
-      const files = d.connections.filter((c) => FILE_TYPES.has(c.type));
-      if (request === this.toolsRequest) this.shareFiles.set(files.length > 0 && files.length === d.connections.length ? files.map((c) => c.name) : null);
-    } catch {
-      // Nothing to warn of: the share works the same.
+      const plan = await this.api.transferPlan(endpoint, tools);
+      if (request === this.transferRequest) this.transferPlan.set(plan);
+    } catch (e) {
+      if (request === this.transferRequest) {
+        this.transferPlan.set(null);
+        this.transferError.set(text(e));
+      }
+    } finally {
+      if (request === this.transferRequest) this.transferLoading.set(false);
     }
   }
 
@@ -3108,6 +3140,10 @@ export class TeamsPage {
       return;
     }
     if (!this.shareValid() || (managed && this.hostCount() === 0)) return;
+    // A copy is shared with what the person was shown it takes from this computer, and nothing else.
+    const copying = this.sharesCopy();
+    if (copying && (this.transferLoading() || this.transferError())) return;
+    const transfers = copying ? this.transferPlan()?.digest ?? null : null;
     // One answer for everyone named: whether people outside the person's own organization may accept. The core
     // sorts each person by what their identity provider says when they ask, and the prompt says who is external.
     const external = this.shareOutside();
@@ -3144,6 +3180,7 @@ export class TeamsPage {
         mode: this.shareCopy() ? 'copy' : 'remote', invitees, tools,
         access: this.shareAsk() && !this.shareCopy() ? 'ask' : 'anytime', updates: this.shareAuto() && !this.shareProd() ? 'auto' : 'confirm',
         approvals: this.shareCopy() ? 'host' : this.effectiveShareApprovals(), expiresAt: new Date(this.time.now() + days * 86_400_000).toISOString(),
+        ...(transfers ? { transfers } : {}),
       };
       let selected: string | null = null;
       if (this.adminHostPolicy() && (this.sendsCopy() || this.futureHosts())) {
@@ -3173,6 +3210,13 @@ export class TeamsPage {
       await Promise.all([this.reloadShares(), invited ? this.reloadOrgs().catch(() => undefined) : Promise.resolve()]);
     } catch (e) {
       const error = text(e);
+      if (copying && isApiError(e) && e.status === 409 && e.title === 'What goes changed') {
+        // What the copy takes changed on this computer meanwhile: read it again and let the person look at it.
+        const tools = this.offered().filter((r) => r.ceiling !== 'OFF').map((r) => ({ connection: r.connection, tool: r.tool }));
+        void this.readTransfers(this.shareEndpoint(), tools);
+        this.dialogError.set('What the copy takes from this computer changed. Look at it again, then share.');
+        return;
+      }
       // The core words both of the Team Service's refusals of someone as outside the company under one title, which
       // an API error and the desktop's prompt both carry in their message.
       const outside = org?.kind === 'company' && e instanceof Error && refusedAsOutside(e.message);

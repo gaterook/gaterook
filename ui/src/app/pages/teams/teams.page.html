@@ -632,6 +632,17 @@
                       </div>
                     }
 
+                    <!-- Services a copy can't take to another computer, which the share leaves out (docs/teams.md §8). -->
+                    @if (s.leftOut?.length) {
+                      <div class="gw-alert gw-alert--neutral gw-alert--compact" [id]="'tm-share-' + n + '-left-out'">
+                        <svg lucideIcon="circle-off" class="gw-icon gw-alert__icon"></svg>
+                        <div class="gw-alert__content">
+                          <p class="gw-alert__title">Left out</p>
+                          @for (l of s.leftOut; track l.connection) {<p class="gw-alert__body"><span class="gw-mono">{{ l.connection }}</span>: {{ l.reason }}.</p>}
+                        </div>
+                      </div>
+                    }
+
                     @let invited = invitedTo(s);
                     @if (grants.length > 0 || invited.length > 0) {
                       <div class="gw-table-wrap" role="region" [attr.aria-labelledby]="'tm-share-' + n + '-cap'" tabindex="0">
@@ -2021,15 +2032,6 @@
               <p class="gw-alert__body">Their GateRook keeps them sealed and never shows or passes them on, but someone who fully controls their computer could extract them. Revoking deletes the copy; change the credentials afterwards if they matter.</p>
             </div>
           </div>
-          @if (shareFiles(); as files) {
-            <div class="gw-alert gw-alert--warning gw-alert--compact" role="status" id="tm-share-files">
-              <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
-              <div class="gw-alert__content">
-                <p class="gw-alert__title">A database file doesn't go with the copy.</p>
-                <p class="gw-alert__body">{{ files.join(', ') }} {{ files.length === 1 ? 'is a file' : 'are files' }} on this computer. The copy runs on {{ shareHostName() || "the host" }}'s computer, where it would find nothing to open: share an endpoint whose connections reach a server.</p>
-              </div>
-            </div>
-          }
         }
 
         <div class="gw-field">
@@ -2212,7 +2214,43 @@
                 <p class="gw-alert__title">Authorize credential transfer</p>
                 <p class="gw-alert__body">{{ credentialRecipients().join(', ') }} {{ credentialRecipients().length === 1 ? 'receives' : 'receive' }} an encrypted copy of the selected connections and their credentials, including stored Vault KV values. Clients receive tool results. Each host must be able to reach those services and approves calls that need review. Someone with full control of a host could extract its credentials.</p>
                 @if (adminHostPolicy()) {<p class="gw-alert__body">An administrator of {{ shareIn()?.name }} can assign additional hosts. A host can deliver the same credentials to them while you’re offline.</p>}
-                @if (shareFiles(); as files) {<p class="gw-alert__body" id="tm-share-files">The database files for {{ files.join(', ') }} stay on this computer. Other hosts need their own access to the data.</p>}
+                @if (transferSends().length) {
+                  <div class="gw-stack gw-stack--sm" id="tm-share-transfers">
+                    <p class="gw-alert__body">From this computer, sealed with the copy and kept in their GateRook, not as files:</p>
+                    @for (c of transferSends(); track c.connection) {<p class="gw-alert__body"><span class="gw-mono">{{ c.connection }}</span>: {{ c.sends.join(', ') }}.</p>}
+                  </div>
+                }
+              </div>
+            </div>
+          }
+        }
+        <!-- What a copy takes from this computer, and what it can't take (docs/teams.md §8): only the person sharing is
+             told, files and kinds, never a value; nothing shows when everything goes as it is. -->
+        @if (shareStep() === 2 && sharesCopy()) {
+          @if (transferLoading()) {<p class="gw-field__hint" role="status">Checking what the copy takes from this computer…</p>}
+          @if (transferError(); as error) {
+            <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+              <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content"><p class="gw-alert__body">What the copy takes from this computer couldn’t be read: {{ error }}</p></div>
+            </div>
+          }
+          @if (!managedShare() && transferSends().length) {
+            <div class="gw-alert gw-alert--warning" id="tm-share-transfers" role="status">
+              <svg lucideIcon="key-round" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content">
+                <p class="gw-alert__title">From this computer, sealed with the copy</p>
+                @for (c of transferSends(); track c.connection) {<p class="gw-alert__body"><span class="gw-mono">{{ c.connection }}</span>: {{ c.sends.join(', ') }}.</p>}
+                <p class="gw-alert__body">Their GateRook keeps {{ transferSends().length === 1 && transferSends()[0].sends.length === 1 ? 'it' : 'them' }} in its encrypted storage, not as files.</p>
+              </div>
+            </div>
+          }
+          @if (transferLeft().length; as left) {
+            <div class="gw-alert gw-alert--warning" id="tm-share-left-out" role="status">
+              <svg lucideIcon="circle-off" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content">
+                <p class="gw-alert__title">{{ left === 1 ? '1 service stays' : left + ' services stay' }} on this computer</p>
+                @for (c of transferLeft(); track c.connection) {<p class="gw-alert__body"><span class="gw-mono">{{ c.connection }}</span>: {{ c.skip }}.</p>}
+                <p class="gw-alert__body">Sharing leaves {{ left === 1 ? 'it' : 'them' }} out: hosts can’t run {{ left === 1 ? 'it' : 'them' }}.@if (managedShare()) { To share {{ left === 1 ? 'it' : 'them' }}, choose this computer as the only host.}</p>
               </div>
             </div>
           }
@@ -2300,7 +2338,7 @@
         @if (shareStep() === 2) {<button type="button" class="gw-btn" [disabled]="!!busy()" (click)="goToShareStep(1)">Back</button>}
       @let invitesFirst = !managedShare() && shareJoins().invite.length > 0;
       <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'share' || null"
-        [disabled]="!!busy() || prompting() || (shareStep() === 2 && ((!offeredCount() || (managedShare() && !hostCount())) || (invitesFirst && !canConfirm())))"
+        [disabled]="!!busy() || prompting() || (shareStep() === 2 && ((!offeredCount() || (managedShare() && !hostCount())) || (invitesFirst && !canConfirm()) || (sharesCopy() && (transferLoading() || !!transferError()))))"
         [attr.aria-describedby]="shareStep() !== 2 ? null : managedShare() && !hostCount() ? 'tm-share-host-needed' : !offeredCount() ? 'tm-share-tools-note' : invitesFirst && !canConfirm() ? 'tm-desktop-only' : null">
         {{ shareStep() === 1 ? 'Continue' : managedShare() && (sendsCopy() || futureHosts()) ? 'Share and authorize hosts' : 'Share endpoint' }}
       </button>

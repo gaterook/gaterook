@@ -100,11 +100,33 @@ public class Shares {
    */
   public record Create(String endpoint, String org, String team, String title, String mode, List<Invitee> invitees,
       List<Offered> tools, String access, String updates, String approvals, String expiresAt,
-      Distribution.Audience audience, List<Distribution.Participant> participants, Boolean hostExchange) {
+      Distribution.Audience audience, List<Distribution.Participant> participants, Boolean hostExchange,
+      // The digest of what goes with a copy that the person was shown (transferPlan): a share that moves connections
+      // to another computer, and would send what a connection reads here or leave one out, needs the plan as it is.
+      String transfers) {
     public Create {
       hostExchange = Boolean.TRUE.equals(hostExchange);
     }
+
+    public Create(String endpoint, String org, String team, String title, String mode, List<Invitee> invitees,
+        List<Offered> tools, String access, String updates, String approvals, String expiresAt,
+        Distribution.Audience audience, List<Distribution.Participant> participants, Boolean hostExchange) {
+      this(endpoint, org, team, title, mode, invitees, tools, access, updates, approvals, expiresAt, audience,
+          participants, hostExchange, null);
+    }
   }
+
+  /** A connection a share leaves out, by name, with the reason in the sharer's words. */
+  public record Left(String connection, String reason) {}
+
+  /**
+   * What a share that moves connections to another computer takes with them, for the person to confirm: per
+   * selected connection what goes sealed, in words, or why it stays here; and the digest to share with.
+   */
+  public record TransferPlan(List<TransferItem> connections, String digest) {}
+
+  /** One connection of a {@link TransferPlan}: what goes sealed ({@code sends}) or why it stays ({@code skip}). */
+  public record TransferItem(String connection, String type, List<String> sends, String skip) {}
 
   /** Effective tool permission as seen by the share, with only the connection's display name. */
   public record ToolAccess(String connection, String tool, Mode mode) {}
@@ -125,7 +147,7 @@ public class Shares {
       String title, String access, String updates, String approvals, String state, Instant expiresAt, long version,
       List<Grant> grants, List<String> newTools, int tools, int bypass, String orgName, boolean orgDeleted, boolean deliveryPending, List<String> services,
       Distribution.Audience audience, List<Distribution.Participant> participants, long revision, String root, boolean deliveryRejected, List<ToolAccess> toolAccess,
-      List<ToolChoice> toolChoices) {}
+      List<ToolChoice> toolChoices, List<Left> leftOut) {}
 
   /**
    * A request to a share, as this home verified it.
@@ -191,6 +213,7 @@ public class Shares {
   private final Proxies proxies;
   private final Organizations orgs;
   private final com.gaterook.core.teams.internal.OrgLogs logs;
+  private final com.gaterook.core.teams.internal.SharePlans plans;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   /** One offer is signed again at a time: each replacement must be newer than the one the Team Service holds. */
@@ -200,8 +223,10 @@ public class Shares {
       PeerIngress ingress, GrantEnds ends, Revocations revocations, GrantChanges changes,
       EndpointSnapshotService snapshots, CopyLeases leases, CopyTransfers transfers, CopyPackages packages,
       CopyVersions versions, CopyStore copies, Hosts hosts, Proxies proxies, Organizations orgs,
-      RestrictedEndpoints restricted, com.gaterook.core.teams.internal.OrgLogs logs, AssignedAuthorities authorities, Clock clock) {
+      RestrictedEndpoints restricted, com.gaterook.core.teams.internal.OrgLogs logs, AssignedAuthorities authorities,
+      com.gaterook.core.teams.internal.SharePlans plans, Clock clock) {
     this.logs = logs;
+    this.plans = plans;
     this.orgs = orgs;
     this.copies = copies;
     this.hosts = hosts;
@@ -239,14 +264,56 @@ public class Shares {
   /** The renderer can invite people, but enabling credential exchange requires a native confirmation. */
   public Share createFromRenderer(Create r, Instant expiry) {
     return create(r.endpoint(), r.org(), r.team(), r.title(), r.mode(), r.invitees(), r.tools(), r.access(),
-        r.updates(), r.approvals(), expiry, r.audience(), r.participants(), r.hostExchange(), false);
+        r.updates(), r.approvals(), expiry, r.audience(), r.participants(), r.hostExchange(), false, r.transfers());
+  }
+
+  /**
+   * What sharing {@code tools} of endpoint {@code endpointSlug} takes to another computer when the share gives a
+   * copy (docs/teams.md §8), for the person to confirm before sharing: only the connections that send something
+   * they read here, or that stay here, are listed, and nothing at all when everything goes as it is.
+   */
+  public TransferPlan transferPlan(String endpointSlug, List<Offered> tools) {
+    EndpointSnapshot endpoint = snapshots.bySlug(endpointSlug == null ? "" : endpointSlug).orElseThrow(() ->
+        ProblemException.unprocessable("No such endpoint", "Choose an endpoint to share.", "/endpoint"));
+    var plan = plans.plan(endpoint, connectionsOf(tools));
+    List<TransferItem> items = new ArrayList<>();
+    for (var a : plan.connections()) {
+      if (!a.shareable() || !a.sends().isEmpty()) {
+        items.add(new TransferItem(a.name(), a.type(), a.sends().stream()
+            .map(com.gaterook.core.connections.CopyPortability.Send::words).toList(), a.skip()));
+      }
+    }
+    return new TransferPlan(List.copyOf(items), plan.quiet() ? null : plan.digest());
+  }
+
+  /** What share {@code id} sends sealed with its copies, in the words its person confirmed; empty for none. */
+  List<String> sealedWords(String id) {
+    return store.share(id).flatMap(com.gaterook.core.teams.internal.SharePlans::confirmed)
+        .map(com.gaterook.core.teams.internal.SharePlans.Confirmed::words).orElse(List.of());
+  }
+
+  private static Set<String> connectionsOf(List<Offered> tools) {
+    Set<String> out = new LinkedHashSet<>();
+    if (tools != null) {
+      tools.stream().filter(java.util.Objects::nonNull).forEach(t -> out.add(t.connection()));
+    }
+    return out;
   }
 
   public Share create(String endpointSlug, String org, String team, String title, String mode,
       List<Invitee> invitees, List<Offered> offered, String access, String updates, String approvals,
       Instant expiresAt) {
     return createPhysical(endpointSlug, org, team, title, mode, invitees, offered, access, updates, approvals,
-        expiresAt, null, null, null, null, false);
+        expiresAt, null, null, null, null, false, null);
+  }
+
+  /** {@link #create(String, String, String, String, String, List, List, String, String, String, Instant)} with the
+   * digest of the transfer plan the person confirmed ({@link #transferPlan}). */
+  public Share create(String endpointSlug, String org, String team, String title, String mode,
+      List<Invitee> invitees, List<Offered> offered, String access, String updates, String approvals,
+      Instant expiresAt, String transfers) {
+    return createPhysical(endpointSlug, org, team, title, mode, invitees, offered, access, updates, approvals,
+        expiresAt, null, null, null, null, false, transfers);
   }
 
   public Share create(String endpointSlug, String org, String team, String title, String mode, List<Invitee> invitees,
@@ -260,16 +327,27 @@ public class Shares {
       List<Offered> offered, String access, String updates, String approvals, Instant expiry,
       Distribution.Audience audience, List<Distribution.Participant> participants, boolean hostExchange) {
     return create(endpointSlug, org, team, title, mode, invitees, offered, access, updates, approvals, expiry,
-        audience, participants, hostExchange, true);
+        audience, participants, hostExchange, true, null);
+  }
+
+  /** The desktop's confirmed creation, with the digest of the transfer plan its prompt named. */
+  public Share create(String endpointSlug, String org, String team, String title, String mode, List<Invitee> invitees,
+      List<Offered> offered, String access, String updates, String approvals, Instant expiry,
+      Distribution.Audience audience, List<Distribution.Participant> participants, boolean hostExchange,
+      String transfers) {
+    return create(endpointSlug, org, team, title, mode, invitees, offered, access, updates, approvals, expiry,
+        audience, participants, hostExchange, true, transfers);
   }
 
   private Share create(String endpointSlug, String org, String team, String title, String mode, List<Invitee> invitees,
       List<Offered> offered, String access, String updates, String approvals, Instant expiry,
-      Distribution.Audience audience, List<Distribution.Participant> participants, boolean hostExchange, boolean verifiedByDesktop) {
+      Distribution.Audience audience, List<Distribution.Participant> participants, boolean hostExchange, boolean verifiedByDesktop,
+      String transfers) {
     if (!verifiedByDesktop && hostExchange) throw invalidRoster("Confirm host credential exchange in GateRook Desktop");
     if (audience == null && participants == null) {
       if (hostExchange) throw invalidRoster("Choose a signed audience before authorizing host exchange");
-      return create(endpointSlug, org, team, title, mode, invitees, offered, access, updates, approvals, expiry);
+      return create(endpointSlug, org, team, title, mode, invitees, offered, access, updates, approvals, expiry,
+          transfers);
     }
     synchronized (offering) {
       var owner = accounts.current().orElseThrow(() -> ProblemException.conflict("Signed out", "Sign in to share."));
@@ -289,7 +367,7 @@ public class Shares {
         }
         Share root = createPhysical(endpointSlug, org, audience.team(), title, copy ? "copy" : "remote",
             targets(plan, creator, roster, copy), offered, copy ? "anytime" : plan.access(), updates,
-            copy ? "recipient" : plan.approvals(), expiry, id, plan, null, null, hostExchange);
+            copy ? "recipient" : plan.approvals(), expiry, id, plan, null, null, hostExchange, transfers);
         if (copy && plan.assigned(creator, "host") && !plan.clients(state, creator, clock.instant()).isEmpty()) {
           publishAssignedRoute(endpointSlug, org, id, null, plan.toJson(), root.expiresAt());
         }
@@ -335,6 +413,14 @@ public class Shares {
   private Share createPhysical(String endpointSlug, String org, String team, String title, String mode,
       List<Invitee> invitees, List<Offered> offered, String access, String updates, String approvals, Instant expiresAt,
       String physicalId, Distribution plan, String parentApproval, ObjectNode hostAuthority, boolean hostExchange) {
+    return createPhysical(endpointSlug, org, team, title, mode, invitees, offered, access, updates, approvals,
+        expiresAt, physicalId, plan, parentApproval, hostAuthority, hostExchange, null);
+  }
+
+  private Share createPhysical(String endpointSlug, String org, String team, String title, String mode,
+      List<Invitee> invitees, List<Offered> offered, String access, String updates, String approvals, Instant expiresAt,
+      String physicalId, Distribution plan, String parentApproval, ObjectNode hostAuthority, boolean hostExchange,
+      String transfers) {
     if (!accounts.active()) {
       throw ProblemException.conflict("Signed out", "Sign in to GateRook Teams first.");
     }
@@ -436,7 +522,28 @@ public class Shares {
       throw ProblemException.unprocessable("Expiry", "A share ends within " + longest.toDays() + " days.",
           "/expiresAt");
     }
+    // A share that moves connections to another computer takes what its person confirmed with them, and leaves out
+    // for good what can't go (docs/teams.md §8). A route or a host's copy that serves an administrator's share
+    // forwards what that share took, and a remote share without hosts moves nothing.
+    com.gaterook.core.teams.internal.SharePlans.Plan transferPlan = null;
+    if ((copy || hostExchange) && hostAuthority == null && !delegated) {
+      transferPlan = plans.plan(endpoint, connectionsOf(offered));
+      if (!transferPlan.quiet() && !transferPlan.digest().equals(transfers)) {
+        throw ProblemException.conflict("What goes changed", "What goes with the copy changed while you were sharing. "
+            + "Look at it again, then share.");
+      }
+      Set<String> left = transferPlan.skippedNames();
+      offered = offered == null ? null : offered.stream().filter(o -> o != null && !left.contains(o.connection()))
+          .toList();
+      if (offered != null && offered.isEmpty() && !left.isEmpty()) {
+        throw ProblemException.unprocessable("Nothing can go", "None of the selected services can go with a copy: "
+            + String.join(", ", left) + " stay on this computer.", "/tools");
+      }
+    }
     List<ShareStore.Pair> pairs = pairs(endpoint, offered, prod);
+    if (transferPlan != null) {
+      transferPlan.skipped().forEach(left -> pairs.add(new ShareStore.Pair(left, ShareStore.WHOLE, Mode.OFF)));
+    }
     ArrayNode list = plan != null && invitees.isEmpty() ? TeamsJson.NODES.arrayNode() : invitees(invitees);
     String id = physicalId == null ? "sh_" + B64.encode(randomBytes(16)) : physicalId;
     ObjectNode body = TeamsJson.object().put("share", id).put("mode", copy ? "copy" : "remote").put("env", env)
@@ -463,6 +570,9 @@ public class Shares {
     TeamShareEntity row = new TeamShareEntity(id, org, team == null || team.isBlank() ? null : team, endpoint.id(),
         copy ? "copy" : "remote", env, t, a, u, ShareStore.pairs(pairs), offer.jws(), until, now);
     row.approvals(who);
+    if (transferPlan != null) {
+      row.transfers(com.gaterook.core.teams.internal.SharePlans.record(transferPlan));
+    }
     // What teammates get now (a copy's package, or the remote catalog): a later change of the endpoint, its
     // connections or their secrets is a new version.
     String offeredNow = versions.hash(row, row.shareVersion());
@@ -1349,9 +1459,11 @@ public class Shares {
       throw ProblemException.conflict("Endpoint unavailable", "“" + s.title() + "” has no endpoint any more.");
     }
     List<ShareStore.Pair> pairs = new ArrayList<>(ShareStore.pairs(s.pairs()));
-    // What a teammate shared with this home is never passed on (RestrictedEndpoints leaves it out as well).
+    // What a teammate shared with this home is never passed on (RestrictedEndpoints leaves it out as well), and a
+    // connection the share left out stays out.
+    Set<String> left = ShareStore.leftOut(pairs);
     java.util.function.Predicate<EndpointSnapshot.Pair> own = p -> !com.gaterook.core.connectors.PeerEndpoints
-        .is(p.config().type());
+        .is(p.config().type()) && !left.contains(p.config().id());
     List<String> added = new ArrayList<>();
     for (EndpointSnapshot.Pair p : endpoint.pairs()) {
       if (p.on() && own.test(p) && pairs.stream().noneMatch(x -> x.connectionId().equals(p.config().id())
@@ -1396,6 +1508,7 @@ public class Shares {
     boolean prod = "prod".equals(s.env());
     boolean follows = "auto".equals(s.updates()) && !prod;
     List<ShareStore.Pair> pairs = new ArrayList<>(ShareStore.pairs(s.pairs()));
+    Set<String> left = ShareStore.leftOut(pairs);
     List<String> widened = new ArrayList<>();
     List<String> narrowed = new ArrayList<>();
     java.util.Set<String> seen = new java.util.HashSet<>();
@@ -1417,6 +1530,10 @@ public class Shares {
       if (ceiling == Mode.BYPASS && prod) {
         throw ProblemException.unprocessable("Not for teammates", "In production a shared tool runs Read only or with "
             + "Approval.", "/tools");
+      }
+      if (left.contains(p.config().id()) && ceiling != Mode.OFF) {
+        throw ProblemException.unprocessable("Left out of the share", o.connection() + " was left out of “" + s.title()
+            + "” when it was shared: a copy can't take it to another computer.", "/tools");
       }
       if (ceiling == Mode.READ_ONLY && !p.tool().readOnlyModeAllowed()) {
         throw ProblemException.unprocessable("Not Read only", p.tool().name() + " changes data, so teammates call it "
@@ -2374,8 +2491,10 @@ public class Shares {
     List<String> added = new ArrayList<>();
     if (endpoint != null && !"revoked".equals(s.state())) {
       List<ShareStore.Pair> decided = ShareStore.pairs(s.pairs());
+      Set<String> left = ShareStore.leftOut(decided);
       for (EndpointSnapshot.Pair p : endpoint.pairs()) {
         if (p.on() && !com.gaterook.core.connectors.PeerEndpoints.is(p.config().type())
+            && !left.contains(p.config().id())
             && decided.stream().noneMatch(x -> x.connectionId().equals(p.config().id())
                 && x.tool().equals(p.tool().name()))) {
           added.add(p.tool().name() + " on " + p.connectionName());
@@ -2407,7 +2526,19 @@ public class Shares {
             .distinct().sorted().toList(), plan == null ? null : plan.audience(),
         plan == null ? List.of() : visibleParticipants(s, plan), signed == null ? 0 : signed.revision(), plan == null ? null : plan.root(), revocations.rejected(s.id()),
         restricted.map(snapshot -> snapshot.pairs().stream().map(p -> new ToolAccess(p.connectionName(), p.tool().name(), p.mode()))
-            .toList()).orElse(null), toolChoices(s, endpoint, signed));
+            .toList()).orElse(null), toolChoices(s, endpoint, signed), leftOut(s));
+  }
+
+  /**
+   * The connections {@code s} leaves out: for good, the ones a copy couldn't take when it was shared; and for now,
+   * the ones its last package left out because what they read here changed since (docs/teams.md §8).
+   */
+  private List<Left> leftOut(TeamShareEntity s) {
+    List<Left> out = new ArrayList<>();
+    com.gaterook.core.teams.internal.SharePlans.confirmed(s).ifPresent(c -> c.skipped().forEach((id, reason) ->
+        out.add(new Left(c.names().getOrDefault(id, id), reason))));
+    packages.leftOut(s).forEach((name, reason) -> out.add(new Left(name, reason)));
+    return List.copyOf(out);
   }
 
   /**
@@ -2420,9 +2551,10 @@ public class Shares {
       return List.of();
     }
     List<ShareStore.Pair> decided = ShareStore.pairs(s.pairs());
+    Set<String> left = ShareStore.leftOut(decided);
     List<ToolChoice> out = new ArrayList<>();
     for (EndpointSnapshot.Pair p : endpoint.pairs()) {
-      if (!p.on() || com.gaterook.core.connectors.PeerEndpoints.is(p.config().type())) {
+      if (!p.on() || com.gaterook.core.connectors.PeerEndpoints.is(p.config().type()) || left.contains(p.config().id())) {
         continue;
       }
       Optional<ShareStore.Pair> o = decided.stream().filter(x -> x.connectionId().equals(p.config().id())

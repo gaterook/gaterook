@@ -11,8 +11,8 @@ import tools.jackson.databind.JsonNode;
 record SshLogSettings(SshSettings ssh, Path privateKeyPath, String root, List<String> allowedFiles, JsonNode logsConfig) {
   static SshLogSettings of(ConnectionConfig cfg, boolean selectionRequired) throws ConnectorException {
     String method = cfg.string("/credentials/method");
-    if (!"privateKeyFile".equals(method) && !"password".equals(method)) {
-      throw ConnectorException.badInput("Choose password or private key file authentication.");
+    if (!"privateKeyFile".equals(method) && !"privateKey".equals(method) && !"password".equals(method)) {
+      throw ConnectorException.badInput("Choose password, private key or private key file authentication.");
     }
     SshSettings ssh = SshSettings.of(cfg);
     String root = cfg.string("/logs/root");

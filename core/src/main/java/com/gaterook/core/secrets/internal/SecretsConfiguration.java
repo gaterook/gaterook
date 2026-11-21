@@ -49,7 +49,8 @@ class SecretsConfiguration {
   CloudCredentials cloudCredentials(Environment environment, Clock clock) {
     CloudEndpoints endpoints = new CloudEndpoints(uri(environment, "gateway.cloud.gcp.token-uri"),
         environment.getProperty("gateway.cloud.gcp.iam-endpoint"), null,
-        uri(environment, "gateway.cloud.aws.sts-endpoint"), null, null,
+        uri(environment, "gateway.cloud.aws.sts-endpoint"), path(environment, "gateway.cloud.aws.config-file"),
+        path(environment, "gateway.cloud.aws.credentials-file"),
         CloudEndpoints.parseServices(environment.getProperty("gateway.cloud.endpoints")));
     if (endpoints.overridden() && BuildFlags.RELEASE) {
       log.warn("Cloud endpoint overrides are ignored in a release build");
@@ -67,6 +68,12 @@ class SecretsConfiguration {
   private static URI uri(Environment environment, String key) {
     String value = environment.getProperty(key);
     return value == null || value.isBlank() ? null : URI.create(value);
+  }
+
+  /** The AWS profile files of tests ({@code gateway.cloud.aws.config-file}, {@code …credentials-file}). */
+  private static java.nio.file.Path path(Environment environment, String key) {
+    String value = environment.getProperty(key);
+    return value == null || value.isBlank() ? null : java.nio.file.Path.of(value);
   }
 
   /**
