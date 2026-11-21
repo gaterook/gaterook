@@ -213,8 +213,8 @@ class MongoReadToolsTest {
     assertThat(find.payload().path("limit").asInt()).isEqualTo(4);
     assertThat(find.payload().path("verbosity").asString()).isEqualTo("queryPlanner");
     assertThat(pipeline.text()).isEqualTo("{\"explain\": {\"aggregate\": \"orders\", \"pipeline\": [{\"$match\": "
-        + "{\"status\": \"paid\"}}, {\"$limit\": 101}], \"allowDiskUse\": false}, \"verbosity\": \"executionStats\", "
-        + "\"maxTimeMS\": 3000}");
+        + "{\"status\": \"paid\"}}, {\"$limit\": 101}], \"allowDiskUse\": false, \"cursor\": {}}, \"verbosity\": "
+        + "\"executionStats\", \"maxTimeMS\": 3000}");
     assertThat(pipeline.fields()).contains(new ActionPreview.Field("Verbosity", "executionStats: runs the query"));
     assertThat(pipeline.target()).endsWith("· secondaryPreferred");
   }

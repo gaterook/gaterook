@@ -348,9 +348,16 @@ public final class MongoConnector implements Connector {
           : new BsonDocument("aggregate", new BsonString(c.collection())).append("pipeline", new BsonArray(List.of(
               new BsonDocument("$match", c.filter()), new BsonDocument("$group", new BsonDocument("_id",
                   new BsonInt32(1)).append("n", new BsonDocument("$sum", new BsonInt32(1))))))), maxTimeMs);
-      // The explained command carries no time limit of its own: the explain command's applies to it.
-      case MongoArgs.Explain e -> timed(new BsonDocument("explain", wireCommand(e.query(), n, 0))
-          .append("verbosity", new BsonString(e.verbosity())), maxTimeMs);
+      // The explained command carries no time limit of its own: the explain command's applies to it. An explained
+      // aggregation needs the cursor option that the driver adds to every aggregate it sends.
+      case MongoArgs.Explain e -> {
+        BsonDocument explained = wireCommand(e.query(), n, 0);
+        if (e.query() instanceof MongoArgs.Aggregate) {
+          explained.append("cursor", new BsonDocument());
+        }
+        yield timed(new BsonDocument("explain", explained).append("verbosity", new BsonString(e.verbosity())),
+            maxTimeMs);
+      }
       case MongoArgs.Insert i -> timed(new BsonDocument("insert", new BsonString(i.collection()))
           .append("documents", new BsonArray(i.documents())).append("ordered", BsonBoolean.TRUE), maxTimeMs);
       case MongoArgs.Delete d -> timed(new BsonDocument("delete", new BsonString(d.collection()))
