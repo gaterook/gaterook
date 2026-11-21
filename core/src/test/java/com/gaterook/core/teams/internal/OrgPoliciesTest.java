@@ -52,6 +52,11 @@ class OrgPoliciesTest {
     var defaults = OrgPolicies.complete(TestCore.json("{}"));
     assertThat(defaults.path("share").path("maxDays").path("prod").intValue()).isEqualTo(90);
     assertThat(defaults.path("modes").path("copy").path("prod").stringValue()).isEqualTo("not-allowed");
+    // People outside the organization may use every environment by default, production too (the owner's decision of
+    // 2026-11-21); an admin locks it in the policy.
+    for (String env : new String[] {"dev", "stage", "prod"}) {
+      assertThat(defaults.path("sharing").path("external").path(env).stringValue()).isEqualTo("allowed");
+    }
     assertThat(defaults.path("lease").path("days").path("prod").path("default").intValue()).isEqualTo(1);
     assertThat(defaults.path("remote").path("limits").path("bytesPerHour").longValue()).isEqualTo(64L * 1024 * 1024);
     // Every setting this version knows, and nothing else.

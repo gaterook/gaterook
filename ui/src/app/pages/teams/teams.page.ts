@@ -778,11 +778,16 @@ export class TeamsPage {
   protected readonly inviteTried = signal(false);
   /**
    * The company whose Invite people offers Allow external members: one that admitted nobody from outside its domains
-   * as the dialog opened, or whose switch was used there. It stays until the dialog opens again.
+   * as the dialog opened. It stays until the dialog opens again.
    */
   protected readonly inviteExternal = signal<string | null>(null);
-  /** When the alert in Invite people is about that switch rather than the invitations: which way it failed. */
-  protected readonly inviteExternalFailed = signal<'on' | 'off' | null>(null);
+  /** The admin's own choice in that box; null follows the addresses typed (checked for a personal one). */
+  protected readonly inviteExternalChoice = signal<boolean | null>(null);
+  /** Whether the alert in Invite people says that turning external members on failed, so nothing was sent. */
+  protected readonly inviteExternalFailed = signal(false);
+  /** GateRook's public mail domains as the core lists them, and those a sign-in vouches for; null until read. */
+  private readonly mailDomains = signal<{ readonly public: ReadonlySet<string>; readonly vouched: readonly string[] } | null>(null);
+  private mailDomainsAsked = false;
   protected readonly newTeamName = signal('');
 
   // First contact: who runs an organization, before this computer follows it.
@@ -1373,11 +1378,12 @@ export class TeamsPage {
     return list.filter((a) => !mine || domainOf(a) !== mine);
   });
   /**
-   * Whether people outside the person's own organization may accept this share. Never in production; always for a
-   * personal account (nobody else could accept); otherwise the person's choice, pre-set by the addresses.
+   * Whether people outside the person's own organization may accept this share: always for a personal account
+   * (nobody else could accept); otherwise the person's choice, pre-set by the addresses. Production is no exception
+   * (the owner's decision of 2026-11-21): the organization's policy says per environment whether people outside it
+   * may accept (`sharing.external`, allowed everywhere by default), and an admin locks it there.
    */
   protected readonly shareOutside = computed(() => {
-    if (this.shareProd()) return false;
     if (this.personal()) return true;
     return this.shareOutsideChoice() ?? this.outside().length > 0;
   });
@@ -1389,11 +1395,12 @@ export class TeamsPage {
   protected readonly shareExternalPeople = computed(() => this.managedShare()
     ? this.participants().filter((p) => !p.self && p.external).map((p) => p.name) : []);
   /**
-   * Whether the endpoint chosen is shared with nobody outside the organization: production, or an environment whose
-   * policy keeps outside people out (`sharing.external`).
+   * Whether the endpoint chosen is shared with nobody outside the organization: its environment's policy keeps outside
+   * people out (`sharing.external`). Production is no exception of its own (the owner's decision of 2026-11-21): by
+   * default people outside may use every environment, and an admin locks one in the policy.
    */
-  private readonly shareInternalOnly = computed(() => this.shareProd()
-    || valueAt(this.sharePolicy(), 'sharing.external.' + this.shareEnv()) === 'not-allowed');
+  private readonly shareInternalOnly = computed(() =>
+    valueAt(this.sharePolicy(), 'sharing.external.' + this.shareEnv()) === 'not-allowed');
   /**
    * Whether the company chosen admits nobody from outside while this share would let someone outside in: in an admin's
    * share, anyone the history marks External (where the endpoint isn't for internal members only, which nothing here
@@ -1408,22 +1415,22 @@ export class TeamsPage {
   });
   /**
    * Whether Share an endpoint offers the company's Allow external members, as Invite people does: to an admin of a
-   * company whose history this computer trusts, outside production (nobody outside is approved there, whatever the
-   * company admits), once the share needs it, or once it was used for that company in this dialog. In an admin's share
+   * company whose history this computer trusts, once the share needs it, or once it was used for that company in this
+   * dialog. In an admin's share
    * it comes with the error that names who needs it, on Continue or after a refusal. A host never: only an admin
    * changes it (the owner's decision of 2026-11-21).
    */
   protected readonly shareOffersExternal = computed(() => {
     const o = this.shareIn();
-    if (o?.kind !== 'company' || !adminOf(o) || !o.followed || o.key?.problem || this.shareProd()) return false;
+    if (o?.kind !== 'company' || !adminOf(o) || !o.followed || o.key?.problem) return false;
     if (this.shareExternal() === o.id) return true;
     if (!this.shareNeedsExternal()) return false;
     return !this.managedShare() || this.shareTried() || !!this.shareRefusedOutside();
   });
   /**
-   * The members named in a share that lets nobody outside accept (People outside my organization may accept off, or
-   * production) whom the company's history marks External: the Team Service takes none of them marked inside. Not in
-   * an admin's share, which invites each person as the history marks them.
+   * The members named in a share that lets nobody outside accept (People outside my organization may accept off) whom
+   * the company's history marks External: the Team Service takes none of them marked inside. Not in an admin's share,
+   * which invites each person as the history marks them.
    */
   protected readonly shareMembersOutside = computed(() => {
     const o = this.shareIn();
@@ -1493,7 +1500,6 @@ export class TeamsPage {
   protected readonly shareErrors = computed(() => {
     const errors: { endpoint?: string; org?: string; people?: string; tools?: string } = {};
     if (!this.shareEndpoint() || this.unresolvedEndpoint()) errors.endpoint = 'Choose the endpoint to share.';
-    else if (this.shareProd() && this.personal()) errors.endpoint = 'Production endpoints are shared only with people of your own work domain or tenant, and you are signed in with a personal account.';
     if (!this.shareOrg() || this.unresolvedCompany()) errors.org = 'Choose the company or group to share in.';
     else if (this.shareRoute().refused) errors.org = this.shareRoute().text;
     else if (this.sharePolicyLoading()) errors.org = 'Wait for the sharing settings to load.';
@@ -1523,8 +1529,7 @@ export class TeamsPage {
         : `${admits} Ask an admin of ${org.name} to turn on Allow external members, or share with people inside only.`;
     } else if (org && this.shareMembersOutside().length > 0) {
       const members = this.shareMembersOutside();
-      errors.people = this.shareProd() ? `This endpoint is restricted to internal members. Share without ${listOf(members)}.`
-        : `${listOf(members)} ${members.length === 1 ? 'is an external member' : 'are external members'} of ${org.name}. To share with them, turn on People outside my organization may accept.`;
+      errors.people = `${listOf(members)} ${members.length === 1 ? 'is an external member' : 'are external members'} of ${org.name}. To share with them, turn on People outside my organization may accept.`;
     }
     const joins = this.shareJoins();
     if (!errors.people && org && joins.refused.length > 0) {
@@ -1533,13 +1538,11 @@ export class TeamsPage {
     } else if (!errors.people && org && joins.invite.length > 0) {
       // As Invite people does: a company invites people outside its domains only with external members on, and
       // every invitation holds a place of the member limit. Reaching here with them off, this share lets nobody
-      // outside accept: in production nobody outside is approved anyway; elsewhere letting people outside accept
-      // comes first, and Allow external members is offered then.
+      // outside accept: letting people outside accept comes first, and Allow external members is offered then.
       const outsiders = org.allowExternal ? [] : joins.invite.filter((a) => outsideCompany(org, a));
       const room = org.memberLimit - org.memberCount;
       if (outsiders.length > 0) {
-        errors.people = this.shareProd() ? `This endpoint is restricted to internal members. Share without ${listOf(outsiders)}.`
-          : `${listOf(outsiders)} ${outsiders.length === 1 ? 'is' : 'are'} outside ${org.name}’s domains. To share with them, turn on People outside my organization may accept.`;
+        errors.people = `${listOf(outsiders)} ${outsiders.length === 1 ? 'is' : 'are'} outside ${org.name}’s domains. To share with them, turn on People outside my organization may accept.`;
       } else if (org.memberLimit > 0 && joins.invite.length > room) {
         errors.people = `${org.name} has room for ${Math.max(room, 0)} more ${room === 1 ? 'member' : 'members'}, counting the invitations that wait: sharing would invite ${joins.invite.length}.`;
       }
@@ -3180,7 +3183,7 @@ export class TeamsPage {
    * The alert in Share an endpoint: why Allow external members didn't change, or why the endpoint wasn't shared. A
    * refusal of someone as outside the company says what lets them in here, not in Company settings: People outside
    * my organization may accept where the share lets nobody outside accept, else Allow external members, the
-   * switch for an admin, an admin for a host. Production lets nobody outside in at all.
+   * switch for an admin, an admin for a host.
    */
   protected readonly shareAlert = computed<{ title: string; body: string } | null>(() => {
     const error = this.dialogError();
@@ -3199,7 +3202,6 @@ export class TeamsPage {
    * would, and the core's own words stand.
    */
   private wayIn(o: Org): string | null {
-    if (this.shareProd()) return `This endpoint is restricted to internal members, and someone in this share is outside ${o.name}.`;
     if (!this.managedShare() && !this.shareOutside()) {
       return `Someone you named is outside ${o.name}. To share with them, turn on People outside my organization may accept.`;
     }
@@ -3465,9 +3467,55 @@ export class TeamsPage {
     this.inviteRole.set('client');
     this.inviteTried.set(false);
     this.inviteExternal.set(o?.kind === 'company' && !o.allowExternal ? o.id : null);
-    this.inviteExternalFailed.set(null);
+    this.inviteExternalChoice.set(null);
+    this.inviteExternalFailed.set(false);
+    void this.readMailDomains();
     this.inviteDialog()?.open(opener);
   }
+
+  /**
+   * Reads GateRook's public mail domains once, for Invite people. A core without the list leaves every address as it
+   * was before: none counts as a personal one, and the next opening asks again.
+   */
+  private async readMailDomains(): Promise<void> {
+    if (this.mailDomainsAsked) return;
+    this.mailDomainsAsked = true;
+    try {
+      const domains = await this.api.mailDomains();
+      this.mailDomains.set({
+        public: new Set(domains.publicDomains.map((d) => d.toLowerCase())),
+        vouched: domains.signInVouches.map((d) => d.toLowerCase()),
+      });
+    } catch {
+      this.mailDomainsAsked = false;
+    }
+  }
+
+  /**
+   * The personal addresses typed into Invite people (at a public mail domain): those a sign-in vouches for, who join
+   * a company only as external members, and those none vouches for yet, who could never accept.
+   */
+  protected readonly invitePersonal = computed(() => {
+    const domains = this.mailDomains();
+    const personal = domains ? addresses(this.inviteText()).filter((a) => looksLikeAddress(a) && domains.public.has(domainOf(a))) : [];
+    return {
+      joining: personal.filter((a) => domains!.vouched.includes(domainOf(a))),
+      never: personal.filter((a) => !domains!.vouched.includes(domainOf(a))),
+    };
+  });
+
+  /** Why the box in Invite people can't be checked here, as the id of the visible text that says so; or null. */
+  protected readonly inviteExternalLocked = computed(() => (this.open()?.allowExternal ? null : this.confirmOff()));
+
+  /**
+   * Whether Invite people turns external members on as it sends: they are on already, the admin checked the box, or
+   * a personal address was typed and the admin didn't uncheck it.
+   */
+  protected readonly inviteExternalChecked = computed(() => {
+    if (this.open()?.allowExternal) return true;
+    if (this.inviteExternalLocked()) return false;
+    return this.inviteExternalChoice() ?? this.invitePersonal().joining.length > 0;
+  });
 
   /** Whom a host invited in Invite people would serve: the invitation's team, or the whole organization. */
   protected inviteTeamLabel(): string {
@@ -3504,8 +3552,17 @@ export class TeamsPage {
     const existing = new Set([...o.members.map(m => m.person.email), ...o.invitations.map(i => i.address)].map(a => a.toLowerCase()));
     const duplicate = list.find(a => existing.has(a.toLowerCase()));
     if (duplicate) return `${duplicate} is already a member or has a pending invitation.`;
+    const personal = this.invitePersonal();
+    if (personal.never.length > 0) {
+      const vouched = this.mailDomains()?.vouched ?? [];
+      return `${listOf(personal.never)} can’t accept yet: ${vouched.length > 0 ? `of personal addresses, only ${listOf(vouched)} ones can sign in to GateRook for now` : 'personal addresses can’t sign in to GateRook yet'}.`;
+    }
     if (o.memberLimit > 0 && o.memberCount + list.length > o.memberLimit) return `${o.name} has ${Math.max(0, o.memberLimit - o.memberCount)} places available.`;
-    if (o.kind === 'company' && !o.allowExternal && list.some(a => outsideCompany(o, a))) return `${o.name} admits only people of its own domains. To invite someone from outside, turn on Allow external members.`;
+    if (o.kind === 'company' && !o.allowExternal && !this.inviteExternalChecked()) {
+      if (personal.joining.length === 1) return `${personal.joining[0]} is a personal address, so it can join only as an external member. Turn on Allow external members, or remove it.`;
+      if (personal.joining.length > 1) return `${listOf(personal.joining)} are personal addresses, so they can join only as external members. Turn on Allow external members, or remove them.`;
+      if (list.some(a => outsideCompany(o, a))) return `${o.name} admits only people of its own domains. To invite someone from outside, turn on Allow external members.`;
+    }
     return null;
   });
 
@@ -3521,7 +3578,10 @@ export class TeamsPage {
     if (teams.length > 64 || (teams.length > 1 && (role === 'host' || !this.invitationTeamsSupported()))) return;
     const scope = teams.length > 1 ? { teams } : teams.length ? { team: teams[0] } : {};
     if (this.busy() || this.prompting()) return;
-    this.inviteExternalFailed.set(null);
+    this.inviteExternalFailed.set(false);
+    // The box asks for external members first: their own prompt, and saying no there sends nothing.
+    if (o.kind === 'company' && !o.allowExternal && this.inviteOffersExternal() && this.inviteExternalChecked()
+        && !(await this.allowExternalFirst(o))) return;
     await this.confirmInDialog(this.inviteDialog(), 'invite', {
       kind: 'org-admit', org: o.id, change: { what: 'invite', addresses: list, ...scope, ...(role !== 'client' ? { role } : {}) },
     }, async () => {
@@ -3550,15 +3610,14 @@ export class TeamsPage {
   });
 
   /**
-   * The alert in Invite people: why the switch didn't change, or why nobody was invited. A refusal of an address as
-   * outside the company points to the switch in the dialog, not to Company settings.
+   * The alert in Invite people: why external members weren't turned on, so nothing was sent, or why nobody was
+   * invited. A refusal of an address as outside the company points to the box in the dialog, not to Company settings.
    */
   protected readonly inviteAlert = computed<{ title: string; body: string } | null>(() => {
     const error = this.dialogError();
-    const failed = this.inviteExternalFailed();
     const o = this.open();
     if (!error) return null;
-    if (failed) return { title: `External members weren’t turned ${failed}.`, body: error };
+    if (this.inviteExternalFailed()) return { title: 'External members weren’t turned on.', body: error };
     if (o && this.inviteRefusedOutside()) {
       return {
         title: 'Nobody was invited.',
@@ -3569,32 +3628,29 @@ export class TeamsPage {
   });
 
   /**
-   * Allow external members from Invite people: the company's own setting, the one under Company settings ›
-   * Membership, not a choice for these invitations alone. Turning it on lets people in, so the desktop confirms it,
-   * and the dialog stays open: sending the invitations is a prompt of its own. Turning it off narrows and applies at
-   * once. A failure shows in the dialog's alert; the switch stays until the dialog opens again.
+   * Turns external members on before Invite people sends, as its box asks: the company's own setting, the one under
+   * Company settings › Membership, which the desktop confirms in a prompt of its own because it lets people in.
+   * Whether they are on now; saying no sends nothing, and a failure shows in the dialog's alert.
    */
-  protected async setInviteExternal(o: Org, allow: boolean, input: HTMLInputElement): Promise<void> {
-    if (this.busy() || this.prompting()) {
-      input.checked = !allow;
-      return;
-    }
+  private async allowExternalFirst(o: Org): Promise<boolean> {
+    // The box stays, checked once they are on, until the dialog opens again.
     this.inviteExternal.set(o.id);
-    this.inviteExternalFailed.set(null);
-    this.dialogError.set(null);
     this.busy.set('external');
+    this.dialogError.set(null);
+    this.problem.set(null);
     try {
-      if (!allow) this.showOrg(await this.api.externalOff(o.id));
-      else if ((await this.prompt({ kind: 'org-widen', org: o.id, change: { what: 'external' } })).done) await this.reloadOrgs();
+      if (!(await this.prompt({ kind: 'org-widen', org: o.id, change: { what: 'external' } })).done) return false;
     } catch (e) {
-      this.inviteExternalFailed.set(allow ? 'on' : 'off');
+      this.inviteExternalFailed.set(true);
       if (this.inviteDialog()?.element.open) this.dialogError.set(text(e));
       else this.problem.set(text(e));
+      return false;
     } finally {
       this.busy.set(null);
-      // The switch shows what the company allows, also when the change was refused or never started.
-      input.checked = this.open()?.allowExternal ?? o.allowExternal;
     }
+    // They are on: the invitations go next even when the company can't be read again just now.
+    await this.reloadOrgs().catch(() => undefined);
+    return true;
   }
 
   protected startInvitationTeams(invitation: OrgWaiting, opener: HTMLElement | null): void {
@@ -4427,6 +4483,7 @@ export class TeamsPage {
   }
 
   protected readonly listOf = listOf;
+  protected readonly domainOf = domainOf;
 
   /** Whether this computer can sign the change an organization's removal of `d` waits for. */
   protected hasFromHere(d: Pick<TeamDevice, 'admin'>): boolean {

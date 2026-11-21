@@ -68,6 +68,15 @@ export interface TeamSignIn {
   readonly resendAfter?: Iso | null;
 }
 
+/**
+ * `GET /api/teams/mail-domains`: the domains where anyone can get an address, so an address there names a person and
+ * never a company, and those of them whose addresses a sign-in GateRook accepts vouches for.
+ */
+export interface MailDomains {
+  readonly publicDomains: readonly string[];
+  readonly signInVouches: readonly string[];
+}
+
 export interface TeamDevice {
   readonly id: string;
   readonly name: string;
@@ -929,6 +938,11 @@ export class TeamsApi {
    */
   externalOff(org: string): Promise<Org> {
     return this.api.patch<Org>(`/api/orgs/${encodeURIComponent(org)}`, { allowExternal: false });
+  }
+
+  /** GateRook's public mail domains, and those of them whose addresses a sign-in vouches for (docs/teams.md §3). */
+  mailDomains(): Promise<MailDomains> {
+    return this.api.get<MailDomains>('/api/teams/mail-domains');
   }
 
   /** The organization's policy as this computer verified it: every setting, and the version it has. */

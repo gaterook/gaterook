@@ -192,8 +192,8 @@ export const routes: Routes = [
       },
       {
         path: 'teams',
-        title: 'GateRook Team',
-        data: { ...data('GateRook Team'), overviewRoute: true },
+        title: 'Teamwork',
+        data: { ...data('Teamwork'), overviewRoute: true },
         loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
       },
       {
