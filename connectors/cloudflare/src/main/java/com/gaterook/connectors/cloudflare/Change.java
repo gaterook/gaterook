@@ -16,14 +16,15 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * One of the four changes ({@code cloudflare_dns_change}, {@code cloudflare_cache_purge},
- * {@code cloudflare_workers_deploy}, {@code cloudflare_pages_deployment}). Its life:
+ * One of the five changes ({@code cloudflare_dns_change}, {@code cloudflare_cache_purge},
+ * {@code cloudflare_workers_deploy}, {@code cloudflare_kv_change}, {@code cloudflare_pages_deployment}). Its life:
  *
  * <ol>
  *   <li>{@code classify}: the arguments, checked without I/O ({@code parse} of the subclass), make it a MUTATION;</li>
- *   <li>{@code prepare}: the exact HTTP request is built — zones resolved, names made absolute — and shown with what
- *       it changes, read from Cloudflare (the record before and after, the deployment that serves traffic now); what
- *       must still hold when it runs goes to the prepared state;</li>
+ *   <li>{@code prepare}: the exact HTTP request is built — zones and namespaces resolved, names made absolute — and
+ *       shown with what it changes, read from Cloudflare (the record before and after, the deployment that serves
+ *       traffic now, the key as it is); what must still hold when it runs goes to the prepared state. A change that
+ *       would change nothing ends there, without an approval;</li>
  *   <li>{@code execute}, only when approved: the request is built again from the call, compared with the approved
  *       payload, the prepared state checked against Cloudflare again, then sent exactly as approved. Nothing is
  *       retried; a lost answer is an unknown outcome.</li>
@@ -33,12 +34,36 @@ abstract class Change {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
-  /** The exact request: method, URL and body ({@code null} for none). */
-  record Request(String method, URI uri, JsonNode body) {}
+  /**
+   * The exact request: method, URL and body ({@code null} for none). The body is JSON, unless {@code contentType}
+   * names another type: then it is a text node whose text is sent as it is, in UTF-8 (a KV value's form).
+   */
+  record Request(String method, URI uri, JsonNode body, String contentType) {
 
-  /** What the approver sees besides the request, and what must still hold when it runs. */
+    Request(String method, URI uri, JsonNode body) {
+      this(method, uri, body, null);
+    }
+  }
+
+  /**
+   * What the approver sees besides the request, and what must still hold when it runs.
+   *
+   * @param unchanged when not {@code null}, the request would change nothing: no approval is asked, and the agent is
+   *                  told this
+   */
   record Context(String target, String summary, List<ActionPreview.Field> fields, List<ActionPreview.Field> impact,
-      List<String> warnings, Map<String, String> facets, JsonNode state) {}
+      List<String> warnings, Map<String, String> facets, JsonNode state, String unchanged) {
+
+    Context(String target, String summary, List<ActionPreview.Field> fields, List<ActionPreview.Field> impact,
+        List<String> warnings, Map<String, String> facets, JsonNode state) {
+      this(target, summary, fields, impact, warnings, facets, state, null);
+    }
+
+    /** Nothing to change, and why. */
+    static Context unchanged(String message) {
+      return new Context("", "", List.of(), List.of(), List.of(), Map.of(), null, message);
+    }
+  }
 
   abstract String tool();
 
@@ -72,6 +97,9 @@ abstract class Change {
       }
       throw e;
     }
+    if (ctx.unchanged() != null) {
+      return PreparedAction.noChange(ctx.unchanged());
+    }
     return PreparedAction.approval(preview(c, r, ctx), ctx.state());
   }
 
@@ -81,7 +109,7 @@ abstract class Change {
       throw ConnectorException.denied("The call doesn't match the request that was approved. Not executed.");
     }
     stillCurrent(c, r, state);
-    CloudflareApi.Answer a = c.api().send(c, r.method(), r.uri(), r.body(), what(), true);
+    CloudflareApi.Answer a = c.api().send(c, r.method(), r.uri(), r.body(), r.contentType(), what(), true);
     return answer(c, r, a);
   }
 
@@ -91,6 +119,9 @@ abstract class Change {
     p.put("tool", tool);
     p.put("method", r.method());
     p.put("url", r.uri().toString());
+    if (r.contentType() != null) {
+      p.put("contentType", r.contentType());
+    }
     if (r.body() != null) {
       p.set("body", r.body().deepCopy());
     }
@@ -107,7 +138,10 @@ abstract class Change {
     StringBuilder text = new StringBuilder();
     text.append(r.method()).append(' ').append(r.uri()).append('\n');
     text.append("Authorization: Bearer ‹masked›\n");
-    if (r.body() != null) {
+    if (r.body() != null && r.contentType() != null) {
+      text.append("Content-Type: ").append(r.contentType()).append("\n\n");
+      text.append(r.body().asString());
+    } else if (r.body() != null) {
       text.append("Content-Type: application/json\n\n");
       text.append(PrettyJson.writer(JSON).writeValueAsString(r.body()));
     }

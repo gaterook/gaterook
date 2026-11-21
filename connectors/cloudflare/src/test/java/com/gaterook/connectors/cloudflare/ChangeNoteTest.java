@@ -43,6 +43,8 @@ class ChangeNoteTest extends CloudflareTestBase {
         + "\",\"percentage\":100}],\"message\":\"Roll back\"}");
     CALLS.put(CloudflareTools.PAGES_DEPLOYMENT, "{\"project\":\"site\",\"deployment\":\"" + DEPLOYMENT
         + "\",\"action\":\"rollback\"}");
+    CALLS.put(CloudflareTools.KV_CHANGE, "{\"action\":\"put\",\"namespace\":\"" + RECORD + "\",\"key\":\"greeting\","
+        + "\"value\":\"hello\"}");
   }
 
   @BeforeEach
@@ -62,6 +64,11 @@ class ChangeNoteTest extends CloudflareTestBase {
     cf.ok("GET", PAGES + "/deployments/" + DEPLOYMENT, "{\"id\":\"" + DEPLOYMENT + "\",\"environment\":"
         + "\"production\",\"latest_stage\":{\"name\":\"deploy\",\"status\":\"success\"}}");
     cf.ok("POST", PAGES + "/deployments/" + DEPLOYMENT + "/rollback", "{\"id\":\"" + DEPLOYMENT + "\"}");
+    String kv = "/accounts/" + ACCOUNT + "/storage/kv/namespaces/" + RECORD;
+    cf.kvNamespace(ACCOUNT, RECORD, "CACHE", true);
+    cf.ok("GET", kv + "/keys", "[]");
+    cf.fail("GET", kv + "/values/greeting", 404, 10009, "get: 'key not found'");
+    cf.ok("PUT", kv + "/values/greeting", "{}");
   }
 
   @Test

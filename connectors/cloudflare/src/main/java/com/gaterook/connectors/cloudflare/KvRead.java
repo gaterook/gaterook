@@ -169,7 +169,7 @@ final class KvRead {
   }
 
   /** The bytes as UTF-8 text, or {@code null} when they aren't (a cut value may end inside a character). */
-  private static String utf8(byte[] bytes, boolean cut) {
+  static String utf8(byte[] bytes, boolean cut) {
     for (int trim = 0; trim < (cut ? 4 : 1) && trim <= bytes.length; trim++) {
       try {
         String s = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)

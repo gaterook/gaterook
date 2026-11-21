@@ -140,6 +140,25 @@ final class FakeCloudflare implements AutoCloseable {
         .body(new okio.Buffer().write(bytes)).build();
   }
 
+  /** A value as KV returns it, with headers such as {@code expiration} given as name, value, name, value… */
+  static MockResponse raw(String contentType, byte[] bytes, String... headers) {
+    MockResponse.Builder b = new MockResponse.Builder().code(200).addHeader("Content-Type", contentType)
+        .body(new okio.Buffer().write(bytes));
+    for (int i = 0; i + 1 < headers.length; i += 2) {
+      b.addHeader(headers[i], headers[i + 1]);
+    }
+    return b.build();
+  }
+
+  /** A KV namespace: by ID ({@code GET …/namespaces/{id}}) and in the account's list. */
+  FakeCloudflare kvNamespace(String account, String id, String title, Boolean urlDecoding) {
+    String ns = "{\"id\":\"" + id + "\",\"title\":\"" + title + "\"" + (urlDecoding == null ? ""
+        : ",\"supports_url_encoding\":" + urlDecoding) + "}";
+    ok("GET", "/accounts/" + account + "/storage/kv/namespaces/" + id, ns);
+    return ok("GET", "/accounts/" + account + "/storage/kv/namespaces", "[" + ns + "]", "{\"page\":1,\"per_page\":"
+        + "1000,\"count\":1,\"total_count\":1,\"total_pages\":1}");
+  }
+
   /** The requests sent to {@code method path}, path under {@code /client/v4}. */
   List<RecordedRequest> sent(String method, String path) {
     return requests.stream().filter(r -> r.getMethod().equals(method)

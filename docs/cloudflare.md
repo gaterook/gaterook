@@ -21,7 +21,7 @@ Give the token read permissions for the families agents should read, and add an 
 | `cloudflare_logpush_jobs` | Account or Zone · Logs · Edit: Cloudflare requires it to list jobs, and GateRook only reads them |
 | `cloudflare_workers`, `cloudflare_workers_deploy` | Account · Workers Scripts · Read; Edit to deploy. Routes need Zone · Workers Routes · Read |
 | `cloudflare_workers_logs` | Account · Workers Observability · Edit: Cloudflare requires it to run log queries |
-| `cloudflare_kv` | Account · Workers KV Storage · Read |
+| `cloudflare_kv`, `cloudflare_kv_change` | Account · Workers KV Storage · Read; Edit to write or delete values |
 | `cloudflare_pages`, `cloudflare_pages_deployment` | Account · Cloudflare Pages · Read; Edit to retry or roll back |
 | `cloudflare_tunnels` | Account · Cloudflare Tunnel · Read |
 
@@ -56,6 +56,7 @@ Record names may be written as Cloudflare reads them: `www.example.com`, `www` i
 | `cloudflare_dns_change` | Creates a record, updates only the fields given, or deletes a record | Approval |
 | `cloudflare_cache_purge` | Purges up to 30 files (full URLs), Cache-Tag values, prefixes (host and path) or host names of a zone, or everything | Approval |
 | `cloudflare_workers_deploy` | Deploys versions that already exist: one at 100 percent to roll back or promote it, or two that add up to 100 for a gradual rollout | Approval |
+| `cloudflare_kv_change` | Writes one KV value (text of up to 64 KB, with an optional expiration of at least 60 seconds and metadata of up to 1 KB), or deletes a key | Approval |
 | `cloudflare_pages_deployment` | Retries a deployment, or rolls production back to an earlier successful production deployment | Approval |
 
 The approval shows the exact HTTP request — method, URL with the zone's ID, and the JSON body — with the token as `‹masked›`, and what it changes, read from Cloudflare when the request is prepared:
@@ -63,11 +64,12 @@ The approval shows the exact HTTP request — method, URL with the zone's ID, an
 - a DNS change shows the record before and after, and for a new record the records already at that name, with a warning when a CNAME would share its name;
 - a purge of everything warns that the origin serves every request until the cache fills again;
 - a deployment shows the deployment that serves traffic now and each version's number, date and message;
+- a KV write shows whether the key exists now, with its size, expiration and metadata and the start of its value, masked like an answer, and warns when the write drops the key's metadata or expiration: a put replaces all three. The value of a key named like a credential is neither read nor shown;
 - a Pages rollback shows the production deployment that is live now and the one that becomes live.
 
 Each change takes an optional `note` in which the agent says why it asks; the approval shows it as unverified, and it is never part of the request.
 
-What runs is the approved request, built again from the call and compared with what was approved first. An update or deletion of a record runs only if the record's `modified_on` is still the one the approval showed, a Worker deployment only if no other deployment happened since, and a Pages rollback only while production is still the deployment the approval showed; otherwise nothing is sent and the agent is asked to read again. Every URL, prefix and host name of a purge must be in the zone. A change is never retried: a lost answer is reported as an unknown outcome, to check before trying again.
+What runs is the approved request, built again from the call and compared with what was approved first. An update or deletion of a record runs only if the record's `modified_on` is still the one the approval showed, a Worker deployment only if no other deployment happened since, a Pages rollback only while production is still the deployment the approval showed, and a KV write or delete only while the key's existence, expiration, metadata and value (its first MiB; for a key named like a credential, all but the value) are those the approval showed; otherwise nothing is sent and the agent is asked to read again. A delete of a key that doesn't exist, or a put of what the key already holds, needs no approval: the agent hears that nothing would change. Every URL, prefix and host name of a purge must be in the zone. A change is never retried: a lost answer, or a server error once the request was sent, is reported as an unknown outcome, to check before trying again.
 
 ## What GateRook masks and refuses
 
