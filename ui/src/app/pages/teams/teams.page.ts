@@ -360,6 +360,15 @@ function outsideCompany(o: Org, address: string): boolean {
 }
 
 /**
+ * Whether a failed team action was the team service refusing someone as outside the company: the core words both of
+ * its refusals for that (codes `not-admitted` and `external`, TeamServiceWords) under this title, and the desktop
+ * puts the title before the detail.
+ */
+function refusedAsOutside(error: string): boolean {
+  return error.startsWith('Not allowed in this organization:');
+}
+
+/**
  * Teams (docs/teams.md): signing in to GateRook Teams, what waits for the person's decision, the endpoints shared
  * from this computer, the companies and groups the person belongs to and administers, and the account's devices.
  *
@@ -748,6 +757,13 @@ export class TeamsPage {
   /** The role the people invited take once they join; a host's is for the invitation's team, or everything. */
   protected readonly inviteRole = signal<InviteRole>('client');
   protected readonly inviteTried = signal(false);
+  /**
+   * The company whose Invite people offers Allow external members: one that admitted nobody from outside its domains
+   * as the dialog opened, or whose switch was used there. It stays until the dialog opens again.
+   */
+  protected readonly inviteExternal = signal<string | null>(null);
+  /** When the alert in Invite people is about that switch rather than the invitations: which way it failed. */
+  protected readonly inviteExternalFailed = signal<'on' | 'off' | null>(null);
   protected readonly newTeamName = signal('');
 
   // First contact: who runs an organization, before this computer follows it.
@@ -3116,11 +3132,14 @@ export class TeamsPage {
   }
 
   protected startInvite(opener?: HTMLElement | null): void {
+    const o = this.open();
     this.dialogError.set(null);
     this.inviteText.set('');
     this.inviteTeams.set([]);
     this.inviteRole.set('client');
     this.inviteTried.set(false);
+    this.inviteExternal.set(o?.kind === 'company' && !o.allowExternal ? o.id : null);
+    this.inviteExternalFailed.set(null);
     this.inviteDialog()?.open(opener);
   }
 
@@ -3160,7 +3179,7 @@ export class TeamsPage {
     const duplicate = list.find(a => existing.has(a.toLowerCase()));
     if (duplicate) return `${duplicate} is already a member or has a pending invitation.`;
     if (o.memberLimit > 0 && o.memberCount + list.length > o.memberLimit) return `${o.name} has ${Math.max(0, o.memberLimit - o.memberCount)} places available.`;
-    if (o.kind === 'company' && !o.allowExternal && list.some(a => outsideCompany(o, a))) return `${o.name} only accepts invitations within its work domains.`;
+    if (o.kind === 'company' && !o.allowExternal && list.some(a => outsideCompany(o, a))) return `${o.name} admits only people of its own domains. To invite someone from outside, turn on Allow external members.`;
     return null;
   });
 
@@ -3175,6 +3194,8 @@ export class TeamsPage {
     const role = this.inviteRole();
     if (teams.length > 64 || (teams.length > 1 && (role === 'host' || !this.invitationTeamsSupported()))) return;
     const scope = teams.length > 1 ? { teams } : teams.length ? { team: teams[0] } : {};
+    if (this.busy() || this.prompting()) return;
+    this.inviteExternalFailed.set(null);
     await this.confirmInDialog(this.inviteDialog(), 'invite', {
       kind: 'org-admit', org: o.id, change: { what: 'invite', addresses: list, ...scope, ...(role !== 'client' ? { role } : {}) },
     }, async () => {
@@ -3184,6 +3205,70 @@ export class TeamsPage {
       });
       await this.reloadOrgs();
     });
+  }
+
+  /**
+   * Whether the team service refused the invitations as outside the company while it admits nobody from outside:
+   * the core words both of its refusals for that under one title, which the desktop puts before their detail.
+   */
+  private readonly inviteRefusedOutside = computed(() => {
+    const o = this.open();
+    const error = this.dialogError();
+    return !!error && !this.inviteExternalFailed() && o?.kind === 'company' && !o.allowExternal && refusedAsOutside(error);
+  });
+
+  /** Whether Invite people offers Allow external members: see `inviteExternal`, and after such a refusal. */
+  protected readonly inviteOffersExternal = computed(() => {
+    const o = this.open();
+    return o?.kind === 'company' && (this.inviteExternal() === o.id || this.inviteRefusedOutside());
+  });
+
+  /**
+   * The alert in Invite people: why the switch didn't change, or why nobody was invited. A refusal of an address as
+   * outside the company points to the switch in the dialog, not to Company settings.
+   */
+  protected readonly inviteAlert = computed<{ title: string; body: string } | null>(() => {
+    const error = this.dialogError();
+    const failed = this.inviteExternalFailed();
+    const o = this.open();
+    if (!error) return null;
+    if (failed) return { title: `External members weren’t turned ${failed}.`, body: error };
+    if (o && this.inviteRefusedOutside()) {
+      return {
+        title: 'Nobody was invited.',
+        body: `${o.name} admits only people of its own domains and tenants. To invite someone from outside, turn on Allow external members, then send the invitations again.`,
+      };
+    }
+    return { title: 'Nobody was invited.', body: error };
+  });
+
+  /**
+   * Allow external members from Invite people: the company's own setting, the one under Company settings ›
+   * Membership, not a choice for these invitations alone. Turning it on lets people in, so the desktop confirms it,
+   * and the dialog stays open: sending the invitations is a prompt of its own. Turning it off narrows and applies at
+   * once. A failure shows in the dialog's alert; the switch stays until the dialog opens again.
+   */
+  protected async setInviteExternal(o: Org, allow: boolean, input: HTMLInputElement): Promise<void> {
+    if (this.busy() || this.prompting()) {
+      input.checked = !allow;
+      return;
+    }
+    this.inviteExternal.set(o.id);
+    this.inviteExternalFailed.set(null);
+    this.dialogError.set(null);
+    this.busy.set('external');
+    try {
+      if (!allow) this.showOrg(await this.api.externalOff(o.id));
+      else if ((await this.prompt({ kind: 'org-widen', org: o.id, change: { what: 'external' } })).done) await this.reloadOrgs();
+    } catch (e) {
+      this.inviteExternalFailed.set(allow ? 'on' : 'off');
+      if (this.inviteDialog()?.element.open) this.dialogError.set(text(e));
+      else this.problem.set(text(e));
+    } finally {
+      this.busy.set(null);
+      // The switch shows what the company allows, also when the change was refused or never started.
+      input.checked = this.open()?.allowExternal ?? o.allowExternal;
+    }
   }
 
   protected startInvitationTeams(invitation: OrgWaiting, opener: HTMLElement | null): void {

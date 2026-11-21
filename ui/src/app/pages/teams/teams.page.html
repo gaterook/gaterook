@@ -2336,6 +2336,19 @@
           @if (wrong) {<p class="gw-field__error" id="tm-invite-err"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ wrong }}</p>}
           <p class="gw-field__hint" id="tm-invite-hint">Separated by commas or spaces.@if (open()?.kind === 'company' && !open()?.allowExternal) { Only addresses of your company's domains: external members are off.}</p>
         </div>
+        @if (open(); as o) { @if (inviteOffersExternal()) {
+          <!-- Allow external members, offered where the company admits nobody from outside its domains: its own
+               setting, the one under Company settings › Membership, not a choice for these invitations alone. Turning
+               it on is confirmed in the prompt and leaves the dialog open, so the invitations are sent next, in their
+               own prompt; turning it off applies at once. Once used, it stays until the dialog opens again. -->
+          @let externalLocked = o.allowExternal ? adminOff() : confirmOff();
+          <div class="gw-switch">
+            <input class="gw-switch__input" type="checkbox" role="switch" id="tm-invite-external" [checked]="o.allowExternal" [disabled]="!!externalLocked" [attr.aria-describedby]="ids('tm-invite-external-hint', externalLocked)" (change)="setInviteExternal(o, checked($event), $any($event.target))">
+            <span class="gw-switch__control" aria-hidden="true"></span>
+            <label class="gw-switch__label" for="tm-invite-external">Allow external members</label>
+            <p class="gw-switch__hint" id="tm-invite-external-hint">Applies to all of {{ o.name }}, not only these invitations: admins may invite addresses outside its domains. Production endpoints are never shared with them.</p>
+          </div>
+        } }
         @if (open(); as o) { @if (invitationTeamsSupported() && o.teams.length) {
           <gw-invitation-team-picker [teams]="o.teams" [(selected)]="inviteTeams" [limit]="inviteRole() === 'host' ? 1 : 64" />
         } @else if (o.teams.length) {
@@ -2361,10 +2374,10 @@
           </select>
           <p class="gw-field__hint" id="tm-invite-role-hint">{{ roleHint(inviteRole(), inviteTeamName, open()) }}@if (inviteTeams().length > 1) {&ngsp;Select at most one team to invite a host.}</p>
         </div>
-        @if (dialogError(); as err) {
+        @if (inviteAlert(); as alert) {
           <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
             <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
-            <div class="gw-alert__content"><p class="gw-alert__title">Nobody was invited.</p><p class="gw-alert__body">{{ err }}</p></div>
+            <div class="gw-alert__content"><p class="gw-alert__title">{{ alert.title }}</p><p class="gw-alert__body">{{ alert.body }}</p></div>
           </div>
         }
       </div>
