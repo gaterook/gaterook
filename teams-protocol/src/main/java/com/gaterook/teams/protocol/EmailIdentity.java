@@ -28,6 +28,9 @@ public final class EmailIdentity {
   /** The provider id of email identities, and the prefix of their account keys. */
   public static final String PROVIDER = "email";
 
+  /** The audience of every email identity the Team Service signs: GateRook. */
+  public static final String AUDIENCE = "gaterook";
+
   /** The {@code typ} of an email identity token. */
   public static final String TYP = "gaterook-email-identity+jwt";
 

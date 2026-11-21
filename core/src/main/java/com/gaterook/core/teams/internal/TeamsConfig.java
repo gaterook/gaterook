@@ -45,8 +45,6 @@ public class TeamsConfig {
    */
   public static final String EMAIL_KEYS = "";
 
-  /** The audience of every email identity the Team Service signs for GateRook. */
-  public static final String EMAIL_AUDIENCE = "gaterook";
 
   /** Exact ICE hosts the Team Service may offer in addition to its own hostname. */
   public static final String ICE_HOSTS = "turn.gaterook.com,stun.cloudflare.com,turn.cloudflare.com";
@@ -233,7 +231,7 @@ public class TeamsConfig {
     }
     EmailIdentity.Keys keys = emailKeySource;
     if (emailOffered() && keys != null) {
-      out.add(new IdentityProvider.Email(emailIssuer(), EMAIL_AUDIENCE, keys));
+      out.add(new IdentityProvider.Email(emailIssuer(), EmailIdentity.AUDIENCE, keys));
     }
     if (testEnabled && !testIssuer.isEmpty()) {
       out.add(new IdentityProvider.Fixed("test", testIssuer, testClientId, URI.create(testKeySet)));
