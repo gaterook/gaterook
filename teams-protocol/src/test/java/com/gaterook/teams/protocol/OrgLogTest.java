@@ -279,10 +279,18 @@ class OrgLogTest {
   }
 
   @Test
-  void anAdminBindsOnlyTheDomainOfTheirOwnCertificateAndTheLastSourceStays() {
-    rule(Rule.SIGNER, w.op(SOURCE_ADD, source("other.com"), alex.signer()));
+  void anAdminTrustsAnyDomainBindsOnlyTheirOwnTenantAndTheLastSourceStays() {
+    // Since version 2 an admin trusts any domain (docs/teams.md §6); a tenant is bound only by an admin of it.
+    ObjectNode tenant = w.fields();
+    tenant.put("provider", "entra");
+    tenant.put("tenant", "7b430506-1207-46b9-914e-d8f263e7460e");
+    rule(Rule.SIGNER, w.op(SOURCE_ADD, tenant, alex.signer()));
+    rule(Rule.PRECONDITION, w.op(SOURCE_ADD, source("10.0.0.1"), alex.signer()));
     rule(Rule.PRECONDITION, w.op(SOURCE_ADD, source("acme.com"), alex.signer()));
     rule(Rule.PRECONDITION, w.op(SOURCE_REMOVE, source("acme.com"), alex.signer()));
+    w.append(w.op(SOURCE_ADD, source("other.com"), alex.signer()));
+    assertThat(w.state.binding(new OrgState.Source("google", "other.com")).orElseThrow().how()).isEqualTo("trusted");
+    w.append(w.op(SOURCE_REMOVE, source("other.com"), alex.signer()));
 
     // Beth's certificate is of another domain: she joins as an external member, which the company must allow, and
     // as an admin binds the domain her own certificate names.

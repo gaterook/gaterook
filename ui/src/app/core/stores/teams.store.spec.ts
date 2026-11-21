@@ -45,7 +45,7 @@ describe('TeamsStore', () => {
   }
 
   function inbox(count: number): TeamInbox {
-    return { requests: [], windows: [], invitations: [], joins: [], proxies: [], count, complete: true };
+    return { requests: [], windows: [], invitations: [], proxies: [], count, complete: true };
   }
 
   function verificationError(state: 'pending' | 'required'): ApiError {
