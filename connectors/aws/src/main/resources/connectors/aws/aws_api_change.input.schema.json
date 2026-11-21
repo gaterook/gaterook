@@ -51,6 +51,11 @@
           "forceNewDeployment": true
         }
       ]
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Why you need this change. Shown to the approver as unverified."
     }
   }
 }
