@@ -3273,6 +3273,25 @@ describe('organizations as signed histories', () => {
     expect(count()).toBe('3 in Partner Co, invitations included');
   });
 
+  it('explains the three roles in a card each, right under Members', async () => {
+    rolesWorld();
+    const el = await render({ company: ACME, companyView: 'people' });
+    const members = people(el).querySelector('section[aria-labelledby="tm-members-title"]')!;
+    const roles = people(el).querySelector<HTMLElement>('section[aria-labelledby="tm-member-roles-title"]')!;
+    expect(members.nextElementSibling).toBe(roles);
+    expect(members.querySelector('.gw-card__footer, dl')).toBeNull();
+    expect(flat(roles.querySelector('#tm-member-roles-title'))).toBe('Roles');
+    expect(flat(roles.querySelector('.gw-section__description'))).toBe('Every member of Acme has one of these roles.');
+    const cards = Array.from(roles.querySelectorAll(':scope > ul[role="list"] > li.gw-card'));
+    expect(cards.map((c) => `${flat(c.querySelector('h3.gw-card__title'))}: ${flat(c.querySelector('.gw-card__description'))}`)).toEqual([
+      'Admin: Manages Acme: people, teams and policy. Shares endpoints, chooses who uses them and gives hosts the credentials they serve.',
+      'Host: Shares their own endpoints with the teams they’re in, choosing people already there. Serves the endpoints admins share, without changing them: routes clients’ requests with the credentials admins provide and approves their tool calls when a tool asks for approval. The host’s computer must be able to reach the shared services.',
+      'Client: Uses shared endpoints through a host. Never holds credentials.',
+    ]);
+    // The tone of each role's chip: only Host is the brand one.
+    expect(cards.map((c) => c.querySelector('.gw-icon-tile')?.classList.contains('gw-icon-tile--brand'))).toEqual([false, true, false]);
+  });
+
   it('making someone an admin is a confirmed change to the admins, named by the member’s id', async () => {
     world.orgs = [withSam()];
     confirm = () => {

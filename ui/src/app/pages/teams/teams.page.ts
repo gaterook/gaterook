@@ -829,7 +829,7 @@ export class TeamsPage {
   private readonly sharePolicy = signal<OrgPolicy | null>(null);
   private readonly sharePolicyLoading = signal(false);
   protected readonly shareEndpointOptions = computed(() => this.endpoints().map(e => ({ value: e.slug, label: e.slug, detail: e.env })));
-  /** The roles a member's role menu offers, in the words of the Team page's legend. */
+  /** The roles a member's role menu offers, in the words of the role cards under Members. */
   protected readonly memberRoles = [
     { value: 'admin', label: 'Admin', icon: 'shield-check', hint: 'Manages people, teams and policy, and shares endpoints' },
     { value: 'host', label: 'Host', icon: 'server', hint: 'Serves shared endpoints and approves its clients’ calls' },
