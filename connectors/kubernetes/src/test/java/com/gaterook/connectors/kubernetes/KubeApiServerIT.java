@@ -614,6 +614,204 @@ class KubeApiServerIT {
     assertThat(prepare(restart).message()).contains("is paused");
   }
 
+  // ── scale, delete, top, rollback ────────────────────────────────────────────────────────────────────────────
+
+  private String replicas(String deployment) throws Exception {
+    return kubectl("get", "deploy", deployment, "-n", "app-dev", "-o", "jsonpath={.spec.replicas}");
+  }
+
+  @Test
+  void aScaleGoesThroughTheScaleSubresourceAndItsPreconditions() throws Exception {
+    ConnectionConfig cfg = adminCfg("c-admin", Env.DEV, null);
+    kubectlIn(SETTINGS.replace("name: settings", "name: sized").replace("app: settings", "app: sized").formatted(2),
+        "apply", "-f", "-");
+    ToolCall three = call("k8s_scale", "{\"kind\":\"deployment\",\"name\":\"sized\",\"replicas\":3}");
+
+    PreparedAction p = prepare(three);
+    assertThat(p.preview().impact()).extracting(ActionPreview.Field::value).contains("2 → 3", "none");
+    ToolResult r = approveAndRun(three, cfg, p);
+    assertThat(replicas("sized")).isEqualTo("3");
+    assertThat(r.structuredContent().path("generation").asLong()).isEqualTo(2);
+
+    // An autoscaler that targets it is the approver's to know of.
+    kubectlIn("""
+        apiVersion: autoscaling/v2
+        kind: HorizontalPodAutoscaler
+        metadata: {name: sized, namespace: app-dev}
+        spec:
+          scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: sized}
+          minReplicas: 2
+          maxReplicas: 6
+          metrics: [{type: Resource, resource: {name: cpu, target: {type: Utilization, averageUtilization: 80}}}]
+        """, "apply", "-f", "-");
+    ToolCall five = call("k8s_scale", "{\"kind\":\"deployment\",\"name\":\"sized\",\"replicas\":5}");
+    PreparedAction p5 = prepare(five);
+    assertThat(p5.preview().warnings()).contains("HorizontalPodAutoscaler sized keeps deployment/sized between 2 "
+        + "and 6 replicas: it will change the count back.");
+    // Scaled by someone else after approval: what was approved (3 → 5) isn't what would happen.
+    kubectl("scale", "deploy", "sized", "-n", "app-dev", "--replicas=4");
+    assertThatThrownBy(() -> approveAndRun(five, cfg, p5)).hasMessageContaining("has 4 replicas now, not the 3");
+    assertThat(replicas("sized")).isEqualTo("4");
+
+    // The preconditions the patch carries are the API server's to enforce on the scale subresource.
+    Run stale = kubectlRun(null, "patch", "deploy", "sized", "-n", "app-dev", "--subresource=scale", "--type=merge",
+        "-p", "{\"metadata\":{\"resourceVersion\":\"1\"},\"spec\":{\"replicas\":9}}");
+    assertThat(stale.exit()).isNotZero();
+    assertThat(stale.err()).contains("the object has been modified");
+    Run other = kubectlRun(null, "patch", "deploy", "sized", "-n", "app-dev", "--subresource=scale", "--type=merge",
+        "-p", "{\"metadata\":{\"uid\":\"00000000-0000-0000-0000-000000000000\"},\"spec\":{\"replicas\":9}}");
+    assertThat(other.exit()).isNotZero();
+    assertThat(other.err()).contains("Precondition failed: UID in precondition");
+    assertThat(replicas("sized")).isEqualTo("4");
+  }
+
+  @Test
+  void aDeletionIsCheckedByADryRunAndHeldToTheApprovedUid() throws Exception {
+    ConnectionConfig cfg = adminCfg("c-admin", Env.DEV, null);
+    kubectl("create", "configmap", "doomed", "-n", "app-dev", "--from-literal=k=old");
+    ToolCall delete = call("k8s_delete", "{\"kind\":\"cm\",\"name\":\"doomed\"}");
+
+    PreparedAction p = prepare(delete);
+    assertThat(p.outcome()).as(p.message()).isEqualTo(PreparedAction.Outcome.APPROVAL);
+    // The dry run deleted nothing.
+    assertThat(kubectl("get", "cm", "doomed", "-n", "app-dev", "-o", "jsonpath={.data.k}")).isEqualTo("old");
+    // Deleted and created again after approval: another object, which stays.
+    kubectl("delete", "cm", "doomed", "-n", "app-dev");
+    kubectl("create", "configmap", "doomed", "-n", "app-dev", "--from-literal=k=new");
+    assertThatThrownBy(() -> approveAndRun(delete, cfg, p)).hasMessageContaining("was replaced after approval");
+    assertThat(kubectl("get", "cm", "doomed", "-n", "app-dev", "-o", "jsonpath={.data.k}")).isEqualTo("new");
+
+    ToolResult r = approveAndRun(delete, cfg, prepare(delete));
+    assertThat(r.content().get(0).text()).isEqualTo("Deleted configmap/doomed in app-dev on dev-cluster.");
+    assertThat(kubectlRun(null, "get", "cm", "doomed", "-n", "app-dev").exit()).isNotZero();
+  }
+
+  @Test
+  void aSecretIsDeletedOnlyWhenNamedAndNoneOfItsValuesIsShown() throws Exception {
+    ConnectionConfig cfg = adminCfg("c-admin", Env.DEV, null);
+    kubectlIn("""
+        apiVersion: v1
+        kind: Secret
+        metadata: {name: spent, namespace: app-dev}
+        stringData: {password: cnry-delete-secret-4z}
+        """, "apply", "-f", "-");
+    ToolCall delete = call("k8s_delete", "{\"kind\":\"secret\",\"name\":\"spent\"}");
+
+    assertThat(connector.classify(delete, cfg, policy(Env.DEV, "{}")).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(connector.classify(delete, cfg, policy(Env.DEV, "{\"resources\":[\"secrets\"]}")).kind())
+        .isEqualTo(Classification.Kind.MUTATION);
+    PreparedAction p = prepare(delete);
+    ToolResult r = approveAndRun(delete, cfg, p);
+
+    String base64 = java.util.Base64.getEncoder().encodeToString("cnry-delete-secret-4z".getBytes());
+    String seen = p.preview().text() + p.preview().fields() + p.preview().impact() + p.preview().warnings()
+        + p.preparedState() + r.structuredContent() + r.content().get(0).text();
+    assertThat(seen).doesNotContain("cnry-delete-secret", base64);
+    assertThat(kubectlRun(null, "get", "secret", "spent", "-n", "app-dev").exit()).isNotZero();
+  }
+
+  @Test
+  void topSaysWhenTheClusterHasNoMetricsApi() {
+    assertThatThrownBy(() -> execute(call("k8s_top", "{}"), adminCfg("c-admin", Env.DEV, null), adminSecret()))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_ERROR);
+          assertThat(e.getMessage()).startsWith(TopTool.NO_METRICS + ": the cluster doesn't serve metrics.k8s.io "
+              + "(HTTP 404)");
+        });
+  }
+
+  /**
+   * There is no controller here: the ReplicaSets and ControllerRevisions the controllers would make are made by hand,
+   * owned by their workload, so the rollback's own strategic merge patch is what the API server applies.
+   */
+  @Test
+  void aRollbackPutsTheRevisionsTemplateBackThroughTheApiServer() throws Exception {
+    ConnectionConfig cfg = adminCfg("c-admin", Env.DEV, null);
+    kubectlIn("""
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: rolled
+          namespace: app-dev
+          annotations: {deployment.kubernetes.io/revision: "2"}
+        spec:
+          replicas: 1
+          selector: {matchLabels: {app: rolled}}
+          template:
+            metadata: {labels: {app: rolled}}
+            spec: {containers: [{name: app, image: "app:2"}]}
+        """, "apply", "-f", "-");
+    String uid = kubectl("get", "deploy", "rolled", "-n", "app-dev", "-o", "jsonpath={.metadata.uid}");
+    for (int rev = 1; rev <= 2; rev++) {
+      kubectlIn("""
+          apiVersion: apps/v1
+          kind: ReplicaSet
+          metadata:
+            name: rolled-%1$d
+            namespace: app-dev
+            labels: {app: rolled, pod-template-hash: "h%1$d"}
+            annotations: {deployment.kubernetes.io/revision: "%1$d"}
+            ownerReferences: [{apiVersion: apps/v1, kind: Deployment, name: rolled, uid: "%2$s", controller: true}]
+          spec:
+            replicas: 0
+            selector: {matchLabels: {app: rolled, pod-template-hash: "h%1$d"}}
+            template:
+              metadata: {labels: {app: rolled, pod-template-hash: "h%1$d"}}
+              spec: {containers: [{name: app, image: "app:%1$d"}]}
+          """.formatted(rev, uid), "apply", "-f", "-");
+    }
+
+    JsonNode history = execute(call("k8s_rollout_history", "{\"kind\":\"deployment\",\"name\":\"rolled\"}"), cfg,
+        adminSecret()).structuredContent();
+    assertThat(history.path("revisions")).extracting(n -> n.path("revision").asLong()).containsExactly(1L, 2L);
+    assertThat(history.path("current").asLong()).isEqualTo(2);
+    ToolCall undo = call("k8s_rollout_undo", "{\"kind\":\"deployment\",\"name\":\"rolled\"}");
+    PreparedAction p = prepare(undo);
+    assertThat(p.preview().text()).contains("-      - image: app:2\n+      - image: app:1\n");
+    assertThat(approveAndRun(undo, cfg, p).content().get(0).text()).startsWith("Rolled back deployment/rolled in "
+        + "app-dev on dev-cluster to revision 1");
+    assertThat(kubectl("get", "deploy", "rolled", "-n", "app-dev", "-o",
+        "jsonpath={.spec.template.spec.containers[0].image}")).isEqualTo("app:1");
+    assertThat(kubectl("get", "deploy", "rolled", "-n", "app-dev", "-o", "jsonpath={.spec.template.metadata.labels}"))
+        .doesNotContain("pod-template-hash");
+
+    kubectlIn("""
+        apiVersion: apps/v1
+        kind: StatefulSet
+        metadata: {name: stored, namespace: app-dev}
+        spec:
+          replicas: 1
+          serviceName: stored
+          selector: {matchLabels: {app: stored}}
+          template:
+            metadata: {labels: {app: stored}}
+            spec: {containers: [{name: app, image: "app:2"}]}
+        """, "apply", "-f", "-");
+    String sts = kubectl("get", "sts", "stored", "-n", "app-dev", "-o", "jsonpath={.metadata.uid}");
+    for (int rev = 1; rev <= 2; rev++) {
+      kubectlIn("""
+          apiVersion: apps/v1
+          kind: ControllerRevision
+          metadata:
+            name: stored-%1$d
+            namespace: app-dev
+            labels: {app: stored}
+            ownerReferences: [{apiVersion: apps/v1, kind: StatefulSet, name: stored, uid: "%2$s", controller: true}]
+          revision: %1$d
+          data:
+            spec:
+              template:
+                $patch: replace
+                metadata: {labels: {app: stored}}
+                spec: {containers: [{name: app, image: "app:%1$d"}]}
+          """.formatted(rev, sts), "apply", "-f", "-");
+    }
+    ToolCall back = call("k8s_rollout_undo", "{\"kind\":\"statefulset\",\"name\":\"stored\",\"toRevision\":1}");
+    approveAndRun(back, cfg, prepare(back));
+    assertThat(kubectl("get", "sts", "stored", "-n", "app-dev", "-o",
+        "jsonpath={.spec.template.spec.containers[0].image}")).isEqualTo("app:1");
+  }
+
   // ── lists, custom resources, pods ───────────────────────────────────────────────────────────────────────────
 
   @Test

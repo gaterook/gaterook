@@ -1,11 +1,13 @@
 package com.gaterook.connectors.redis;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.TestResult.Level;
+import com.gaterook.connector.api.ToolResult;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.util.ArrayList;
@@ -67,6 +69,13 @@ class Redis62IT {
         TestCtx.of())).structuredContent();
   }
 
+  /** A change as a person approved it, by the user that may write. */
+  private ToolResult change(ConnectionConfig c, String tool, String arguments) throws ConnectorException {
+    var call = Configs.call(tool, arguments);
+    return connector.execute(call, c, TestSecrets.password("rw-pass"),
+        TestCtx.of().approved(connector.describeAction(call, c).payload()));
+  }
+
   @Test
   void theServerIsSixTwo() {
     try (Jedis j = redis.admin()) {
@@ -85,11 +94,9 @@ class Redis62IT {
         "redis_sadd", "{\"key\":\"write62:set\",\"values\":[\"a\"]}",
         "redis_zadd", "{\"key\":\"write62:zset\",\"members\":[{\"score\":2.5,\"value\":\"a\"}]}");
     for (var entry : writes.entrySet()) {
-      assertThat(connector.execute(Configs.call(entry.getKey(), entry.getValue()), cfg,
-          TestSecrets.password("rw-pass"), TestCtx.of()).isError()).isFalse();
+      assertThat(change(cfg, entry.getKey(), entry.getValue()).isError()).isFalse();
     }
-    connector.execute(Configs.call("redis_set", "{\"key\":\"write62:str\",\"value\":\"b\",\"keepTtl\":true}"),
-        cfg, TestSecrets.password("rw-pass"), TestCtx.of());
+    change(cfg, "redis_set", "{\"key\":\"write62:str\",\"value\":\"b\",\"keepTtl\":true}");
     try (Jedis j = redis.admin()) {
       assertThat(j.get("write62:str")).isEqualTo("b");
       assertThat(j.pttl("write62:str")).isPositive();
@@ -98,6 +105,59 @@ class Redis62IT {
       assertThat(j.smembers("write62:set")).containsExactly("a");
       assertThat(j.zscore("write62:zset", "a")).isEqualTo(2.5);
     }
+  }
+
+  @Test
+  void theNewChangesWorkOnSixTwoAndPopsUseItsCountForm() throws Exception {
+    var cfg = Configs.local(redis).user("rw").build();
+    try (Jedis j = redis.admin()) {
+      j.del("six:l", "six:k", "six:h", "six:s", "six:z", "six:n", "six:x");
+      j.rpush("six:l", "a", "b", "c");
+      j.set("six:k", "v");
+      j.hset("six:h", Map.of("a", "1", "b", "2"));
+      j.sadd("six:s", "a", "b");
+      j.zadd("six:z", 1, "a");
+    }
+    assertThat(change(cfg, "redis_lpop", "{\"key\":\"six:l\",\"count\":2}").structuredContent().path("values")
+        .toString()).isEqualTo("[\"a\",\"b\"]");
+    assertThat(change(cfg, "redis_rpop", "{\"key\":\"six:l\",\"count\":5}").structuredContent().path("values")
+        .toString()).isEqualTo("[\"c\"]");
+    assertThat(change(cfg, "redis_expire", "{\"key\":\"six:k\",\"ttlMs\":60000}").structuredContent()
+        .path("applied").asBoolean()).isTrue();
+    assertThat(change(cfg, "redis_expire", "{\"key\":\"six:k\",\"persist\":true}").structuredContent()
+        .path("applied").asBoolean()).isTrue();
+    assertThat(change(cfg, "redis_hdel", "{\"key\":\"six:h\",\"fields\":[\"a\"]}").structuredContent()
+        .path("removed").asLong()).isEqualTo(1);
+    assertThat(change(cfg, "redis_srem", "{\"key\":\"six:s\",\"values\":[\"a\"]}").structuredContent()
+        .path("removed").asLong()).isEqualTo(1);
+    assertThat(change(cfg, "redis_zrem", "{\"key\":\"six:z\",\"values\":[\"a\"]}").structuredContent()
+        .path("removed").asLong()).isEqualTo(1);
+    assertThat(change(cfg, "redis_incrby", "{\"key\":\"six:n\",\"by\":3}").structuredContent().path("value")
+        .asLong()).isEqualTo(3);
+    assertThat(change(cfg, "redis_publish", "{\"channel\":\"six:c\",\"message\":\"m\"}").structuredContent()
+        .path("receivers").asLong()).isZero();
+    assertThat(change(cfg, "redis_xadd", "{\"key\":\"six:x\",\"maxLen\":1,\"fields\":{\"a\":\"1\"}}")
+        .structuredContent().path("id").asString()).matches("[0-9]+-[0-9]+");
+    assertThat(change(cfg, "redis_del", "{\"keys\":[\"six:k\",\"six:h\",\"six:none\"]}").structuredContent()
+        .path("deleted").asLong()).isEqualTo(2);
+    try (Jedis j = redis.admin()) {
+      assertThat(j.exists("six:l", "six:k", "six:h")).isZero();
+      assertThat(j.smembers("six:s")).containsExactly("b");
+      assertThat(j.xlen("six:x")).isEqualTo(1);
+    }
+  }
+
+  @Test
+  void infoReadsSixTwoForAnAdministratorOnly() throws Exception {
+    JsonNode s = OutputSchema.info(connector.execute(Configs.call("redis_info", "{\"sections\":[\"server\","
+        + "\"keyspace\"]}"), Configs.local(redis).build(), TestSecrets.password(LocalRedis.DEFAULT_PASSWORD),
+        TestCtx.of())).structuredContent();
+    assertThat(s.at("/sections/server/redis_version").asString()).isEqualTo("6.2.11");
+    assertThat(s.at("/sections/keyspace").propertyNames()).containsExactly("db0");
+    // INFO is @dangerous on 6.2 too: the user that may write still may not read it.
+    assertThatThrownBy(() -> connector.execute(Configs.call("redis_info", "{}"), Configs.local(redis).user("rw")
+        .build(), TestSecrets.password("rw-pass"), TestCtx.of()))
+        .hasMessageStartingWith("The user rw may not run INFO on 127.0.0.1:" + redis.port + ".");
   }
 
   @Test

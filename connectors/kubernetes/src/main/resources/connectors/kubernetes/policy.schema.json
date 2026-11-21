@@ -15,8 +15,12 @@
           "list",
           "describe",
           "logs",
+          "top",
           "rollout-restart",
-          "apply"
+          "rollout-undo",
+          "scale",
+          "apply",
+          "delete"
         ]
       },
       "default": [
@@ -24,8 +28,12 @@
         "list",
         "describe",
         "logs",
+        "top",
         "rollout-restart",
-        "apply"
+        "rollout-undo",
+        "scale",
+        "apply",
+        "delete"
       ],
       "x-stricter": "intersect",
       "x-empty": "all"

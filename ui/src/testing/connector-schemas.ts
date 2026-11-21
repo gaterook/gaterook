@@ -14652,7 +14652,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
     "x-card": {
-      "description": "Pods, logs and events; rollouts and apply with approval."
+      "description": "Pods, logs, events, usage and rollout history; rollouts, scaling, apply and delete with approval."
     },
     "additionalProperties": false,
     "required": [

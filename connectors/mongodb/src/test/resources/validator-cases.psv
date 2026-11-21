@@ -142,3 +142,35 @@ mongo_find | {"collection":"orders","limit":1001} | - | bad-argument
 mongo_find | {"collection":"orders","skip":-1} | - | bad-argument
 mongo_aggregate | {"collection":"orders","pipeline":[]} | - | bad-argument
 mongo_aggregate | {"collection":"orders","pipeline":{"$match":{}}} | - | bad-argument
+# ── mongo_count and mongo_explain: the checks of the find or aggregation they count or explain ──────────────────
+mongo_count | {"collection":"orders","filter":{"status":"paid"}} | - | READ
+mongo_count | {"collection":"orders","estimate":true} | - | READ
+mongo_count | {"collection":"orders","filter":{"$where":"1"}} | - | server-js
+mongo_count | {"collection":"orders","filter":{"a":{"$_internalX":1}}} | - | internal-operator
+mongo_count | {"database":"local","collection":"oplog.rs","estimate":true} | - | namespace-not-allowed
+mongo_count | {"collection":"customers"} | orders.orders | namespace-not-allowed
+mongo_count | {"collection":"orders","estimate":true,"filter":{"a":1}} | - | bad-argument
+mongo_explain | {"collection":"orders","filter":{"status":"paid"},"sort":{"_id":-1}} | - | READ
+mongo_explain | {"collection":"orders","pipeline":[{"$match":{}},{"$group":{"_id":"$status"}}],"verbosity":"executionStats"} | - | READ
+mongo_explain | {"collection":"orders","pipeline":[{"$merge":{"into":"stolen"}}]} | - | write-stage
+mongo_explain | {"collection":"orders","pipeline":[{"$facet":{"a":[{"$out":"stolen"}]}}],"verbosity":"executionStats"} | - | write-stage
+mongo_explain | {"collection":"orders","filter":{"$expr":{"$function":{"body":"f","args":[],"lang":"js"}}}} | - | server-js
+mongo_explain | {"collection":"orders","pipeline":[{"$changeStream":{}}]} | - | stage-not-allowed
+mongo_explain | {"collection":"orders","pipeline":[{"$lookup":{"from":"system.users","localField":"a","foreignField":"b","as":"c"}}]} | - | namespace-not-allowed
+mongo_explain | {"collection":"orders","pipeline":[{"$unionWith":{"coll":"archive","pipeline":[{"$lookup":{"from":"secrets","localField":"a","foreignField":"b","as":"s"}}]}}]} | orders.orders,orders.archive | namespace-not-allowed
+mongo_explain | {"database":"admin","collection":"system.users"} | - | namespace-not-allowed
+mongo_explain | {"collection":"orders","verbosity":"allPlansExecution"} | - | bad-argument
+mongo_explain | {"collection":"orders","pipeline":[{"$match":{}}],"filter":{"a":1}} | - | bad-argument
+# ── system collections: an allowlist entry opens one to reads, never to a change ─────────────────────────────────
+mongo_find | {"collection":"system.js"} | orders.system.js | READ
+mongo_count | {"collection":"system.views"} | orders.system.views | READ
+mongo_explain | {"collection":"system.views","filter":{}} | orders.system.views | READ
+mongo_update | {"collection":"system.js","filter":{},"update":{"$set":{"value":1}}} | orders.system.js | system-collection
+mongo_update_many | {"collection":"system.views","filter":{},"update":{"$set":{"pipeline":[]}}} | orders.system.views | system-collection
+mongo_insert | {"collection":"system.js","documents":[{"_id":"f","value":"function () { return 1; }"}]} | orders.system.js | system-collection
+mongo_delete | {"collection":"system.js","filter":{"_id":"f"}} | orders.system.js | system-collection
+mongo_delete_many | {"collection":"system.views","filter":{}} | orders.system.views | system-collection
+mongo_create_index | {"collection":"system.js","keys":{"value":1}} | orders.system.js | system-collection
+mongo_drop_index | {"collection":"system.views","name":"x_1"} | orders.system.views | system-collection
+mongo_drop_collection | {"collection":"system.js"} | orders.* | system-collection
+mongo_update | {"database":"admin","collection":"system.users","filter":{},"update":{"$set":{"roles":[]}}} | admin.* | system-collection

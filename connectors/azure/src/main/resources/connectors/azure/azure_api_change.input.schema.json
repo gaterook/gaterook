@@ -52,6 +52,11 @@
         "array"
       ],
       "description": "JSON body of POST, PUT or PATCH. PUT replaces the whole resource."
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Why you need this change. Shown to the approver as unverified."
     }
   }
 }

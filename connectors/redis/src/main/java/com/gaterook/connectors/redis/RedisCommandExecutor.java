@@ -28,8 +28,12 @@ import redis.clients.jedis.executors.CommandExecutor;
  */
 final class RedisCommandExecutor implements CommandExecutor {
 
-  /** Writes have a separate allowlist; read tools and connection probes cannot use it. */
-  enum Mode { READS, WRITES, PROBE }
+  /**
+   * Each mode has an allowlist of its own: reads of keys, bounded writes, the server's state ({@code redis_info}:
+   * {@code INFO} of a listed section and {@code DBSIZE}) and the probes of Test connection. A read tool can't send a
+   * write, and neither can send what another mode allows.
+   */
+  enum Mode { READS, WRITES, STATE, PROBE }
 
   /** A command the gateway never sends. Indicates a bug in the connector: no agent input names a command. */
   static final class RefusedCommandException extends JedisException {
@@ -118,7 +122,7 @@ final class RedisCommandExecutor implements CommandExecutor {
     List<String> a = words(args);
     String name = a.getFirst().toUpperCase(Locale.ROOT);
     int n = a.size();
-    boolean ok = mode == Mode.WRITES ? writeShape(a, name) : switch (name) {
+    boolean ok = mode == Mode.WRITES ? writeShape(a, name) : mode == Mode.STATE ? stateShape(a, name) : switch (name) {
       case "PING", "DBSIZE" -> n == 1;
       case "HELLO" -> n == 2 && (a.get(1).equals("2") || a.get(1).equals("3"));
       case "CLIENT" -> n == 3 && is(a.get(1), "NO-TOUCH") && (is(a.get(2), "ON") || is(a.get(2), "OFF"));
@@ -147,6 +151,15 @@ final class RedisCommandExecutor implements CommandExecutor {
     }
   }
 
+  /** {@code redis_info}: {@code INFO} of one section it reads, and {@code DBSIZE}; nothing that names a key. */
+  private static boolean stateShape(List<String> a, String name) {
+    return switch (name) {
+      case "DBSIZE" -> a.size() == 1;
+      case "INFO" -> a.size() == 2 && RedisInfo.SECTIONS.contains(a.get(1));
+      default -> false;
+    };
+  }
+
   private static boolean writeShape(List<String> a, String name) {
     int n = a.size();
     return switch (name) {
@@ -161,18 +174,22 @@ final class RedisCommandExecutor implements CommandExecutor {
         if (i < n && is(a.get(i), "KEEPTTL")) {
           i++;
         } else if (i + 1 < n && is(a.get(i), "PX")) {
-          try {
-            long ttl = Long.parseLong(a.get(i + 1));
-            if (ttl < 1 || ttl > 2_147_483_647_000L) {
-              yield false;
-            }
-          } catch (NumberFormatException e) {
+          if (!whole(a.get(i + 1), 1, RedisWrite.MAX_TTL_MS)) {
             yield false;
           }
           i += 2;
         }
         yield i == n;
       }
+      case "DEL" -> n >= 2 && n <= 1 + RedisWrite.MAX_ITEMS;
+      case "PEXPIRE" -> n == 3 && whole(a.get(2), 1, RedisWrite.MAX_TTL_MS);
+      case "PERSIST" -> n == 2;
+      case "HDEL", "SREM", "ZREM" -> n >= 3 && n <= 2 + RedisWrite.MAX_ITEMS;
+      // The count form only (Redis 6.2+): its reply is an array whatever the count.
+      case "LPOP", "RPOP" -> n == 3 && whole(a.get(2), 1, RedisWrite.MAX_POP);
+      case "INCRBY" -> n == 3 && whole(a.get(2), Long.MIN_VALUE, Long.MAX_VALUE);
+      case "PUBLISH" -> n == 3;
+      case "XADD" -> xaddShape(a);
       case "HSET" -> n >= 4 && n <= 2 + 2 * RedisWrite.MAX_ITEMS && n % 2 == 0;
       case "ZADD" -> {
         if (n < 4 || n > 2 + 2 * RedisWrite.MAX_ITEMS || n % 2 != 0) {
@@ -192,6 +209,36 @@ final class RedisCommandExecutor implements CommandExecutor {
       case "LPUSH", "RPUSH", "SADD" -> n >= 3 && n <= 2 + RedisWrite.MAX_ITEMS;
       default -> false;
     };
+  }
+
+  /**
+   * {@code XADD key [MAXLEN ~ n] id field value [field value …]}: an approximate trim only, an id of {@code *} or
+   * {@code <ms>-<seq>}, 1 to 1,000 fields. The id is never an option word, so the shape can't be read two ways.
+   */
+  private static boolean xaddShape(List<String> a) {
+    int n = a.size();
+    int i = 2;
+    if (n > 4 && is(a.get(i), "MAXLEN")) {
+      if (!a.get(i + 1).equals("~") || !whole(a.get(i + 2), 1, Long.MAX_VALUE)) {
+        return false;
+      }
+      i += 3;
+    }
+    if (i >= n || !RedisWrite.streamId(a.get(i))) {
+      return false;
+    }
+    int rest = n - i - 1;
+    return rest >= 2 && rest % 2 == 0 && rest <= 2 * RedisWrite.MAX_ITEMS;
+  }
+
+  /** A whole number from {@code min} to {@code max}, written as {@link Long#toString} writes it. */
+  private static boolean whole(String word, long min, long max) {
+    try {
+      long v = Long.parseLong(word);
+      return v >= min && v <= max && word.equals(Long.toString(v));
+    } catch (NumberFormatException e) {
+      return false;
+    }
   }
 
   /** {@code [option value]…} from {@code from} on, each option once, from {@code allowed}. */

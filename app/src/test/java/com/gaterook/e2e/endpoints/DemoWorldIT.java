@@ -171,11 +171,11 @@ class DemoWorldIT {
 
   @Test
   @Order(1)
-  void devHasThirtyTwoToolsWithTheCurrentDefaults() {
+  void devHasEveryToolOfItsConnectionsWithTheCurrentDefaults() {
     EndpointService.Summary dev = endpoints.get("dev");
     assertThat(dev.url()).endsWith("/mcp/dev");
     assertThat(dev.connections()).isEqualTo(8);
-    assertThat(dev.tools()).as("17 read only · 14 approval · 1 off").isEqualTo(new EndpointService.ToolCounts(17, 14,
+    assertThat(dev.tools()).as("22 read only · 33 approval · 1 off").isEqualTo(new EndpointService.ToolCounts(22, 33,
         1));
     assertThat(dev.tokensActive()).isEqualTo(2);
     Map<String, Mode> modes = snapshots.bySlug("dev").orElseThrow().pairs().stream()
@@ -187,15 +187,30 @@ class DemoWorldIT {
             Mode.READ_ONLY),
         Map.entry("orders-mongo mongo_update", Mode.APPROVAL),
         Map.entry("orders-mongo mongo_update_many", Mode.APPROVAL),
+        Map.entry("orders-mongo mongo_count", Mode.READ_ONLY), Map.entry("orders-mongo mongo_explain", Mode.READ_ONLY),
+        Map.entry("orders-mongo mongo_insert", Mode.APPROVAL), Map.entry("orders-mongo mongo_delete", Mode.APPROVAL),
+        Map.entry("orders-mongo mongo_delete_many", Mode.APPROVAL),
+        Map.entry("orders-mongo mongo_create_index", Mode.APPROVAL),
+        Map.entry("orders-mongo mongo_drop_index", Mode.APPROVAL),
+        Map.entry("orders-mongo mongo_drop_collection", Mode.APPROVAL),
         Map.entry("cache-redis redis_get", Mode.READ_ONLY), Map.entry("cache-redis redis_scan", Mode.READ_ONLY),
+        Map.entry("cache-redis redis_info", Mode.READ_ONLY),
         Map.entry("cache-redis redis_set", Mode.APPROVAL), Map.entry("cache-redis redis_hset", Mode.APPROVAL),
         Map.entry("cache-redis redis_lpush", Mode.APPROVAL), Map.entry("cache-redis redis_rpush", Mode.APPROVAL),
         Map.entry("cache-redis redis_sadd", Mode.APPROVAL), Map.entry("cache-redis redis_zadd", Mode.APPROVAL),
+        Map.entry("cache-redis redis_del", Mode.APPROVAL), Map.entry("cache-redis redis_expire", Mode.APPROVAL),
+        Map.entry("cache-redis redis_hdel", Mode.APPROVAL), Map.entry("cache-redis redis_srem", Mode.APPROVAL),
+        Map.entry("cache-redis redis_zrem", Mode.APPROVAL), Map.entry("cache-redis redis_lpop", Mode.APPROVAL),
+        Map.entry("cache-redis redis_rpop", Mode.APPROVAL), Map.entry("cache-redis redis_incrby", Mode.APPROVAL),
+        Map.entry("cache-redis redis_publish", Mode.APPROVAL), Map.entry("cache-redis redis_xadd", Mode.APPROVAL),
         Map.entry("dev-vm ssh_run", Mode.READ_ONLY), Map.entry("dev-vm ssh_exec", Mode.APPROVAL),
         Map.entry("app-logs logs_search", Mode.READ_ONLY), Map.entry("app-logs logs_tail", Mode.READ_ONLY),
         Map.entry("dev-cluster k8s_get", Mode.READ_ONLY), Map.entry("dev-cluster k8s_logs", Mode.READ_ONLY),
         Map.entry("dev-cluster k8s_rollout_restart", Mode.APPROVAL),
         Map.entry("dev-cluster k8s_apply", Mode.APPROVAL),
+        Map.entry("dev-cluster k8s_top", Mode.READ_ONLY), Map.entry("dev-cluster k8s_rollout_history", Mode.READ_ONLY),
+        Map.entry("dev-cluster k8s_rollout_undo", Mode.APPROVAL), Map.entry("dev-cluster k8s_scale", Mode.APPROVAL),
+        Map.entry("dev-cluster k8s_delete", Mode.APPROVAL),
         Map.entry("aws-stage aws_describe", Mode.READ_ONLY), Map.entry("aws-stage aws_metrics", Mode.READ_ONLY),
         Map.entry("aws-stage aws_api_read", Mode.READ_ONLY), Map.entry("aws-stage aws_api_change", Mode.APPROVAL),
         Map.entry("billing-api http_get", Mode.OFF), Map.entry("billing-api http_request", Mode.APPROVAL)));
@@ -393,7 +408,7 @@ class DemoWorldIT {
     EndpointService.Summary dev = endpoints.get("dev");
     assertThat(dev.connections()).isEqualTo(7);
     assertThat(dev.tools()).as("dev-db's 3 read only and 1 approval are gone").isEqualTo(
-        new EndpointService.ToolCounts(14, 13, 1));
+        new EndpointService.ToolCounts(19, 32, 1));
     assertThat(endpoints.get("sql-mix").connections()).isEqualTo(1);
   }
 

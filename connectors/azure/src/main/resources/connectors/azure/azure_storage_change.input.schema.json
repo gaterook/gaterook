@@ -60,6 +60,11 @@
       "type": "boolean",
       "default": false,
       "description": "delete_blob: delete the blob's snapshots with it (needed when it has some)"
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Why you need this change. Shown to the approver as unverified."
     }
   }
 }

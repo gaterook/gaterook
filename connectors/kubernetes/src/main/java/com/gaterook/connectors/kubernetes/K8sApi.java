@@ -17,6 +17,7 @@ import java.net.http.HttpTimeoutException;
 import java.nio.channels.UnresolvedAddressException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,15 +35,17 @@ import tools.jackson.databind.json.JsonMapper;
  * interceptors), with every answer read as a JSON tree: no model class of Fabric8 is (de)serialized, so nothing here
  * needs reflection metadata in the native image.
  *
- * <p>Each request gets the time that is left of the call (and at most the connection's request timeout); no request
- * is retried by the client (report 08 §1: ten silent retries turned a 50 ms validation error into 19 s). Before each
- * one the API server's address is judged ({@link K8sAddresses}).
+ * <p>Each request gets the time that is left of the call (and at most the connection's request timeout; a read with a
+ * budget less); no request is retried by the client (report 08 §1: ten silent retries turned a 50 ms validation error
+ * into 19 s). Before each one the API server's address is judged ({@link K8sAddresses}).
  */
 final class K8sApi {
 
   static final JsonMapper JSON = JsonMapper.builder().build();
 
   static final String ACCEPT_JSON = "application/json";
+  /** An object's metadata only: what {@code k8s_delete} reads a Secret as, so its data isn't fetched. */
+  static final String ACCEPT_METADATA = "application/json;as=PartialObjectMetadata;v=v1;g=meta.k8s.io";
   /** Server-side printing: the columns of {@code kubectl get} for any kind, with the objects' metadata. */
   static final String ACCEPT_TABLE = "application/json;as=Table;v=v1;g=meta.k8s.io,"
       + "application/json;as=Table;v=v1beta1;g=meta.k8s.io,application/json";
@@ -51,6 +54,8 @@ final class K8sApi {
       + "application/json";
   static final String APPLY_PATCH = "application/apply-patch+yaml";
   static final String MERGE_PATCH = "application/merge-patch+json";
+  /** What {@code kubectl rollout undo} sends: {@code "$patch": "replace"} swaps a pod template whole. */
+  static final String STRATEGIC_MERGE_PATCH = "application/strategic-merge-patch+json";
 
   /** Answers larger than this are refused, not parsed: a list that big needs a selector or a limit. */
   static final int MAX_BODY = 16 << 20;
@@ -131,6 +136,18 @@ final class K8sApi {
     return send("GET", path, query, accept, null, null, ctx);
   }
 
+  /**
+   * A read that may take at most {@code budget} of what is left of the call: what an answer or an approval shows
+   * beside its own subject (an autoscaler, a claim's volume, requests and limits) never costs the call its deadline.
+   * Running out is a {@link ConnectorException} of kind TIMEOUT, for the caller to leave the extra out.
+   */
+  JsonNode get(String path, Query query, String accept, ExecContext ctx, Duration budget)
+      throws StatusException, ConnectorException {
+    Instant until = ctx.clock().instant().plus(budget);
+    return send("GET", path, query, accept, null, null, ctx, until.isBefore(ctx.deadline()) ? until
+        : ctx.deadline());
+  }
+
   JsonNode post(String path, JsonNode body, ExecContext ctx) throws StatusException, ConnectorException {
     return send("POST", path, query(), ACCEPT_JSON, ACCEPT_JSON, JSON.writeValueAsString(body), ctx);
   }
@@ -141,14 +158,28 @@ final class K8sApi {
   }
 
   /**
+   * {@code body}: the {@code DeleteOptions}, preconditions and a dry run included. With a body the API server reads the
+   * options from it alone: a query parameter such as {@code dryRun} would be ignored.
+   */
+  JsonNode delete(String path, Query query, String body, ExecContext ctx) throws StatusException, ConnectorException {
+    return send("DELETE", path, query, ACCEPT_JSON, ACCEPT_JSON, body, ctx);
+  }
+
+  /**
    * One request and its JSON answer. Errors: the API server's own ({@link StatusException}), or a
    * {@link ConnectorException} when it couldn't be reached or didn't answer in time.
    */
   JsonNode send(String method, String path, Query query, String accept, String contentType, String body,
       ExecContext ctx) throws StatusException, ConnectorException {
-    HttpResponse<InputStream> r = exchange(method, path, query, accept, contentType, body, ctx, false);
+    return send(method, path, query, accept, contentType, body, ctx, ctx.deadline());
+  }
+
+  /** @param until when the request must be done: the call's deadline, or earlier for a read with a budget */
+  private JsonNode send(String method, String path, Query query, String accept, String contentType, String body,
+      ExecContext ctx, Instant until) throws StatusException, ConnectorException {
+    HttpResponse<InputStream> r = exchange(method, path, query, accept, contentType, body, ctx, until, false);
     // The request timeout ends with the headers; a server that stalls in the body is cut off at the deadline.
-    Thread watchdog = closeAt(r.body(), ctx.remaining());
+    Thread watchdog = closeAt(r.body(), left(ctx, until));
     try (InputStream in = r.body()) {
       byte[] bytes = readUpTo(in, MAX_BODY, path);
       if (r.code() >= 400) {
@@ -164,10 +195,15 @@ final class K8sApi {
             + "JSON.", null);
       }
     } catch (IOException e) {
-      throw ctx.remaining().isZero() ? timedOut(method) : failure(e, method);
+      throw left(ctx, until).isZero() ? timedOut(method) : failure(e, method);
     } finally {
       watchdog.interrupt();
     }
+  }
+
+  private static Duration left(ExecContext ctx, Instant until) {
+    Duration d = Duration.between(ctx.clock().instant(), until);
+    return d.isNegative() ? Duration.ZERO : d;
   }
 
   /** Closes {@code in} after {@code after} unless interrupted first: a blocked read then ends with an IOException. */
@@ -184,7 +220,7 @@ final class K8sApi {
 
   /** A streamed answer (pod logs); the caller closes it. An error answer is read and thrown. */
   InputStream stream(String path, Query query, ExecContext ctx) throws StatusException, ConnectorException {
-    HttpResponse<InputStream> r = exchange("GET", path, query, "*/*", null, null, ctx, true);
+    HttpResponse<InputStream> r = exchange("GET", path, query, "*/*", null, null, ctx, ctx.deadline(), true);
     if (r.code() >= 400) {
       try (InputStream in = r.body()) {
         throw status(r.code(), readUpTo(in, 64 * 1024, path));
@@ -196,10 +232,10 @@ final class K8sApi {
   }
 
   private HttpResponse<InputStream> exchange(String method, String path, Query query, String accept,
-      String contentType, String body, ExecContext ctx, boolean streaming) throws ConnectorException {
+      String contentType, String body, ExecContext ctx, Instant until, boolean streaming) throws ConnectorException {
     K8sAddresses addresses = K8sAddresses.of(ctx);
     for (int attempt = 0; ; attempt++) {
-      Duration timeout = timeout(ctx);
+      Duration timeout = timeout(ctx, until);
       // Before the credential command runs and the token leaves: a refused address gets neither.
       addresses.check(server, viaProxy);
       String bearer = token;
@@ -254,8 +290,8 @@ final class K8sApi {
     }
   }
 
-  private Duration timeout(ExecContext ctx) throws ConnectorException {
-    Duration left = ctx.remaining();
+  private Duration timeout(ExecContext ctx, Instant until) throws ConnectorException {
+    Duration left = left(ctx, until);
     if (left.toMillis() < 50) {
       throw ConnectorException.timeout("No time was left for the API server.");
     }

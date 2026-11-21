@@ -49,7 +49,8 @@ class RedisConnectorTest {
     assertThat(m.name()).isEqualTo("Redis");
     assertThat(m.group()).isEqualTo("Databases");
     assertThat(m.icon()).isEqualTo("layers");
-    assertThat(m.description()).isEqualTo("Read and write values, and scan keys by pattern. Writes require approval by default.");
+    assertThat(m.description()).isEqualTo("Read, write and delete values, scan keys by pattern, publish messages and "
+        + "read server info. Changes require approval by default.");
     assertThat(m.configSchema().path("type").asString()).isEqualTo("object");
     assertThat(m.policySchema()).isNull();
   }
@@ -58,9 +59,11 @@ class RedisConnectorTest {
   void publishesTheToolsOfTheKit() {
     List<ToolDefinition> tools = connector.manifest().tools();
 
-    assertThat(tools).extracting(ToolDefinition::name).containsExactly("redis_get", "redis_scan", "redis_set",
-        "redis_hset", "redis_lpush", "redis_rpush", "redis_sadd", "redis_zadd");
-    for (ToolDefinition t : tools.subList(0, 2)) {
+    assertThat(tools).extracting(ToolDefinition::name).containsExactly("redis_get", "redis_scan", "redis_info",
+        "redis_set", "redis_hset", "redis_lpush", "redis_rpush", "redis_sadd", "redis_zadd", "redis_del",
+        "redis_expire", "redis_hdel", "redis_srem", "redis_zrem", "redis_lpop", "redis_rpop", "redis_incrby",
+        "redis_publish", "redis_xadd");
+    for (ToolDefinition t : tools.subList(0, 3)) {
       assertThat(t.nature()).as(t.name()).isEqualTo(Nature.READ);
       assertThat(t.defaultMode()).isEqualTo(Mode.READ_ONLY);
       assertThat(t.prodDefaultMode()).isEqualTo(Mode.READ_ONLY);
@@ -69,7 +72,14 @@ class RedisConnectorTest {
       assertThat(t.annotations().destructiveHint()).isFalse();
       assertThat(t.inputSchema().at("/properties/connection").toString()).isEqualTo("{\"type\":\"string\"}");
       assertThat(t.inputSchema().at("/required").toString()).contains("\"connection\"");
+      assertThat(t.inputSchema().path("additionalProperties").asBoolean(true)).isFalse();
       assertThat(t.readOnlyModeAllowed()).isTrue();
+      assertThat(t.title()).isNotEqualTo(t.name());
+    }
+    for (ToolDefinition t : tools) {
+      assertThat(t.name()).matches("^[a-z][a-z0-9_]{0,63}$").startsWith("redis_");
+      assertThat(t.defaultMode()).as(t.name()).isNotIn(Mode.OFF, Mode.BYPASS);
+      assertThat(t.prodDefaultMode()).as(t.name()).isNotIn(Mode.OFF, Mode.BYPASS);
     }
   }
 
@@ -82,6 +92,33 @@ class RedisConnectorTest {
     assertThat(tools.get(0).description()).endsWith("Max 100 elements per call.");
     assertThat(tools.get(1).description()).endsWith("Max 100 keys per call.");
     assertThat(tools.get(0).inputSchema()).isEqualTo(connector.manifest().tools().get(0).inputSchema());
+    Map<String, String> byName = new java.util.HashMap<>();
+    tools.forEach(t -> byName.put(t.name(), t.description()));
+    assertThat(byName.get("redis_del")).endsWith("Requires approval by default. Max 100 keys per call.");
+    assertThat(byName.get("redis_hdel")).endsWith("Max 100 fields per call.");
+    assertThat(byName.get("redis_srem")).endsWith("Max 100 members per call.");
+    assertThat(byName.get("redis_zrem")).endsWith("Max 100 members per call.");
+    assertThat(byName.get("redis_lpop")).endsWith("Max 100 values per call.");
+    assertThat(byName.get("redis_info")).isEqualTo(RedisTools.INFO_DESCRIPTION);
+    assertThat(byName.get("redis_set")).endsWith("Requires approval by default.");
+    // A pop takes at most 100 whatever the row limit; a smaller row limit is named.
+    com.gaterook.connector.api.Limits ten = new com.gaterook.connector.api.Limits(10, 200, 256 * 1024, 64 * 1024,
+        256 * 1024, 64 * 1024, 8 * 1024, java.time.Duration.ofSeconds(3), java.time.Duration.ofSeconds(30),
+        java.time.Duration.ofSeconds(5), null);
+    EndpointView dev = new EndpointView("dev", Env.DEV, List.of(c), Map.of(c.id(), TestCtx.dev()), List.of());
+    assertThat(connector.tools(dev).stream().filter(t -> t.name().equals("redis_rpop")).findFirst().orElseThrow()
+        .description()).endsWith("Max 100 values per call.");
+    EndpointView strict = new EndpointView("strict", Env.PROD, List.of(c), Map.of(c.id(), ten), List.of());
+    assertThat(connector.tools(strict).stream().filter(t -> t.name().equals("redis_rpop")).findFirst().orElseThrow()
+        .description()).endsWith("Max 10 values per call.");
+    for (ToolDefinition t : connector.tools(strict)) {
+      ToolDefinition published = connector.manifest().tools().stream().filter(m -> m.name().equals(t.name()))
+          .findFirst().orElseThrow();
+      assertThat(t.nature()).isEqualTo(published.nature());
+      assertThat(t.defaultMode()).isEqualTo(published.defaultMode());
+      assertThat(t.annotations()).isEqualTo(published.annotations());
+      assertThat(t.outputSchema()).isEqualTo(published.outputSchema());
+    }
   }
 
   @ParameterizedTest(name = "{0} {1} → {2}")
@@ -102,6 +139,27 @@ class RedisConnectorTest {
       redis_scan | {"cursor":"rgc.eyJ4"}                           | DENY | dev.redis.bad-cursor
       redis_set  | {"key":"x","value":"y"}                         | MUTATION |
       redis_eval | {"key":"x","value":"y"}                         | DENY | dev.redis.unknown-tool
+      redis_info | {}                                              | READ |
+      redis_info | {"sections":["memory","stats"]}                 | READ |
+      redis_info | {"sections":["clients","clients"]}              | DENY | dev.redis.bad-argument
+      redis_info | {"sections":["commandstats"]}                   | DENY | dev.redis.bad-argument
+      redis_info | {"sections":[]}                                 | DENY | dev.redis.bad-argument
+      redis_info | {"sections":"server"}                           | DENY | dev.redis.bad-argument
+      redis_info | {"database":1}                                  | DENY | dev.redis.database-not-allowed
+      redis_del  | {"keys":["cache:1","x"]}                        | MUTATION |
+      redis_del  | {"keys":["cache:1","session:1"]}                | DENY | dev.redis.key-not-allowed
+      redis_expire | {"key":"x","persist":true}                    | MUTATION |
+      redis_hdel | {"key":"x","fields":["a"]}                      | MUTATION |
+      redis_srem | {"key":"x","values":["a"]}                      | MUTATION |
+      redis_zrem | {"key":"x","values":["a"]}                      | MUTATION |
+      redis_lpop | {"key":"x"}                                     | MUTATION |
+      redis_rpop | {"key":"api:token:1"}                           | DENY | dev.redis.key-not-allowed
+      redis_incrby | {"key":"x","by":1}                            | MUTATION |
+      redis_publish | {"channel":"x","message":"m"}                | MUTATION |
+      redis_publish | {"channel":"session:x","message":"m"}        | DENY | dev.redis.key-not-allowed
+      redis_xadd | {"key":"x","fields":{"a":"b"}}                  | MUTATION |
+      redis_unlink | {"keys":["x"]}                                | DENY | dev.redis.unknown-tool
+      redis_flushdb | {}                                           | DENY | dev.redis.unknown-tool
       """)
   void classifiesWithoutIo(String tool, String arguments, Classification.Kind kind, String rule) {
     Classification c = connector.classify(Configs.call(tool, arguments), cfg(), Configs.policy(Env.DEV));
@@ -160,7 +218,9 @@ class RedisConnectorTest {
   @Test
   void readToolArgumentsNeverMakeAMutation() {
     Random random = new Random(7);
-    String[] words = {"key", "pattern", "cursor", "limit", "count", "type", "encoding", "details", "command", "value"};
+    String[] words = {"key", "pattern", "cursor", "limit", "count", "type", "encoding", "details", "command", "value",
+        "sections", "keys", "channel", "message", "by"};
+    String[] reads = {"redis_get", "redis_scan", "redis_info"};
     for (int i = 0; i < 2_000; i++) {
       ObjectNode a = TestCtx.JSON.createObjectNode();
       for (int j = 0; j < random.nextInt(5); j++) {
@@ -172,7 +232,7 @@ class RedisConnectorTest {
           default -> a.put(w, "rgc." + Long.toHexString(random.nextLong()));
         }
       }
-      String tool = random.nextBoolean() ? "redis_get" : "redis_scan";
+      String tool = reads[random.nextInt(reads.length)];
       Classification c = connector.classify(new ToolCall("tc", tool, "cache-redis", a, null), cfg(),
           Configs.policy(random.nextBoolean() ? Env.DEV : Env.PROD));
       assertThat(c.kind()).as(a.toString()).isNotEqualTo(Classification.Kind.MUTATION);
@@ -208,6 +268,18 @@ class RedisConnectorTest {
     assertThat(scan.payload().toString())
         .isEqualTo("{\"tool\":\"redis_scan\",\"pattern\":\"cache:*\",\"database\":0,\"type\":\"string\",\"count\":400,"
             + "\"details\":true}");
+  }
+
+  @Test
+  void infoListsItsCommandsAndKeepsItsSectionsInThePayload() {
+    ActionPreview p = connector.describeAction(Configs.call("redis_info", "{\"sections\":[\"stats\",\"server\"]}"),
+        cfg());
+    assertThat(p.text()).isEqualTo("INFO stats\nINFO server\nDBSIZE");
+    assertThat(p.summary()).isEqualTo("redis_info stats, server · cache-redis (dev)");
+    assertThat(p.payload().toString()).isEqualTo("{\"tool\":\"redis_info\",\"database\":0,\"sections\":[\"stats\","
+        + "\"server\"]}");
+    assertThat(connector.describeAction(Configs.call("redis_info", "{}"), cfg()).text())
+        .isEqualTo("INFO server\nINFO clients\nINFO memory\nINFO keyspace\nDBSIZE");
   }
 
   @Test

@@ -68,6 +68,11 @@
       ],
       "default": "application/json",
       "description": "Content type of the request body."
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Why you need this change. Shown to the approver as unverified."
     }
   }
 }

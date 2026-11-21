@@ -32,6 +32,11 @@ final class Ejson {
 
   static final int MAX_DEPTH = 64;
   static final int MAX_CHARS = 100_000;
+  /**
+   * Characters of one document {@code mongo_insert} writes: MongoDB's 16 MiB document limit. The call's request size
+   * limit is what bounds an insert; this keeps one text in proportion, also in its canonical form.
+   */
+  static final int MAX_DOCUMENT_CHARS = 16 * 1024 * 1024;
   /** Binary values longer than this are replaced by a description. */
   static final int MAX_BINARY = 256;
 
@@ -59,6 +64,11 @@ final class Ejson {
 
   /** One document from an argument: a JSON object as is, or a string in Extended JSON. */
   static BsonDocument document(JsonNode argument, String field) {
+    return document(argument, field, MAX_CHARS);
+  }
+
+  /** The same with at most {@code maxChars} characters of text. */
+  static BsonDocument document(JsonNode argument, String field, int maxChars) {
     if (argument == null || argument.isNull() || argument.isMissingNode()) {
       return new BsonDocument();
     }
@@ -66,7 +76,7 @@ final class Ejson {
     if (!argument.isString() && !argument.isObject()) {
       throw new BadArgument(field, field + " must be an object or a string in Extended JSON.");
     }
-    check(text, field);
+    check(text, field, maxChars);
     try {
       JsonReader reader = new JsonReader(text);
       BsonDocument doc = new BsonDocumentCodec().decode(reader, DecoderContext.builder().build());
@@ -86,7 +96,7 @@ final class Ejson {
       throw new BadArgument(field, field + " must be an array of stages.");
     }
     String text = JSON.writeValueAsString(argument);
-    check(text, field);
+    check(text, field, MAX_CHARS);
     try {
       JsonReader reader = new JsonReader(text);
       BsonArray array = new BsonArrayCodec().decode(reader, DecoderContext.builder().build());
@@ -129,10 +139,10 @@ final class Ejson {
    * either quote and regular expressions ({@code /…/flags}) are skipped with their backslash escapes — a quote inside
    * {@code /"/} must not hide the brackets after it, or a body of 50,000 brackets would take the reader's stack.
    */
-  private static void check(String text, String field) {
-    if (text.length() > MAX_CHARS) {
+  private static void check(String text, String field, int maxChars) {
+    if (text.length() > maxChars) {
       throw new BadArgument(field, field + " is longer than " + NumberFormat.getIntegerInstance(Locale.US)
-          .format(MAX_CHARS) + " characters.");
+          .format(maxChars) + " characters.");
     }
     int depth = 0;
     int max = 0;

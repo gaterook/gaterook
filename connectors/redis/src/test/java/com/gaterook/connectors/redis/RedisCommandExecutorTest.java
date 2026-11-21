@@ -208,11 +208,14 @@ class RedisCommandExecutorTest {
 
   @ParameterizedTest
   @ValueSource(strings = {"SET k v", "SET k v NX PX 100", "SET k v XX KEEPTTL", "HSET k a b c d",
-      "LPUSH k a b", "RPUSH k a", "SADD k a b", "ZADD k 1.5 a -2 b"})
+      "LPUSH k a b", "RPUSH k a", "SADD k a b", "ZADD k 1.5 a -2 b", "DEL k", "DEL a b c", "PEXPIRE k 1",
+      "PEXPIRE k 2147483647000", "PERSIST k", "HDEL k a b", "SREM k a", "ZREM k a b", "LPOP k 1", "RPOP k 100",
+      "INCRBY k -9223372036854775808", "INCRBY k 0", "PUBLISH c m", "XADD s * f v", "XADD s 1700000000000-0 f v g w",
+      "XADD s MAXLEN ~ 1000 * f v", "XADD MAXLEN MAXLEN ~ 1 18446744073709551615-18446744073709551615 MAXLEN ~"})
   void onlyTheWriteExecutorAcceptsSupportedWriteShapes(String line) {
     String[] words = line.split(" ");
     Object[] args = java.util.Arrays.copyOfRange(words, 1, words.length);
-    for (Mode mode : List.of(Mode.READS, Mode.PROBE)) {
+    for (Mode mode : List.of(Mode.READS, Mode.PROBE, Mode.STATE)) {
       assertThatThrownBy(() -> executor(mode).executeCommand(command(words[0], args)))
           .isInstanceOf(RedisCommandExecutor.RefusedCommandException.class);
     }
@@ -222,14 +225,56 @@ class RedisCommandExecutorTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"FLUSHALL", "DEL k", "EVAL return 0", "CONFIG SET x y", "GET k", "SET k v NX XX",
-      "SET k v GET", "SET k v PX 0", "SET k v PX 1 KEEPTTL", "SET k v PX nope", "HSET k a", "LPUSH k",
-      "SADD k", "ZADD k NX 1 a", "ZADD k NaN a", "ZADD k Infinity a", "ZADD k 1 a 2", "SET k v EX 10"})
+  @ValueSource(strings = {"FLUSHALL", "EVAL return 0", "CONFIG SET x y", "GET k", "SET k v NX XX",
+      "SET k v GET", "SET k v PX 0", "SET k v PX 1 KEEPTTL", "SET k v PX nope", "SET k v PX 0100", "HSET k a",
+      "LPUSH k", "SADD k", "ZADD k NX 1 a", "ZADD k NaN a", "ZADD k Infinity a", "ZADD k 1 a 2", "SET k v EX 10",
+      "DEL", "UNLINK k", "EXPIRE k 10", "PEXPIRE k", "PEXPIRE k 0", "PEXPIRE k 2147483647001", "PEXPIRE k 1 NX",
+      "PEXPIREAT k 1", "PERSIST", "PERSIST k x", "HDEL k", "SREM k", "ZREM k", "LPOP k", "LPOP k 0", "LPOP k 101",
+      "RPOP k 1 2", "LPOP k +1", "BLPOP k 0", "RPOPLPUSH a b", "INCRBY k", "INCRBY k 1.5", "INCRBY k 1 2",
+      "INCRBY k 9223372036854775808", "INCRBYFLOAT k 1", "DECRBY k 1", "PUBLISH c", "PUBLISH c m x", "SPUBLISH c m",
+      "XADD s", "XADD s * f", "XADD s 0-0 f v", "XADD s 1 f v", "XADD s 1-* f v", "XADD s MAXLEN 10 * f v",
+      "XADD s MAXLEN = 10 * f v", "XADD s MAXLEN ~ 0 * f v", "XADD s MINID ~ 1 * f v", "XADD s NOMKSTREAM * f v",
+      "XADD s * f v g", "XTRIM s MAXLEN 1", "XDEL s 1-1"})
   void writeModeStillRejectsRawCommandsAndUnsupportedOptions(String line) {
     String[] words = line.split(" ");
     Object[] args = java.util.Arrays.copyOfRange(words, 1, words.length);
     assertThatThrownBy(() -> executor(Mode.WRITES).executeCommand(command(words[0], args)))
         .isInstanceOf(RedisCommandExecutor.RefusedCommandException.class);
     assertThat(connection.wire).isEmpty();
+  }
+
+  @Test
+  void theStateModeSendsInfoOfAListedSectionAndDbsizeOnly() {
+    RedisCommandExecutor state = executor(Mode.STATE);
+    for (String section : RedisInfo.SECTIONS) {
+      state.executeCommand(command(Cmd.INFO, section));
+    }
+    state.executeCommand(command(Cmd.DBSIZE));
+    assertThat(connection.wire).hasSize(RedisInfo.SECTIONS.size() + 1).contains("INFO keyspace", "DBSIZE");
+    for (Object[] bad : List.<Object[]>of(
+        new Object[] {Cmd.INFO},
+        new Object[] {Cmd.INFO, "all"},
+        new Object[] {Cmd.INFO, "everything"},
+        new Object[] {Cmd.INFO, "commandstats"},
+        new Object[] {Cmd.INFO, "server", "clients"},
+        new Object[] {Cmd.INFO, "SERVER"},
+        new Object[] {Cmd.DBSIZE, "0"},
+        new Object[] {Cmd.PING},
+        new Object[] {Cmd.GET, "k"},
+        new Object[] {Cmd.SCAN, "0"},
+        new Object[] {Cmd.CONFIG, "GET", "maxmemory"},
+        new Object[] {Cmd.CLIENT, "NO-TOUCH", "ON"},
+        new Object[] {Cmd.DEL, "k"},
+        new Object[] {"CLIENT", "LIST"},
+        new Object[] {"SLOWLOG", "GET"})) {
+      assertThatThrownBy(() -> state.executeCommand(command(bad[0], java.util.Arrays.copyOfRange(bad, 1, bad.length))))
+          .as(java.util.Arrays.toString(bad)).isInstanceOf(RedisCommandExecutor.RefusedCommandException.class);
+    }
+    assertThat(connection.wire).hasSize(RedisInfo.SECTIONS.size() + 1);
+    // The key reads and the probes don't get INFO of redis_info's sections.
+    assertThatThrownBy(() -> executor(Mode.READS).executeCommand(command(Cmd.INFO, "memory")))
+        .isInstanceOf(RedisCommandExecutor.RefusedCommandException.class);
+    assertThatThrownBy(() -> executor(Mode.PROBE).executeCommand(command(Cmd.INFO, "memory")))
+        .isInstanceOf(RedisCommandExecutor.RefusedCommandException.class);
   }
 }

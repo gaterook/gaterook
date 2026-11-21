@@ -14,8 +14,9 @@ import redis.clients.jedis.exceptions.JedisDataException;
 /**
  * One call's connection of a pool: the commands of the call go one after the other through its
  * {@link RedisCommandExecutor}. A socket that served an earlier call and turns out dead on the first read is
- * replaced once. Writes use a separate executor mode and are never retried. {@link #abort()} cuts a cancelled
- * call; {@link #close()} returns a healthy connection to its pool and drops a broken one.
+ * replaced once. Writes use a separate executor mode and are never retried; {@code redis_info}'s reads of the server's
+ * state use one more. {@link #abort()} cuts a cancelled call; {@link #close()} returns a healthy connection to its
+ * pool and drops a broken one.
  */
 final class RedisSession implements AutoCloseable {
 
@@ -43,11 +44,34 @@ final class RedisSession implements AutoCloseable {
 
   /** A command on the wire, as its raw reply (RESP2: {@code byte[]}, {@code Long}, {@code List}, {@code null}). */
   Object call(Cmd command, Object... args) throws ConnectorException {
+    return call(RedisCommandExecutor.Mode.READS, command, args);
+  }
+
+  /**
+   * A read of the server's state for {@code redis_info} ({@code INFO} of a section, {@code DBSIZE}): through an
+   * executor of its own mode, whose allowlist holds only these; each bulk string keeps at most {@code bytes} bytes
+   * ({@link #read}), all of it for 0 or less.
+   */
+  Object state(int bytes, Cmd command, Object... args) throws ConnectorException {
+    keep = bytes;
+    try {
+      return call(RedisCommandExecutor.Mode.STATE, command, args);
+    } finally {
+      keep = -1;
+      if (connection != null) {
+        connection.keep(-1);
+      }
+    }
+  }
+
+  private Object call(RedisCommandExecutor.Mode mode, Cmd command, Object... args) throws ConnectorException {
     CommandArguments a = args(command, args);
     while (true) {
       connection.keep(keep);
       try {
-        Object reply = executor.executeCommand(new CommandObject<>(a, BuilderFactory.RAW_OBJECT));
+        RedisCommandExecutor x = mode == RedisCommandExecutor.Mode.READS ? executor
+            : new RedisCommandExecutor(connection, mode, clock, deadline, pool.settings.commandTimeoutMs());
+        Object reply = x.executeCommand(new CommandObject<>(a, BuilderFactory.RAW_OBJECT));
         sentAny = true;
         return reply;
       } catch (JedisConnectionException e) {
@@ -58,16 +82,22 @@ final class RedisSession implements AutoCloseable {
     }
   }
 
+  /** {@link #write(RedisWrite, int)} with the whole reply. */
+  Object write(RedisWrite write) throws ConnectorException {
+    return write(write, -1);
+  }
+
   /**
    * A write is never retried: losing its reply does not mean Redis did not apply it, so a connection that fails once
    * the write was sent is an unknown outcome ({@code OUTCOME_UNKNOWN}: the core never runs the request again, and the
    * circuit breaker doesn't count it). A connection that served an earlier call is checked with a {@code PING} first,
    * which {@link #call} replaces once if it went stale, so that a dead pooled socket is an ordinary failure before
-   * anything was written rather than an unknown outcome.
+   * anything was written rather than an unknown outcome. Each bulk string of the reply (the values LPOP and RPOP
+   * remove) keeps at most {@code bytes} bytes, as in {@link #read}; all of it for 0 or less.
    */
-  Object write(RedisWrite write) throws ConnectorException {
+  Object write(RedisWrite write, int bytes) throws ConnectorException {
     if (aborted) {
-      throw ConnectorException.timeout("The call was stopped before the write was sent.");
+      throw ConnectorException.timeout("The call was stopped before the command was sent.");
     }
     if (reused && !sentAny) {
       call(Cmd.PING);
@@ -75,13 +105,18 @@ final class RedisSession implements AutoCloseable {
     RedisCommandExecutor writer = new RedisCommandExecutor(connection, RedisCommandExecutor.Mode.WRITES, clock,
         deadline, pool.settings.commandTimeoutMs());
     sentAny = true;
+    connection.keep(bytes);
     try {
       return writer.executeCommand(new CommandObject<>(args(write.command(), write.arguments().toArray()),
           BuilderFactory.RAW_OBJECT));
     } catch (JedisConnectionException e) {
       abort();
       throw ConnectorException.outcomeUnknown("Outcome unknown: Redis did not confirm the write on "
-          + pool.settings.hostPort() + "; it may have been applied. Read the key before retrying.", e);
+          + pool.settings.hostPort() + "; " + write.unconfirmed(), e);
+    } finally {
+      if (connection != null) {
+        connection.keep(-1);
+      }
     }
   }
 

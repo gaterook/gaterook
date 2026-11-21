@@ -31,6 +31,7 @@
       "type": "array",
       "items": {"type": "object"},
       "description": "Filters for positional array updates using $[identifier]. Available only with an update operator document."
-    }
+    },
+    "note": {"type": "string", "maxLength": 500, "description": "Why you need this change. Shown to the approver as unverified."}
   }
 }

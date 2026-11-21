@@ -40,7 +40,7 @@ class RedisDatabaseSelectionTest {
     ConnectionConfig cfg = Configs.redis("127.0.0.1", 1).build();
     RedisSettings settings = RedisSettings.parse(cfg);
     try (RedisConnector connector = new RedisConnector()) {
-      for (String tool : new String[] {"redis_get", "redis_scan"}) {
+      for (String tool : new String[] {"redis_get", "redis_scan", "redis_info"}) {
         var call = Configs.call(tool, "{\"key\":\"a\"}");
         assertThat(connector.classify(call, cfg, Configs.policy(Env.DEV)).kind()).isEqualTo(Classification.Kind.READ);
         RedisRequest request = RedisRequest.of(tool, call.arguments(), cfg, settings);
@@ -129,6 +129,8 @@ class RedisDatabaseSelectionTest {
       var description = connector.describe(cfg, new TestSecrets(), TestCtx.of(), null).orElseThrow();
       assertThat(description.path("databases").toString()).isEqualTo("[0,2]");
       assertThat(description.path("keyDenylist").toString()).isEqualTo("[\"session:*\"]");
+      assertThat(description.path("reads").asString()).isEqualTo("Pass database with every Redis tool to choose one "
+          + "of the selected databases.");
       assertThatThrownBy(() -> connector.describe(cfg, new TestSecrets(), TestCtx.of(), "cache:*"))
           .isInstanceOf(ConnectorException.class).hasMessageContaining("Choose a database");
     }
