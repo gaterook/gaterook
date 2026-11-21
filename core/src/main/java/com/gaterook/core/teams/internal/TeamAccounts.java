@@ -244,12 +244,17 @@ public class TeamAccounts implements DisposableBean {
   private void verifyRestrictedSession(long generation, long observed) {
     if (revalidate(true, generation, observed)) return;
     requireSession(generation);
-    if (!active() || interactiveRequired()) {
+    if (!active() || interactiveRequired() || emailAccount()) {
       throw new TeamServiceClient.Failure(401, "revalidation-required", "Sign-in required",
           "The identity provider requires a new sign-in.");
     }
     throw new TeamServiceClient.Failure(409, "revalidation-pending", "Verifying sign-in",
         "GateRook will retry verification with the identity provider automatically.");
+  }
+
+  /** Whether the signed-in account proves its address by emailed code: nothing revalidates it without the person. */
+  private synchronized boolean emailAccount() {
+    return row().filter(r -> com.gaterook.teams.protocol.EmailIdentity.PROVIDER.equals(r.provider())).isPresent();
   }
 
   private void requireSession(long generation) {
@@ -485,6 +490,11 @@ public class TeamAccounts implements DisposableBean {
         return false;
       }
       requireSession(generation);
+      if (com.gaterook.teams.protocol.EmailIdentity.PROVIDER.equals(row.get().provider())) {
+        // An account of an emailed code proves its address when a computer signs in, and nothing asks it to again
+        // (the owner's decision of 2026-11-21): its session lasts as long as the Team Service gives it.
+        return false;
+      }
       endpoints = config.endpoints(row.get().provider()).orElse(null);
       refresh = open("idp_refresh", row.get().idpRefresh());
       if (endpoints == null || refresh == null) {

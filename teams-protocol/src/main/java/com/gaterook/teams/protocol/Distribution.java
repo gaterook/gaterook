@@ -77,7 +77,43 @@ public record Distribution(String root, Audience audience, List<Participant> par
     if (!roster.keySet().equals(selected) || !selected.containsAll(audience.addresses())) {
       throw malformed("The company roster changed; review the people and their roles again");
     }
+    String byCode = emailCodeHost(state, creator.address());
+    if (byCode != null) {
+      throw malformed(byCode + " signs in with a code GateRook emails, so can't be a host. Make them a client.");
+    }
     return Map.copyOf(roster);
+  }
+
+  /**
+   * The first host of this plan other than its creator whom only GateRook's emailed code vouches for ({@link
+   * #byEmailCode}), or {@code null}: a host other than the creator gets a sealed copy and serves the clients, which
+   * such a person never does (the owner's decision of 2026-11-21).
+   */
+  public String emailCodeHost(OrgState state, String creatorAddress) {
+    for (Participant p : participants) {
+      if ("host".equals(p.role()) && !Addresses.same(p.address(), creatorAddress) && byEmailCode(state, p.address())) {
+        return p.address();
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Whether only GateRook's emailed code vouches for the person at {@code address} in {@code state}: a member whose
+   * account is an emailed code's, or somebody not yet a member at an address only an emailed code may vouch for. Such
+   * a person never hosts a share, and no copy goes to them (the owner's decision of 2026-11-21).
+   */
+  public static boolean byEmailCode(OrgState state, String address) {
+    for (OrgState.Member m : state.members().values()) {
+      if (Addresses.same(m.address(), address)) {
+        return EmailIdentity.PROVIDER.equals(m.account().provider());
+      }
+    }
+    try {
+      return EmailIdentity.offeredFor(Addresses.normalize(address));
+    } catch (RuntimeException e) {
+      return false;
+    }
   }
 
   /** Eligible clients now; later company or team members default to Client. A removed member cannot reconnect. */

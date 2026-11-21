@@ -446,7 +446,19 @@ function configure(): void {
     },
     proxyRoles: () => Promise.resolve(world.roles),
     relays: () => Promise.resolve([]),
-    startSignIn: (provider, account) => (calls.push(`sign-in ${provider} ${account}`), Promise.resolve({ id: 'tsi_abc123def456', state: 'waiting', provider, message: null, email: null })),
+    startSignIn: (provider, account, address) => provider === 'email'
+      ? (calls.push(`sign-in email ${account} ${address}`), Promise.resolve({ id: 'tsi_email0000001', state: 'code-sent', provider, message: null, email: (address ?? '').trim().toLowerCase(), codeExpiresAt: '2026-10-22T12:40:00Z', resendAfter: '2026-10-22T12:31:00Z' }))
+      : (calls.push(`sign-in ${provider} ${account}`), Promise.resolve({ id: 'tsi_abc123def456', state: 'waiting', provider, message: null, email: null })),
+    submitCode: (id, code) => {
+      calls.push(`code ${id} ${code.length}`);
+      const flow = world.flows[id] ?? { id, state: 'code-sent', provider: 'email', message: null, email: 'pat@outlook.com' };
+      const answer = code.replace(/\s/g, '') === '48170392' ? { ...flow, state: 'signed-in', message: null }
+        : { ...flow, state: 'code-sent', message: 'That isn’t the code GateRook sent to pat@outlook.com. 4 tries left.' };
+      world.flows[id] = answer;
+      if (answer.state === 'signed-in') world.status = { ...status(true), account: { ...status(true).account!, provider: 'email', email: 'pat@outlook.com', name: null, organization: null } };
+      return Promise.resolve(answer);
+    },
+    resendCode: (id) => (calls.push(`resend ${id}`), Promise.resolve({ id, state: 'code-sent', provider: 'email', message: null, email: 'pat@outlook.com', codeExpiresAt: '2026-10-22T12:41:00Z', resendAfter: '2026-10-22T12:32:00Z' })),
     deny: (id) => (calls.push(`deny ${id}`), Promise.resolve()),
     stricter: (id, settings) => {
       calls.push(`stricter ${id} ${JSON.stringify(settings)}`);
@@ -5746,5 +5758,91 @@ describe('removing another computer of the account', () => {
     expect(removedBody({ takenOut: [], waiting: ['Acme', 'Beta'] })).toBe('Its sessions ended. It stops signing for you in Acme and Beta once an admin’s computer there takes it out of the history.');
     expect(removedBody({ takenOut: [], waiting: [] })).toBe('Its sessions ended, and its key never signs in again.');
     expect(endedBecause({ state: 'revoked', reason: 'computer-removed', host: 'priya@acme.example' })).toBe('This computer was removed from your account');
+  });
+});
+
+describe('signing in with an emailed code', () => {
+  it('a personal address signs in with the code GateRook emails, in this page and never through the browser', async () => {
+    world.status = { ...status(false), providers: ['google', 'entra', 'email'] };
+    const el = await render();
+    expect(el.textContent).toContain('A personal address such as Outlook, Yahoo or iCloud signs in with a code GateRook emails');
+    button(el, 'Continue with email').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-email')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('#tm-email-title')?.textContent).toContain('Sign in with an emailed code');
+    const address = dialog.querySelector<HTMLInputElement>('#tm-email-address')!;
+    address.value = 'Pat@Outlook.com';
+    address.dispatchEvent(new Event('input'));
+    await settle();
+    button(dialog as unknown as HTMLElement, 'Send code').click();
+    await settle();
+    expect(calls).toEqual(['sign-in email new Pat@Outlook.com']);
+    expect(dialog.querySelector('#tm-email-title')?.textContent).toContain('Check your email');
+    expect(dialog.querySelector('#tm-email-desc')?.textContent).toContain('pat@outlook.com');
+    const code = dialog.querySelector<HTMLInputElement>('#tm-email-code')!;
+    expect(code.getAttribute('autocomplete')).toBe('one-time-code');
+    // A wrong code: the sign-in still waits, with the tries left, and nothing typed is kept.
+    code.value = '1111 2222';
+    code.dispatchEvent(new Event('input'));
+    await settle();
+    button(dialog as unknown as HTMLElement, 'Sign in').click();
+    await settle();
+    expect(calls.at(-1)).toBe('code tsi_email0000001 9');
+    expect(dialog.querySelector('#tm-email-code-wrong')?.textContent).toContain('4 tries left');
+    expect(dialog.querySelector('#tm-email-code')?.getAttribute('aria-invalid')).toBe('true');
+    expect(dialog.querySelector<HTMLInputElement>('#tm-email-code')?.value).toBe('');
+    const again = dialog.querySelector<HTMLInputElement>('#tm-email-code')!;
+    again.value = '4817 0392';
+    again.dispatchEvent(new Event('input'));
+    await settle();
+    button(dialog as unknown as HTMLElement, 'Sign in').click();
+    await settle();
+    expect(dialog.open).toBe(false);
+    expect(calls.filter((c) => c.startsWith('open '))).toEqual([]);
+    expect(el.textContent).not.toContain('Finish signing in in your browser');
+  });
+
+  it('closing the dialog or choosing another address ends the sign-in that waits for its code', async () => {
+    world.status = { ...status(false), providers: ['google', 'entra', 'email'] };
+    const el = await render();
+    button(el, 'Continue with email').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-email')!;
+    const address = dialog.querySelector<HTMLInputElement>('#tm-email-address')!;
+    address.value = 'pat@outlook.com';
+    address.dispatchEvent(new Event('input'));
+    await settle();
+    button(dialog as unknown as HTMLElement, 'Send code').click();
+    await settle();
+    button(dialog as unknown as HTMLElement, 'Use another address').click();
+    await settle();
+    expect(calls).toContain('cancel tsi_email0000001');
+    expect(dialog.querySelector('#tm-email-title')?.textContent).toContain('Sign in with an emailed code');
+  });
+
+  it('an invitation an emailed code\'s person accepted waits for an admin, who lets them in or withdraws it', async () => {
+    const digest = 'I'.repeat(43);
+    world.inbox = inbox({ accepted: [{ id: digest, org: ACME, orgName: 'Acme', email: 'pat@outlook.com', at: '2026-10-22T12:20:00Z', problem: null }], count: 1 });
+    const el = await render();
+    expect(el.textContent).toContain('pat@outlook.com accepted the invitation to Acme');
+    expect(el.textContent).toContain('not Google or Microsoft');
+    const row = Array.from(el.querySelectorAll('li')).find((li) => li.textContent?.includes('accepted the invitation'))!;
+    expect(Array.from(row.querySelectorAll('.gw-badge')).map((b) => b.textContent?.trim())).toEqual(['External', 'Email code']);
+    button(row, 'Let them in').click();
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-admit', org: ACME, request: digest, change: { what: 'accepted' } }]);
+    button(row, 'Withdraw invitation').click();
+    await settle();
+    expect(calls).toContain(`uninvite ${digest}`);
+  });
+
+  it('an acceptance that doesn\'t verify can only be withdrawn', async () => {
+    const digest = 'J'.repeat(43);
+    world.inbox = inbox({ accepted: [{ id: digest, org: ACME, orgName: 'Acme', email: 'pat@outlook.com', at: '2026-10-22T12:20:00Z', problem: 'The certificate of the computer they accepted on doesn\'t verify.' }], count: 0 });
+    const el = await render();
+    const row = Array.from(el.querySelectorAll('li')).find((li) => li.textContent?.includes('accepted the invitation'))!;
+    expect(row.textContent).toContain('doesn\'t verify');
+    expect(Array.from(row.querySelectorAll('button')).map((b) => b.textContent?.trim().split(' of ')[0])).toEqual(['Withdraw invitation']);
   });
 });

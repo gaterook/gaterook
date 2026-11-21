@@ -605,6 +605,13 @@ public class ReceivedShares {
       throw ProblemException.conflict("Another address", "This invitation is for " + c.address() + ". Sign in to "
           + "GateRook Teams with that account.");
     }
+    if ("copy".equals(c.offer().payload().path("mode").asString(""))
+        && com.gaterook.teams.protocol.EmailIdentity.PROVIDER.equals(me.provider())) {
+      // A copy puts credentials on this computer: never for an account only GateRook's emailed code vouches for (the
+      // owner's decision of 2026-11-21), whatever its role. Nothing is signed or sent.
+      throw ProblemException.conflict("No copy for this account", "You sign in with a code GateRook emails, so a "
+          + "copy of credentials never comes to this computer. Ask for remote access instead.");
+    }
     DeviceKey key = accounts.key();
     if (!key.id().equals(device) || accounts.current().filter(a -> a.accountKey().equals(me.accountKey())).isEmpty()) {
       throw ProblemException.conflict("Signed in again meanwhile", "The team sign-in of this computer changed "

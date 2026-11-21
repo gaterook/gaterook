@@ -45,10 +45,18 @@ public class Teams {
   public record Status(List<String> providers, Account account, ThisDevice device, Instant confirmBy, boolean participantRoles, boolean shareAudienceChanges) {}
 
   /**
-   * One sign-in, or one confirmation of the signed-in person ({@code kind} {@code confirm}): {@code waiting},
-   * {@code signed-in} ({@code confirmed} for a confirmation), {@code failed}, {@code cancelled} or {@code expired}.
+   * One sign-in, or one confirmation of the signed-in person ({@code kind} {@code confirm}): {@code waiting} (in the
+   * browser), {@code code-sent} (an emailed code is awaited), {@code signed-in} ({@code confirmed} for a
+   * confirmation), {@code failed}, {@code cancelled} or {@code expired}. A sign-in by emailed code says until when its
+   * code can be typed and from when another may be asked for; the code itself is never part of it.
    */
-  public record SignIn(String id, String state, String provider, String message, String email, String kind) {}
+  public record SignIn(String id, String state, String provider, String message, String email, String kind,
+      Instant codeExpiresAt, Instant resendAfter) {
+
+    public SignIn(String id, String state, String provider, String message, String email, String kind) {
+      this(id, state, provider, message, email, kind, null, null);
+    }
+  }
 
   /**
    * A device of the signed-in account.
@@ -96,6 +104,11 @@ public class Teams {
     accounts.started();
   }
 
+  /** Whether this build signs in by emailed code: it pins the Team Service's email-identity key (docs/teams.md §3). */
+  public boolean emailCodeOffered() {
+    return config.emailOffered();
+  }
+
   public Status status() {
     Account account = accounts.current().map(a -> new Account(a.accountId(), a.provider(), a.email(), a.name(),
         a.organization(), a.state(), a.signedInAt(), a.revalidateBy(), a.verificationPending())).orElse(null);
@@ -110,11 +123,33 @@ public class Teams {
    * certificate the Team Service keeps for the hosts of what is shared with this computer.
    */
   public SignIn reconfirm() {
+    if (accounts.current().filter(a -> com.gaterook.teams.protocol.EmailIdentity.PROVIDER.equals(a.provider()))
+        .isPresent()) {
+      // The owner's decision of 2026-11-21: an account of an emailed code proves its address when a computer signs
+      // in, and hosts don't ask it to again.
+      throw ProblemException.conflict("Nothing to confirm", "An account that signs in with an emailed code "
+          + "confirms its address when a computer signs in. Nothing needs confirming again.");
+    }
     return signIn(signIns.reconfirm((certificate, verified) -> reconfirmations.send(certificate)));
   }
 
   public SignIn startSignIn(String provider, boolean sameAccount) {
     return signIn(signIns.start(provider == null ? "" : provider, sameAccount));
+  }
+
+  /** Starts a sign-in by emailed code for {@code address} (docs/teams.md §3). */
+  public SignIn startEmailSignIn(String address, boolean sameAccount) {
+    return signIn(signIns.startEmail(address, sameAccount));
+  }
+
+  /** The person typed the emailed code of sign-in {@code id}. */
+  public SignIn submitCode(String id, String code) {
+    return signIn(signIns.submitCode(id, code));
+  }
+
+  /** Asks for another emailed code for sign-in {@code id}. */
+  public SignIn resendCode(String id) {
+    return signIn(signIns.resendCode(id));
   }
 
   public SignIn signIn(String id) {
@@ -239,7 +274,8 @@ public class Teams {
   }
 
   static SignIn signIn(TeamSignIns.View v) {
-    return new SignIn(v.id(), v.state(), v.provider(), v.message(), v.email(), v.kind());
+    return new SignIn(v.id(), v.state(), v.provider(), v.message(), v.email(), v.kind(), v.codeExpiresAt(),
+        v.resendAfter());
   }
 
   /** For tests and diagnostics: whether an account is signed in. */

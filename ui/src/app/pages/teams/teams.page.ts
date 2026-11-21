@@ -18,6 +18,7 @@ import {
   DirectoryShare,
   FirstContact,
   FirstContactAdmin,
+  InboxAccepted,
   InboxProposal,
   InboxProxyAsk,
   ManagedShare,
@@ -56,7 +57,7 @@ import {
   WindowRequest,
 } from '../../core/api/teams.api';
 import { DesktopBridge, IncomingConnections, TeamAction, TeamActionResult } from '../../core/desktop/desktop-bridge';
-import { TeamsStore, initials, providerName } from '../../core/stores/teams.store';
+import { TeamsStore, emailCode, initials, providerName } from '../../core/stores/teams.store';
 import { TimeService } from '../../core/time/time.service';
 import { GwCopy } from '../../kit/copy';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
@@ -564,8 +565,28 @@ export class TeamsPage {
   protected readonly support = SUPPORT;
   protected readonly accessEnds = ACCESS_ENDS;
   protected readonly providerName = providerName;
+  /** Whether only a code GateRook emailed vouches for a person's address: "Email code" beside their name. */
+  protected readonly emailCode = emailCode;
 
   private readonly dialogs = viewChildren(GwDialog);
+  private readonly emailDialog = viewChild<GwDialog>('emailDialog');
+  /** The sign-in by emailed code: the address typed, and the code typed, which is cleared once it was sent. */
+  protected readonly emailAddress = signal('');
+  protected readonly emailCodeTyped = signal('');
+  protected readonly emailBusy = signal<'send' | 'code' | 'resend' | null>(null);
+  protected readonly emailError = signal<string | null>(null);
+  private emailAccount: 'same' | 'new' = 'new';
+  /** Seconds until another code may be asked for, on the core's clock. */
+  protected readonly resendIn = computed(() => {
+    const at = this.teams.emailSignIn()?.resendAfter;
+    return at ? Math.max(0, Math.ceil((Date.parse(at) - this.time.now()) / 1000)) : 0;
+  });
+  protected readonly codeComplete = computed(() => /^[0-9]{8}$/.test(this.emailCodeTyped().replace(/[\s-]/g, '')));
+  /** A wrong code: the sign-in still waits, and its message says how many tries are left. */
+  protected readonly codeWrong = computed(() => {
+    const s = this.teams.emailSignIn();
+    return !!s && s.state === 'code-sent' && !!s.message;
+  });
   private readonly shareDialog = viewChild<GwDialog>('shareDialog');
   private readonly inviteDialog = viewChild<GwDialog>('inviteDialog');
   private readonly invitationTeamsDialog = viewChild<GwDialog>('invitationTeamsDialog');
@@ -1198,6 +1219,11 @@ export class TeamsPage {
   /** Requests that don't verify or weren't invited: they can only be declined, and come last. */
   protected readonly unapprovable = computed(() => (this.inbox()?.requests ?? []).filter((r) => !!r.problem));
   protected readonly waitingCount = computed(() => this.inbox()?.count ?? 0);
+  /**
+   * Invitations accepted by emailed codes' people that wait for this admin: one that can be let in counts in
+   * {@link waitingCount}; one with a problem doesn't, but is still shown, since it can be withdrawn.
+   */
+  protected readonly acceptedWaiting = computed(() => this.inbox()?.accepted ?? []);
   protected readonly pageJoining = computed(() => this.companyView() ? [] : this.joining());
   protected readonly pageHostAsks = computed(() => this.companyView() ?
     this.hostAsksElsewhere().filter(r => this.companyView() === 'people' && r.org.id === this.company()) : this.hostAsksElsewhere());
@@ -1989,9 +2015,21 @@ export class TeamsPage {
   protected roleChoiceOff(m: OrgMember, to: TeamAccess): boolean {
     // An admin signs from the computer the history names for them, which was removed: another one goes there first.
     if (to === 'admin' && m.computerRemoved && this.accessOf(m) !== 'admin') return true;
+    if (this.roleChoiceWhy(m, to)) return true;
     if (this.canConfirm()) return false;
     const from = this.accessOf(m);
     return to !== from && !(from === 'host' && to === 'client');
+  }
+
+  /**
+   * Why a role can't be chosen for `m`, or null: somebody only GateRook's emailed code vouches for is never a host, nor
+   * a company's admin (the owner's decision of 2026-11-21); the core refuses it too.
+   */
+  protected roleChoiceWhy(m: OrgMember, to: TeamAccess): string | null {
+    if (!emailCode(m.person.provider) || this.accessOf(m) === to) return null;
+    if (to === 'host') return 'Signs in with an emailed code: can’t be a host.';
+    if (to === 'admin' && this.open()?.kind === 'company') return 'Signs in with an emailed code: can’t administer a company.';
+    return null;
   }
 
   /**
@@ -2296,6 +2334,118 @@ export class TeamsPage {
       await this.api.declineInvitation(i.id);
       await this.teams.refreshInbox(true);
     });
+  }
+
+  /**
+   * Lets in somebody whose address only a code GateRook emailed vouches for and who accepted their invitation: it
+   * makes them a member, so the desktop confirms it, and the prompt says who vouched.
+   */
+  protected letIn(j: InboxAccepted): Promise<void> {
+    return this.confirmed({ kind: 'org-admit', org: j.org, request: j.id, change: { what: 'accepted' } }, async () => {
+      this.toasts.show({ tone: 'success', title: `${j.email} is a member of ${j.orgName}`, body: 'They are an external client.' });
+      await this.reloadOrgs();
+    });
+  }
+
+  /**
+   * Withdraws the invitation that somebody whose address only an emailed code vouches for accepted: nobody is let in,
+   * so the page does it (it narrows).
+   */
+  protected withdrawAccepted(j: InboxAccepted): Promise<void> {
+    return this.act('join', async () => {
+      await this.api.uninvite(j.org, j.id);
+      this.toasts.show({ tone: 'success', title: 'Invitation withdrawn', body: `${j.email} won't join ${j.orgName}.` });
+      await this.teams.refreshInbox(true);
+    });
+  }
+
+  // ── Sign-in by emailed code ─────────────────────────────────────────────────────────────────────────────────────
+
+  /** A provider's button: Google and Microsoft open in the browser, an emailed code in this page's dialog. */
+  protected chooseProvider(provider: string): void {
+    if (emailCode(provider)) this.openEmail();
+    else void this.teams.start(provider);
+  }
+
+  /** Signs in again as the account this computer serves: with its provider, or a new emailed code to its address. */
+  protected signInAgain(provider: string): void {
+    if (emailCode(provider)) this.openEmail('same', this.teams.previous() ?? this.teams.account()?.email ?? '');
+    else void this.teams.start(provider, 'same');
+  }
+
+  /** Opens the sign-in by emailed code; `same` keeps this computer's key for the account it serves. */
+  protected openEmail(account: 'same' | 'new' = 'new', address = ''): void {
+    this.emailAccount = account;
+    this.emailAddress.set(address);
+    this.emailCodeTyped.set('');
+    this.emailError.set(null);
+    this.emailDialog()?.open();
+  }
+
+  protected async sendEmailCode(event: Event): Promise<void> {
+    event.preventDefault();
+    const address = this.emailAddress().trim();
+    if (!address || this.emailBusy()) return;
+    this.emailBusy.set('send');
+    this.emailError.set(null);
+    try {
+      await this.teams.startEmail(address, this.emailAccount);
+      this.emailCodeTyped.set('');
+    } catch (e) {
+      this.emailError.set(text(e));
+    } finally {
+      this.emailBusy.set(null);
+    }
+  }
+
+  protected async submitEmailCode(event: Event): Promise<void> {
+    event.preventDefault();
+    if (!this.codeComplete() || this.emailBusy() || this.teams.emailSignIn()?.state !== 'code-sent') return;
+    const code = this.emailCodeTyped();
+    // What was typed is sent once and not kept: a wrong code is typed again.
+    this.emailCodeTyped.set('');
+    this.emailBusy.set('code');
+    this.emailError.set(null);
+    try {
+      const answer = await this.teams.submitCode(code);
+      if (answer?.state === 'signed-in') {
+        this.emailDialog()?.close();
+      } else if (answer && answer.state !== 'code-sent' && answer.state !== 'expired') {
+        this.emailError.set(answer.message ?? 'The sign-in failed. Start it again.');
+      }
+    } catch (e) {
+      this.emailError.set(text(e));
+    } finally {
+      this.emailBusy.set(null);
+    }
+  }
+
+  protected async resendEmailCode(): Promise<void> {
+    if (this.resendIn() > 0 || this.emailBusy()) return;
+    this.emailBusy.set('resend');
+    this.emailError.set(null);
+    this.emailCodeTyped.set('');
+    try {
+      await this.teams.resendCode();
+    } catch (e) {
+      this.emailError.set(text(e));
+    } finally {
+      this.emailBusy.set(null);
+    }
+  }
+
+  /** Back to the address: the code asked for stops being awaited here. */
+  protected useAnotherAddress(): void {
+    this.emailCodeTyped.set('');
+    this.emailError.set(null);
+    void this.teams.cancel();
+  }
+
+  /** The dialog closed: nothing of a code stays, and a sign-in still waiting for its code ends. */
+  protected emailClosed(): void {
+    this.emailCodeTyped.set('');
+    this.emailError.set(null);
+    if (this.teams.emailSignIn()) void this.teams.cancel();
   }
 
   /** Signs a change to the admins another admin proposed: the desktop's prompt says the change in the core's words. */

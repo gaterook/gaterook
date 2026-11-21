@@ -98,9 +98,10 @@ public class TeamActions {
    * <ul>
    * <li>{@code org-create}: {@code name}, {@code orgKind} ({@code company}, {@code group}), {@code recovery};</li>
    * <li>{@code org-admit}: {@code what} {@code invite} with {@code addresses}, an optional {@code team} and an
-   * optional {@code role} ({@code host} or {@code admin}: what they take once they join; without one, clients), or
-   * {@code device} with {@code member} and {@code device} (another computer of a member in the place of the one the
-   * history names);</li>
+   * optional {@code role} ({@code host} or {@code admin}: what they take once they join; without one, clients),
+   * {@code accepted} with the action's {@code request}, the id of an invitation that somebody whose address only an
+   * emailed code vouches for accepted (an admin lets them in by hand), or {@code device} with {@code member} and
+   * {@code device} (another computer of a member in the place of the one the history names);</li>
    * <li>{@code org-host}: {@code member}, {@code roles}, optional {@code team}, {@code device} and {@code until};</li>
    * <li>{@code org-root}: {@code what} {@code admin} or {@code member} with {@code member}, {@code computer} with
    * {@code device} (one computer leaves the root set), {@code threshold} with {@code threshold}, {@code recovery},
@@ -249,6 +250,8 @@ public class TeamActions {
       case "org-admit" -> {
         if ("device".equals(c.what())) {
           orgs.replaceComputer(a.org(), c.member(), c.device());
+        } else if ("accepted".equals(c.what())) {
+          orgs.admit(a.org(), (Organizations.Admission) p.basis());
         } else {
           orgs.inviteTeams(a.org(), c.addresses(), Organizations.invitationTeams(c.team(), c.teams()), inviteRole(c.role()));
         }
@@ -528,6 +531,20 @@ public class TeamActions {
           yield new Prepared("let " + label(m.person().email()) + " act in " + name + " from " + (named(computer)
               ? "their computer " + quoted(computer.name()) : "another computer of theirs") + ", in place of "
               + place, computer.id(), m.person().email(), null, null, List.of());
+        }
+        if ("accepted".equals(c.what())) {
+          // An invitation accepted by somebody whose address only an emailed code vouches for: an admin lets them in
+          // by hand (the owner's decision of 2026-11-21), and the prompt says so, since the admin's word is the one
+          // check of who they are besides that code. The person as the certificate the admission will name says,
+          // never as the Team Service lists them: the address, whether that makes them external, the computer.
+          Organizations.Admission r = orgs.accepted(a.org(), a.request());
+          ObjectNode facts = TeamsJson.object().put("account", r.identity().accountKey())
+              .put("organization", r.organization()).put("external", r.external())
+              .put("invitation", r.invitation().id());
+          yield new Prepared("let " + label(r.address()) + " join " + name + (r.external() ? " as an external "
+              + "member, from outside its own domains" : "") + ", who accepted its invitation; only a code GateRook "
+              + "emailed vouches for the address, not Google or Microsoft", r.device(), r.address(), null,
+              r.certificate(), List.of(), facts, r);
         }
         if (!"invite".equals(c.what())) {
           // Joining is by invitation only (docs/teams.md §11): nobody asks to join, so nothing else admits anybody.

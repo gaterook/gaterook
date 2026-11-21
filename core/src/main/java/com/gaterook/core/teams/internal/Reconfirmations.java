@@ -107,6 +107,12 @@ public class Reconfirmations implements DisposableBean {
   }
 
   private boolean current(TeamGrantEntity grant, boolean mayAsk, boolean force) {
+    if (emailCode(grant.counterpartAccount())) {
+      // An account of an emailed code has no identity provider that could stop vouching for it: it proved its address
+      // when its computer signed in, and its access ends when an admin removes it or the share ends (the owner's
+      // decision of 2026-11-21). Nobody asks it to confirm again.
+      return true;
+    }
     int days = days(grant);
     if (days <= 0) return false;
     boolean current = fresh(grant, days);
@@ -117,6 +123,11 @@ public class Reconfirmations implements DisposableBean {
       askSoon(grant, days);
     }
     return current;
+  }
+
+  /** Whether {@code accountKey} is an account of an emailed code, which reconfirms nothing (docs/teams.md §4). */
+  static boolean emailCode(String accountKey) {
+    return accountKey != null && accountKey.startsWith(com.gaterook.teams.protocol.EmailIdentity.PROVIDER + ":");
   }
 
   private boolean fresh(TeamGrantEntity grant, int days) {
@@ -291,7 +302,7 @@ public class Reconfirmations implements DisposableBean {
   public Instant ownDue() {
     Instant now = clock.instant();
     try {
-      if (!accounts.active()) {
+      if (!accounts.active() || accounts.current().filter(a -> emailCode(a.accountKey())).isPresent()) {
         return null;
       }
       String device = accounts.key().id();

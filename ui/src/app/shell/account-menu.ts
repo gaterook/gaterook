@@ -31,7 +31,7 @@ import { ToastService } from '../kit/toast.service';
           <svg lucideIcon="chevrons-up-down" class="gw-icon gw-icon--sm gw-sidebar__account-chevron"></svg>
         </button>
         <div class="gw-menu gw-menu--up gw-menu--wide" gwMenu #accountMenu="gwMenu" id="gw-account-menu" role="menu" aria-label="Account" hidden>
-          <p class="gw-menu__note">{{ account.email ?? teams.displayName() }}@if (account.organization) { · {{ account.organization }}}</p>
+          <p class="gw-menu__note">{{ account.email ?? teams.displayName() }}@if (account.organization) { · {{ account.organization }}}@if (account.provider === 'email') { · Email code}</p>
           <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/teams"><svg lucideIcon="house" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Teamwork@if (teams.waiting() > 0) { <span class="gw-counter gw-counter--attention">{{ teams.waiting() }}<span class="gw-sr-only"> waiting</span></span>}</span></a>
           <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/teams" fragment="account"><svg lucideIcon="monitor-smartphone" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Account and devices</span></a>
           <div class="gw-menu__divider" role="separator"></div>

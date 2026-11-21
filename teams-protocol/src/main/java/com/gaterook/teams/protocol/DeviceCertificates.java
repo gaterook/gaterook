@@ -108,9 +108,9 @@ public final class DeviceCertificates {
 
   /**
    * Verifies a certificate (docs/teams.md §4): the cic, the provider's issuer and audience rules, the token's signature
-   * with the provider's own keys, the nonce, the device's signature, and for {@code accept} and {@code reconfirm} the
-   * freshness rules. The token's {@code exp} is deliberately ignored: a certificate proves a binding at {@code iat}, it
-   * is not a session.
+   * with the provider's own keys (an email identity's with a key this build pins), the nonce, the device's signature,
+   * and for {@code accept} and {@code reconfirm} the freshness rules. The token's {@code exp} is deliberately ignored:
+   * a certificate proves a binding at {@code iat}, it is not a session.
    */
   public static Verified verify(Certificate cert, List<IdentityProvider> providers, IdTokens.KeySource keys,
       Expectation expected, Clock clock) {
@@ -125,12 +125,17 @@ public final class DeviceCertificates {
     String iss = TeamsJson.text(token.claims(), "iss", 200, "The ID token");
     IdentityProvider provider = providers.stream().filter(p -> p.issues(iss, token.claims())).findFirst()
         .orElseThrow(() -> new ProtocolException("wrong-issuer", "The ID token comes from an unknown issuer"));
-    RSAPublicKey key = keys.key(provider.keySet(iss, token.claims()), token.kid());
-    if (key == null) {
-      throw new ProtocolException("unknown-key",
-          "The identity provider no longer publishes the key that signed this certificate");
+    if (provider instanceof IdentityProvider.Email email) {
+      email.verifySignature(token);
+    } else {
+      IdTokens.requireRs256(token);
+      RSAPublicKey key = keys.key(provider.keySet(iss, token.claims()), token.kid());
+      if (key == null) {
+        throw new ProtocolException("unknown-key",
+            "The identity provider no longer publishes the key that signed this certificate");
+      }
+      IdTokens.verify(token, key);
     }
-    IdTokens.verify(token, key);
     VerifiedIdentity identity = provider.identity(token.claims());
     String nonce = TeamsJson.text(token.claims(), "nonce", 128, "The ID token");
     if (!Hashes.same(nonce.getBytes(StandardCharsets.US_ASCII),

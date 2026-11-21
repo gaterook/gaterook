@@ -25,6 +25,7 @@ import tools.jackson.databind.node.ObjectNode;
  * that shows up with another account is refused; a revoked device stays a tombstone and is never pinned again.
  */
 @Component
+@org.springframework.context.annotation.DependsOn("emailKeyPins")
 public class TeamPins {
 
   private static final Logger log = LoggerFactory.getLogger(TeamPins.class);

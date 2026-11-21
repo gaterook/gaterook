@@ -248,6 +248,12 @@ public class ShareRoleRequests implements DisposableBean {
     var existing = route.participants().stream().filter(p -> p.address().equals(target.address())).findFirst()
         .orElseThrow(() -> conflict("This person is outside the share's audience."));
     if (existing.role().equals(role)) throw conflict("This person already has the selected role.");
+    if ("host".equals(role) && Distribution.byEmailCode(state, target.address())) {
+      // A host of a managed share gets a sealed copy and serves its clients: never somebody only GateRook's emailed
+      // code vouches for (the owner's decision of 2026-11-21).
+      throw ProblemException.conflict("Not as a host", target.address() + " signs in with a code GateRook emails, so "
+          + "can't be a host. Keep them a client.");
+    }
     if ("client".equals(role) && route.participants().stream().filter(p -> "host".equals(p.role())).count() < 2) {
       throw conflict("The share needs at least one host.");
     }

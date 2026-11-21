@@ -14,17 +14,25 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Identity providers' ID tokens: compact JWTs signed with RS256, the algorithm Google and Microsoft use. Parsing reads
- * the header and claims within bounds; verification takes the key from the provider's own published key set, which
- * the verifier fetches itself (never from the Team Service).
+ * Identity providers' ID tokens: compact JWTs signed with RS256, the algorithm Google and Microsoft use, and the email
+ * identity tokens of the Team Service ({@link EmailIdentity}), signed with ES256 under a key every build pins. Parsing
+ * reads the header and claims within bounds and leaves the algorithm to the provider that issued the token: an RS256
+ * token's key comes from the provider's own published key set, which the verifier fetches itself (never from the Team
+ * Service), and an email identity's from the build's pins.
  */
 public final class IdTokens {
 
   /** Largest ID token accepted. */
   public static final int MAX_CHARS = 8 * 1024;
 
-  /** A parsed, not yet verified, ID token. */
-  public record Parsed(String kid, ObjectNode claims, String signingInput, byte[] signature, String raw) {}
+  /**
+   * A parsed, not yet verified, ID token.
+   *
+   * @param alg {@code RS256} or {@code ES256}
+   * @param typ the header's {@code typ}, or {@code null} when it has none
+   */
+  public record Parsed(String alg, String kid, String typ, ObjectNode header, ObjectNode claims, String signingInput,
+      byte[] signature, String raw) {}
 
   /** The published signing keys of a provider, as the verifier fetched them. */
   @FunctionalInterface
@@ -45,18 +53,34 @@ public final class IdTokens {
     }
     ObjectNode header = TeamsJson.parseObject(B64.decode(parts[0], 2048, "The ID token header"), 2048,
         "The ID token header");
-    if (!"RS256".equals(TeamsJson.text(header, "alg", 16, "The ID token header"))) {
-      throw new ProtocolException("unsupported", "The ID token isn't signed with RS256");
+    String alg = TeamsJson.text(header, "alg", 16, "The ID token header");
+    if (!"RS256".equals(alg) && !"ES256".equals(alg)) {
+      throw new ProtocolException("unsupported", "The ID token isn't signed with RS256 or ES256");
     }
     String kid = TeamsJson.text(header, "kid", 128, "The ID token header");
+    // Only an email identity's type is checked (EmailIdentity); a provider's own typ, whatever it is, is no refusal.
+    JsonNode typNode = header.get("typ");
+    String typ = typNode != null && typNode.isString() && typNode.stringValue().length() <= 64
+        ? typNode.stringValue() : null;
     ObjectNode claims = TeamsJson.parseObject(B64.decode(parts[1], MAX_CHARS, "The ID token claims"), MAX_CHARS,
         "The ID token claims");
     byte[] signature = B64.decode(parts[2], 1024, "The ID token signature");
-    return new Parsed(kid, claims, parts[0] + "." + parts[1], signature, token);
+    return new Parsed(alg, kid, typ, header, claims, parts[0] + "." + parts[1], signature, token);
+  }
+
+  /**
+   * Refuses a token that isn't signed with RS256, the algorithm of Google's and Microsoft's ID tokens: before a key is
+   * looked up for it, so a token of another kind that names their issuer makes nobody fetch a key set.
+   */
+  public static void requireRs256(Parsed token) {
+    if (!"RS256".equals(token.alg())) {
+      throw new ProtocolException("unsupported", "The ID token isn't signed with RS256");
+    }
   }
 
   /** Verifies the RS256 signature with a key of at least 2048 bits. */
   public static void verify(Parsed token, RSAPublicKey key) {
+    requireRs256(token);
     if (key == null || key.getModulus().bitLength() < 2048) {
       throw new ProtocolException("bad-signature", "The identity provider's key is missing or too short");
     }
