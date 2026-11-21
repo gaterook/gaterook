@@ -2049,18 +2049,24 @@
         <!-- Who may accept: people of the sharer's own organization always; anyone else only when the share says so.
              Whether someone is inside is decided when they ask, by what their identity provider says about them. -->
         @if (shareAddresses().length > 0) {
+            <!-- An admin's share invites each person as the organization's history marks them, whatever this would say,
+                 so it isn't asked there: an audience with someone marked External says what the company and the
+                 endpoint take when the admin continues. Production is no exception: the policy says per environment
+                 whether people outside may accept (the owner's decision of 2026-11-21). -->
+            @if (!managedShare()) {
             <div class="gw-switch">
               <input class="gw-switch__input" type="checkbox" role="switch" id="tm-share-outside" [checked]="shareOutside()" [disabled]="personal()" aria-describedby="tm-share-outside-hint" (change)="shareOutsideChoice.set(checked($event))">
               <span class="gw-switch__control" aria-hidden="true"></span>
               <label class="gw-switch__label" for="tm-share-outside">People outside my organization may accept</label>
               <p class="gw-switch__hint" id="tm-share-outside-hint">@if (personal()) {You are signed in with a personal account, so everyone you share with counts as outside your organization. They are marked External when they ask.} @else if (shareOutside()) {@if (outside().length > 0) {{{ outside().join(', ') }} {{ outside().length === 1 ? 'looks' : 'look' }} outside your work domain. }Anyone you named may accept; whoever is outside is marked External when they ask and wherever they appear.} @else {Off: only people your identity provider places in your own work domain or tenant can be approved.}</p>
             </div>
+            }
             @if (shareIn(); as o) { @if (shareOffersExternal()) {
-              <!-- Allow external members, offered to an admin while this share lets people outside accept and the company
-                   admits nobody from outside its domains: its own setting, the one under Company settings › Membership,
-                   not a choice for this share alone. Turning it on is confirmed in the prompt and leaves the dialog
-                   open, so sharing is its own prompt next; turning it off applies at once. Once used, it stays until
-                   the dialog opens again. A host gets no switch: only an admin changes it. -->
+              <!-- Allow external members, offered to an admin where the company admits nobody from outside its domains
+                   and this share would let someone outside in (shareNeedsExternal): its own setting, the one under
+                   Company settings › Membership, not a choice for this share alone. Turning it on is confirmed in the
+                   prompt and leaves the dialog open, so sharing is its own prompt next; turning it off applies at once.
+                   Once used, it stays until the dialog opens again. A host gets no switch: only an admin changes it. -->
               @let elsewhere = shareExternalElsewhere();
               @let browser = !o.allowExternal && !canConfirm();
               <div class="gw-switch">

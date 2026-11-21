@@ -848,14 +848,18 @@ describe('TeamsPage', () => {
     const dialog = await sharing(el, 'dev', 'sam@acme.example, jonas@partner.example');
     await finishShare(dialog);
     expect(created).toEqual([]);
-    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('Acme admits only people of its own domains and tenants. To let people from outside accept, turn on Allow external members, or share with people inside only.');
+    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('Acme admits only internal members. To let people from outside accept, turn on Allow external members, or share with people inside only.');
     expect(dialog.querySelector('#tm-share-external')).not.toBeNull();
     dialog.querySelector<HTMLInputElement>('#tm-share-outside')!.click();
     await settle();
-    // Letting nobody outside accept needs nothing of Acme: its switch goes, never used.
+    // Letting nobody outside accept needs nothing of Acme: its switch goes, never used. Jonas, whom Acme's history
+    // marks External, can't be marked inside either: the Team Service would refuse the share.
     expect(dialog.querySelector('#tm-share-external')).toBeNull();
+    expect(dialog.querySelector('#tm-share-people-err')?.textContent).toContain('jonas@partner.example is an external member of Acme. To share with them, turn on People outside my organization may accept.');
+    type(dialog, '#tm-share-people', 'sam@acme.example');
+    await settle();
     await finishShare(dialog);
-    expect(created[0].invitees).toEqual([{ address: 'sam@acme.example', external: false }, { address: 'jonas@partner.example', external: false }]);
+    expect(created[0].invitees).toEqual([{ address: 'sam@acme.example', external: false }]);
   });
 
   // ── Sharing with people the organization doesn't name yet ──────────────────────────────────────────────────
@@ -1101,7 +1105,7 @@ describe('TeamsPage', () => {
     expect(flatText(dialog.querySelector('label[for="tm-share-external"]'))).toBe('Allow external members');
     expect(flatText(dialog.querySelector('#tm-share-external-hint'))).toBe('Applies to all of Acme, not only this share: admins may invite addresses outside its domains. Which environments they can use is set in the policy (People outside Acme).');
     await reviewShare(dialog);
-    expect(flatText(dialog.querySelector('#tm-share-people-err'))).toBe('Acme admits only people of its own domains and tenants. To let people from outside accept, turn on Allow external members, or share with people inside only.');
+    expect(flatText(dialog.querySelector('#tm-share-people-err'))).toBe('Acme admits only internal members. To let people from outside accept, turn on Allow external members, or share with people inside only.');
     expect(dialog.textContent).not.toContain('Company settings');
     expect(actions).toEqual([]);
 
@@ -1150,7 +1154,7 @@ describe('TeamsPage', () => {
     expect(dialog.open).toBe(true);
     expect(dialog.querySelector<HTMLInputElement>('#tm-share-external')!.checked).toBe(false);
     await reviewShare(dialog);
-    expect(flatText(dialog.querySelector('#tm-share-people-err'))).toBe('Acme admits only people of its own domains and tenants. To let people from outside accept, turn on Allow external members, or share with people inside only.');
+    expect(flatText(dialog.querySelector('#tm-share-people-err'))).toBe('Acme admits only internal members. To let people from outside accept, turn on Allow external members, or share with people inside only.');
     expect(created).toEqual([]);
   });
 
@@ -1215,10 +1219,45 @@ describe('TeamsPage', () => {
     expect(dialog.querySelector<HTMLInputElement>('#tm-share-outside')!.checked).toBe(true);
     expect(dialog.querySelector('#tm-share-external')).toBeNull();
     await finishShare(dialog);
-    expect(flatText(dialog.querySelector('#tm-share-people-err'))).toBe('Acme admits only people of its own domains and tenants. Ask an admin of Acme to turn on Allow external members, or share with people inside only.');
+    expect(flatText(dialog.querySelector('#tm-share-people-err'))).toBe('Acme admits only internal members. Ask an admin of Acme to turn on Allow external members, or share with people inside only.');
     expect(dialog.textContent).not.toContain('Company settings');
     expect(actions).toEqual([]);
     expect(created).toEqual([]);
+  });
+
+  /** Acme where the person hosts Platform, whose client Jonas is an external member. */
+  const hostOfPlatform = (over: Partial<Org> = {}): Org => org({ role: 'member', access: 'host', memberCount: 3, key: key({ signsHere: false }),
+    members: [person(me, 'member', { access: 'host', hostTeam: PLATFORM }), person(priya, 'admin'), person(outsider, 'member', { external: true })],
+    teams: [{ id: PLATFORM, org: ACME, name: 'Platform', role: 'member', access: 'host',
+      members: [{ person: me, role: 'member', access: 'host' }, { person: outsider, role: 'member', access: 'client' }] }], ...over });
+
+  it('a host’s share that lets nobody outside accept says before sending that it can’t mark an external member inside', async () => {
+    world.orgs = [hostOfPlatform()];
+    const el = await render();
+    const dialog = await sharing(el, 'dev', 'jonas@partner.example');
+    dialog.querySelector<HTMLInputElement>('#tm-share-outside')!.click();
+    await settle();
+    await finishShare(dialog);
+    expect(flatText(dialog.querySelector('#tm-share-people-err'))).toBe('jonas@partner.example is an external member of Acme. To share with them, turn on People outside my organization may accept.');
+    expect(created).toEqual([]);
+    // Letting people outside accept is what the share needed: Acme admits external members.
+    dialog.querySelector<HTMLInputElement>('#tm-share-outside')!.click();
+    await settle();
+    expect(dialog.querySelector('#tm-share-people-err')).toBeNull();
+    await finishShare(dialog);
+    expect(created[0].invitees).toEqual([{ address: 'jonas@partner.example', external: true }]);
+  });
+
+  it('a host’s production share goes to an external member as it would in any other environment', async () => {
+    // Production is no exception (the owner's decision of 2026-11-21): the address pre-sets People outside my
+    // organization may accept, and the share marks Jonas external.
+    world.orgs = [hostOfPlatform()];
+    const el = await render();
+    const dialog = await sharing(el, 'incident-prod', 'jonas@partner.example');
+    expect(dialog.querySelector<HTMLInputElement>('#tm-share-outside')!.checked).toBe(true);
+    await finishShare(dialog);
+    expect(dialog.querySelector('#tm-share-people-err')).toBeNull();
+    expect(created[0].invitees).toEqual([{ address: 'jonas@partner.example', external: true }]);
   });
 
   it('a refusal of somebody as outside the company takes Share back to its audience, with the switch that lets them in', async () => {
@@ -1237,7 +1276,7 @@ describe('TeamsPage', () => {
     expect(dialog.querySelector('#tm-share-desc')?.textContent).toContain('Step 1 of 2');
     const alert = dialog.querySelector('[role="alert"]')!;
     expect(flatText(alert.querySelector('.gw-alert__title'))).toBe('The endpoint wasn\'t shared.');
-    expect(flatText(alert.querySelector('.gw-alert__body'))).toBe('Acme admits only people of its own domains and tenants. To let people from outside accept, turn on Allow external members, then share again.');
+    expect(flatText(alert.querySelector('.gw-alert__body'))).toBe('Acme admits only internal members. To let people from outside accept, turn on Allow external members, then share again.');
     expect(dialog.textContent).not.toContain('Company settings');
     const offered = dialog.querySelector<HTMLInputElement>('#tm-share-external')!;
     expect(offered.checked).toBe(false);
@@ -1255,7 +1294,8 @@ describe('TeamsPage', () => {
   });
 
   it('a refusal of somebody as outside the company, where nobody outside may accept, names the share’s own switch', async () => {
-    world.orgs = [org({ members: [person(me, 'admin'), person(outsider, 'member', { external: true })], memberCount: 2 })];
+    // What this computer read of Acme holds Jonas as one of its own; the Team Service knows better.
+    world.orgs = [org({ members: [person(me, 'admin'), person(outsider)], memberCount: 2 })];
     const el = await render();
     const dialog = await sharing(el, 'dev', 'jonas@partner.example');
     dialog.querySelector<HTMLInputElement>('#tm-share-outside')!.click();
@@ -1264,7 +1304,7 @@ describe('TeamsPage', () => {
       detail: 'This address isn\'t of the company\'s domains or tenants. Invite it as someone outside the company, which an admin allows under Company settings › Membership › Edit (Allow external members).' }));
     await finishShare(dialog);
     expect(dialog.querySelector('#tm-share-desc')?.textContent).toContain('Step 1 of 2');
-    expect(flatText(dialog.querySelector('[role="alert"] .gw-alert__body'))).toBe('Acme admits only people of its own domains and tenants, and someone you named isn’t among them. To share with them, turn on People outside my organization may accept.');
+    expect(flatText(dialog.querySelector('[role="alert"] .gw-alert__body'))).toBe('Someone you named is outside Acme. To share with them, turn on People outside my organization may accept.');
     expect(dialog.querySelector('#tm-share-external')).toBeNull();
     // Any other refusal says what the core said.
     TestBed.inject(TeamsApi).createShare = () => Promise.reject(new ApiError('conflict', 409, { title: 'Refused', detail: 'GateRook Teams refused the share.' }));
@@ -2140,24 +2180,40 @@ describe('share audience wizard', () => {
     expect(created[0].participants).toEqual([{ address: me.email, role: 'host' }]);
   });
 
-  it('an admin sharing with the whole company is offered Allow external members once a member of another domain may accept', async () => {
-    // Jonas joined from Partner Co while Acme admitted external members; it admits nobody from outside now.
-    const outsider: OrgPerson = { ...jonas, id: member('jonas-partner'), email: 'jonas@partner.example', organization: 'partner.example' };
+  // An admin's share invites each person as Acme's history marks them (Distribution.resolve), so the audience decides
+  // what the company and the endpoint take: nothing in the dialog asks who may accept (the owner's decision of
+  // 2026-11-21).
+  const flat = (node: Element | null | undefined): string => (node?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  /** Jonas of Partner Co, an external member of Acme from before its external members were turned off. */
+  const outsider: OrgPerson = { ...jonas, id: member('jonas-partner'), email: 'jonas@partner.example', organization: 'partner.example' };
+
+  it('an admin’s share asks nothing about people outside the organization', async () => {
+    world.orgs = [org({ members: [person(me, 'admin'), person(sam), person(outsider, 'member', { external: true })], memberCount: 3 })];
+    const dlg = await openWizard();
+    expect(dlg.querySelector('#tm-share-outside')).toBeNull();
+    expect(dlg.querySelector('#tm-share-external')).toBeNull();
+    button(dlg, 'Continue').click();
+    await settle();
+    expect(dlg.querySelector('#tm-share-desc')?.textContent).toContain('Step 2 of 2');
+  });
+
+  it('an admin sharing with someone marked External is offered Allow external members on Continue where the company admits none', async () => {
     world.orgs = [org({ allowExternal: false, members: [person(me, 'admin'), person(sam), person(outsider, 'member', { external: true })], memberCount: 3 })];
     confirm = (a) => {
       if (a.kind === 'org-widen' && a.change.what === 'external') world.orgs = world.orgs.map((x) => ({ ...x, allowExternal: true, version: '8' }));
       return Promise.resolve(DONE);
     };
-    const flat = (node: Element | null | undefined): string => (node?.textContent ?? '').replace(/\s+/g, ' ').trim();
     const dlg = await openWizard();
-    expect(dlg.querySelector<HTMLInputElement>('#tm-share-outside')!.checked).toBe(true);
-    const offered = dlg.querySelector<HTMLInputElement>('#tm-share-external')!;
-    expect(offered.checked).toBe(false);
-    expect(offered.disabled).toBe(false);
+    // Nothing is said before Continue.
+    expect(dlg.querySelector('#tm-share-external')).toBeNull();
     button(dlg, 'Continue').click();
     await settle();
     expect(dlg.querySelector('#tm-share-desc')?.textContent).toContain('Step 1 of 2');
-    expect(flat(dlg.querySelector('#tm-share-people-err'))).toBe('Acme admits only people of its own domains and tenants. To let people from outside accept, turn on Allow external members, or share with people inside only.');
+    expect(flat(dlg.querySelector('#tm-share-people-err'))).toBe('Acme admits only internal members. Turn on Allow external members, or choose an audience without Jonas Weber.');
+    const offered = dlg.querySelector<HTMLInputElement>('#tm-share-external')!;
+    expect(offered.checked).toBe(false);
+    expect(offered.disabled).toBe(false);
+    expect(offered.getAttribute('aria-describedby')).toBe('tm-share-external-hint');
 
     offered.checked = true;
     offered.dispatchEvent(new Event('change'));
@@ -2169,6 +2225,63 @@ describe('share audience wizard', () => {
     button(dlg, 'Continue').click();
     await settle();
     expect(dlg.querySelector('#tm-share-desc')?.textContent).toContain('Step 2 of 2');
+  });
+
+  it('an audience without anyone marked External needs nothing of a company that admits none, whatever their domains', async () => {
+    // Priya signs in at another domain of Acme's and is one of its own: no External mark, so nothing to turn on.
+    const labs: OrgPerson = { ...priya, id: member('priya-labs'), email: 'priya@acme-labs.example', organization: 'acme-labs.example' };
+    world.orgs = [org({ allowExternal: false, members: [person(me, 'admin'), person(labs), person(outsider, 'member', { external: true })], memberCount: 3,
+      teams: [{ id: PLATFORM, org: ACME, name: 'Platform', role: 'member', access: 'admin',
+        members: [{ person: me, role: 'member' }, { person: labs, role: 'member', access: 'client' }] }] })];
+    const dlg = await openWizard();
+    await pick(dlg, 'tm-share-audience', 'teams');
+    await pick(dlg, 'tm-share-teams', PLATFORM);
+    button(dlg, 'Continue').click();
+    await settle();
+    expect(dlg.querySelector('#tm-share-people-err')).toBeNull();
+    expect(dlg.querySelector('#tm-share-external')).toBeNull();
+    expect(dlg.querySelector('#tm-share-desc')?.textContent).toContain('Step 2 of 2');
+  });
+
+  it('the people an admin chooses from show who is marked External', async () => {
+    world.orgs = [org({ members: [person(me, 'admin'), person(sam), person(outsider, 'member', { external: true })], memberCount: 3 })];
+    const dlg = await openWizard();
+    await pick(dlg, 'tm-share-audience', 'people');
+    dlg.querySelector<HTMLElement>('#tm-share-people')!.click();
+    await settle();
+    expect(flat(dlg.querySelector('#tm-share-people-options [data-value="jonas@partner.example"]'))).toContain('External');
+    expect(flat(dlg.querySelector('#tm-share-people-options [data-value="sam@acme.example"]'))).not.toContain('External');
+  });
+
+  it('a policy that keeps outside people out restricts an environment to internal members; production alone doesn’t', async () => {
+    world.orgs = [org({ members: [person(me, 'admin'), person(sam), person(outsider, 'member', { external: true })], memberCount: 3 })];
+    // By default people outside may use production too (the owner's decision of 2026-11-21): nothing stops the share.
+    let dlg = await openWizard('incident-prod');
+    button(dlg, 'Continue').click();
+    await settle();
+    expect(dlg.querySelector('#tm-share-people-err')).toBeNull();
+
+    // Acme's policy keeps people outside it out of production shares: the audience with Jonas is stopped.
+    fixture.destroy();
+    document.body.innerHTML = '';
+    world.policy = { ...policy(), sharing: { enabled: true, external: { dev: 'allowed', stage: 'allowed', prod: 'not-allowed' } } };
+    dlg = await openWizard('incident-prod');
+    button(dlg, 'Continue').click();
+    await settle();
+    expect(flat(dlg.querySelector('#tm-share-people-err'))).toBe('This endpoint is restricted to internal members. Choose an audience without Jonas Weber.');
+    expect(dlg.querySelector('#tm-share-external')).toBeNull();
+    expect(created).toEqual([]);
+
+    // Acme's policy keeps people outside it out of dev shares: the same, and turning external members on wouldn't help.
+    fixture.destroy();
+    document.body.innerHTML = '';
+    world.orgs = [org({ allowExternal: false, members: [person(me, 'admin'), person(sam), person(outsider, 'member', { external: true })], memberCount: 3 })];
+    world.policy = { ...policy(), sharing: { enabled: true, external: { dev: 'not-allowed', stage: 'allowed', prod: 'not-allowed' } } };
+    dlg = await openWizard();
+    button(dlg, 'Continue').click();
+    await settle();
+    expect(flat(dlg.querySelector('#tm-share-people-err'))).toBe('This endpoint is restricted to internal members. Choose an audience without Jonas Weber.');
+    expect(dlg.querySelector('#tm-share-external')).toBeNull();
   });
 });
 
