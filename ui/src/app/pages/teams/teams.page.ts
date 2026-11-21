@@ -362,11 +362,14 @@ function outsideCompany(o: Org, address: string): boolean {
 /**
  * Whether a failed team action was the team service refusing someone as outside the company: the core words both of
  * its refusals for that (codes `not-admitted` and `external`, TeamServiceWords) under this title, and the desktop
- * puts the title before the detail.
+ * puts the title before the detail, as an API error's message does.
  */
 function refusedAsOutside(error: string): boolean {
   return error.startsWith('Not allowed in this organization:');
 }
+
+/** The title of the alert in Share an endpoint when the endpoint wasn't shared. */
+const SHARE_FAILED = "The endpoint wasn't shared.";
 
 /**
  * Teams (docs/teams.md): signing in to GateRook Teams, what waits for the person's decision, the endpoints shared
@@ -963,6 +966,18 @@ export class TeamsPage {
   private reviewedShareAuthority: string | null = null;
   /** The person's own answer to "may people outside my organization accept"; null: as the addresses suggest. */
   protected readonly shareOutsideChoice = signal<boolean | null>(null);
+  /**
+   * The company whose Allow external members Share an endpoint offers because its switch was used there: it stays
+   * until the dialog opens again or another company is chosen.
+   */
+  protected readonly shareExternal = signal<string | null>(null);
+  /** When the alert in Share an endpoint is about that switch rather than the share: which way it failed. */
+  protected readonly shareExternalFailed = signal<'on' | 'off' | null>(null);
+  /**
+   * Whether the Team Service refused the share, or the invitations it makes first, as outside the company: with the
+   * sentence that says whom sharing invited all the same, when it did.
+   */
+  private readonly shareRefusedOutside = signal<{ readonly invited: string | null } | null>(null);
   /** The role the people a share invites to its organization take once they join. */
   protected readonly shareRole = signal<InviteRole>('client');
 
@@ -1347,6 +1362,33 @@ export class TeamsPage {
     return this.shareOutsideChoice() ?? this.outside().length > 0;
   });
   /**
+   * Whether the company chosen admits nobody from outside its domains while this share lets people outside accept:
+   * the Team Service takes an offer that marks anyone external only from a company that admits external members.
+   */
+  protected readonly shareNeedsExternal = computed(() => {
+    const o = this.shareIn();
+    return o?.kind === 'company' && !o.allowExternal && this.shareOutside();
+  });
+  /**
+   * Whether Share an endpoint offers the company's Allow external members, as Invite people does: to an admin of a
+   * company whose history this computer trusts, outside production (nobody outside is approved there, whatever the
+   * company admits), while the share needs it or once it was used for that company in this dialog. A host never: only
+   * an admin changes it (the owner's decision of 2026-11-21).
+   */
+  protected readonly shareOffersExternal = computed(() => {
+    const o = this.shareIn();
+    if (o?.kind !== 'company' || !adminOf(o) || !o.followed || o.key?.problem || this.shareProd()) return false;
+    return this.shareExternal() === o.id || this.shareNeedsExternal();
+  });
+  /**
+   * Whether this computer signs for no admin of the company chosen: Allow external members is unavailable here then,
+   * and its hint says where it is turned on.
+   */
+  protected readonly shareExternalElsewhere = computed(() => {
+    const key = this.shareIn()?.key;
+    return !!key && !key.signsHere;
+  });
+  /**
    * The addresses named to share with whom the chosen organization's history doesn't name: neither members nor
    * invited. Only members use a share, so they join the organization first.
    */
@@ -1420,8 +1462,11 @@ export class TeamsPage {
     else if (this.managedShare() && this.audienceKind() === 'people' && !this.audience().addresses.length) errors.people = 'Choose at least one person.';
     else if (!this.managedShare() && list.length === 0) errors.people = 'Enter at least one email address.';
     else if (bad) errors.people = `“${bad}” isn’t an email address.`;
-    else if (this.shareOutside() && org?.kind === 'company' && !org.allowExternal) {
-      errors.people = `${org.name} doesn’t allow people outside its domains. An admin can turn on Allow external members in Company settings, or share with people inside only.`;
+    else if (org && this.shareNeedsExternal()) {
+      // An admin turns Allow external members on right here (shareOffersExternal); a host can't, so asks an admin.
+      errors.people = adminOf(org)
+        ? `${org.name} admits only people of its own domains and tenants. To let people from outside accept, turn on Allow external members, or share with people inside only.`
+        : `${org.name} admits only people of its own domains and tenants. Ask an admin of ${org.name} to turn on Allow external members, or share with people inside only.`;
     }
     const joins = this.shareJoins();
     if (!errors.people && org && joins.refused.length > 0) {
@@ -1429,11 +1474,15 @@ export class TeamsPage {
       errors.people = joins.elsewhere ? `${who} Use Invite people in Team on the computer you administer ${org.name} from.` : `${who} An admin can invite them from Team.`;
     } else if (!errors.people && org && joins.invite.length > 0) {
       // As Invite people does: a company invites people outside its domains only with external members on, and
-      // every invitation holds a place of the member limit.
+      // every invitation holds a place of the member limit. Reaching here with them off, this share lets nobody
+      // outside accept: in production nobody outside is approved anyway; elsewhere letting people outside accept
+      // comes first, and Allow external members is offered then.
       const outsiders = org.allowExternal ? [] : joins.invite.filter((a) => outsideCompany(org, a));
       const room = org.memberLimit - org.memberCount;
       if (outsiders.length > 0) {
-        errors.people = `${listOf(outsiders)} ${outsiders.length === 1 ? 'is' : 'are'} outside ${org.name}’s domains, and ${org.name} doesn’t allow external members. Turn on Allow external members in Company settings first.`;
+        const who = `${listOf(outsiders)} ${outsiders.length === 1 ? 'is' : 'are'} outside ${org.name}’s domains`;
+        errors.people = this.shareProd() ? `${who}, and production endpoints are shared only with people of your own work domain or tenant.`
+          : `${who}. To share with them, turn on People outside my organization may accept.`;
       } else if (org.memberLimit > 0 && joins.invite.length > room) {
         errors.people = `${org.name} has room for ${Math.max(room, 0)} more ${room === 1 ? 'member' : 'members'}, counting the invitations that wait: sharing would invite ${joins.invite.length}.`;
       }
@@ -2654,7 +2703,7 @@ export class TeamsPage {
       return;
     }
     const orgs = this.shareableOrgs();
-    this.dialogError.set(null);
+    this.clearShareAlert();
     this.shareTried.set(false);
     this.sharePeople.set('');
     this.sharePeopleTyped.set(false);
@@ -2696,6 +2745,9 @@ export class TeamsPage {
     if (!this.shareAsAdmin()) this.shareTeam.set(this.shareTeams()[0]?.id ?? '');
     if (!this.sharePeopleTyped()) this.sharePeople.set('');
     this.shareOutsideChoice.set(null);
+    // Allow external members and the alert are about the company chosen before.
+    this.shareExternal.set(null);
+    this.clearShareAlert();
     this.shareOrgInfo.set(null);
     this.shareProxies.set([]);
     if (!id) { this.sharePolicyLoading.set(false); return; }
@@ -2837,7 +2889,7 @@ export class TeamsPage {
   protected goToShareStep(step: 1 | 2): void {
     this.reviewedShareAuthority = step === 2 ? this.shareAuthority() : null;
     this.shareTried.set(false);
-    this.dialogError.set(null);
+    this.clearShareAlert();
     this.shareStep.set(step);
     afterNextRender(() => this.shareDialog()?.element.querySelector<HTMLElement>(step === 1 ? '#tm-share-endpoint' : 'input[name="tm-share-preset"]:checked')?.focus(), { injector: this.injector });
   }
@@ -2884,7 +2936,7 @@ export class TeamsPage {
     // Only members use a share: whom the organization doesn't name yet is invited to it first, by the same confirmed
     // action as Invite people, and joins the share's team with it.
     const joining = this.shareJoins().invite;
-    this.dialogError.set(null);
+    this.clearShareAlert();
     if (joining.length > 0 && !this.canConfirm()) {
       this.dialogError.set(`Inviting ${listOf(joining)} to ${org?.name ?? 'the organization'} is confirmed in the GateRook desktop app.`);
       return;
@@ -2935,11 +2987,115 @@ export class TeamsPage {
       }
       await Promise.all([this.reloadShares(), invited ? this.reloadOrgs().catch(() => undefined) : Promise.resolve()]);
     } catch (e) {
+      const error = text(e);
+      // The core words both of the Team Service's refusals of someone as outside the company under one title, which
+      // an API error and the desktop's prompt both carry in their message.
+      const outside = org?.kind === 'company' && e instanceof Error && refusedAsOutside(e.message);
+      if (org && outside) {
+        // What the company admits is read again, and the audience shows again: that is where the way in is.
+        await this.rereadShareOrg(org.id);
+        if (account === this.shownAccount() && this.shareDialog()?.element.open) this.goToShareStep(1);
+      }
       // The invitation stands even when the share then failed: sharing again shares only.
-      this.dialogError.set(invited ? `${listOf(joining)} ${joining.length === 1 ? 'is' : 'are'} invited to ${org?.name ?? 'the organization'} all the same. ${text(e)}` : text(e));
+      const invitedToo = invited ? `${listOf(joining)} ${joining.length === 1 ? 'is' : 'are'} invited to ${org?.name ?? 'the organization'} all the same.` : null;
+      this.dialogError.set(invitedToo ? `${invitedToo} ${error}` : error);
+      this.shareRefusedOutside.set(outside ? { invited: invitedToo } : null);
       if (invited) void this.reloadOrgs().catch(() => undefined);
     } finally {
       this.busy.set(null);
+    }
+  }
+
+  /**
+   * The alert in Share an endpoint: why Allow external members didn't change, or why the endpoint wasn't shared. A
+   * refusal of someone as outside the company says what lets them in here, not in Company settings: People outside
+   * my organization may accept where the share lets nobody outside accept, else Allow external members, the
+   * switch for an admin, an admin for a host. Production lets nobody outside in at all.
+   */
+  protected readonly shareAlert = computed<{ title: string; body: string } | null>(() => {
+    const error = this.dialogError();
+    const failed = this.shareExternalFailed();
+    const refused = this.shareRefusedOutside();
+    const o = this.shareIn();
+    if (!error) return null;
+    if (failed) return { title: `External members weren’t turned ${failed}.`, body: error };
+    const words = refused && o ? this.wayIn(o) : null;
+    if (!words) return { title: SHARE_FAILED, body: error };
+    return { title: SHARE_FAILED, body: refused?.invited ? `${refused.invited} ${words}` : words };
+  });
+
+  /**
+   * What lets in, here, whom the Team Service refused as outside the company `o`; null where nothing in this dialog
+   * would, and the core's own words stand.
+   */
+  private wayIn(o: Org): string | null {
+    const admits = `${o.name} admits only people of its own domains and tenants`;
+    if (this.shareProd()) {
+      return `${admits}, and someone you named isn’t among them. Production endpoints are shared only with people of your own work domain or tenant.`;
+    }
+    if (!this.shareOutside()) return `${admits}, and someone you named isn’t among them. To share with them, turn on People outside my organization may accept.`;
+    if (o.allowExternal) return null;
+    if (this.shareOffersExternal()) return `${admits}. To let people from outside accept, turn on Allow external members, then share again.`;
+    return adminOf(o) ? null : `${admits}. Ask an admin of ${o.name} to turn on Allow external members, or share with people inside only.`;
+  }
+
+  /** Clears the alert in Share an endpoint, whatever it was about. */
+  private clearShareAlert(): void {
+    this.dialogError.set(null);
+    this.shareExternalFailed.set(null);
+    this.shareRefusedOutside.set(null);
+  }
+
+  /**
+   * Allow external members from Share an endpoint, as from Invite people: the company's own setting, not a choice for
+   * this share alone, and only an admin's to change. Turning it on lets people in, so the desktop confirms it while
+   * the dialog stays open with what was entered, and sharing remains a prompt of its own; turning it off narrows and
+   * applies at once. A failure shows in the dialog's alert; the switch stays until the dialog opens again.
+   */
+  protected async setShareExternal(o: Org, allow: boolean, input: HTMLInputElement): Promise<void> {
+    if (this.busy() || this.prompting()) {
+      input.checked = !allow;
+      return;
+    }
+    this.shareExternal.set(o.id);
+    this.clearShareAlert();
+    this.busy.set('external');
+    try {
+      if (allow) {
+        // Saying no in the prompt is the person's answer: nothing changed.
+        if (!(await this.prompt({ kind: 'org-widen', org: o.id, change: { what: 'external' } })).done) return;
+        await this.reloadOrgs().catch(() => undefined);
+      } else {
+        this.showOrg(await this.api.externalOff(o.id));
+      }
+      await this.rereadShareOrg(o.id);
+    } catch (e) {
+      this.shareExternalFailed.set(allow ? 'on' : 'off');
+      if (this.shareDialog()?.element.open) this.dialogError.set(text(e));
+      else this.problem.set(text(e));
+    } finally {
+      this.busy.set(null);
+      // The switch shows what the company admits, also when the change was refused or never started.
+      input.checked = this.shareIn()?.allowExternal ?? o.allowExternal;
+    }
+  }
+
+  /**
+   * Reads the company chosen to share in again, as choosing it does, but keeps what the person entered: after its
+   * Allow external members changed here, or after the Team Service refused someone as outside it. A failure keeps
+   * what was read before; the core checks the share anyway.
+   */
+  private async rereadShareOrg(id: string): Promise<void> {
+    const request = this.shareOrgRequest;
+    const account = this.shownAccount();
+    try {
+      const org = await this.api.org(id);
+      if (request !== this.shareOrgRequest || this.shareOrg() !== id || account !== this.shownAccount()) return;
+      this.showOrg(org);
+      this.shareOrgAtOpen.set(this.orgs().find((o) => o.id === id) ?? null);
+      this.shareOrgInfo.set(org);
+    } catch {
+      // What was read before stands.
     }
   }
 

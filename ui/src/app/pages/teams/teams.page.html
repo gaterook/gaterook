@@ -2066,6 +2066,21 @@
               <label class="gw-switch__label" for="tm-share-outside">People outside my organization may accept</label>
               <p class="gw-switch__hint" id="tm-share-outside-hint">@if (personal()) {You are signed in with a personal account, so everyone you share with counts as outside your organization. They are marked External when they ask.} @else if (shareOutside()) {@if (outside().length > 0) {{{ outside().join(', ') }} {{ outside().length === 1 ? 'looks' : 'look' }} outside your work domain. }Anyone you named may accept; whoever is outside is marked External when they ask and wherever they appear.} @else {Off: only people your identity provider places in your own work domain or tenant can be approved.}</p>
             </div>
+            @if (shareIn(); as o) { @if (shareOffersExternal()) {
+              <!-- Allow external members, offered to an admin while this share lets people outside accept and the company
+                   admits nobody from outside its domains: its own setting, the one under Company settings › Membership,
+                   not a choice for this share alone. Turning it on is confirmed in the prompt and leaves the dialog
+                   open, so sharing is its own prompt next; turning it off applies at once. Once used, it stays until
+                   the dialog opens again. A host gets no switch: only an admin changes it. -->
+              @let elsewhere = shareExternalElsewhere();
+              @let browser = !o.allowExternal && !canConfirm();
+              <div class="gw-switch">
+                <input class="gw-switch__input" type="checkbox" role="switch" id="tm-share-external" [checked]="o.allowExternal" [disabled]="elsewhere || browser" [attr.aria-describedby]="ids('tm-share-external-hint', !elsewhere && browser && 'tm-desktop-only')" (change)="setShareExternal(o, checked($event), $any($event.target))">
+                <span class="gw-switch__control" aria-hidden="true"></span>
+                <label class="gw-switch__label" for="tm-share-external">Allow external members</label>
+                <p class="gw-switch__hint" id="tm-share-external-hint">Applies to all of {{ o.name }}, not only this share: admins may invite addresses outside its domains. Production endpoints are never shared with them.@if (elsewhere) {&ngsp;Turn it on from the computer you administer {{ o.name }} from.}</p>
+              </div>
+            } }
           }
         }
 
@@ -2257,12 +2272,12 @@
             </div>
           </div>
         </ng-template>
-        @if (dialogError(); as err) {
+        @if (shareAlert(); as alert) {
           <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
             <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
             <div class="gw-alert__content">
-              <p class="gw-alert__title">The endpoint wasn't shared.</p>
-              <p class="gw-alert__body">{{ err }}</p>
+              <p class="gw-alert__title">{{ alert.title }}</p>
+              <p class="gw-alert__body">{{ alert.body }}</p>
             </div>
           </div>
         }
