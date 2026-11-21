@@ -41,6 +41,78 @@ class ConfigSchemaTest {
     });
   }
 
+  /** What the core checks a call against before the connector sees it: the calls of before still pass, new ones too. */
+  @Test
+  void theToolSchemasTakeTheCallsOfBeforeAndTheNewOnes() {
+    String batch = "{\"connection\": \"c\", \"writes\": [%s]}";
+    StringBuilder hundred = new StringBuilder();
+    for (int i = 0; i < 101; i++) {
+      hundred.append(i == 0 ? "" : ", ").append("{\"operation\": \"delete\", \"document\": \"o/d-").append(i)
+          .append("\"}");
+    }
+    String hundredAndOne = hundred.toString();
+    String justHundred = hundredAndOne.substring(0, hundredAndOne.lastIndexOf(", {"));
+    Map<String, List<String>> valid = Map.of(
+        "firestore firestore_write.input", List.of(
+            "{\"connection\": \"c\", \"operation\": \"create\", \"document\": \"users/a\", \"fields\": {\"a\": 1}, "
+                + "\"note\": \"n\"}",
+            "{\"connection\": \"c\", \"operation\": \"update\", \"document\": \"users/a\", \"fields\": {\"a\": 1}}",
+            "{\"connection\": \"c\", \"operation\": \"delete\", \"document\": \"users/a\"}",
+            "{\"connection\": \"c\", \"operation\": \"set\", \"document\": \"users/a\", \"fields\": {}}",
+            "{\"connection\": \"c\", \"operation\": \"set\", \"document\": \"users/a\", \"merge\": true, \"fields\": "
+                + "{\"a\": 1}}"),
+        "firestore firestore_batch_write.input", List.of(
+            batch.formatted("{\"operation\": \"set\", \"document\": \"users/a\", \"merge\": true, \"fields\": {}}"),
+            batch.formatted(justHundred),
+            "{\"connection\": \"c\", \"writes\": [{\"operation\": \"create\", \"document\": \"users/a\"}], \"note\": "
+                + "\"n\"}"),
+        "firestore firestore_count.input", List.of("{\"connection\": \"c\", \"collection\": \"orders\"}",
+            "{\"connection\": \"c\", \"collectionGroup\": \"orders\", \"where\": [{\"field\": \"a\", \"op\": \"==\", "
+                + "\"value\": 1}], \"aggregations\": [{\"op\": \"count\", \"upTo\": 1}, {\"op\": \"sum\", "
+                + "\"field\": \"total\", \"alias\": \"revenue\"}, {\"op\": \"avg\", \"field\": \"total\"}]}"),
+        "firebase-rtdb rtdb_write.input", List.of(
+            "{\"connection\": \"c\", \"operation\": \"set\", \"path\": \"/a\", \"value\": 1, \"note\": \"n\"}",
+            "{\"connection\": \"c\", \"operation\": \"update\", \"path\": \"/\", \"value\": {\"a/b\": null}}",
+            "{\"connection\": \"c\", \"operation\": \"delete\", \"path\": \"/a\"}",
+            "{\"connection\": \"c\", \"operation\": \"push\", \"path\": \"/messages\", \"value\": {\"t\": \"hi\"}}"));
+    Map<String, List<String>> invalid = Map.of(
+        "firestore firestore_write.input", List.of(
+            "{\"connection\": \"c\", \"operation\": \"upsert\", \"document\": \"users/a\"}",
+            "{\"connection\": \"c\", \"operation\": \"set\", \"document\": \"users/a\", \"merge\": \"yes\"}",
+            "{\"connection\": \"c\", \"operation\": \"set\", \"document\": \"users/a\", \"writes\": []}"),
+        "firestore firestore_batch_write.input", List.of(batch.formatted(""), batch.formatted(hundredAndOne),
+            batch.formatted("{\"operation\": \"set\", \"document\": \"users/a\", \"note\": \"n\"}"),
+            batch.formatted("{\"operation\": \"upsert\", \"document\": \"users/a\"}"),
+            batch.formatted("{\"document\": \"users/a\"}")),
+        "firestore firestore_count.input", List.of(
+            "{\"connection\": \"c\", \"collection\": \"o\", \"aggregations\": [{\"op\": \"max\", \"field\": \"a\"}]}",
+            "{\"connection\": \"c\", \"collection\": \"o\", \"aggregations\": [{\"op\": \"count\", \"upTo\": 0}]}",
+            "{\"connection\": \"c\", \"collection\": \"o\", \"aggregations\": [{\"op\": \"count\", \"alias\": "
+                + "\"a.b\"}]}",
+            "{\"connection\": \"c\", \"collection\": \"o\", \"aggregations\": []}",
+            "{\"connection\": \"c\", \"collection\": \"o\", \"limit\": 5}"),
+        "firebase-rtdb rtdb_write.input", List.of(
+            "{\"connection\": \"c\", \"operation\": \"post\", \"path\": \"/messages\", \"value\": 1}",
+            "{\"connection\": \"c\", \"operation\": \"push\", \"path\": \"\", \"value\": 1}"));
+    valid.forEach((name, calls) -> {
+      Schema schema = schema(name);
+      for (String call : calls) {
+        assertThat(schema.validate(TestCtx.JSON.readTree(call))).as(name + " " + call).isEmpty();
+      }
+    });
+    invalid.forEach((name, calls) -> {
+      Schema schema = schema(name);
+      for (String call : calls) {
+        assertThat(schema.validate(TestCtx.JSON.readTree(call))).as(name + " " + call).isNotEmpty();
+      }
+    });
+  }
+
+  private static Schema schema(String name) {
+    String[] parts = name.split(" ");
+    return REGISTRY.getSchema((parts[0].equals("firestore") ? FIRESTORE : RTDB).load(parts[1]));
+  }
+
   @Test
   void theDatabaseUrlPatternAcceptsWhatTheConnectionAccepts() {
     Schema config = REGISTRY.getSchema(RTDB.load("config"));

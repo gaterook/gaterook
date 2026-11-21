@@ -297,7 +297,8 @@ public final class FirestoreConnector implements Connector {
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
-    if (!FirestoreTools.WRITE.equals(call.tool()) || !"set".equals(call.string("operation"))) {
+    JsonNode operation = call.arguments().path("operation");
+    if (!FirestoreTools.WRITE.equals(call.tool()) || !operation.isString() || !operation.asString().equals("set")) {
       return PreparedAction.approval(describeAction(call, cfg), null);
     }
     FirestoreSettings s;
