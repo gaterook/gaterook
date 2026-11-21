@@ -1367,6 +1367,9 @@ class S3ConnectorTest {
         + "</Message></Error>"));
     answers.put("acme-late", xml(200, "<Error><Code>InternalError</Code><Message>We encountered an internal error."
         + "</Message></Error>"));
+    // Throttled after the 200 status: some keys may be gone already.
+    answers.put("acme-slow", xml(200, "<Error><Code>SlowDown</Code><Message>Please reduce your request rate."
+        + "</Message></Error>"));
     answers.put("acme-garbled", new MockResponse.Builder().code(200).body("<DeleteResult><Deleted>").build());
     for (Map.Entry<String, MockResponse> a : answers.entrySet()) {
       on("POST", a.getKey(), null, r -> a.getValue());

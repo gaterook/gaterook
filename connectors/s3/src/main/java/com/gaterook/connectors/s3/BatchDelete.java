@@ -40,6 +40,9 @@ record BatchDelete(S3Request request, String bucket, List<String> keys) {
   static final int MAX_KEYS = 100;
   /** Most of an answer read: 100 keys of 1,024 bytes, escaped, with their details. */
   static final long MAX_ANSWER = 1024 * 1024;
+  /** Errors in the body of a 200 that refuse the request as a whole, before S3 deletes anything. */
+  private static final Set<String> REFUSALS = Set.of("MalformedXML", "InvalidRequest", "InvalidArgument",
+      "MissingContentMD5", "InvalidDigest", "BadDigest");
   private static final JsonNodeFactory F = JsonNodeFactory.instance;
 
   /** Whether the bucket keeps versions, as {@code prepare} found it. */
@@ -194,8 +197,15 @@ record BatchDelete(S3Request request, String bucket, List<String> keys) {
           + "deleted is not known." + check, e);
     }
     if (S3Xml.name(root).equals("Error")) {
-      // S3 may fail the request after its 200 status: the error is then the body.
-      throw S3Api.error(new S3Api.Answer(500, a.headers(), a.body(), false), request, c, true);
+      // S3 may fail the request after its 200 status, when it may have deleted some keys: the error is then the body.
+      // Only a refusal of the request itself says that nothing was deleted.
+      S3Api.S3Error e = S3Api.parseError(a);
+      if (REFUSALS.contains(e.code())) {
+        throw S3Api.error(new S3Api.Answer(400, a.headers(), a.body(), false), request, c, true);
+      }
+      throw ConnectorException.outcomeUnknown(c.settings().target() + " failed the DeleteObjects after accepting it ("
+          + (e.code().isBlank() ? "no error code" : e.code()) + "), so which objects were deleted is not known."
+          + check, null);
     }
     if (!S3Xml.name(root).equals("DeleteResult")) {
       throw ConnectorException.outcomeUnknown("The answer to the DeleteObjects isn't a DeleteResult, so which objects "
