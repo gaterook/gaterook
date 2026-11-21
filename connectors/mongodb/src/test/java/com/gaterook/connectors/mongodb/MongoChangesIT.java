@@ -494,6 +494,76 @@ class MongoChangesIT {
         }));
   }
 
+  /** The definitions of orders' collections, views and time series: what a write to system.views would change. */
+  private static List<Document> definitions() {
+    try (MongoClient root = mongod.root()) {
+      List<Document> out = root.getDatabase("orders").listCollections().into(new ArrayList<>());
+      out.sort(java.util.Comparator.comparing(d -> d.getString("name")));
+      return out;
+    }
+  }
+
+  private static List<Document> storedFunctions() {
+    try (MongoClient root = mongod.root()) {
+      return root.getDatabase("orders").getCollection("system.js").find().into(new ArrayList<>());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"mongo_insert", "mongo_update", "mongo_update_many", "mongo_delete", "mongo_delete_many",
+      "mongo_create_index", "mongo_drop_index", "mongo_drop_collection"})
+  void noChangeReachesASystemCollectionEvenWhenTheAllowlistNamesIt(String tool) throws Exception {
+    // root may write system.js; the allowlist names both collections; the validator is what stops the change.
+    try (MongoClient root = mongod.root()) {
+      root.getDatabase("orders").getCollection("system.js").replaceOne(new Document("_id", "f"),
+          new Document("_id", "f").append("value", "function () { return 1; }"),
+          new com.mongodb.client.model.ReplaceOptions().upsert(true));
+    }
+    ConnectionConfig open = Fixtures.config("system-mongo", Env.DEV, "{\"connection\":{\"uri\":\""
+        + mongod.uri("orders") + "\"},\"credentials\":{\"user\":\"" + LocalMongod.ROOT + "\",\"authSource\":"
+        + "\"admin\"},\"advanced\":{\"namespaceAllowlist\":[\"orders.*\",\"orders.system.js\","
+        + "\"orders.system.views\"]}}", 1);
+    String args = switch (tool) {
+      case "mongo_insert" -> "{\"documents\":[{\"_id\":\"g\",\"value\":\"function () { return 2; }\"}]}";
+      case "mongo_update", "mongo_update_many" -> "{\"filter\":{},\"update\":{\"$set\":{\"value\":1}}}";
+      case "mongo_delete", "mongo_delete_many" -> "{\"filter\":{}}";
+      case "mongo_create_index" -> "{\"keys\":{\"value\":1}}";
+      case "mongo_drop_index" -> "{\"name\":\"value_1\"}";
+      default -> "{}";
+    };
+    List<Document> functions = storedFunctions();
+    List<Document> definitions = definitions();
+    assertThat(functions).hasSize(1);
+    assertThat(definitions).extracting(d -> d.getString("name")).contains("paid_orders", "metrics");
+
+    for (String collection : List.of("system.js", "system.views")) {
+      ToolCall call = call(tool, Fixtures.json(args).put("collection", collection).toString());
+      assertThat(CONNECTOR.classify(call, open, Fixtures.policy(Env.DEV)).ruleId()).as(collection)
+          .isEqualTo("dev.mongodb.system-collection");
+      assertThat(CONNECTOR.prepare(call, open, secrets(LocalMongod.ROOT), Fixtures.Context.of(Env.DEV)).outcome())
+          .isEqualTo(PreparedAction.Outcome.REJECT);
+      ObjectNode payload = MongoArgs.parse(tool, call.arguments(), "orders").canonical().put("maxTimeMS", 5_000);
+      assertThatThrownBy(() -> CONNECTOR.execute(call, open, secrets(LocalMongod.ROOT), Fixtures.Context.approved(
+          Env.DEV, payload))).isInstanceOfSatisfying(ConnectorException.class, e -> {
+            assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED);
+            assertThat(e.getMessage()).startsWith("orders." + collection + " is a system collection");
+          });
+    }
+
+    assertThat(storedFunctions()).isEqualTo(functions);
+    assertThat(definitions()).isEqualTo(definitions);
+    try (MongoClient root = mongod.root()) {
+      List<String> names = new ArrayList<>();
+      root.getDatabase("orders").getCollection("system.js").listIndexes().forEach(i -> names.add(i.getString("name")));
+      assertThat(names).containsExactly("_id_");
+    }
+    // Reads keep the allowlist's rule: the same connection still reads the collection it names.
+    ToolResult read = CONNECTOR.execute(Fixtures.call("mongo_find", "{\"collection\":\"system.js\"}"), open,
+        secrets(LocalMongod.ROOT), Fixtures.Context.of(Env.DEV));
+    assertThat(read.structuredContent().path("documents").toString())
+        .isEqualTo("[{\"_id\":\"f\",\"value\":\"function () { return 1; }\"}]");
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"mongo_insert", "mongo_delete_many", "mongo_create_index", "mongo_drop_index",
       "mongo_drop_collection"})

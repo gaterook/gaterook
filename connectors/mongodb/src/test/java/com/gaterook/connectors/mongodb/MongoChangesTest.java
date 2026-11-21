@@ -54,6 +54,8 @@ class MongoChangesTest {
   private static ObjectNode valid(String tool) {
     return Fixtures.json(switch (tool) {
       case "mongo_insert" -> "{\"collection\":\"orders\",\"documents\":[{\"_id\":1,\"sku\":\"a\"},{\"sku\":\"b\"}]}";
+      case "mongo_update", "mongo_update_many" -> "{\"collection\":\"orders\",\"filter\":{\"status\":\"stale\"},"
+          + "\"update\":{\"$set\":{\"status\":\"gone\"}}}";
       case "mongo_delete", "mongo_delete_many" -> "{\"collection\":\"orders\",\"filter\":{\"status\":\"stale\"}}";
       case "mongo_create_index" -> "{\"collection\":\"orders\",\"keys\":{\"status\":1}}";
       case "mongo_drop_index" -> "{\"collection\":\"orders\",\"name\":\"status_1\"}";
@@ -210,20 +212,55 @@ class MongoChangesTest {
     assertThat(all.reason()).startsWith("* drops every index of a collection");
   }
 
-  @Test
-  void systemCollectionsAreNeverDroppedEvenWhenTheAllowlistNamesThem() {
-    ConnectionConfig profiler = Fixtures.config(Env.DEV, "{\"connection\":{\"uri\":\"mongodb://127.0.0.1:1/orders\"},"
-        + "\"advanced\":{\"namespaceAllowlist\":[\"orders.system.profile\",\"orders.*\"]}}");
-    ObjectNode drop = valid("mongo_drop_collection").put("collection", "system.profile");
+  /** A connection whose allowlist names two system collections of orders. */
+  private static final ConnectionConfig SYSTEM_OPEN = Fixtures.config(Env.DEV, "{\"connection\":{\"uri\":"
+      + "\"mongodb://127.0.0.1:1/orders\"},\"advanced\":{\"namespaceAllowlist\":[\"orders.system.js\","
+      + "\"orders.system.views\",\"orders.*\"]}}");
 
-    Classification c = classify("mongo_drop_collection", drop, profiler);
-    assertThat(c.ruleId()).isEqualTo("dev.mongodb.system-collection");
-    assertThat(c.reason()).contains("never drops system.* collections");
-    // The allowlist still opens the collection to reads.
-    assertThat(CONNECTOR.classify(Fixtures.call("mongo_find", "{\"collection\":\"system.profile\"}"), profiler,
-        Fixtures.policy(Env.DEV)).kind()).isEqualTo(Classification.Kind.READ);
-    assertThat(classify("mongo_drop_collection", valid("mongo_drop_collection").put("database", "admin")
-        .put("collection", "system.users")).ruleId()).isEqualTo("dev.mongodb.system-collection");
+  @ParameterizedTest
+  @ValueSource(strings = {"mongo_insert", "mongo_update", "mongo_update_many", "mongo_delete", "mongo_delete_many",
+      "mongo_create_index", "mongo_drop_index", "mongo_drop_collection"})
+  void noChangeTouchesASystemCollectionEvenWhenTheAllowlistNamesIt(String tool) {
+    for (String collection : List.of("system.js", "system.views", "system.profile")) {
+      ObjectNode args = valid(tool).put("collection", collection);
+      var call = Fixtures.call(tool, args.toString());
+
+      Classification c = classify(tool, args, SYSTEM_OPEN);
+      assertThat(c.ruleId()).as(tool + " " + collection).isEqualTo("dev.mongodb.system-collection");
+      assertThat(c.reason()).isEqualTo("orders." + collection + " is a system collection: GateRook never changes "
+          + "system.* collections, even when the connection's allowlist names one. They are the server's own: "
+          + "system.js holds stored JavaScript, system.views defines views.");
+      PreparedAction p = CONNECTOR.prepare(call, SYSTEM_OPEN, Fixtures.Secrets.none(), Fixtures.Context.of(Env.DEV));
+      assertThat(p.outcome()).isEqualTo(PreparedAction.Outcome.REJECT);
+      assertThat(p.message()).isEqualTo(c.reason());
+      // A payload edited after approval is refused again before any connection.
+      ObjectNode payload = MongoArgs.parse(tool, args, "orders").canonical().put("maxTimeMS", 1_000);
+      assertThatThrownBy(() -> CONNECTOR.execute(call, SYSTEM_OPEN, Fixtures.Secrets.none(),
+          Fixtures.Context.approved(Env.DEV, payload))).isInstanceOfSatisfying(ConnectorException.class, e -> {
+            assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED);
+            assertThat(e.getMessage()).isEqualTo(c.reason());
+          });
+    }
+    // Without an allowlist, and in a system database, the same rule answers.
+    assertThat(classify(tool, valid(tool).put("collection", "system.js")).ruleId())
+        .isEqualTo("dev.mongodb.system-collection");
+    assertThat(classify(tool, valid(tool).put("database", "admin").put("collection", "system.users")).ruleId())
+        .isEqualTo("dev.mongodb.system-collection");
+    assertThat(CONNECTOR.openClients()).isZero();
+  }
+
+  @Test
+  void readsOfASystemCollectionKeepTheAllowlistsRule() {
+    List<String[]> reads = List.of(new String[] {"mongo_find", "{\"collection\":\"system.js\"}"},
+        new String[] {"mongo_aggregate", "{\"collection\":\"system.views\",\"pipeline\":[{\"$match\":{}}]}"},
+        new String[] {"mongo_count", "{\"collection\":\"system.js\"}"},
+        new String[] {"mongo_explain", "{\"collection\":\"system.views\"}"});
+    for (String[] r : reads) {
+      assertThat(CONNECTOR.classify(Fixtures.call(r[0], r[1]), SYSTEM_OPEN, Fixtures.policy(Env.DEV)).kind())
+          .as(r[0] + " with the allowlist").isEqualTo(Classification.Kind.READ);
+      assertThat(CONNECTOR.classify(Fixtures.call(r[0], r[1]), CONFIG, Fixtures.policy(Env.DEV)).ruleId())
+          .as(r[0] + " without it").isEqualTo("dev.mongodb.namespace-not-allowed");
+    }
   }
 
   @Test

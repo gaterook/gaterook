@@ -31,9 +31,10 @@ import org.bson.BsonValue;
  *   <li>{@code mongo_explain} gets exactly the checks of the find or aggregation it explains, and
  *       {@code mongo_count} those of a find filter; the filters of deletes and an index's
  *       {@code partialFilterExpression} are scanned like filters;</li>
- *   <li>{@code mongo_drop_index} never drops {@code _id_} or {@code *} (every index) → {@code index-not-allowed};
- *       {@code mongo_drop_collection} never drops a {@code system.*} collection, even one the allowlist names →
- *       {@code system-collection}.</li>
+ *   <li>no change tool — updates, inserts, deletes, index changes, drops — touches a {@code system.*} collection,
+ *       even one the allowlist names → {@code system-collection}: they are the server's own ({@code system.js} holds
+ *       stored JavaScript, {@code system.views} defines views). Reads keep the allowlist's rule;</li>
+ *   <li>{@code mongo_drop_index} never drops {@code _id_} or {@code *} (every index) → {@code index-not-allowed}.</li>
  * </ol>
  * The documents of an insert are data, not operators: only their namespace is checked here, their size against the
  * call's request limit. Pure and without I/O: {@code classify} runs it (≤ 1 ms), and {@code execute} runs it again
@@ -99,10 +100,11 @@ final class PipelineValidator {
     if (v.isPresent()) {
       return v;
     }
-    if (target instanceof MongoArgs.DropCollection d && d.collection().startsWith("system.")) {
-      return Optional.of(new Verdict("system-collection", d.database() + "." + PipelineValidator.clip(d.collection())
-          + " is a system collection: GateRook never drops system.* collections, even when the connection's "
-          + "allowlist names one.", null));
+    if (target instanceof MongoArgs.Change c && c.collection().startsWith("system.")) {
+      return Optional.of(new Verdict("system-collection", c.database() + "." + clip(c.collection())
+          + " is a system collection: GateRook never changes system.* collections, even when the connection's "
+          + "allowlist names one. They are the server's own: system.js holds stored JavaScript, system.views "
+          + "defines views.", null));
     }
     if (!namespaces.allowed(target.database(), target.collection())) {
       return Optional.of(namespace(target.database(), target.collection()));

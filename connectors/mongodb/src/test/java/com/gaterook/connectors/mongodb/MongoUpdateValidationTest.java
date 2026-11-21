@@ -167,10 +167,14 @@ class MongoUpdateValidationTest {
          "advanced":{"namespaceAllowlist":["orders.orders"]}}
         """);
     for (ObjectNode denied : List.of(input.deepCopy().put("database", "inventory"),
-        input.deepCopy().put("collection", "customers"), input.deepCopy().put("collection", "system.users"))) {
+        input.deepCopy().put("collection", "customers"))) {
       Classification c = CONNECTOR.classify(Fixtures.call(tool, denied.toString()), scoped, Fixtures.policy(Env.DEV));
       assertThat(c.ruleId()).as(denied.toString()).isEqualTo("dev.mongodb.namespace-not-allowed");
     }
+    // A system collection is never changed, whatever the allowlist says.
+    Classification system = CONNECTOR.classify(Fixtures.call(tool, input.deepCopy().put("collection", "system.users")
+        .toString()), scoped, Fixtures.policy(Env.DEV));
+    assertThat(system.ruleId()).isEqualTo("dev.mongodb.system-collection");
   }
 
   @Test
