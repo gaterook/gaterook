@@ -451,6 +451,62 @@ class RedisIT {
     }
   }
 
+  @Test
+  void infoReadsTheServersStateAsNumbersAndOnlyTheSelectedDatabases() throws Exception {
+    try (Jedis admin = redis.admin()) {
+      admin.select(5);
+      admin.set("info:elsewhere", "x");
+    }
+    try (Jedis admin = redis.admin()) {
+      admin.configResetStat();
+      ToolResult r = OutputSchema.info(connector.execute(Configs.call("redis_info", "{}"), cfg().build(),
+          TestSecrets.password(LocalRedis.DEFAULT_PASSWORD), TestCtx.of()));
+      JsonNode s = r.structuredContent();
+      assertThat(s.path("sections").propertyNames()).containsExactly("server", "clients", "memory", "keyspace");
+      assertThat(s.at("/sections/server/redis_version").asString()).startsWith("7.");
+      assertThat(s.at("/sections/server/uptime_in_seconds").isIntegralNumber()).isTrue();
+      assertThat(s.at("/sections/clients/connected_clients").asLong()).isPositive();
+      assertThat(s.at("/sections/memory/used_memory").isIntegralNumber()).isTrue();
+      assertThat(s.at("/sections/memory/mem_fragmentation_ratio").isNumber()).isTrue();
+      assertThat(s.at("/sections/memory/maxmemory_policy").isString()).isTrue();
+      // Database 5 holds a key, and this connection doesn't select it.
+      assertThat(s.at("/sections/keyspace").propertyNames()).containsExactly("db0");
+      assertThat(s.path("keys").asLong()).isEqualTo(admin.dbSize()).isEqualTo(s.at("/sections/keyspace/db0/keys")
+          .asLong());
+      assertThat(r.content().getFirst().text()).startsWith("INFO server, clients, memory, keyspace · ");
+
+      JsonNode five = OutputSchema.info(connector.execute(Configs.call("redis_info", "{\"sections\":[\"keyspace\","
+          + "\"stats\"],\"database\":5}"), cfg().databases(0, 5).build(),
+          TestSecrets.password(LocalRedis.DEFAULT_PASSWORD), TestCtx.of())).structuredContent();
+      assertThat(five.path("database").asInt()).isEqualTo(5);
+      assertThat(five.path("keys").asLong()).isEqualTo(1);
+      assertThat(five.at("/sections/keyspace").propertyNames()).containsExactly("db0", "db5");
+      assertThat(five.at("/sections/stats/total_commands_processed").isIntegralNumber()).isTrue();
+
+      // The read-only line of Test connection leaves out @dangerous, and INFO is one of them.
+      assertThatThrownBy(() -> connector.execute(Configs.call("redis_info", "{}"), cfg().user("ro").build(),
+          TestSecrets.password("ro-pass"), TestCtx.of()))
+          .isInstanceOfSatisfying(ConnectorException.class, e -> {
+            assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_ERROR);
+            assertThat(e.getMessage()).startsWith("The user ro may not run INFO on 127.0.0.1:" + redis.port + ". "
+                + "Redis counts INFO among the @dangerous commands");
+          });
+
+      // INFO of the sections and DBSIZE, and the handshake: nothing else reached the server.
+      Set<String> ran = commands(admin.info("commandstats"));
+      ran.removeAll(Set.of("info", "config|resetstat", "hello", "auth", "client|setname", "client|setinfo"));
+      if (!admin.info("replication").contains("connected_slaves:0")) {
+        ran.remove("replconf");
+      }
+      assertThat(ran).isSubsetOf("dbsize", "select", "client|no-touch", "ping");
+    } finally {
+      try (Jedis admin = redis.admin()) {
+        admin.select(5);
+        admin.del("info:elsewhere");
+      }
+    }
+  }
+
   /** {@code cmdstat_<name>:calls=…} lines of INFO commandstats as command names. */
   static Set<String> commands(String info) {
     Set<String> out = new HashSet<>();

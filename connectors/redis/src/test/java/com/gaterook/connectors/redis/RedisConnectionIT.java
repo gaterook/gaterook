@@ -1,8 +1,10 @@
 package com.gaterook.connectors.redis;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gaterook.connector.api.ConnectionConfig;
+import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.HealthResult;
 import com.gaterook.connector.api.SecretResolver;
@@ -24,7 +26,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import redis.clients.jedis.Jedis;
+import redis.clients.jedis.Protocol;
 import redis.clients.jedis.resps.AccessControlLogEntry;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Test connection against real servers (report 05 §5, §8): the four ACL users of {@link LocalRedis}, a replica, TLS
@@ -310,14 +314,65 @@ class RedisConnectionIT {
   }
 
   @Test
-  void aClusterNodeIsRefusedWithWhatToDoInstead() {
+  void aClusterNodeIsRefusedWithWhatToDoInstead() throws Exception {
     try (LocalRedis cluster = LocalRedis.start("cluster", LocalRedis.Options.defaults().withCluster())) {
       TestResult r = test(cfg(cluster, null).build(), TestSecrets.password(LocalRedis.DEFAULT_PASSWORD));
       assertThat(r.ok()).isFalse();
       assertThat(r.error().code()).isEqualTo("redis.cluster");
       assertThat(r.error().message()).isEqualTo(RedisErrors.CLUSTER);
       assertThat(r.checks()).extracting(TestResult.Check::name).containsExactly("connect");
+      if (TestServices.enabled()) {
+        return; // The shared cluster node's slots are the services' own: nothing here assigns them.
+      }
+      // A connection saved without a test still reaches the node. Without slots it serves no key at all.
+      ConnectionConfig c = cfg(cluster, null).build();
+      var del = Configs.call("redis_del", "{\"keys\":[\"a\",\"b\"]}");
+      var payload = connector.describeAction(del, c).payload();
+      assertThatThrownBy(() -> connector.execute(del, c, TestSecrets.password(LocalRedis.DEFAULT_PASSWORD),
+          TestCtx.of().approved(payload))).hasMessage(RedisErrors.CLUSTER);
+      // With every slot, it refuses keys of different hash slots in one command ("a" and "b" are 15495 and 3300).
+      try (Jedis j = cluster.admin()) {
+        j.sendCommand(Protocol.Command.CLUSTER, "ADDSLOTSRANGE", "0", "16383");
+        long until = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        while (!j.clusterInfo().contains("cluster_state:ok") && System.nanoTime() < until) {
+          Thread.sleep(50);
+        }
+      }
+      assertThatThrownBy(() -> connector.execute(del, c, TestSecrets.password(LocalRedis.DEFAULT_PASSWORD),
+          TestCtx.of().approved(payload)))
+          .isInstanceOfSatisfying(ConnectorException.class, e -> {
+            assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_ERROR);
+            assertThat(e.getMessage()).isEqualTo("127.0.0.1:" + cluster.port + " is a Redis Cluster node: it refuses "
+                + "keys of different hash slots in one command, and nothing was changed. " + RedisErrors.CLUSTER);
+          });
     }
+  }
+
+  @Test
+  void infoOfAPrimaryAndItsReplicaLeavesOutTheirAddresses() throws Exception {
+    try (Jedis j = primary.admin()) {
+      // The replica connects and synchronizes in the background.
+      long until = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+      while (!j.info("replication").contains("state=online") && System.nanoTime() < until) {
+        Thread.sleep(100);
+      }
+    }
+    JsonNode p = OutputSchema.info(connector.execute(Configs.call("redis_info", "{\"sections\":[\"replication\"]}"),
+        cfg(primary, null).build(), TestSecrets.password(LocalRedis.DEFAULT_PASSWORD), TestCtx.of()))
+        .structuredContent().at("/sections/replication");
+    assertThat(p.path("role").asString()).isEqualTo("master");
+    assertThat(p.path("connected_slaves").asInt()).isEqualTo(1);
+    assertThat(p.path("slave0").path("state").asString()).isEqualTo("online");
+    assertThat(p.path("slave0").path("port").isIntegralNumber()).isTrue();
+    assertThat(p.path("slave0").has("ip")).isFalse();
+    assertThat(p.toString()).doesNotContainPattern("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+");
+    JsonNode r = OutputSchema.info(connector.execute(Configs.call("redis_info", "{\"sections\":[\"replication\"]}"),
+        cfg(replica, null).build(), TestSecrets.password(LocalRedis.DEFAULT_PASSWORD), TestCtx.of()))
+        .structuredContent().at("/sections/replication");
+    assertThat(r.path("role").asString()).isIn("slave", "replica");
+    assertThat(r.has("master_host")).isFalse();
+    assertThat(r.path("master_port").isIntegralNumber()).isTrue();
+    assertThat(r.toString()).doesNotContainPattern("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+");
   }
 
   @Test

@@ -76,7 +76,7 @@ class RedisWriteTest {
   }
 
   /** {@code arguments} with {@code name} as the key, among the keys or as the channel of {@code tool}. */
-  private static ObjectNode named(String tool, String arguments, String name) {
+  static ObjectNode named(String tool, String arguments, String name) {
     ObjectNode a = (ObjectNode) TestCtx.JSON.readTree(arguments);
     switch (tool) {
       case "redis_del" -> a.putArray("keys").add("cache:ok").add(name);
