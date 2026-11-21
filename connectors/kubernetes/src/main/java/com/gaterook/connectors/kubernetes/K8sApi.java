@@ -44,7 +44,7 @@ final class K8sApi {
   static final JsonMapper JSON = JsonMapper.builder().build();
 
   static final String ACCEPT_JSON = "application/json";
-  /** An object's metadata only: what a Secret is read as, so its values never reach GateRook. */
+  /** An object's metadata only: what {@code k8s_delete} reads a Secret as, so its data isn't fetched. */
   static final String ACCEPT_METADATA = "application/json;as=PartialObjectMetadata;v=v1;g=meta.k8s.io";
   /** Server-side printing: the columns of {@code kubectl get} for any kind, with the objects' metadata. */
   static final String ACCEPT_TABLE = "application/json;as=Table;v=v1;g=meta.k8s.io,"
@@ -157,7 +157,10 @@ final class K8sApi {
     return send("PATCH", path, query, ACCEPT_JSON, contentType, body, ctx);
   }
 
-  /** {@code body}: the {@code DeleteOptions}, preconditions included. */
+  /**
+   * {@code body}: the {@code DeleteOptions}, preconditions and a dry run included. With a body the API server reads the
+   * options from it alone: a query parameter such as {@code dryRun} would be ignored.
+   */
   JsonNode delete(String path, Query query, String body, ExecContext ctx) throws StatusException, ConnectorException {
     return send("DELETE", path, query, ACCEPT_JSON, ACCEPT_JSON, body, ctx);
   }

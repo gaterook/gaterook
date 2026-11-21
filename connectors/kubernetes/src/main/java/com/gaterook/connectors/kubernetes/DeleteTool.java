@@ -27,9 +27,10 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>{@code prepare} reads the object, has the API server check the deletion with a dry run (RBAC and admission
  * answer before anyone approves) and tells the approver what goes with it: a workload's pods and replicas, the volume
- * behind a claim, the controller that creates a pod again, finalizers that keep it. A Secret is read as metadata only:
- * its values never reach GateRook. Kinds whose deletion reaches past the object are refused while planning
- * ({@link K8sRequests#deleteRefusal}).
+ * behind a claim, the controller that creates a pod again, finalizers that keep it. A Secret is read as metadata only,
+ * so its data isn't fetched, and of it the approver and the agent see its name, uid and finalizers alone (its
+ * annotations, where kubectl's client-side apply copies the values, are read for nothing but their names). Kinds whose
+ * deletion reaches past the object are refused while planning ({@link K8sRequests#deleteRefusal}).
  */
 final class DeleteTool {
 
@@ -74,10 +75,19 @@ final class DeleteTool {
     return c.toString();
   }
 
-  /** The {@code DeleteOptions} of the request; the uid makes it a deletion of that very object, or of nothing. */
-  static ObjectNode options(Delete plan, String uid) {
+  /**
+   * The {@code DeleteOptions} of the request; the uid makes it a deletion of that very object, or of nothing.
+   *
+   * @param dryRun whether the API server only checks it. In the body, never the query: a {@code DELETE} with a body
+   *     takes its options from the body alone, and a {@code ?dryRun=All} beside it is ignored — the object is deleted.
+   */
+  static ObjectNode options(Delete plan, String uid, boolean dryRun) {
     ObjectNode o = NODES.objectNode();
-    o.put("apiVersion", "v1").put("kind", "DeleteOptions").put("propagationPolicy", plan.propagationPolicy());
+    o.put("apiVersion", "v1").put("kind", "DeleteOptions");
+    if (dryRun) {
+      o.putArray("dryRun").add("All");
+    }
+    o.put("propagationPolicy", plan.propagationPolicy());
     if (plan.gracePeriodSeconds() != null) {
       o.put("gracePeriodSeconds", plan.gracePeriodSeconds());
     }
@@ -105,8 +115,8 @@ final class DeleteTool {
     }
     List<String> warnings = new ArrayList<>();
     try {
-      api.delete(plan.kind().path(plan.namespace(), plan.name()), K8sApi.query().put("dryRun", "All"),
-          K8sApi.JSON.writeValueAsString(options(plan, uid)), ctx);
+      api.delete(plan.kind().path(plan.namespace(), plan.name()), K8sApi.query(),
+          K8sApi.JSON.writeValueAsString(options(plan, uid, true)), ctx);
     } catch (StatusException e) {
       String m = K8sErrors.of(e, plan.what()).getMessage();
       if (!m.contains("does not support dry run")) {
@@ -141,7 +151,7 @@ final class DeleteTool {
     JsonNode result;
     try {
       result = api.delete(plan.kind().path(plan.namespace(), plan.name()), K8sApi.query(),
-          K8sApi.JSON.writeValueAsString(options(plan, uid)), ctx);
+          K8sApi.JSON.writeValueAsString(options(plan, uid, false)), ctx);
     } catch (StatusException e) {
       if (e.code == 409 || e.code == 404) {
         // 409: the uid precondition failed, the object was replaced between the read and the request.
@@ -356,7 +366,7 @@ final class DeleteTool {
 
   private static List<Field> request(Delete plan, String uid) {
     return List.of(new Field("Request", "DELETE " + plan.kind().path(plan.namespace(), plan.name())),
-        new Field("Body", K8sApi.JSON.writeValueAsString(options(plan, uid))));
+        new Field("Body", K8sApi.JSON.writeValueAsString(options(plan, uid, false))));
   }
 
   private static Map<String, String> facets(Delete plan) {

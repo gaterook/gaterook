@@ -232,11 +232,16 @@ class ScaleAndDeleteTest {
 
   // ── k8s_delete ──────────────────────────────────────────────────────────────────────────────────────────────
 
+  /** As the API server reads a DELETE with a body: its options, a dry run among them, come from the body alone. */
+  private static boolean dryRun(FakeApiServer.Request r) {
+    return json(r.body()).path("dryRun").toString().equals("[\"All\"]");
+  }
+
   @Test
   void aDeletionIsCheckedByADryRunAndHeldToTheApprovedUid() throws Exception {
     api.json("GET", DEPLOYMENT_PATH, DEPLOYMENT.formatted("u-1", ""));
-    api.on("DELETE", DEPLOYMENT_PATH, r -> ok("All".equals(r.query().get("dryRun"))
-        ? DEPLOYMENT.formatted("u-1", "") : "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}"));
+    api.on("DELETE", DEPLOYMENT_PATH, r -> ok(dryRun(r) ? DEPLOYMENT.formatted("u-1", "")
+        : "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Success\"}"));
     ToolCall delete = call("k8s_delete", "{\"kind\":\"deploy\",\"name\":\"api\"}");
 
     PreparedAction p = prepare(delete);
@@ -251,14 +256,17 @@ class ScaleAndDeleteTest {
     assertThat(p.preview().warnings()).contains("Deleting deployment/api stops 3 pods.");
     List<FakeApiServer.Request> deletes = api.requests("DELETE", DEPLOYMENT_PATH);
     assertThat(deletes).hasSize(1);
-    assertThat(deletes.get(0).query()).containsEntry("dryRun", "All");
-    assertThat(json(deletes.get(0).body()).at("/preconditions/uid").asString()).isEqualTo("u-1");
+    // In the body: beside a body, a ?dryRun=All is ignored by the API server and the object is deleted.
+    assertThat(json(deletes.get(0).body()).toString()).isEqualTo("{\"apiVersion\":\"v1\",\"kind\":\"DeleteOptions\","
+        + "\"dryRun\":[\"All\"],\"propagationPolicy\":\"Background\",\"preconditions\":{\"uid\":\"u-1\"}}");
+    assertThat(deletes.get(0).query()).isEmpty();
 
     ToolResult r = approved(delete, p);
 
     deletes = api.requests("DELETE", DEPLOYMENT_PATH);
     assertThat(deletes).hasSize(2);
-    assertThat(deletes.get(1).query()).doesNotContainKey("dryRun");
+    assertThat(dryRun(deletes.get(1))).isFalse();
+    assertThat(deletes.get(1).query()).isEmpty();
     assertThat(json(deletes.get(1).body()).toString()).isEqualTo("{\"apiVersion\":\"v1\",\"kind\":\"DeleteOptions\","
         + "\"propagationPolicy\":\"Background\",\"preconditions\":{\"uid\":\"u-1\"}}");
     assertThat(r.structuredContent().path("deleted").asBoolean()).isTrue();
