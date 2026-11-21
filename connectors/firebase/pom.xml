@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   Firebase (docs/firestore.md, docs/firebase-rtdb.md): Cloud Firestore (firestore) and the Firebase Realtime Database
-  (firebase-rtdb). Documents, collections and queries, or paths, shallow reads and queries, as reads; one approved
-  write per change. Both REST APIs over java.net.http with a Google access token from connectors/cloud-auth (Google
+  (firebase-rtdb). Documents, collections, queries and counts, or paths, shallow reads and queries, as reads; one
+  approved write per change. Both REST APIs over java.net.http with a Google access token from connectors/cloud-auth (Google
   sign-in on this computer or a service account key, optionally impersonating). No Firebase SDK module.
   Spring only in the .boot subpackage.
 -->

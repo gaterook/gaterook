@@ -13,12 +13,12 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Firestore's REST API v1: {@code POST https://firestore.googleapis.com/v1/<name>:<method>} with
- * {@code listCollectionIds}, {@code batchGet}, {@code runQuery} and {@code commit}, and for the form's suggestions
- * {@code GET} of the project's databases; nothing else. {@code <name>} is the connection's database or one of its
- * document paths, each ID checked and percent-encoded ({@link FirestorePath}). A development build's test endpoint
- * {@code gcp.firestore} replaces the base, with the test credentials that go with it; a token goes only where
- * {@code CloudCredentials.sendsGoogleTokensTo} allows. The streaming answers of {@code runQuery} and {@code batchGet},
- * a JSON array, are read one element at a time within a cap.
+ * {@code listCollectionIds}, {@code batchGet}, {@code runQuery}, {@code runAggregationQuery} and {@code commit}, and
+ * for the form's suggestions {@code GET} of the project's databases; nothing else. {@code <name>} is the connection's
+ * database or one of its document paths, each ID checked and percent-encoded ({@link FirestorePath}). A development
+ * build's test endpoint {@code gcp.firestore} replaces the base, with the test credentials that go with it; a token
+ * goes only where {@code CloudCredentials.sendsGoogleTokensTo} allows. The streaming answers of {@code runQuery},
+ * {@code runAggregationQuery} and {@code batchGet}, a JSON array, are read one element at a time within a cap.
  */
 final class FirestoreApi {
 

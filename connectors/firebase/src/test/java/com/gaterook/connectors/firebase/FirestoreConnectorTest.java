@@ -16,8 +16,11 @@ import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
+import com.networknt.schema.SchemaRegistry;
+import com.networknt.schema.SpecificationVersion;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -114,26 +117,41 @@ class FirestoreConnectorTest {
     assertThat(m.group()).isEqualTo("Databases");
     assertThat(m.description()).endsWith(".");
     assertThat(m.configSchema().at("/x-card/description").asString())
-        .isEqualTo("Documents, collections and queries. Changes wait for approval.");
+        .isEqualTo("Documents, collections, queries and counts. Changes wait for approval.");
     assertThat(m.tools()).extracting(ToolDefinition::name).containsExactly("firestore_list_collections",
-        "firestore_get_document", "firestore_query", "firestore_write");
+        "firestore_get_document", "firestore_query", "firestore_count", "firestore_write");
     for (ToolDefinition t : m.tools()) {
+      assertThat(t.name()).matches("^firestore_[a-z0-9_]{1,54}$");
+      assertThat(t.inputSchema().path("type").asString()).as(t.name()).isEqualTo("object");
       assertThat(t.inputSchema().path("additionalProperties").asBoolean(true)).as(t.name()).isFalse();
       assertThat(t.inputSchema().at("/properties/connection")).as(t.name())
           .isEqualTo(JsonNodeFactory.instance.objectNode().put("type", "string"));
+      assertThat(t.inputSchema().has("oneOf")).as(t.name()).isFalse();
       assertThat(t.title()).isNotEqualTo(t.name());
+      assertThat(t.description()).as(t.name()).isNotBlank();
+      assertThat(List.of(t.defaultMode(), t.prodDefaultMode())).as(t.name())
+          .doesNotContain(ToolDefinition.Mode.OFF, ToolDefinition.Mode.BYPASS);
     }
-    assertThat(m.tools().subList(0, 3)).allSatisfy(t -> {
-      assertThat(t.nature()).isEqualTo(ToolDefinition.Nature.READ);
-      assertThat(t.defaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
-      assertThat(t.prodDefaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
-    });
-    ToolDefinition write = m.tools().getLast();
-    assertThat(write.mutating()).isTrue();
-    assertThat(write.readOnlyModeAllowed()).isFalse();
-    assertThat(write.annotations()).isEqualTo(ToolDefinition.Annotations.write(true));
-    assertThat(write.outputSchema()).isNull();
-    assertThat(List.of(write.defaultMode(), write.prodDefaultMode())).containsOnly(ToolDefinition.Mode.APPROVAL);
+    Map<String, ToolDefinition> byName = new HashMap<>();
+    m.tools().forEach(t -> byName.put(t.name(), t));
+    for (String read : List.of("firestore_list_collections", "firestore_get_document", "firestore_query",
+        "firestore_count")) {
+      ToolDefinition t = byName.get(read);
+      assertThat(t.nature()).as(read).isEqualTo(ToolDefinition.Nature.READ);
+      assertThat(t.annotations()).as(read).isEqualTo(ToolDefinition.Annotations.read());
+      assertThat(List.of(t.defaultMode(), t.prodDefaultMode())).as(read).containsOnly(ToolDefinition.Mode.READ_ONLY);
+    }
+    assertThat(byName.get("firestore_count").outputSchema().path("type").asString()).isEqualTo("object");
+    for (String change : List.of("firestore_write")) {
+      ToolDefinition write = byName.get(change);
+      assertThat(write.mutating()).as(change).isTrue();
+      assertThat(write.nature()).as(change).isEqualTo(ToolDefinition.Nature.MUTATION);
+      assertThat(write.readOnlyModeAllowed()).as(change).isFalse();
+      assertThat(write.annotations()).as(change).isEqualTo(ToolDefinition.Annotations.write(true));
+      assertThat(write.outputSchema()).as(change).isNull();
+      assertThat(List.of(write.defaultMode(), write.prodDefaultMode())).as(change)
+          .containsOnly(ToolDefinition.Mode.APPROVAL);
+    }
   }
 
   @Test
@@ -373,6 +391,188 @@ class FirestoreConnectorTest {
     assertThat(out.path("count").asInt()).isEqualTo(1);
     assertThat(out.at("/documents/0/omittedFields").asInt()).isPositive();
     assertThat(out.path("nextCursor").asString()).startsWith("fs1.");
+  }
+
+  // ── Counts ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  private static final SchemaRegistry SCHEMAS = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
+
+  /** What the answer of {@code tool} promises: its structured content holds to the tool's outputSchema. */
+  private void assertKeepsItsOutputSchema(String tool, ToolResult r) {
+    JsonNode schema = firestore.manifest().tools().stream().filter(t -> t.name().equals(tool)).findFirst()
+        .orElseThrow().outputSchema();
+    assertThat(SCHEMAS.getSchema(schema).validate(r.structuredContent())).as(r.structuredContent().toString())
+        .isEmpty();
+  }
+
+  @Test
+  void aCountIsOneAggregationWithoutAnOrderingThatStopsAtItsCap() throws Exception {
+    google.on(API + "/users/alice:runAggregationQuery",
+        r -> FakeGoogle.aggregation("{\"count\": {\"integerValue\": \"12\"}}"));
+    ConnectionConfig cfg = config(Env.DEV, "orders");
+    String args = "{\"collection\": \"users/alice/orders\", \"where\": [{\"field\": \"status\", \"op\": \"==\", "
+        + "\"value\": \"paid\"}, {\"field\": \"total\", \"op\": \">\", \"value\": 10}]}";
+    assertThat(firestore.classify(call("firestore_count", args), cfg, policy(Env.DEV)).kind())
+        .isEqualTo(Classification.Kind.READ);
+    TestCtx ctx = TestCtx.of();
+    ToolResult r = firestore.execute(call("firestore_count", args), cfg, secrets, ctx);
+
+    RecordedRequest sent = google.to(API + "/users/alice:runAggregationQuery").getFirst();
+    assertThat(sent.getMethod()).isEqualTo("POST");
+    assertThat(sent.getHeaders().get("Authorization")).isEqualTo("Bearer " + google.userToken);
+    assertThat(ctx.taints).contains(google.userToken);
+    // The filters of firestore_query, no ordering, and a count that stops at the cap.
+    assertThat(FakeGoogle.body(sent).toString()).isEqualTo("{\"structuredAggregationQuery\":{\"structuredQuery\":"
+        + "{\"from\":[{\"collectionId\":\"orders\",\"allDescendants\":false}],\"where\":{\"compositeFilter\":{\"op\":"
+        + "\"AND\",\"filters\":[{\"fieldFilter\":{\"field\":{\"fieldPath\":\"status\"},\"op\":\"EQUAL\",\"value\":"
+        + "{\"stringValue\":\"paid\"}}},{\"fieldFilter\":{\"field\":{\"fieldPath\":\"total\"},\"op\":"
+        + "\"GREATER_THAN\",\"value\":{\"integerValue\":\"10\"}}}]}}},\"aggregations\":[{\"alias\":\"count\","
+        + "\"count\":{\"upTo\":\"100000\"}}]}}");
+    assertThat(r.structuredContent().toString()).isEqualTo("{\"collection\":\"users/alice/orders\",\"aggregations\":"
+        + "[{\"alias\":\"count\",\"op\":\"count\",\"value\":12,\"upTo\":100000,\"atLeast\":false}],\"readTime\":"
+        + "\"2026-01-04T00:00:00Z\"}");
+    assertThat(r.content().getFirst().text()).isEqualTo("12 documents in users/alice/orders.");
+    assertKeepsItsOutputSchema("firestore_count", r);
+
+    // At the cap the count says only that there are at least that many.
+    google.on(API + "/users/alice:runAggregationQuery",
+        req -> FakeGoogle.aggregation("{\"count\": {\"integerValue\": \"100000\"}}"));
+    ToolResult capped = firestore.execute(call("firestore_count", args), cfg, secrets, TestCtx.of());
+    assertThat(capped.structuredContent().at("/aggregations/0/atLeast").asBoolean()).isTrue();
+    assertThat(capped.structuredContent().at("/aggregations/0/value").asLong()).isEqualTo(100_000);
+    assertThat(capped.content().getFirst().text())
+        .isEqualTo("At least 100000 documents in users/alice/orders: the count stops there.");
+
+    // Nothing matched and Firestore sent no result: what nothing aggregates to.
+    google.on(API + ":runAggregationQuery", req -> FakeGoogle.json(200, "[{\"readTime\": \"2026-01-04T00:00:00Z\"}]"));
+    ToolResult none = firestore.execute(call("firestore_count", "{\"collectionGroup\": \"orders\", \"aggregations\": "
+        + "[{\"op\": \"count\"}, {\"op\": \"avg\", \"field\": \"total\"}]}"), cfg, secrets, TestCtx.of());
+    assertThat(FakeGoogle.body(google.to(API + ":runAggregationQuery").getFirst())
+        .at("/structuredAggregationQuery/structuredQuery/from").toString())
+        .isEqualTo("[{\"collectionId\":\"orders\",\"allDescendants\":true}]");
+    assertThat(none.structuredContent().path("collectionGroup").asString()).isEqualTo("orders");
+    assertThat(none.structuredContent().at("/aggregations/0/value").asInt()).isZero();
+    assertThat(none.structuredContent().at("/aggregations/1/value").isNull()).isTrue();
+    assertThat(none.content().getFirst().text()).isEqualTo("every collection orders:\ncount: 0 documents\n"
+        + "avg: none (no document has a number in total)");
+    assertKeepsItsOutputSchema("firestore_count", none);
+  }
+
+  @Test
+  void sumsAndAveragesComeBackAsQueryValuesDo() throws Exception {
+    google.on(API + ":runAggregationQuery", r -> FakeGoogle.aggregation("{\"count\": {\"integerValue\": \"1\"}, "
+        + "\"revenue\": {\"integerValue\": \"9007199254740993\"}, \"avg\": {\"doubleValue\": 28.5}, \"sum\": "
+        + "{\"doubleValue\": \"NaN\"}, \"avg_2\": {\"nullValue\": null}, \"extra\": {\"integerValue\": \"7\"}}"));
+    ToolResult r = firestore.execute(call("firestore_count", "{\"collection\": \"orders\", \"aggregations\": ["
+        + "{\"op\": \"count\", \"upTo\": 1}, {\"op\": \"sum\", \"field\": \"total\", \"alias\": \"revenue\"}, "
+        + "{\"op\": \"avg\", \"field\": \"total\"}, {\"op\": \"sum\", \"field\": \"first-name\"}, "
+        + "{\"op\": \"avg\", \"field\": \"`a.b`.c\"}]}"), config(Env.DEV), secrets, TestCtx.of());
+    assertThat(FakeGoogle.body(google.to(API + ":runAggregationQuery").getFirst())
+        .at("/structuredAggregationQuery/aggregations").toString()).isEqualTo("[{\"alias\":\"count\",\"count\":"
+            + "{\"upTo\":\"1\"}},{\"alias\":\"revenue\",\"sum\":{\"field\":{\"fieldPath\":\"total\"}}},{\"alias\":"
+            + "\"avg\",\"avg\":{\"field\":{\"fieldPath\":\"total\"}}},{\"alias\":\"sum\",\"sum\":{\"field\":"
+            + "{\"fieldPath\":\"`first-name`\"}}},{\"alias\":\"avg_2\",\"avg\":{\"field\":{\"fieldPath\":"
+            + "\"`a.b`.c\"}}}]");
+    JsonNode a = r.structuredContent().path("aggregations");
+    assertThat(a).hasSize(5);
+    assertThat(a.get(0).path("atLeast").asBoolean()).as("upTo 1 reached: at least one").isTrue();
+    assertThat(a.get(1).path("value").isString()).as("beyond 2^53: text").isTrue();
+    assertThat(a.get(1).path("value").asString()).isEqualTo("9007199254740993");
+    assertThat(a.get(1).has("upTo")).isFalse();
+    assertThat(a.get(2).path("value").asDouble()).isEqualTo(28.5);
+    assertThat(a.get(3).path("value").asString()).isEqualTo("NaN");
+    assertThat(a.get(3).path("field").asString()).isEqualTo("`first-name`");
+    assertThat(a.get(4).path("value").isNull()).isTrue();
+    assertThat(r.structuredContent().toString()).as("only what was asked").doesNotContain("extra");
+    assertThat(r.content().getFirst().text()).isEqualTo("orders:\ncount: at least 1 document (the count stops "
+        + "there)\nrevenue: 9007199254740993 (the sum of total)\navg: 28.5 (the average of total)\nsum: NaN (the sum "
+        + "of `first-name`)\navg_2: none (no document has a number in `a.b`.c)");
+    assertKeepsItsOutputSchema("firestore_count", r);
+
+    // An answer without an aggregation asked for, or with one that isn't a number, is no answer.
+    google.on(API + ":runAggregationQuery", req -> FakeGoogle.aggregation("{\"other\": {\"integerValue\": \"1\"}}"));
+    assertThatThrownBy(() -> firestore.execute(call("firestore_count", "{\"collection\": \"orders\"}"),
+        config(Env.DEV), secrets, TestCtx.of())).isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.getMessage()).contains("without the result of count"));
+    google.on(API + ":runAggregationQuery", req -> FakeGoogle.aggregation("{\"count\": {\"mapValue\": {}}}"));
+    assertThatThrownBy(() -> firestore.execute(call("firestore_count", "{\"collection\": \"orders\"}"),
+        config(Env.DEV), secrets, TestCtx.of())).hasMessageContaining("isn't a number");
+    google.on(API + ":runAggregationQuery", req -> FakeGoogle.json(400, "[{\"error\": {\"code\": 400, \"message\": "
+        + "\"The query requires an index.\", \"status\": \"FAILED_PRECONDITION\"}}]"));
+    assertThatThrownBy(() -> firestore.execute(call("firestore_count", "{\"collection\": \"orders\"}"),
+        config(Env.DEV), secrets, TestCtx.of())).isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_ERROR);
+          assertThat(e.getMessage()).contains("requires an index");
+        });
+    google.on(API + ":runAggregationQuery", req -> FakeGoogle.json(200, "[{\"readTime\": \"" + "x".repeat(70_000)
+        + "\"}]"));
+    assertThatThrownBy(() -> firestore.execute(call("firestore_count", "{\"collection\": \"orders\"}"),
+        config(Env.DEV), secrets, TestCtx.of())).hasMessageContaining("larger than 64 KB");
+  }
+
+  @Test
+  void aCountKeepsToTheListAndReadsItsAggregationsStrictly() {
+    String[] list = {"orders", "users/*/invoices"};
+    assertThat(classify("firestore_count", "{\"collection\": \"users\"}", list).ruleId())
+        .isEqualTo("dev.firestore.collection-not-allowed");
+    assertThat(classify("firestore_count", "{\"collectionGroup\": \"invoices\"}", list).ruleId())
+        .as("a path never allows a collection group").isEqualTo("dev.firestore.collection-not-allowed");
+    assertThat(classify("firestore_count", "{\"collectionGroup\": \"orders\"}", list).kind())
+        .isEqualTo(Classification.Kind.READ);
+    assertThat(classify("firestore_count", "{\"collection\": \"users/alice/invoices\", \"aggregations\": [{\"op\": "
+        + "\"count\", \"upTo\": 100000}, {\"op\": \"sum\", \"field\": \"total\", \"alias\": \"count_2\"}, "
+        + "{\"op\": \"count\", \"upTo\": 1}, {\"op\": \"avg\", \"field\": \"a.b\"}, {\"op\": \"avg\", "
+        + "\"field\": \"c\"}]}", list).kind()).isEqualTo(Classification.Kind.READ);
+    for (String args : List.of("{}", "{\"collection\": \"orders\", \"collectionGroup\": \"orders\"}",
+        "{\"collection\": \"orders/o-1\"}",
+        "{\"collection\": \"orders\", \"aggregations\": []}",
+        "{\"collection\": \"orders\", \"aggregations\": {\"op\": \"count\"}}",
+        "{\"collection\": \"orders\", \"aggregations\": [{\"op\": \"count\"}, {\"op\": \"count\"}, {\"op\": "
+            + "\"count\"}, {\"op\": \"count\"}, {\"op\": \"count\"}, {\"op\": \"count\"}]}",
+        "{\"collection\": \"orders\", \"aggregations\": [{\"op\": \"max\", \"field\": \"total\"}]}",
+        "{\"collection\": \"orders\", \"aggregations\": [{\"op\": \"count\", \"field\": \"total\"}]}",
+        "{\"collection\": \"orders\", \"aggregations\": [{\"op\": \"sum\"}]}",
+        "{\"collection\": \"orders\", \"aggregations\": [{\"op\": \"avg\", \"field\": \"__name__\"}]}",
+        "{\"collection\": \"orders\", \"aggregations\": [{\"op\": \"sum\", \"field\": \"a..b\"}]}",
+        "{\"collection\": \"orders\", \"aggregations\": [{\"op\": \"count\", \"upTo\": 100001}]}",
+        "{\"collection\": \"orders\", \"aggregations\": [{\"op\": \"count\", \"upTo\": 0}]}",
+        "{\"collection\": \"orders\", \"aggregations\": [{\"op\": \"count\", \"upTo\": 1.5}]}",
+        "{\"collection\": \"orders\", \"aggregations\": [{\"op\": \"sum\", \"field\": \"a\", \"upTo\": 5}]}",
+        "{\"collection\": \"orders\", \"aggregations\": [{\"op\": \"count\", \"alias\": \"n\"}, {\"op\": \"sum\", "
+            + "\"field\": \"a\", \"alias\": \"n\"}]}",
+        "{\"collection\": \"orders\", \"aggregations\": [{\"op\": \"count\", \"alias\": \"__n__\"}]}",
+        "{\"collection\": \"orders\", \"aggregations\": [{\"op\": \"count\", \"alias\": \"a.b\"}]}",
+        "{\"collection\": \"orders\", \"aggregations\": [{\"op\": \"count\", \"alias\": \"9lives\"}]}",
+        "{\"collection\": \"orders\", \"orderBy\": [{\"field\": \"total\"}]}",
+        "{\"collection\": \"orders\", \"limit\": 5}", "{\"collection\": \"orders\", \"cursor\": \"fs1.x\"}",
+        "{\"collection\": \"orders\", \"where\": [{\"field\": \"a\", \"op\": \"<\", \"value\": null}]}")) {
+      Classification c = classify("firestore_count", args, list);
+      assertThat(c.kind()).as(args).isEqualTo(Classification.Kind.DENY);
+      assertThat(c.ruleId()).as(args).isEqualTo("dev.firestore.bad-argument");
+    }
+    assertThat(google.requests).isEmpty();
+  }
+
+  @Test
+  void aCountDefaultAliasNeverTakesAGivenOne() throws Exception {
+    FirestoreCount q = FirestoreCount.of(TestCtx.JSON.readTree("{\"collection\": \"orders\", \"aggregations\": ["
+        + "{\"op\": \"sum\", \"field\": \"a\"}, {\"op\": \"count\", \"alias\": \"sum\"}, {\"op\": \"sum\", "
+        + "\"field\": \"b\"}, {\"op\": \"count\"}]}"), FirestoreSettings.of(config(Env.DEV)));
+    assertThat(q.aggregations()).extracting(FirestoreCount.Aggregation::alias)
+        .containsExactly("sum_2", "sum", "sum_3", "count");
+    assertThat(q.aggregations().get(1).upTo()).isEqualTo(FirestoreCount.MAX_COUNT);
+  }
+
+  @Test
+  void aCountAnEndpointPutInApprovalRunsTheApprovedArguments() throws Exception {
+    google.on(API + ":runAggregationQuery", r -> FakeGoogle.aggregation("{\"count\": {\"integerValue\": \"3\"}}"));
+    ActionPreview preview = firestore.describeAction(call("firestore_count", "{\"collection\": \"orders\"}"),
+        config(Env.PROD));
+    assertThat(preview.payload().toString()).isEqualTo("{\"tool\":\"firestore_count\",\"arguments\":"
+        + "{\"collection\":\"orders\"}}");
+    ToolResult r = firestore.execute(call("firestore_count", "{\"collection\": \"users\"}"), config(Env.PROD),
+        secrets, TestCtx.of().env(Env.PROD).approved(preview.payload()));
+    assertThat(r.structuredContent().path("collection").asString()).isEqualTo("orders");
   }
 
   @Test

@@ -37,9 +37,9 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Cloud Firestore (docs/firestore.md): {@code firestore_list_collections}, {@code firestore_get_document} and
- * {@code firestore_query} read; {@code firestore_write} runs one create, update or delete of one document that a
- * person approved.
+ * Cloud Firestore (docs/firestore.md): {@code firestore_list_collections}, {@code firestore_get_document},
+ * {@code firestore_query} and {@code firestore_count} read; {@code firestore_write} runs one create, update or delete
+ * of one document that a person approved.
  *
  * <p>The route of a call comes from {@link #classify} without I/O: paths and field paths read strictly, the
  * collection on the connection's list, values that are values. {@link #execute} gets no policy and checks the same
@@ -80,7 +80,7 @@ public final class FirestoreConnector implements Connector {
         .name("Cloud Firestore")
         .icon("database")
         .group("Databases")
-        .description("Documents, collections and queries on Cloud Firestore. Changes wait for approval.")
+        .description("Documents, collections, queries and counts on Cloud Firestore. Changes wait for approval.")
         .configSchema(schemas.load("config"))
         .tools(FirestoreTools.definitions(schemas))
         .access(new ConnectorManifest.RequiredAccess(List.of("firestore.googleapis.com", "oauth2.googleapis.com",
@@ -117,6 +117,10 @@ public final class FirestoreConnector implements Connector {
         }
         case FirestoreTools.QUERY -> {
           FirestoreQuery.of(args, s);
+          yield Classification.read();
+        }
+        case FirestoreTools.COUNT -> {
+          FirestoreCount.of(args, s);
           yield Classification.read();
         }
         case FirestoreTools.WRITE -> {
@@ -245,6 +249,7 @@ public final class FirestoreConnector implements Connector {
         case FirestoreTools.LIST_COLLECTIONS -> listCollections(c, s, arguments(call, ctx));
         case FirestoreTools.GET_DOCUMENT -> getDocument(c, s, arguments(call, ctx));
         case FirestoreTools.QUERY -> query(c, s, arguments(call, ctx));
+        case FirestoreTools.COUNT -> count(c, s, arguments(call, ctx));
         case FirestoreTools.WRITE -> write(c, s, ctx);
         default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
       };
@@ -522,6 +527,42 @@ public final class FirestoreConnector implements Connector {
     return truncated == null ? result : result.truncated(truncated);
   }
 
+  private ToolResult count(GoogleHttp.Caller c, FirestoreSettings s, JsonNode args)
+      throws ConnectorException, Refusal {
+    FirestoreCount q = FirestoreCount.of(args, s);
+    JsonNode fields = null;
+    String readTime = null;
+    URI uri = api.uri(s, q.query().parentPath(), "runAggregationQuery");
+    try (FirestoreApi.Elements e = api.stream(c, uri, q.body(), FirestoreCount.MAX_ANSWER)) {
+      JsonNode el;
+      while ((el = e.next()) != null) {
+        if (el.path("readTime").isString()) {
+          readTime = el.get("readTime").asString();
+        }
+        // The last result counts: an answer may report progress before it.
+        if (el.path("result").path("aggregateFields").isObject()) {
+          fields = el.get("result").get("aggregateFields");
+        }
+      }
+      if (e.exceeded()) {
+        throw ConnectorException.resourceError("Firestore's answer to the aggregation is larger than "
+            + GoogleHttp.size(FirestoreCount.MAX_ANSWER) + ".", null);
+      }
+    }
+    ArrayNode results = q.results(fields, s.documents(), c.ctx().limits().maxCellChars());
+    ObjectNode out = F.objectNode();
+    if (q.query().collection() != null) {
+      out.put("collection", q.query().collection().text());
+    } else {
+      out.put("collectionGroup", q.query().group());
+    }
+    out.set("aggregations", results);
+    if (readTime != null) {
+      out.put("readTime", readTime);
+    }
+    return ToolResult.json(out, q.text(results));
+  }
+
   private ToolResult write(GoogleHttp.Caller c, FirestoreSettings s, ExecContext ctx) throws ConnectorException {
     if (!ctx.approved()) {
       throw ConnectorException.denied("Not approved: firestore_write changes data, so a person approves it first.");
@@ -686,6 +727,8 @@ public final class FirestoreConnector implements Connector {
     }
     out.put("reads", "firestore_list_collections, firestore_get_document and firestore_query; documents come back "
         + "as plain JSON");
+    out.put("counts", "firestore_count: the documents a collection's filters match, or the sum or average of a "
+        + "field over them, without reading them; a count stops at " + FirestoreCount.MAX_COUNT + " (at least)");
     out.put("values", "Plain JSON, or one Firestore typed value such as {\"timestampValue\": \"2026-01-02T03:04:05Z\"}"
         + " or {\"referenceValue\": \"users/alice\"}");
     out.put("changes", "One create, update or delete of one document per firestore_write, after approval");

@@ -129,6 +129,12 @@ final class FakeGoogle implements AutoCloseable {
     return TestCtx.JSON.readTree(r.getBody().utf8());
   }
 
+  /** Firestore's streaming answer to {@code runAggregationQuery}: one result of these {@code aggregateFields}. */
+  static MockResponse aggregation(String aggregateFields) {
+    return json(200, "[{\"result\": {\"aggregateFields\": " + aggregateFields + "}, \"readTime\": "
+        + "\"2026-01-04T00:00:00Z\"}]");
+  }
+
   /** The claims of the JWT a key signed for its token: its {@code scope}. */
   static JsonNode assertion(RecordedRequest tokenRequest) {
     String body = tokenRequest.getBody().utf8();
