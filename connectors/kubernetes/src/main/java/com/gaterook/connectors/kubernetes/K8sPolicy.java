@@ -27,8 +27,13 @@ final class K8sPolicy {
   static final String LIST = "list";
   static final String DESCRIBE = "describe";
   static final String LOGS = "logs";
+  /** {@code k8s_top}: the usage of pods and nodes from {@code metrics.k8s.io}. */
+  static final String TOP = "top";
   static final String RESTART = "rollout-restart";
+  static final String UNDO = "rollout-undo";
+  static final String SCALE = "scale";
   static final String APPLY = "apply";
+  static final String DELETE = "delete";
 
   /**
    * What {@link #namespaces()} holds when every namespace is allowed: a listing across namespaces asks the cluster for

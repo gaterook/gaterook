@@ -18,11 +18,14 @@ import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.kubernetes.K8sApi.StatusException;
 import com.gaterook.connectors.kubernetes.K8sRequests.Apply;
+import com.gaterook.connectors.kubernetes.K8sRequests.Change;
+import com.gaterook.connectors.kubernetes.K8sRequests.Delete;
 import com.gaterook.connectors.kubernetes.K8sRequests.Get;
 import com.gaterook.connectors.kubernetes.K8sRequests.Logs;
 import com.gaterook.connectors.kubernetes.K8sRequests.Plan;
 import com.gaterook.connectors.kubernetes.K8sRequests.Refusal;
 import com.gaterook.connectors.kubernetes.K8sRequests.Restart;
+import com.gaterook.connectors.kubernetes.K8sRequests.Scale;
 import com.gaterook.connectors.kubernetes.K8sSettings.Auth;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.SchemaResources;
@@ -36,14 +39,15 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The Kubernetes connector (report 08, ARCHITECTURE.md §3): {@code k8s_get} and {@code k8s_logs} read;
- * {@code k8s_rollout_restart} and {@code k8s_apply} change the cluster and always wait for a person. There is no
- * delete, scale, exec, port-forward or proxy: those requests can't be built.
+ * {@code k8s_rollout_restart}, {@code k8s_scale}, {@code k8s_apply} and {@code k8s_delete} change the cluster and
+ * always wait for a person. There is no exec, attach, cp, port-forward or proxy: those requests can't be built.
  *
  * <p>What makes it safe: the connection's own credentials only ({@code Config.empty()}, no kubeconfig of the
  * process, no environment); namespaces, resources and verbs checked by {@code classify} against the environment's
  * policy without I/O; Secrets and the {@code last-applied-configuration} that copies them never shown; the approver
  * reads the command or the API server's own dry-run diff, and what runs after approval is that object — held to it by
- * the uid (restart) or the {@code resourceVersion} and hash of the dry run (apply).
+ * the uid (restart, scale, delete), the {@code resourceVersion} read right before (scale) or the
+ * {@code resourceVersion} and hash of the dry run (apply).
  */
 public final class KubernetesConnector implements Connector {
 
@@ -63,7 +67,7 @@ public final class KubernetesConnector implements Connector {
         .name("Kubernetes")
         .icon("ship-wheel")
         .group("Kubernetes")
-        .description("Read resources, events and pod logs. Rollouts and apply wait for approval.")
+        .description("Read resources, events and pod logs. Restarts, scaling, apply and delete wait for approval.")
         .configSchema(schemas.load("config"))
         .policySchema(schemas.load("policy"))
         .tools(KubernetesTools.definitions(schemas))
@@ -96,7 +100,8 @@ public final class KubernetesConnector implements Connector {
         return Classification.deny(r.problem.ruleId(), r.problem.reason(), r.problem.hint());
       }
       // Wrong arguments: a read answers with the error, a change is refused by prepare before any request.
-      return mutating(call.tool()) ? Classification.mutation(r.problem.reason()) : Classification.read();
+      return KubernetesTools.CHANGES.contains(call.tool()) ? Classification.mutation(r.problem.reason())
+          : Classification.read();
     }
     return switch (plan) {
       case Get g -> {
@@ -108,14 +113,16 @@ public final class KubernetesConnector implements Connector {
       case Logs l -> Classification.read();
       case Restart r -> Classification.mutation("Restarts " + r.kind().display(r.name()) + " in " + r.namespace(),
           facts(r.kind(), r.namespace(), r.name()));
+      case Scale sc -> Classification.mutation("Scales " + sc.kind().display(sc.name()) + " in " + sc.namespace()
+          + " to " + K8sText.plural(sc.replicas(), "replica", "replicas"), facts(sc.kind(), sc.namespace(),
+              sc.name()));
       case Apply a -> Classification.mutation("Applies " + K8sText.plural(a.items().size(), "object", "objects")
           + (a.force() ? " with force" : ""), facts(a.items().get(0).kind(), a.items().get(0).namespace(),
               a.items().get(0).name()));
+      case Delete d -> Classification.mutation("Deletes " + d.what()
+          + (d.propagationPolicy().equals("Background") ? "" : " (" + d.propagationPolicy() + ")"),
+          facts(d.kind(), d.namespace(), d.name()));
     };
-  }
-
-  private static boolean mutating(String tool) {
-    return tool.equals(KubernetesTools.RESTART) || tool.equals(KubernetesTools.APPLY);
   }
 
   private static JsonNode facts(KindInfo kind, String ns, String name) {
@@ -133,15 +140,21 @@ public final class KubernetesConnector implements Connector {
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
     try {
       K8sSettings s = K8sSettings.of(cfg);
-      Plan plan = planUnchecked(call, s, cfg);
-      return switch (plan) {
-        case Restart r -> RestartTool.describe(r, cfg, configuredTarget(s));
-        case Apply a -> ApplyTool.describe(a, cfg, configuredTarget(s));
-        default -> arguments(call, cfg);
-      };
+      return planUnchecked(call, s, cfg) instanceof Change c ? exact(c, cfg, configuredTarget(s))
+          : arguments(call, cfg);
     } catch (ConnectorException | Refusal e) {
       return arguments(call, cfg);
     }
+  }
+
+  /** The exact action of a change, without I/O: its payload is what an approval holds the change to. */
+  private static ActionPreview exact(Change plan, ConnectionConfig cfg, String target) {
+    return switch (plan) {
+      case Restart r -> RestartTool.describe(r, cfg, target);
+      case Scale sc -> ScaleTool.describe(sc, cfg, target);
+      case Apply a -> ApplyTool.describe(a, cfg, target);
+      case Delete d -> DeleteTool.describe(d, cfg, target);
+    };
   }
 
   private static ActionPreview arguments(ToolCall call, ConnectionConfig cfg) {
@@ -159,16 +172,18 @@ public final class KubernetesConnector implements Connector {
     } catch (Refusal r) {
       return PreparedAction.reject(r.problem.reason());
     }
-    if (!(plan instanceof Restart) && !(plan instanceof Apply)) {
+    if (!(plan instanceof Change change)) {
       // A read the endpoint sends through approval (mode Approval): its arguments are the action.
       return PreparedAction.approval(arguments(call, cfg), null);
     }
     K8sClients.Client client = client(cfg, s, secrets, ctx);
     try {
-      return switch (plan) {
-        case Restart r -> RestartTool.prepare(r, client.api(), cfg, client.access().target(), ctx);
-        case Apply a -> ApplyTool.prepare(a, client.api(), cfg, client.access().target(), ctx);
-        default -> throw new IllegalStateException("not a change");
+      String target = client.access().target();
+      return switch (change) {
+        case Restart r -> RestartTool.prepare(r, client.api(), cfg, target, ctx);
+        case Scale sc -> ScaleTool.prepare(sc, client.api(), cfg, target, ctx);
+        case Apply a -> ApplyTool.prepare(a, client.api(), cfg, target, ctx);
+        case Delete d -> DeleteTool.prepare(d, client.api(), cfg, target, ctx);
       };
     } finally {
       release(cfg, client, ctx);
@@ -187,14 +202,16 @@ public final class KubernetesConnector implements Connector {
     } catch (Refusal r) {
       throw ConnectorException.badInput(r.problem.reason());
     }
-    if ((plan instanceof Restart || plan instanceof Apply) && !ctx.approved()) {
-      // Defence in depth: the policy sends every change to a person first; without that approval nothing changes.
-      throw ConnectorException.denied(call.tool() + " changes the cluster and runs only after a person approved it.");
-    }
-    // What runs is what was approved: the plan of the stored call must give the stored payload, byte for byte.
-    if (plan instanceof Restart r && !samePayload(RestartTool.describe(r, cfg, "").payload(), ctx)
-        || plan instanceof Apply a && !samePayload(ApplyTool.describe(a, cfg, "").payload(), ctx)) {
-      throw ConnectorException.denied("The call doesn't match the action that was approved. Not executed.");
+    if (plan instanceof Change change) {
+      if (!ctx.approved()) {
+        // Defence in depth: the policy sends every change to a person first; without that approval nothing changes.
+        throw ConnectorException.denied(call.tool() + " changes the cluster and runs only after a person approved "
+            + "it.");
+      }
+      // What runs is what was approved: the plan of the stored call must give the stored payload, byte for byte.
+      if (!samePayload(exact(change, cfg, "").payload(), ctx)) {
+        throw ConnectorException.denied("The call doesn't match the action that was approved. Not executed.");
+      }
     }
     if (plan instanceof Get g && g.allNamespaces()) {
       List<String> allowed = scopes.take(call.callId());
@@ -213,7 +230,9 @@ public final class KubernetesConnector implements Connector {
         case Get g -> GetTool.run(g, client.api(), cfg, ctx);
         case Logs l -> LogsTool.run(l, client.api(), cfg, ctx);
         case Restart r -> RestartTool.execute(r, client.api(), cfg, ctx);
+        case Scale sc -> ScaleTool.execute(sc, client.api(), cfg, ctx);
         case Apply a -> ApplyTool.execute(a, client.api(), cfg, ctx);
+        case Delete d -> DeleteTool.execute(d, client.api(), cfg, ctx);
       };
     } finally {
       release(cfg, client, ctx);

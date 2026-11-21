@@ -58,12 +58,38 @@ class KubernetesConnectorTest {
     List<ToolDefinition> tools = connector.manifest().tools();
 
     assertThat(tools).extracting(ToolDefinition::name)
-        .containsExactly("k8s_get", "k8s_logs", "k8s_rollout_restart", "k8s_apply");
+        .containsExactly("k8s_get", "k8s_logs", "k8s_rollout_restart", "k8s_scale", "k8s_apply", "k8s_delete");
     assertTool(tools.get(0), "k8s_get", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
     assertTool(tools.get(1), "k8s_logs", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, false);
     assertTool(tools.get(2), "k8s_rollout_restart", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
-    assertTool(tools.get(3), "k8s_apply", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(3), "k8s_scale", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(4), "k8s_apply", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(5), "k8s_delete", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
     assertThat(tools.get(0).outputSchema().at("/properties/cursor/type").toString()).contains("null");
+    // Every change replaces or stops pods, or removes what they use: destructive, as a restart is.
+    assertThat(tools).filteredOn(ToolDefinition::mutating)
+        .allSatisfy(t -> assertThat(t.annotations().destructiveHint()).as(t.name()).isTrue());
+    assertThat(tools.get(3).annotations().idempotentHint()).as("the same count again changes nothing").isTrue();
+    assertThat(tools.get(5).inputSchema().at("/properties/propagationPolicy/enum").toString())
+        .isEqualTo("[\"Background\",\"Foreground\",\"Orphan\"]");
+  }
+
+  /**
+   * Each tool has its verb, and the default list holds them all: a policy that was never edited gets the new tools,
+   * an edited list keeps what the person chose. The list's merge and its empty meaning stay as they were.
+   */
+  @Test
+  void theVerbsOfThePolicyNameEveryTool() {
+    tools.jackson.databind.JsonNode verbs = connector.manifest().policySchema().at("/properties/verbs");
+    List<String> all = List.of("get", "list", "describe", "logs", "top", "rollout-restart", "rollout-undo", "scale",
+        "apply", "delete");
+
+    assertThat(verbs.at("/items/enum").valueStream().map(v -> v.asString()).toList()).isEqualTo(all);
+    assertThat(verbs.path("default").valueStream().map(v -> v.asString()).toList()).isEqualTo(all);
+    assertThat(verbs.path("x-stricter").asString()).isEqualTo("intersect");
+    assertThat(verbs.path("x-empty").asString()).isEqualTo("all");
+    assertThat(List.of(K8sPolicy.GET, K8sPolicy.LIST, K8sPolicy.DESCRIBE, K8sPolicy.LOGS, K8sPolicy.TOP,
+        K8sPolicy.RESTART, K8sPolicy.UNDO, K8sPolicy.SCALE, K8sPolicy.APPLY, K8sPolicy.DELETE)).isEqualTo(all);
   }
 
   /** The definition of a config field in the {@code then} branch that declares it ({@code properties} names it true). */
@@ -179,6 +205,79 @@ class KubernetesConnectorTest {
     assertThatThrownBy(() -> connector.execute(apply, dev, secrets(Map.of(K8sSettings.TOKEN, "t")), ctx(Env.DEV)))
         .isInstanceOfSatisfying(ConnectorException.class,
             e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    for (ToolCall change : List.of(
+        call("k8s_scale", "{\"kind\":\"deployment\",\"name\":\"api\",\"replicas\":2}"),
+        call("k8s_delete", "{\"kind\":\"configmap\",\"name\":\"cfg\"}"))) {
+      assertThatThrownBy(() -> connector.execute(change, dev, secrets(Map.of(K8sSettings.TOKEN, "t")),
+          ctx(Env.DEV))).as(change.tool()).isInstanceOfSatisfying(ConnectorException.class, e -> {
+            assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED);
+            assertThat(e.getMessage()).contains("runs only after a person approved it");
+          });
+    }
+  }
+
+  @Test
+  void anApprovalOfOtherOptionsDoesNotRunThisChange() {
+    ToolCall scale = call("k8s_scale", "{\"kind\":\"deployment\",\"name\":\"api\",\"replicas\":2}");
+    ToolCall delete = call("k8s_delete", "{\"kind\":\"deployment\",\"name\":\"api\"}");
+    var otherCount = connector.describeAction(call("k8s_scale", "{\"kind\":\"deployment\",\"name\":\"api\","
+        + "\"replicas\":20}"), dev).payload();
+    var orphan = connector.describeAction(call("k8s_delete", "{\"kind\":\"deployment\",\"name\":\"api\","
+        + "\"propagationPolicy\":\"Orphan\"}"), dev).payload();
+
+    for (var run : List.<org.assertj.core.api.ThrowableAssert.ThrowingCallable>of(
+        () -> connector.execute(scale, dev, secrets(Map.of(K8sSettings.TOKEN, "t")), ctx(Env.DEV).approved(otherCount,
+            K8sTestKit.json("{\"uid\":\"u1\",\"replicas\":1}"))),
+        () -> connector.execute(delete, dev, secrets(Map.of(K8sSettings.TOKEN, "t")), ctx(Env.DEV).approved(orphan,
+            K8sTestKit.json("{\"uid\":\"u1\"}"))))) {
+      assertThatThrownBy(run).isInstanceOfSatisfying(ConnectorException.class, e -> {
+        assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED);
+        assertThat(e.getMessage()).contains("doesn't match the action that was approved");
+      });
+    }
+  }
+
+  @Test
+  void theScaleAndDeleteActionsAreTheCommandsAPersonKnows() {
+    ActionPreview scale = connector.describeAction(call("k8s_scale", "{\"kind\":\"statefulset\",\"name\":\"db\","
+        + "\"replicas\":0,\"namespace\":\"data\"}"), dev);
+    ActionPreview delete = connector.describeAction(call("k8s_delete", "{\"kind\":\"pod\",\"name\":\"api-1\","
+        + "\"propagationPolicy\":\"Foreground\",\"gracePeriodSeconds\":30}"), dev);
+
+    assertThat(scale.text()).isEqualTo("kubectl scale statefulset/db --replicas=0 --namespace data");
+    assertThat(scale.target()).isEqualTo("dev-cluster · k8s.dev.internal:6443 · ns data");
+    assertThat(scale.fields()).extracting(ActionPreview.Field::value).contains("PATCH "
+        + "apis/apps/v1/namespaces/data/statefulsets/db/scale · merge patch · field manager gaterook-scale");
+    assertThat(scale.payload().toString()).isEqualTo("{\"apiVersion\":\"apps/v1\",\"kind\":\"StatefulSet\","
+        + "\"namespace\":\"data\",\"name\":\"db\",\"replicas\":0}");
+    assertThat(delete.text()).isEqualTo("kubectl delete pod/api-1 --namespace app-dev --cascade=foreground "
+        + "--grace-period=30");
+    assertThat(delete.fields()).extracting(ActionPreview.Field::value).contains("{\"apiVersion\":\"v1\",\"kind\":"
+        + "\"DeleteOptions\",\"propagationPolicy\":\"Foreground\",\"gracePeriodSeconds\":30,\"preconditions\":"
+        + "{\"uid\":\"<uid of the approved object>\"}}");
+    assertThat(delete.payload().toString()).isEqualTo("{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"namespace\":"
+        + "\"app-dev\",\"name\":\"api-1\",\"propagationPolicy\":\"Foreground\",\"gracePeriodSeconds\":30}");
+    assertThat(connector.classify(call("k8s_delete", "{\"kind\":\"pod\",\"name\":\"api-1\"}"), dev,
+        policy(Env.DEV, "{}")).reason()).isEqualTo("Deletes pod/api-1 in app-dev");
+    assertThat(connector.classify(call("k8s_scale", "{\"kind\":\"statefulset\",\"name\":\"db\",\"replicas\":1}"),
+        dev, policy(Env.DEV, "{}")).reason()).isEqualTo("Scales statefulset/db in app-dev to 1 replica");
+  }
+
+  @Test
+  void deleteRefusesWhatReachesPastTheObjectInTheClustersOwnTerms() {
+    Classification crd = connector.classify(call("k8s_delete", "{\"kind\":\"crd\",\"name\":\"widgets.example.com\"}"),
+        dev, policy(Env.DEV, "{}"));
+    Classification ns = connector.classify(call("k8s_delete", "{\"kind\":\"ns\",\"name\":\"app-dev\"}"), dev,
+        policy(Env.DEV, "{}"));
+
+    assertThat(crd.reason()).isEqualTo("k8s_delete can't delete CustomResourceDefinition: every custom resource of "
+        + "it goes with it, in every namespace.");
+    assertThat(ns.reason()).isEqualTo("k8s_delete can't delete Namespace: it deletes every object in the "
+        + "namespace.");
+    for (KindInfo k : Kinds.BUILT_IN) {
+      boolean refused = K8sRequests.deleteRefusal(k) != null;
+      assertThat(refused).as(k.rbacName()).isEqualTo(K8sRequests.forbiddenForApply(k) && !K8sPolicy.secret(k));
+    }
   }
 
   @Test

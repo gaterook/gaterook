@@ -9,17 +9,24 @@ import com.gaterook.connector.api.ToolDefinition.ResultShape;
 import com.gaterook.connector.api.ToolDefinition.Risk;
 import com.gaterook.connectors.support.SchemaResources;
 import java.util.List;
+import java.util.Set;
 
 /**
- * The four tools of Kubernetes (report 08 §3, kit endpoint-detail). Only {@code k8s_get} publishes an outputSchema:
- * the logs are text and the mutations may answer with an approval handle.
+ * The tools of Kubernetes (report 08 §3, kit endpoint-detail): two reads and four changes. Only {@code k8s_get}
+ * publishes an outputSchema: the logs are text and the changes may answer with an approval handle. Every change is
+ * marked destructive, as a restart is: each one replaces or stops pods, or removes what pods use.
  */
 final class KubernetesTools {
 
   static final String GET = "k8s_get";
   static final String LOGS = "k8s_logs";
   static final String RESTART = "k8s_rollout_restart";
+  static final String SCALE = "k8s_scale";
   static final String APPLY = "k8s_apply";
+  static final String DELETE = "k8s_delete";
+
+  /** The tools that change the cluster: a wrong argument is refused by prepare, before any request. */
+  static final Set<String> CHANGES = Set.of(RESTART, SCALE, APPLY, DELETE);
 
   private KubernetesTools() {}
 
@@ -57,6 +64,19 @@ final class KubernetesTools {
             .resultShape(ResultShape.JSON)
             .risk(new Risk(false, false, Egress.NONE))
             .build(),
+        // Destructive as a restart is: scaling down stops pods. The same count again changes nothing.
+        ToolDefinition.builder(SCALE)
+            .title("Scale a workload")
+            .description("Set the replicas of a deployment, statefulset or replicaset like kubectl scale, from 0 to "
+                + "1,000. Every call waits until a person approves it in GateRook; you get a handle — poll "
+                + "approval_status.")
+            .inputSchema(schemas.load("k8s_scale.input"))
+            .annotations(new Annotations(false, true, true, false))
+            .nature(Nature.MUTATION)
+            .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
+            .resultShape(ResultShape.JSON)
+            .risk(new Risk(false, false, Egress.NONE))
+            .build(),
         // CHANNEL: an applied pod can reach the network on its own.
         ToolDefinition.builder(APPLY)
             .title("Apply a manifest")
@@ -68,6 +88,19 @@ final class KubernetesTools {
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
             .resultShape(ResultShape.JSON)
             .risk(new Risk(false, false, Egress.CHANNEL))
+            .build(),
+        ToolDefinition.builder(DELETE)
+            .title("Delete an object")
+            .description("Delete one object like kubectl delete; a workload's pods go with it unless propagationPolicy "
+                + "is Orphan. Namespaces, nodes, CRDs, RBAC objects, ServiceAccounts, webhooks and API services can't "
+                + "be deleted. A person approves it in GateRook, seeing what goes with it; you get a handle — poll "
+                + "approval_status.")
+            .inputSchema(schemas.load("k8s_delete.input"))
+            .annotations(Annotations.write(true))
+            .nature(Nature.MUTATION)
+            .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
+            .resultShape(ResultShape.JSON)
+            .risk(new Risk(false, false, Egress.NONE))
             .build());
   }
 }

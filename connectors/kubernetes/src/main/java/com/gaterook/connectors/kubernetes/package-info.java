@@ -1,9 +1,10 @@
 /**
  * Kubernetes connector ({@code kubernetes}), report 08.
  *
- * <p>Reads ({@code k8s_get}, {@code k8s_logs}) and two mutations that always wait for approval:
- * {@code k8s_rollout_restart} (merge patch with a uid precondition) and {@code k8s_apply} (server-side dry run, the
- * diff the approver sees, a resourceVersion precondition). No delete, scale, exec or port-forward tools exist.
- * Step C6 implements execution; this package has the final manifest.
+ * <p>Reads ({@code k8s_get}, {@code k8s_logs}) and four changes that always wait for approval:
+ * {@code k8s_rollout_restart} (merge patch with a uid precondition), {@code k8s_scale} (the scale subresource with uid
+ * and resourceVersion preconditions), {@code k8s_apply} (server-side dry run, the diff the approver sees, a
+ * resourceVersion precondition) and {@code k8s_delete} (one object, a dry run, a uid precondition). No exec, attach,
+ * cp or port-forward tools exist. Step C6 implements execution; this package has the final manifest.
  */
 package com.gaterook.connectors.kubernetes;

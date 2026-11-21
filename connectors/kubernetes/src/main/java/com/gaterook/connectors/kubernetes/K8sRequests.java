@@ -27,6 +27,12 @@ final class K8sRequests {
       "admissionregistration.k8s.io", "apiextensions.k8s.io", "apiregistration.k8s.io");
   /** Workloads {@code k8s_rollout_restart} and {@code deployment/<name>} of {@code k8s_logs} name. */
   static final Set<String> RESTARTABLE = Set.of("Deployment", "StatefulSet", "DaemonSet");
+  /** Workloads {@code k8s_scale} scales, through their {@code scale} subresource. */
+  static final Set<String> SCALABLE = Set.of("Deployment", "StatefulSet", "ReplicaSet");
+  static final int MAX_REPLICAS = 1000;
+  /** {@code DeleteOptions.propagationPolicy}: what happens to the objects the deleted one owns. */
+  static final Set<String> PROPAGATION = Set.of("Background", "Foreground", "Orphan");
+  static final int MAX_GRACE_SECONDS = 3600;
   private static final Set<String> LOG_OWNERS = Set.of("Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job",
       "ReplicationController");
 
@@ -53,7 +59,13 @@ final class K8sRequests {
     }
   }
 
-  sealed interface Plan permits Get, Logs, Restart, Apply {}
+  sealed interface Plan permits Read, Change {}
+
+  /** A call that only reads: it runs at once, or after approval when the endpoint sends reads through one. */
+  sealed interface Read extends Plan permits Get, Logs {}
+
+  /** A call that changes the cluster: it runs only after a person approved its exact action. */
+  sealed interface Change extends Plan permits Restart, Scale, Apply, Delete {}
 
   /**
    * @param namespaces where to look: one namespace, every allowed one for {@code allNamespaces} ({@link K8sPolicy#ALL}
@@ -61,15 +73,30 @@ final class K8sRequests {
    * @param events whether the events of the object are wanted and allowed ({@code describe})
    */
   record Get(KindInfo kind, String name, List<String> namespaces, boolean allNamespaces, String labelSelector,
-      String fieldSelector, int limit, String cursor, boolean wide, boolean events) implements Plan {}
+      String fieldSelector, int limit, String cursor, boolean wide, boolean events) implements Read {}
 
   /** {@code owner} is set for {@code deployment/api}: one of its pods is picked, like kubectl does. */
   record Logs(String namespace, String pod, KindInfo owner, String ownerName, String container, int tailLines,
-      Integer sinceSeconds, boolean previous, boolean timestamps, int maxBytes) implements Plan {}
+      Integer sinceSeconds, boolean previous, boolean timestamps, int maxBytes) implements Read {}
 
-  record Restart(KindInfo kind, String name, String namespace) implements Plan {}
+  record Restart(KindInfo kind, String name, String namespace) implements Change {}
 
-  record Apply(List<Item> items, boolean force) implements Plan {
+  record Scale(KindInfo kind, String name, String namespace, int replicas) implements Change {}
+
+  /**
+   * @param namespace {@code null} for a cluster-scoped kind
+   * @param gracePeriodSeconds {@code null}: the object's own
+   */
+  record Delete(KindInfo kind, String name, String namespace, String propagationPolicy, Integer gracePeriodSeconds)
+      implements Change {
+
+    /** {@code deployment/api in app-dev}, {@code persistentvolume/data-1}. */
+    String what() {
+      return kind.display(name) + (namespace == null ? "" : " in " + namespace);
+    }
+  }
+
+  record Apply(List<Item> items, boolean force) implements Change {
     /** One object of the manifest, its namespace set explicitly (an object without one would land in default). */
     record Item(KindInfo kind, ObjectNode object, String namespace, String name) {
       String key() {
@@ -87,7 +114,9 @@ final class K8sRequests {
       case KubernetesTools.GET -> get(call, s, kinds, policy);
       case KubernetesTools.LOGS -> logs(call, s, kinds, policy);
       case KubernetesTools.RESTART -> restart(call, s, kinds, policy);
+      case KubernetesTools.SCALE -> scale(call, s, kinds, policy);
       case KubernetesTools.APPLY -> apply(call, s, kinds, policy);
+      case KubernetesTools.DELETE -> delete(call, s, kinds, policy);
       default -> throw new Refusal(new Problem(policy.rule("unknown-tool"), "Kubernetes has no tool " + call.tool()
           + ".", null));
     };
@@ -218,6 +247,87 @@ final class K8sRequests {
     return new Restart(kind, name, ns);
   }
 
+  // ── k8s_scale ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  private static Scale scale(ToolCall call, K8sSettings s, Kinds kinds, K8sPolicy policy) throws Refusal {
+    KindInfo kind = kind(call.string("kind"), kinds, policy);
+    if (!kind.group().equals("apps") || !SCALABLE.contains(kind.kind())) {
+      throw bad("k8s_scale scales a deployment, statefulset or replicaset.");
+    }
+    String name = call.string("name");
+    if (!K8sNames.object(name)) {
+      throw bad("name must be the name of the " + kind.singular() + ".");
+    }
+    JsonNode replicas = call.arguments().get("replicas");
+    if (replicas == null || !replicas.isIntegralNumber() || replicas.asLong() < 0
+        || replicas.asLong() > MAX_REPLICAS) {
+      throw bad("replicas is a whole number from 0 to 1,000.");
+    }
+    verb(K8sPolicy.SCALE, policy);
+    String ns = namespaces(kind, call.string("namespace"), false, s, policy).get(0);
+    return new Scale(kind, name, ns, replicas.asInt());
+  }
+
+  // ── k8s_delete ──────────────────────────────────────────────────────────────────────────────────────────────
+
+  private static Delete delete(ToolCall call, K8sSettings s, Kinds kinds, K8sPolicy policy) throws Refusal {
+    KindInfo kind = resolve(call.string("kind"), kinds, policy);
+    String refused = deleteRefusal(kind);
+    if (refused != null) {
+      throw new Refusal(new Problem(policy.rule("kind-forbidden"), "k8s_delete can't delete " + kind.kind() + ": "
+          + refused + ".", "Use your GitOps pipeline."));
+    }
+    allowed(kind, policy, "delete");
+    String name = call.string("name");
+    if (!K8sNames.object(name)) {
+      throw bad("name must be the name of the " + kind.singular() + " to delete.");
+    }
+    String propagation = call.string("propagationPolicy");
+    if (propagation == null) {
+      propagation = "Background";
+    }
+    if (!PROPAGATION.contains(propagation)) {
+      throw bad("propagationPolicy is Background, Foreground or Orphan.");
+    }
+    Integer grace = null;
+    JsonNode g = call.arguments().get("gracePeriodSeconds");
+    if (g != null && !g.isNull()) {
+      if (!g.isIntegralNumber() || g.asLong() < 1 || g.asLong() > MAX_GRACE_SECONDS) {
+        throw bad("gracePeriodSeconds is a whole number from 1 to 3,600.");
+      }
+      grace = g.asInt();
+    }
+    verb(K8sPolicy.DELETE, policy);
+    List<String> ns = namespaces(kind, call.string("namespace"), false, s, policy);
+    return new Delete(kind, name, ns.isEmpty() ? null : ns.get(0), propagation, grace);
+  }
+
+  /**
+   * Why {@code k8s_delete} never deletes this kind, or {@code null}: what {@code k8s_apply} never changes, because a
+   * deletion of it reaches past its own namespace or the policy (a namespace's every object, a CRD's resources in every
+   * namespace, a node's pods), changes who may do what (RBAC, service accounts, certificate requests), removes a
+   * check or an API of the cluster (webhooks, admission policies, API services) or the cluster's scheduling (priority
+   * classes). A Secret is the exception: deleting one neither shows nor writes a value, which is why apply refuses
+   * Secrets, so a policy whose resources name {@code secrets} lets agents delete them as it lets them read them.
+   */
+  static String deleteRefusal(KindInfo kind) {
+    if (!forbiddenForApply(kind) || K8sPolicy.secret(kind)) {
+      return null;
+    }
+    return switch (kind.group() + "/" + kind.kind()) {
+      case "/Namespace" -> "it deletes every object in the namespace";
+      case "/Node" -> "the pods on the node go with it, whatever their namespace";
+      case "/ServiceAccount" -> "its tokens stop working and its pods lose their identity";
+      default -> switch (kind.group()) {
+        case "apiextensions.k8s.io" -> "every custom resource of it goes with it, in every namespace";
+        case "rbac.authorization.k8s.io" -> "it changes who may do what in the cluster";
+        case "admissionregistration.k8s.io" -> "it removes a check that guards the cluster";
+        case "apiregistration.k8s.io" -> "it takes an API of the cluster offline";
+        default -> "it hands out access or reshapes the cluster";
+      };
+    };
+  }
+
   // ── k8s_apply ───────────────────────────────────────────────────────────────────────────────────────────────
 
   private static Apply apply(ToolCall call, K8sSettings s, Kinds kinds, K8sPolicy policy) throws Refusal {
@@ -277,23 +387,34 @@ final class K8sRequests {
 
   // ── shared checks ───────────────────────────────────────────────────────────────────────────────────────────
 
+  /** The kind an argument names, on the policy's list of allowed resources. */
   private static KindInfo kind(String text, Kinds kinds, K8sPolicy policy) throws Refusal {
-    if (text == null || text.isBlank()) {
-      throw bad("kind is required, like deployments or pods.");
-    }
-    if (text.contains("/")) {
-      throw new Refusal(new Problem(policy.rule("kind-unknown"), "Subresources (" + text + ") aren't reachable: "
-          + (text.toLowerCase(Locale.ROOT).endsWith("/log") ? "use k8s_logs for logs." : "use the resource itself."),
-          null));
-    }
-    KindInfo kind = kinds.resolve(text).orElseThrow(() -> new Refusal(new Problem(policy.rule("kind-unknown"),
-        "No kind " + text + ". Known: " + kinds.known(24) + ".", kinds.discovered() ? null
-            : "Test the connection so GateRook knows the cluster's custom resources.")));
+    KindInfo kind = resolve(text, kinds, policy);
     allowed(kind, policy);
     return kind;
   }
 
+  private static KindInfo resolve(String text, Kinds kinds, K8sPolicy policy) throws Refusal {
+    if (text == null || text.isBlank()) {
+      throw bad("kind is required, like deployments or pods.");
+    }
+    if (text.contains("/")) {
+      String sub = text.toLowerCase(Locale.ROOT);
+      throw new Refusal(new Problem(policy.rule("kind-unknown"), "Subresources (" + text + ") aren't reachable: "
+          + (sub.endsWith("/log") ? "use k8s_logs for logs." : sub.endsWith("/scale") ? "use k8s_scale."
+              : "use the resource itself."), null));
+    }
+    return kinds.resolve(text).orElseThrow(() -> new Refusal(new Problem(policy.rule("kind-unknown"),
+        "No kind " + text + ". Known: " + kinds.known(24) + ".", kinds.discovered() ? null
+            : "Test the connection so GateRook knows the cluster's custom resources.")));
+  }
+
   private static void allowed(KindInfo kind, K8sPolicy policy) throws Refusal {
+    allowed(kind, policy, "read");
+  }
+
+  /** @param action what agents can't do with Secrets when the list leaves them out: read, delete */
+  private static void allowed(KindInfo kind, K8sPolicy policy, String action) throws Refusal {
     if (policy.resource(kind)) {
       return;
     }
@@ -302,9 +423,9 @@ final class K8sRequests {
       throw new Refusal(new Problem(policy.rule("cluster-scoped"), name + " is cluster-scoped and not on the list of "
           + "Allowed resources of the " + policy.env().id() + " policy: " + policy.resourcesText() + ".", null));
     }
-    String reason = K8sPolicy.secret(kind) ? "secrets is not on the list, so agents can't read Kubernetes Secrets."
-        : name + " is not on the list of Allowed resources of the " + policy.env().id() + " policy: "
-            + policy.resourcesText() + ".";
+    String reason = K8sPolicy.secret(kind) ? "secrets is not on the list, so agents can't " + action
+        + " Kubernetes Secrets." : name + " is not on the list of Allowed resources of the " + policy.env().id()
+            + " policy: " + policy.resourcesText() + ".";
     throw new Refusal(new Problem(policy.rule("resource-not-allowed"), reason, null));
   }
 
