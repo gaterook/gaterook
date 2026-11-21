@@ -5,6 +5,11 @@ export interface AudiencePerson {
   readonly name: string;
   readonly pending: boolean;
   readonly self: boolean;
+  /**
+   * Whether the organization's history marks them External: a member admitted from outside a company's domains and
+   * tenants, or an invitation made as one. An admin's share invites each person as this says (Distribution.resolve).
+   */
+  readonly external: boolean;
   readonly host: boolean;
   readonly teams: ReadonlySet<string>;
 }
@@ -25,7 +30,7 @@ export function audienceRoster(org: Org | null, creator: string | null, proxies:
     const { id, email, name } = member.person;
     if (!email) continue;
     const address = email.toLowerCase();
-    people.set(address, { address, name: name || email, pending: false, self: id === creator,
+    people.set(address, { address, name: name || email, pending: false, self: id === creator, external: member.external,
       host: member.access === 'host' || hosts.has(id), teams: membership.get(id) ?? new Set() });
   }
   for (const invitation of org.invitations) {
@@ -35,7 +40,7 @@ export function audienceRoster(org: Org | null, creator: string | null, proxies:
     if (existing && !existing.pending) continue;
     const teams = new Set(existing?.teams);
     for (const team of intendedTeamIds(invitation)) teams.add(team);
-    people.set(address, { address, name: invitation.address, pending: true, self: false,
+    people.set(address, { address, name: invitation.address, pending: true, self: false, external: invitation.external,
       host: invitation.role === 'host' || !!existing?.host, teams });
   }
   return [...people.values()];
