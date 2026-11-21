@@ -2,13 +2,16 @@ package com.gaterook.core.teams.internal;
 
 import com.gaterook.core.platform.BuildFlags;
 import com.gaterook.core.platform.CoreBuild;
+import com.gaterook.teams.protocol.EmailIdentity;
 import com.gaterook.teams.protocol.IdentityProvider;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -35,6 +38,16 @@ public class TeamsConfig {
   public static final String GOOGLE_CLIENT_ID =
       "1095451952221-q0qf2s56cr2eh2gk297153fg5tbu65is.apps.googleusercontent.com";
 
+  /**
+   * The thumbprints of the Team Service's email-identity keys this build trusts (docs/teams.md §3). Empty until the
+   * service at https://teams.gaterook.com signs email identities with a key: a release pins that key's thumbprint
+   * before it offers sign-in by emailed code, and pins the next one a release before the service changes keys.
+   */
+  public static final String EMAIL_KEYS = "";
+
+  /** The audience of every email identity the Team Service signs for GateRook. */
+  public static final String EMAIL_AUDIENCE = "gaterook";
+
   /** Exact ICE hosts the Team Service may offer in addition to its own hostname. */
   public static final String ICE_HOSTS = "turn.gaterook.com,stun.cloudflare.com,turn.cloudflare.com";
 
@@ -55,6 +68,9 @@ public class TeamsConfig {
   private final List<String> iceHosts;
   private final Duration revalidateAhead;
   private final Duration testLease;
+  private final Set<String> emailKeys;
+  /** The pinned email-identity keys as this home read them ({@link EmailKeyPins}), once that component started. */
+  private volatile EmailIdentity.Keys emailKeySource;
 
   /** How long before the Team Service's revalidation deadline a core asks the identity provider again. */
   public static final Duration REVALIDATE_AHEAD = Duration.ofHours(18);
@@ -71,7 +87,8 @@ public class TeamsConfig {
       @Value("${gateway.teams.test.token:}") String testToken,
       @Value("${gateway.teams.test.revalidate-ahead:}") String testRevalidateAhead,
       @Value("${gateway.teams.test.lease:}") String testLease,
-      @Value("${gateway.teams.ice-hosts:" + ICE_HOSTS + "}") String iceHosts) {
+      @Value("${gateway.teams.ice-hosts:" + ICE_HOSTS + "}") String iceHosts,
+      @Value("${gateway.teams.email-keys:" + EMAIL_KEYS + "}") String emailKeys) {
     this.serviceUrl = URI.create(serviceUrl.endsWith("/") ? serviceUrl.substring(0, serviceUrl.length() - 1)
         : serviceUrl);
     if (!secure(this.serviceUrl)) {
@@ -100,6 +117,33 @@ public class TeamsConfig {
       }
     }
     this.iceHosts = List.copyOf(hosts);
+    Set<String> pins = new LinkedHashSet<>();
+    for (String id : emailKeys.split(",")) {
+      if (!id.isBlank()) {
+        pins.add(id.strip());
+      }
+    }
+    this.emailKeys = Set.copyOf(pins);
+  }
+
+  /** The thumbprints of the email-identity keys this build pins; empty when it offers no sign-in by code. */
+  public Set<String> emailKeys() {
+    return emailKeys;
+  }
+
+  /** Whether this build signs in by emailed code: only when it pins an email-identity key. */
+  public boolean emailOffered() {
+    return !emailKeys.isEmpty();
+  }
+
+  /** The issuer of the Team Service's email identities: the service's own address and {@code /email}. */
+  public String emailIssuer() {
+    return serviceUrl + "/email";
+  }
+
+  /** Where the pinned email-identity keys are read from, by {@link EmailKeyPins} when it starts. */
+  void emailKeySource(EmailIdentity.Keys keys) {
+    this.emailKeySource = keys;
   }
 
   /**
@@ -187,6 +231,10 @@ public class TeamsConfig {
     if (!entraClientId.isEmpty()) {
       out.add(new IdentityProvider.Entra(entraClientId));
     }
+    EmailIdentity.Keys keys = emailKeySource;
+    if (emailOffered() && keys != null) {
+      out.add(new IdentityProvider.Email(emailIssuer(), EMAIL_AUDIENCE, keys));
+    }
     if (testEnabled && !testIssuer.isEmpty()) {
       out.add(new IdentityProvider.Fixed("test", testIssuer, testClientId, URI.create(testKeySet)));
     }
@@ -225,8 +273,19 @@ public class TeamsConfig {
     };
   }
 
-  /** The providers a person can sign in with in this build. */
+  /**
+   * The providers a person can sign in with in this build: Google and Microsoft in the browser, an emailed code when
+   * the build pins an email-identity key, and a development build's test provider.
+   */
   public List<String> offered() {
-    return List.of("google", "entra", "test").stream().filter(p -> endpoints(p).isPresent()).toList();
+    List<String> out = new ArrayList<>(List.of("google", "entra").stream().filter(p -> endpoints(p).isPresent())
+        .toList());
+    if (emailOffered()) {
+      out.add(EmailIdentity.PROVIDER);
+    }
+    if (endpoints("test").isPresent()) {
+      out.add("test");
+    }
+    return out;
   }
 }

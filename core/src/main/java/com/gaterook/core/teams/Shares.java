@@ -998,6 +998,12 @@ public class Shares {
           + "Look at it again, then approve.");
     }
     Verified v = shown;
+    if ("copy".equals(s.mode()) && com.gaterook.teams.protocol.EmailIdentity.PROVIDER.equals(v.identity().provider())) {
+      // A copy puts credentials on the recipient's computer: never for somebody only GateRook's emailed code vouches
+      // for (the owner's decision of 2026-11-21). Remote access keeps the credentials here.
+      throw ProblemException.conflict("No copy for them", v.address() + " signs in with a code GateRook emails, so "
+          + "a copy of credentials never goes to their computer. Share it with them by remote access.");
+    }
     // Who is in the organization is what its history says (docs/teams.md §11): somebody who isn't a member yet is
     // admitted now, by an operation this computer may sign, or the approval waits for an admin.
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);

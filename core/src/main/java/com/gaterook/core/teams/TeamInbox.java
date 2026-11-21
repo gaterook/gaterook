@@ -33,10 +33,13 @@ import org.springframework.stereotype.Service;
 public class TeamInbox {
 
   /**
-   * Someone asking to join an organization the person administers, as the certificate of the computer they asked
-   * from says. {@code problem}: why the request can't be admitted, which then can only be declined.
+   * Someone waiting for an admin of an organization the person administers, as the certificate of the computer they
+   * asked from says: a request to join ({@code via} {@code request}), or an invitation accepted by somebody whose
+   * address only an emailed code vouches for ({@code via} {@code invitation}, {@code provider} {@code email}), whom an
+   * admin admits by hand. {@code problem}: why they can't be admitted, which then can only be declined.
    */
-  public record Join(String id, String org, String orgName, String name, String email, Instant at, String problem) {}
+  public record Join(String id, String org, String orgName, String name, String email, Instant at, String problem,
+      String provider, String via) {}
 
   /** An admin's request that this computer host (or relay) for an organization or one of its teams. */
   public record ProxyAsk(String org, String orgName, List<String> roles, String admin, Instant until, String team,
@@ -262,7 +265,7 @@ public class TeamInbox {
         if (o.role().equals("admin")) {
           try {
             orgs.joinRequests(o.id()).forEach(j -> joins.add(new Join(j.id(), o.id(), o.name(), j.person().name(),
-                j.person().email(), j.createdAt(), j.problem())));
+                j.person().email(), j.createdAt(), j.problem(), j.person().provider(), j.via())));
           } catch (ProblemException e) {
             complete = false;
           }

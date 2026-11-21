@@ -32,6 +32,7 @@ public class TeamServiceClient {
     private final String title;
     private final Duration retryAfter;
     private final java.util.List<String> orgs;
+    private final int attemptsLeft;
 
     Failure(int status, String code, String title, String detail) {
       this(status, code, title, detail, Duration.ZERO);
@@ -42,12 +43,26 @@ public class TeamServiceClient {
     }
 
     Failure(int status, String code, String title, String detail, Duration retryAfter, java.util.List<String> orgs) {
+      this(status, code, title, detail, retryAfter, orgs, -1);
+    }
+
+    Failure(int status, String code, String title, String detail, Duration retryAfter, java.util.List<String> orgs,
+        int attemptsLeft) {
       super(detail == null || detail.isBlank() ? title : detail);
       this.status = status;
       this.code = code == null ? "" : code;
       this.title = title == null ? "" : title;
       this.retryAfter = retryAfter == null ? Duration.ZERO : retryAfter;
       this.orgs = java.util.List.copyOf(orgs);
+      this.attemptsLeft = attemptsLeft;
+    }
+
+    /**
+     * How many more tries a refused emailed code has ({@code wrong-code}), as the Team Service counts them: a number
+     * from 0 to 10, or -1 when the answer names none.
+     */
+    public int attemptsLeft() {
+      return attemptsLeft;
     }
 
     /**
@@ -226,7 +241,7 @@ public class TeamServiceClient {
       return send(method, path, body, key, accessToken, ifMatch, false);
     }
     if (r.status() / 100 != 2) {
-      throw failure(r.status(), bytes);
+      throw failure(r.status(), bytes, retryAfter(r.headers().firstValue("Retry-After").orElse("")));
     }
     if (r.status() == 204 || bytes.length == 0) {
       return null;
@@ -252,7 +267,7 @@ public class TeamServiceClient {
     return !n.isEmpty() && n.length() <= 128 && n.chars().allMatch(c -> c > 0x20 && c < 0x7f && c != '"' && c != '\\');
   }
 
-  private static Failure failure(int status, byte[] bytes) {
+  private static Failure failure(int status, byte[] bytes, Duration retryAfter) {
     try {
       JsonNode p = TeamsJson.MAPPER.readTree(bytes);
       java.util.List<String> orgs = new java.util.ArrayList<>();
@@ -262,11 +277,14 @@ public class TeamServiceClient {
           orgs.add(name.length() > 100 ? name.substring(0, 100) : name);
         }
       }
+      JsonNode left = p.path("attemptsLeft");
+      int attemptsLeft = left.isIntegralNumber() && left.canConvertToInt() && left.intValue() >= 0
+          && left.intValue() <= 10 ? left.intValue() : -1;
       return new Failure(status, p.path("code").asString(""), p.path("title").asString(""),
-          p.path("detail").asString(""), Duration.ZERO, orgs);
+          p.path("detail").asString(""), retryAfter, orgs, attemptsLeft);
     } catch (JacksonException e) {
       String text = new String(bytes, 0, Math.min(bytes.length, 200), StandardCharsets.UTF_8);
-      return new Failure(status, "", "Team Service error " + status, text.isBlank() ? null : text);
+      return new Failure(status, "", "Team Service error " + status, text.isBlank() ? null : text, retryAfter);
     }
   }
 }

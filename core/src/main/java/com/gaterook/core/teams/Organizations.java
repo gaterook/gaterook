@@ -12,6 +12,7 @@ import com.gaterook.teams.protocol.Addresses;
 import com.gaterook.teams.protocol.B64;
 import com.gaterook.teams.protocol.Cic;
 import com.gaterook.teams.protocol.DeviceCertificates;
+import com.gaterook.teams.protocol.EmailIdentity;
 import com.gaterook.teams.protocol.EcKeys;
 import com.gaterook.teams.protocol.Hashes;
 import com.gaterook.teams.protocol.Jcs;
@@ -189,12 +190,19 @@ public class Organizations {
       Instant expiresAt) {}
 
   /**
-   * A request to join a company, for its admins: the person as the certificate of the computer they asked from says,
-   * verified with their identity provider's keys. {@code problem}: why it can't be admitted (the certificate doesn't
-   * verify, or the Team Service lists it under another account than the certificate's); such a request can only be
-   * declined.
+   * Somebody who waits for an admin to let them in, for the organization's admins: the person as the certificate of
+   * the computer they asked from says, verified with their identity provider's keys. {@code via}: {@code request}, a
+   * request to join a company, or {@code invitation}, an invitation accepted by somebody whose address an emailed code
+   * vouches for, whom an admin admits by hand (the owner's decision of 2026-11-21); {@code id} is the request's or the
+   * invitation's. {@code problem}: why they can't be admitted (the certificate doesn't verify, or the Team Service
+   * lists it under another account than the certificate's); such a request can only be declined.
    */
-  public record JoinRequest(String id, Person person, Instant createdAt, String problem) {}
+  public record JoinRequest(String id, Person person, Instant createdAt, String problem, String via) {
+
+    public JoinRequest(String id, Person person, Instant createdAt, String problem) {
+      this(id, person, createdAt, problem, "request");
+    }
+  }
 
   /**
    * A root operation that waits for more signatures, as this computer verified it: {@code op} and {@code payload}
@@ -225,7 +233,13 @@ public class Organizations {
    * {@code null}; nobody is admitted on a request listed otherwise.
    */
   record Admission(String id, VerifiedIdentity identity, String address, String organization, boolean external,
-      String device, ECPublicKey key, String certificate, String listedOtherwise) {}
+      String device, ECPublicKey key, String certificate, String listedOtherwise, OrgState.Invitation invitation) {
+
+    /** Whether an emailed code vouches for this person's address: then an admin admits them by hand. */
+    boolean emailCode() {
+      return EmailIdentity.PROVIDER.equals(identity.provider());
+    }
+  }
 
   /**
    * A policy as it would be set (docs/teams.md §6): an organization's, or with {@code team} a team's, the version it
@@ -811,6 +825,16 @@ public class Organizations {
       }
     }
     OrgState s = state(org);
+    // Whom only an emailed code can vouch for never takes a host role, nor a company's administration (the owner's
+    // decision of 2026-11-21): refused before anything is signed.
+    List<String> byCode = normalized.stream().distinct().filter(EmailIdentity::offeredFor).toList();
+    if (!byCode.isEmpty() && ("host".equals(role) || "admin".equals(role) && s.company())) {
+      throw ProblemException.unprocessable("host".equals(role) ? "Not as a host" : "Not as an admin",
+          String.join(", ", byCode.subList(0, Math.min(3, byCode.size()))) + (byCode.size() > 3 ? " and others"
+              : "") + (byCode.size() == 1 ? " signs" : " sign") + " in with a code GateRook emails, so "
+              + ("host".equals(role) ? "can't be a host. Invite them as clients." : "can't administer a company. "
+              + "Invite them as clients."), "/role");
+    }
     Instant now = clock.instant();
     // All of them or none: an invitation holds a place of the member limit, so a request that would go past it
     // is refused before anything is signed, and leaves no invitation behind.
@@ -918,6 +942,12 @@ public class Organizations {
     if (role.equals("admin")) {
       if (s.admin(key)) {
         return null;
+      }
+      if (s.company() && EmailIdentity.PROVIDER.equals(m.account().provider())) {
+        // A company's admins sign for it from computers whose owners an identity provider vouches for, never only
+        // GateRook's emailed code (the owner's decision of 2026-11-21).
+        throw ProblemException.conflict("Not as an admin", m.address() + " signs in with a code GateRook emails, "
+            + "so can't administer a company.");
       }
       if (s.removed(m.device())) {
         throw ProblemException.conflict("No computer of theirs", "The computer " + m.address() + " joined from was "
@@ -1112,6 +1142,15 @@ public class Organizations {
     OrgState s = f != null && f.trusted() ? f.state() : null;
     List<JoinRequest> out = new ArrayList<>();
     for (JsonNode a : admissions(id)) {
+      if ("invitation".equals(text(a, "kind"))) {
+        // An accepted invitation waits for an admin only when an emailed code vouches for the address; every other
+        // one an admin's computer completes by itself.
+        JoinRequest waiting = acceptedByEmailCode(s, a);
+        if (waiting != null) {
+          out.add(waiting);
+        }
+        continue;
+      }
       if (!"request".equals(text(a, "kind"))) {
         continue;
       }
@@ -1135,6 +1174,34 @@ public class Organizations {
       out.add(new JoinRequest(text(a, "id"), person, time(a, "at"), problem));
     }
     return out;
+  }
+
+  /**
+   * An invitation accepted by somebody whose address an emailed code vouches for, as admins see it while it waits for
+   * one of them, or {@code null} for any other accepted invitation. One whose certificate doesn't verify is shown
+   * when the Team Service lists it as an emailed code's, with the reason it can't be admitted.
+   */
+  private JoinRequest acceptedByEmailCode(OrgState s, JsonNode a) {
+    JsonNode listed = a.path("account");
+    OrgState.Invitation invitation = s == null ? null : s.invitations().get(text(a, "id"));
+    if (invitation == null || !invitation.until().isAfter(clock.instant())) {
+      return null;
+    }
+    try {
+      Admission who = admission(s, a, invitation);
+      if (!who.emailCode()) {
+        return null;
+      }
+      String problem = who.listedOtherwise();
+      return new JoinRequest(text(a, "id"), new Person(memberId(who.identity().accountKey()), null, who.address(),
+          null, who.identity().provider()), time(a, "at"), problem, "invitation");
+    } catch (ProblemException e) {
+      if (!EmailIdentity.PROVIDER.equals(text(listed, "provider"))) {
+        return null;
+      }
+      return new JoinRequest(text(a, "id"), new Person(memberId(text(listed, "accountKey")), null,
+          invitation.address(), null, EmailIdentity.PROVIDER), time(a, "at"), e.getMessage(), "invitation");
+    }
   }
 
   /** Denies a request to join. Approving one is {@link #admit}: it adds a member, which a confirmed action does. */
@@ -1199,6 +1266,18 @@ public class Organizations {
       if ("request".equals(text(a, "kind")) && text(a, "id").equals(request)) {
         return admission(s, a, null);
       }
+      if ("invitation".equals(text(a, "kind")) && text(a, "id").equals(request)) {
+        // Only an emailed code's acceptance waits for an admin's hand; any other one completes by itself.
+        OrgState.Invitation invitation = s.invitations().get(request);
+        if (invitation == null || !invitation.until().isAfter(clock.instant())) {
+          throw ProblemException.conflict("Invitation ended", "That invitation was withdrawn or ran out.");
+        }
+        Admission who = admission(s, a, invitation);
+        if (!who.emailCode()) {
+          throw ProblemException.conflict("Admitted by itself", "An admin's computer admits this person by itself.");
+        }
+        return who;
+      }
     }
     throw ProblemException.notFound("Nothing to admit", "Nobody waits under that request.");
   }
@@ -1210,7 +1289,11 @@ public class Organizations {
    */
   void admit(String org, Admission who) {
     String id = Teams.segment(org);
-    admit(id, state(id), who, "request", who.id(), null);
+    if (who.invitation() != null) {
+      admit(id, state(id), who, "invite", who.invitation().id(), who.invitation());
+    } else {
+      admit(id, state(id), who, "request", who.id(), null);
+    }
   }
 
   /**
@@ -1238,7 +1321,13 @@ public class Organizations {
         continue;
       }
       try {
-        admit(id, s, admission(s, a, invitation), "invite", invitation.id(), invitation);
+        Admission who = admission(s, a, invitation);
+        if (who.emailCode()) {
+          // An admin lets in by hand whom an emailed code vouches for (the owner's decision of 2026-11-21): the
+          // person waits under Requests and invitations.
+          continue;
+        }
+        admit(id, s, who, "invite", invitation.id(), invitation);
         admitted++;
       } catch (RuntimeException e) {
         log.info("An accepted invitation to {} wasn't completed: {}", id, e.getMessage());
@@ -1297,7 +1386,7 @@ public class Organizations {
         + "another account than the one " + normalized + " signed in with on the computer that asked. Ask them to "
         + "ask again.";
     return new Admission(text(admission, "id"), identity, normalized, organization, s.company() && !internal,
-        who.deviceId(), who.key(), who.certificateHash(), otherwise);
+        who.deviceId(), who.key(), who.certificateHash(), otherwise, invitation);
   }
 
   /**

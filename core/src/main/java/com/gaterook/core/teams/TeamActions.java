@@ -525,10 +525,15 @@ public class TeamActions {
           // external, and the computer they asked from.
           Organizations.Admission r = orgs.admission(a.org(), a.request());
           ObjectNode facts = TeamsJson.object().put("account", r.identity().accountKey())
-              .put("organization", r.organization()).put("external", r.external());
+              .put("organization", r.organization()).put("external", r.external())
+              .put("invitation", r.invitation() == null ? null : r.invitation().id());
+          // Whom only GateRook's emailed code vouches for is said so: the admin's word is the one check of who they
+          // are besides that code (the owner's decision of 2026-11-21).
+          String vouched = r.invitation() != null ? ", who accepted its invitation; only a code GateRook emailed "
+              + "vouches for the address, not Google or Microsoft" : "";
           yield new Prepared("let " + label(r.address()) + " join " + name + (r.external() ? " as an external "
-              + "member, from outside its own domains" : ""), r.device(), r.address(), null, r.certificate(),
-              List.of(), facts, r);
+              + "member, from outside its own domains" : "") + vouched, r.device(), r.address(), null,
+              r.certificate(), List.of(), facts, r);
         }
         // The addresses as they will be signed: what the prompt shows is what the invitations say.
         List<String> who = c.addresses() == null ? List.of() : c.addresses().stream().map(TeamActions::address)
