@@ -125,9 +125,6 @@
         </div>
       }
     </form>
-    @if (activeSource()?.newTools?.length && canConfirm()) {
-      <p class="gw-text-small gw-fg-secondary">Or share every new tool at once, reads run and changes wait: <button class="gw-btn gw-btn--link" type="button" [disabled]="busy()" (click)="shareNewTools.emit(activeSource()!)">Share all new tools</button></p>
-    }
   </section>
 
   @if (activeSource(); as s) {
@@ -270,7 +267,9 @@
     </div>
   } @else {<p class="gw-text-small gw-fg-secondary">No participants are listed on this computer.</p>}
   @if (hasGrants()) {<p class="gw-field__hint">Revoking a grant ends access for that computer. The person stays in the company.</p>}
-  @if (toolsEditable() && addable().length) {
+  @if (toolsEditable() && canAddPeople() && !addable().length) {
+    <p class="gw-field__hint" role="status">Everyone in {{ teamName() }} is already in this share.</p>
+  } @else if (toolsEditable() && addable().length) {
     <!-- A share without roles adds people here, as at creation: a host chooses from the members of the share's team.
          Adding gives a way in, so the desktop confirms it; each still asks and is approved before any access. -->
     <div class="gw-toolbar">

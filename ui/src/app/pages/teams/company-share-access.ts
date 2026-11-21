@@ -80,7 +80,6 @@ export class CompanyShareAccess {
   readonly invitations = input<readonly ShareInvitation[]>([]);
   readonly toolsChange = output<{ share: Share; changes: ShareToolChange[]; widens: boolean }>();
   readonly settingChange = output<{ share: Share; setting: 'approvals' | 'access' | 'updates'; on: boolean; input: HTMLInputElement }>();
-  readonly shareNewTools = output<Share>();
   readonly withdrawInvitation = output<{ share: Share; invitation: ShareInvitation }>();
   readonly addPeople = output<{ share: Share; invitees: { address: string; external: boolean }[] }>();
 
@@ -135,6 +134,12 @@ export class CompanyShareAccess {
     const people = team ? team.members.map(m => m.person) : this.company().members.map(m => m.person);
     return people.filter(p => p.email && !taken.has(p.email.toLowerCase()) && p.email.toLowerCase() !== this.localName().toLowerCase())
       .map(p => ({ value: p.email, label: p.name || p.email, detail: p.email }));
+  });
+  /** Whether this share takes people added on its page: one of this computer's own, active, without roles. */
+  protected readonly canAddPeople = computed(() => !!this.activeSource() && !this.hosted()?.participants?.length);
+  protected readonly teamName = computed(() => {
+    const s = this.hosted();
+    return (s?.team && this.company().teams.find(t => t.id === s.team)?.name) || this.company().name;
   });
   protected readonly toAdd = linkedSignal<string, readonly string[]>({ source: () => JSON.stringify([this.hosted()?.id, this.hosted()?.version]), computation: () => [] });
   /** Invitations of this share that wait, by address: a plain share's owner withdraws them here. */

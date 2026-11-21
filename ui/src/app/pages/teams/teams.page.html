@@ -528,7 +528,7 @@
         (stopShare)="askRevokeShare($event.share, $event.event)" (revokeGrant)="askRevokeGrant($event.share, $event.grant, $event.event)"
         [toolsEditable]="!!endpoint.hosted?.toolChoices?.length" [canConfirm]="canConfirm()" [invitations]="shareInvitations()"
         (toolsChange)="setTools($event)" (settingChange)="setShare($event.share, $event.setting, $event.on, $event.input)"
-        (shareNewTools)="shareNewTools($event)" (withdrawInvitation)="withdrawShareInvitation($event.share, $event.invitation)"
+        (withdrawInvitation)="withdrawShareInvitation($event.share, $event.invitation)"
         (addPeople)="addSharePeople($event)" />
     } @else if (!directoryLoading() && !directoryFailed()) { <p role="status">This share is unavailable in {{ c.name }}.</p> }
   }
