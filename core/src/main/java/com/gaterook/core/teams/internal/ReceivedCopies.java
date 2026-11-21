@@ -22,7 +22,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -188,7 +187,7 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     TeamGrantEntity g = held(grantId);
     TeamCopyEntity held = copies.copy(g.id()).orElseThrow();
     JsonNode content = content(g, held);
-    ObjectNode out = shareService.getObject().preview(content);
+    ObjectNode out = shareService.getObject().previewCopy(content);
     // What adding names: the package shown here, and no other that arrives meanwhile.
     out.put("version", held.shareVersion()).put("hash", held.hash());
     Map<String, String> reach = new LinkedHashMap<>();
@@ -203,7 +202,7 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
         local |= w.asString("").startsWith("Local file paths and credential profiles were omitted");
       }
       setup.put(c.path("id").asString(""), local || !shares.omittedSecretFields(c).isEmpty()
-          || shares.trustNote(c).isPresent());
+          || shares.trustNote(c, true).isPresent());
     });
     int incomplete = 0;
     for (JsonNode c : out.path("connections")) {
@@ -248,7 +247,7 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
       content.path("connections").forEach(c -> ids.add(c.path("id").asString("")));
       String reason = "Copy of “" + g.title() + "” shared by " + RemoteSessions.who(g);
       TeamCopy.Added added = tx.execute(status -> {
-        ObjectNode result = shareService.getObject().importBundle(content, ids, true, true,
+        ObjectNode result = shareService.getObject().importCopy(content, ids,
             slug == null || slug.isBlank() ? null : slug, reason);
         String endpointSlug = result.path("endpointSlug").asString();
         List<String> names = mark(g, content, result.path("connections"));
@@ -1045,8 +1044,7 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     if (config.path("sshTunnel").isObject() && config.path("sshTunnel").path("enabled").asBoolean(true)) {
       reach = "ssh-tunnel";
     }
-    List<String> hosts = new ArrayList<>();
-    hosts(config, hosts, 0);
+    List<String> hosts = com.gaterook.core.connections.ConnectionAddresses.of(config);
     for (String h : hosts) {
       String r = reachOf(h);
       if (r.equals("this-computer")) {
@@ -1059,107 +1057,14 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     return reach;
   }
 
-  /** Keys whose value names where a connection goes: one address, or a list of them. */
-  private static final java.util.Set<String> ADDRESS_KEYS = java.util.Set.of("host", "hostname", "server", "address",
-      "endpoint", "hosts", "servers", "nodes", "brokers", "contactpoints", "bootstrapservers", "urls", "uris",
-      "endpoints", "addresses");
-
-  /**
-   * Whether a setting (its key in lower case, without {@code _} and {@code -}) names where a connection goes: a URL
-   * ({@code url}, {@code serverUrl}), a list of them ({@code baseUrls}), a host beside its port, an address or a
-   * connection string. An SSH {@code knownHosts} list holds the keys of hosts, not where it goes.
-   */
+  /** {@link com.gaterook.core.connections.ConnectionAddresses#addressKey}. */
   static boolean addressKey(String key) {
-    if (key.equals("knownhosts")) {
-      return false;
-    }
-    String one = key.endsWith("s") ? key.substring(0, key.length() - 1) : key;
-    return ADDRESS_KEYS.contains(key) || one.endsWith("url") || one.endsWith("uri") || one.endsWith("host")
-        || key.endsWith("address") || key.endsWith("addresses") || key.endsWith("connectionstring")
-        || key.equals("dsn");
-  }
-
-  private static void hosts(JsonNode node, List<String> out, int depth) {
-    if (depth > 16 || out.size() > 64 || !(node instanceof ObjectNode o)) {
-      if (node instanceof ArrayNode a && depth <= 16) {
-        a.forEach(v -> hosts(v, out, depth + 1));
-      }
-      return;
-    }
-    for (Iterator<Map.Entry<String, JsonNode>> it = o.properties().iterator(); it.hasNext(); ) {
-      Map.Entry<String, JsonNode> e = it.next();
-      String key = e.getKey().toLowerCase(Locale.ROOT).replace("_", "").replace("-", "");
-      JsonNode v = e.getValue();
-      if (addressKey(key) && v.isString()) {
-        // A list in one string: "a:9042,b:9042".
-        for (String one : v.asString().split(",")) {
-          out.add(one);
-        }
-      } else if (addressKey(key) && v.isArray()) {
-        v.forEach(item -> {
-          if (item.isString()) {
-            out.add(item.asString());
-          } else {
-            hosts(item, out, depth + 1);
-          }
-        });
-      } else {
-        hosts(v, out, depth + 1);
-      }
-    }
+    return com.gaterook.core.connections.ConnectionAddresses.addressKey(key);
   }
 
   /** How far one address reaches, read from the text alone: nothing is looked up. */
   static String reachOf(String value) {
-    String h = value.strip().toLowerCase(Locale.ROOT);
-    int scheme = h.indexOf("://");
-    if (scheme >= 0) {
-      h = h.substring(scheme + 3);
-    }
-    for (char end : new char[] {'/', '?', '#'}) {
-      int i = h.indexOf(end);
-      if (i >= 0) {
-        h = h.substring(0, i);
-      }
-    }
-    int at = h.lastIndexOf('@');
-    if (at >= 0) {
-      h = h.substring(at + 1);
-    }
-    if (h.startsWith("[")) {
-      int close = h.indexOf(']');
-      h = close > 0 ? h.substring(1, close) : h.substring(1);
-    } else if (h.indexOf(':') == h.lastIndexOf(':') && h.indexOf(':') > 0) {
-      h = h.substring(0, h.indexOf(':'));
-    }
-    while (h.endsWith(".")) {
-      h = h.substring(0, h.length() - 1);
-    }
-    if (h.isEmpty()) {
-      return "internet";
-    }
-    if (h.equals("localhost") || h.endsWith(".localhost")) {
-      return "this-computer";
-    }
-    if (h.matches("[0-9.]+") || h.contains(":")) {
-      try {
-        java.net.InetAddress a = java.net.InetAddress.ofLiteral(h);
-        if (a.isLoopbackAddress() || a.isAnyLocalAddress()) {
-          return "this-computer";
-        }
-        byte[] b = a.getAddress();
-        boolean ula = b.length == 16 && (b[0] & 0xfe) == 0xfc;
-        boolean cgnat = b.length == 4 && (b[0] & 0xff) == 100 && (b[1] & 0xc0) == 64;
-        return a.isSiteLocalAddress() || a.isLinkLocalAddress() || ula || cgnat ? "private-network" : "internet";
-      } catch (IllegalArgumentException e) {
-        return "private-network";
-      }
-    }
-    if (!h.contains(".") || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".lan")
-        || h.endsWith(".home.arpa") || h.endsWith(".corp")) {
-      return "private-network";
-    }
-    return "internet";
+    return com.gaterook.core.connections.ConnectionAddresses.reachOf(value);
   }
 
   private static Mode mode(String name) {

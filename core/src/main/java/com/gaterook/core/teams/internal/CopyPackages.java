@@ -76,6 +76,12 @@ public class CopyPackages {
 
   private final ObjectProvider<EndpointShareService> shareService;
   private final ObjectProvider<com.gaterook.core.connections.ConnectionShares> connectionShares;
+  private final ObjectProvider<com.gaterook.core.connections.CopyPortability> portability;
+  /**
+   * The connections a share's last package left out although the share offers their tools, by share id and then
+   * connection name, with the reason: what changed since the person confirmed what goes (docs/teams.md §8).
+   */
+  private final Map<String, Map<String, String>> leftOut = new java.util.concurrent.ConcurrentHashMap<>();
   private final EndpointSnapshotService snapshots;
   private final TeamAccounts accounts;
   private final com.gaterook.core.platform.HmacKeys keys;
@@ -87,8 +93,10 @@ public class CopyPackages {
 
   public CopyPackages(ObjectProvider<EndpointShareService> shareService,
       ObjectProvider<com.gaterook.core.connections.ConnectionShares> connectionShares,
+      ObjectProvider<com.gaterook.core.connections.CopyPortability> portability,
       EndpointSnapshotService snapshots, TeamAccounts accounts, com.gaterook.core.platform.HmacKeys keys,
       HostArchives archives, CopyStore copies, ShareStore store, Clock clock) {
+    this.portability = portability;
     this.archives = archives;
     this.copies = copies;
     this.store = store;
@@ -217,6 +225,30 @@ public class CopyPackages {
     for (EndpointSnapshot.Pair p : restricted.pairs()) {
       modes.put(p.config().name() + "\n" + p.toolKey(), p.mode());
     }
+    var confirmed = SharePlans.confirmed(share);
+    if (confirmed.isPresent()) {
+      // A share whose person confirmed what goes (docs/teams.md §8): each connection goes as it was confirmed, with
+      // what it reads here sealed in; one that can't go now, or would send what wasn't confirmed, is left out.
+      Map<String, String> left = new java.util.LinkedHashMap<>();
+      List<String> taken = new java.util.ArrayList<>();
+      for (EndpointSnapshot.Wired w : restricted.connections()) {
+        var assessed = portability.getObject().assess(w.config().id());
+        if (confirmed.get().allows(assessed)) {
+          taken.add(w.config().name());
+        } else {
+          left.put(w.config().name(), assessed.skip() != null ? assessed.skip()
+              : "it now reads something that wasn't confirmed when it was shared");
+        }
+      }
+      leftOut.put(share.id(), java.util.Collections.unmodifiableMap(left));
+      if (taken.isEmpty()) {
+        throw new IllegalStateException("None of the shared connections can go with the copy now");
+      }
+      ObjectNode content = shareService.getObject().forCopy(endpoint.slug(), taken,
+          new com.gaterook.core.connections.ConnectionShares.CopyRules(confirmed.get()::confirms));
+      modes(content, modes);
+      return content;
+    }
     // Only what an import can make on another computer: an external MCP server, whose setup is that computer's
     // own, isn't copied (its tools stay with remote access).
     List<String> names = restricted.connections().stream().filter(w -> connectionShares.getObject()
@@ -229,6 +261,12 @@ public class CopyPackages {
     }
     ObjectNode content = assigned ? shareService.getObject().forAssignedHost(endpoint.slug(), names)
         : shareService.getObject().export(endpoint.slug(), names, true, false);
+    modes(content, modes);
+    return content;
+  }
+
+  /** Each tool in the mode a teammate's call gets; Off for the rest. */
+  private static void modes(ObjectNode content, Map<String, Mode> modes) {
     for (JsonNode entry : content.path("connections")) {
       String connection = entry.path("name").asString("");
       for (JsonNode tool : entry.path("tools")) {
@@ -236,7 +274,20 @@ public class CopyPackages {
         ((ObjectNode) tool).put("mode", mode.name());
       }
     }
-    return content;
+  }
+
+  /**
+   * The connections the last package of {@code share} (or of the share whose archive it takes) left out although
+   * the share offers their tools, by name, with the reason.
+   */
+  public Map<String, String> leftOut(TeamShareEntity share) {
+    TeamShareEntity root;
+    try {
+      root = archiveSource(share);
+    } catch (RuntimeException e) {
+      root = null;
+    }
+    return leftOut.getOrDefault(root == null ? share.id() : root.id(), Map.of());
   }
 
   // ── The recipient ──────────────────────────────────────────────────────────────────────────────────────────

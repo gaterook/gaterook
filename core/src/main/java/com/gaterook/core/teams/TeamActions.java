@@ -326,9 +326,13 @@ public class TeamActions {
         ObjectNode facts = TeamsJson.object().put("head", head);
         if (shares.compareCode(s, r)) facts.put("comparison", "confirm that the code " + r.securityCode()
             + " matches the code compared with " + label(r.email()));
+        // A copy sends what its person confirmed when sharing it: named again here, where it is released.
+        List<String> sealed = "copy".equals(s.mode()) ? shares.sealedWords(s.id()) : List.of();
         yield new Prepared("share " + quoted(s.title()) + " with " + label(r.email())
             + (notes.isEmpty() ? "" : ", who " + String.join(" and ", notes)) + ": "
-            + terms(s, shares.leaseDays(s.id())), r.device(), r.email(), null, null, List.of(), facts, null);
+            + terms(s, shares.leaseDays(s.id())) + (sealed.isEmpty() ? "" : "; it sends, encrypted, for their "
+                + "GateRook to keep: " + String.join("; ", sealed)), r.device(), r.email(), null, null, List.of(),
+            facts, null);
       }
       case "open-window" -> {
         Shares.Share s = shareOfGrant(a.grant());

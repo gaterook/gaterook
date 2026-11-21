@@ -13,6 +13,7 @@ import com.gaterook.teams.protocol.Distribution;
 import com.gaterook.teams.protocol.TeamsJson;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.TreeSet;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.node.ObjectNode;
@@ -80,8 +81,13 @@ public class HostCreation {
             .put("remoteVersion", secret.remoteVersion()).put("reference", secret.ref()).put("store", secret.store());
       });
     }
+    // What goes with the copy and what stays here (docs/teams.md §8): the prompt names files and kinds, never values,
+    // and the digest of the plan is among the facts, so a file that changed meanwhile asks again.
+    var plan = shares.transferPlan(r.endpoint(), r.tools());
+    if (plan.digest() != null) facts.put("transfers", plan.digest());
     String summary = "share " + TeamActions.label(endpoint.slug()) + " in " + TeamActions.label(company.name()) + " with hosts";
-    String names = "The selected services are " + String.join(", ", services) + ". The current hosts are " + String.join(", ", hosts) + ".";
+    String names = "The selected services are " + String.join(", ", services) + ". The current hosts are " + String.join(", ", hosts) + "."
+        + transferWords(plan);
     String warning = " Current and future hosts appointed by company admins may receive the selected services’ credentials, "
         + "including resolved Vault KV values. A current host can deliver them while this computer is offline.";
     var privateFacts = TeamsJson.object().put("purpose", "gaterook.host-creation.v1");
@@ -96,9 +102,28 @@ public class HostCreation {
   }
 
   Shares.Share create(Shares.Create r) {
+    // The prompt named the plan whose digest its facts hold: the share takes that plan, and no other.
     return shares.create(r.endpoint(), r.org(), r.team(), r.title(), r.mode(), r.invitees(), r.tools(), r.access(),
         r.updates(), r.approvals(), r.expiresAt() == null ? null : Instant.parse(r.expiresAt()),
-        r.audience(), r.participants(), r.hostExchange());
+        r.audience(), r.participants(), r.hostExchange(), shares.transferPlan(r.endpoint(), r.tools()).digest());
+  }
+
+  /**
+   * What goes sealed with the hosts' copy and what stays here, in the prompt's words: " It sends, encrypted: the SSH
+   * key from ~/.ssh/id_ed25519 (db). Left out, as they can't go to another computer: gke (it uses …)."; empty when
+   * everything goes as it is.
+   */
+  static String transferWords(Shares.TransferPlan plan) {
+    List<String> sends = new java.util.ArrayList<>();
+    List<String> left = new java.util.ArrayList<>();
+    for (Shares.TransferItem item : plan.connections()) {
+      if (item.skip() != null) left.add(item.connection() + " (" + item.skip() + ")");
+      else sends.add(String.join(", ", item.sends()) + " (" + item.connection() + ")");
+    }
+    StringBuilder out = new StringBuilder();
+    if (!sends.isEmpty()) out.append(" It sends, encrypted, for their GateRook to keep: ").append(String.join("; ", sends)).append('.');
+    if (!left.isEmpty()) out.append(" Left out, as they can't go to another computer: ").append(String.join("; ", left)).append('.');
+    return out.toString();
   }
 
   private static ProblemException changed() {

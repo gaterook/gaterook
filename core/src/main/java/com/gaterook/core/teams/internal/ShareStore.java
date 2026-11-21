@@ -39,6 +39,23 @@ public class ShareStore {
    */
   public record Pair(String connectionId, String tool, Mode ceiling) {}
 
+  /**
+   * The tool name of a decision about a whole connection: {@code *} with {@link Mode#OFF} leaves the connection out
+   * of the share for good, its tools of today and of tomorrow (a copy can't take it, docs/teams.md §8).
+   */
+  public static final String WHOLE = "*";
+
+  /** The connections {@code pairs} leave out for good ({@link #WHOLE}), by id. */
+  public static java.util.Set<String> leftOut(List<Pair> pairs) {
+    java.util.Set<String> out = new java.util.HashSet<>();
+    for (Pair p : pairs) {
+      if (WHOLE.equals(p.tool()) && p.ceiling() == Mode.OFF) {
+        out.add(p.connectionId());
+      }
+    }
+    return out;
+  }
+
   private final TeamShareRepository shares;
   private final TeamGrantRepository grants;
   private final RowMac rowMac;
@@ -228,6 +245,8 @@ public class ShareStore {
     f.put("pairs", s.pairs());
     f.put("offerJws", s.offerJws());
     if (s.lastPromotions() != null) f.put("lastPromotions", s.lastPromotions());
+    // Signed only once set, so shares signed before the column existed still verify.
+    if (s.transfers() != null) f.put("transfers", s.transfers());
     f.put("shareVersion", s.shareVersion());
     f.put("catalogHash", s.catalogHash());
     f.put("state", s.state());

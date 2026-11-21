@@ -31,7 +31,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RegisterReflectionForBinding({Shares.Share.class, Shares.Grant.class, Shares.Request.class, Shares.Invitee.class,
     Shares.Offered.class, Shares.ToolAccess.class, Shares.WindowRequest.class, TeamActions.Action.class, TeamActions.OrgChange.class,
-    Distribution.Audience.class, Distribution.Participant.class, Shares.Create.class,
+    Distribution.Audience.class, Distribution.Participant.class, Shares.Create.class, Shares.Left.class,
+    Shares.TransferPlan.class, Shares.TransferItem.class, SharesController.Planned.class,
     SharesController.Confirmed.class,
     SharesController.Stricter.class, TeamActions.Described.class})
 class SharesController {
@@ -44,6 +45,9 @@ class SharesController {
 
   /** The tools to change: each one's ceiling ({@code OFF} for not shared). */
   record Tools(List<Shares.Offered> tools) {}
+
+  /** The endpoint and tools of a share being made, whose copy's plan the page shows before sharing. */
+  record Planned(String endpoint, List<Shares.Offered> tools) {}
 
   private final Shares shares;
   private final TeamActions actions;
@@ -74,6 +78,19 @@ class SharesController {
       }
     }
     return ResponseEntity.status(HttpStatus.CREATED).body(shares.createFromRenderer(r, expires));
+  }
+
+  /**
+   * What a share of {@code tools} takes to another computer when it gives a copy (docs/teams.md §8): what goes
+   * sealed and what stays here, by connection, in words without values, and the digest to share with. Nothing is
+   * shared and nothing leaves this computer.
+   */
+  @PostMapping("/api/teams/shares/transfers")
+  Shares.TransferPlan transfers(@RequestBody Planned r) {
+    if (r == null || r.endpoint() == null || r.tools() == null || r.tools().size() > 1000) {
+      throw ProblemException.unprocessable("Nothing to share", "Choose an endpoint and its tools.", "/tools");
+    }
+    return shares.transferPlan(r.endpoint(), r.tools());
   }
 
   @GetMapping("/api/teams/shares/{share}/requests")

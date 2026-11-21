@@ -48,14 +48,40 @@ public class ConnectionShares {
   private final ConnectorRegistry registry;
   private final SecretService secrets;
   private final Masker masker;
+  private final CopyPortability portability;
 
+  /** Without copies' rules: exports and imports only (tests). */
   public ConnectionShares(ConnectionConfigs configs, ConnectionService connections, ConnectorRegistry registry,
       SecretService secrets, Masker masker) {
+    this(configs, connections, registry, secrets, masker, null);
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  public ConnectionShares(ConnectionConfigs configs, ConnectionService connections, ConnectorRegistry registry,
+      SecretService secrets, Masker masker, CopyPortability portability) {
     this.configs = configs;
     this.connections = connections;
     this.registry = registry;
     this.secrets = secrets;
     this.masker = masker;
+    this.portability = portability;
+  }
+
+  /**
+   * How a teammate's copy reads a connection (docs/teams.md §8): only what the person confirmed when sharing goes
+   * sealed with it ({@link CopyPortability}), and a connection that would take anything else is refused.
+   * {@code confirmed} answers for a connection's id and one of its sends.
+   */
+  public record CopyRules(java.util.function.BiPredicate<String, CopyPortability.Send> confirmed) {}
+
+  /**
+   * The trust decisions a copy takes from its source, which pin what a connection talks to: SSH host keys, TLS
+   * certificates and pins, the AWS account. The source's signed package names the address and the credentials too, so
+   * a pin narrows nothing the source couldn't change; a decision to run a command, a file or a folder never goes.
+   */
+  static boolean travels(String template) {
+    return template.endsWith("/hostKeys/pinned") || template.endsWith("/hostKeys/knownHosts")
+        || template.equals("/tls/caCertificates") || template.equals("/tls/pins") || template.equals("/accountId");
   }
 
   public boolean supported(String type) {
@@ -69,7 +95,7 @@ public class ConnectionShares {
    * imported, also without the trust settings an import drops.
    */
   public JsonNode previewConfig(JsonNode entry) {
-    ObjectNode out = portable(entry).map(Portable::config)
+    ObjectNode out = portable(entry, false).map(Portable::config)
         .orElseGet(() -> (ObjectNode) entry.path("config").deepCopy());
     registry.manifest(entry.path("type").asString()).ifPresent(manifest -> {
       for (String field : SecretFields.keyAllowedTemplates(manifest.configSchema()))
@@ -83,7 +109,7 @@ public class ConnectionShares {
    * holds.
    */
   public int secretCount(JsonNode entry) {
-    Optional<Portable> portable = portable(entry);
+    Optional<Portable> portable = portable(entry, false);
     JsonNode config = portable.<JsonNode>map(Portable::config).orElse(entry.path("config"));
     int count = portable.map(p -> p.secrets().size()).orElse(entry.path("secrets").size());
     var manifest = registry.manifest(entry.path("type").asString());
@@ -97,7 +123,7 @@ public class ConnectionShares {
    * imported, those its file lists.
    */
   public List<String> omittedSecretFields(JsonNode entry) {
-    return portable(entry).map(Portable::omitted).orElseGet(() -> {
+    return portable(entry, false).map(Portable::omitted).orElseGet(() -> {
       List<String> out = new ArrayList<>();
       entry.path("omittedSecretFields").forEach(field -> out.add(field.asString()));
       return out;
@@ -110,22 +136,38 @@ public class ConnectionShares {
    * Trust, or sets it in the connection form. Empty for an entry without any, and for one that cannot be imported.
    */
   public Optional<String> trustNote(JsonNode entry) {
-    List<String> kinds = portable(entry).map(Portable::trust).orElse(List.of());
+    return trustNote(entry, false);
+  }
+
+  /** {@link #trustNote(JsonNode)} of an entry of a teammate's copy, which keeps the pins that {@link #travels}. */
+  public Optional<String> trustNote(JsonNode entry, boolean copy) {
+    List<String> kinds = portable(entry, copy).map(Portable::trust).orElse(List.of());
     return kinds.isEmpty() ? Optional.empty() : Optional.of("Trust settings in this file are not imported: "
         + names(kinds) + ". The connection is imported off, with Setup required; confirm them on this computer with "
         + "Test connection, then Trust, or set them in the connection form.");
   }
 
   public ObjectNode export(String id, boolean includeSecrets) {
-    return export(id, includeSecrets, false);
+    return export(id, includeSecrets, false, null);
   }
 
   /** Only the sealed copy of a share may resolve credentials for the assigned host. */
   public ObjectNode forAssignedHost(String id) {
-    return export(id, true, true);
+    return export(id, true, true, null);
   }
 
-  private ObjectNode export(String id, boolean includeSecrets, boolean assignedHost) {
+  /**
+   * The connection as a teammate's copy takes it: its secrets and what {@code rules} confirmed, read here and sealed
+   * in place of the files and profiles it names (an SSH key, a kubeconfig, an AWS profile's keys, Vault KV values),
+   * and the pins that {@link #travels}.
+   *
+   * @throws ProblemException when the connection can't go as the person confirmed it
+   */
+  public ObjectNode forCopy(String id, CopyRules rules) {
+    return export(id, true, true, java.util.Objects.requireNonNull(rules));
+  }
+
+  private ObjectNode export(String id, boolean includeSecrets, boolean assignedHost, CopyRules copy) {
     var stored = configs.byId(id).orElseThrow(() -> invalid("The selected connection no longer exists."));
     if (!stored.verified()) throw invalid("Review connections changed outside GateRook before sharing them.");
     var config = stored.config();
@@ -140,8 +182,32 @@ public class ConnectionShares {
       warnings.add("This connector requires its dedicated setup flow on this computer and cannot be imported.");
     } else {
       JsonNode schema = registry.manifest(config.type()).orElseThrow().configSchema();
-      // Decisions made on this computer stay here; the destination makes its own with Test connection.
-      Set<String> trust = leaveOutTrust(clean, schema);
+      // Decisions made on this computer stay here; the destination makes its own with Test connection. A copy takes
+      // the pins that travel with it.
+      Set<String> trust = leaveOutTrust(clean, schema, copy != null);
+      if (copy != null) {
+        // What the person confirmed goes sealed in place of the file, profile or store it names, read now.
+        CopyPortability.Assessment assessed = portability.assess(id);
+        if (!assessed.shareable()) {
+          throw notPortable(config.name() + " can't go with the copy: " + assessed.skip() + ".");
+        }
+        for (CopyPortability.Send send : assessed.sends()) {
+          if (!copy.confirmed().test(id, send)) {
+            throw notPortable(config.name() + " would send " + send.words() + ", which wasn't confirmed when it was "
+                + "shared.");
+          }
+          if (send.kind().equals("vault-secret")) {
+            continue;
+          }
+          try {
+            com.gaterook.core.connections.internal.LocalBindings.apply(
+                new com.gaterook.core.connections.internal.LocalBindings.Send(send.kind(), send.pointer(), send.from(),
+                    send.words()), clean, schema, values, portability.context(stored));
+          } catch (com.gaterook.core.connections.internal.LocalBindings.NotPortable e) {
+            throw notPortable(config.name() + " can't go with the copy: " + e.getMessage() + ".");
+          }
+        }
+      }
       for (String field : SecretFields.templates(schema)) {
         SchemaPointers.values(clean, field).keySet().forEach(p -> { remove(clean, p); omitted.add(p); });
       }
@@ -152,6 +218,8 @@ public class ConnectionShares {
       try (var resolver = secrets.resolver(SecretOwner.connection(id), stored.secretIds().keySet(), taint)) {
         for (Map.Entry<String, String> field : stored.secretIds().entrySet()) {
           remove(clean, field.getKey());
+          // What a copy read from a file in its place is what the connection uses.
+          if (copy != null && values.has(field.getKey())) continue;
           // A credential of a trust setting stays with that setting: neither shared nor asked for.
           Optional<String> ofTrust = trustOf(field.getKey(), schema);
           if (ofTrust.isPresent()) { trust.add(ofTrust.get()); continue; }
@@ -189,13 +257,18 @@ public class ConnectionShares {
             catch (com.gaterook.connector.api.SecretUnavailableException e) {
               throw invalid("A selected local secret is unavailable. Restore it or export without secrets.");
             }
+          } else if (copy != null) {
+            throw notPortable(config.name() + " can't go with the copy: its " + SecretFields.displayName(field.getKey())
+                + " stays on this computer.");
           } else omitted.add(field.getKey());
         }
       } finally { taint.clear(); }
       List<String> local = localFields(clean, schema);
       local.forEach(p -> remove(clean, p));
-      if (!local.isEmpty()) warnings.add("Local file paths and credential profiles were omitted; select them on the destination computer.");
-      if (!trust.isEmpty()) warnings.add("Trust settings were omitted (" + names(trust)
+      // A copy names nothing of this computer: what it reads went sealed above, and a connection that needs anything
+      // else of this computer was left out of the share. What remains is a setting the connection doesn't use now.
+      if (!local.isEmpty() && copy == null) warnings.add("Local file paths and credential profiles were omitted; select them on the destination computer.");
+      if (!trust.isEmpty() && copy == null) warnings.add("Trust settings were omitted (" + names(trust)
           + "); confirm them on the destination computer with Test connection.");
     }
     out.set("config", clean);
@@ -222,7 +295,7 @@ public class ConnectionShares {
     String type = entry.path("type").asString("");
     if (!supported(type)) return;
     JsonNode schema = registry.manifest(type).orElseThrow().configSchema();
-    Portable portable = portable(entry).orElseThrow();
+    Portable portable = portable(entry, false).orElseThrow();
     if (SecretFields.mentionsPlaceholder(portable.config()))
       throw invalid("Stored secret identifiers cannot be imported.");
     if (!localFields(portable.config(), schema).isEmpty())
@@ -242,6 +315,14 @@ public class ConnectionShares {
   }
 
   public Prepared prepareImport(JsonNode entry, boolean includeSecrets, Set<String> reservedNames) {
+    return prepareImport(entry, includeSecrets, reservedNames, false);
+  }
+
+  /**
+   * {@link #prepareImport(JsonNode, boolean, Set)}; for an entry of a teammate's copy ({@code copy}), whose package
+   * its source's device signed and this computer verified, the pins that {@link #travels} are taken as they are.
+   */
+  public Prepared prepareImport(JsonNode entry, boolean includeSecrets, Set<String> reservedNames, boolean copy) {
     String type = entry.path("type").asString();
     if (!supported(type)) throw invalid("Skip unavailable connectors and use their dedicated setup flow.");
     if (!entry.path("config").isObject() || !entry.path("secrets").isObject())
@@ -249,7 +330,7 @@ public class ConnectionShares {
     // Nothing of a trust setting is taken over, and each kind the entry carried makes the connection a disabled draft:
     // no automatic check (this import's preflight test, a health check) and no tool call reaches it until the person
     // completes its setup and enables it.
-    Portable portable = portable(entry).orElseThrow();
+    Portable portable = portable(entry, copy).orElseThrow();
     ObjectNode reviewed = (ObjectNode) entry.deepCopy();
     reviewed.set("config", portable.config());
     reviewed.set("secrets", portable.secrets());
@@ -326,13 +407,13 @@ public class ConnectionShares {
    * about itself. Empty for an entry that cannot be imported ({@link #supported}): nothing of it is created, so its
    * schema is not walked.
    */
-  private Optional<Portable> portable(JsonNode entry) {
+  private Optional<Portable> portable(JsonNode entry, boolean copy) {
     String type = entry.path("type").asString("");
     if (!supported(type)) return Optional.empty();
     JsonNode schema = registry.manifest(type).orElseThrow().configSchema();
     ObjectNode config = entry.path("config") instanceof ObjectNode given ? given.deepCopy()
         : JsonNodeFactory.instance.objectNode();
-    Set<String> trust = leaveOutTrust(config, schema);
+    Set<String> trust = leaveOutTrust(config, schema, copy);
     ObjectNode values = entry.path("secrets") instanceof ObjectNode given ? given.deepCopy()
         : JsonNodeFactory.instance.objectNode();
     for (String field : List.copyOf(values.propertyNames())) {
@@ -354,10 +435,11 @@ public class ConnectionShares {
    *
    * @return the kinds removed ({@code *} for array indexes), each once, in the order the config held them
    */
-  private static Set<String> leaveOutTrust(ObjectNode config, JsonNode schema) {
+  private static Set<String> leaveOutTrust(ObjectNode config, JsonNode schema, boolean copy) {
     List<PersonOnlyFields.Held> held;
     try { held = PersonOnlyFields.held(config, schema); }
     catch (IllegalArgumentException e) { throw tooComplex(); }
+    if (copy) held = held.stream().filter(h -> !travels(h.template())).toList();
     // From the last to the first: removing an array item keeps the indexes of those before it.
     for (int i = held.size() - 1; i >= 0; i--) leaveOut(config, held.get(i));
     Set<String> kinds = new LinkedHashSet<>();
@@ -450,5 +532,9 @@ public class ConnectionShares {
 
   private static ProblemException invalid(String detail) {
     return ProblemException.unprocessable("Check endpoint share", detail, "/bundle/connections");
+  }
+
+  private static ProblemException notPortable(String detail) {
+    return ProblemException.conflict("Not in the copy", detail);
   }
 }
