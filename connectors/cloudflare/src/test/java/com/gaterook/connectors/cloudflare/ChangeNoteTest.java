@@ -45,6 +45,8 @@ class ChangeNoteTest extends CloudflareTestBase {
         + "\",\"action\":\"rollback\"}");
     CALLS.put(CloudflareTools.KV_CHANGE, "{\"action\":\"put\",\"namespace\":\"" + RECORD + "\",\"key\":\"greeting\","
         + "\"value\":\"hello\"}");
+    CALLS.put(CloudflareTools.D1_EXECUTE, "{\"database\":\"" + D1Test.DB + "\",\"sql\":\"UPDATE users SET plan = ? "
+        + "WHERE id = ?\",\"params\":[\"pro\",7]}");
   }
 
   @BeforeEach
@@ -69,6 +71,9 @@ class ChangeNoteTest extends CloudflareTestBase {
     cf.ok("GET", kv + "/keys", "[]");
     cf.fail("GET", kv + "/values/greeting", 404, 10009, "get: 'key not found'");
     cf.ok("PUT", kv + "/values/greeting", "{}");
+    cf.d1Database(ACCOUNT, D1Test.DB, "app");
+    cf.ok("POST", D1Test.D1 + "/" + D1Test.DB + "/query", "[{\"results\":[],\"meta\":{\"changes\":1},\"success\":"
+        + "true}]");
   }
 
   @Test

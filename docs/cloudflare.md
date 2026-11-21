@@ -1,6 +1,6 @@
 # Control AI access to Cloudflare
 
-GateRook's MCP Firewall lets AI apps read a Cloudflare account — zones and DNS records, Workers with their logs and KV, D1 databases, Pages, security and traffic analytics, tunnels and Logpush jobs — and holds every change for your review: a DNS record, a cache purge, a Worker deployment, a KV value, a Pages retry or rollback. The API token's permissions remain the boundary; GateRook's checks narrow what agents may ask for within them. The [security model](security.md) explains execution controls, explicit Bypass, and the append-only, tamper-evident audit trail.
+GateRook's MCP Firewall lets AI apps read a Cloudflare account — zones and DNS records, Workers with their logs and KV, D1 databases, Pages, security and traffic analytics, tunnels and Logpush jobs — and holds every change for your review: a DNS record, a cache purge, a Worker deployment, a KV value, D1 data or schema, a Pages retry or rollback. The API token's permissions remain the boundary; GateRook's checks narrow what agents may ask for within them. The [security model](security.md) explains execution controls, explicit Bypass, and the append-only, tamper-evident audit trail.
 
 ## Connect with an API token
 
@@ -22,7 +22,7 @@ Give the token read permissions for the families agents should read, and add an 
 | `cloudflare_workers`, `cloudflare_workers_deploy` | Account · Workers Scripts · Read; Edit to deploy. Routes need Zone · Workers Routes · Read |
 | `cloudflare_workers_logs` | Account · Workers Observability · Edit: Cloudflare requires it to run log queries |
 | `cloudflare_kv`, `cloudflare_kv_change` | Account · Workers KV Storage · Read; Edit to write or delete values |
-| `cloudflare_d1` | Account · D1 · Read. It doesn't keep a query read-only: [GateRook's reading of the statement](#d1-statements) does |
+| `cloudflare_d1`, `cloudflare_d1_execute` | Account · D1 · Read; D1 · Edit to change data or schema. D1 · Read doesn't keep a query read-only: [GateRook's reading of the statement](#d1-statements) does |
 | `cloudflare_pages`, `cloudflare_pages_deployment` | Account · Cloudflare Pages · Read; Edit to retry or roll back |
 | `cloudflare_tunnels` | Account · Cloudflare Tunnel · Read |
 
@@ -65,6 +65,8 @@ D1's HTTP API runs whatever SQL the token may run. Cloudflare's reference accept
 
 If D1 reports that a statement GateRook read as a read wrote rows or changed the database, the answer says so first, so that the agent tells the person.
 
+`cloudflare_d1_execute` takes `INSERT`, `REPLACE`, `UPDATE`, `DELETE`, and `CREATE`, `ALTER` and `DROP` of tables, indexes, views and triggers (an FTS5 virtual table too), read by the same tokens. A trigger's `BEGIN … END` holds its own semicolons and ends at the `END` that follows one. One statement may take `params`; up to 20 statements separated by semicolons are sent as one D1 batch, each as written, without parameters. `ATTACH`, `DETACH`, `VACUUM` and `PRAGMA` are refused wherever they stand, and so are transaction control, reads (they go to `cloudflare_d1`), a `WITH` before a change, and the functions above.
+
 ## Review exact changes
 
 | Tool | What it changes | Default mode |
@@ -73,19 +75,21 @@ If D1 reports that a statement GateRook read as a read wrote rows or changed the
 | `cloudflare_cache_purge` | Purges up to 30 files (full URLs), Cache-Tag values, prefixes (host and path) or host names of a zone, or everything | Approval |
 | `cloudflare_workers_deploy` | Deploys versions that already exist: one at 100 percent to roll back or promote it, or two that add up to 100 for a gradual rollout | Approval |
 | `cloudflare_kv_change` | Writes one KV value (text of up to 64 KB, with an optional expiration of at least 60 seconds and metadata of up to 1 KB), or deletes a key | Approval |
+| `cloudflare_d1_execute` | Runs one statement that changes D1 data or schema, with its parameters, or up to 20 as one batch ([what it takes](#d1-statements)) | Approval |
 | `cloudflare_pages_deployment` | Retries a deployment, or rolls production back to an earlier successful production deployment | Approval |
 
-The approval shows the exact HTTP request — method, URL with the zone's ID, and the JSON body — with the token as `‹masked›`, and what it changes, read from Cloudflare when the request is prepared:
+The approval shows the exact HTTP request — method, URL with the zone's, namespace's or database's ID, and the body — with the token as `‹masked›`, and what it changes, read from Cloudflare when the request is prepared:
 
 - a DNS change shows the record before and after, and for a new record the records already at that name, with a warning when a CNAME would share its name;
 - a purge of everything warns that the origin serves every request until the cache fills again;
 - a deployment shows the deployment that serves traffic now and each version's number, date and message;
 - a KV write shows whether the key exists now, with its size, expiration and metadata and the start of its value, masked like an answer, and warns when the write drops the key's metadata or expiration: a put replaces all three. The value of a key named like a credential is neither read nor shown;
+- a D1 change shows the database and every statement as written. An `UPDATE` or `DELETE` without `WHERE` and a `DROP` are flagged, and for those and a `DROP TABLE` the table's rows are counted first with a `SELECT COUNT(*)` that GateRook writes, which changes nothing (up to three tables);
 - a Pages rollback shows the production deployment that is live now and the one that becomes live.
 
 Each change takes an optional `note` in which the agent says why it asks; the approval shows it as unverified, and it is never part of the request.
 
-What runs is the approved request, built again from the call and compared with what was approved first. An update or deletion of a record runs only if the record's `modified_on` is still the one the approval showed, a Worker deployment only if no other deployment happened since, a Pages rollback only while production is still the deployment the approval showed, and a KV write or delete only while the key's existence, expiration, metadata and value (its first MiB; for a key named like a credential, all but the value) are those the approval showed; otherwise nothing is sent and the agent is asked to read again. A delete of a key that doesn't exist, or a put of what the key already holds, needs no approval: the agent hears that nothing would change. Every URL, prefix and host name of a purge must be in the zone. A change is never retried: a lost answer, or a server error once the request was sent, is reported as an unknown outcome, to check before trying again.
+What runs is the approved request, built again from the call and compared with what was approved first. An update or deletion of a record runs only if the record's `modified_on` is still the one the approval showed, a Worker deployment only if no other deployment happened since, a Pages rollback only while production is still the deployment the approval showed, a KV write or delete only while the key's existence, expiration, metadata and value (its first MiB; for a key named like a credential, all but the value) are those the approval showed, and D1 statements only while the tables counted for the approval hold the same number of rows; otherwise nothing is sent and the agent is asked to read again. A D1 change reports D1's `meta` of each statement: changes, `last_row_id`, rows written, duration. A delete of a key that doesn't exist, or a put of what the key already holds, needs no approval: the agent hears that nothing would change. Every URL, prefix and host name of a purge must be in the zone. A change is never retried: a lost answer, or a server error once the request was sent, is reported as an unknown outcome, to check before trying again.
 
 ## What GateRook masks and refuses
 

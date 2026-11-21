@@ -62,6 +62,14 @@ class CloudflareClassifyTest extends CloudflareTestBase {
     assertThat(classify(call(CloudflareTools.KV_CHANGE, "{\"action\":\"delete\",\"namespace\":\"" + RECORD
         + "\",\"key\":\"github_token\"}"), LISTED).reason()).as("a key named like a credential can be deleted")
         .isEqualTo("Deletes KV key github_token from namespace " + RECORD);
+    Classification d1 = classify(call(CloudflareTools.D1_EXECUTE, "{\"database\":\"app\",\"sql\":\"DELETE FROM "
+        + "sessions WHERE expires_at < ?\",\"params\":[1731000000]}"), LISTED);
+    assertThat(d1.kind()).isEqualTo(Kind.MUTATION);
+    assertThat(d1.reason()).isEqualTo("Runs DELETE FROM sessions on D1 database app");
+    assertThat(d1.facts().path("cloudflare.statements").toString()).isEqualTo("[\"DELETE\"]");
+    assertThat(classify(call(CloudflareTools.D1_EXECUTE, "{\"database\":\"app\",\"sql\":\"CREATE TABLE a (x); "
+        + "CREATE INDEX a_x ON a (x); DROP VIEW v; DROP TABLE b\"}"), LISTED).reason())
+        .isEqualTo("Runs 4 statements (CREATE TABLE a, CREATE INDEX a_x, DROP VIEW v, …) on D1 database app");
     assertThat(cf.requests).as("no I/O").isEmpty();
   }
 
@@ -110,6 +118,15 @@ class CloudflareClassifyTest extends CloudflareTestBase {
       d1 query without sql | cloudflare_d1 | {"view":"query","database":"app"} | dev.cloudflare.bad_input
       d1 params for no parameter | cloudflare_d1 | {"view":"query","database":"app","sql":"SELECT 1","params":[1]} | dev.cloudflare.bad_input
       d1 database view with params | cloudflare_d1 | {"view":"database","database":"app","params":[1]} | dev.cloudflare.bad_input
+      d1 execute of a read | cloudflare_d1_execute | {"database":"app","sql":"SELECT 1"} | dev.cloudflare.d1_not_a_change
+      d1 execute of a pragma | cloudflare_d1_execute | {"database":"app","sql":"PRAGMA foreign_keys = OFF"} | dev.cloudflare.d1_refused
+      d1 execute of transaction control | cloudflare_d1_execute | {"database":"app","sql":"BEGIN; DELETE FROM t; COMMIT"} | dev.cloudflare.d1_refused
+      d1 execute vacuum | cloudflare_d1_execute | {"database":"app","sql":"VACUUM"} | dev.cloudflare.d1_refused
+      d1 execute params with two statements | cloudflare_d1_execute | {"database":"app","sql":"DELETE FROM a WHERE id = ?; DELETE FROM b","params":[1]} | dev.cloudflare.d1_statements
+      d1 execute too few params | cloudflare_d1_execute | {"database":"app","sql":"DELETE FROM a WHERE id = ? OR id = ?","params":[1]} | dev.cloudflare.bad_input
+      d1 execute without sql | cloudflare_d1_execute | {"database":"app"} | dev.cloudflare.bad_input
+      d1 execute without database | cloudflare_d1_execute | {"sql":"DELETE FROM t"} | dev.cloudflare.bad_input
+      d1 execute of an unclosed trigger | cloudflare_d1_execute | {"database":"app","sql":"CREATE TRIGGER t AFTER INSERT ON x BEGIN DELETE FROM y;"} | dev.cloudflare.d1_unreadable
       logs range too long | cloudflare_workers_logs | {"from":"-8d"} | dev.cloudflare.range
       logs bare number | cloudflare_workers_logs | {"from":"1731000000"} | dev.cloudflare.range
       logs groupBy on events | cloudflare_workers_logs | {"groupBy":["$metadata.level"]} | dev.cloudflare.bad_input
@@ -182,6 +199,6 @@ class CloudflareClassifyTest extends CloudflareTestBase {
       }
       assertThat(t.inputSchema().path("properties").has("url")).as(t.name() + " takes no URL").isFalse();
     }
-    assertThat(connector.manifest().tools()).hasSize(15);
+    assertThat(connector.manifest().tools()).hasSize(16);
   }
 }

@@ -37,8 +37,8 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * Cloudflare (docs/cloudflare.md): curated tools over the v4 API and the GraphQL Analytics API for one account and its
  * zones, signed in with a scoped API token. Ten tools read — zones, DNS records, Workers, Workers Logs, KV, D1, Pages,
- * analytics, tunnels, Logpush jobs — and five change: a DNS record, a cache purge, a Worker deployment of existing
- * versions, a KV value, a Pages retry or rollback.
+ * analytics, tunnels, Logpush jobs — and six change: a DNS record, a cache purge, a Worker deployment of existing
+ * versions, a KV value, D1 data or schema, a Pages retry or rollback.
  *
  * <p>Agents never pass a URL, GraphQL text or code: every request is built here from checked arguments, on the base
  * {@code https://api.cloudflare.com/client/v4}. Every zone a call reaches must belong to the connection's account and
@@ -134,6 +134,7 @@ public final class CloudflareConnector implements Connector {
       case CloudflareTools.CACHE_PURGE -> CachePurge.parse(args, s, cfg.name(), cfg.metadata());
       case CloudflareTools.WORKERS_DEPLOY -> WorkersDeploy.parse(args);
       case CloudflareTools.KV_CHANGE -> KvChange.parse(args, limits);
+      case CloudflareTools.D1_EXECUTE -> D1Execute.parse(args);
       case CloudflareTools.PAGES_DEPLOYMENT -> PagesDeployment.parse(args);
       default -> throw Refusal.badInput("The Cloudflare connector has no change " + tool + ".", null);
     };
@@ -327,7 +328,8 @@ public final class CloudflareConnector implements Connector {
         + "cloudflare_kv, cloudflare_d1, cloudflare_pages, cloudflare_analytics, cloudflare_tunnels, "
         + "cloudflare_logpush_jobs");
     tools.put("change", "cloudflare_dns_change, cloudflare_cache_purge, cloudflare_workers_deploy, "
-        + "cloudflare_kv_change, cloudflare_pages_deployment: each waits for a person to approve the exact request");
+        + "cloudflare_kv_change, cloudflare_d1_execute, cloudflare_pages_deployment: each waits for a person to "
+        + "approve the exact request");
     ArrayNode examples = out.putArray("examples");
     String zone = zoneList.isEmpty() ? "example.com" : zoneList.get(0).asString();
     examples.addObject().put("tool", CloudflareTools.DNS_RECORDS).put("zone", zone).put("name", "www");

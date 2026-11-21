@@ -264,5 +264,6 @@ class KvChangeTest extends CloudflareTestBase {
     cf.fail("PUT", VALUE, 403, 10000, "Authentication error");
     assertThatThrownBy(() -> approve(call, cfg(null), p))
         .hasMessageContaining("Workers KV Storage · Read, or Edit to write or delete values");
+    assertThat(cf.sent("PUT", VALUE)).as("each approved call sent once, never retried").hasSize(3);
   }
 }

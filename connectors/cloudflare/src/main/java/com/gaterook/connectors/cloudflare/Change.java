@@ -16,15 +16,16 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * One of the five changes ({@code cloudflare_dns_change}, {@code cloudflare_cache_purge},
- * {@code cloudflare_workers_deploy}, {@code cloudflare_kv_change}, {@code cloudflare_pages_deployment}). Its life:
+ * One of the six changes ({@code cloudflare_dns_change}, {@code cloudflare_cache_purge},
+ * {@code cloudflare_workers_deploy}, {@code cloudflare_kv_change}, {@code cloudflare_d1_execute},
+ * {@code cloudflare_pages_deployment}). Its life:
  *
  * <ol>
  *   <li>{@code classify}: the arguments, checked without I/O ({@code parse} of the subclass), make it a MUTATION;</li>
- *   <li>{@code prepare}: the exact HTTP request is built — zones and namespaces resolved, names made absolute — and
- *       shown with what it changes, read from Cloudflare (the record before and after, the deployment that serves
- *       traffic now, the key as it is); what must still hold when it runs goes to the prepared state. A change that
- *       would change nothing ends there, without an approval;</li>
+ *   <li>{@code prepare}: the exact HTTP request is built — zones, namespaces and databases resolved, names made
+ *       absolute — and shown with what it changes, read from Cloudflare (the record before and after, the deployment
+ *       that serves traffic now, the key as it is, the rows a statement reaches); what must still hold when it runs
+ *       goes to the prepared state. A change that would change nothing ends there, without an approval;</li>
  *   <li>{@code execute}, only when approved: the request is built again from the call, compared with the approved
  *       payload, the prepared state checked against Cloudflare again, then sent exactly as approved. Nothing is
  *       retried; a lost answer is an unknown outcome.</li>
