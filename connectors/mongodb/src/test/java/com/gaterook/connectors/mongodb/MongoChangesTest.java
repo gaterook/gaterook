@@ -391,14 +391,19 @@ class MongoChangesTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"mongo_insert", "mongo_delete", "mongo_delete_many", "mongo_create_index",
-      "mongo_drop_index", "mongo_drop_collection"})
+  @ValueSource(strings = {"mongo_insert", "mongo_update", "mongo_update_many", "mongo_delete", "mongo_delete_many",
+      "mongo_create_index", "mongo_drop_index", "mongo_drop_collection"})
   void thePreviewIsTheCommandWithoutAWriteConcernOfItsOwn(String tool) {
     ActionPreview described = CONNECTOR.describeAction(Fixtures.call(tool, valid(tool).toString()), CONFIG);
     ActionPreview prepared = preview(tool, valid(tool), CONFIG);
 
-    // The writes use the server's default write concern: the driver sends none.
+    // The writes use the server's default write concern: the driver sends none, and the fields say which it is.
     assertThat(prepared.text()).doesNotContain("writeConcern").endsWith(", \"maxTimeMS\": 5000}");
+    if (List.of("mongo_insert", "mongo_update", "mongo_update_many", "mongo_delete", "mongo_delete_many")
+        .contains(tool)) {
+      assertThat(prepared.fields()).as(tool).contains(new ActionPreview.Field("Write concern",
+          "acknowledged (the server's default)"));
+    }
     assertThat(described.text()).doesNotContain("maxTimeMS");
     assertThat(without((ObjectNode) described.payload(), "maxTimeMS"))
         .isEqualTo(without((ObjectNode) prepared.payload(), "maxTimeMS"));

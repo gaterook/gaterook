@@ -331,6 +331,7 @@ public final class MongoConnector implements Connector {
             new ActionPreview.Field("Collection", args.collection()),
             new ActionPreview.Field("Documents affected", args.many() ? "all matching documents" : "at most one"),
             new ActionPreview.Field("Upsert", args.upsert() ? "insert if no match" : "disabled"),
+            new ActionPreview.Field("Write concern", MongoChanges.ACKNOWLEDGED),
             new ActionPreview.Field("Time limit", maxTimeMs > 0
                 ? MongoTools.seconds(Duration.ofMillis(maxTimeMs)) : "the environment's")))
         .withFacets(Map.of("mongo.namespace", ns, "mongo.command", verb))
@@ -374,13 +375,10 @@ public final class MongoConnector implements Connector {
         if (u.arrayFilters() != null) {
           update.append("arrayFilters", u.arrayFilters());
         }
-        BsonDocument c = new BsonDocument("update", new BsonString(u.collection()))
-            .append("updates", new BsonArray(List.of(update))).append("ordered", BsonBoolean.TRUE)
-            .append("writeConcern", new BsonDocument("w", new BsonInt32(1)));
-        if (maxTimeMs > 0) {
-          c.append("maxTimeMS", new BsonInt32(maxTimeMs));
-        }
-        yield c;
+        // No writeConcern: the update runs with WriteConcern.ACKNOWLEDGED, the server's default, which the driver
+        // doesn't send.
+        yield timed(new BsonDocument("update", new BsonString(u.collection()))
+            .append("updates", new BsonArray(List.of(update))).append("ordered", BsonBoolean.TRUE), maxTimeMs);
       }
       case MongoArgs.Find f -> {
         BsonDocument c = new BsonDocument("find", new BsonString(f.collection())).append("filter", f.filter());

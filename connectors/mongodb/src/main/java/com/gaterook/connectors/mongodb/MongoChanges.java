@@ -62,7 +62,8 @@ final class MongoChanges {
   static final long IMPACT_MARGIN_MS = 1_500;
   /** Less than this left of the impact budget: the next read is skipped. */
   private static final long MIN_MS = 50;
-  private static final String ACKNOWLEDGED = "acknowledged (the server's default)";
+  /** The write concern of every write, as approvals name it: {@code WriteConcern.ACKNOWLEDGED} sends none. */
+  static final String ACKNOWLEDGED = "acknowledged (the server's default)";
   private static final BsonDocumentCodec CODEC = new BsonDocumentCodec();
 
   private MongoChanges() {}

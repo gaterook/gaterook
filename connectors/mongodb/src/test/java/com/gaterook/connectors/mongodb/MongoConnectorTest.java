@@ -190,13 +190,16 @@ class MongoConnectorTest {
     assertThat(prepared.outcome()).isEqualTo(PreparedAction.Outcome.APPROVAL);
     ActionPreview p = prepared.preview();
     assertThat(p.kind()).isEqualTo(ActionPreview.Kind.JSON);
+    // The command as the driver sends it: WriteConcern.ACKNOWLEDGED is the server's default and isn't sent.
     assertThat(p.text()).isEqualTo("{\"update\": \"orders\", \"updates\": [{\"q\": {\"status\": \"pending\"}, "
         + "\"u\": {\"$inc\": {\"attempts\": 1}}, \"multi\": " + many + ", \"upsert\": true}], \"ordered\": true, "
-        + "\"writeConcern\": {\"w\": 1}, \"maxTimeMS\": 1500}");
+        + "\"maxTimeMS\": 1500}");
     assertThat(p.target()).endsWith("· primary").doesNotContain("secondaryPreferred");
     assertThat(p.summary()).startsWith((many ? "updateMany" : "update") + " orders.orders");
-    assertThat(p.fields()).contains(new ActionPreview.Field("Documents affected", many
-        ? "all matching documents" : "at most one"), new ActionPreview.Field("Upsert", "insert if no match"),
+    assertThat(p.fields()).containsExactly(new ActionPreview.Field("Database", "orders"),
+        new ActionPreview.Field("Collection", "orders"), new ActionPreview.Field("Documents affected", many
+            ? "all matching documents" : "at most one"), new ActionPreview.Field("Upsert", "insert if no match"),
+        new ActionPreview.Field("Write concern", "acknowledged (the server's default)"),
         new ActionPreview.Field("Time limit", "1.5 s"));
     assertThat(p.fields()).extracting(ActionPreview.Field::label)
         .doesNotContain("Read preference", "Documents returned");
