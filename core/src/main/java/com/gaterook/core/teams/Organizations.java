@@ -965,7 +965,12 @@ public class Organizations {
 
   /** The members whose computers the Team Service says must run a newer GateRook before a domain is trusted. */
   private List<Behind> behind(String org) {
-    JsonNode r = accounts.call("GET", "/v1/orgs/" + org + "/log-readiness", null);
+    JsonNode r;
+    try {
+      r = accounts.call("GET", "/v1/orgs/" + org + "/log-readiness", null);
+    } catch (IllegalStateException e) {
+      throw ProblemException.conflict("Signed out", "Sign in to team features first.");
+    }
     List<Behind> out = new ArrayList<>();
     if (r != null) {
       for (JsonNode m : r.path("behind")) {
