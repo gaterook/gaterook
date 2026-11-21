@@ -131,7 +131,7 @@
     <!-- How the share runs: immediate settings, so switches. Turning one towards looser asks for a confirmation. -->
     <section class="gw-section" aria-labelledby="access-runs-title">
       <header class="gw-section__header"><h2 class="gw-section__title" id="access-runs-title">How it runs</h2>
-        <p class="gw-section__description">These apply at once. Turning one towards looser asks you to confirm on this computer first.@if (s.participants?.length && s.mode === 'remote') { A change here is a new revision of the share: current sessions end, and the people it assigns are let in again by themselves.}</p></header>
+        <p class="gw-section__description">These apply at once. Turning one towards looser asks you to confirm on this computer first.@if (s.participants?.length && s.mode === 'remote') { A change here is a new revision of the share: current access ends, and the people it assigns are let in again by themselves once they accept it.}</p></header>
       <div [class]="s.mode === 'copy' ? 'gw-grid gw-grid--2' : 'gw-grid gw-grid--3'">
         @if (s.mode === 'copy') {
           <p class="gw-text-small">A copy runs on their computer: their GateRook asks them before a call that needs approval, and the copy runs while this computer renews its lease.</p>

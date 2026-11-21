@@ -652,6 +652,9 @@ public class Shares {
         for (TeamGrantEntity grant : store.grantsOf(s.id())) {
           if ("source".equals(grant.role()) && "live".equals(grant.state())) {
             ends.end(s, grant, "The administrator changed this share's audience or roles");
+            // Signed, so the recipient's computer ends the grant too, which it does only on what it verifies, and can
+            // ask again under the new revision, where the people it assigns are let in again by themselves.
+            revocations.tell(s, grant.id(), "share-roles-changed");
           }
         }
         for (TeamShareEntity child : store.shares()) {
@@ -659,6 +662,7 @@ public class Shares {
           Distribution assignment = ShareAssignments.offer(child);
           if (assignment != null && s.id().equals(assignment.root())) {
             ends.end(child, "The administrator changed this share's audience or roles");
+            revocations.tell(child, null, "share-roles-changed");
           }
         }
       });

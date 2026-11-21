@@ -298,11 +298,26 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
       TeamCopy.Added added = tx.execute(status -> {
         var choices = new LinkedHashMap<String, Map<String, EndpointShareService.CopyToolChoice>>();
         var paused = new java.util.HashSet<String>();
+        var narrowed = new LinkedHashMap<String, Map<String, String>>();
+        var held = new LinkedHashMap<String, java.util.Set<String>>();
         for (ConnectionConfigs.Stored c : own(g.id())) {
           if (ShareAssignments.grant(g) != null) {
-            String source = c.config().metadata().path(TeamCopies.KEY).path("source").asString();
+            JsonNode marker = c.config().metadata().path(TeamCopies.KEY);
+            String source = marker.path("source").asString();
             choices.put(source, shareService.getObject().copyChoices(row.endpointId(), c));
             if (!c.enabled()) paused.add(source);
+            var taken = new LinkedHashMap<String, String>();
+            marker.path("narrowed").properties().forEach(e -> {
+              String key = sourceKey(marker, e.getKey());
+              if (key != null) taken.put(key, e.getValue().asString(""));
+            });
+            if (!taken.isEmpty()) narrowed.put(source, taken);
+            var heldKeys = new java.util.LinkedHashSet<String>();
+            marker.path("ceilings").properties().forEach(e -> {
+              String key = sourceKey(marker, e.getKey());
+              if (key != null) heldKeys.add(key);
+            });
+            held.put(source, heldKeys);
           }
           connections.getObject().removeTeamCopy(c.name(), reason);
         }
@@ -313,6 +328,30 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
           shareService.getObject().restoreCopyChoices(row.endpointId(), replacement, choices.getOrDefault(source, Map.of()));
           if (paused.contains(source)) connections.getObject().setEnabled(replacement.path("name").asString(), false, reason);
         }
+        // What a stricter version took from a tool, not the host, goes with the new connection, to be given back below.
+        for (ConnectionConfigs.Stored c : own(g.id())) {
+          JsonNode marker = c.config().metadata().path(TeamCopies.KEY);
+          String source = marker.path("source").asString("");
+          Map<String, String> taken = narrowed.get(source);
+          java.util.Set<String> keys = held.get(source);
+          if (taken == null && keys == null) continue;
+          ObjectNode next = (ObjectNode) marker.deepCopy();
+          if (taken != null) {
+            ObjectNode list = next.putObject("narrowed");
+            taken.forEach((key, mode) -> {
+              String here = local(next, key);
+              if (here != null) list.put(here, mode);
+            });
+          }
+          if (keys != null) {
+            ObjectNode ceilings = next.path("ceilings") instanceof ObjectNode o ? o : next.putObject("ceilings");
+            for (String key : keys) {
+              String here = local(next, key);
+              if (here != null && !ceilings.has(here)) ceilings.put(here, Mode.OFF.name());
+            }
+          }
+          connections.getObject().markTeamCopy(c.config().id(), next);
+        }
         TeamCopyEntity fresh = copies.copy(g.id()).orElseThrow();
         fresh.applied(row.shareVersion(), fresh.endpointId());
         fresh.connections(ids(result.path("connections")));
@@ -321,6 +360,8 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
         result.path("warnings").forEach(w -> warnings.add(w.asString()));
         return new TeamCopy.Added(endpointSlug, names, warnings);
       });
+      narrowModes(g);
+      restoreNarrowed(g);
       grants.changed();
       return added;
     } finally {
@@ -502,6 +543,7 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
    * @return whether it was applied
    */
   private boolean applyQuietly(TeamGrantEntity g, TeamCopyEntity row, JsonNode content) {
+    boolean assigned = ShareAssignments.grant(g) != null;
     Map<String, ConnectionConfigs.Stored> local = new LinkedHashMap<>();
     for (ConnectionConfigs.Stored c : own(g.id())) {
       local.put(c.config().metadata().path(TeamCopies.KEY).path("source").asString(""), c);
@@ -536,7 +578,10 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
         Mode mode = mode(tool.path("mode").asString(""));
         String key = local(marker, tool.path("toolKey").asString(""));
         Mode ceiling = key == null ? null : TeamCopies.ceiling(mine.config(), key);
-        if (key == null || !TeamCopies.within(mode, ceiling)) {
+        // An assigned copy follows its administrator's modes, wider ones too, for the tools it holds; a tool it doesn't
+        // hold yet comes with the whole update.
+        boolean held = key != null && marker.path("ceilings").has(key);
+        if (key == null || (assigned ? !held : !TeamCopies.within(mode, ceiling))) {
           return false;
         }
       }
@@ -567,7 +612,13 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
           }
         }
         if (ShareAssignments.grant(g) != null) {
-          marker.set("ceilings", nextCeilings);
+          // Every tool the copy held keeps a ceiling, Off for one its administrator stopped sharing: sharing it again
+          // is then a mode this copy takes by itself, as its administrator decides (the owner's decision of
+          // 2026-11-20). A new connection, destination, credential or tool still waits for the host's review.
+          var kept = TeamsJson.object();
+          ceilings.properties().forEach(c -> kept.put(c.getKey(), Mode.OFF.name()));
+          kept.setAll(nextCeilings);
+          marker.set("ceilings", kept);
           marker.set("sourcePolicy", sourcePolicy(marker, content, entry));
         } else ceilings.setAll(nextCeilings);
         marker.put("settings", settingsHash(entry));
@@ -578,6 +629,7 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
       copies.save(fresh);
     });
     narrowModes(g);
+    restoreNarrowed(g);
     return true;
   }
 
@@ -602,17 +654,91 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     if (s == null) {
       return;
     }
+    boolean assigned = ShareAssignments.grant(g) != null;
+    Map<String, ObjectNode> markers = new LinkedHashMap<>();
     for (EndpointSnapshot.Pair p : s.pairs()) {
       Mode ceiling = TeamCopies.ceiling(p.config(), p.toolKey());
       if (ceiling != null && p.rowId() != null && !TeamCopies.within(p.storedMode(), ceiling)) {
         try {
           tools.getObject().setMode(s.slug(), p.toolKey(), p.connectionName(), ceiling, null, null, p.rowVersion(),
               "The copy of “" + g.title() + "” changed");
+          if (assigned) {
+            // The administrator's stricter version put the tool so, not the host: a later, wider one gives it back.
+            ObjectNode marker = markers.computeIfAbsent(p.config().id(),
+                id -> (ObjectNode) p.config().metadata().path(TeamCopies.KEY).deepCopy());
+            ObjectNode narrowed = marker.path("narrowed") instanceof ObjectNode o ? o : marker.putObject("narrowed");
+            if (!narrowed.has(p.toolKey())) {
+              narrowed.put(p.toolKey(), p.storedMode().name());
+            }
+          }
         } catch (RuntimeException e) {
           log.warn("Tool {} of the copy of grant {} kept its mode: {}", p.toolKey(), g.id(), e.toString());
         }
       }
     }
+    markers.forEach((id, marker) -> connections.getObject().markTeamCopy(id, marker));
+  }
+
+  /**
+   * Gives back to the tools of an assigned copy what an earlier, stricter version of its administrator took from them
+   * ({@link #narrowModes}), as far as their ceiling lets them now: the mode the tool had before, or its ceiling where
+   * that is stricter. What the host chose itself stays.
+   */
+  private void restoreNarrowed(TeamGrantEntity g) {
+    if (ShareAssignments.grant(g) == null) {
+      return;
+    }
+    TeamCopyEntity row = copies.copy(g.id()).orElse(null);
+    EndpointSnapshot s = row == null || row.endpointId() == null ? null : snapshots.uncached(row.endpointId())
+        .orElse(null);
+    if (s == null) {
+      return;
+    }
+    Map<String, ObjectNode> markers = new LinkedHashMap<>();
+    for (EndpointSnapshot.Pair p : s.pairs()) {
+      JsonNode marker = p.config().metadata().path(TeamCopies.KEY);
+      JsonNode was = marker.path("narrowed").path(p.toolKey());
+      Mode ceiling = TeamCopies.ceiling(p.config(), p.toolKey());
+      if (!was.isString() || p.rowId() == null || ceiling == null) {
+        continue;
+      }
+      Mode before = mode(was.asString());
+      Mode target = TeamCopies.within(before, ceiling) ? before : ceiling;
+      if (target != p.storedMode() && TeamCopies.within(p.storedMode(), target)) {
+        try {
+          tools.getObject().setMode(s.slug(), p.toolKey(), p.connectionName(), target, null, null, p.rowVersion(),
+              "The copy of “" + g.title() + "” changed");
+        } catch (RuntimeException e) {
+          log.warn("Tool {} of the copy of grant {} wasn't given its mode back: {}", p.toolKey(), g.id(), e.toString());
+          continue;
+        }
+      }
+      if (TeamCopies.within(before, ceiling)) {
+        ObjectNode next = markers.computeIfAbsent(p.config().id(), id -> (ObjectNode) marker.deepCopy());
+        if (next.path("narrowed") instanceof ObjectNode n) {
+          n.remove(p.toolKey());
+        }
+      }
+    }
+    markers.forEach((id, marker) -> connections.getObject().markTeamCopy(id, marker));
+  }
+
+  /** The package's key of a tool whose key here is {@code key}: the inverse of {@link #local}. */
+  private static String sourceKey(JsonNode marker, String key) {
+    if (!key.startsWith("tpl:")) {
+      return key;
+    }
+    int end = key.indexOf(':', 4);
+    if (end < 0) {
+      return null;
+    }
+    String mine = key.substring(4, end);
+    for (var e : marker.path("templates").properties()) {
+      if (mine.equals(e.getValue().asString(""))) {
+        return "tpl:" + e.getKey() + key.substring(end);
+      }
+    }
+    return null;
   }
 
   /**

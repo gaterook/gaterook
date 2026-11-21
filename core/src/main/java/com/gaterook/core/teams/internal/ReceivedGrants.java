@@ -158,6 +158,8 @@ public class ReceivedGrants {
       case "team-removed", "team-left" -> share + " ended because the person at this computer is no longer in the "
           + "team it was shared with";
       case "host-ended" -> share + " ended because this computer is no longer a host of the team it was given for";
+      case "share-roles-changed" -> share + " changed: " + who + " changed who uses it or how it runs, so this computer "
+          + "asks again";
       case "account-deleted" -> share + " ended because " + who + " deleted their GateRook Teams account";
       case "device-revoked" -> share + " ended because a computer it needs was removed from GateRook Teams";
       case "computer-removed" -> share + " ended because this computer was removed from your account";

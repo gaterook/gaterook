@@ -219,8 +219,10 @@ class TeamReactions {
         continue;
       }
       if ("recipient".equals(g.role())) {
-        // The device that shared says it no longer does.
-        received.end(g, "source-revoked", s.id());
+        // The device that shared says it no longer does: for this grant, or because the administrator made a new
+        // revision of the share, which this computer may ask for again.
+        received.end(g, "share-roles-changed".equals(s.payload().path("reason").asString("")) ? "share-roles-changed"
+            : "source-revoked", s.id());
       } else {
         // The recipient's own device removed what it was given.
         Optional<TeamShareEntity> share = store.share(g.shareId());

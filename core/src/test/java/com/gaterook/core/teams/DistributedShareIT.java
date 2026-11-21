@@ -163,6 +163,22 @@ class DistributedShareIT {
       assertThat(signed.path("access").asString()).isEqualTo("ask");
       // A setting that is already so changes nothing.
       assertThat(shares.update(root.id(), null, "ask", null).revision()).isEqualTo(2);
+
+      // Bob accepts the share and is let in by himself. A later revision ends his grant with a revocation Alice's
+      // computer signs, so his own computer ends it too and offers him the share again; he accepts, and is let in again.
+      String first = TeamFixtures.accept(world, bob, "bob");
+      var grant = TeamFixtures.approve(alice, root.id(), first);
+      var bobsStore = bob.bean(ShareStore.class);
+      TestCore.await(() -> bob.bean(ReceivedGrants.class).usable(grant.id()).isPresent(), "Bob's grant to arrive");
+      assertThat(shares.update(root.id(), null, "anytime", null).revision()).isEqualTo(3);
+      TestCore.await(() -> bobsStore.grant(grant.id()).filter(g -> !"live".equals(g.state())).isPresent(),
+          "Bob's computer to end the grant of the earlier revision");
+      assertThat(bobsStore.grant(grant.id()).orElseThrow().endReason()).isEqualTo("share-roles-changed");
+      TestCore.await(() -> bob.bean(ReceivedShares.class).offers().stream().anyMatch(o -> o.share().equals(root.id())),
+          "the share to be offered to Bob again");
+      String again = TeamFixtures.accept(world, bob, "bob");
+      var regranted = TeamFixtures.approve(alice, root.id(), again);
+      TestCore.await(() -> bob.bean(ReceivedGrants.class).usable(regranted.id()).isPresent(), "Bob's new grant");
     }
   }
 
