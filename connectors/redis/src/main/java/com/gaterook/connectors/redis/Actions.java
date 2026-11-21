@@ -43,8 +43,10 @@ final class Actions {
     switch (w.command()) {
       case DEL -> {
         fields.add(new ActionPreview.Field("Keys", String.format(Locale.US, "%,d", n)));
-        warnings.add("DEL deletes " + (n == 1 ? k + " and its value" : String.format(Locale.US, "%,d keys and "
-            + "their values", n)) + ". GateRook keeps no copy to restore them from.");
+        // Nothing is read before the approval, so the text can't know which of the keys exist.
+        warnings.add(n == 1 ? "DEL deletes " + k + " and its value, if it exists. GateRook keeps no copy to restore "
+            + "it from." : String.format(Locale.US, "DEL deletes those of these %,d keys that exist, and their values. "
+            + "GateRook keeps no copy to restore them from.", n));
       }
       case PEXPIRE -> fields.addAll(List.of(new ActionPreview.Field("Key", k), new ActionPreview.Field("Expires in",
           String.format(Locale.US, "%,d ms", w.payload().path("ttlMs").asLong()))));

@@ -288,8 +288,11 @@ class RedisWriteTest {
         + "\"cache:c\"]}"), cfg);
     assertThat(del.summary()).isEqualTo("redis_del \"cache:a\" and 2 more · cache-redis (dev)");
     assertThat(del.fields()).containsExactly(new ActionPreview.Field("Keys", "3"));
-    assertThat(del.warnings()).containsExactly("DEL deletes 3 keys and their values. GateRook keeps no copy to "
-        + "restore them from.");
+    assertThat(del.warnings()).containsExactly("DEL deletes those of these 3 keys that exist, and their values. "
+        + "GateRook keeps no copy to restore them from.");
+    ActionPreview one = connector.describeAction(Configs.call("redis_del", "{\"keys\":[\"cache:a\"]}"), cfg);
+    assertThat(one.warnings()).containsExactly("DEL deletes \"cache:a\" and its value, if it exists. GateRook keeps "
+        + "no copy to restore it from.");
     assertThat(del.auditFacets()).containsEntry("redis.key", "cache:a");
 
     ActionPreview pop = connector.describeAction(Configs.call("redis_rpop", "{\"key\":\"cache:q\",\"count\":5}"), cfg);
