@@ -19,8 +19,17 @@ final class OutputSchema {
       SCHEMAS.load("redis_get.output"));
   private static final Schema SCAN = REGISTRY.getSchema(SchemaLocation.of("urn:mcp-gateway:redis_scan.output"),
       SCHEMAS.load("redis_scan.output"));
+  private static final Schema INFO = REGISTRY.getSchema(SchemaLocation.of("urn:mcp-gateway:redis_info.output"),
+      SCHEMAS.load("redis_info.output"));
 
   private OutputSchema() {}
+
+  static ToolResult info(ToolResult r) {
+    assertThat(r.isError()).isFalse();
+    assertThat(INFO.validate(r.structuredContent())).as(r.structuredContent().toString()).isEmpty();
+    assertThat(r.content()).as("the same answer as text").isNotEmpty();
+    return r;
+  }
 
   static ToolResult get(ToolResult r) {
     assertThat(r.isError()).isFalse();

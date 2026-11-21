@@ -6,6 +6,7 @@ import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.TestResult.Level;
+import com.gaterook.connector.api.ToolResult;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.util.ArrayList;
@@ -67,6 +68,13 @@ class Redis62IT {
         TestCtx.of())).structuredContent();
   }
 
+  /** A change as a person approved it, by the user that may write. */
+  private ToolResult change(ConnectionConfig c, String tool, String arguments) throws ConnectorException {
+    var call = Configs.call(tool, arguments);
+    return connector.execute(call, c, TestSecrets.password("rw-pass"),
+        TestCtx.of().approved(connector.describeAction(call, c).payload()));
+  }
+
   @Test
   void theServerIsSixTwo() {
     try (Jedis j = redis.admin()) {
@@ -85,11 +93,9 @@ class Redis62IT {
         "redis_sadd", "{\"key\":\"write62:set\",\"values\":[\"a\"]}",
         "redis_zadd", "{\"key\":\"write62:zset\",\"members\":[{\"score\":2.5,\"value\":\"a\"}]}");
     for (var entry : writes.entrySet()) {
-      assertThat(connector.execute(Configs.call(entry.getKey(), entry.getValue()), cfg,
-          TestSecrets.password("rw-pass"), TestCtx.of()).isError()).isFalse();
+      assertThat(change(cfg, entry.getKey(), entry.getValue()).isError()).isFalse();
     }
-    connector.execute(Configs.call("redis_set", "{\"key\":\"write62:str\",\"value\":\"b\",\"keepTtl\":true}"),
-        cfg, TestSecrets.password("rw-pass"), TestCtx.of());
+    change(cfg, "redis_set", "{\"key\":\"write62:str\",\"value\":\"b\",\"keepTtl\":true}");
     try (Jedis j = redis.admin()) {
       assertThat(j.get("write62:str")).isEqualTo("b");
       assertThat(j.pttl("write62:str")).isPositive();

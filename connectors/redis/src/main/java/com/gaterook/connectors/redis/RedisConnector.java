@@ -9,7 +9,9 @@ import com.gaterook.connector.api.ConnectorManifest;
 import com.gaterook.connector.api.EndpointView;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.HealthResult;
+import com.gaterook.connector.api.Limits;
 import com.gaterook.connector.api.PolicyView;
+import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.SecretUnavailableException;
 import com.gaterook.connector.api.Suggestions;
@@ -24,6 +26,7 @@ import com.gaterook.connectors.support.SchemaResources;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import redis.clients.jedis.exceptions.JedisException;
@@ -32,16 +35,20 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Bounded Redis reads and writes over Jedis 8.
+ * Bounded Redis reads and changes over Jedis 8: three reads ({@code redis_get}, {@code redis_scan}, {@code redis_info})
+ * and sixteen typed changes — writes, deletions of keys and elements, expirations, counters, pub/sub messages and
+ * stream entries ({@link RedisTools}).
  *
- * <p>Tools never take raw commands. Writes are classified as mutations and default to approval. Every command goes
- * through {@link RedisCommandExecutor}, with separate allowlists for reads, writes and connection probes.
- * Commands outside those lists are refused before the network. The account's ACL is the real
- * boundary on the server, and Test connection shows what it allows. Keys outside the connection's allowlist or in its
- * denylist are refused ({@code redis_get}) or hidden ({@code redis_scan}). Values are untrusted content: the core
- * masks secrets in them before anyone sees them.
+ * <p>Tools never take raw commands. Changes are classified as mutations, default to approval and run only with the
+ * payload a person approved (or under an explicit Bypass), never with the agent's arguments again. Every command goes
+ * through {@link RedisCommandExecutor}, with separate allowlists for reads of keys, writes, the server's state and
+ * connection probes. Commands outside those lists are refused before the network. The account's ACL is the real
+ * boundary on the server, and Test connection shows what it allows. Keys and channels outside the connection's
+ * allowlist or in its denylist are refused ({@code redis_get}, every change) or hidden ({@code redis_scan}). Values
+ * are untrusted content: the core masks secrets in them before anyone sees them.
  *
- * <p>Redis Cluster and Sentinel aren't supported (Test connection says so); Redis 6.0+ is required ({@code HELLO}).
+ * <p>Redis Cluster and Sentinel aren't supported (Test connection says so); Redis 6.0+ is required ({@code HELLO}),
+ * 6.2+ for {@code redis_lpop} and {@code redis_rpop} (their count form).
  */
 public final class RedisConnector implements Connector {
 
@@ -62,7 +69,8 @@ public final class RedisConnector implements Connector {
         .name("Redis")
         .icon("layers")
         .group("Databases")
-        .description("Read and write values, and scan keys by pattern. Writes require approval by default.")
+        .description("Read, write and delete values, scan keys by pattern, publish messages and read server info. "
+            + "Changes require approval by default.")
         .configSchema(SshTunnels.withTunnel(schemas.load("config")))
         .tools(RedisTools.definitions(schemas))
         .build();
@@ -111,8 +119,7 @@ public final class RedisConnector implements Connector {
     }
     try {
       RedisRequest request = RedisRequest.of(call.tool(), call.arguments(), cfg, s);
-      return request instanceof RedisWrite ? Classification.mutation("Write values to a Redis key.")
-          : Classification.read();
+      return request instanceof RedisWrite w ? Classification.mutation(w.reason()) : Classification.read();
     } catch (RedisRequest.Refusal r) {
       return Classification.deny(policy.rule(r.rule), r.getMessage(), r.hint);
     }
@@ -120,10 +127,37 @@ public final class RedisConnector implements Connector {
 
   @Override
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
+    return preview(call, cfg, null);
+  }
+
+  /** The action a person approves, with the call's limits: LPOP and RPOP ask for at most the row limit. */
+  @Override
+  public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
+    return PreparedAction.approval(preview(call, cfg, ctx.limits()), null);
+  }
+
+  /**
+   * The exact action. With {@code limits} (the approval's {@code prepare}), the count of {@code LPOP} and {@code RPOP}
+   * is cut to the call's row limit before anything exists to approve, so that the command shown and stored is the one
+   * that runs; {@code execute} refuses a stored count the limit no longer allows rather than change it.
+   */
+  private ActionPreview preview(ToolCall call, ConnectionConfig cfg, Limits limits) {
     try {
       RedisSettings s = RedisSettings.parse(cfg);
       RedisRequest request = RedisRequest.of(call.tool(), call.arguments(), cfg, s);
-      return Actions.preview(request, s.withDatabase(request.database()), cfg);
+      String lowered = null;
+      if (limits != null && limits.maxRows() > 0 && request instanceof RedisWrite w && w.pops()
+          && w.items() > limits.maxRows()) {
+        request = RedisRequest.of(call.tool(), w.payload().deepCopy().put("count", limits.maxRows()), cfg, s);
+        lowered = "count is lowered from " + w.items() + " to " + limits.maxRows() + ", the call's row limit.";
+      }
+      ActionPreview p = Actions.preview(request, s.withDatabase(request.database()), cfg);
+      if (lowered == null) {
+        return p;
+      }
+      List<String> warnings = new ArrayList<>(p.warnings());
+      warnings.add(lowered);
+      return p.withWarnings(warnings);
     } catch (RedisSettings.InvalidSettingsException | RedisRequest.Refusal e) {
       // classify() denies such a call before any request exists; this preview only ever shows what was asked.
       return ActionPreview.of(ActionPreview.Kind.JSON, "json", call.arguments().toString(), cfg.name(),
@@ -218,21 +252,33 @@ public final class RedisConnector implements Connector {
     s = s.withDatabase(r.database());
     if (r instanceof RedisWrite write) {
       write.checkLimits(ctx);
+      // Defence in depth: the core sends a change here only with the payload a person approved, or under Bypass.
+      if (!ctx.approved() || approved.isEmpty()) {
+        throw ConnectorException.denied(write.tool() + " changes Redis: it runs only with the request a person "
+            + "approved, or under an explicit Bypass. Nothing was sent to Redis.");
+      }
     }
     Budget budget = Budget.of(ctx.limits(), switch (r) {
       case RedisRequest.Get g -> g.limit();
       case RedisRequest.Scan sc -> sc.count();
+      case RedisRequest.Info i -> 1;
       case RedisWrite w -> w.items();
     });
     try (RedisSession session = open(cfg, s, secrets, ctx.deadline(), ctx)) {
       ctx.onCancel(session::abort);
       if (r instanceof RedisWrite write) {
         write.checkLimits(ctx);
-        return write.result(session.write(write));
+        return write.result(session.write(write, write.keep(budget)), budget);
+      }
+      if (r instanceof RedisRequest.Info info) {
+        ObjectNode out = RedisInfo.read(session, info, budget);
+        ToolResult result = ToolResult.json(out, RedisText.info(out));
+        return out.path("truncated").asBoolean(false) ? result.truncated("partial") : result;
       }
       RedisReads.Reading reading = switch (r) {
         case RedisRequest.Get g -> RedisReads.get(session, g, budget, ctx, s.cursorScope(cfg.id()));
         case RedisRequest.Scan sc -> ScanLoop.scan(session, sc, budget, ctx, s.cursorScope(cfg.id()));
+        case RedisRequest.Info ignored -> throw new IllegalStateException("INFO already handled");
         case RedisWrite ignored -> throw new IllegalStateException("Write already handled");
       };
       if (!s.databases().isEmpty()) {
@@ -271,7 +317,7 @@ public final class RedisConnector implements Connector {
       s.keyAllowlist().forEach(pattern -> allow.add(pattern.pattern()));
       var deny = out.putArray("keyDenylist");
       s.keyDenylist().forEach(pattern -> deny.add(pattern.pattern()));
-      out.put("reads", "Pass database with redis_get or redis_scan to choose one of the selected databases.");
+      out.put("reads", "Pass database with every Redis tool to choose one of the selected databases.");
       return Optional.of(out);
     }
     try (RedisSession session = open(cfg, s, secrets, ctx.deadline(), ctx)) {

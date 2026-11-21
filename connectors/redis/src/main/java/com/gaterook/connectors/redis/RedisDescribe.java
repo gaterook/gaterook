@@ -14,7 +14,8 @@ import tools.jackson.databind.node.ObjectNode;
  * Redis' part of {@code describe_connection} (report 05 §3.7): {@code HELLO} (server, version, mode, role, modules),
  * {@code DBSIZE}, the database and a histogram of key prefixes (up to the first {@code :}) over the first 1,000 keys
  * {@code SCAN} returns that the connection lets agents read; the others are neither named nor counted
- * ({@link RedisSettings#filtersKeys}). {@code object} narrows the histogram to keys matching a glob.
+ * ({@link RedisSettings#filtersKeys}). {@code object} narrows the histogram to keys matching a glob. {@code reads} and
+ * {@code changes} tell the agent which tools read and which change, and how.
  */
 final class RedisDescribe {
 
@@ -79,10 +80,19 @@ final class RedisDescribe {
       ArrayNode deny = out.putArray("keyDenylist");
       settings.keyDenylist().forEach(g -> deny.add(g.pattern()));
     }
-    out.put("reads", "redis_get reads one key (string, hash, list, set, zset, stream), a page at a time; "
-        + "redis_scan lists keys matching a Redis glob, with type and TTL. Nothing writes.");
+    out.put("reads", READS);
+    out.put("changes", CHANGES);
     return out;
   }
+
+  static final String READS = "redis_get reads one key (string, hash, list, set, zset, stream), a page at a time; "
+      + "redis_scan lists keys matching a Redis glob, with type and TTL; redis_info reads INFO sections of the server "
+      + "and the key count of the database, as keys does here.";
+  static final String CHANGES = "redis_set, redis_hset, redis_lpush, redis_rpush, redis_sadd, redis_zadd, "
+      + "redis_incrby and redis_xadd write values; redis_del deletes keys; redis_hdel, redis_srem, redis_zrem, "
+      + "redis_lpop and redis_rpop remove elements (the pops return them); redis_expire sets or removes an expiration; "
+      + "redis_publish sends a message to a channel. Each change is one command on keys or channels the key lists "
+      + "allow, and changes require a person's approval by default.";
 
   /** {@code cache:} of {@code cache:users:7}; a key without {@code :} is its own prefix. */
   static String prefix(byte[] key) {

@@ -75,6 +75,21 @@ final class RedisText {
     return out.toString();
   }
 
+  static String info(JsonNode s) {
+    List<String> sections = new ArrayList<>();
+    s.path("sections").propertyNames().forEach(sections::add);
+    StringBuilder out = new StringBuilder("INFO ").append(String.join(", ", sections));
+    if (s.path("keys").isNumber()) {
+      long keys = s.path("keys").asLong();
+      out.append(String.format(Locale.US, " · %,d key%s in database %d", keys, keys == 1 ? "" : "s",
+          s.path("database").asInt()));
+    }
+    out.append(" · ").append(s.path("elapsedMs").asLong()).append(" ms");
+    out.append('\n').append(s.path("sections").toString());
+    notes(out, s);
+    return out.toString();
+  }
+
   private static void notes(StringBuilder out, JsonNode s) {
     for (JsonNode n : s.path("notes")) {
       out.append('\n').append(n.asString(""));

@@ -145,15 +145,21 @@ class RedisWriteIT {
   void readOnlyCredentialsAndCancellationCannotWrite() throws Exception {
     var c = Configs.local(redis).user("ro").build();
     var call = Configs.call("redis_set", "{\"key\":\"write:denied\",\"value\":\"v\"}");
-    assertThatThrownBy(() -> connector.execute(call, c, TestSecrets.password("ro-pass"), TestCtx.of()))
+    var payload = connector.describeAction(call, c).payload();
+    // Unapproved, a change doesn't reach the server even with credentials that could write.
+    assertThatThrownBy(() -> connector.execute(call, cfg(), TestSecrets.password("rw-pass"), TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    assertThatThrownBy(() -> connector.execute(call, c, TestSecrets.password("ro-pass"),
+        TestCtx.of().approved(payload)))
         .isInstanceOf(ConnectorException.class).hasMessageContaining("NOPERM");
-    var cancelled = TestCtx.of();
+    var cancelled = TestCtx.of().approved(payload);
     cancelled.cancel();
     assertThatThrownBy(() -> connector.execute(call, cfg(), TestSecrets.password("rw-pass"), cancelled))
         .isInstanceOfSatisfying(ConnectorException.class,
             e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.TIMEOUT));
     assertThatThrownBy(() -> connector.execute(call, cfg(), TestSecrets.password("rw-pass"),
-        TestCtx.of().timeout(Duration.ofMillis(-1))))
+        TestCtx.of().approved(payload).timeout(Duration.ofMillis(-1))))
         .isInstanceOfSatisfying(ConnectorException.class,
             e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.TIMEOUT));
     try (Jedis j = redis.admin()) {

@@ -85,6 +85,19 @@ final class RedisErrors {
         return new Problem("redis.database", ConnectorException.Kind.RESOURCE_ERROR, "Database " + s.database()
             + " doesn't exist on " + s.hostPort() + ".");
       }
+      // A cluster node refuses a command whose keys are in different hash slots (redis_del).
+      if (m.startsWith("CROSSSLOT")) {
+        return new Problem("redis.cluster", ConnectorException.Kind.RESOURCE_ERROR, s.hostPort() + " is a Redis "
+            + "Cluster node: it refuses keys of different hash slots in one command, and nothing was changed. "
+            + CLUSTER);
+      }
+      // LPOP and RPOP are sent with a count, which Redis 6.0 doesn't know: it refuses them before they run.
+      String lower = m.toLowerCase(Locale.ROOT);
+      if (lower.startsWith("err wrong number of arguments for 'lpop'")
+          || lower.startsWith("err wrong number of arguments for 'rpop'")) {
+        return new Problem("redis.too-old", ConnectorException.Kind.RESOURCE_ERROR, "LPOP and RPOP with a count need "
+            + "Redis 6.2 or later, and " + s.hostPort() + " is older. Nothing was removed.");
+      }
       return new Problem("redis.error", ConnectorException.Kind.RESOURCE_ERROR, "Redis answered: " + firstLine(m));
     }
     for (Throwable c = e; c != null; c = c.getCause()) {
