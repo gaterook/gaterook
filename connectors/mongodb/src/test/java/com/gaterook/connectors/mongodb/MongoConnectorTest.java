@@ -50,24 +50,35 @@ class MongoConnectorTest {
   }
 
   @Test
-  void publishesReadToolsAndApprovalByDefaultUpdateTools() {
+  void publishesReadToolsAndApprovalByDefaultChangeTools() {
     List<ToolDefinition> tools = connector.manifest().tools();
+    List<String> reads = List.of("mongo_find", "mongo_aggregate", "mongo_count", "mongo_explain");
+    // Inserting and building an index lose nothing; the others remove or overwrite data.
+    List<String> constructive = List.of("mongo_insert", "mongo_create_index");
 
-    assertThat(tools).extracting(ToolDefinition::name)
-        .containsExactly("mongo_find", "mongo_aggregate", "mongo_update", "mongo_update_many");
+    assertThat(tools).extracting(ToolDefinition::name).containsExactly("mongo_find", "mongo_aggregate",
+        "mongo_count", "mongo_explain", "mongo_insert", "mongo_update", "mongo_update_many", "mongo_delete",
+        "mongo_delete_many", "mongo_create_index", "mongo_drop_index", "mongo_drop_collection");
     for (ToolDefinition t : tools) {
+      assertThat(t.name()).matches("^mongo_[a-z0-9_]{1,58}$");
+      assertThat(t.title()).as(t.name()).isNotBlank().isNotEqualTo(t.name());
+      assertThat(t.description()).as(t.name()).isNotBlank();
+      assertThat(t.inputSchema().path("type").asString()).isEqualTo("object");
+      assertThat(t.inputSchema().path("additionalProperties").asBoolean(true)).as(t.name()).isFalse();
       assertThat(t.inputSchema().at("/properties/connection").toString()).isEqualTo("{\"type\":\"string\"}");
+      assertThat(t.inputSchema().path("required").toString()).as(t.name()).contains("\"connection\"",
+          "\"collection\"");
       assertThat(t.risk().privateData()).isTrue();
       assertThat(t.risk().untrustedContent()).isTrue();
-      if (List.of("mongo_find", "mongo_aggregate").contains(t.name())) {
+      assertThat(t.defaultMode()).as(t.name()).isNotIn(Mode.OFF, Mode.BYPASS);
+      assertThat(t.prodDefaultMode()).as(t.name()).isNotIn(Mode.OFF, Mode.BYPASS);
+      if (reads.contains(t.name())) {
         assertThat(t.nature()).as(t.name()).isEqualTo(Nature.READ);
         assertThat(t.mutating()).as(t.name()).isFalse();
         assertThat(t.defaultMode()).isEqualTo(Mode.READ_ONLY);
         assertThat(t.prodDefaultMode()).isEqualTo(Mode.READ_ONLY);
         assertThat(t.outputSchema()).as(t.name()).isNotNull();
-        assertThat(t.annotations().readOnlyHint()).isTrue();
-        assertThat(t.annotations().destructiveHint()).isFalse();
-        assertThat(t.annotations().idempotentHint()).isTrue();
+        assertThat(t.annotations()).isEqualTo(ToolDefinition.Annotations.read());
       } else {
         assertThat(t.nature()).as(t.name()).isEqualTo(Nature.MUTATION);
         assertThat(t.mutating()).as(t.name()).isTrue();
@@ -75,12 +86,20 @@ class MongoConnectorTest {
         assertThat(t.prodDefaultMode()).isEqualTo(Mode.APPROVAL);
         assertThat(t.outputSchema()).as(t.name()).isNull();
         assertThat(t.readOnlyModeAllowed()).isFalse();
-        assertThat(t.annotations().readOnlyHint()).isFalse();
-        assertThat(t.annotations().destructiveHint()).isTrue();
-        assertThat(t.annotations().idempotentHint()).isFalse();
+        assertThat(t.annotations()).as(t.name())
+            .isEqualTo(ToolDefinition.Annotations.write(!constructive.contains(t.name())));
+        if (!t.name().startsWith("mongo_update")) {
+          assertThat(t.description()).as(t.name()).contains("Requires approval by default.");
+        }
       }
       assertThat(t.annotations().openWorldHint()).isFalse();
     }
+  }
+
+  @Test
+  void theManifestDescriptionNamesWhatTheToolsDo() {
+    assertThat(connector.manifest().description()).isEqualTo("Find, count, aggregate and explain queries; insert, "
+        + "update and delete documents; manage indexes. Changes require approval by default.");
   }
 
   @Test
@@ -97,19 +116,42 @@ class MongoConnectorTest {
     EndpointView incident = new EndpointView("incident-prod", Env.PROD, List.of(prod), Map.of("prod-mongo",
         Fixtures.Context.limits(Env.PROD)), List.of());
 
-    assertThat(connector.tools(one).getFirst().description())
+    assertThat(tool(connector.tools(one), "mongo_find").description())
         .isEqualTo("Find documents with a filter and a projection. Max 1,000 documents, 5 s.");
-    assertThat(connector.tools(two).get(1).description())
+    assertThat(tool(connector.tools(two), "mongo_aggregate").description())
         .isEqualTo("Run an aggregation pipeline. $out and $merge are refused. Max 1,000 documents, 1.5 s.");
-    assertThat(connector.tools(incident).getFirst().description()).endsWith("Max 100 documents, 3 s.");
-    assertThat(connector.tools(incident).getFirst().inputSchema()).isEqualTo(connector.manifest().tools()
+    assertThat(tool(connector.tools(incident), "mongo_find").description()).endsWith("Max 100 documents, 3 s.");
+    assertThat(tool(connector.tools(incident), "mongo_find").inputSchema()).isEqualTo(connector.manifest().tools()
         .getFirst().inputSchema());
-    for (ToolDefinition update : connector.tools(two).subList(2, 4)) {
-      assertThat(update.description()).endsWith("Time limit 1.5 s.").doesNotContain("Max 1,000 documents");
+    for (ToolDefinition change : connector.tools(two)) {
+      if (change.mutating() && !change.name().equals("mongo_insert")) {
+        assertThat(change.description()).as(change.name()).endsWith(" Time limit 1.5 s.")
+            .doesNotContain("Max 1,000 documents");
+      }
     }
-    assertThat(connector.tools(incident).get(3).description())
+    assertThat(tool(connector.tools(incident), "mongo_update_many").description())
         .contains("all documents matching a filter", "read document limit does not cap updates")
         .endsWith("Time limit 3 s.").doesNotContain("Max 100 documents");
+    // The demo limits send at most 256 KB per request on every environment; the core's prod default is 64 KB.
+    assertThat(tool(connector.tools(two), "mongo_insert").description())
+        .endsWith(" Max 256 KB of documents per request. Time limit 1.5 s.");
+    assertThat(tool(connector.tools(incident), "mongo_insert").description())
+        .endsWith(" Max 256 KB of documents per request. Time limit 3 s.");
+    assertThat(tool(MongoTools.withLimits(connector.manifest().tools(), 100, Duration.ofSeconds(3), 64 * 1024),
+        "mongo_insert").description()).endsWith(" Max 64 KB of documents per request. Time limit 3 s.");
+    assertThat(tool(MongoTools.withLimits(connector.manifest().tools(), 100, Duration.ofSeconds(3), 0),
+        "mongo_insert").description()).endsWith("stops the insert at that document. Time limit 3 s.");
+    assertThat(tool(connector.tools(incident), "mongo_count").description()).endsWith(" Time limit 3 s.")
+        .doesNotContain("Max 100 documents");
+    assertThat(tool(connector.tools(incident), "mongo_explain").description())
+        .contains("executionStats runs the query within the time limit")
+        .endsWith(" Max 100 documents per explained query, 3 s.");
+    assertThat(tool(connector.tools(incident), "mongo_delete_many").description())
+        .contains("read document limit does not cap deletes").endsWith(" Time limit 3 s.");
+  }
+
+  private static ToolDefinition tool(List<ToolDefinition> tools, String name) {
+    return tools.stream().filter(t -> t.name().equals(name)).findFirst().orElseThrow();
   }
 
   @ParameterizedTest
@@ -171,8 +213,8 @@ class MongoConnectorTest {
     ConnectionConfig ok = Fixtures.uri(Env.DEV, "mongodb://h/orders");
     ConnectionConfig userInUri = Fixtures.uri(Env.DEV, "mongodb://gw:hunter2@h/orders");
 
-    Classification unknown = connector.classify(Fixtures.call("mongo_insert", "{\"collection\":\"orders\"}"), ok,
-        Fixtures.policy(Env.DEV));
+    Classification unknown = connector.classify(Fixtures.call("mongo_rename_collection",
+        "{\"collection\":\"orders\"}"), ok, Fixtures.policy(Env.DEV));
     Classification bad = connector.classify(Fixtures.call("mongo_find", "{\"collection\":\"orders\"}"), userInUri,
         Fixtures.policy(Env.DEV));
 

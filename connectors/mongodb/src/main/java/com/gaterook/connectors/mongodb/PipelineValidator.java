@@ -27,9 +27,17 @@ import org.bson.BsonValue;
  *       of the 49 stages of MongoDB 9.0) → else {@code bad-stage} / {@code stage-not-allowed}. An unknown stage is
  *       refused: the list is fail-closed and follows the releases;</li>
  *   <li>update documents use only {@link #UPDATE_OPERATORS}, and update pipelines use only
- *       {@link #UPDATE_STAGES}; their valid calls are classified as mutations.</li>
+ *       {@link #UPDATE_STAGES}; their valid calls are classified as mutations;</li>
+ *   <li>{@code mongo_explain} gets exactly the checks of the find or aggregation it explains, and
+ *       {@code mongo_count} those of a find filter; the filters of deletes and an index's
+ *       {@code partialFilterExpression} are scanned like filters;</li>
+ *   <li>{@code mongo_drop_index} never drops {@code _id_} or {@code *} (every index) → {@code index-not-allowed};
+ *       {@code mongo_drop_collection} never drops a {@code system.*} collection, even one the allowlist names →
+ *       {@code system-collection}.</li>
  * </ol>
- * Pure and without I/O: {@code classify} runs it (≤ 1 ms), and {@code execute} runs it again before the network.
+ * The documents of an insert are data, not operators: only their namespace is checked here, their size against the
+ * call's request limit. Pure and without I/O: {@code classify} runs it (≤ 1 ms), and {@code execute} runs it again
+ * before the network.
  */
 final class PipelineValidator {
 
@@ -85,28 +93,52 @@ final class PipelineValidator {
   }
 
   Optional<Verdict> check(String tool, MongoArgs args) {
-    Optional<Verdict> v = switch (args) {
+    // An explanation is checked as the query it explains: what mongo_find or mongo_aggregate would refuse.
+    MongoArgs target = args instanceof MongoArgs.Explain e ? e.query() : args;
+    Optional<Verdict> v = keys(tool, target);
+    if (v.isPresent()) {
+      return v;
+    }
+    if (target instanceof MongoArgs.DropCollection d && d.collection().startsWith("system.")) {
+      return Optional.of(new Verdict("system-collection", d.database() + "." + PipelineValidator.clip(d.collection())
+          + " is a system collection: GateRook never drops system.* collections, even when the connection's "
+          + "allowlist names one.", null));
+    }
+    if (!namespaces.allowed(target.database(), target.collection())) {
+      return Optional.of(namespace(target.database(), target.collection()));
+    }
+    return switch (target) {
+      case MongoArgs.Aggregate a -> pipeline(a.pipeline(), a.database(), "pipeline", 0);
+      case MongoArgs.Update u -> update(u.update());
+      case MongoArgs.DropIndex d -> d.name().equals("_id_") || d.name().equals("*")
+          ? Optional.of(new Verdict("index-not-allowed", d.name().equals("*") ? "* drops every index of a "
+              + "collection: mongo_drop_index drops one index, named." : "The _id_ index can't be dropped: "
+              + "MongoDB identifies every document by it.", "describe_connection lists a collection's indexes."))
+          : Optional.empty();
+      default -> Optional.empty();
+    };
+  }
+
+  /** The keys of every document an argument carries to the server: writes, server-side JavaScript, internals. */
+  private static Optional<Verdict> keys(String tool, MongoArgs args) {
+    return switch (args) {
       case MongoArgs.Find f -> scan(f.filter(), tool)
           .or(() -> f.projection() == null ? Optional.empty() : scan(f.projection(), tool))
           .or(() -> f.sort() == null ? Optional.empty() : scan(f.sort(), tool));
       case MongoArgs.Aggregate a -> scan(a.pipeline(), tool);
+      case MongoArgs.Count c -> scan(c.filter(), tool);
+      case MongoArgs.Explain e -> keys(tool, e.query());
       case MongoArgs.Update u -> scan(u.filter(), tool)
           .or(() -> scan(u.update(), tool))
           .or(() -> u.arrayFilters() == null ? Optional.empty() : scan(u.arrayFilters(), tool));
+      case MongoArgs.Delete d -> scan(d.filter(), tool);
+      case MongoArgs.CreateIndex i -> i.partialFilterExpression() == null ? Optional.empty()
+          : scan(i.partialFilterExpression(), tool);
+      // Inserted documents are data: a key named $where in one is a field, not code the server runs.
+      case MongoArgs.Insert i -> Optional.empty();
+      case MongoArgs.DropIndex d -> Optional.empty();
+      case MongoArgs.DropCollection d -> Optional.empty();
     };
-    if (v.isPresent()) {
-      return v;
-    }
-    if (!namespaces.allowed(args.database(), args.collection())) {
-      return Optional.of(namespace(args.database(), args.collection()));
-    }
-    if (args instanceof MongoArgs.Aggregate a) {
-      return pipeline(a.pipeline(), args.database(), "pipeline", 0);
-    }
-    if (args instanceof MongoArgs.Update u) {
-      return update(u.update());
-    }
-    return Optional.empty();
   }
 
   private static Optional<Verdict> update(BsonValue update) {
@@ -150,7 +182,8 @@ final class PipelineValidator {
         if (WRITE_KEYS.contains(key)) {
           boolean updating = MongoTools.UPDATE.equals(tool) || MongoTools.UPDATE_MANY.equals(tool);
           return Optional.of(new Verdict("write-stage", key + " writes to a collection. "
-              + (updating ? "Update tools don't allow $out or $merge." : tool + " is read-only."),
+              + (updating ? "Update tools don't allow $out or $merge." : MongoTools.changes(tool)
+                  ? tool + " doesn't allow $out or $merge." : tool + " is read-only."),
               "Return the documents instead; a person can write them where they belong."));
         }
         if (SERVER_JS_KEYS.contains(key)) {

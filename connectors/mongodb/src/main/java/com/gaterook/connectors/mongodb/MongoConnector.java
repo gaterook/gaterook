@@ -31,6 +31,8 @@ import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
+import com.mongodb.client.model.CountOptions;
+import com.mongodb.client.model.EstimatedDocumentCountOptions;
 import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.result.UpdateResult;
 import java.net.InetSocketAddress;
@@ -52,16 +54,20 @@ import org.bson.BsonNull;
 import org.bson.BsonString;
 import org.bson.RawBsonDocument;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * MongoDB reads and updates over the synchronous driver.
+ * MongoDB reads and changes over the synchronous driver.
  *
- * <p>No tool takes an arbitrary command. Find and aggregate remain read-only; updates classify as MUTATION and
- * default to Approval. {@link PipelineValidator} checks namespaces, update syntax and server-side JavaScript
- * before the network, in {@code classify}, {@code prepare} and {@code execute}, on the documents the driver sends.
- * The user's roles are the server-side boundary; Test connection shows them
- * ({@code connectionStatus {showPrivileges: true}}).
+ * <p>No tool takes an arbitrary command, runs server-side JavaScript or drops a database. {@code mongo_find},
+ * {@code mongo_aggregate}, {@code mongo_count} and {@code mongo_explain} are reads. {@code mongo_insert},
+ * {@code mongo_update}, {@code mongo_update_many}, {@code mongo_delete}, {@code mongo_delete_many},
+ * {@code mongo_create_index}, {@code mongo_drop_index} and {@code mongo_drop_collection} classify as MUTATION and
+ * default to Approval; they run only an approved payload, on the primary, never retried ({@link MongoChanges}).
+ * {@link PipelineValidator} checks namespaces, update syntax and server-side JavaScript before the network, in
+ * {@code classify}, {@code prepare} and {@code execute}, on the documents the driver sends. The user's roles are the
+ * server-side boundary; Test connection shows them ({@code connectionStatus {showPrivileges: true}}).
  *
  * <p>Calls: one cached client per connection version and login ({@link MongoClientCache}); documents read as
  * {@link RawBsonDocument} within the call's limits ({@code n + 1} documents, {@code maxTimeMS}, the response budget,
@@ -79,8 +85,9 @@ public final class MongoConnector implements Connector {
 
   public static final String TYPE = "mongodb";
 
-  private static final List<String> TOOLS = List.of(MongoTools.FIND, MongoTools.AGGREGATE,
-      MongoTools.UPDATE, MongoTools.UPDATE_MANY);
+  private static final List<String> TOOLS = List.of(MongoTools.FIND, MongoTools.AGGREGATE, MongoTools.COUNT,
+      MongoTools.EXPLAIN, MongoTools.INSERT, MongoTools.UPDATE, MongoTools.UPDATE_MANY, MongoTools.DELETE,
+      MongoTools.DELETE_MANY, MongoTools.CREATE_INDEX, MongoTools.DROP_INDEX, MongoTools.DROP_COLLECTION);
 
   private final ConnectorManifest manifest;
   private final SrvDns dns;
@@ -105,7 +112,8 @@ public final class MongoConnector implements Connector {
         .name("MongoDB")
         .icon("leaf")
         .group("Databases")
-        .description("Find, aggregate and update documents. Updates require approval by default.")
+        .description("Find, count, aggregate and explain queries; insert, update and delete documents; manage "
+            + "indexes. Changes require approval by default.")
         .configSchema(SshTunnels.withTunnel(schemas.load("config")))
         .tools(MongoTools.definitions(schemas))
         .build();
@@ -141,6 +149,7 @@ public final class MongoConnector implements Connector {
     }
     int docs = MongoArgs.MAX_LIMIT;
     Duration time = null;
+    long request = 0;
     for (ConnectionConfig c : endpoint.connections()) {
       Limits l = endpoint.limitsByConnection().get(c.id());
       if (l == null) {
@@ -149,8 +158,11 @@ public final class MongoConnector implements Connector {
       docs = Math.min(docs, Math.max(1, l.maxRows()));
       Duration t = timeLimit(MongoSettings.of(c), l);
       time = time == null || t.compareTo(time) < 0 ? t : time;
+      if (l.maxRequestBytes() > 0) {
+        request = request == 0 ? l.maxRequestBytes() : Math.min(request, l.maxRequestBytes());
+      }
     }
-    return time == null ? manifest.tools() : MongoTools.withLimits(manifest.tools(), docs, time);
+    return time == null ? manifest.tools() : MongoTools.withLimits(manifest.tools(), docs, time, request);
   }
 
   // ── classify ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -177,9 +189,11 @@ public final class MongoConnector implements Connector {
     if (v.isPresent()) {
       return Classification.deny(policy.rule(v.get().rule()), v.get().reason(), v.get().hint());
     }
-    return args instanceof MongoArgs.Update u
-        ? Classification.mutation("Update " + (u.many() ? "all matching documents" : "one matching document")
-            + " in " + u.database() + "." + u.collection() + ".")
+    String large = MongoChanges.tooLarge(args, policy.limits());
+    if (large != null) {
+      return Classification.deny(policy.rule("request-too-large"), large, null);
+    }
+    return args instanceof MongoArgs.Change c ? Classification.mutation(MongoChanges.reason(c))
         : Classification.read();
   }
 
@@ -195,7 +209,11 @@ public final class MongoConnector implements Connector {
     return preview(cfg, s, args, args.limit(), s.maxTimeMs() == null ? 0 : s.maxTimeMs());
   }
 
-  /** The reviewed command with this call's limits; no I/O. */
+  /**
+   * The reviewed command with this call's limits. A change other than an update also shows what it would touch now
+   * (the matching documents, the collection's documents and indexes), read within part of the 5 s budget; a read
+   * that fails leaves its line out, and a definite answer that there is nothing to drop rejects the request.
+   */
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     MongoSettings s = MongoSettings.of(cfg);
@@ -213,9 +231,43 @@ public final class MongoConnector implements Connector {
     if (verdict.isPresent()) {
       return PreparedAction.reject(verdict.get().reason());
     }
+    String large = MongoChanges.tooLarge(args, ctx.limits());
+    if (large != null) {
+      return PreparedAction.reject(large);
+    }
     int n = Math.min(args.limit(), Math.max(1, ctx.limits().maxRows()));
     int maxTime = (int) timeLimit(s, ctx.limits()).toMillis();
-    return PreparedAction.approval(preview(cfg, s, args, n, maxTime), null);
+    ActionPreview preview = preview(cfg, s, args, n, maxTime);
+    if (args instanceof MongoArgs.Change c && MongoChanges.measures(c)) {
+      MongoChanges.Impact impact = impact(cfg, s, secrets, ctx, c);
+      if (impact.reject() != null) {
+        return PreparedAction.reject(impact.reject());
+      }
+      List<String> warnings = new ArrayList<>(preview.warnings());
+      warnings.addAll(impact.warnings());
+      preview = preview.withImpact(impact.fields()).withWarnings(warnings);
+    }
+    return PreparedAction.approval(preview, null);
+  }
+
+  /** The impact of a change, or none when the server can't tell within the budget. */
+  private MongoChanges.Impact impact(ConnectionConfig cfg, MongoSettings s, SecretResolver secrets, ExecContext ctx,
+      MongoArgs.Change c) {
+    long budget = Math.min(MongoChanges.IMPACT_MS, ctx.remaining().toMillis() - MongoChanges.IMPACT_MARGIN_MS);
+    if (budget < 200) {
+      return MongoChanges.Impact.NONE;
+    }
+    long until = System.nanoTime() + budget * 1_000_000;
+    try {
+      SshTunnels.Route route = route(cfg, secrets, ctx);
+      try (MongoLogin login = MongoLogin.resolve(s, secrets);
+           MongoClientCache.Lease lease = clients.acquire(cfg, s, login, readTimeout(ctx.limits()), route)) {
+        return MongoChanges.impact(lease.client(), c, until, "gaterook " + ctx.callId());
+      }
+    } catch (ConnectorException | MongoException | IllegalArgumentException | IllegalStateException e) {
+      // No impact lines: the change can still be reviewed and approved as it is.
+      return MongoChanges.Impact.NONE;
+    }
   }
 
   private static ActionPreview preview(ConnectionConfig cfg, MongoSettings s, MongoArgs args, int n,
@@ -223,22 +275,43 @@ public final class MongoConnector implements Connector {
     if (args instanceof MongoArgs.Update u) {
       return updatePreview(cfg, s, u, maxTimeMs);
     }
+    if (args instanceof MongoArgs.Change c) {
+      return MongoChanges.preview(cfg, s, c, maxTimeMs);
+    }
     BsonDocument command = wireCommand(args, n, maxTimeMs);
-    String verb = args instanceof MongoArgs.Find ? "find" : "aggregate";
+    String verb = switch (args) {
+      case MongoArgs.Find f -> "find";
+      case MongoArgs.Count c -> "count";
+      case MongoArgs.Explain e -> "explain";
+      default -> "aggregate";
+    };
     String ns = args.database() + "." + args.collection();
     ObjectNode payload = args.canonical();
-    payload.put("limit", n);
+    if (!(args instanceof MongoArgs.Count)) {
+      payload.put("limit", n);
+    }
     payload.put("maxTimeMS", maxTimeMs);
     NumberFormat numbers = NumberFormat.getIntegerInstance(Locale.US);
+    List<ActionPreview.Field> fields = new ArrayList<>(List.of(new ActionPreview.Field("Database", args.database()),
+        new ActionPreview.Field("Collection", args.collection()),
+        new ActionPreview.Field("Read preference", s.readPreference())));
+    switch (args) {
+      case MongoArgs.Count c -> fields.add(new ActionPreview.Field("Count", c.estimate()
+          ? "estimated from the collection's metadata" : "exact: every matching document"));
+      case MongoArgs.Explain e -> {
+        fields.add(new ActionPreview.Field("Explains", (e.query() instanceof MongoArgs.Find ? "find" : "aggregate")
+            + ", at most " + numbers.format(n) + " documents"));
+        fields.add(new ActionPreview.Field("Verbosity", e.executes() ? "executionStats: runs the query"
+            : "queryPlanner: plans the query, runs nothing"));
+      }
+      default -> fields.add(new ActionPreview.Field("Documents returned", "at most " + numbers.format(n)));
+    }
+    fields.add(new ActionPreview.Field("Time limit", maxTimeMs > 0 ? MongoTools.seconds(Duration.ofMillis(maxTimeMs))
+        + " (maxTimeMS)" : "the environment's"));
     return ActionPreview.of(ActionPreview.Kind.JSON, "json", Ejson.relaxed(command),
             cfg.name() + " · " + s.target(args.database()) + SshTunnels.via(cfg), verb + " " + ns + " · " + cfg.name()
                 + " (" + cfg.env().id() + ")")
-        .withFields(List.of(new ActionPreview.Field("Database", args.database()),
-            new ActionPreview.Field("Collection", args.collection()),
-            new ActionPreview.Field("Read preference", s.readPreference()),
-            new ActionPreview.Field("Documents returned", "at most " + numbers.format(n)),
-            new ActionPreview.Field("Time limit", maxTimeMs > 0 ? MongoTools.seconds(Duration.ofMillis(maxTimeMs))
-                + " (maxTimeMS)" : "the environment's")))
+        .withFields(fields)
         .withFacets(Map.of("mongo.namespace", ns, "mongo.command", verb))
         .withPayload(payload);
   }
@@ -265,11 +338,29 @@ public final class MongoConnector implements Connector {
   }
 
   /**
-   * The reviewed command: reads fetch {@code n + 1} documents without disk spill; updates carry their exact filter,
-   * changes, cardinality and upsert options. The execution deadline can reduce the displayed {@code maxTimeMS}.
+   * The reviewed command: reads fetch {@code n + 1} documents without disk spill, and an explanation wraps exactly
+   * that command; changes carry their exact documents, filter, keys and options. Without {@code maxTimeMS} (0) it is
+   * the command a change sends: the driver then adds the time left, which can be less than the displayed one.
    */
   static BsonDocument wireCommand(MongoArgs args, int n, int maxTimeMs) {
     return switch (args) {
+      case MongoArgs.Count c -> timed(c.estimate() ? new BsonDocument("count", new BsonString(c.collection()))
+          : new BsonDocument("aggregate", new BsonString(c.collection())).append("pipeline", new BsonArray(List.of(
+              new BsonDocument("$match", c.filter()), new BsonDocument("$group", new BsonDocument("_id",
+                  new BsonInt32(1)).append("n", new BsonDocument("$sum", new BsonInt32(1))))))), maxTimeMs);
+      // The explained command carries no time limit of its own: the explain command's applies to it.
+      case MongoArgs.Explain e -> timed(new BsonDocument("explain", wireCommand(e.query(), n, 0))
+          .append("verbosity", new BsonString(e.verbosity())), maxTimeMs);
+      case MongoArgs.Insert i -> timed(new BsonDocument("insert", new BsonString(i.collection()))
+          .append("documents", new BsonArray(i.documents())).append("ordered", BsonBoolean.TRUE), maxTimeMs);
+      case MongoArgs.Delete d -> timed(new BsonDocument("delete", new BsonString(d.collection()))
+          .append("deletes", new BsonArray(List.of(new BsonDocument("q", d.filter())
+              .append("limit", new BsonInt32(d.many() ? 0 : 1))))).append("ordered", BsonBoolean.TRUE), maxTimeMs);
+      case MongoArgs.CreateIndex i -> timed(new BsonDocument("createIndexes", new BsonString(i.collection()))
+          .append("indexes", new BsonArray(List.of(i.spec()))), maxTimeMs);
+      case MongoArgs.DropIndex d -> timed(new BsonDocument("dropIndexes", new BsonString(d.collection()))
+          .append("index", new BsonString(d.name())), maxTimeMs);
+      case MongoArgs.DropCollection d -> timed(new BsonDocument("drop", new BsonString(d.collection())), maxTimeMs);
       case MongoArgs.Update u -> {
         BsonDocument update = new BsonDocument("q", u.filter()).append("u", u.update())
             .append("multi", BsonBoolean.valueOf(u.many())).append("upsert", BsonBoolean.valueOf(u.upsert()));
@@ -312,6 +403,13 @@ public final class MongoConnector implements Connector {
     };
   }
 
+  private static BsonDocument timed(BsonDocument command, int maxTimeMs) {
+    if (maxTimeMs > 0) {
+      command.append("maxTimeMS", new BsonInt32(maxTimeMs));
+    }
+    return command;
+  }
+
   // ── execute ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Override
@@ -338,10 +436,14 @@ public final class MongoConnector implements Connector {
     if (v.isPresent()) {
       throw ConnectorException.denied(v.get().reason());
     }
-    if (args instanceof MongoArgs.Update && (!ctx.approved() || approved.isEmpty())) {
-      throw ConnectorException.denied("MongoDB updates require a prepared payload authorized by approval or Bypass.");
+    if (args instanceof MongoArgs.Change c && (!ctx.approved() || approved.isEmpty())) {
+      throw ConnectorException.denied(MongoChanges.unapproved(c));
     }
     Limits limits = ctx.limits();
+    String large = MongoChanges.tooLarge(args, limits);
+    if (large != null) {
+      throw ConnectorException.denied(large);
+    }
     int n = Math.min(args.limit(), Math.max(1, limits.maxRows()));
     long maxTime = timeLimit(s, limits).toMillis();
     if (approved.isPresent()) {
@@ -366,9 +468,11 @@ public final class MongoConnector implements Connector {
       try {
         return run(client, call.tool(), cfg, s, args, n, (int) maxTime, limits, ctx);
       } catch (MongoException e) {
-        // An update that may have reached the server is an unknown outcome, never "unreachable".
-        throw args instanceof MongoArgs.Update u ? MongoErrors.update(e, cfg.name(), s, client, u.many())
-            : MongoTunnel.call(route, MongoErrors.call(e, cfg.name(), s, client));
+        // A change that may have reached the server is an unknown outcome, never "unreachable": only a failure
+        // before it was sent may name the tunnel.
+        throw MongoTunnel.call(route, args instanceof MongoArgs.Change c
+            ? MongoErrors.change(e, cfg.name(), s, client, MongoChanges.kind(c))
+            : MongoErrors.call(e, cfg.name(), s, client));
       }
     } catch (MongoException | IllegalArgumentException e) {
       // The client couldn't be built: the connection string (its TXT lookup) or the TLS settings.
@@ -378,17 +482,26 @@ public final class MongoConnector implements Connector {
   }
 
   private static ToolResult run(MongoClient client, String tool, ConnectionConfig cfg, MongoSettings s,
-      MongoArgs args, int n, int maxTimeMs, Limits limits, ExecContext ctx) {
+      MongoArgs args, int n, int maxTimeMs, Limits limits, ExecContext ctx) throws ConnectorException {
     MongoCollection<RawBsonDocument> col = client.getDatabase(args.database())
         .getCollection(args.collection(), RawBsonDocument.class);
     String comment = "gaterook " + ctx.callId();
-    int batch = Math.min(n + 1, 101);
     long start = System.nanoTime();
-    if (args instanceof MongoArgs.Update u) {
-      return update(col, tool, cfg, u, maxTimeMs, comment, start);
-    }
+    return switch (args) {
+      case MongoArgs.Update u -> update(col, tool, cfg, u, maxTimeMs, comment, start);
+      case MongoArgs.Change c -> MongoChanges.execute(client, tool, cfg, c, maxTimeMs, comment, start, limits);
+      case MongoArgs.Count c -> count(client, col, cfg, c, maxTimeMs, comment, start);
+      case MongoArgs.Explain e -> MongoExplain.run(client, cfg, s, e, n, maxTimeMs, limits, comment, start);
+      case MongoArgs.Query q -> read(client, col, tool, cfg, s, q, n, maxTimeMs, limits, ctx, comment, start);
+    };
+  }
+
+  /** {@code mongo_find} and {@code mongo_aggregate}: a cursor read within the call's limits ({@link DocReader}). */
+  private static ToolResult read(MongoClient client, MongoCollection<RawBsonDocument> col, String tool,
+      ConnectionConfig cfg, MongoSettings s, MongoArgs.Query args, int n, int maxTimeMs, Limits limits,
+      ExecContext ctx, String comment, long start) {
+    int batch = Math.min(n + 1, 101);
     MongoCursor<RawBsonDocument> cursor = switch (args) {
-      case MongoArgs.Update ignored -> throw new IllegalStateException("Updates do not return a cursor.");
       case MongoArgs.Find f -> {
         var find = col.find(f.filter()).skip(f.skip()).limit(n + 1).batchSize(batch)
             .maxTime(maxTimeMs, TimeUnit.MILLISECONDS).allowDiskUse(false).comment(comment);
@@ -458,8 +571,47 @@ public final class MongoConnector implements Connector {
         + (result.getUpsertedId() == null ? "." : "; inserted one document (upsert)."));
   }
 
+  /**
+   * {@code mongo_count}: {@code countDocuments} (an aggregation of {@code $match} and {@code $group}) or, with
+   * {@code estimate}, {@code estimatedDocumentCount} (the collection's metadata), on the connection's read preference
+   * within {@code maxTimeMS}.
+   */
+  private static ToolResult count(MongoClient client, MongoCollection<RawBsonDocument> col, ConnectionConfig cfg,
+      MongoArgs.Count args, int maxTimeMs, String comment, long start) {
+    long n = args.estimate()
+        ? col.estimatedDocumentCount(new EstimatedDocumentCountOptions().maxTime(maxTimeMs, TimeUnit.MILLISECONDS)
+            .comment(comment))
+        : col.countDocuments(args.filter(), new CountOptions().maxTime(maxTimeMs, TimeUnit.MILLISECONDS)
+            .comment(comment));
+    long elapsed = Duration.ofNanos(System.nanoTime() - start).toMillis();
+    List<String> warnings = new ArrayList<>();
+    if (n == 0 && !exists(client, args)) {
+      warnings.add("Collection " + args.database() + "." + args.collection() + " doesn't exist. Call "
+          + "describe_connection to list collections.");
+    }
+    ObjectNode out = Ejson.JSON.createObjectNode();
+    out.put("database", args.database());
+    out.put("collection", args.collection());
+    out.put("count", n);
+    out.put("estimated", args.estimate());
+    out.put("elapsedMs", elapsed);
+    ArrayNode w = out.putArray("warnings");
+    warnings.forEach(w::add);
+    String ns = args.database() + "." + args.collection();
+    String number = NumberFormat.getIntegerInstance(Locale.US).format(n);
+    StringBuilder text = new StringBuilder(args.estimate()
+        ? "About " + number + (n == 1 ? " document" : " documents") + " in " + ns + " on " + cfg.name()
+            + " (estimated from the collection's metadata)"
+        : number + (n == 1 ? " document matches" : " documents match") + " in " + ns + " on " + cfg.name());
+    text.append(" · ").append(elapsed).append(" ms");
+    for (String warning : warnings) {
+      text.append("\nNote: ").append(warning);
+    }
+    return ToolResult.json(out, text.toString());
+  }
+
   /** MongoDB answers no documents for a collection that isn't there: one {@code listCollections} tells them apart. */
-  private static boolean exists(MongoClient client, MongoArgs args) {
+  static boolean exists(MongoClient client, MongoArgs args) {
     try {
       BsonDocument r = client.getDatabase(args.database()).runCommand(new BsonDocument("listCollections",
           new BsonInt32(1)).append("filter", new BsonDocument("name", new BsonString(args.collection())))

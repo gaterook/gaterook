@@ -342,9 +342,10 @@ final class MongoProbe {
     } else if (!a.write().isEmpty()) {
       boolean dev = env == Env.DEV;
       out.add(new Hint(dev ? Severity.INFO : Severity.WARNING, "mongo.user-can-write", "/credentials/user",
-          "This user can write. mongo_update and mongo_update_many require approval by default. "
-              + "The gateway refuses $out and $merge. Use the read role for read-only access, or grant only the "
-              + "update privileges needed by enabled tools; upsert also needs insert privileges."));
+          "This user can write. The tools that insert, update or delete documents, change indexes or drop a "
+              + "collection require approval by default. The gateway refuses $out and $merge. Use the read role "
+              + "for read-only access, or grant only the privileges the enabled tools need (insert, update, remove, "
+              + "createIndex, dropIndex, dropCollection); upsert also needs insert privileges."));
     }
     if (env == Env.PROD && !s.tls()) {
       out.add(new Hint(Severity.WARNING, "mongo.tls-off", "/connection/tls", "The connection isn't encrypted. On "
