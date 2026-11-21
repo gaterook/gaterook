@@ -36,6 +36,11 @@
       "minimum": -9223372036854775808,
       "maximum": 9223372036854775807,
       "description": "Added to the value; negative to decrement."
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Why you need this change. Shown to the approver as unverified."
     }
   }
 }

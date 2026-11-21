@@ -40,6 +40,11 @@
       "type": "boolean",
       "const": true,
       "description": "true removes the key's expiration."
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Why you need this change. Shown to the approver as unverified."
     }
   },
   "not": {

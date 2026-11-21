@@ -34,6 +34,7 @@
     "partialFilterExpression": {
       "type": ["object", "string"],
       "description": "Index only the documents matching this filter, in Extended JSON. Can't be combined with sparse."
-    }
+    },
+    "note": {"type": "string", "maxLength": 500, "description": "Why you need this change. Shown to the approver as unverified."}
   }
 }

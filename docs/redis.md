@@ -62,7 +62,7 @@ Each popped value is shown as `redis_get` shows a list element. The values are n
 
 ## Approval
 
-The approval shows the exact command as it is sent, every argument quoted the way `redis-cli` prints it, with the connection, host and database it runs on. What the person approves is the stored request, and that is what runs after the approval, never the agent's arguments again. A change that reaches the connector without an approved request or an explicit Bypass is refused before anything is sent. The approval also says what can't be undone:
+The approval shows the exact command as it is sent, every argument quoted the way `redis-cli` prints it, with the connection, host and database it runs on. What the person approves is the stored request, and that is what runs after the approval, never the agent's arguments again. A change that reaches the connector without an approved request or an explicit Bypass is refused before anything is sent. The approval also says what can't be undone: Every change also takes an optional `note`: why the agent needs it, shown to the approver as unverified and never sent to Redis.
 
 - `redis_del` deletes the keys with their values; GateRook keeps no copy.
 - `redis_lpop` and `redis_rpop` return the values they remove in the answer only; they are kept nowhere else.

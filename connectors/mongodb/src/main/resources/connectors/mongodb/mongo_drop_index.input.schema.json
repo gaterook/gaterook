@@ -15,6 +15,7 @@
       "minLength": 1,
       "maxLength": 1024,
       "description": "The index's name, as describe_connection lists it for the collection. _id_ and * are refused."
-    }
+    },
+    "note": {"type": "string", "maxLength": 500, "description": "Why you need this change. Shown to the approver as unverified."}
   }
 }

@@ -13,6 +13,7 @@
     "filter": {
       "type": ["object", "string"],
       "description": "Required query filter in Extended JSON. An explicit empty object matches every document. Strings may use mongosh literals such as ObjectId and ISODate. Server-side JavaScript is refused."
-    }
+    },
+    "note": {"type": "string", "maxLength": 500, "description": "Why you need this change. Shown to the approver as unverified."}
   }
 }

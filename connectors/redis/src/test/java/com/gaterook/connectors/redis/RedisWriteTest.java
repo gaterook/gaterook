@@ -283,6 +283,18 @@ class RedisWriteTest {
   }
 
   @Test
+  void everyChangeTakesANoteForTheApproverThatIsNeverSent() {
+    for (ToolDefinition t : connector.manifest().tools()) {
+      assertThat(t.inputSchema().has("properties") && t.inputSchema().path("properties").has("note"))
+          .as(t.name()).isEqualTo(t.mutating());
+    }
+    ActionPreview del = connector.describeAction(Configs.call("redis_del", "{\"keys\":[\"cache:a\"],\"note\":"
+        + "\"Clean up the test keys\"}"), cfg);
+    assertThat(del.text()).isEqualTo("DEL \"cache:a\"");
+    assertThat(del.payload().has("note")).isFalse();
+  }
+
+  @Test
   void theApproverIsToldWhatCantBeUndone() {
     ActionPreview del = connector.describeAction(Configs.call("redis_del", "{\"keys\":[\"cache:a\",\"cache:b\","
         + "\"cache:c\"]}"), cfg);

@@ -14,6 +14,7 @@ import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.Limits;
 import com.gaterook.connector.api.PolicyView;
 import com.gaterook.connector.api.PreparedAction;
+import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connectors.mongodb.Ejson.BadArgument;
 import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
@@ -388,6 +389,21 @@ class MongoChangesTest {
         + "and all its indexes"));
     assertThat(collection.target()).endsWith("· primary");
     assertThat(collection.summary()).isEqualTo("drop orders.orders · orders-mongo (dev)");
+  }
+
+  /** The core shows an agent's note to the approver as unverified; the command and its payload never carry it. */
+  @ParameterizedTest
+  @ValueSource(strings = {"mongo_insert", "mongo_update", "mongo_update_many", "mongo_delete", "mongo_delete_many",
+      "mongo_create_index", "mongo_drop_index", "mongo_drop_collection"})
+  void everyChangeTakesANoteForTheApproverThatIsNeverSent(String tool) {
+    ToolDefinition definition = CONNECTOR.manifest().tools().stream().filter(t -> t.name().equals(tool)).findFirst()
+        .orElseThrow();
+    assertThat(definition.inputSchema().at("/properties/note/maxLength").asInt()).as(tool).isEqualTo(500);
+    ObjectNode args = valid(tool).put("note", "Clean up after the export test");
+    assertThat(classify(tool, args).kind()).as(tool).isEqualTo(Classification.Kind.MUTATION);
+    ActionPreview p = preview(tool, args, CONFIG);
+    assertThat(p.text()).as(tool).doesNotContain("export test");
+    assertThat(p.payload().has("note")).as(tool).isFalse();
   }
 
   @ParameterizedTest

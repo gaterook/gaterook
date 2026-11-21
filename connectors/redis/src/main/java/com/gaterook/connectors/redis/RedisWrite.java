@@ -36,7 +36,7 @@ record RedisWrite(Cmd command, RedisRequest.Key key, List<byte[]> arguments, int
   static final int MIN_POP_BYTES = 64;
 
   private static final JsonNodeFactory JSON = JsonNodeFactory.instance;
-  private static final Set<String> COMMON = Set.of("connection", "tool", "database", "encoding");
+  private static final Set<String> COMMON = Set.of("connection", "tool", "database", "encoding", "note");
   /** The arguments of each tool besides {@link #COMMON}. */
   private static final Map<String, Set<String>> ARGUMENTS = Map.ofEntries(
       Map.entry("redis_set", Set.of("key", "value", "valueEncoding", "condition", "ttlMs", "keepTtl")),

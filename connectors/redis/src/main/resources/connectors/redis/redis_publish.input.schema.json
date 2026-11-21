@@ -43,6 +43,11 @@
       ],
       "default": "utf8",
       "description": "Encoding of message; independent of the channel encoding."
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Why you need this change. Shown to the approver as unverified."
     }
   }
 }
