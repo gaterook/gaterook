@@ -246,6 +246,7 @@ export type TeamAction =
   | { readonly kind: 'org-share-participant'; readonly org: string; readonly share: string; readonly address: string; readonly role: 'host' | 'client'; readonly revision: number }
   | { readonly kind: 'share-role-approve'; readonly org: string; readonly request: string }
   | { readonly kind: 'share-new-tools'; readonly share: string }
+  | { readonly kind: 'share-invite'; readonly share: string; readonly invitees: readonly { readonly address: string; readonly external: boolean }[] }
   | { readonly kind: 'share-tools'; readonly share: string;
       readonly tools: readonly { readonly connection: string; readonly tool: string; readonly ceiling: 'OFF' | 'READ_ONLY' | 'APPROVAL' | 'BYPASS' }[] }
   | { readonly kind: 'org-create';

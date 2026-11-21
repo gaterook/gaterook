@@ -222,7 +222,7 @@ export interface PolicySettings {
 
 /** A team action as the core takes it (`TeamActions.Action`): ids and settings, never words of the page's own. */
 export interface TeamAction {
-  readonly kind: 'approve-request' | 'open-window' | 'resume-share' | 'share-settings' | 'share-new-tools' | 'share-tools' | 'share-participant' | 'share-audience'
+  readonly kind: 'approve-request' | 'open-window' | 'resume-share' | 'share-settings' | 'share-new-tools' | 'share-tools' | 'share-invite' | 'share-participant' | 'share-audience'
     | 'org-share-participant' | 'share-role-approve' | 'share-create-hosts' | 'org-create' | 'org-admit' | 'org-host' | 'accept-host'
     | 'org-root' | 'org-recovery' | 'org-widen';
   readonly share?: string;
@@ -241,6 +241,8 @@ export interface TeamAction {
   readonly create?: Record<string, unknown>;
   /** For `share-tools`: each tool to change, by its connection's name and its own, with the ceiling to set. */
   readonly tools?: readonly ShareToolChange[];
+  /** For `share-invite`: the people added to a share without roles, each with the share's word on being external. */
+  readonly invitees?: readonly { readonly address: string; readonly external: boolean }[];
 }
 
 /** One tool of a share to change: `OFF` stops sharing it; the others are the modes a shared tool runs in. */
@@ -251,6 +253,19 @@ export interface ShareToolChange {
 }
 
 const CEILINGS: ReadonlySet<string> = new Set(['OFF', 'READ_ONLY', 'APPROVAL', 'BYPASS']);
+
+/** Up to 50 people to invite, each one line with an `@` and whether they are external; or null. */
+function inviteeList(raw: unknown): { address: string; external: boolean }[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 50) return null;
+  const out: { address: string; external: boolean }[] = [];
+  for (const item of raw) {
+    const i = record(item);
+    const address = typed(i?.['address'], 320);
+    if (!address || !address.includes('@') || typeof i?.['external'] !== 'boolean') return null;
+    out.push({ address, external: i['external'] as boolean });
+  }
+  return out;
+}
 
 /** Up to 500 tool changes, each a connection's name, a tool's name and a ceiling; or null. */
 function toolChanges(raw: unknown): ShareToolChange[] | null {
@@ -607,6 +622,11 @@ export function teamAction(raw: unknown): TeamAction | null {
       const share = shareId(r['share']);
       const tools = toolChanges(r['tools']);
       return share && tools ? { kind: 'share-tools', share, tools } : null;
+    }
+    case 'share-invite': {
+      const share = shareId(r['share']);
+      const invitees = inviteeList(r['invitees']);
+      return share && invitees ? { kind: 'share-invite', share, invitees } : null;
     }
     default:
       return null;

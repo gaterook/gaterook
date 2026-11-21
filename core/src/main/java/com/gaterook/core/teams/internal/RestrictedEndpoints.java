@@ -111,7 +111,7 @@ public class RestrictedEndpoints {
    * How much a mode lets run without a person: Off nothing at all, Approval nothing without approval, Read only reads,
    * Bypass everything (the policy engine's own meaning of the modes, not their declaration order).
    */
-  static int permissiveness(Mode mode) {
+  public static int permissiveness(Mode mode) {
     return switch (mode) {
       case OFF -> 0;
       case APPROVAL -> 1;

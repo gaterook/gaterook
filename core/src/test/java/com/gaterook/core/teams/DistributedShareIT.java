@@ -151,6 +151,18 @@ class DistributedShareIT {
       var shown = shares.list().stream().filter(s -> s.id().equals(root.id())).findFirst().orElseThrow();
       assertThat(shown.participants()).contains(new Distribution.Participant("bob@acme.test", "client"));
       assertThat(shown.revision()).isOne();
+
+      // How it runs is part of the signed distribution (the owner's request of 2026-11-21): asking before each use is a
+      // new revision of it, which the offer carries, not a setting of this computer alone.
+      var asking = shares.update(root.id(), null, "ask", null);
+      assertThat(asking.revision()).isEqualTo(2);
+      assertThat(asking.access()).isEqualTo("ask");
+      var signed = com.gaterook.core.teams.internal.ShareAssignments.payload(alice.bean(ShareStore.class).share(root.id())
+          .orElseThrow().offerJws());
+      assertThat(signed.path("distribution").path("access").asString()).isEqualTo("ask");
+      assertThat(signed.path("access").asString()).isEqualTo("ask");
+      // A setting that is already so changes nothing.
+      assertThat(shares.update(root.id(), null, "ask", null).revision()).isEqualTo(2);
     }
   }
 

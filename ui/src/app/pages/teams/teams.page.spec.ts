@@ -2822,19 +2822,32 @@ describe('company workspace', () => {
     const el = await render({ company: ACME, companyView: 'detail', shareId: SHARE });
     const detail = el.querySelector<HTMLElement>('gw-company-share-access')!;
     expect(el.textContent).not.toContain('Additional share options');
-    expect(detail.querySelector('#access-tools-title')?.textContent).toContain('1/2');
+    expect(detail.querySelector('#access-tools-title')?.textContent).toContain('1 of 2');
     expect(detail.querySelector('#access-runs-title')?.closest('section')?.textContent).toContain('I approve their calls');
-    // A tool that changes data runs with Approval or Bypass, never Read only.
-    const toolSwitch = (tool: string) => detail.querySelector<HTMLInputElement>(`input[aria-label="Share ${tool} of dev-db"]`)!;
-    const bar = () => detail.querySelector('#access-tools-title')!.closest('section')!.querySelector('.gw-toolbar[role="status"]')?.textContent ?? '';
+    const toolSwitch = (tool: string) => detail.querySelector<HTMLInputElement>(`input[aria-label="Share ${tool} on dev-db"]`)!;
+    const row = (tool: string) => toolSwitch(tool).closest('tr')!;
+    const radios = (tool: string) => Array.from(row(tool).querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+    const bar = () => detail.querySelector('.gw-form__actions .gw-form__note')?.textContent ?? '';
     expect(toolSwitch('sql_query').checked).toBe(true);
     expect(toolSwitch('sql_execute').checked).toBe(false);
+    // A tool that changes data runs with Approval only here: Read only can't hold, and the endpoint runs it with Approval.
+    expect(radios('sql_execute').map(r => `${r.value}:${r.disabled}`)).toEqual(['READ_ONLY:true', 'APPROVAL:false', 'BYPASS:true']);
+    expect(row('sql_execute').textContent).toContain('Changes data: approval only');
+
+    // Approval is stricter than Read only, as the gate ranks the modes: every call waits.
+    radios('sql_query').find(r => r.value === 'APPROVAL')!.click();
+    await settle();
+    expect(row('sql_query').textContent).toContain('Narrows access');
+    expect(bar()).toContain('1 unsaved change');
+    expect(bar()).not.toContain('widens access');
+    button(detail, 'Discard').click();
+    await settle();
+    expect(bar()).toBe('');
 
     // Turning sql_query off is stricter: the page saves it at once, nothing to confirm.
     toolSwitch('sql_query').click();
     await settle();
-    expect(bar()).toContain('1 change not saved');
-    expect(bar()).not.toContain('asks for your confirmation');
+    expect(row('sql_query').textContent).toContain('Narrows access');
     button(detail, 'Save tool changes').click();
     await settle();
     expect(narrow.mock.calls).toEqual([[SHARE, [{ connection: 'dev-db', tool: 'sql_query', ceiling: 'OFF' }]]]);
@@ -2844,13 +2857,29 @@ describe('company workspace', () => {
     // Sharing sql_execute shares more: the desktop confirms it, with exactly that change.
     toolSwitch('sql_execute').click();
     await settle();
-    const modes = Array.from(detail.querySelectorAll<HTMLInputElement>('input[name^="access-tool-mode-"]')).map(i => i.value);
-    expect(modes).toEqual(['APPROVAL', 'BYPASS']);
-    expect(bar()).toContain('sharing more asks for your confirmation');
+    expect(row('sql_execute').textContent).toContain('Widens access');
+    expect(bar()).toContain('1 unsaved change · 1 widens access');
     button(detail, 'Save tool changes').click();
     await settle();
     expect(actions).toEqual([{ kind: 'share-tools', share: SHARE, tools: [{ connection: 'dev-db', tool: 'sql_execute', ceiling: 'APPROVAL' }] }]);
     expect(narrow).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets the owner of a share without roles add people of its team, as the desktop confirms', async () => {
+    world.orgs = [org({ members: [person(me, 'admin'), person(sam), person(priya)], teams: [{ id: PLATFORM, org: ACME, name: 'Platform', role: 'member', access: 'admin',
+      members: [{ person: me, role: 'member' }, { person: sam, role: 'member' }, { person: priya, role: 'member' }] }] })];
+    world.shares = [share({ team: PLATFORM, toolChoices: [{ connection: 'dev-db', type: 'postgres', tool: 'sql_query', endpointMode: 'READ_ONLY', ceiling: 'READ_ONLY', readOnlyAllowed: true, mutating: false, added: false }],
+      grants: [{ id: 'g1', share: SHARE, person: sam.name, email: sam.email, external: false, state: 'live', expiresAt: '2027-01-10T00:00:00Z', windowOpen: false, windowUntil: null, sessions: 0 }] })];
+    const el = await render({ company: ACME, companyView: 'detail', shareId: SHARE });
+    const detail = el.querySelector<HTMLElement>('gw-company-share-access')!;
+    const picker = detail.querySelector<HTMLElement>('gw-share-audience-select');
+    expect(picker).not.toBeNull();
+    // Only people of the team who aren't in the share yet are offered.
+    choose(detail, '#access-add-people', priya.email);
+    await settle();
+    button(detail, 'Add person').click();
+    await settle();
+    expect(actions).toEqual([{ kind: 'share-invite', share: SHARE, invitees: [{ address: priya.email, external: false }] }]);
   });
 
   it('confirms revocation for one device grant while preserving the company membership', async () => {

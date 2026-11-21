@@ -2978,6 +2978,17 @@ export class TeamsPage {
     });
   }
 
+  /** People added to a share without roles, from its access page: the desktop confirms it (`share-invite`). */
+  protected addSharePeople(change: { share: Share; invitees: { address: string; external: boolean }[] }): Promise<void> {
+    const s = change.share;
+    return this.confirmed({ kind: 'share-invite', share: s.id, invitees: change.invitees }, async () => {
+      const one = change.invitees.length === 1;
+      this.toasts.show({ tone: 'success', title: one ? `${change.invitees[0].address} is invited to “${s.title}”` : `${change.invitees.length} people are invited to “${s.title}”`,
+        body: 'Each asks from their own GateRook; you approve them before they get any access.' });
+      await this.reloadShares();
+    });
+  }
+
   protected shareNewTools(s: Share): Promise<void> {
     return this.confirmed({ kind: 'share-new-tools', share: s.id }, async () => {
       this.toasts.show({ tone: 'success', title: `New tools of “${s.title}” are shared`, body: s.approvals === 'recipient' ? 'They run here as teammates call them, like the rest of this share.' : 'Reads run; anything that changes data waits for approval.' });

@@ -1232,6 +1232,20 @@ public class Shares {
             || "host".equals(plan.approvals()) && "recipient".equals(approvals))) {
       throw invalidRoster("A serving route must keep the access rules set by its source administrator");
     }
+    if (plan != null && plan.root().equals(s.id()) && "remote".equals(s.mode())
+        && (approvals != null && !approvals.equals(plan.approvals()) || access != null
+            && !effectiveAccess(s.orgId(), s.teamId(), s.env(), access).equals(plan.access()))) {
+      if (approvals != null && !APPROVALS.contains(approvals) || access != null && !ACCESS.contains(access)) {
+        throw ProblemException.unprocessable("Unknown setting", "Choose who approves calls and when people connect.",
+            approvals != null ? "/approvals" : "/access");
+      }
+      if (prod && "recipient".equals(approvals)) {
+        throw ProblemException.unprocessable("You approve in production", PROD_APPROVALS, "/approvals");
+      }
+      Share terms = updateTerms(s, plan, access == null ? null : effectiveAccess(s.orgId(), s.teamId(), s.env(), access),
+          approvals);
+      return updates == null ? terms : update(share, null, null, updates);
+    }
     if ("copy".equals(s.mode()) && (approvals != null && !approvals.equals(s.approvals())
         || "ask".equals(access))) {
       throw ProblemException.unprocessable("A copy runs there", "A copy's calls run on the teammate's computer, "
@@ -1388,8 +1402,10 @@ public class Shares {
         pairs.add(now);
       }
       if (ceiling != before) {
-        (ceiling.ordinal() > before.ordinal() ? widened : narrowed).add(p.tool().name() + " on " + p.connectionName()
-            + ": " + ceilingWords(ceiling));
+        // Wider is what lets more run without a person, as the gate ranks the modes: Approval, then Read only, then
+        // Bypass (not their declaration order).
+        (looser(ceiling, before) ? widened : narrowed).add(p.tool().name() + " on " + p.connectionName() + ": "
+            + ceilingWords(ceiling));
       }
     }
     if (widened.isEmpty() && narrowed.isEmpty()) {
@@ -1400,6 +1416,12 @@ public class Shares {
           + s.title() + "” instead.");
     }
     return new ToolChange(pairs, List.copyOf(widened), List.copyOf(narrowed));
+  }
+
+  /** Whether {@code mode} lets more run without a person than {@code than}, as the gate takes the modes. */
+  private static boolean looser(Mode mode, Mode than) {
+    return com.gaterook.core.teams.internal.RestrictedEndpoints.permissiveness(mode)
+        > com.gaterook.core.teams.internal.RestrictedEndpoints.permissiveness(than);
   }
 
   private static String ceilingWords(Mode ceiling) {
@@ -1503,8 +1525,8 @@ public class Shares {
     for (ShareStore.Pair d : desired) {
       Mode was = before.remove(d.connectionId() + "/" + d.tool());
       Mode old = was == null ? Mode.OFF : was;
-      widens |= d.ceiling().ordinal() > old.ordinal();
-      narrows |= d.ceiling().ordinal() < old.ordinal();
+      widens |= looser(d.ceiling(), old);
+      narrows |= looser(old, d.ceiling());
     }
     narrows |= before.values().stream().anyMatch(m -> m != Mode.OFF);
     if (!widens && !narrows) {
@@ -1514,6 +1536,96 @@ public class Shares {
     route.catalog(versions.hash(route, route.shareVersion() + 1), route.shareVersion() + 1);
     TeamShareEntity saved = narrows ? changes.narrowing(() -> store.save(route)) : store.save(route);
     announce(saved, widens);
+  }
+
+  /**
+   * Changes how an administrator's managed share runs, who approves calls and whether people ask before each use (the
+   * owner's request of 2026-11-21): the signed distribution carries those terms, so the change is a new revision of it,
+   * as a change of roles is, signed on the share's original computer by an administrator. Its grants end, and the
+   * people it assigns are let in again by themselves.
+   */
+  private Share updateTerms(TeamShareEntity s, Distribution plan, String access, String approvals) {
+    synchronized (offering) {
+      var owner = accounts.current().orElseThrow(() -> invalidRoster("Sign in before changing this share"));
+      if (!hosts.adminHere(s.orgId()) || !owner.deviceId().equals(store.offeredBy(s)) || !"active".equals(s.state())
+          || !clock.instant().isBefore(s.expiresAt())) {
+        throw invalidRoster("Only the source administrator changes how an active share runs");
+      }
+      Distribution amended = new Distribution(plan.root(), plan.audience(), plan.participants(),
+          access == null ? plan.access() : access, approvals == null ? plan.approvals() : approvals, plan.parentGrant(),
+          plan.revision() + 1);
+      if (amended.access().equals(plan.access()) && amended.approvals().equals(plan.approvals())) {
+        return view(s);
+      }
+      return replaceAssignment(s, ownOffer(s), amended, null);
+    }
+  }
+
+  /**
+   * Invites more people to a share of this computer's own that no administrator's distribution assigns (the owner's
+   * request of 2026-11-21: people are added after sharing, as at creation): a host chooses from the members of the
+   * share's team, an administrator invites anybody the organization admits. A confirmed action, since it gives more
+   * people access; nobody gets any before their request is approved.
+   */
+  public Share invite(String share, List<Invitee> more) {
+    synchronized (offering) {
+      TeamShareEntity s = changeable(share);
+      List<Invitee> all = inviteesWith(s, more);
+      Statements.Statement current = ownOffer(s);
+      ObjectNode body = current.payload().deepCopy();
+      for (String signed : new String[] {"v", "id", "type", "iat", "org", "team"}) {
+        body.remove(signed);
+      }
+      body.set("invitees", invitees(all, "prod".equals(s.env())));
+      Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+      Instant at = now.isAfter(current.issuedAt()) ? now : current.issuedAt().plusSeconds(1);
+      Statements.Statement offer = Statements.sign(accounts.key(), Statements.Type.OFFER, s.orgId(), s.teamId(),
+          body, at, random);
+      Teams.service(() -> accounts.call("PUT", "/v1/shares/" + Teams.segment(s.id()) + "/offer",
+          TeamsJson.object().put("offer", offer.jws())));
+      s.offer(offer.jws());
+      return view(store.save(s));
+    }
+  }
+
+  /** Refuses, in the person's words, people who can't be added to {@code share} ({@link #invite}), before a prompt. */
+  public void requireInvitable(String share, List<Invitee> more) {
+    inviteesWith(changeable(share), more);
+  }
+
+  /** The share's invitees with {@code more} added, by the rules of {@link #invite}. */
+  private List<Invitee> inviteesWith(TeamShareEntity s, List<Invitee> more) {
+    if (!"active".equals(s.state()) || !clock.instant().isBefore(s.expiresAt())) {
+      throw ProblemException.conflict("Share ended", "“" + s.title() + "” is paused, revoked or expired.");
+    }
+    if (ShareAssignments.offer(s) != null) {
+      throw invalidRoster("An administrator's share adds people through its audience");
+    }
+    if (more == null || more.isEmpty()) {
+      throw ProblemException.unprocessable("Who to add", "Choose the people to add.", "/invitees");
+    }
+    boolean byAdmin = mayOffer(s.orgId(), s.teamId(), "copy".equals(s.mode()));
+    boolean holdsCopies = s.endpointId() != null && snapshots.get(s.endpointId())
+        .filter(EndpointSnapshot::holdsCopies).isPresent();
+    if (holdsCopies || !byAdmin) {
+      servedTo(s.orgId(), s.teamId(), more, holdsCopies);
+    }
+    Statements.Statement current = ownOffer(s);
+    List<Invitee> all = new ArrayList<>();
+    for (JsonNode i : current.payload().path("invitees")) {
+      all.add(new Invitee(i.path("address").asString(""), i.path("external").asBoolean(false)));
+    }
+    int before = all.size();
+    for (Invitee i : more) {
+      if (i != null && all.stream().noneMatch(x -> Addresses.same(x.address(), i.address()))) {
+        all.add(i);
+      }
+    }
+    if (all.size() == before) {
+      throw ProblemException.conflict("Nothing to add", "Everybody chosen is invited to “" + s.title() + "” already.");
+    }
+    invitees(all, "prod".equals(s.env()));
+    return all;
   }
 
   /**

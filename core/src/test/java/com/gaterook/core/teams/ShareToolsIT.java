@@ -26,6 +26,34 @@ class ShareToolsIT {
         null, null, null, List.of(changes));
   }
 
+  private static TeamActions.Action invite(String share, Shares.Invitee... people) {
+    return new TeamActions.Action("share-invite", share, null, null, null, null, null, null, null, null, null, null,
+        null, null, null, null, List.of(people));
+  }
+
+  @Test
+  void theOwnerAddsPeopleToAShareWithoutRolesAsConfirmed() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore alice = world.start("invite-alice")) {
+      world.signIn(alice, "alice");
+      alice.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
+      TeamFixtures.endpoint(alice, "dev-share", "dev-db");
+      Shares.Share share = TeamFixtures.share(alice, "dev-share", "dev-db", "Dev data", "carol@acme.test", "host");
+      TeamActions actions = alice.bean(TeamActions.class);
+
+      // Adding people is the desktop's: the prompt names them, and each still asks and is approved before any access.
+      TeamActions.Action add = invite(share.id(), new Shares.Invitee("dave@acme.test", false));
+      TeamActions.Described asked = actions.describe(add);
+      assertThat(asked.text()).startsWith("invite dave@acme.test to “Dev data”: each asks from their own GateRook");
+      actions.run(add, asked.confirmed());
+      assertThat(world.invitation(share.id(), "dave@acme.test")).isNotBlank();
+      assertThat(world.invitation(share.id(), "carol@acme.test")).isNotBlank();
+      // Nobody chosen who isn't invited already: nothing to confirm.
+      assertThatThrownBy(() -> actions.describe(add)).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("invited to “Dev data” already");
+      assertThat(world.problems).isEmpty();
+    }
+  }
+
   @Test
   void theOwnerNarrowsToolsAtOnceAndWidensThemOnlyAsConfirmed() throws Exception {
     FakeDesktop.Air air = new FakeDesktop.Air();
@@ -74,6 +102,15 @@ class ShareToolsIT {
           .hasMessageContaining("Keep at least one tool on");
       assertThatThrownBy(() -> shares.narrowTools(share.id(), List.of(new Shares.Offered("dev-db", "nope", "OFF"))))
           .isInstanceOf(ProblemException.class).hasMessageContaining("isn't on in dev-share");
+
+      // Approval is stricter than Read only, as the gate ranks the modes: every call waits. The page makes sql_query
+      // wait for approval by itself; Read only again, where reads run unasked, is the desktop's.
+      Shares.Share stricter = shares.narrowTools(share.id(), List.of(new Shares.Offered("dev-db", "sql_query",
+          "APPROVAL")));
+      assertThat(stricter.toolChoices()).filteredOn(c -> c.tool().equals("sql_query")).singleElement()
+          .satisfies(c -> assertThat(c.ceiling()).isEqualTo(Mode.APPROVAL));
+      assertThatThrownBy(() -> shares.narrowTools(share.id(), List.of(new Shares.Offered("dev-db", "sql_query",
+          "READ_ONLY")))).isInstanceOf(ProblemException.class).hasMessageContaining("needs your confirmation");
 
       // A change that only narrows is nothing to confirm in the desktop: the page saves it.
       assertThatThrownBy(() -> alice.bean(TeamActions.class).describe(tools(share.id(), new Shares.Offered("dev-db",

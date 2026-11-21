@@ -22,8 +22,14 @@ interface ToolRow {
   changed: boolean;
 }
 
-/** How freely a ceiling lets a tool run: a higher one gives teammates more. */
-const RANK: Readonly<Record<ShareCeiling, number>> = { OFF: 0, READ_ONLY: 1, APPROVAL: 2, BYPASS: 3 };
+/**
+ * How much a ceiling lets run without a person, as the gate ranks the modes: Off nothing, Approval nothing unasked,
+ * Read only the reads, Bypass everything (not their declaration order). A higher one gives teammates more.
+ */
+const RANK: Readonly<Record<ShareCeiling, number>> = { OFF: 0, APPROVAL: 1, READ_ONLY: 2, BYPASS: 3 };
+
+/** The modes a shared tool may run in, in the order the kit shows them. */
+const SHARED_MODES = ['READ_ONLY', 'APPROVAL', 'BYPASS'] as const;
 
 interface AccessRow {
   address: string;
@@ -76,6 +82,7 @@ export class CompanyShareAccess {
   readonly settingChange = output<{ share: Share; setting: 'approvals' | 'access' | 'updates'; on: boolean; input: HTMLInputElement }>();
   readonly shareNewTools = output<Share>();
   readonly withdrawInvitation = output<{ share: Share; invitation: ShareInvitation }>();
+  readonly addPeople = output<{ share: Share; invitees: { address: string; external: boolean }[] }>();
 
   private readonly participants = viewChild.required<ElementRef<HTMLElement>>('participants');
   private readonly time = inject(TimeService);
@@ -103,7 +110,33 @@ export class CompanyShareAccess {
   });
   protected readonly sharedCount = computed(() => this.toolRows().filter(t => t.ceiling !== 'OFF').length);
   protected readonly toolChanges = computed(() => this.toolRows().filter(t => t.changed));
-  protected readonly toolsWiden = computed(() => this.toolChanges().some(t => RANK[t.ceiling] > RANK[this.runsAs(t.choice)]));
+  protected readonly wideningCount = computed(() => this.toolChanges().filter(t => this.widens(t)).length);
+  protected readonly toolsWiden = computed(() => this.wideningCount() > 0);
+  protected readonly allModes = SHARED_MODES;
+  /** The tools grouped by the service they run on, as the kit's tool-policy list shows them. */
+  protected readonly toolGroups = computed(() => {
+    const groups = new Map<string, { connection: string; type: string; rows: ToolRow[]; shared: number; added: number }>();
+    for (const row of this.toolRows()) {
+      const g = groups.get(row.choice.connection) ?? { connection: row.choice.connection, type: row.choice.type, rows: [], shared: 0, added: 0 };
+      g.rows.push(row);
+      if (row.ceiling !== 'OFF') g.shared++;
+      if (row.choice.added && row.ceiling === 'OFF') g.added++;
+      groups.set(row.choice.connection, g);
+    }
+    return [...groups.values()];
+  });
+  protected readonly newToolCount = computed(() => this.toolRows().filter(t => t.choice.added && t.ceiling === 'OFF').length);
+  /** People of the share's team (or company) not invited yet, whom its owner may add to a share without roles. */
+  protected readonly addable = computed(() => {
+    const s = this.hosted();
+    if (!s || !this.activeSource() || s.participants?.length) return [];
+    const taken = new Set(this.rows().map(r => r.address.toLowerCase()));
+    const team = s.team ? this.company().teams.find(t => t.id === s.team) : null;
+    const people = team ? team.members.map(m => m.person) : this.company().members.map(m => m.person);
+    return people.filter(p => p.email && !taken.has(p.email.toLowerCase()) && p.email.toLowerCase() !== this.localName().toLowerCase())
+      .map(p => ({ value: p.email, label: p.name || p.email, detail: p.email }));
+  });
+  protected readonly toAdd = linkedSignal<string, readonly string[]>({ source: () => JSON.stringify([this.hosted()?.id, this.hosted()?.version]), computation: () => [] });
   /** Invitations of this share that wait, by address: a plain share's owner withdraws them here. */
   private readonly waiting = computed(() => new Map(this.invitations()
     .filter(i => i.share === this.hosted()?.id && Date.parse(i.expiresAt) > this.time.minute())
@@ -145,7 +178,7 @@ export class CompanyShareAccess {
     return [...new Set(hosts)].join(', ');
   });
   protected readonly badge = computed(() => this.status() ?? { text: this.directoryRoot()?.state ?? 'Unavailable', tone: 'neutral' });
-  private readonly env = computed(() => this.hosted()?.env ?? this.managed()?.env ?? this.directoryRoot()?.env ?? this.received()[0]?.env);
+  protected readonly env = computed(() => this.hosted()?.env ?? this.managed()?.env ?? this.directoryRoot()?.env ?? this.received()[0]?.env);
   protected readonly originalOnly = computed(() => {
     const env = this.env();
     return env === 'prod' || valueAt(this.policy(), 'modes.copy.' + env) === 'not-allowed'
@@ -324,13 +357,44 @@ export class CompanyShareAccess {
   }
 
   /** The modes a shared tool may run in: Read only only where the tool allows it, no Bypass in production. */
-  protected modesOf(choice: ShareToolChoice): ShareCeiling[] {
-    const prod = this.hosted()?.env === 'prod';
-    return (['READ_ONLY', 'APPROVAL', 'BYPASS'] as const).filter(m => (m !== 'READ_ONLY' || choice.readOnlyAllowed) && (m !== 'BYPASS' || !prod));
+
+  /** A tool switched on starts as reads run, changes wait: Bypass is only ever chosen on purpose. */
+  protected defaultMode(choice: ShareToolChoice): ShareCeiling {
+    return this.modeAllowed(choice, 'READ_ONLY') ? 'READ_ONLY' : 'APPROVAL';
+  }
+
+  /** The mode a row shows: its ceiling, or while it isn't shared the mode it would start in. */
+  protected shownMode(row: ToolRow): ShareCeiling {
+    return row.ceiling !== 'OFF' ? row.ceiling : this.defaultMode(row.choice);
+  }
+
+  /**
+   * A share is never looser than its endpoint: a tool offers at most its own mode there, Read only only when the tool
+   * can run that way, and production never shares Bypass.
+   */
+  protected modeAllowed(choice: ShareToolChoice, mode: ShareCeiling): boolean {
+    if (mode === 'BYPASS' && this.hosted()?.env === 'prod') return false;
+    if (mode === 'READ_ONLY' && !choice.readOnlyAllowed) return false;
+    return choice.endpointMode === 'OFF' || RANK[mode] <= RANK[choice.endpointMode];
+  }
+
+  protected widens(row: ToolRow): boolean {
+    return RANK[row.ceiling] > RANK[this.runsAs(row.choice)];
+  }
+
+  protected changeWord(row: ToolRow): string | null {
+    return row.changed ? (this.widens(row) ? 'Widens access' : 'Narrows access') : null;
   }
 
   protected toggleTool(row: ToolRow, on: boolean): void {
-    this.setTool(row, on ? (row.choice.readOnlyAllowed ? 'READ_ONLY' : 'APPROVAL') : 'OFF');
+    this.setTool(row, on ? this.defaultMode(row.choice) : 'OFF');
+  }
+
+  protected submitPeople(): void {
+    const share = this.activeSource();
+    const chosen = this.toAdd();
+    if (!share || chosen.length === 0 || this.busy() || !this.canConfirm()) return;
+    this.addPeople.emit({ share, invitees: chosen.map(address => ({ address, external: false })) });
   }
 
   protected setTool(row: ToolRow, ceiling: ShareCeiling): void {

@@ -45,7 +45,7 @@ public class TeamActions {
    * ({@code grant}, {@code duration}: {@code 1h}, {@code 8h} or {@code forever}), {@code resume-share}
    * ({@code share}), {@code share-settings} ({@code share} and the settings to change), {@code share-new-tools}
    * ({@code share}), {@code share-tools} ({@code share} and {@code tools}: the ceilings to set, a change that widens
-   * access), {@code share-participant} and {@code org-share-participant} (participant, role and share revision),
+   * access), {@code share-invite} ({@code share} and {@code invitees}: people added to a share without roles), {@code share-participant} and {@code org-share-participant} (participant, role and share revision),
    * {@code share-role-approve} (the source approves an administrator's signed promotion request), and the
    * organization's: {@code org-create}, {@code org-admit}, {@code org-host},
    * {@code accept-host}, {@code org-root}, {@code org-recovery} and {@code org-widen} ({@code org}, with
@@ -53,20 +53,27 @@ public class TeamActions {
    */
   public record Action(String kind, String share, String request, String org, String approvals, String access,
       String updates, String grant, String duration, OrgChange change, String address, String role, Long revision,
-      Shares.Create create, Distribution.Audience audience, List<Shares.Offered> tools) {
+      Shares.Create create, Distribution.Audience audience, List<Shares.Offered> tools, List<Shares.Invitee> invitees) {
+
+    public Action(String kind, String share, String request, String org, String approvals, String access,
+        String updates, String grant, String duration, OrgChange change, String address, String role, Long revision,
+        Shares.Create create, Distribution.Audience audience, List<Shares.Offered> tools) {
+      this(kind, share, request, org, approvals, access, updates, grant, duration, change, address, role, revision, create,
+          audience, tools, null);
+    }
 
     public Action(String kind, String share, String request, String org, String approvals, String access,
         String updates, String grant, String duration, OrgChange change, String address, String role, Long revision,
         Shares.Create create, Distribution.Audience audience) {
       this(kind, share, request, org, approvals, access, updates, grant, duration, change, address, role, revision, create,
-          audience, null);
+          audience, null, null);
     }
 
     public Action(String kind, String share, String request, String org, String approvals, String access,
         String updates, String grant, String duration, OrgChange change, String address, String role, Long revision,
         Shares.Create create) {
       this(kind, share, request, org, approvals, access, updates, grant, duration, change, address, role, revision, create,
-          null, null);
+          null, null, null);
     }
 
     public Action(String kind, String share, String request, String org, String approvals, String access,
@@ -147,7 +154,7 @@ public class TeamActions {
   }
 
   private static final Set<String> KINDS = Set.of("approve-request", "open-window", "resume-share",
-      "share-settings", "share-new-tools", "share-tools", "share-audience", "share-participant", "org-share-participant", "share-role-approve", "share-create-hosts",
+      "share-settings", "share-new-tools", "share-tools", "share-invite", "share-audience", "share-participant", "org-share-participant", "share-role-approve", "share-create-hosts",
       "org-create", "org-admit", "org-host", "accept-host", "org-root", "org-recovery", "org-widen");
   private static final Set<String> ORG_KINDS = Set.of("org-create", "org-admit", "org-host", "accept-host",
       "org-root", "org-recovery", "org-widen");
@@ -217,6 +224,7 @@ public class TeamActions {
       case "share-create-hosts" -> hostCreation.create(a.create());
       case "share-new-tools" -> shares.shareNewTools(a.share(), p.tools());
       case "share-tools" -> shares.setTools(a.share(), a.tools(), p.tools());
+      case "share-invite" -> shares.invite(a.share(), a.invitees());
       case "accept-host" -> proxies.accept(a.org(), p.designation());
       default -> runOrg(a, p);
     };
@@ -393,6 +401,29 @@ public class TeamActions {
         }
         yield new Prepared("change " + quoted(s.title()) + ": " + String.join("; ", changes), null, null, null,
             null, List.of());
+      }
+      case "share-invite" -> {
+        // Adding people to a share gives them a way in: who is added is the prompt's, and their addresses are the facts
+        // the confirmation binds. Each still asks from their own GateRook, and is approved before any access.
+        shares.requireInvitable(a.share(), a.invitees());
+        Shares.Share s = share(a.share());
+        if (a.invitees() == null || a.invitees().isEmpty() || a.invitees().size() > 50) {
+          throw ProblemException.unprocessable("Who to add", "Choose between 1 and 50 people to add.", "/invitees");
+        }
+        List<String> who = new ArrayList<>();
+        ObjectNode facts = TeamsJson.object();
+        tools.jackson.databind.node.ArrayNode list = facts.putArray("invitees");
+        for (Shares.Invitee i : a.invitees()) {
+          if (i == null || i.address() == null) {
+            throw ProblemException.unprocessable("Who to add", "Choose the people to add.", "/invitees");
+          }
+          who.add(i.address() + (i.external() ? " (outside your organization)" : ""));
+          list.addObject().put("address", i.address()).put("external", i.external());
+        }
+        yield new Prepared("invite " + String.join(", ", who.subList(0, Math.min(5, who.size())))
+            + (who.size() > 5 ? " and " + (who.size() - 5) + " more" : "") + " to " + quoted(s.title())
+            + ": each asks from their own GateRook, and you approve them before they get any access", null, null, null,
+            null, List.of(), facts, null);
       }
       case "share-tools" -> {
         // Sharing a tool, or letting one run more freely, gives teammates more: what it widens is the prompt's, and

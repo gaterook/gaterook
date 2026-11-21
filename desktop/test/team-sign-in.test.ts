@@ -418,6 +418,15 @@ test('a change of a share\'s tools reaches the core only as tools, each a connec
   assert.equal(teamAction({ kind: 'share-tools', share: '../x', tools }), null);
 });
 
+test('people added to a share reach the core only as addresses with their external flag, at most 50', () => {
+  const invitees = [{ address: 'sam@acme.example', external: false }, { address: 'jo@partner.example', external: true }];
+  assert.deepEqual(teamAction({ kind: 'share-invite', share: SHARE, invitees, note: 'ignored' }), { kind: 'share-invite', share: SHARE, invitees });
+  for (const bad of [[], [{ address: 'not-an-address', external: false }], [{ address: 'sam@acme.example' }],
+    [{ address: 'sam@acme.example', external: 'no' }], Array.from({ length: 51 }, () => invitees[0])]) {
+    assert.equal(teamAction({ kind: 'share-invite', share: SHARE, invitees: bad }), null, JSON.stringify(bad).slice(0, 80));
+  }
+});
+
 test('a recovery code reaches the page only as the core writes one: groups of eight now, an earlier code in fives', () => {
   for (const code of ['ABCDEFGH IJKLMNOP QRSTUVWX YZ234567 ABCDEFGH', 'AAAQE AYEAU DAOCA JBIFQ YDIOB 4']) {
     assert.deepEqual(actionAnswer('org-create', { recoveryCode: code, org: { id: ORG } }), { org: { id: ORG }, recoveryCode: code });
