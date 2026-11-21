@@ -65,10 +65,11 @@ final class MongoTools {
         change(schemas, DELETE_MANY, "mongo_delete.input", "Delete matching documents", "Delete every document "
             + "matching a filter; the filter {} deletes all documents of the collection. Requires approval by "
             + "default. The read document limit does not cap deletes.", true),
+        // Destructive: a TTL index (expireAfterSeconds) makes MongoDB delete documents by itself.
         change(schemas, CREATE_INDEX, "mongo_create_index.input", "Create an index", "Create an index from keys "
             + "(1, -1, \"text\", \"hashed\" or \"2dsphere\" per field) with an optional name, unique, sparse, "
             + "expireAfterSeconds and partialFilterExpression. Requires approval by default. Building an index on a "
-            + "large collection takes time and server resources.", false),
+            + "large collection takes time and server resources.", true),
         change(schemas, DROP_INDEX, "mongo_drop_index.input", "Drop an index", "Drop one index of a collection by "
             + "its name; the _id index can't be dropped. Requires approval by default.", true),
         change(schemas, DROP_COLLECTION, "mongo_drop_collection.input", "Drop a collection", "Drop a collection "

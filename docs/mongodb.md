@@ -14,20 +14,22 @@ The user's roles are the boundary on the server. Give agents a user with the `re
 
 ## Tools
 
-| Tool | What it does | Default mode |
-| --- | --- | --- |
-| `mongo_find` | Documents matching a filter, with projection, sort, skip and limit | Read only |
-| `mongo_aggregate` | An aggregation pipeline of read stages; `$out` and `$merge` are refused | Read only |
-| `mongo_count` | The number of documents matching a filter, or with `estimate` the collection's metadata count | Read only |
-| `mongo_explain` | MongoDB's plan for a find or an aggregation; `executionStats` also runs it | Read only |
-| `mongo_insert` | 1 to 1,000 documents in one ordered insert | Approval |
-| `mongo_update` | The first document matching a filter, with update operators or an update pipeline | Approval |
-| `mongo_update_many` | Every document matching a filter | Approval |
-| `mongo_delete` | The first document matching a filter | Approval |
-| `mongo_delete_many` | Every document matching a filter; `{}` deletes them all | Approval |
-| `mongo_create_index` | An index of 1 to 32 keys (`1`, `-1`, `"text"`, `"hashed"`, `"2dsphere"`), optionally named, `unique`, `sparse`, with `expireAfterSeconds` or a `partialFilterExpression` | Approval |
-| `mongo_drop_index` | One index by name; never `_id_` or `*` | Approval |
-| `mongo_drop_collection` | A collection with all its documents and indexes | Approval |
+| Tool | What it does | Default mode | Destructive |
+| --- | --- | --- | --- |
+| `mongo_find` | Documents matching a filter, with projection, sort, skip and limit | Read only | no |
+| `mongo_aggregate` | An aggregation pipeline of read stages; `$out` and `$merge` are refused | Read only | no |
+| `mongo_count` | The number of documents matching a filter, or with `estimate` the collection's metadata count | Read only | no |
+| `mongo_explain` | MongoDB's plan for a find or an aggregation; `executionStats` also runs it | Read only | no |
+| `mongo_insert` | 1 to 1,000 documents in one ordered insert | Approval | no |
+| `mongo_update` | The first document matching a filter, with update operators or an update pipeline | Approval | yes |
+| `mongo_update_many` | Every document matching a filter | Approval | yes |
+| `mongo_delete` | The first document matching a filter | Approval | yes |
+| `mongo_delete_many` | Every document matching a filter; `{}` deletes them all | Approval | yes |
+| `mongo_create_index` | An index of 1 to 32 keys (`1`, `-1`, `"text"`, `"hashed"`, `"2dsphere"`), optionally named, `unique`, `sparse`, with `expireAfterSeconds` or a `partialFilterExpression` | Approval | yes |
+| `mongo_drop_index` | One index by name; never `_id_` or `*` | Approval | yes |
+| `mongo_drop_collection` | A collection with all its documents and indexes | Approval | yes |
+
+**Destructive** is what the tool tells MCP clients (`destructiveHint`): it can remove or overwrite data. An index counts too, because a TTL index (`expireAfterSeconds`) makes MongoDB delete documents by itself; its approval says how many are already past it.
 
 Filters, documents, pipelines and keys are Extended JSON, canonical or relaxed; a string may use mongosh literals such as `ObjectId('…')` and `ISODate('…')`. Answers are relaxed Extended JSON, with `$numberLong` for integers outside ±2^53. `describe_connection` lists the databases and collections agents may use and, for one collection, its indexes and the types of its fields.
 

@@ -53,8 +53,9 @@ class MongoConnectorTest {
   void publishesReadToolsAndApprovalByDefaultChangeTools() {
     List<ToolDefinition> tools = connector.manifest().tools();
     List<String> reads = List.of("mongo_find", "mongo_aggregate", "mongo_count", "mongo_explain");
-    // Inserting and building an index lose nothing; the others remove or overwrite data.
-    List<String> constructive = List.of("mongo_insert", "mongo_create_index");
+    // Inserting loses nothing; the others remove or overwrite data, an index too: a TTL index makes MongoDB delete
+    // documents by itself.
+    List<String> constructive = List.of("mongo_insert");
 
     assertThat(tools).extracting(ToolDefinition::name).containsExactly("mongo_find", "mongo_aggregate",
         "mongo_count", "mongo_explain", "mongo_insert", "mongo_update", "mongo_update_many", "mongo_delete",
