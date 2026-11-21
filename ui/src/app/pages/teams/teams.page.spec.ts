@@ -376,11 +376,6 @@ function configure(): void {
       world.orgs = world.orgs.map((x) => (x.id === o ? { ...x, allowExternal: false } : x));
       return Promise.resolve(world.orgs.find((x) => x.id === o)!);
     },
-    admissionOff: (o) => {
-      calls.push(`admission-off ${o}`);
-      world.orgs = world.orgs.map((x) => (x.id === o ? { ...x, admissionHosts: 'none' } : x));
-      return Promise.resolve(world.orgs.find((x) => x.id === o)!);
-    },
     orgPolicy: () => Promise.resolve(world.policy),
     setOrgPolicy: (o, p) => {
       calls.push(`set-policy ${o}`);
@@ -3872,47 +3867,19 @@ describe('organizations as signed histories', () => {
 
   // ── Whom hosts admit, and the policy ─────────────────────────────────────────────────────────────────────────
 
-  it('hosts admit nobody: there is no switch to let them, and a company whose history still lets them turns it off', async () => {
-    world.orgs = [org({ admissionHosts: 'none' })];
+  it('hosts admit nobody, and no switch says otherwise, even where a company’s history still lets them', async () => {
+    // Only an admin adds people (the owner's decision of 2026-11-20) and the Team Service refuses an admission no
+    // admin signed: the setting changes nothing anybody can do, so the page doesn't show it.
+    world.orgs = [org({ admissionHosts: 'internal' })];
     let el = await render();
-    // Only an admin adds people (the owner's decision of 2026-11-20): nothing on the page lets hosts admit.
     expect(people(el).querySelector('#tm-admission')).toBeNull();
+    expect(people(el).querySelector('#tm-external')).not.toBeNull();
+    expect(flat(people(el))).not.toContain('Hosts admit colleagues');
 
     fixture.destroy();
     document.body.innerHTML = '';
-    world.orgs = [org({ admissionHosts: 'internal' })];
-    el = await render();
-    const on = people(el).querySelector<HTMLInputElement>('#tm-admission')!;
-    expect(on.checked).toBe(true);
-    expect(on.disabled).toBe(false);
-    expect(flat(people(el).querySelector('#tm-admission-hint'))).toBe('No longer used: only admins add people to Acme. Turn it off to keep its history in line.');
-    // Off narrows: at once, with no prompt, after which the switch is gone.
-    on.checked = false;
-    on.dispatchEvent(new Event('change'));
-    await settle();
-    expect(calls).toEqual([`admission-off ${ACME}`]);
-    expect(actions).toEqual([]);
-    expect(people(el).querySelector('#tm-admission')).toBeNull();
-  });
-
-  it('in a browser, a company whose history still lets hosts admit turns that off as well', async () => {
-    desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false };
-    world.orgs = [org({ admissionHosts: 'internal' })];
-    const el = await render();
-    const on = people(el).querySelector<HTMLInputElement>('#tm-admission')!;
-    expect(on.disabled).toBe(false);
-    expect(on.getAttribute('aria-describedby')).toBe('tm-admission-hint');
-    on.checked = false;
-    on.dispatchEvent(new Event('change'));
-    await settle();
-    expect(calls).toEqual([`admission-off ${ACME}`]);
-    expect(people(el).querySelector('#tm-admission')).toBeNull();
-    expect(actions).toEqual([]);
-  });
-
-  it('a group has no switch for hosts admitting colleagues: in a group a host admits nobody', async () => {
     world.orgs = [org({ kind: 'group', sources: [], admissionHosts: 'internal' })];
-    const el = await render();
+    el = await render();
     expect(people(el).querySelector('#tm-admission')).toBeNull();
     expect(people(el).querySelector('#tm-policy-title')).not.toBeNull();
   });

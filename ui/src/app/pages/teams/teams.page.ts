@@ -3321,23 +3321,6 @@ export class TeamsPage {
     }
   }
 
-  /**
-   * Lets the company's hosts admit colleagues of its own domains again, which lets people in: the desktop confirms
-   * it. Keeping admissions to the admins narrows, so it applies at once.
-   */
-  protected async setAdmission(o: Org, hosts: boolean, input: HTMLInputElement): Promise<void> {
-    try {
-      if (hosts) {
-        await this.confirmed({ kind: 'org-widen', org: o.id, change: { what: 'admission' } }, () => this.reloadOrgs());
-      } else {
-        await this.act('org', async () => this.showOrg(await this.api.admissionOff(o.id)));
-      }
-    } finally {
-      // The switch shows whom the company lets its hosts admit, also when the change was refused or never started.
-      input.checked = (this.open()?.admissionHosts ?? o.admissionHosts) === 'internal';
-    }
-  }
-
   // ── The organization's policy ──────────────────────────────────────────────────────────────────────────────
 
   protected readonly policyEnvs = POLICY_ENVS;
