@@ -11,12 +11,12 @@ import org.junit.jupiter.api.Test;
 class TeamsConfigTest {
 
   private static TeamsConfig config(String url, String iceHosts) {
-    return new TeamsConfig(url, "", "", "", false, "", "", "", "", "", "", "", iceHosts);
+    return new TeamsConfig(url, "", "", "", false, "", "", "", "", "", "", "", iceHosts, "");
   }
 
   private static TeamsConfig timed(boolean test, String revalidateAhead, String lease) {
     return new TeamsConfig("https://teams.gaterook.com", "", "", "", test, "", "", "", "", "", revalidateAhead, lease,
-        TeamsConfig.ICE_HOSTS);
+        TeamsConfig.ICE_HOSTS, "");
   }
 
   @Test
@@ -92,5 +92,22 @@ class TeamsConfigTest {
     assertThat(c.iceHost("turn.gaterook.com")).as("hosts named replace the default").isFalse();
     assertThat(c.iceHost("stun.cloudflare.com")).isFalse();
     assertThat(c.iceHost("turn.cloudflare.com")).isFalse();
+  }
+
+  @Test
+  void anEmailedCodeIsOfferedOnlyWhereTheBuildPinsAnEmailIdentityKey() {
+    TeamsConfig none = config("https://teams.gaterook.com", TeamsConfig.ICE_HOSTS);
+    assertThat(none.emailOffered()).isFalse();
+    assertThat(none.offered()).doesNotContain("email");
+    assertThat(none.providers()).noneMatch(p -> p.id().equals("email"));
+    TeamsConfig pinned = new TeamsConfig("https://teams.gaterook.com", "", "", "", false, "", "", "", "", "", "", "",
+        TeamsConfig.ICE_HOSTS, " key-one , key-two ,");
+    assertThat(pinned.emailKeys()).containsExactlyInAnyOrder("key-one", "key-two");
+    assertThat(pinned.offered()).as("no client ids here: email alone").containsExactly("email");
+    assertThat(pinned.emailIssuer()).isEqualTo("https://teams.gaterook.com/email");
+    // The provider joins the verifiers once the pinned keys can be read.
+    assertThat(pinned.providers()).noneMatch(p -> p.id().equals("email"));
+    pinned.emailKeySource(kid -> null);
+    assertThat(pinned.providers()).anySatisfy(p -> assertThat(p.id()).isEqualTo("email"));
   }
 }

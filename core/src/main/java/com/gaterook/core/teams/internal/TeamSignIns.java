@@ -4,11 +4,14 @@ import com.gaterook.core.platform.EventBus;
 import com.gaterook.core.platform.Ids;
 import com.gaterook.core.platform.LoopbackCallback;
 import com.gaterook.core.platform.ProblemException;
+import com.gaterook.teams.protocol.Addresses;
 import com.gaterook.teams.protocol.B64;
 import com.gaterook.teams.protocol.Cic;
 import com.gaterook.teams.protocol.DeviceCertificates;
 import com.gaterook.teams.protocol.DeviceKey;
+import com.gaterook.teams.protocol.EmailIdentity;
 import com.gaterook.teams.protocol.Hashes;
+import com.gaterook.teams.protocol.MailDomains;
 import com.gaterook.teams.protocol.ProtocolException;
 import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.teams.protocol.VerifiedIdentity;
@@ -25,6 +28,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
@@ -45,23 +49,39 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>The renderer names a sign-in by its id only; Electron main asks for its authorization page
  * ({@code /internal/team-sign-ins/{id}/authorization}) and opens it.
+ *
+ * <p>A personal address that no identity provider vouches for signs in by emailed code instead ({@link #startEmail}):
+ * the Team Service mails a code to the address for this device key, and when the person types it here, signs an email
+ * identity whose {@code nonce} binds the same key; the core verifies it with the email-identity key its build pins and
+ * enrolls the device as for any sign-in. The code goes from the page to the Team Service once and is kept nowhere: no
+ * view, event, message or log holds it.
  */
 @Component
+@org.springframework.context.annotation.DependsOn("emailKeyPins")
 public class TeamSignIns implements DisposableBean {
 
   private static final Logger log = LoggerFactory.getLogger(TeamSignIns.class);
   private static final Duration LIFETIME = Duration.ofMinutes(10);
   private static final String CALLBACK_PATH = "/callback";
   static final String EVENT = "team.sign-in";
+  /** The longest an emailed code is waited for, whatever the Team Service says: its codes last ten minutes. */
+  private static final Duration CODE_LIFETIME = Duration.ofMinutes(15);
+  /** An emailed code as the person types it, once spaces and dashes are left out. */
+  private static final Pattern CODE = Pattern.compile("[0-9]{8}");
+  private static final Pattern CODE_ID = Pattern.compile("ec_[A-Za-z0-9_-]{22}");
 
   /**
    * One sign-in as the UI sees it.
    *
-   * @param state {@code waiting}, {@code signed-in} (or {@code confirmed}, for a confirmation), {@code failed},
-   *              {@code cancelled} or {@code expired}
-   * @param kind  {@code sign-in}, or {@code confirm} when the signed-in person confirms who they are
+   * @param state         {@code waiting} (the browser's round), {@code code-sent} (an emailed code is awaited),
+   *                      {@code signed-in} (or {@code confirmed}, for a confirmation), {@code failed},
+   *                      {@code cancelled} or {@code expired}
+   * @param kind          {@code sign-in}, or {@code confirm} when the signed-in person confirms who they are
+   * @param codeExpiresAt until when the emailed code can be typed; {@code null} for a sign-in in the browser
+   * @param resendAfter   from when another code may be asked for; {@code null} for a sign-in in the browser
    */
-  public record View(String id, String state, String provider, String message, String email, String kind) {}
+  public record View(String id, String state, String provider, String message, String email, String kind,
+      Instant codeExpiresAt, Instant resendAfter) {}
 
   /** What a confirmation is for: runs once the person confirmed, with this device's certificate of it. */
   @FunctionalInterface
@@ -88,6 +108,7 @@ public class TeamSignIns implements DisposableBean {
   private final Supplier<DeviceFacts> facts;
   private final SecureRandom random = new SecureRandom();
   private final Map<String, Flow> flows = new ConcurrentHashMap<>();
+  private final Map<String, EmailFlow> emailFlows = new ConcurrentHashMap<>();
   /** Held while a finished sign-in becomes this home's account, and while a new sign-in supersedes earlier ones. */
   private final Object signingIn = new Object();
 
@@ -112,10 +133,7 @@ public class TeamSignIns implements DisposableBean {
     sweep();
     // One sign-in at a time: an earlier one that still waits gives up its listener, and one whose browser already
     // came back no longer signs anyone in. Otherwise two could finish, and the one started first could win.
-    synchronized (signingIn) {
-      flows.values().forEach(f -> f.superseded = true);
-    }
-    flows.values().forEach(f -> f.end("cancelled", "Another sign-in was started."));
+    supersedeAll();
     TeamsConfig.Endpoints endpoints = config.endpoints(provider).orElseThrow(() -> ProblemException.unprocessable(
         "Not offered", "This GateRook build doesn't sign in with " + provider + ".", "/provider"));
     Optional<TeamDevices.Stored> stored = devices.stored();
@@ -157,10 +175,7 @@ public class TeamSignIns implements DisposableBean {
     if (!key.id().equals(account.deviceId())) {
       throw ProblemException.conflict("Signed out", "Sign in to GateRook Teams again first.");
     }
-    synchronized (signingIn) {
-      flows.values().forEach(f -> f.superseded = true);
-    }
-    flows.values().forEach(f -> f.end("cancelled", "Another sign-in was started."));
+    supersedeAll();
     ObjectNode cic = Cic.create(purpose, key.publicKey(), context, clock.instant(), random);
     return open(endpoints, key, account.accountKey(), account.email(), cic, purpose, context, then);
   }
@@ -184,6 +199,96 @@ public class TeamSignIns implements DisposableBean {
     return ProblemException.conflict("Team Service unavailable", e instanceof TeamServiceClient.Failure f
         ? TeamServiceWords.sentence(f) : "GateRook's team service answered with something this computer can't use. "
             + "Try again later.");
+  }
+
+  /** Every sign-in under way, in the browser or by emailed code, gives way to a new one. */
+  private void supersedeAll() {
+    synchronized (signingIn) {
+      flows.values().forEach(f -> f.superseded = true);
+      emailFlows.values().forEach(f -> f.superseded = true);
+    }
+    flows.values().forEach(f -> f.end("cancelled", "Another sign-in was started."));
+    emailFlows.values().forEach(f -> f.end("cancelled", "Another sign-in was started."));
+  }
+
+  /**
+   * Starts a sign-in by emailed code for {@code typed}, an address at a public mail domain no identity provider
+   * vouches for (docs/teams.md §3): the Team Service mails a code to it, bound to this device key. {@code sameAccount}
+   * keeps the key of the account this computer serves, which must be this address's.
+   *
+   * @throws ProblemException 422 when this build doesn't sign in by code, or the address isn't one a code is for
+   */
+  public View startEmail(String typed, boolean sameAccount) {
+    sweep();
+    if (!config.emailOffered()) {
+      throw ProblemException.unprocessable("Not offered", "This GateRook build doesn't sign in with an emailed code.",
+          "/provider");
+    }
+    String address;
+    try {
+      address = Addresses.normalize(typed);
+    } catch (ProtocolException e) {
+      throw ProblemException.unprocessable("Not an email address", "Type the address the code goes to, such as "
+          + "name@outlook.com.", "/address");
+    }
+    if (!EmailIdentity.offeredFor(address)) {
+      String domain = address.substring(address.indexOf('@') + 1);
+      throw ProblemException.unprocessable(MailDomains.signInVouches(domain) ? "Sign in with Google" : "Use your work "
+          + "account", MailDomains.signInVouches(domain) ? "Google vouches for " + address + ": choose Continue with "
+          + "Google." : "GateRook emails codes only to personal addresses at public mail services such as Outlook, "
+          + "Yahoo or iCloud. For " + address + ", sign in with your organization's Google Workspace or Microsoft "
+          + "account.", "/address");
+    }
+    supersedeAll();
+    Optional<TeamDevices.Stored> stored = devices.stored();
+    String expectedAccount = sameAccount ? stored.map(TeamDevices.Stored::accountKey).orElse(null) : null;
+    if (expectedAccount != null && !expectedAccount.equals(EmailIdentity.accountKey(address))) {
+      throw ProblemException.conflict("Another account", "This computer's team key belongs to another account. "
+          + "Choose Use another account to sign in as " + address + ".");
+    }
+    DeviceKey key = devices.forSignIn(sameAccount);
+    EmailFlow flow = new EmailFlow(Ids.next("tsi_"), key, address, expectedAccount);
+    flow.requestCode();
+    emailFlows.put(flow.id, flow);
+    return flow.view();
+  }
+
+  /**
+   * The person typed the code of emailed sign-in {@code id}: it goes to the Team Service once, and the identity that
+   * comes back is verified here and enrolls this device. A wrong code leaves the sign-in waiting, with the tries left.
+   */
+  public View submitCode(String id, String typed) {
+    sweep();
+    EmailFlow f = emailFlow(id);
+    String code = typed == null ? "" : typed.replaceAll("[\\s-]", "");
+    if (!CODE.matcher(code).matches()) {
+      throw ProblemException.unprocessable("Eight digits", "The code is the eight digits in the email GateRook "
+          + "sent to " + f.address + ".", "/code");
+    }
+    return f.redeem(code);
+  }
+
+  /** Asks for another code for emailed sign-in {@code id}: the earlier one stops working. */
+  public View resendCode(String id) {
+    sweep();
+    EmailFlow f = emailFlow(id);
+    if (!f.phase.equals("code-sent") && !f.phase.equals("expired")) {
+      throw ProblemException.conflict("Sign-in over", "This sign-in is " + f.phase + ". Start a new one.");
+    }
+    if (f.resendAfter != null && clock.instant().isBefore(f.resendAfter)) {
+      throw ProblemException.conflict("Wait a moment", "Another code can be asked for in "
+          + Math.max(1, Duration.between(clock.instant(), f.resendAfter).toSeconds()) + " seconds.");
+    }
+    f.requestCode();
+    return f.view();
+  }
+
+  private EmailFlow emailFlow(String id) {
+    EmailFlow f = id == null ? null : emailFlows.get(id);
+    if (f == null) {
+      throw ProblemException.notFound("No such sign-in", "This sign-in isn't known any more. Start a new one.");
+    }
+    return f;
   }
 
   /** Opens the listener and builds the authorization page of a sign-in or a confirmation. */
@@ -232,7 +337,8 @@ public class TeamSignIns implements DisposableBean {
 
   public View view(String id) {
     sweep();
-    return flow(id).view();
+    EmailFlow e = id == null ? null : emailFlows.get(id);
+    return e != null ? e.view() : flow(id).view();
   }
 
   /** The page Electron opens for {@code id}. */
@@ -250,12 +356,18 @@ public class TeamSignIns implements DisposableBean {
     if (f != null) {
       f.end("cancelled", "Cancelled.");
     }
+    EmailFlow e = emailFlows.remove(id);
+    if (e != null) {
+      e.end("cancelled", "Cancelled.");
+    }
   }
 
   @Override
   public void destroy() {
     flows.values().forEach(f -> f.end("cancelled", "GateRook stopped."));
     flows.clear();
+    emailFlows.values().forEach(f -> f.end("cancelled", "GateRook stopped."));
+    emailFlows.clear();
   }
 
   private Flow flow(String id) {
@@ -278,6 +390,13 @@ public class TeamSignIns implements DisposableBean {
       }
       return false;
     });
+    emailFlows.values().removeIf(f -> {
+      Instant until = f.codeExpires == null ? f.startedAt.plus(LIFETIME) : f.codeExpires;
+      if (until.isBefore(now)) {
+        f.end("expired", "The code ran out. Ask for a new one.");
+      }
+      return until.isBefore(now.minus(LIFETIME));
+    });
   }
 
   private byte[] randomBytes(int n) {
@@ -287,8 +406,48 @@ public class TeamSignIns implements DisposableBean {
   }
 
   private void publish(Flow f) {
-    ObjectNode data = JsonNodeFactory.instance.objectNode().put("id", f.id).put("state", f.phase);
-    events.publish(EVENT, data);
+    publish(f.id, f.phase);
+  }
+
+  /**
+   * Enrolls this home's device with a certificate it verified itself: the device facts and the certificate go to the
+   * Team Service with a DPoP proof of the same key, and the account its answer names, which must be the
+   * certificate's, becomes this home's, unless a later sign-in started meanwhile ({@code superseded}).
+   *
+   * @param idpRefresh the identity provider's refresh token, or {@code null} (an emailed code issues none)
+   */
+  private void enroll(DeviceKey key, DeviceCertificates.Certificate cert, VerifiedIdentity identity,
+      String expectedAccount, String idpRefresh, java.util.function.BooleanSupplier superseded) {
+    String label = identity.email() != null ? identity.email() : identity.username();
+    if (expectedAccount != null && !expectedAccount.equals(identity.accountKey())) {
+      throw ProblemException.conflict("Another account", "You signed in as " + label + ", but this computer's "
+          + "team key belongs to another account. Choose Use another account to sign in as " + label + ".");
+    }
+    DeviceFacts d = facts.get();
+    ObjectNode body = TeamsJson.object();
+    body.set("certificate", cert.toJson());
+    body.set("device", TeamsJson.object().put("name", d.name()).put("platform", d.platform())
+        .put("appVersion", d.appVersion()).put("keyClass", "software").put("protection", d.protection()));
+    JsonNode answer = client.call("POST", "/v1/auth/sessions", body, key, null);
+    JsonNode account = answer == null ? null : answer.get("account");
+    if (account == null || !identity.accountKey().equals(account.path("accountKey").asString(""))) {
+      throw new TeamServiceClient.Failure(502, "bad-answer", "Wrong account", "The Team Service answered for "
+          + "another account.");
+    }
+    String accountId = account.path("id").asString("");
+    if (!accountId.startsWith("ac_") || accountId.length() > 64) {
+      throw new TeamServiceClient.Failure(502, "bad-answer", "Unreadable answer", "The Team Service sent no "
+          + "account id.");
+    }
+    TeamAccounts.Tokens tokens = TeamAccounts.Tokens.parse(answer.get("session"));
+    synchronized (signingIn) {
+      if (superseded.getAsBoolean()) {
+        throw ProblemException.conflict("Another sign-in started", "Another sign-in was started meanwhile, so "
+            + "this one signed nobody in.");
+      }
+      devices.bind(key, identity.accountKey(), label);
+      accounts.signedIn(identity, accountId, key.id(), idpRefresh, tokens);
+    }
   }
 
   private final class Flow {
@@ -331,7 +490,8 @@ public class TeamSignIns implements DisposableBean {
     }
 
     View view() {
-      return new View(id, phase, endpoints.provider(), message, email, then == null ? "sign-in" : "confirm");
+      return new View(id, phase, endpoints.provider(), message, email, then == null ? "sign-in" : "confirm", null,
+          null);
     }
 
     synchronized void end(String phase, String message) {
@@ -413,35 +573,7 @@ public class TeamSignIns implements DisposableBean {
         confirmed(cert, verified);
         return;
       }
-      if (expectedAccount != null && !expectedAccount.equals(identity.accountKey())) {
-        throw ProblemException.conflict("Another account", "You signed in as " + email + ", but this computer's "
-            + "team key belongs to another account. Choose Use another account to sign in as " + email + ".");
-      }
-      DeviceFacts d = facts.get();
-      ObjectNode body = TeamsJson.object();
-      body.set("certificate", cert.toJson());
-      body.set("device", TeamsJson.object().put("name", d.name()).put("platform", d.platform())
-          .put("appVersion", d.appVersion()).put("keyClass", "software").put("protection", d.protection()));
-      JsonNode answer = client.call("POST", "/v1/auth/sessions", body, key, null);
-      JsonNode account = answer == null ? null : answer.get("account");
-      if (account == null || !identity.accountKey().equals(account.path("accountKey").asString(""))) {
-        throw new TeamServiceClient.Failure(502, "bad-answer", "Wrong account", "The Team Service answered for "
-            + "another account.");
-      }
-      String accountId = account.path("id").asString("");
-      if (!accountId.startsWith("ac_") || accountId.length() > 64) {
-        throw new TeamServiceClient.Failure(502, "bad-answer", "Unreadable answer", "The Team Service sent no "
-            + "account id.");
-      }
-      TeamAccounts.Tokens tokens = TeamAccounts.Tokens.parse(answer.get("session"));
-      synchronized (signingIn) {
-        if (superseded) {
-          throw ProblemException.conflict("Another sign-in started", "Another sign-in was started meanwhile, so "
-              + "this one signed nobody in.");
-        }
-        devices.bind(key, identity.accountKey(), email);
-        accounts.signedIn(identity, accountId, key.id(), issued.refreshToken(), tokens);
-      }
+      enroll(key, cert, identity, expectedAccount, issued.refreshToken(), () -> superseded);
     }
 
     /**
@@ -473,6 +605,207 @@ public class TeamSignIns implements DisposableBean {
     private LoopbackCallback.Page failedPage() {
       return new LoopbackCallback.Page(400, then == null ? "Sign-in failed" : "Not confirmed", message
           + " Go back to GateRook to try again.", true);
+    }
+  }
+
+  /**
+   * A sign-in by emailed code: the claims that bind this device key, the code the Team Service mailed for them, and
+   * what became of it. The code the person types is never stored: {@link #redeem} sends it once and forgets it.
+   */
+  private final class EmailFlow {
+    final String id;
+    final DeviceKey key;
+    final String address;
+    final String expectedAccount;
+    final Instant startedAt = clock.instant();
+    /** The claims of the code asked for last, its challenge and its id at the Team Service. */
+    private ObjectNode cic;
+    private String context;
+    private String codeId;
+    volatile Instant codeExpires;
+    volatile Instant resendAfter;
+    volatile String phase = "code-sent";
+    volatile String message;
+    /** A later sign-in was started: this one signs nobody in any more. */
+    volatile boolean superseded;
+    /** A code is on its way to the Team Service: nothing else ends or changes this sign-in meanwhile. */
+    private boolean finishing;
+
+    EmailFlow(String id, DeviceKey key, String address, String expectedAccount) {
+      this.id = id;
+      this.key = key;
+      this.address = address;
+      this.expectedAccount = expectedAccount;
+    }
+
+    View view() {
+      return new View(id, phase, EmailIdentity.PROVIDER, message, address, "sign-in", codeExpires, resendAfter);
+    }
+
+    synchronized void end(String phase, String message) {
+      if ((this.phase.equals("code-sent") || this.phase.equals("expired")) && !finishing) {
+        this.phase = phase;
+        this.message = message;
+        publish(id, phase);
+      }
+    }
+
+    /**
+     * Asks the Team Service to mail a code for new claims of this device key: a fresh challenge each time, so the
+     * code that comes back can still enroll the device. The earlier code stops working at the service.
+     */
+    void requestCode() {
+      String challenge;
+      try {
+        challenge = TeamsJson.text(client.challenge(), "challenge", 64, "challenge");
+      } catch (TeamServiceClient.Failure | ProtocolException e) {
+        throw unavailable(e);
+      }
+      ObjectNode claims = Cic.create(Cic.Purpose.ENROLL, key.publicKey(), challenge, clock.instant(), random);
+      ObjectNode body = TeamsJson.object().put("address", address).put("nonce", Cic.nonce(claims))
+          .put("platform", facts.get().platform());
+      JsonNode answer;
+      try {
+        answer = client.call("POST", "/v1/auth/email-codes", body, key, null);
+      } catch (TeamServiceClient.Failure f) {
+        throw refusedCode(f);
+      }
+      Instant now = clock.instant();
+      String requested = answer == null ? "" : answer.path("id").asString("");
+      Instant expires = time(answer, "expiresAt");
+      Instant resend = time(answer, "resendAfter");
+      if (!CODE_ID.matcher(requested).matches() || expires == null || !expires.isAfter(now)) {
+        throw ProblemException.conflict("Team Service unavailable", "GateRook's team service answered with "
+            + "something this computer can't use. Try again later.");
+      }
+      synchronized (this) {
+        if (superseded) {
+          throw ProblemException.conflict("Another sign-in started", "Another sign-in was started meanwhile.");
+        }
+        cic = claims;
+        context = challenge;
+        codeId = requested;
+        // Never longer than a code lasts, whatever the answer says.
+        codeExpires = expires.isAfter(now.plus(CODE_LIFETIME)) ? now.plus(CODE_LIFETIME) : expires;
+        resendAfter = resend == null || resend.isAfter(now.plus(CODE_LIFETIME)) ? now.plus(Duration.ofMinutes(1))
+            : resend;
+        phase = "code-sent";
+        message = null;
+      }
+      publish(id, phase);
+    }
+
+    /**
+     * Sends {@code code} once for the code asked for last. The Team Service answers an email identity for this
+     * device's claims, which this home verifies with its pinned key, for this very address, and enrolls; a wrong code
+     * leaves the sign-in waiting with the tries the service counts.
+     */
+    View redeem(String code) {
+      String requested;
+      ObjectNode claims;
+      String challenge;
+      synchronized (this) {
+        if (!phase.equals("code-sent") || finishing) {
+          throw ProblemException.conflict("Sign-in over", "This sign-in is " + phase + ". Start a new one.");
+        }
+        if (codeExpires == null || !clock.instant().isBefore(codeExpires)) {
+          phase = "expired";
+          message = "The code ran out. Ask for a new one.";
+          publish(id, phase);
+          return view();
+        }
+        finishing = true;
+        requested = codeId;
+        claims = cic;
+        challenge = context;
+      }
+      String failure = null;
+      String next = "failed";
+      try {
+        JsonNode answer = client.call("POST", "/v1/auth/email-codes/" + requested + "/token",
+            TeamsJson.object().put("code", code), key, null);
+        String token = TeamsJson.text(answer, "idToken", EmailIdentity.MAX_CHARS, "The Team Service's answer");
+        DeviceCertificates.Certificate cert = DeviceCertificates.create(key, token, claims);
+        DeviceCertificates.Verified verified = DeviceCertificates.verify(cert, config.providers(), keySets,
+            new DeviceCertificates.Expectation(Cic.Purpose.ENROLL, challenge, CODE_LIFETIME.plusMinutes(5)), clock);
+        VerifiedIdentity identity = verified.identity();
+        if (!EmailIdentity.PROVIDER.equals(identity.provider()) || !address.equals(identity.email())) {
+          throw ProblemException.conflict("Not this address", "The Team Service vouched for another address than "
+              + address + ", so nobody was signed in.");
+        }
+        enroll(key, cert, identity, expectedAccount, null, () -> superseded);
+      } catch (TeamServiceClient.Failure e) {
+        if ("wrong-code".equals(e.code()) && e.attemptsLeft() != 0) {
+          next = "code-sent";
+          failure = "That isn't the code GateRook sent to " + address + "."
+              + (e.attemptsLeft() > 0 ? " " + e.attemptsLeft() + (e.attemptsLeft() == 1 ? " try" : " tries")
+                  + " left." : " Check it and try again.");
+        } else if ("wrong-code".equals(e.code()) || "code-expired".equals(e.code())) {
+          next = "expired";
+          failure = "wrong-code".equals(e.code()) ? "That code was wrong too many times. Ask for a new one."
+              : "The code ran out or was replaced. Ask for a new one.";
+        } else if ("rate-limited".equals(e.code()) || e.status() == 429) {
+          // Too many tries from this network: the code still works once the wait is over.
+          next = "code-sent";
+          long minutes = Math.max(1, (e.retryAfter().toSeconds() + 59) / 60);
+          failure = "Too many codes were tried from this network. Try again in " + minutes
+              + (minutes == 1 ? " minute." : " minutes.");
+        } else {
+          // Nothing answered, or the service was busy: the same code can be typed again while it lasts.
+          next = e.status() == 0 || e.status() >= 500 ? "code-sent" : "failed";
+          failure = TeamServiceWords.sentence(e);
+        }
+      } catch (ProtocolException e) {
+        failure = "The Team Service's answer couldn't be verified here, so nobody was signed in ("
+            + clip(e.code()) + ").";
+      } catch (ProblemException e) {
+        failure = e.getMessage();
+      } catch (RuntimeException e) {
+        log.warn("Team sign-in by emailed code failed: {}", e.getClass().getSimpleName());
+        failure = "GateRook couldn't finish the sign-in. Try again.";
+      }
+      synchronized (this) {
+        finishing = false;
+        if (failure == null) {
+          phase = "signed-in";
+          message = null;
+        } else {
+          phase = superseded ? "cancelled" : next;
+          message = failure;
+        }
+        publish(id, phase);
+        return view();
+      }
+    }
+  }
+
+  private void publish(String id, String phase) {
+    ObjectNode data = JsonNodeFactory.instance.objectNode().put("id", id).put("state", phase);
+    events.publish(EVENT, data);
+  }
+
+  /** A refused code request in GateRook's words: an address no code is for, or too many codes in a while. */
+  private static ProblemException refusedCode(TeamServiceClient.Failure f) {
+    if ("email-code-not-offered".equals(f.code())) {
+      return ProblemException.unprocessable("Use your work account", "GateRook emails codes only to personal "
+          + "addresses at public mail services such as Outlook, Yahoo or iCloud.", "/address");
+    }
+    if ("rate-limited".equals(f.code()) || f.status() == 429) {
+      long minutes = Math.max(1, (f.retryAfter().toSeconds() + 59) / 60);
+      return ProblemException.conflict("Too many codes", "Too many codes were asked for this address or from this "
+          + "network. Try again in " + minutes + (minutes == 1 ? " minute." : " minutes."));
+    }
+    return unavailable(f);
+  }
+
+  private static Instant time(JsonNode answer, String member) {
+    if (answer == null || !answer.path(member).isString()) {
+      return null;
+    }
+    try {
+      return Instant.parse(answer.path(member).asString(""));
+    } catch (java.time.format.DateTimeParseException e) {
+      return null;
     }
   }
 

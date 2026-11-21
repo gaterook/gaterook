@@ -10,10 +10,11 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The rules for one identity provider's ID tokens (docs/teams.md §3). A release pins GateRook's client id at Google and
- * at Microsoft; only a test or development build adds a {@link Fixed} provider, for a local fake.
+ * at Microsoft, and the thumbprints of the Team Service's email-identity keys ({@link Email}); only a test or
+ * development build adds a {@link Fixed} provider, for a local fake.
  */
 public sealed interface IdentityProvider permits IdentityProvider.Google, IdentityProvider.Entra,
-    IdentityProvider.Fixed {
+    IdentityProvider.Fixed, IdentityProvider.Email {
 
   /** {@code google}, {@code entra}, or the fixed provider's id. */
   String id();
@@ -21,7 +22,7 @@ public sealed interface IdentityProvider permits IdentityProvider.Google, Identi
   /** Whether this provider issued a token with {@code iss}. */
   boolean issues(String iss, ObjectNode claims);
 
-  /** Where this provider publishes the keys for {@code iss}. */
+  /** Where this provider publishes the keys for {@code iss}; {@code null} for a provider whose keys a build pins. */
   URI keySet(String iss, ObjectNode claims);
 
   /** Applies the provider's audience and identity rules to verified claims. */
@@ -118,6 +119,46 @@ public sealed interface IdentityProvider permits IdentityProvider.Google, Identi
       boolean verified = email != null && (edov == null || Claims.isTrue(edov));
       return new VerifiedIdentity(id(), "entra:" + tid + ":" + oid, tid, email, verified, upn, Claims.name(claims),
           guest, Claims.issuedAt(claims));
+    }
+  }
+
+  /**
+   * Addresses an emailed code vouches for (docs/teams.md §3): the Team Service mails a code to an address at a public
+   * mail domain no other sign-in vouches for, and when the code comes back from the computer that asked for it, signs
+   * an email identity ({@link EmailIdentity}) with its email-identity key. Its keys are the verifier's pins, never a
+   * key set: {@link #keySet} names none, and {@link #verifySignature} takes the key from {@code keys}. Such a person
+   * has no organization and is external everywhere; the account key is derived from the address.
+   *
+   * @param issuer   the issuer the Team Service signs as
+   * @param audience the audience it signs for
+   * @param keys     the email-identity keys this verifier pins
+   */
+  record Email(String issuer, String audience, EmailIdentity.Keys keys) implements IdentityProvider {
+
+    @Override
+    public String id() {
+      return EmailIdentity.PROVIDER;
+    }
+
+    @Override
+    public boolean issues(String iss, ObjectNode claims) {
+      return issuer.equals(iss);
+    }
+
+    /** None: an email identity's key is pinned, never fetched. */
+    @Override
+    public URI keySet(String iss, ObjectNode claims) {
+      return null;
+    }
+
+    /** Verifies an email identity's signature with a pinned key ({@link EmailIdentity}). */
+    public void verifySignature(IdTokens.Parsed token) {
+      EmailIdentity.verifySignature(token, keys);
+    }
+
+    @Override
+    public VerifiedIdentity identity(ObjectNode claims) {
+      return EmailIdentity.identity(claims, issuer, audience);
     }
   }
 

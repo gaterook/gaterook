@@ -182,6 +182,12 @@ public class Proxies {
     }
     String key = orgs.memberKey(org, member);
     OrgState.Member m = s.members().get(key);
+    if (m != null && com.gaterook.teams.protocol.EmailIdentity.PROVIDER.equals(m.account().provider())) {
+      // A host holds credentials admins give and serves clients: never somebody only GateRook's emailed code vouches
+      // for (the owner's decision of 2026-11-21).
+      throw ProblemException.conflict("Not as a host", m.address() + " signs in with a code GateRook emails, so "
+          + "can't be a host or a relay.");
+    }
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
     Instant ends = until == null ? now.plus(ROLE_LASTS) : until.truncatedTo(ChronoUnit.SECONDS);
     if (!ends.isAfter(now) || ends.isAfter(now.plus(ROLE_LASTS))) {
@@ -285,6 +291,11 @@ public class Proxies {
    * @throws ProblemException 409 when another designation waits now
    */
   public Role accept(String org, String designation) {
+    if (accounts.current().filter(a -> com.gaterook.teams.protocol.EmailIdentity.PROVIDER.equals(a.provider()))
+        .isPresent()) {
+      throw ProblemException.conflict("Not as a host", "An account that signs in with a code GateRook emails can't "
+          + "be a host or a relay. Ask the admin to choose someone else.");
+    }
     Designation waiting = designation(org);
     if (designation == null || !designation.equals(waiting.hash())) {
       throw ProblemException.conflict("Changed meanwhile", "The request to be a host changed while you were "

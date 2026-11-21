@@ -16,12 +16,21 @@ export const SIGN_IN_REFRESH_MS = 5_000;
 const PROVIDER_NAMES: Readonly<Record<string, string>> = {
   google: 'Google',
   entra: 'Microsoft',
+  email: 'email',
   test: 'the test provider',
 };
 
-/** An identity provider's name as buttons and labels write it. */
+/** An identity provider's name as buttons and labels write it ("Continue with email" for an emailed code). */
 export function providerName(provider: string | null | undefined): string {
   return provider ? (PROVIDER_NAMES[provider] ?? provider) : 'your identity provider';
+}
+
+/**
+ * Whether only a code GateRook emailed vouches for an account's address (the owner's decisions of 2026-11-21): such a
+ * person is external in every company, and wherever they are shown, "Email code" says who vouched.
+ */
+export function emailCode(provider: string | null | undefined): boolean {
+  return provider === 'email';
 }
 
 /**
@@ -39,6 +48,16 @@ export class TeamsStore {
 
   readonly status = signal<TeamsStatus | null>(null);
   readonly signIn = signal<TeamSignIn | null>(null);
+  /** The sign-in under way in the browser (Google, Microsoft), which the page waits for. */
+  readonly browserSignIn = computed(() => {
+    const s = this.signIn();
+    return s && !emailCode(s.provider) ? s : null;
+  });
+  /** The sign-in by emailed code under way: its code is typed in the page, never in the browser. */
+  readonly emailSignIn = computed(() => {
+    const s = this.signIn();
+    return s && emailCode(s.provider) ? s : null;
+  });
   readonly error = signal<string | null>(null);
   /**
    * A confirmation under way in the browser: the signed-in person confirms who they are for one action (accepting a
@@ -248,6 +267,44 @@ export class TeamsStore {
     }
   }
 
+  /**
+   * Starts a sign-in by emailed code for `address`: GateRook's team service mails a code there, and the page asks for
+   * it. Rejects with the reason the person reads when no code was sent.
+   */
+  async startEmail(address: string, account: 'same' | 'new' = 'new'): Promise<TeamSignIn> {
+    this.error.set(null);
+    const s = await this.api.startSignIn('email', account, address);
+    this.signIn.set(s);
+    return s;
+  }
+
+  /**
+   * Sends the code the person typed for the sign-in by emailed code under way. A wrong code leaves it waiting with the
+   * tries left in its message; a sign-in it finishes reads who is signed in, as one in the browser does.
+   */
+  async submitCode(code: string): Promise<TeamSignIn | null> {
+    const s = this.emailSignIn();
+    if (!s) return null;
+    const answer = await this.api.submitCode(s.id, code);
+    if (this.signIn()?.id !== s.id) return answer;
+    if (answer.state === 'code-sent' || answer.state === 'expired') {
+      this.signIn.set(answer);
+      return answer;
+    }
+    this.signIn.set(answer);
+    await this.follow(s.id);
+    return answer;
+  }
+
+  /** Asks for another code for the sign-in by emailed code under way; the earlier one stops working. */
+  async resendCode(): Promise<TeamSignIn | null> {
+    const s = this.emailSignIn();
+    if (!s) return null;
+    const answer = await this.api.resendCode(s.id);
+    if (this.signIn()?.id === s.id) this.signIn.set(answer);
+    return answer;
+  }
+
   /** Opens the page of the sign-in in progress again (the person closed the tab). */
   async reopen(): Promise<void> {
     const s = this.signIn();
@@ -262,7 +319,7 @@ export class TeamsStore {
   async cancel(): Promise<void> {
     const s = this.signIn();
     this.signIn.set(null);
-    if (s && s.state === 'waiting') {
+    if (s && (s.state === 'waiting' || s.state === 'code-sent' || s.state === 'expired')) {
       try {
         await this.api.cancelSignIn(s.id);
       } catch {
@@ -342,6 +399,11 @@ export class TeamsStore {
       const s = await this.api.signIn(id);
       if (this.signIn()?.id !== id) return;
       if (s.state === 'waiting') return;
+      // An emailed code still awaited, or one that ran out, keeps its sign-in open for the next code.
+      if (s.state === 'code-sent' || (emailCode(s.provider) && s.state === 'expired')) {
+        this.signIn.set(s);
+        return;
+      }
       this.signIn.set(null);
       if (s.state === 'failed') this.error.set(s.message ?? 'The sign-in failed.');
       else if (s.state === 'expired') this.error.set('The sign-in took too long. Start it again.');

@@ -161,6 +161,15 @@ public class InviteRoles {
         done.add(p.invite());
         continue;
       }
+      if (com.gaterook.teams.protocol.EmailIdentity.PROVIDER.equals(m.account().provider())
+          && ("host".equals(p.role()) || s.company())) {
+        // Somebody only GateRook's emailed code vouches for is never a host, nor a company's admin: the role an
+        // invitation named before that rule is given up, and they stay a client.
+        log.info("{} joined {} with an emailed code; the {} role their invitation named isn't given", p.address(),
+            org, p.role());
+        done.add(p.invite());
+        continue;
+      }
       try {
         String member = Organizations.memberId(key);
         if ("admin".equals(p.role())) {

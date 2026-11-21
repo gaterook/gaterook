@@ -16,19 +16,28 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Team features (docs/teams.md §3, §13): the signed-in account, signing in with Google or Microsoft in the
- * person's browser, signing out, and the account's devices. Companies, groups and their teams are in
- * {@link OrganizationsController}. The renderer starts a sign-in and names it by its
- * id; Electron main asks {@code /internal/team-sign-ins/{id}/authorization} for the page and opens it.
+ * person's browser or with a code GateRook emails to a personal address, signing out, and the account's devices.
+ * Companies, groups and their teams are in {@link OrganizationsController}. The renderer starts a sign-in and names
+ * it by its id; Electron main asks {@code /internal/team-sign-ins/{id}/authorization} for the page and opens it. A
+ * sign-in by emailed code has no page: the person types the code here, and it goes to the Team Service once.
  */
 @RestController
 @RegisterReflectionForBinding({Teams.Status.class, Teams.Account.class, Teams.ThisDevice.class, Teams.SignIn.class,
-    Teams.Device.class, Teams.AdminOf.class, Teams.Removed.class, TeamInbox.Inbox.class, TeamInbox.ProxyAsk.class,
+    Teams.Device.class, Teams.AdminOf.class, Teams.Removed.class, TeamInbox.Inbox.class, TeamInbox.Accepted.class,
+    TeamInbox.ProxyAsk.class,
     com.gaterook.core.teams.ReceivedShares.Offer.class,
-    TeamsController.StartSignIn.class, TeamsController.SignOut.class, TeamsController.AuthorizationPage.class})
+    TeamsController.StartSignIn.class, TeamsController.SignOut.class, TeamsController.AuthorizationPage.class,
+    TeamsController.Code.class})
 class TeamsController {
 
-  /** {@code account}: {@code same} keeps this computer's key for the account it serves, {@code new} makes one. */
-  record StartSignIn(String provider, String account) {}
+  /**
+   * {@code account}: {@code same} keeps this computer's key for the account it serves, {@code new} makes one;
+   * {@code address}: where an emailed code goes ({@code provider} {@code email}).
+   */
+  record StartSignIn(String provider, String account, String address) {}
+
+  /** The code the person typed, as they typed it. */
+  record Code(String code) {}
 
   record SignOut(Boolean removeDevice) {}
 
@@ -56,8 +65,23 @@ class TeamsController {
   @PostMapping("/api/teams/sign-ins")
   ResponseEntity<Teams.SignIn> startSignIn(@RequestBody StartSignIn request) {
     boolean same = request != null && "same".equals(request.account());
+    if (request != null && "email".equals(request.provider())) {
+      return ResponseEntity.status(HttpStatus.CREATED).body(teams.startEmailSignIn(request.address(), same));
+    }
     return ResponseEntity.status(HttpStatus.CREATED).body(teams.startSignIn(request == null ? null
         : request.provider(), same));
+  }
+
+  /** The emailed code of sign-in {@code id}, as the person typed it: sent to the Team Service once, kept nowhere. */
+  @PostMapping("/api/teams/sign-ins/{id}/code")
+  Teams.SignIn code(@PathVariable String id, @RequestBody Code request) {
+    return teams.submitCode(id, request == null ? null : request.code());
+  }
+
+  /** Another emailed code for sign-in {@code id}; the earlier one stops working. */
+  @PostMapping("/api/teams/sign-ins/{id}/resend")
+  Teams.SignIn resend(@PathVariable String id) {
+    return teams.resendCode(id);
   }
 
   /**

@@ -363,6 +363,11 @@ public final class OrgState {
    * has no sources.
    */
   public boolean own(String provider, String organization, String address) {
+    // Whom only GateRook's emailed code vouches for is external in every company (the owner's decision of 2026-11-21),
+    // whatever the company's domains: their address is at a public mail domain, which no company trusts.
+    if (EmailIdentity.PROVIDER.equals(provider)) {
+      return false;
+    }
     return byOrganization(provider, organization) || byAddress(address);
   }
 

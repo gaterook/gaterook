@@ -257,6 +257,10 @@ export type TeamAction =
         readonly role?: 'host' | 'admin' } }
   | { readonly kind: 'org-admit'; readonly org: string;
       readonly change: { readonly what: 'device'; readonly member: string; readonly device: string } }
+  // An invitation that somebody whose address only an emailed code vouches for accepted, by its id: an admin lets
+  // them in by hand.
+  | { readonly kind: 'org-admit'; readonly org: string; readonly request: string;
+      readonly change: { readonly what: 'accepted' } }
   | { readonly kind: 'org-host'; readonly org: string;
       readonly change: { readonly member: string; readonly roles: readonly ('relay' | 'serve')[];
         readonly team?: string; readonly device?: string; readonly until?: string } }

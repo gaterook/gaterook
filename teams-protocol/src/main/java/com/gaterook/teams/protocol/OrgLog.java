@@ -1065,7 +1065,8 @@ public final class OrgLog {
         // of a trusted domain by their address alone may still say external, as version 1 required: they are the
         // company's own all the same.
         boolean byOrganization = before.byOrganization(account.provider(), organization);
-        boolean byAddress = before.byAddress(address);
+        // An account of an emailed code is external whatever the company's domains (OrgState#own).
+        boolean byAddress = !EmailIdentity.PROVIDER.equals(account.provider()) && before.byAddress(address);
         if (byOrganization) {
           require(!external, "A member is external exactly when their certificate isn't of the company's own "
               + "domains or tenants");

@@ -453,6 +453,12 @@ export function teamAction(raw: unknown): TeamAction | null {
       const org = orgId(r['org']);
       const c = record(r['change']);
       if (!org || !c) return null;
+      if (c['what'] === 'accepted') {
+        // An invitation that somebody whose address only an emailed code vouches for accepted, named by its
+        // operation's digest: an admin lets them in by hand. The core lets nobody else in by that id.
+        const request = digestId(r['request']);
+        return request ? { kind: 'org-admit', org, request, change: { what: 'accepted' } } : null;
+      }
       if (c['what'] === 'device') {
         // Another computer of a member in the place of the one the organization's history names for them.
         const member = digestId(c['member']);

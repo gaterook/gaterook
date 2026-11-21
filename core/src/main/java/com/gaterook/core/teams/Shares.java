@@ -316,6 +316,18 @@ public class Shares {
         .sorted(java.util.Map.Entry.comparingByKey()).map(e -> new Invitee(e.getKey(), e.getValue())).toList();
   }
 
+  /**
+   * Whether only GateRook's emailed code can vouch for {@code address}: an address at a public mail domain that no
+   * identity provider vouches for, whose account is always an emailed code's.
+   */
+  static boolean byEmailCode(String address) {
+    try {
+      return com.gaterook.teams.protocol.EmailIdentity.offeredFor(Addresses.normalize(address));
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
   private static ProblemException invalidRoster(String message) {
     return ProblemException.unprocessable("Review share participants", message, "/participants");
   }
@@ -364,6 +376,16 @@ public class Shares {
     if (copy && prod) {
       throw ProblemException.unprocessable("Remote access in production", "Production endpoints are shared by "
           + "remote access only: a copy would put production credentials on a teammate's computer.", "/mode");
+    }
+    List<String> byCode = copy && invitees != null ? invitees.stream().map(Invitee::address)
+        .filter(Shares::byEmailCode).distinct().toList() : List.of();
+    if (!byCode.isEmpty()) {
+      // A copy puts credentials on the recipient's computer: never on one whose account only GateRook's emailed code
+      // vouches for (the owner's decision of 2026-11-21), whatever their role. Remote access keeps them here.
+      throw ProblemException.unprocessable("No copy for them", String.join(", ", byCode.subList(0,
+          Math.min(3, byCode.size()))) + (byCode.size() > 3 ? " and others" : "") + (byCode.size() == 1 ? " signs"
+          : " sign") + " in with a code GateRook emails, so a copy of credentials never goes to their computer. "
+          + "Share it with them by remote access.", "/mode");
     }
     boolean delegated = plan != null && plan.parentGrant() != null;
     boolean byAdmin = !delegated && mayOffer(org, team == null || team.isBlank() ? null : team, copy);
@@ -612,6 +634,12 @@ public class Shares {
   private Share replaceAssignment(TeamShareEntity s, Statements.Statement current, Distribution amended, String promoted) {
     OrgState state = trusted(s.orgId());
     String creator = state.members().get(accounts.current().orElseThrow().accountKey()).address();
+    String byCode = amended.emailCodeHost(state, creator);
+    if (byCode != null) {
+      // Whatever changed, a host other than the source gets a sealed copy: never somebody only GateRook's emailed code
+      // vouches for (the owner's decision of 2026-11-21).
+      throw invalidRoster(byCode + " signs in with a code GateRook emails, so can't be a host. Keep them a client.");
+    }
     boolean copy = otherHosts(amended, creator);
     if (copy && ("prod".equals(s.env()) || !"host".equals(amended.approvals()))) {
       throw invalidRoster("This endpoint's settings require it to run on the original host");
@@ -998,6 +1026,12 @@ public class Shares {
           + "Look at it again, then approve.");
     }
     Verified v = shown;
+    if ("copy".equals(s.mode()) && com.gaterook.teams.protocol.EmailIdentity.PROVIDER.equals(v.identity().provider())) {
+      // A copy puts credentials on the recipient's computer: never for somebody only GateRook's emailed code vouches
+      // for (the owner's decision of 2026-11-21). Remote access keeps the credentials here.
+      throw ProblemException.conflict("No copy for them", v.address() + " signs in with a code GateRook emails, so "
+          + "a copy of credentials never goes to their computer. Share it with them by remote access.");
+    }
     // Who is in the organization is what its history says (docs/teams.md §11): somebody who isn't a member yet is
     // admitted now, by an operation this computer may sign, or the approval waits for an admin.
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);

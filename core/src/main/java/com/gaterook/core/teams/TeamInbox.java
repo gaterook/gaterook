@@ -32,6 +32,14 @@ import org.springframework.stereotype.Service;
 @Service
 public class TeamInbox {
 
+  /**
+   * An invitation to an organization the person administers, accepted by somebody whose address only an emailed code
+   * vouches for, which waits for an admin to let them in (the owner's decision of 2026-11-21): the person as the
+   * certificate of the computer they accepted from says. {@code problem}: why they can't be let in; the invitation
+   * can then only be withdrawn.
+   */
+  public record Accepted(String id, String org, String orgName, String email, Instant at, String problem) {}
+
   /** An admin's request that this computer host (or relay) for an organization or one of its teams. */
   public record ProxyAsk(String org, String orgName, List<String> roles, String admin, Instant until, String team,
       String teamName) {}
@@ -53,12 +61,14 @@ public class TeamInbox {
    * @param complete {@code false} when a part couldn't be read (the Team Service didn't answer): more may wait
    */
   public record Inbox(List<Shares.Request> requests, List<Shares.WindowRequest> windows,
-      List<ReceivedShares.Offer> offers, List<Organizations.Invitation> invitations, List<ProxyAsk> proxies, List<Proposed> proposals, List<ShareRoleRequests.Request> roleRequests, int count, boolean complete) {}
+      List<ReceivedShares.Offer> offers, List<Organizations.Invitation> invitations, List<Accepted> accepted,
+      List<ProxyAsk> proxies, List<Proposed> proposals, List<ShareRoleRequests.Request> roleRequests, int count,
+      boolean complete) {}
 
   private static final Logger log = LoggerFactory.getLogger(TeamInbox.class);
   private static final Duration KEPT = Duration.ofSeconds(15);
   private static final Inbox EMPTY = new Inbox(List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
-      List.of(), 0, true);
+      List.of(), List.of(), 0, true);
 
   private record Kept(String device, Instant at, Inbox inbox) {}
 
@@ -159,7 +169,8 @@ public class TeamInbox {
     // The reading this request waited for took too long or failed: what was read last, marked as possibly incomplete.
     Kept k = kept;
     Inbox last = k != null && k.device().equals(device) ? k.inbox() : EMPTY;
-    return new Inbox(last.requests(), last.windows(), last.offers(), last.invitations(), last.proxies(), last.proposals(), last.roleRequests(), last.count(), false);
+    return new Inbox(last.requests(), last.windows(), last.offers(), last.invitations(), last.accepted(),
+        last.proxies(), last.proposals(), last.roleRequests(), last.count(), false);
   }
 
   @EventListener
@@ -199,6 +210,7 @@ public class TeamInbox {
     List<Shares.WindowRequest> windows = List.of();
     List<Organizations.Invitation> invitations = List.of();
     List<ReceivedShares.Offer> offers = List.of();
+    List<Accepted> accepted = new ArrayList<>();
     List<ProxyAsk> asks = new ArrayList<>();
     List<Proposed> proposed = new ArrayList<>();
     List<ShareRoleRequests.Request> promotions = new ArrayList<>();
@@ -249,6 +261,14 @@ public class TeamInbox {
             complete = false;
           }
         }
+        if (o.role().equals("admin")) {
+          try {
+            orgs.waitingForAdmin(o.id()).forEach(w -> accepted.add(new Accepted(w.id(), o.id(), o.name(),
+                w.person().email(), w.acceptedAt(), w.problem())));
+          } catch (ProblemException e) {
+            complete = false;
+          }
+        }
         // A company deletion can require the creator even when only one admin signature is normally needed.
         if (o.key() != null && o.key().problem() == null && o.key().signsHere() && (o.key().threshold() > 1 || o.key().creatorSignsHere())) {
           try {
@@ -278,9 +298,10 @@ public class TeamInbox {
       complete = false;
     }
     int count = (int) requests.stream().filter(r -> r.problem() == null).count() + windows.size()
-        + (int) offers.stream().filter(o -> o.problem() == null).count() + invitations.size() + asks.size()
-        + proposed.size() + promotions.size();
+        + (int) offers.stream().filter(o -> o.problem() == null).count() + invitations.size()
+        + (int) accepted.stream().filter(a -> a.problem() == null).count() + asks.size() + proposed.size()
+        + promotions.size();
     return new Inbox(List.copyOf(requests), List.copyOf(windows), List.copyOf(offers), List.copyOf(invitations),
-        List.copyOf(asks), List.copyOf(proposed), List.copyOf(promotions), count, complete);
+        List.copyOf(accepted), List.copyOf(asks), List.copyOf(proposed), List.copyOf(promotions), count, complete);
   }
 }

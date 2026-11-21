@@ -139,6 +139,16 @@ public final class TeamServiceWords {
           + "Account and devices from the account menu on a signed-in computer. Remove one, then sign in again.")),
       Map.entry("too-many-invitees", new Words("Too many people at once", "That's more people than one account may "
           + "invite in a day. Invite fewer at a time.")),
+      // Sign-in by emailed code.
+      Map.entry("email-code-not-offered", new Words("Use your work account", "GateRook emails codes only to "
+          + "personal addresses at public mail services such as Outlook, Yahoo or iCloud. Sign in with Google or "
+          + "Microsoft for this address.")),
+      Map.entry("wrong-code", new Words("Wrong code", "That isn't the code GateRook emailed. Check it and try "
+          + "again.")),
+      Map.entry("code-expired", new Words("Code expired", "The code ran out, was used or was replaced by a newer one. "
+          + "Ask for a new code.")),
+      Map.entry("email-code-account", new Words("Not for an emailed code", "Somebody who signs in with a code GateRook "
+          + "emails can't administer a company, host, relay or receive a copy of credentials.")),
       Map.entry("host-required", new Words("Only a host", "Clients use what admins and hosts share: only a host "
           + "shares an endpoint with a team they're in, or receives a copy. An admin can make you a host on the "
           + "organization's Team page.")),
