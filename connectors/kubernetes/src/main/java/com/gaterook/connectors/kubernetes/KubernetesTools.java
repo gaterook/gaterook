@@ -12,14 +12,16 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * The tools of Kubernetes (report 08 §3, kit endpoint-detail): two reads and four changes. Only {@code k8s_get}
- * publishes an outputSchema: the logs are text and the changes may answer with an approval handle. Every change is
- * marked destructive, as a restart is: each one replaces or stops pods, or removes what pods use.
+ * The tools of Kubernetes (report 08 §3, kit endpoint-detail): four reads and four changes. The reads but
+ * {@code k8s_logs} publish an outputSchema: the logs are text and the changes may answer with an approval handle. Every
+ * change is marked destructive, as a restart is: each one replaces or stops pods, or removes what pods use.
  */
 final class KubernetesTools {
 
   static final String GET = "k8s_get";
   static final String LOGS = "k8s_logs";
+  static final String TOP = "k8s_top";
+  static final String HISTORY = "k8s_rollout_history";
   static final String RESTART = "k8s_rollout_restart";
   static final String SCALE = "k8s_scale";
   static final String APPLY = "k8s_apply";
@@ -52,6 +54,30 @@ final class KubernetesTools {
             .nature(Nature.READ)
             .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY)
             .resultShape(ResultShape.TEXT)
+            .build(),
+        ToolDefinition.builder(TOP)
+            .title("Show resource usage")
+            .description("CPU in millicores and memory in bytes that pods or nodes use now, like kubectl top, with the "
+                + "pods' requests and limits and the nodes' allocatable resources. Needs metrics-server in the "
+                + "cluster.")
+            .inputSchema(schemas.load("k8s_top.input"))
+            .outputSchema(schemas.load("k8s_top.output"))
+            .annotations(Annotations.read())
+            .nature(Nature.READ)
+            .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY)
+            .resultShape(ResultShape.JSON)
+            .build(),
+        ToolDefinition.builder(HISTORY)
+            .title("Show rollout history")
+            .description("The revisions of a deployment, statefulset or daemonset like kubectl rollout history: number, "
+                + "age, change cause, images and which one is current. With revision, that revision's pod template; "
+                + "environment values are masked.")
+            .inputSchema(schemas.load("k8s_rollout_history.input"))
+            .outputSchema(schemas.load("k8s_rollout_history.output"))
+            .annotations(Annotations.read())
+            .nature(Nature.READ)
+            .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY)
+            .resultShape(ResultShape.JSON)
             .build(),
         ToolDefinition.builder(RESTART)
             .title("Restart a rollout")

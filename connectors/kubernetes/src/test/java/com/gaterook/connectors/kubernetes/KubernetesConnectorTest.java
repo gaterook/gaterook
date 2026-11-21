@@ -57,21 +57,32 @@ class KubernetesConnectorTest {
   void publishesTheToolsOfTheKit() {
     List<ToolDefinition> tools = connector.manifest().tools();
 
-    assertThat(tools).extracting(ToolDefinition::name)
-        .containsExactly("k8s_get", "k8s_logs", "k8s_rollout_restart", "k8s_scale", "k8s_apply", "k8s_delete");
+    assertThat(tools).extracting(ToolDefinition::name).containsExactly("k8s_get", "k8s_logs", "k8s_top",
+        "k8s_rollout_history", "k8s_rollout_restart", "k8s_scale", "k8s_apply", "k8s_delete");
     assertTool(tools.get(0), "k8s_get", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
     assertTool(tools.get(1), "k8s_logs", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, false);
-    assertTool(tools.get(2), "k8s_rollout_restart", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
-    assertTool(tools.get(3), "k8s_scale", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
-    assertTool(tools.get(4), "k8s_apply", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
-    assertTool(tools.get(5), "k8s_delete", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(2), "k8s_top", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
+    assertTool(tools.get(3), "k8s_rollout_history", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
+    assertTool(tools.get(4), "k8s_rollout_restart", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(5), "k8s_scale", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(6), "k8s_apply", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(7), "k8s_delete", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
     assertThat(tools.get(0).outputSchema().at("/properties/cursor/type").toString()).contains("null");
+    assertThat(tools.get(2).outputSchema().at("/properties/rows/items/required").toString())
+        .isEqualTo("[\"name\",\"cpuMillicores\",\"memoryBytes\"]");
+    assertThat(tools.get(3).outputSchema().at("/properties/template/type").toString()).contains("null");
     // Every change replaces or stops pods, or removes what they use: destructive, as a restart is.
     assertThat(tools).filteredOn(ToolDefinition::mutating)
         .allSatisfy(t -> assertThat(t.annotations().destructiveHint()).as(t.name()).isTrue());
-    assertThat(tools.get(3).annotations().idempotentHint()).as("the same count again changes nothing").isTrue();
-    assertThat(tools.get(5).inputSchema().at("/properties/propagationPolicy/enum").toString())
+    assertThat(tools.get(5).annotations().idempotentHint()).as("the same count again changes nothing").isTrue();
+    assertThat(tools.get(7).inputSchema().at("/properties/propagationPolicy/enum").toString())
         .isEqualTo("[\"Background\",\"Foreground\",\"Orphan\"]");
+    assertThat(tools).allSatisfy(t -> {
+      assertThat(t.name()).matches("^k8s_[a-z0-9_]{1,60}$");
+      assertThat(t.title()).isNotEqualTo(t.name());
+      assertThat(t.inputSchema().path("additionalProperties").asBoolean(true)).as(t.name()).isFalse();
+      assertThat(t.inputSchema().at("/properties/connection").toString()).isEqualTo("{\"type\":\"string\"}");
+    });
   }
 
   /**

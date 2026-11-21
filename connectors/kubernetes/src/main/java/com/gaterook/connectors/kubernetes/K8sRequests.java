@@ -62,7 +62,7 @@ final class K8sRequests {
   sealed interface Plan permits Read, Change {}
 
   /** A call that only reads: it runs at once, or after approval when the endpoint sends reads through one. */
-  sealed interface Read extends Plan permits Get, Logs {}
+  sealed interface Read extends Plan permits Get, Logs, Top, History {}
 
   /** A call that changes the cluster: it runs only after a person approved its exact action. */
   sealed interface Change extends Plan permits Restart, Scale, Apply, Delete {}
@@ -78,6 +78,22 @@ final class K8sRequests {
   /** {@code owner} is set for {@code deployment/api}: one of its pods is picked, like kubectl does. */
   record Logs(String namespace, String pod, KindInfo owner, String ownerName, String container, int tailLines,
       Integer sinceSeconds, boolean previous, boolean timestamps, int maxBytes) implements Read {}
+
+  /**
+   * The usage of pods or nodes ({@code kind}: the core pods or nodes, whose policy rules apply).
+   *
+   * @param namespaces as for {@link Get}: one, every allowed one for {@code allNamespaces}, none for nodes
+   * @param containers one row per container of a pod
+   * @param sortBy {@code cpu}, {@code memory} or {@code null} (by namespace and name)
+   */
+  record Top(KindInfo kind, String name, List<String> namespaces, boolean allNamespaces, String labelSelector,
+      boolean containers, String sortBy, int limit) implements Read {}
+
+  /**
+   * @param revisions where the workload keeps its revisions: replicasets for a deployment, controllerrevisions else
+   * @param revision the one whose pod template is wanted, or {@code null} for the list
+   */
+  record History(KindInfo kind, String name, String namespace, KindInfo revisions, Long revision) implements Read {}
 
   record Restart(KindInfo kind, String name, String namespace) implements Change {}
 
@@ -113,6 +129,8 @@ final class K8sRequests {
     return switch (call.tool()) {
       case KubernetesTools.GET -> get(call, s, kinds, policy);
       case KubernetesTools.LOGS -> logs(call, s, kinds, policy);
+      case KubernetesTools.TOP -> top(call, s, policy);
+      case KubernetesTools.HISTORY -> history(call, s, kinds, policy);
       case KubernetesTools.RESTART -> restart(call, s, kinds, policy);
       case KubernetesTools.SCALE -> scale(call, s, kinds, policy);
       case KubernetesTools.APPLY -> apply(call, s, kinds, policy);
@@ -228,6 +246,101 @@ final class K8sRequests {
     return new Logs(ns, pod, owner, ownerName, container, tail, since == null || since.isNull() ? null
         : since.asInt(), bool(call, "previous", false), bool(call, "timestamps", false),
         call.integer("maxBytes", 262_144));
+  }
+
+  // ── k8s_top ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** The core pods or nodes, whatever the discovery says: their rules are the ones a usage read answers to. */
+  private static Top top(ToolCall call, K8sSettings s, K8sPolicy policy) throws Refusal {
+    String kindText = call.string("kind") == null ? "pods" : call.string("kind");
+    if (!kindText.equals("pods") && !kindText.equals("nodes")) {
+      throw bad("kind is pods or nodes.");
+    }
+    KindInfo kind = Kinds.builtIn().resolve(kindText).orElseThrow();
+    String name = call.string("name");
+    if (name != null && !K8sNames.object(name)) {
+      throw bad("name must be the name of one " + kind.singular() + ".");
+    }
+    boolean all = bool(call, "allNamespaces", false);
+    String ns = call.string("namespace");
+    if (all && name != null) {
+      throw bad("allNamespaces lists; leave it out to read one " + kind.singular() + " by name.");
+    }
+    if (all && ns != null) {
+      throw bad("Give namespace or allNamespaces, not both.");
+    }
+    String label = call.string("labelSelector");
+    if (!K8sNames.selector(label)) {
+      throw bad("labelSelector is one line of at most 1,024 characters.");
+    }
+    if (label != null && name != null) {
+      throw bad("Give name or labelSelector, not both.");
+    }
+    boolean containers = bool(call, "containers", false);
+    if (containers && !kind.namespaced()) {
+      throw bad("containers splits pods into their containers; leave it out for nodes.");
+    }
+    String sortBy = call.string("sortBy");
+    if (sortBy != null && !sortBy.equals("cpu") && !sortBy.equals("memory")) {
+      throw bad("sortBy is cpu or memory.");
+    }
+    int limit = call.integer("limit", 50);
+    if (limit < 1) {
+      throw bad("limit is at least 1.");
+    }
+    verb(K8sPolicy.TOP, policy);
+    allowed(kind, policy);
+    List<String> namespaces = namespaces(kind, ns, all, s, policy);
+    if (limit > policy.listMax()) {
+      throw new Refusal(new Problem(policy.rule("list-max"), "limit " + limit + " is above the "
+          + policy.env().id() + " policy's " + policy.listMax() + " objects per list.", "Ask for at most "
+          + policy.listMax() + "."));
+    }
+    return new Top(kind, name, namespaces, all, label, containers, sortBy, limit);
+  }
+
+  // ── k8s_rollout_history ─────────────────────────────────────────────────────────────────────────────────────
+
+  /** Reads the workload (get) and its revisions (list): both verbs, and the revisions' resource too. */
+  private static History history(ToolCall call, K8sSettings s, Kinds kinds, K8sPolicy policy) throws Refusal {
+    KindInfo kind = rolloutKind(call, kinds, policy, "k8s_rollout_history shows the revisions of");
+    String name = call.string("name");
+    if (!K8sNames.object(name)) {
+      throw bad("name must be the name of the " + kind.singular() + ".");
+    }
+    Long revision = revision(call, "revision");
+    verb(K8sPolicy.GET, policy);
+    verb(K8sPolicy.LIST, policy);
+    KindInfo revisions = revisionKind(kind, kinds);
+    allowed(revisions, policy);
+    String ns = namespaces(kind, call.string("namespace"), false, s, policy).get(0);
+    return new History(kind, name, ns, revisions, revision);
+  }
+
+  /** A deployment, statefulset or daemonset: the workloads that keep the revisions of their rollouts. */
+  private static KindInfo rolloutKind(ToolCall call, Kinds kinds, K8sPolicy policy, String what) throws Refusal {
+    KindInfo kind = kind(call.string("kind"), kinds, policy);
+    if (!kind.group().equals("apps") || !RESTARTABLE.contains(kind.kind())) {
+      throw bad(what + " a deployment, statefulset or daemonset.");
+    }
+    return kind;
+  }
+
+  /** Where a workload keeps its revisions: a deployment in ReplicaSets, the others in ControllerRevisions. */
+  static KindInfo revisionKind(KindInfo workload, Kinds kinds) {
+    String name = (workload.kind().equals("Deployment") ? "replicasets" : "controllerrevisions") + ".apps";
+    return kinds.resolve(name).or(() -> Kinds.builtIn().resolve(name)).orElseThrow();
+  }
+
+  private static Long revision(ToolCall call, String field) throws Refusal {
+    JsonNode n = call.arguments().get(field);
+    if (n == null || n.isNull()) {
+      return null;
+    }
+    if (!n.isIntegralNumber() || n.asLong() < 1) {
+      throw bad(field + " is a revision number: 1 or more.");
+    }
+    return n.asLong();
   }
 
   // ── k8s_rollout_restart ─────────────────────────────────────────────────────────────────────────────────────

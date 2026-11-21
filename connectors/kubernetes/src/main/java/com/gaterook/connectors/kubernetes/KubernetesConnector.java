@@ -21,11 +21,13 @@ import com.gaterook.connectors.kubernetes.K8sRequests.Apply;
 import com.gaterook.connectors.kubernetes.K8sRequests.Change;
 import com.gaterook.connectors.kubernetes.K8sRequests.Delete;
 import com.gaterook.connectors.kubernetes.K8sRequests.Get;
+import com.gaterook.connectors.kubernetes.K8sRequests.History;
 import com.gaterook.connectors.kubernetes.K8sRequests.Logs;
 import com.gaterook.connectors.kubernetes.K8sRequests.Plan;
 import com.gaterook.connectors.kubernetes.K8sRequests.Refusal;
 import com.gaterook.connectors.kubernetes.K8sRequests.Restart;
 import com.gaterook.connectors.kubernetes.K8sRequests.Scale;
+import com.gaterook.connectors.kubernetes.K8sRequests.Top;
 import com.gaterook.connectors.kubernetes.K8sSettings.Auth;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.SchemaResources;
@@ -38,9 +40,10 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The Kubernetes connector (report 08, ARCHITECTURE.md §3): {@code k8s_get} and {@code k8s_logs} read;
- * {@code k8s_rollout_restart}, {@code k8s_scale}, {@code k8s_apply} and {@code k8s_delete} change the cluster and
- * always wait for a person. There is no exec, attach, cp, port-forward or proxy: those requests can't be built.
+ * The Kubernetes connector (report 08, ARCHITECTURE.md §3): {@code k8s_get}, {@code k8s_logs}, {@code k8s_top} and
+ * {@code k8s_rollout_history} read; {@code k8s_rollout_restart}, {@code k8s_scale}, {@code k8s_apply} and
+ * {@code k8s_delete} change the cluster and always wait for a person. There is no exec, attach, cp, port-forward or
+ * proxy: those requests can't be built.
  *
  * <p>What makes it safe: the connection's own credentials only ({@code Config.empty()}, no kubeconfig of the
  * process, no environment); namespaces, resources and verbs checked by {@code classify} against the environment's
@@ -67,7 +70,8 @@ public final class KubernetesConnector implements Connector {
         .name("Kubernetes")
         .icon("ship-wheel")
         .group("Kubernetes")
-        .description("Read resources, events and pod logs. Restarts, scaling, apply and delete wait for approval.")
+        .description("Read resources, events, pod logs, resource usage and rollout history. Restarts, scaling, apply "
+            + "and delete wait for approval.")
         .configSchema(schemas.load("config"))
         .policySchema(schemas.load("policy"))
         .tools(KubernetesTools.definitions(schemas))
@@ -111,6 +115,13 @@ public final class KubernetesConnector implements Connector {
         yield Classification.read();
       }
       case Logs l -> Classification.read();
+      case Top t -> {
+        if (t.allNamespaces()) {
+          scopes.put(call.callId(), t.namespaces());
+        }
+        yield Classification.read();
+      }
+      case History h -> Classification.read();
       case Restart r -> Classification.mutation("Restarts " + r.kind().display(r.name()) + " in " + r.namespace(),
           facts(r.kind(), r.namespace(), r.name()));
       case Scale sc -> Classification.mutation("Scales " + sc.kind().display(sc.name()) + " in " + sc.namespace()
@@ -214,21 +225,19 @@ public final class KubernetesConnector implements Connector {
       }
     }
     if (plan instanceof Get g && g.allNamespaces()) {
-      List<String> allowed = scopes.take(call.callId());
-      if (allowed == null) {
-        // Refused, not guessed: any namespace listed instead, the connection's own included, may be one the policy
-        // closes.
-        throw ConnectorException.denied("GateRook no longer holds the namespaces this listing was allowed for, so "
-            + "nothing was listed. Call " + KubernetesTools.GET + " again.");
-      }
-      plan = new Get(g.kind(), g.name(), allowed, true, g.labelSelector(), g.fieldSelector(), g.limit(), g.cursor(),
-          g.wide(), g.events());
+      plan = new Get(g.kind(), g.name(), classified(call), true, g.labelSelector(), g.fieldSelector(), g.limit(),
+          g.cursor(), g.wide(), g.events());
+    } else if (plan instanceof Top t && t.allNamespaces()) {
+      plan = new Top(t.kind(), t.name(), classified(call), true, t.labelSelector(), t.containers(), t.sortBy(),
+          t.limit());
     }
     K8sClients.Client client = client(cfg, s, secrets, ctx);
     try {
       return switch (plan) {
         case Get g -> GetTool.run(g, client.api(), cfg, ctx);
         case Logs l -> LogsTool.run(l, client.api(), cfg, ctx);
+        case Top t -> TopTool.run(t, client.api(), cfg, ctx);
+        case History h -> HistoryTool.run(h, client.api(), cfg, ctx);
         case Restart r -> RestartTool.execute(r, client.api(), cfg, ctx);
         case Scale sc -> ScaleTool.execute(sc, client.api(), cfg, ctx);
         case Apply a -> ApplyTool.execute(a, client.api(), cfg, ctx);
@@ -241,6 +250,18 @@ public final class KubernetesConnector implements Connector {
 
   private static boolean samePayload(JsonNode expected, ExecContext ctx) {
     return ctx.approvedPayload().map(p -> p.equals(expected)).orElse(false);
+  }
+
+  /** The namespaces {@code classify} allowed for this listing across namespaces ({@link ClassifiedScopes}). */
+  private List<String> classified(ToolCall call) throws ConnectorException {
+    List<String> allowed = scopes.take(call.callId());
+    if (allowed == null) {
+      // Refused, not guessed: any namespace listed instead, the connection's own included, may be one the policy
+      // closes.
+      throw ConnectorException.denied("GateRook no longer holds the namespaces this listing was allowed for, so "
+          + "nothing was listed. Call " + call.tool() + " again.");
+    }
+    return allowed;
   }
 
   /**

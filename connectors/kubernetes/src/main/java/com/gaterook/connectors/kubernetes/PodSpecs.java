@@ -80,15 +80,26 @@ final class PodSpecs {
   static List<String> images(JsonNode object) {
     List<String> out = new ArrayList<>();
     for (JsonNode spec : of(object)) {
-      for (String list : new String[] {"initContainers", "containers"}) {
-        for (JsonNode c : spec.path(list)) {
-          String image = c.path("image").asString(null);
-          if (image != null) {
-            out.add(c.path("name").asString("?") + "=" + image);
-          }
+      images(spec, out);
+    }
+    return out;
+  }
+
+  /** Images of a pod template's containers ({@code container=image}): what a rollback changes. */
+  static List<String> templateImages(JsonNode template) {
+    List<String> out = new ArrayList<>();
+    images(template.path("spec"), out);
+    return out;
+  }
+
+  private static void images(JsonNode spec, List<String> out) {
+    for (String list : new String[] {"initContainers", "containers"}) {
+      for (JsonNode c : spec.path(list)) {
+        String image = c.path("image").asString(null);
+        if (image != null) {
+          out.add(c.path("name").asString("?") + "=" + image);
         }
       }
     }
-    return out;
   }
 }
