@@ -315,6 +315,151 @@ class MongoIT {
         e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
   }
 
+  // ── mongo_count, mongo_explain ────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void aCountCountsTheMatchingDocumentsOrEstimatesTheCollection() throws Exception {
+    ToolResult pending = run("mongo_count", "{\"collection\":\"orders\",\"filter\":\"{created_at: {$gte: "
+        + "ISODate('2026-01-01T00:00:00Z')}}\"}");
+    JsonNode s = pending.structuredContent();
+    assertThat(validate("mongo_count", s)).isEmpty();
+    assertThat(s.path("count").asLong()).isEqualTo(2);
+    assertThat(s.path("estimated").asBoolean()).isFalse();
+    assertThat(pending.content().getFirst().text()).startsWith("2 documents match in orders.orders on "
+        + "orders-mongo-gw_ro-dev · ");
+
+    ToolResult estimate = run("mongo_count", "{\"collection\":\"events\",\"estimate\":true}");
+    assertThat(validate("mongo_count", estimate.structuredContent())).isEmpty();
+    assertThat(estimate.structuredContent().path("count").asLong()).isEqualTo(3_000);
+    assertThat(estimate.structuredContent().path("estimated").asBoolean()).isTrue();
+    assertThat(estimate.content().getFirst().text()).startsWith("About 3,000 documents in orders.events on "
+        + "orders-mongo-gw_ro-dev (estimated from the collection's metadata)");
+
+    JsonNode missing = run("mongo_count", "{\"collection\":\"ordrs\"}").structuredContent();
+    assertThat(missing.path("count").asLong()).isZero();
+    assertThat(missing.path("warnings").get(0).asString()).isEqualTo("Collection orders.ordrs doesn't exist. Call "
+        + "describe_connection to list collections.");
+    assertThatThrownBy(() -> run("mongo_count", "{\"database\":\"inventory\",\"collection\":\"items\"}"))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.getMessage()).contains("not authorized"));
+  }
+
+  @Test
+  void theServersTimeLimitStopsACountAndAnExecutedExplanation() {
+    for (String[] c : List.of(new String[] {"mongo_count", "{\"collection\":\"events\",\"filter\":{\"pad\":"
+        + "{\"$exists\":true}}}"}, new String[] {"mongo_explain", "{\"collection\":\"events\",\"filter\":{\"pad\":"
+        + "{\"$exists\":true}},\"verbosity\":\"executionStats\"}"})) {
+      mongod.failNextWithTimeLimit(1);
+      try {
+        assertThatThrownBy(() -> run(c[0], c[1])).as(c[0]).isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.TIMEOUT);
+          assertThat(e.getMessage()).contains("ran longer than its time limit (maxTimeMS)");
+        });
+      } finally {
+        mongod.clearFailPoint();
+      }
+    }
+  }
+
+  @Test
+  void anExplanationShowsThePlanAndWithExecutionStatsWhatTheQueryExamined() throws Exception {
+    try (MongoClient root = mongod.root()) {
+      var cases = root.getDatabase("orders").getCollection("explain_cases");
+      cases.drop();
+      List<Document> docs = new ArrayList<>();
+      for (int i = 0; i < 50; i++) {
+        docs.add(new Document("_id", i).append("status", i % 2 == 0 ? "even" : "odd").append("n", i));
+      }
+      cases.insertMany(docs);
+      cases.createIndex(new Document("status", 1));
+    }
+    try {
+      ToolResult planned = run("mongo_explain", "{\"collection\":\"explain_cases\",\"filter\":{\"status\":\"even\"}}");
+      JsonNode p = planned.structuredContent();
+      assertThat(validate("mongo_explain", p)).isEmpty();
+      assertThat(p.path("operation").asString()).isEqualTo("find");
+      assertThat(p.path("verbosity").asString()).isEqualTo("queryPlanner");
+      assertThat(p.at("/summary/indexes").toString()).isEqualTo("[\"status_1\"]");
+      assertThat(p.at("/summary/collectionScan").asBoolean()).isFalse();
+      assertThat(p.at("/summary/winningPlan").toString()).contains("\"stage\":\"IXSCAN\"")
+          .contains("\"indexName\":\"status_1\"");
+      assertThat(p.at("/summary/nReturned").isMissingNode()).isTrue();
+      assertThat(p.path("explain").isObject()).isTrue();
+      assertThat(p.path("explain").has("queryPlanner")).isTrue();
+      // The servers' hosts aren't part of the answer.
+      assertThat(p.toString()).doesNotContain("serverInfo").doesNotContain("\"host\"");
+      assertThat(p.path("truncated").asBoolean()).isFalse();
+      assertThat(planned.content().getFirst().text()).startsWith("Explain of find orders.explain_cases on "
+          + "orders-mongo-gw_ro-dev (queryPlanner) · ").contains("IXSCAN status_1 · index status_1 · no collection "
+          + "scan");
+
+      // As mongo_find would run it: limit 10 asks for 11, to know whether more match.
+      JsonNode executed = run("mongo_explain", "{\"collection\":\"explain_cases\",\"filter\":{\"status\":\"even\"},"
+          + "\"limit\":10,\"verbosity\":\"executionStats\"}").structuredContent();
+      assertThat(validate("mongo_explain", executed)).isEmpty();
+      assertThat(executed.at("/summary/nReturned").asLong()).isEqualTo(11);
+      assertThat(executed.at("/summary/totalDocsExamined").asLong()).isEqualTo(11);
+      assertThat(executed.at("/summary/totalKeysExamined").asLong()).isBetween(11L, 12L);
+      assertThat(executed.at("/summary/executionTimeMillis").isIntegralNumber()).isTrue();
+
+      JsonNode scan = run("mongo_explain", "{\"collection\":\"explain_cases\",\"filter\":{\"n\":{\"$gt\":5}}}")
+          .structuredContent();
+      assertThat(scan.at("/summary/collectionScan").asBoolean()).isTrue();
+      assertThat(scan.path("warnings").toString()).contains("scans the whole collection (COLLSCAN)");
+
+      JsonNode pipeline = run("mongo_explain", "{\"collection\":\"explain_cases\",\"pipeline\":[{\"$match\":"
+          + "{\"status\":\"odd\"}},{\"$group\":{\"_id\":\"$status\",\"c\":{\"$sum\":1}}}],"
+          + "\"verbosity\":\"executionStats\"}").structuredContent();
+      assertThat(validate("mongo_explain", pipeline)).isEmpty();
+      assertThat(pipeline.path("operation").asString()).isEqualTo("aggregate");
+      assertThat(pipeline.at("/summary/indexes").toString()).contains("status_1");
+      assertThat(pipeline.at("/summary/winningPlan").isObject()).isTrue();
+      assertThat(pipeline.at("/summary/nReturned").isIntegralNumber()).isTrue();
+
+      JsonNode missing = run("mongo_explain", "{\"collection\":\"never_made\"}").structuredContent();
+      assertThat(missing.at("/summary/winningPlan/stage").asString()).isEqualTo("EOF");
+      assertThat(missing.path("warnings").toString()).contains("Collection orders.never_made doesn't exist");
+    } finally {
+      try (MongoClient root = mongod.root()) {
+        root.getDatabase("orders").getCollection("explain_cases").drop();
+      }
+    }
+  }
+
+  @Test
+  void anExplanationLargerThanTheResponseLimitKeepsItsSummary() throws Exception {
+    Limits small = Fixtures.Context.withRows(Fixtures.Context.limits(Env.DEV), 1_000, 4_096, Duration.ofSeconds(5));
+    ToolResult r = run(cfg("gw_ro", Env.DEV, null), "gw_ro", "mongo_explain", "{\"collection\":\"orders\","
+        + "\"filter\":{\"status\":\"pending\"}}", Fixtures.Context.with(Env.DEV, small));
+
+    JsonNode s = r.structuredContent();
+    assertThat(validate("mongo_explain", s)).isEmpty();
+    assertThat(r.truncated()).isTrue();
+    assertThat(s.path("truncatedReason").asString()).isEqualTo("size_limit");
+    assertThat(s.path("explain").isNull()).isTrue();
+    assertThat(s.at("/summary/collectionScan").asBoolean()).isTrue();
+    assertThat(s.path("warnings").toString()).contains("larger than the size limit, so it was left out");
+  }
+
+  @Test
+  void anExplanationGetsExactlyTheRefusalsOfTheReadTools() {
+    ConnectionConfig rw = cfg("gw_rw", Env.DEV, null);
+    for (String args : List.of("{\"collection\":\"orders\",\"pipeline\":[{\"$match\":{}},{\"$out\":\"stolen\"}],"
+        + "\"verbosity\":\"executionStats\"}", "{\"collection\":\"orders\",\"pipeline\":[{\"$lookup\":{\"from\":"
+        + "{\"db\":\"admin\",\"coll\":\"system.users\"},\"localField\":\"a\",\"foreignField\":\"b\",\"as\":\"u\"}}]}",
+        "{\"collection\":\"orders\",\"filter\":{\"$where\":\"sleep(3000) || true\"},\"verbosity\":\"executionStats\"}")) {
+      assertThat(CONNECTOR.classify(Fixtures.call("mongo_explain", args), rw, Fixtures.policy(Env.DEV)).kind())
+          .isEqualTo(Classification.Kind.DENY);
+      long t = System.nanoTime();
+      assertThatThrownBy(() -> CONNECTOR.execute(Fixtures.call("mongo_explain", args), rw, secrets("gw_rw"),
+          Fixtures.Context.of(Env.DEV))).as(args).isInstanceOfSatisfying(ConnectorException.class,
+          e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+      assertThat(Duration.ofNanos(System.nanoTime() - t)).isLessThan(Duration.ofSeconds(1));
+    }
+    try (MongoClient root = mongod.root()) {
+      assertThat(root.getDatabase("orders").listCollectionNames().into(new ArrayList<>())).doesNotContain("stolen");
+    }
+  }
+
   @Test
   void aServerConnectionRoutesSelectedDatabasesAndLimitsDescriptions() throws Exception {
     ConnectionConfig multi = Fixtures.config("selected-mongo", Env.DEV,
