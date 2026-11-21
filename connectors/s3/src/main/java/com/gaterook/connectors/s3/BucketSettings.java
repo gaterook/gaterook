@@ -225,6 +225,20 @@ final class BucketSettings {
     throw S3Api.error(a, r, c, false);
   }
 
+  /**
+   * The versioning status of {@code bucket} ({@code Enabled}, {@code Suspended} or {@code Unversioned}), or
+   * {@code null} when the provider doesn't implement it or the credentials may not read it.
+   */
+  String versioning(S3Api.Call c, String bucket) {
+    try {
+      ObjectNode n = section(c, bucket, Section.VERSIONING, SessionPolicies.bucketSettings(c.settings(), bucket,
+          List.of(Section.VERSIONING)));
+      return READ.equals(n.path("state").asString()) ? n.path("status").asString(null) : null;
+    } catch (ConnectorException e) {
+      return null;
+    }
+  }
+
   private static ObjectNode parse(S3Settings s, Section section, S3Api.Answer a, S3Request r)
       throws ConnectorException {
     if (a.truncated()) {

@@ -10,8 +10,9 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * The ten tools of the S3 connector (docs/s3.md). Listings, bucket settings, metadata, tags and bounded text reads
- * are Read only by default; a put, copy or delete is one request a person approves, exactly as it will be sent.
+ * The twelve tools of the S3 connector (docs/s3.md). Listings, bucket settings, metadata, tags and bounded text reads
+ * are Read only by default; a put, a tag change, a copy or a delete of one object or of several is one request a
+ * person approves, exactly as it will be sent.
  */
 final class S3Tools {
 
@@ -23,10 +24,12 @@ final class S3Tools {
   static final String GET_OBJECT_TAGS = "s3_get_object_tags";
   static final String READ_OBJECT = "s3_read_object";
   static final String PUT_OBJECT = "s3_put_object";
+  static final String PUT_OBJECT_TAGS = "s3_put_object_tags";
   static final String COPY_OBJECT = "s3_copy_object";
   static final String DELETE_OBJECT = "s3_delete_object";
+  static final String DELETE_OBJECTS = "s3_delete_objects";
 
-  static final Set<String> CHANGES = Set.of(PUT_OBJECT, COPY_OBJECT, DELETE_OBJECT);
+  static final Set<String> CHANGES = Set.of(PUT_OBJECT, PUT_OBJECT_TAGS, COPY_OBJECT, DELETE_OBJECT, DELETE_OBJECTS);
 
   private S3Tools() {}
 
@@ -58,11 +61,17 @@ final class S3Tools {
         // No outputSchema for the changes: the answer may be an approval handle (report 01).
         change(schemas, PUT_OBJECT, "Write a text object (needs approval)",
             "Creates or replaces one object with text content. You approve the exact request."),
+        change(schemas, PUT_OBJECT_TAGS, "Replace an object's tags (needs approval)",
+            "Replaces the whole tag set of one object, or of one version of it, with up to 10 tags; {} removes every "
+                + "tag. You approve the exact request."),
         change(schemas, COPY_OBJECT, "Copy an object (needs approval)",
             "Copies one object to a key of a bucket of this connection, replacing what is there. You approve the "
                 + "exact request."),
         change(schemas, DELETE_OBJECT, "Delete an object (needs approval)",
-            "Deletes one object, or one version of it. You approve the exact request."));
+            "Deletes one object, or one version of it. You approve the exact request."),
+        change(schemas, DELETE_OBJECTS, "Delete several objects (needs approval)",
+            "Deletes up to 100 objects of one bucket in one request and reports for each key whether it was deleted "
+                + "or failed. To delete one version, use s3_delete_object. You approve the exact request."));
   }
 
   /** {@code output}: the tool publishes {@code <name>.output.schema.json} as its outputSchema. */

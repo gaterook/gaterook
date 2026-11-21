@@ -6,14 +6,15 @@ import java.util.List;
 
 /**
  * The session policy each call on Amazon S3 assumes its role with ({@link S3Settings#generatedPolicy}): the actions of
- * its tool on the connection's buckets or on the one bucket it reads, or for an approved change the one action on
- * the one object. AWS enforces them whatever the role itself may do; without a role there is none
+ * its tool on the connection's buckets or on the one bucket it reads, or for an approved change its action on the
+ * objects it changes. AWS enforces them whatever the role itself may do; without a role there is none
  * ({@code null}). The action names are those of AWS's service authorization reference for S3.
  *
  * <p>Buckets encrypted with KMS need the key through S3: {@code kms:Decrypt} for reads and
  * {@code kms:GenerateDataKey} for writes are allowed only with {@code kms:ViaService} set to the region's S3. STS takes
- * 2,048 characters: a bucket list too long for that keeps the actions and drops the names, and a change on a key too
- * long for it allows its action on the bucket's objects.
+ * 2,048 characters: a bucket list too long for that keeps the actions and drops the names, a change on a key too long
+ * for it allows its action on the bucket's objects, and a delete of more keys than fit allows it on the keys' longest
+ * common prefix.
  */
 final class SessionPolicies {
 
@@ -84,6 +85,70 @@ final class SessionPolicies {
     List<String> actions = version ? List.of("s3:GetObjectTagging", "s3:GetObjectVersionTagging")
         : List.of("s3:GetObjectTagging");
     return AwsSessionPolicy.builder().allow(actions, List.of(object(s, bucket, "", false))).toJson();
+  }
+
+  /** {@code s3:PutObjectTagging} (for a version also {@code s3:PutObjectVersionTagging}) on the one object. */
+  static String putTags(S3Settings s, String bucket, String key, boolean version) {
+    if (!s.generatedPolicy()) {
+      return null;
+    }
+    List<String> actions = version ? List.of("s3:PutObjectTagging", "s3:PutObjectVersionTagging")
+        : List.of("s3:PutObjectTagging");
+    return change(s, (p, exact) -> p.allow(actions, List.of(object(s, bucket, key, exact))));
+  }
+
+  /**
+   * The session of an approved {@code s3_delete_objects}: the policy (or {@code null}) and, for the approval, the
+   * objects it allows {@code s3:DeleteObject} on.
+   */
+  record Batch(String policy, String limitedTo) {}
+
+  /**
+   * {@code s3:DeleteObject} on exactly the objects when their ARNs fit STS's 2,048 characters, else on the keys'
+   * longest common prefix, else on the bucket's objects. Computed without I/O, so the approval names it.
+   */
+  static Batch deleteMany(S3Settings s, String bucket, List<String> keys) {
+    if (!s.generatedPolicy()) {
+      return new Batch(null, null);
+    }
+    List<String> action = List.of("s3:DeleteObject");
+    List<String> exact = new ArrayList<>();
+    keys.forEach(k -> exact.add(object(s, bucket, k, true)));
+    try {
+      return new Batch(AwsSessionPolicy.builder().allow(action, exact).toJson(), keys.size() == 1
+          ? "the one object" : "exactly these " + keys.size() + " objects");
+    } catch (IllegalStateException tooLong) {
+      // Too many ARNs for STS: the common start of the keys, IAM's wildcards in it written as literals.
+    }
+    String prefix = commonPrefix(keys);
+    if (!prefix.isEmpty()) {
+      try {
+        return new Batch(AwsSessionPolicy.builder().allow(action, List.of(object(s, bucket, prefix, true) + "*"))
+            .toJson(), "the objects of " + bucket + " whose keys start with " + Names.shown(prefix) + " (the "
+            + keys.size() + " objects' ARNs don't fit STS's 2,048 characters)");
+      } catch (IllegalStateException tooLong) {
+        // Even the prefix is too long: the bucket's objects.
+      }
+    }
+    return new Batch(AwsSessionPolicy.builder().allow(action, List.of(object(s, bucket, "", false))).toJson(),
+        "every object of " + bucket + " (the keys share no prefix that fits STS's 2,048 characters)");
+  }
+
+  /** The longest start all {@code keys} share, by whole characters. */
+  static String commonPrefix(List<String> keys) {
+    String first = keys.getFirst();
+    int end = first.length();
+    for (String k : keys) {
+      int i = 0;
+      while (i < end && i < k.length() && k.charAt(i) == first.charAt(i)) {
+        i++;
+      }
+      end = i;
+    }
+    if (end > 0 && end < first.length() && Character.isHighSurrogate(first.charAt(end - 1))) {
+      end--;
+    }
+    return first.substring(0, end);
   }
 
   /** {@code s3:PutObject} on the one object. */
