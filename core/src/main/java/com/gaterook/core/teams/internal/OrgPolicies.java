@@ -407,13 +407,17 @@ public final class OrgPolicies {
     m.put(path, new Setting(path, kind, List.of(order)));
   }
 
-  /** GateRook's default policy, setting by setting; the Team Service's is the same. */
+  /**
+   * GateRook's default policy, setting by setting; the Team Service's is the same. People outside the organization
+   * may use shares of every environment, production included (the owner's decision of 2026-11-21): an admin who
+   * wants otherwise locks it in the policy.
+   */
   private static ObjectNode defaults() {
     ObjectNode p = TeamsJson.object();
     p.putObject("hosting").put("approval", "owner");
     ObjectNode sharing = p.putObject("sharing");
     sharing.put("enabled", true);
-    perEnv(sharing.putObject("external"), "allowed", "allowed", "not-allowed");
+    perEnv(sharing.putObject("external"), "allowed", "allowed", "allowed");
     ObjectNode modes = p.putObject("modes");
     perEnv(modes.putObject("remote"), "allowed", "allowed", "allowed");
     perEnv(modes.putObject("copy"), "allowed", "allowed", "not-allowed");

@@ -11,7 +11,7 @@ import { KIT_ICONS } from './icons.generated';
  * meaning is in the adjacent text.
  */
 export function provideKitIcons(): Provider {
-  // The GateRook Team pages' own icons, as the kit's Team, Overview and company cards use them.
+  // The Teamwork pages' own icons, as the kit's Team, Overview and company cards use them.
   return provideLucideIcons(...KIT_ICONS, LucideArrowDownLeft.icon, LucideHouse.icon, LucideLaptop.icon, LucideShare2.icon,
     LucideMail.icon, LucideSettings2.icon, LucideUserRoundCheck.icon, LucideUsersRound.icon);
 }

@@ -83,7 +83,7 @@ function org(over: Partial<Org> = {}): Org {
 function policy(): OrgPolicy {
   const env = <T,>(dev: T, stage: T, prod: T) => ({ dev, stage, prod });
   return {
-    sharing: { enabled: true, external: env('allowed', 'allowed', 'not-allowed') },
+    sharing: { enabled: true, external: env('allowed', 'allowed', 'allowed') },
     hosting: { approval: 'owner' },
     modes: { remote: env('allowed', 'allowed', 'allowed'), copy: env('allowed', 'allowed', 'not-allowed') },
     remote: { access: env('anytime', 'anytime', 'ask'), limits: { callsPerMinute: 60, concurrent: 4, bytesPerHour: 67_108_864 } },
@@ -1062,17 +1062,16 @@ describe('TeamsPage', () => {
     expect(actions).toEqual([]);
   });
 
-  it('production offers no Allow external members, and refuses an address outside the company before anything is sent', async () => {
+  it('production lets people outside accept as other environments do', async () => {
     world.orgs = [org({ allowExternal: false })];
     const el = await render();
     const dialog = await sharing(el, 'incident-prod', 'jonas@partner.example');
-    // Nobody outside is approved in production, whatever Acme admits: neither switch shows.
-    expect(dialog.querySelector('#tm-share-outside')).toBeNull();
-    expect(dialog.querySelector('#tm-share-external')).toBeNull();
-    await finishShare(dialog);
-    expect(flatText(dialog.querySelector('#tm-share-people-err'))).toBe('This endpoint is restricted to internal members. Share without jonas@partner.example.');
-    expect(actions).toEqual([]);
-    expect(created).toEqual([]);
+    // People outside may use production by default (the owner's decision of 2026-11-21): the address pre-sets the
+    // switch, and an admin is offered Allow external members, as in any other environment. An admin who wants
+    // production kept inside locks it in the policy, which the core and the Team Service apply.
+    expect(dialog.querySelector<HTMLInputElement>('#tm-share-outside')!.checked).toBe(true);
+    expect(dialog.querySelector('#tm-share-external')).not.toBeNull();
+    expect(dialog.textContent).not.toContain('Production stays inside your organization.');
   });
 
   // ── Allow external members from Share an endpoint ──────────────────────────────────────────────────────────
@@ -1108,7 +1107,7 @@ describe('TeamsPage', () => {
     expect(offered.disabled).toBe(false);
     expect(offered.getAttribute('aria-describedby')).toBe('tm-share-external-hint');
     expect(flatText(dialog.querySelector('label[for="tm-share-external"]'))).toBe('Allow external members');
-    expect(flatText(dialog.querySelector('#tm-share-external-hint'))).toBe('Applies to all of Acme, not only this share: admins may invite addresses outside its domains. Production endpoints are never shared with them.');
+    expect(flatText(dialog.querySelector('#tm-share-external-hint'))).toBe('Applies to all of Acme, not only this share: admins may invite addresses outside its domains. Which environments they can use is set in the policy (People outside Acme).');
     await reviewShare(dialog);
     expect(flatText(dialog.querySelector('#tm-share-people-err'))).toBe('Acme admits only internal members. To let people from outside accept, turn on Allow external members, or share with people inside only.');
     expect(dialog.textContent).not.toContain('Company settings');
@@ -1211,7 +1210,7 @@ describe('TeamsPage', () => {
     expect(offered.checked).toBe(false);
     expect(offered.disabled).toBe(true);
     expect(offered.getAttribute('aria-describedby')).toBe('tm-share-external-hint');
-    expect(flatText(dialog.querySelector('#tm-share-external-hint'))).toBe('Applies to all of Acme, not only this share: admins may invite addresses outside its domains. Production endpoints are never shared with them. Turn it on from the computer you administer Acme from.');
+    expect(flatText(dialog.querySelector('#tm-share-external-hint'))).toBe('Applies to all of Acme, not only this share: admins may invite addresses outside its domains. Which environments they can use is set in the policy (People outside Acme). Turn it on from the computer you administer Acme from.');
   });
 
   it('a host whose share lets people outside accept, where the company admits nobody from outside, gets no switch and is told to ask an admin', async () => {
@@ -1253,13 +1252,16 @@ describe('TeamsPage', () => {
     expect(created[0].invitees).toEqual([{ address: 'jonas@partner.example', external: true }]);
   });
 
-  it('a host’s production share can’t go to an external member', async () => {
+  it('a host’s production share goes to an external member as it would in any other environment', async () => {
+    // Production is no exception (the owner's decision of 2026-11-21): the address pre-sets People outside my
+    // organization may accept, and the share marks Jonas external.
     world.orgs = [hostOfPlatform()];
     const el = await render();
     const dialog = await sharing(el, 'incident-prod', 'jonas@partner.example');
+    expect(dialog.querySelector<HTMLInputElement>('#tm-share-outside')!.checked).toBe(true);
     await finishShare(dialog);
-    expect(flatText(dialog.querySelector('#tm-share-people-err'))).toBe('This endpoint is restricted to internal members. Share without jonas@partner.example.');
-    expect(created).toEqual([]);
+    expect(dialog.querySelector('#tm-share-people-err')).toBeNull();
+    expect(created[0].invitees).toEqual([{ address: 'jonas@partner.example', external: true }]);
   });
 
   it('a refusal of somebody as outside the company takes Share back to its audience, with the switch that lets them in', async () => {
@@ -1353,7 +1355,7 @@ describe('TeamsPage', () => {
     expect(toasts()).toEqual(['Invitation of dana@acme.example withdrawn | dana@acme.example still has an invitation to Acme. You can withdraw it in Team › Pending invitations.']);
   });
 
-  it('a personal account: everyone it shares with is outside its organization, and production isn’t shared at all', async () => {
+  it('a personal account: everyone it shares with is outside its organization, in production too', async () => {
     world.status = { ...status(), account: { ...status().account!, organization: null, email: 'pat@gmail.com' } };
     world.orgs = [org({ kind: 'group', sources: [] })];
     const el = await render();
@@ -1373,20 +1375,21 @@ describe('TeamsPage', () => {
     field.value = 'sam@gmail.com';
     field.dispatchEvent(new Event('input'));
     await settle();
+    // Production is no exception any more: the switch stays on and fixed, and the share goes out.
+    expect(dialog.querySelector<HTMLInputElement>('#tm-share-outside')!.checked).toBe(true);
+    expect(dialog.querySelector<HTMLInputElement>('#tm-share-outside')!.disabled).toBe(true);
     await finishShare(dialog);
-    expect(created).toEqual([]);
-    expect(dialog.querySelector('#tm-share-endpoint-err')?.textContent).toContain('personal account');
-    expect(dialog.querySelector('#tm-share-outside')).toBeNull();
+    expect(dialog.querySelector('#tm-share-endpoint-err')).toBeNull();
+    expect(created[0].invitees).toEqual([{ address: 'sam@gmail.com', external: true }]);
   });
 
-  it('production: nobody outside is let in, and an address on another domain is only pointed out', async () => {
+  it('production: an address on another domain pre-sets People outside my organization may accept, as elsewhere', async () => {
     const el = await render();
     const dialog = await sharing(el, 'incident-prod', 'sam@acme.example, priya@acme-labs.example');
-    expect(dialog.querySelector('#tm-share-outside')).toBeNull();
-    expect(dialog.textContent).toContain('Production stays inside your organization.');
-    expect(dialog.textContent).toContain('priya@acme-labs.example may not be.');
+    expect(dialog.querySelector<HTMLInputElement>('#tm-share-outside')!.checked).toBe(true);
+    expect(dialog.textContent).not.toContain('Production stays inside your organization.');
     await finishShare(dialog);
-    expect(created[0].invitees).toEqual([{ address: 'sam@acme.example', external: false }, { address: 'priya@acme-labs.example', external: false }]);
+    expect(created[0].invitees).toEqual([{ address: 'sam@acme.example', external: true }, { address: 'priya@acme-labs.example', external: true }]);
   });
 
   it('says what leaving approvals to the recipient means before sharing that way', async () => {
@@ -2254,9 +2257,19 @@ describe('share audience wizard', () => {
     expect(flat(dlg.querySelector('#tm-share-people-options [data-value="sam@acme.example"]'))).not.toContain('External');
   });
 
-  it('a production endpoint, or a policy that keeps outside people out, is restricted to internal members', async () => {
+  it('a policy that keeps outside people out restricts an environment to internal members; production alone doesn’t', async () => {
     world.orgs = [org({ members: [person(me, 'admin'), person(sam), person(outsider, 'member', { external: true })], memberCount: 3 })];
+    // By default people outside may use production too (the owner's decision of 2026-11-21): nothing stops the share.
     let dlg = await openWizard('incident-prod');
+    button(dlg, 'Continue').click();
+    await settle();
+    expect(dlg.querySelector('#tm-share-people-err')).toBeNull();
+
+    // Acme's policy keeps people outside it out of production shares: the audience with Jonas is stopped.
+    fixture.destroy();
+    document.body.innerHTML = '';
+    world.policy = { ...policy(), sharing: { enabled: true, external: { dev: 'allowed', stage: 'allowed', prod: 'not-allowed' } } };
+    dlg = await openWizard('incident-prod');
     button(dlg, 'Continue').click();
     await settle();
     expect(flat(dlg.querySelector('#tm-share-people-err'))).toBe('This endpoint is restricted to internal members. Choose an audience without Jonas Weber.');
@@ -2832,7 +2845,7 @@ describe('company workspace', () => {
     expect(rows).toEqual([
       ['Development', 'Allowed', 'Allowed', 'Allowed', '365 days'],
       ['Staging', 'Allowed', 'Allowed', 'Allowed', '365 days'],
-      ['Production', 'Allowed', 'Blocked', 'Blocked', '90 days'],
+      ['Production', 'Allowed', 'Blocked', 'Allowed', '90 days'],
     ]);
     expect(el.querySelector('#tm-policy-origin')?.textContent).toContain('Last changed by Priya Nair');
     expect(Date.parse(el.querySelector('#tm-policy-origin time')!.getAttribute('datetime')!)).toBe(Date.parse(changedAt));
@@ -4513,7 +4526,7 @@ describe('organizations as signed histories', () => {
     let el = await render();
     const card = people(el).querySelector('[aria-labelledby="tm-policy-title"]')!;
     expect(policyLines(el)).toEqual([
-      'Sharing: On', 'Remote access: Every environment', 'Copies: Development and staging', 'New share hosts approved by: Endpoint owner', 'People outside Acme: Development and staging',
+      'Sharing: On', 'Remote access: Every environment', 'Copies: Development and staging', 'New share hosts approved by: Endpoint owner', 'People outside Acme: Every environment',
       'Longest share: 365 days; production 90',
     ]);
     expect(flat(card.querySelector('.gw-text-caption'))).toBe('GateRook\'s defaults: nobody changed them yet.');
@@ -4621,6 +4634,8 @@ describe('organizations as signed histories', () => {
 
   it('in a browser, a looser policy can’t be saved and says why, and a stricter one can', async () => {
     desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false };
+    // An admin locked production for people outside Acme: letting them in again is looser.
+    world.policy = { ...policy(), sharing: { enabled: true, external: { dev: 'allowed', stage: 'allowed', prod: 'not-allowed' } } };
     const el = await render();
     button(people(el), 'Edit policy').click();
     await settle();

@@ -415,7 +415,7 @@ public class Shares {
           "/expiresAt");
     }
     List<ShareStore.Pair> pairs = pairs(endpoint, offered, prod);
-    ArrayNode list = plan != null && invitees.isEmpty() ? TeamsJson.NODES.arrayNode() : invitees(invitees, prod);
+    ArrayNode list = plan != null && invitees.isEmpty() ? TeamsJson.NODES.arrayNode() : invitees(invitees);
     String id = physicalId == null ? "sh_" + B64.encode(randomBytes(16)) : physicalId;
     ObjectNode body = TeamsJson.object().put("share", id).put("mode", copy ? "copy" : "remote").put("env", env)
         .put("title", t)
@@ -625,7 +625,7 @@ public class Shares {
     for (String name : List.of("v", "id", "iat", "type", "team", "org")) body.remove(name);
     body.put("mode", mode).put("access", copy ? "anytime" : amended.access())
         .put("approvals", copy ? "recipient" : amended.approvals());
-    body.set("invitees", targets.isEmpty() ? TeamsJson.NODES.arrayNode() : invitees(targets, "prod".equals(s.env())));
+    body.set("invitees", targets.isEmpty() ? TeamsJson.NODES.arrayNode() : invitees(targets));
     body.set("distribution", amended.toJson());
     Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
     Instant at = now.isAfter(current.issuedAt()) ? now : current.issuedAt().plusSeconds(1);
@@ -846,7 +846,7 @@ public class Shares {
       var recipients = copy ? targets(plan, creator, roster, true) : roster.entrySet().stream()
           .filter(e -> !AssignedAuthorities.hostAddress(state, plan, e.getKey())).sorted(java.util.Map.Entry.comparingByKey())
           .map(e -> new Invitee(e.getKey(), e.getValue())).toList();
-      var fresh = recipients.isEmpty() ? TeamsJson.NODES.arrayNode() : invitees(recipients, "prod".equals(s.env()));
+      var fresh = recipients.isEmpty() ? TeamsJson.NODES.arrayNode() : invitees(recipients);
       if (!fresh.equals(current.payload().path("invitees"))) {
         var body = current.payload().deepCopy();
         for (String field : List.of("v", "id", "type", "iat", "org", "team")) body.remove(field);
@@ -1580,7 +1580,7 @@ public class Shares {
       for (String signed : new String[] {"v", "id", "type", "iat", "org", "team"}) {
         body.remove(signed);
       }
-      body.set("invitees", invitees(all, "prod".equals(s.env())));
+      body.set("invitees", invitees(all));
       Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
       Instant at = now.isAfter(current.issuedAt()) ? now : current.issuedAt().plusSeconds(1);
       Statements.Statement offer = Statements.sign(accounts.key(), Statements.Type.OFFER, s.orgId(), s.teamId(),
@@ -1628,7 +1628,7 @@ public class Shares {
     if (all.size() == before) {
       throw ProblemException.conflict("Nothing to add", "Everybody chosen is invited to “" + s.title() + "” already.");
     }
-    invitees(all, "prod".equals(s.env()));
+    invitees(all);
     return all;
   }
 
@@ -1982,8 +1982,11 @@ public class Shares {
           ? address + " is outside your organization, and this share invites only people inside it. Share it "
               + "again and let people outside your organization accept."
           : address + " wasn't invited to this share.";
-    } else if (relation == VerifiedIdentity.Relation.EXTERNAL && s.env().equals("prod")) {
-      problem = "Production endpoints aren't shared with people outside your organization.";
+    } else if (relation == VerifiedIdentity.Relation.EXTERNAL && !logs.sharingAllowed(s, true)
+        && logs.sharingAllowed(s, false)) {
+      // People outside the organization are no exception in production any more (the owner's decision of
+      // 2026-11-21): the signed policy says per environment whether they may accept, and an admin locks it there.
+      problem = "The organization's policy keeps people outside it out of " + envWords(s.env()) + " shares.";
     } else if ("remote".equals(s.mode()) && distribution != null) {
       var state = trusted(s.orgId());
       if (AssignedAuthorities.hostAddress(state, distribution, address)) {
@@ -2113,6 +2116,15 @@ public class Shares {
     return s.teamId() == null ? "the organization" : "the share's team";
   }
 
+  /** An environment as a sentence names it: development, staging or production. */
+  private static String envWords(String env) {
+    return switch (env) {
+      case "prod" -> "production";
+      case "stage" -> "staging";
+      default -> "development";
+    };
+  }
+
   /**
    * Whether this computer hosts what {@code endpoint} holds for {@code team} of {@code org} ({@code null}: the whole
    * organization): every copy on it is a live grant of that organization, for that team or for the whole
@@ -2233,7 +2245,11 @@ public class Shares {
     }
   }
 
-  private ArrayNode invitees(List<Invitee> invitees, boolean prod) {
+  /**
+   * The invitees as an offer writes them. Someone marked external is no exception in production (the owner's decision
+   * of 2026-11-21): the organization's policy decides, where the core and the Team Service apply it.
+   */
+  private ArrayNode invitees(List<Invitee> invitees) {
     if (invitees == null || invitees.isEmpty() || invitees.size() > MAX_INVITEES) {
       throw ProblemException.unprocessable("Who to share with", "Enter between 1 and " + MAX_INVITEES
           + " addresses.", "/invitees");
@@ -2247,10 +2263,6 @@ public class Shares {
       } catch (RuntimeException e) {
         throw ProblemException.unprocessable("Not an address", "“" + clip(i.address()) + "” isn't an email "
             + "address.", "/invitees");
-      }
-      if (i.external() && prod) {
-        throw ProblemException.unprocessable("Not in production", "Production endpoints aren't shared with people "
-            + "outside your organization.", "/invitees");
       }
       if (seen.add(address)) {
         list.addObject().put("address", address).put("external", i.external());
