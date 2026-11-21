@@ -64,6 +64,29 @@ class OrgLogTrustedDomainsTest {
     return OrgLog.requiredVersion(w.state, signed.op(), signed.signer());
   }
 
+  /**
+   * An account of an emailed code stays external even where a company trusts the public mail domain its address is
+   * at, which the core and the Team Service never let it do: the log's own rule says so too.
+   */
+  @Test
+  void anEmailedCodesAccountIsNeverTheCompanysOwnByItsAddress() {
+    w.append(w.op(ORG_UPDATE, w.fields().put("allowExternal", true), alex.signer()));
+    w.append(w.op(SOURCE_ADD, domain("outlook.com"), alex.signer()));
+    String address = "pat@outlook.com";
+    OrgWorld.Person base = w.person("pat", "outlook.com");
+    OrgWorld.Person pat = new OrgWorld.Person("pat", new OrgOperation.Account(EmailIdentity.PROVIDER,
+        EmailIdentity.accountKey(address)), address, null, base.devices(), base.certificate());
+    assertThat(w.state.own(EmailIdentity.PROVIDER, null, address)).isFalse();
+    assertThat(w.state.own("google", null, "sam@outlook.com")).as("anybody else's address at the domain").isTrue();
+    List<String> invited = w.op(MEMBER_INVITE, w.invite(address, true, null, java.time.Duration.ofDays(7)),
+        alex.signer());
+    w.append(invited);
+    assertThat(w.refused(w.op(MEMBER_ADD, w.add(pat, "invite", OrgWorld.opId(invited), false), alex.signer())))
+        .as("admitted as the company's own").isNotNull();
+    w.append(w.op(MEMBER_ADD, w.add(pat, "invite", OrgWorld.opId(invited), true), alex.signer()));
+    assertThat(w.state.members().get(pat.key()).external()).isTrue();
+  }
+
   // --- Binding -------------------------------------------------------------------------------------------------
 
   @Test
