@@ -389,7 +389,8 @@ test('main shows the core’s description, and runs only what the person confirm
 });
 
 test('of an organization’s action, the page gets the state, the new organization and a recovery code, nothing else', async (t) => {
-  const code = 'ABCDE FGHIJ KLMNO PQRST UVWXY Z2345';
+  // A code as the core makes it now: five groups of eight base32 characters (OrgRecovery.newCode).
+  const code = 'ABCDEFGH IJKLMNOP QRSTUVWX YZ234567 ABCDEFGH';
   const created = { org: { id: ORG, name: 'Acme', members: [{ person: { email: 'alex@acme.example' } }] }, recoveryCode: code };
   const made = await fakeCore(t, { ran: created });
   assert.deepEqual(await runTeamAction(made.core, async () => true, { kind: 'org-create', change: { name: 'Acme',
@@ -403,6 +404,18 @@ test('of an organization’s action, the page gets the state, the new organizati
     change: { what: 'recovery' } }), 'done');
   const share = await fakeCore(t, { ran: { recoveryCode: code, state: 'open' } });
   assert.equal(await runTeamAction(share.core, async () => true, approve), 'done');
+});
+
+test('a recovery code reaches the page only as the core writes one: groups of eight now, an earlier code in fives', () => {
+  for (const code of ['ABCDEFGH IJKLMNOP QRSTUVWX YZ234567 ABCDEFGH', 'AAAQE AYEAU DAOCA JBIFQ YDIOB 4']) {
+    assert.deepEqual(actionAnswer('org-create', { recoveryCode: code, org: { id: ORG } }), { org: { id: ORG }, recoveryCode: code });
+    assert.deepEqual(actionAnswer('org-root', { recoveryCode: code }), { recoveryCode: code });
+  }
+  for (const odd of ['ABCDE FGHIJ KLMNO PQRST UVWXY Z2345', 'ABCDEFGH IJKLMNOP QRSTUVWX YZ234567', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGH',
+    'abcdefgh ijklmnop qrstuvwx yz234567 abcdefgh', 'ABCDEFGH-IJKLMNOP-QRSTUVWX-YZ234567-ABCDEFGH', 'ABCDEFG1 IJKLMNOP QRSTUVWX YZ234567 ABCDEFGH',
+    ' ABCDEFGH IJKLMNOP QRSTUVWX YZ234567 ABCDEFGH', 'ABCDEFGH IJKLMNOP QRSTUVWX YZ234567 ABCDEFGH\n']) {
+    assert.equal(actionAnswer('org-create', { recoveryCode: odd }), null, odd);
+  }
 });
 
 test('nothing runs unless the person confirmed, and saying no is an answer, not an error', async (t) => {

@@ -150,6 +150,13 @@ export type TeamActionOutcome = 'done' | 'cancelled' | { readonly outcome: 'done
 /** The actions whose answer the person needs: an organization made, a recovery code, a change that waits. */
 const ANSWERED: ReadonlySet<TeamAction['kind']> = new Set(['org-create', 'org-root', 'org-recovery']);
 
+/**
+ * A recovery code as the core writes it (`OrgRecovery.format` of teams-protocol): the five groups of eight base32
+ * characters of a code made now, or the 26 characters of an earlier code in groups of five. Anything else stays in
+ * main.
+ */
+const RECOVERY_CODE = /^(?:[A-Z2-7]{8}(?: [A-Z2-7]{8}){4}|[A-Z2-7]{5}(?: [A-Z2-7]{5}){4} [A-Z2-7])$/;
+
 /** The members of the core's answer that {@link TeamActionAnswer} names, each of its own form; null for none. */
 export function actionAnswer(kind: TeamAction['kind'], raw: unknown): TeamActionAnswer | null {
   const r = record(raw);
@@ -162,8 +169,8 @@ export function actionAnswer(kind: TeamAction['kind'], raw: unknown): TeamAction
   }
   if (!ANSWERED.has(kind) || !r) return null;
   const state = typeof r['state'] === 'string' && /^[a-z]{1,20}$/.test(r['state']) ? r['state'] : undefined;
-  const code = typeof r['recoveryCode'] === 'string' && /^[A-Z2-7]{5}( [A-Z2-7]{1,5}){1,15}$/.test(r['recoveryCode'])
-    ? r['recoveryCode'] : undefined;
+  const code = typeof r['recoveryCode'] === 'string' && RECOVERY_CODE.test(r['recoveryCode']) ? r['recoveryCode']
+    : undefined;
   const org = orgId(record(r['org'])?.['id']);
   if (state === undefined && code === undefined && org === null) return null;
   return { ...(state !== undefined ? { state } : {}), ...(org ? { org: { id: org } } : {}),
