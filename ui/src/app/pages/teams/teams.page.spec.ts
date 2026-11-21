@@ -4535,7 +4535,7 @@ describe('organizations as signed histories', () => {
     expect(calls).toEqual([]);
     expect(tags()).toEqual(['acme.example', 'partner.example']);
     expect(toasts()).toContain('Acme trusts partner.example | People it invites there count as its own.');
-    const how = Array.from(people(el).querySelectorAll('dl[aria-label="How Acme’s domains were added"] .gw-kv__row'))
+    const how = Array.from(people(el).querySelectorAll('dl[aria-label="How Acme\'s domains were added"] .gw-kv__row'))
       .map((r) => `${r.querySelector('dt')!.textContent!.trim()}: ${r.querySelector('dd')!.textContent!.trim()}`);
     expect(how).toEqual(['acme.example: Work domain', 'partner.example: Trusted by Alex Morgan, Nov 21']);
   });
@@ -4567,9 +4567,9 @@ describe('organizations as signed histories', () => {
       members: [person(me, 'admin'), person(priya), person({ ...sam, email: 'sam@partner.example', organization: 'partner-corp.example' })], memberCount: 3,
     })];
     const el = await render();
-    const how = Array.from(people(el).querySelectorAll('dl[aria-label="How Acme’s domains were added"] .gw-kv__row'))
+    const how = Array.from(people(el).querySelectorAll('dl[aria-label="How Acme\'s domains were added"] .gw-kv__row'))
       .map((r) => `${r.querySelector('dt')!.textContent!.trim()}: ${r.querySelector('dd')!.textContent!.trim()}`);
-    expect(how).toEqual(['acme.example: Alex Morgan’s account, when Acme was created', 'partner.example: Trusted by Alex Morgan, Oct 20']);
+    expect(how).toEqual(['acme.example: Alex Morgan\'s account, when Acme was created', 'partner.example: Trusted by Alex Morgan, Oct 20']);
     people(el).querySelector<HTMLButtonElement>('[aria-label="Remove partner.example"]')!.click();
     await settle();
     const dialog = el.querySelector<HTMLDialogElement>('#tm-confirm')!;

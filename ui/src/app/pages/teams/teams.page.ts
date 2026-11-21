@@ -3830,11 +3830,11 @@ export class TeamsPage {
     const when = src.at ? this.time.date(src.at) : null;
     switch (src.how) {
       case 'create':
-        return `${by ? by + '’s account' : 'The creator’s account'}, when ${o.name} was created`;
+        return `${by ? by + "'s account" : "The creator's account"}, when ${o.name} was created`;
       case 'trusted':
         return `Trusted by ${by ?? 'an admin'}${when ? ', ' + when : ''}`;
       case 'account':
-        return `${by ? by + '’s account' : 'An admin’s account'}${when ? ', ' + when : ''}`;
+        return `${by ? by + "'s account" : "An admin's account"}${when ? ', ' + when : ''}`;
       default:
         return src.tenant ? 'Microsoft tenant' : 'Work domain';
     }
