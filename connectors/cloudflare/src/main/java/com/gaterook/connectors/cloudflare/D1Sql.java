@@ -87,7 +87,7 @@ final class D1Sql {
 
   private static final Token NONE = new Token(Token.Type.PUNCT, " ", -1, -1);
 
-  /** One statement: its tokens without comments (a trigger's body keeps its semicolons), where it stands in the text. */
+  /** One statement: its tokens without comments (a trigger's body keeps its semicolons), and its place in the text. */
   record Statement(List<Token> tokens, int start, int end) {
 
     String text(String sql) {

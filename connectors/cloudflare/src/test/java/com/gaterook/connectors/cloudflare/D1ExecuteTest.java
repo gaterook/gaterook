@@ -48,7 +48,8 @@ class D1ExecuteTest extends CloudflareTestBase {
   private static String ran(String... metas) {
     StringBuilder b = new StringBuilder("[");
     for (String meta : metas) {
-      b.append(b.length() == 1 ? "" : ",").append("{\"results\":[],\"meta\":").append(meta).append(",\"success\":true}");
+      b.append(b.length() == 1 ? "" : ",").append("{\"results\":[],\"meta\":").append(meta)
+          .append(",\"success\":true}");
     }
     return b.append(']').toString();
   }
