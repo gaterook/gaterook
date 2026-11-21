@@ -54,7 +54,8 @@ class MongoReadToolsTest {
   void aCountIsAReadOfAFilterOrOfTheCollectionsMetadata() {
     for (String args : List.of("{\"collection\":\"orders\"}", "{\"collection\":\"orders\",\"filter\":{\"status\":"
         + "\"paid\"}}", "{\"collection\":\"orders\",\"filter\":\"{_id: ObjectId('507f1f77bcf86cd799439011')}\"}",
-        "{\"collection\":\"orders\",\"estimate\":true}", "{\"collection\":\"orders\",\"estimate\":true,\"filter\":{}}")) {
+        "{\"collection\":\"orders\",\"estimate\":true}",
+        "{\"collection\":\"orders\",\"estimate\":true,\"filter\":{}}")) {
       assertThat(classify("mongo_count", args).kind()).as(args).isEqualTo(Classification.Kind.READ);
     }
     MongoArgs.Count c = (MongoArgs.Count) MongoArgs.parse("mongo_count", Fixtures.json("{\"collection\":\"orders\","

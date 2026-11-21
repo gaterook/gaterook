@@ -446,7 +446,8 @@ class MongoIT {
     for (String args : List.of("{\"collection\":\"orders\",\"pipeline\":[{\"$match\":{}},{\"$out\":\"stolen\"}],"
         + "\"verbosity\":\"executionStats\"}", "{\"collection\":\"orders\",\"pipeline\":[{\"$lookup\":{\"from\":"
         + "{\"db\":\"admin\",\"coll\":\"system.users\"},\"localField\":\"a\",\"foreignField\":\"b\",\"as\":\"u\"}}]}",
-        "{\"collection\":\"orders\",\"filter\":{\"$where\":\"sleep(3000) || true\"},\"verbosity\":\"executionStats\"}")) {
+        "{\"collection\":\"orders\",\"filter\":{\"$where\":\"sleep(3000) || true\"},"
+            + "\"verbosity\":\"executionStats\"}")) {
       assertThat(CONNECTOR.classify(Fixtures.call("mongo_explain", args), rw, Fixtures.policy(Env.DEV)).kind())
           .isEqualTo(Classification.Kind.DENY);
       long t = System.nanoTime();
