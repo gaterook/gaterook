@@ -1353,11 +1353,12 @@ export class TeamsPage {
     return list.filter((a) => !mine || domainOf(a) !== mine);
   });
   /**
-   * Whether people outside the person's own organization may accept this share. Never in production; always for a
-   * personal account (nobody else could accept); otherwise the person's choice, pre-set by the addresses.
+   * Whether people outside the person's own organization may accept this share: always for a personal account
+   * (nobody else could accept); otherwise the person's choice, pre-set by the addresses. Production is no exception
+   * (the owner's decision of 2026-11-21): the organization's policy says per environment whether people outside it
+   * may accept (`sharing.external`, allowed everywhere by default), and an admin locks it there.
    */
   protected readonly shareOutside = computed(() => {
-    if (this.shareProd()) return false;
     if (this.personal()) return true;
     return this.shareOutsideChoice() ?? this.outside().length > 0;
   });
@@ -1371,13 +1372,12 @@ export class TeamsPage {
   });
   /**
    * Whether Share an endpoint offers the company's Allow external members, as Invite people does: to an admin of a
-   * company whose history this computer trusts, outside production (nobody outside is approved there, whatever the
-   * company admits), while the share needs it or once it was used for that company in this dialog. A host never: only
-   * an admin changes it (the owner's decision of 2026-11-21).
+   * company whose history this computer trusts, while the share needs it or once it was used for that company in this
+   * dialog. A host never: only an admin changes it (the owner's decision of 2026-11-21).
    */
   protected readonly shareOffersExternal = computed(() => {
     const o = this.shareIn();
-    if (o?.kind !== 'company' || !adminOf(o) || !o.followed || o.key?.problem || this.shareProd()) return false;
+    if (o?.kind !== 'company' || !adminOf(o) || !o.followed || o.key?.problem) return false;
     return this.shareExternal() === o.id || this.shareNeedsExternal();
   });
   /**
@@ -1442,7 +1442,6 @@ export class TeamsPage {
   protected readonly shareErrors = computed(() => {
     const errors: { endpoint?: string; org?: string; people?: string; tools?: string } = {};
     if (!this.shareEndpoint() || this.unresolvedEndpoint()) errors.endpoint = 'Choose the endpoint to share.';
-    else if (this.shareProd() && this.personal()) errors.endpoint = 'Production endpoints are shared only with people of your own work domain or tenant, and you are signed in with a personal account.';
     if (!this.shareOrg() || this.unresolvedCompany()) errors.org = 'Choose the company or group to share in.';
     else if (this.shareRoute().refused) errors.org = this.shareRoute().text;
     else if (this.sharePolicyLoading()) errors.org = 'Wait for the sharing settings to load.';
@@ -1475,14 +1474,12 @@ export class TeamsPage {
     } else if (!errors.people && org && joins.invite.length > 0) {
       // As Invite people does: a company invites people outside its domains only with external members on, and
       // every invitation holds a place of the member limit. Reaching here with them off, this share lets nobody
-      // outside accept: in production nobody outside is approved anyway; elsewhere letting people outside accept
-      // comes first, and Allow external members is offered then.
+      // outside accept: letting people outside accept comes first, and Allow external members is offered then.
       const outsiders = org.allowExternal ? [] : joins.invite.filter((a) => outsideCompany(org, a));
       const room = org.memberLimit - org.memberCount;
       if (outsiders.length > 0) {
         const who = `${listOf(outsiders)} ${outsiders.length === 1 ? 'is' : 'are'} outside ${org.name}’s domains`;
-        errors.people = this.shareProd() ? `${who}, and production endpoints are shared only with people of your own work domain or tenant.`
-          : `${who}. To share with them, turn on People outside my organization may accept.`;
+        errors.people = `${who}. To share with them, turn on People outside my organization may accept.`;
       } else if (org.memberLimit > 0 && joins.invite.length > room) {
         errors.people = `${org.name} has room for ${Math.max(room, 0)} more ${room === 1 ? 'member' : 'members'}, counting the invitations that wait: sharing would invite ${joins.invite.length}.`;
       }
@@ -3010,7 +3007,7 @@ export class TeamsPage {
    * The alert in Share an endpoint: why Allow external members didn't change, or why the endpoint wasn't shared. A
    * refusal of someone as outside the company says what lets them in here, not in Company settings: People outside
    * my organization may accept where the share lets nobody outside accept, else Allow external members, the
-   * switch for an admin, an admin for a host. Production lets nobody outside in at all.
+   * switch for an admin, an admin for a host.
    */
   protected readonly shareAlert = computed<{ title: string; body: string } | null>(() => {
     const error = this.dialogError();
@@ -3030,9 +3027,6 @@ export class TeamsPage {
    */
   private wayIn(o: Org): string | null {
     const admits = `${o.name} admits only people of its own domains and tenants`;
-    if (this.shareProd()) {
-      return `${admits}, and someone you named isn’t among them. Production endpoints are shared only with people of your own work domain or tenant.`;
-    }
     if (!this.shareOutside()) return `${admits}, and someone you named isn’t among them. To share with them, turn on People outside my organization may accept.`;
     if (o.allowExternal) return null;
     if (this.shareOffersExternal()) return `${admits}. To let people from outside accept, turn on Allow external members, then share again.`;

@@ -1499,7 +1499,7 @@
                       <input class="gw-switch__input" type="checkbox" role="switch" id="tm-external" [checked]="o.allowExternal" [disabled]="!!externalLocked || prompting()" [attr.aria-describedby]="ids('tm-external-hint', externalLocked)" (change)="setExternal(o, checked($event), $any($event.target))">
                       <span class="gw-switch__control" aria-hidden="true"></span>
                       <label class="gw-switch__label" for="tm-external">Allow external members</label>
-                      <p class="gw-switch__hint" id="tm-external-hint">Admins may invite addresses outside these domains. Production endpoints are never shared with them.</p>
+                      <p class="gw-switch__hint" id="tm-external-hint">Admins may invite addresses outside these domains. Which environments they can use is set in the policy (People outside {{ o.name }}).</p>
                     </div>
                     <!-- Whom hosts admit has no switch: only an admin adds people (the owner's decision of 2026-11-20),
                          and the Team Service refuses an admission no admin signed, whatever a company's history still
@@ -2049,17 +2049,6 @@
         <!-- Who may accept: people of the sharer's own organization always; anyone else only when the share says so.
              Whether someone is inside is decided when they ask, by what their identity provider says about them. -->
         @if (shareAddresses().length > 0) {
-          @if (shareProd()) {
-            @if (outside().length > 0 && !personal()) {
-              <div class="gw-alert gw-alert--neutral gw-alert--compact">
-                <svg lucideIcon="building-2" class="gw-icon gw-alert__icon"></svg>
-                <div class="gw-alert__content">
-                  <p class="gw-alert__title">Production stays inside your organization.</p>
-                  <p class="gw-alert__body">Only people your identity provider places in your own work domain or tenant can be approved. {{ outside().join(', ') }} may not be.</p>
-                </div>
-              </div>
-            }
-          } @else {
             <div class="gw-switch">
               <input class="gw-switch__input" type="checkbox" role="switch" id="tm-share-outside" [checked]="shareOutside()" [disabled]="personal()" aria-describedby="tm-share-outside-hint" (change)="shareOutsideChoice.set(checked($event))">
               <span class="gw-switch__control" aria-hidden="true"></span>
@@ -2078,10 +2067,9 @@
                 <input class="gw-switch__input" type="checkbox" role="switch" id="tm-share-external" [checked]="o.allowExternal" [disabled]="elsewhere || browser" [attr.aria-describedby]="ids('tm-share-external-hint', !elsewhere && browser && 'tm-desktop-only')" (change)="setShareExternal(o, checked($event), $any($event.target))">
                 <span class="gw-switch__control" aria-hidden="true"></span>
                 <label class="gw-switch__label" for="tm-share-external">Allow external members</label>
-                <p class="gw-switch__hint" id="tm-share-external-hint">Applies to all of {{ o.name }}, not only this share: admins may invite addresses outside its domains. Production endpoints are never shared with them.@if (elsewhere) {&ngsp;Turn it on from the computer you administer {{ o.name }} from.}</p>
+                <p class="gw-switch__hint" id="tm-share-external-hint">Applies to all of {{ o.name }}, not only this share: admins may invite addresses outside its domains. Which environments they can use is set in the policy (People outside {{ o.name }}).@if (elsewhere) {&ngsp;Turn it on from the computer you administer {{ o.name }} from.}</p>
               </div>
             } }
-          }
         }
 
         }
@@ -2380,7 +2368,7 @@
             <input class="gw-switch__input" type="checkbox" role="switch" id="tm-invite-external" [checked]="o.allowExternal" [disabled]="!!externalLocked" [attr.aria-describedby]="ids('tm-invite-external-hint', externalLocked)" (change)="setInviteExternal(o, checked($event), $any($event.target))">
             <span class="gw-switch__control" aria-hidden="true"></span>
             <label class="gw-switch__label" for="tm-invite-external">Allow external members</label>
-            <p class="gw-switch__hint" id="tm-invite-external-hint">Applies to all of {{ o.name }}, not only these invitations: admins may invite addresses outside its domains. Production endpoints are never shared with them.</p>
+            <p class="gw-switch__hint" id="tm-invite-external-hint">Applies to all of {{ o.name }}, not only these invitations: admins may invite addresses outside its domains. Which environments they can use is set in the policy (People outside {{ o.name }}).</p>
           </div>
         } }
         @if (open(); as o) { @if (invitationTeamsSupported() && o.teams.length) {
