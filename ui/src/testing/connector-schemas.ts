@@ -15618,7 +15618,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "title": "Cloudflare",
     "type": "object",
     "x-card": {
-      "description": "DNS, cache, Workers, Pages, analytics and tunnels. Changes wait for approval."
+      "description": "DNS, cache, Workers, KV, D1, Pages, analytics and tunnels. Changes wait for approval."
     },
     "additionalProperties": false,
     "required": [
@@ -15634,7 +15634,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           "0123456789abcdef0123456789abcdef"
         ],
         "x-suggest": true,
-        "description": "The 32-character ID of the Cloudflare account, shown on the dashboard's account home and in its Overview pages. Workers, Pages, KV, tunnels and Logpush are read in this account; a zone of another account is refused."
+        "description": "The 32-character ID of the Cloudflare account, shown on the dashboard's account home and in its Overview pages. Workers, Pages, KV, D1, tunnels and Logpush are read in this account; a zone of another account is refused."
       },
       "zones": {
         "type": "array",
@@ -15670,7 +15670,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
             "format": "password",
             "minLength": 20,
             "maxLength": 512,
-            "description": "A user or account API token, limited to this account and its zones. Read permissions cover the read tools; add DNS Edit, Cache Purge, Workers Scripts Edit or Pages Edit only for the changes you want agents to request. The Global API Key isn't accepted."
+            "description": "A user or account API token, limited to this account and its zones. Read permissions cover the read tools; add DNS Edit, Cache Purge, Workers Scripts Edit, Workers KV Storage Edit, D1 Edit or Pages Edit only for the changes you want agents to request. The Global API Key isn't accepted."
           }
         }
       }

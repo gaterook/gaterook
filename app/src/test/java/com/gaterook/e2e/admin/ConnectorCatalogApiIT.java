@@ -148,8 +148,8 @@ class ConnectorCatalogApiIT {
       new KitCard("Cloud", "azure", null, "Azure", "cloud", "built-in", 11,
           "Resources, Resource Manager calls, Azure Monitor, Storage data, Service Bus dead letters and Key Vault "
               + "expiry, with the connection's Entra ID identity. Changes wait for approval."),
-      new KitCard("Cloud", "cloudflare", null, "Cloudflare", "cloud", "built-in", 13,
-          "DNS, cache, Workers, Pages, analytics and tunnels. Changes wait for approval."),
+      new KitCard("Cloud", "cloudflare", null, "Cloudflare", "cloud", "built-in", 16,
+          "DNS, cache, Workers, KV, D1, Pages, analytics and tunnels. Changes wait for approval."),
       new KitCard("Cloud", "s3", null, "S3 object storage", "archive", "built-in", 12,
           "Buckets and objects on Amazon S3, Cloudflare R2, MinIO and other S3-compatible storage. Writes wait for "
               + "approval."),
@@ -308,8 +308,9 @@ class ConnectorCatalogApiIT {
 
   private static final List<String> CLOUDFLARE_TOOLS = List.of("cloudflare_zones", "cloudflare_dns_records",
       "cloudflare_dns_change", "cloudflare_cache_purge", "cloudflare_workers", "cloudflare_workers_logs",
-      "cloudflare_workers_deploy", "cloudflare_kv", "cloudflare_pages", "cloudflare_pages_deployment",
-      "cloudflare_analytics", "cloudflare_tunnels", "cloudflare_logpush_jobs");
+      "cloudflare_workers_deploy", "cloudflare_kv", "cloudflare_kv_change", "cloudflare_d1", "cloudflare_d1_execute",
+      "cloudflare_pages", "cloudflare_pages_deployment", "cloudflare_analytics", "cloudflare_tunnels",
+      "cloudflare_logpush_jobs");
 
   @Test
   void aCloudflareConnectionPublishesItsCuratedToolsReadOnlyAndChangesWithApproval() throws Exception {
@@ -325,7 +326,7 @@ class ConnectorCatalogApiIT {
     JsonNode connection = get("/api/connections/catalog-cloudflare");
     assertThat(connection.toString()).doesNotContain("catalog-cloudflare-token-0001");
     List<String> changes = List.of("cloudflare_dns_change", "cloudflare_cache_purge", "cloudflare_workers_deploy",
-        "cloudflare_pages_deployment");
+        "cloudflare_pages_deployment", "cloudflare_kv_change", "cloudflare_d1_execute");
     assertThat(each(connection.path("usedBy"), "tool")).containsExactlyInAnyOrderElementsOf(CLOUDFLARE_TOOLS);
     for (JsonNode use : connection.path("usedBy")) {
       assertThat(use.path("mode").asString()).as(use.toString())
