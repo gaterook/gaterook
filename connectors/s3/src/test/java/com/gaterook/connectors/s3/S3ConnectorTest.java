@@ -1355,9 +1355,9 @@ class S3ConnectorTest {
     // A refusal said with a 200 status, or by a provider without DeleteObjects, changed nothing.
     on("POST", "acme-refused", null, r -> xml(200, "<Error><Code>MalformedXML</Code><Message>The XML you provided "
         + "was not well-formed</Message></Error>"));
-    on("POST", "acme-gcs", null, r -> xml(501, "<Error><Code>NotImplemented</Code><Message>A header you provided "
+    on("POST", "acme-without", null, r -> xml(501, "<Error><Code>NotImplemented</Code><Message>A header you provided "
         + "implies functionality that is not implemented</Message></Error>"));
-    for (String bucket : List.of("acme-refused", "acme-gcs")) {
+    for (String bucket : List.of("acme-refused", "acme-without")) {
       String args = "{\"bucket\": \"" + bucket + "\", \"keys\": [\"a\"]}";
       JsonNode approved = connector.describeAction(call("s3_delete_objects", args), cfg).payload();
       assertThatThrownBy(() -> connector.execute(call("s3_delete_objects", args), cfg, secrets,
@@ -1365,7 +1365,7 @@ class S3ConnectorTest {
               e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT));
     }
     assertThatThrownBy(() -> {
-      String args = "{\"bucket\": \"acme-gcs\", \"keys\": [\"a\"]}";
+      String args = "{\"bucket\": \"acme-without\", \"keys\": [\"a\"]}";
       connector.execute(call("s3_delete_objects", args), cfg, secrets, TestCtx.of().approved(
           connector.describeAction(call("s3_delete_objects", args), cfg).payload()));
     }).hasMessageContaining("doesn't implement DeleteObjects, so nothing changed")

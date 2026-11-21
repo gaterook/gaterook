@@ -43,7 +43,7 @@ final class BucketSettings {
   /** How S3-compatible services say they don't have a setting at all. */
   private static final Set<String> UNSUPPORTED = Set.of("NotImplemented", "MethodNotAllowed", "UnsupportedOperation",
       "NotSupported");
-  /** A service that doesn't know the subresource may call it a bad argument (Cloud Storage's XML API). */
+  /** A service that doesn't know the subresource may call it a bad argument or an invalid request. */
   private static final Set<String> UNKNOWN_SUBRESOURCE = Set.of("InvalidArgument", "InvalidRequest");
 
   /** S3's elements that repeat, as arrays under these names. */
