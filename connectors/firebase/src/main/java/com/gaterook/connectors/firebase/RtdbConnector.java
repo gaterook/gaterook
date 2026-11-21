@@ -36,7 +36,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The Firebase Realtime Database (docs/firebase-rtdb.md): {@code rtdb_get} reads one path; {@code rtdb_write} runs one
- * set, update or delete that a person approved.
+ * set, push, update or delete that a person approved.
  *
  * <p>{@link #classify} reads paths, keys and query values strictly and keeps every path to the connection's
  * top-level paths, without I/O; {@link #execute} checks the same again and runs only the approved write. The database's
@@ -151,7 +151,8 @@ public final class RtdbConnector implements Connector {
   /** The request exactly as it goes out: method, URL, headers (the token masked) and body. */
   static String requestText(RtdbSettings s, RtdbWrite w) {
     StringBuilder text = new StringBuilder();
-    text.append(w.method()).append(' ').append(s.database()).append(w.path().url()).append("?print=silent\n")
+    text.append(w.method()).append(' ').append(s.database()).append(w.path().url())
+        .append(w.query() == null ? "" : "?" + w.query()).append('\n')
         .append("Authorization: Bearer ‹masked›\n");
     byte[] body = w.body();
     if (body != null) {
@@ -171,6 +172,11 @@ public final class RtdbConnector implements Connector {
         fields.add(new Field("Operation", "Set: replace the data at " + path + " with the value"));
         data = "Everything at " + path + ", replaced";
         warnings.add("Whatever is at " + path + " now, everything under it included, is replaced.");
+      }
+      case "push" -> {
+        fields.add(new Field("Operation", "Push: add the value as a new child of " + path + ", under a new key the "
+            + "database chooses"));
+        data = "One new child under " + path + "; the others stay";
       }
       case "update" -> {
         List<String> children = new ArrayList<>(w.value().propertyNames());
@@ -295,9 +301,19 @@ public final class RtdbConnector implements Connector {
       throw ConnectorException.denied("The value is larger than the " + GoogleHttp.size(max) + " a request may be on "
           + "this endpoint.");
     }
-    api.write(c, w.method(), api.uri(s, w.path(), "print=silent"), body, personal(c));
     String path = w.path().text();
     ObjectNode out = F.objectNode().put("written", true).put("operation", w.operation()).put("path", path);
+    if (w.operation().equals("push")) {
+      String key = api.push(c, api.uri(s, w.path(), w.query()), body, personal(c));
+      if (key == null) {
+        return ToolResult.json(out, "Pushed a new child under " + path + ", but the database's answer didn't name its "
+            + "key: read " + path + " to find it.");
+      }
+      String child = w.path().resolve(new RtdbPath(List.of(key))).text();
+      out.put("key", key).put("child", child);
+      return ToolResult.json(out, "Pushed " + child + ".");
+    }
+    api.write(c, w.method(), api.uri(s, w.path(), w.query()), body, personal(c));
     String text = switch (w.operation()) {
       case "set" -> "Set " + path + ".";
       case "update" -> {
@@ -436,7 +452,8 @@ public final class RtdbConnector implements Connector {
     }
     out.put("reads", "rtdb_get: one path; shallow=true for its keys (the root's default); orderBy $key, $value, "
         + "$priority or a child, with limitToFirst, limitToLast, startAt, endAt or equalTo");
-    out.put("changes", "One set (PUT), update (PATCH) or delete (DELETE) at one path per rtdb_write, after approval");
+    out.put("changes", "One set (PUT), push (POST, a new child under a new key), update (PATCH) or delete (DELETE) at "
+        + "one path per rtdb_write, after approval");
     if (object != null && !object.isBlank()) {
       out.put("path", "Call rtdb_get with path " + object + ".");
     }

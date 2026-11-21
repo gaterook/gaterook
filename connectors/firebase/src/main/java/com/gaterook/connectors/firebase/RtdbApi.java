@@ -8,8 +8,9 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * The Realtime Database's REST API: {@code https://<database host>/<path>.json}, read with {@code GET}, written with
- * one {@code PUT}, {@code PATCH} or {@code DELETE} and {@code print=silent}; the Google access token in
- * {@code Authorization} and nothing else of google-auth's headers. Its scopes are {@code firebase.database} and
+ * one {@code PUT}, {@code PATCH} or {@code DELETE} and {@code print=silent}, or one {@code POST} whose small answer
+ * names the key it created; the Google access token in {@code Authorization} and nothing else of google-auth's
+ * headers. Its scopes are {@code firebase.database} and
  * {@code userinfo.email} for a key or an impersonated service account; a person's own sign-in keeps the scopes it was
  * given. A development build's test endpoint {@code gcp.firebase-rtdb} replaces the database's origin, with the test
  * credentials that go with it; a token goes only where {@code CloudCredentials.sendsGoogleTokensToRealtimeDatabase}
@@ -21,6 +22,8 @@ final class RtdbApi {
   static final String USERINFO_EMAIL = "https://www.googleapis.com/auth/userinfo.email";
   static final List<String> SCOPES = List.of(FIREBASE_DATABASE, USERINFO_EMAIL);
   static final String WHAT = "The Realtime Database";
+  /** The answer to a push is its key, {@code {"name": "-N…"}}: more than this is no such answer. */
+  static final long PUSH_ANSWER = 4 * 1024;
 
   private final GoogleHttp http;
 
@@ -67,6 +70,29 @@ final class RtdbApi {
       if (!a.ok()) {
         throw error(a.status, a.error(), c, true, personal);
       }
+    }
+  }
+
+  /**
+   * One approved push ({@code POST}), never retried: the key of the child it created, from the answer
+   * ({@code {"name": "-N…"}}) read up to {@link #PUSH_ANSWER} bytes, or {@code null} when the answer holds no key. The
+   * push applied once the database answered 2xx, so a key it doesn't name is no failure; a lost answer before that
+   * leaves the outcome unknown.
+   */
+  String push(GoogleHttp.Caller c, URI uri, byte[] body, boolean personal) throws ConnectorException {
+    Map<String, List<String>> headers = headers(c, uri);
+    try (GoogleHttp.Answer a = http.send(c.ctx(), "POST", uri, headers, body, WHAT, true)) {
+      if (!a.ok()) {
+        throw error(a.status, a.error(), c, true, personal);
+      }
+      JsonNode answer;
+      try {
+        answer = a.json(PUSH_ANSWER);
+      } catch (ConnectorException e) {
+        return null;
+      }
+      String key = answer.path("name").isString() ? answer.get("name").asString() : null;
+      return key != null && RtdbPath.problem(key) == null ? key : null;
     }
   }
 

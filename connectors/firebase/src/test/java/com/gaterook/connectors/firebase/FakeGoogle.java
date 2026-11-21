@@ -139,6 +139,18 @@ final class FakeGoogle implements AutoCloseable {
         + "\"2026-01-04T00:00:00Z\"}]");
   }
 
+  /**
+   * A Realtime Database's answer to a {@code POST}: the new child's key; anything but a {@code POST} is refused, as no
+   * other method may reach a push.
+   */
+  static MockResponse pushed(RecordedRequest r, String key) {
+    if (!"POST".equals(r.getMethod())) {
+      return json(405, "{\"error\": \"Only a push was expected here.\"}");
+    }
+    ObjectNode out = TestCtx.JSON.createObjectNode().put("name", key);
+    return json(200, out.toString());
+  }
+
   /** A fake Firestore's documents behind {@code <api>:commit} and {@code <api>:batchGet}. */
   Documents documents(String api) {
     Documents d = new Documents();
