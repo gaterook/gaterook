@@ -379,10 +379,6 @@ function outsideCompany(o: Org, address: string): boolean {
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page', '[class.gw-page--full]': "companyView() === 'detail'" },
   templateUrl: './teams.page.html',
-  styles: [`
-    .recovery-groups { display: flex; flex-wrap: wrap; gap: var(--gw-space-3, .75rem); grid-column: 1 / -1; }
-    .recovery-group { display: grid; justify-items: center; gap: .25rem; }
-  `],
 })
 export class TeamsPage {
   /** Query parameter `org`: the company or group open on the People tab. */

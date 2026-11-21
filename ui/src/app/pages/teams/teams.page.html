@@ -2862,11 +2862,11 @@
         <div class="gw-field">
           <p class="gw-field__label" id="tm-recovery-label">Recovery code of {{ r.name }}</p>
           <div class="gw-copy-field gw-copy-field--secret-once" role="group" aria-labelledby="tm-recovery-label">
-            <div class="recovery-groups" id="tm-recovery-value">
+            <ol class="gw-copy-field__groups" id="tm-recovery-value" aria-label="Recovery code groups">
               @for (group of r.code.split(' '); track $index) {
-                <span class="recovery-group"><code class="gw-code">{{ group }}</code><span class="gw-text-caption gw-fg-secondary">Group {{ $index + 1 }}</span></span>
+                <li class="gw-copy-field__group"><code class="gw-code">{{ group }}</code><span class="gw-text-caption gw-fg-secondary">Group {{ $index + 1 }}</span></li>
               }
-            </div>
+            </ol>
             <button class="gw-btn gw-btn--sm gw-copy-field__button" type="button" [gwCopy]="r.code" aria-describedby="tm-recovery-hint" autofocus>
               <span class="gw-copy-field__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg> Copy<span class="gw-sr-only"> recovery code</span></span>
               <span class="gw-copy-field__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg> Copied</span>

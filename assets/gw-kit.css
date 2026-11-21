@@ -7488,6 +7488,17 @@ legend.gw-form__legend {
 .gw-copy-field__value:focus {
   outline: none;
 }
+.gw-copy-field__groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gw-space-3);
+  min-width: 0;
+}
+.gw-copy-field__group {
+  display: grid;
+  justify-items: center;
+  gap: var(--gw-space-1);
+}
 .gw-copy-field__button {
   flex: none;
 }

@@ -3585,7 +3585,9 @@ describe('organizations as signed histories', () => {
     expect(shown.open).toBe(true);
     expect(shown.querySelector('#tm-recovery-title')?.textContent).toBe('Write down the recovery code');
     expect(Array.from(shown.querySelectorAll('#tm-recovery-value code'), (e) => e.textContent).join(' ')).toBe(newCode);
-    expect(Array.from(shown.querySelectorAll('.recovery-group > span'), (e) => e.textContent)).toEqual(
+    const groupList = shown.querySelector('ol#tm-recovery-value')!;
+    expect(groupList.getAttribute('aria-label')).toBe('Recovery code groups');
+    expect(Array.from(groupList.querySelectorAll(':scope > li.gw-copy-field__group > span'), (e) => e.textContent)).toEqual(
       ['Group 1', 'Group 2', 'Group 3', 'Group 4', 'Group 5']);
     // The code can't be shown again: the view has no close button.
     expect(shown.querySelector('.gw-dialog__close')).toBeNull();
