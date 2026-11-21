@@ -58,15 +58,16 @@ class KubernetesConnectorTest {
     List<ToolDefinition> tools = connector.manifest().tools();
 
     assertThat(tools).extracting(ToolDefinition::name).containsExactly("k8s_get", "k8s_logs", "k8s_top",
-        "k8s_rollout_history", "k8s_rollout_restart", "k8s_scale", "k8s_apply", "k8s_delete");
+        "k8s_rollout_history", "k8s_rollout_restart", "k8s_rollout_undo", "k8s_scale", "k8s_apply", "k8s_delete");
     assertTool(tools.get(0), "k8s_get", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
     assertTool(tools.get(1), "k8s_logs", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, false);
     assertTool(tools.get(2), "k8s_top", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
     assertTool(tools.get(3), "k8s_rollout_history", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
     assertTool(tools.get(4), "k8s_rollout_restart", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
-    assertTool(tools.get(5), "k8s_scale", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
-    assertTool(tools.get(6), "k8s_apply", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
-    assertTool(tools.get(7), "k8s_delete", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(5), "k8s_rollout_undo", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(6), "k8s_scale", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(7), "k8s_apply", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(8), "k8s_delete", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
     assertThat(tools.get(0).outputSchema().at("/properties/cursor/type").toString()).contains("null");
     assertThat(tools.get(2).outputSchema().at("/properties/rows/items/required").toString())
         .isEqualTo("[\"name\",\"cpuMillicores\",\"memoryBytes\"]");
@@ -74,9 +75,11 @@ class KubernetesConnectorTest {
     // Every change replaces or stops pods, or removes what they use: destructive, as a restart is.
     assertThat(tools).filteredOn(ToolDefinition::mutating)
         .allSatisfy(t -> assertThat(t.annotations().destructiveHint()).as(t.name()).isTrue());
-    assertThat(tools.get(5).annotations().idempotentHint()).as("the same count again changes nothing").isTrue();
-    assertThat(tools.get(7).inputSchema().at("/properties/propagationPolicy/enum").toString())
+    assertThat(tools.get(6).annotations().idempotentHint()).as("the same count again changes nothing").isTrue();
+    assertThat(tools.get(8).inputSchema().at("/properties/propagationPolicy/enum").toString())
         .isEqualTo("[\"Background\",\"Foreground\",\"Orphan\"]");
+    assertThat(KubernetesTools.CHANGES).containsExactlyInAnyOrderElementsOf(tools.stream()
+        .filter(ToolDefinition::mutating).map(ToolDefinition::name).toList());
     assertThat(tools).allSatisfy(t -> {
       assertThat(t.name()).matches("^k8s_[a-z0-9_]{1,60}$");
       assertThat(t.title()).isNotEqualTo(t.name());
@@ -217,6 +220,7 @@ class KubernetesConnectorTest {
         .isInstanceOfSatisfying(ConnectorException.class,
             e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
     for (ToolCall change : List.of(
+        call("k8s_rollout_undo", "{\"kind\":\"deployment\",\"name\":\"api\"}"),
         call("k8s_scale", "{\"kind\":\"deployment\",\"name\":\"api\",\"replicas\":2}"),
         call("k8s_delete", "{\"kind\":\"configmap\",\"name\":\"cfg\"}"))) {
       assertThatThrownBy(() -> connector.execute(change, dev, secrets(Map.of(K8sSettings.TOKEN, "t")),
@@ -231,16 +235,21 @@ class KubernetesConnectorTest {
   void anApprovalOfOtherOptionsDoesNotRunThisChange() {
     ToolCall scale = call("k8s_scale", "{\"kind\":\"deployment\",\"name\":\"api\",\"replicas\":2}");
     ToolCall delete = call("k8s_delete", "{\"kind\":\"deployment\",\"name\":\"api\"}");
+    ToolCall undo = call("k8s_rollout_undo", "{\"kind\":\"deployment\",\"name\":\"api\",\"toRevision\":2}");
     var otherCount = connector.describeAction(call("k8s_scale", "{\"kind\":\"deployment\",\"name\":\"api\","
         + "\"replicas\":20}"), dev).payload();
     var orphan = connector.describeAction(call("k8s_delete", "{\"kind\":\"deployment\",\"name\":\"api\","
         + "\"propagationPolicy\":\"Orphan\"}"), dev).payload();
+    var previous = connector.describeAction(call("k8s_rollout_undo", "{\"kind\":\"deployment\",\"name\":\"api\"}"),
+        dev).payload();
 
     for (var run : List.<org.assertj.core.api.ThrowableAssert.ThrowingCallable>of(
         () -> connector.execute(scale, dev, secrets(Map.of(K8sSettings.TOKEN, "t")), ctx(Env.DEV).approved(otherCount,
             K8sTestKit.json("{\"uid\":\"u1\",\"replicas\":1}"))),
         () -> connector.execute(delete, dev, secrets(Map.of(K8sSettings.TOKEN, "t")), ctx(Env.DEV).approved(orphan,
-            K8sTestKit.json("{\"uid\":\"u1\"}"))))) {
+            K8sTestKit.json("{\"uid\":\"u1\"}"))),
+        () -> connector.execute(undo, dev, secrets(Map.of(K8sSettings.TOKEN, "t")), ctx(Env.DEV).approved(previous,
+            K8sTestKit.json("{\"uid\":\"u1\",\"revisionName\":\"api-1\",\"revisionSha256\":\"x\"}"))))) {
       assertThatThrownBy(run).isInstanceOfSatisfying(ConnectorException.class, e -> {
         assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED);
         assertThat(e.getMessage()).contains("doesn't match the action that was approved");

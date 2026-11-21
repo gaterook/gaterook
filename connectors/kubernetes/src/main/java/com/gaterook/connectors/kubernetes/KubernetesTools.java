@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * The tools of Kubernetes (report 08 §3, kit endpoint-detail): four reads and four changes. The reads but
+ * The tools of Kubernetes (report 08 §3, kit endpoint-detail): four reads and five changes. The reads but
  * {@code k8s_logs} publish an outputSchema: the logs are text and the changes may answer with an approval handle. Every
  * change is marked destructive, as a restart is: each one replaces or stops pods, or removes what pods use.
  */
@@ -23,12 +23,13 @@ final class KubernetesTools {
   static final String TOP = "k8s_top";
   static final String HISTORY = "k8s_rollout_history";
   static final String RESTART = "k8s_rollout_restart";
+  static final String UNDO = "k8s_rollout_undo";
   static final String SCALE = "k8s_scale";
   static final String APPLY = "k8s_apply";
   static final String DELETE = "k8s_delete";
 
   /** The tools that change the cluster: a wrong argument is refused by prepare, before any request. */
-  static final Set<String> CHANGES = Set.of(RESTART, SCALE, APPLY, DELETE);
+  static final Set<String> CHANGES = Set.of(RESTART, UNDO, SCALE, APPLY, DELETE);
 
   private KubernetesTools() {}
 
@@ -84,6 +85,19 @@ final class KubernetesTools {
             .description("Restart a deployment, statefulset or daemonset like kubectl rollout restart. Every call "
                 + "waits until a person approves it in GateRook; you get a handle — poll approval_status.")
             .inputSchema(schemas.load("k8s_rollout_restart.input"))
+            .annotations(Annotations.write(true))
+            .nature(Nature.MUTATION)
+            .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
+            .resultShape(ResultShape.JSON)
+            .risk(new Risk(false, false, Egress.NONE))
+            .build(),
+        // NONE as for a restart: the template it puts back is one the cluster ran before, not the agent's.
+        ToolDefinition.builder(UNDO)
+            .title("Roll back a rollout")
+            .description("Roll a deployment, statefulset or daemonset back to its previous revision, or to "
+                + "toRevision, like kubectl rollout undo. A person approves the diff of the pod template in GateRook; "
+                + "you get a handle — poll approval_status.")
+            .inputSchema(schemas.load("k8s_rollout_undo.input"))
             .annotations(Annotations.write(true))
             .nature(Nature.MUTATION)
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)

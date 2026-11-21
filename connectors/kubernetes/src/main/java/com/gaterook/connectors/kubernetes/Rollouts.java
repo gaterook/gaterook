@@ -10,8 +10,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Rollouts of deployments, statefulsets and daemonsets: their status the way {@code kubectl rollout status} judges it
- * (report 08 §3.1, "polling the rollout of deployment/order-sync") and what a restart does to them (§3.6) — how many
- * pods, how many at a time, whether there is downtime.
+ * (report 08 §3.1, "polling the rollout of deployment/order-sync") and what a restart or a rollback does to them
+ * (§3.6) — how many pods, how many at a time, whether there is downtime.
  */
 final class Rollouts {
 
@@ -132,19 +132,50 @@ final class Rollouts {
   /** What a restart does, from the live object: the approver's Impact block and warnings. */
   record Impact(List<Field> fields, List<String> warnings) {}
 
+  /**
+   * How a new pod template reaches the pods, in the words of the change: the label of the pods it replaces, what an
+   * OnDelete strategy means for it, what a workload without replicas means for it.
+   */
+  record Words(String pods, String onDelete, String noReplicas) {}
+
+  static final Words RESTART = new Words("Pods restarted", "restartedAt has no effect until pods are deleted.",
+      "nothing restarts.");
+  static final Words ROLLBACK = new Words("Pods replaced", "running pods keep their template until they are deleted.",
+      "no pod is replaced; new ones get the template of the revision.");
+
   static Impact restart(JsonNode o, String ns) {
     List<Field> fields = new ArrayList<>();
     List<String> warnings = new ArrayList<>();
+    fields.add(new Field("Workload", workload(o) + " in " + ns));
+    replaced(o, RESTART, fields, warnings);
+    List<String> images = PodSpecs.images(o);
+    if (!images.isEmpty()) {
+      fields.add(new Field("Image", String.join(", ", images.stream().map(i -> i.substring(i.indexOf('=') + 1))
+          .toList()) + ", unchanged"));
+    }
+    gitOps(o).ifPresent(warnings::add);
+    return new Impact(List.copyOf(fields), List.copyOf(warnings));
+  }
+
+  /** {@code deployment/api}, from the object itself. */
+  static String workload(JsonNode o) {
+    return o.path("kind").asString("").toLowerCase(java.util.Locale.ROOT) + "/" + o.path("metadata").path("name")
+        .asString("");
+  }
+
+  /**
+   * How the controller replaces the pods when the pod template changes, as a restart or a rollback changes it: how many
+   * at a time, whether there is downtime, what an OnDelete strategy does.
+   */
+  static void replaced(JsonNode o, Words words, List<Field> fields, List<String> warnings) {
     String kind = o.path("kind").asString("");
-    String name = o.path("metadata").path("name").asString("");
     JsonNode spec = o.path("spec");
-    fields.add(new Field("Workload", kind.toLowerCase(java.util.Locale.ROOT) + "/" + name + " in " + ns));
     switch (kind) {
       case "Deployment" -> {
         int replicas = spec.path("replicas").asInt(1);
         String strategy = spec.path("strategy").path("type").asString("RollingUpdate");
         if (strategy.equals("Recreate")) {
-          fields.add(new Field("Pods restarted", replicas + ", all at once"));
+          fields.add(new Field(words.pods(), replicas + ", all at once"));
           fields.add(new Field("Expected downtime", "Yes (Recreate)"));
           warnings.add("All " + replicas + " pods stop before new ones start.");
         } else {
@@ -154,47 +185,40 @@ final class Rollouts {
           if (surge == 0 && unavailable == 0) {
             unavailable = 1;
           }
-          fields.add(new Field("Pods restarted", replicas + ", up to " + surge + " new at a time, at most "
+          fields.add(new Field(words.pods(), replicas + ", up to " + surge + " new at a time, at most "
               + unavailable + " unavailable"));
           fields.add(new Field("Expected downtime", unavailable == 0 ? "None (rolling, max unavailable 0)"
               : unavailable >= replicas ? "Possible: every pod may be down at once" : "None if the others carry "
                   + "the load (rolling, max unavailable " + unavailable + ")"));
         }
         if (replicas == 0) {
-          warnings.add(kind.toLowerCase(java.util.Locale.ROOT) + "/" + name + " has 0 replicas: nothing restarts.");
+          warnings.add(workload(o) + " has 0 replicas: " + words.noReplicas());
         }
       }
       case "StatefulSet" -> {
         int replicas = spec.path("replicas").asInt(1);
         String strategy = spec.path("updateStrategy").path("type").asString("RollingUpdate");
         if (strategy.equals("OnDelete")) {
-          fields.add(new Field("Pods restarted", "None until pods are deleted"));
-          warnings.add("updateStrategy OnDelete: restartedAt has no effect until pods are deleted.");
+          fields.add(new Field(words.pods(), "None until pods are deleted"));
+          warnings.add("updateStrategy OnDelete: " + words.onDelete());
         } else {
-          fields.add(new Field("Pods restarted", replicas + ", one at a time from the highest ordinal"));
+          fields.add(new Field(words.pods(), replicas + ", one at a time from the highest ordinal"));
         }
       }
       default -> {
         int desired = o.path("status").path("desiredNumberScheduled").asInt(0);
         String strategy = spec.path("updateStrategy").path("type").asString("RollingUpdate");
         if (strategy.equals("OnDelete")) {
-          fields.add(new Field("Pods restarted", "None until pods are deleted"));
-          warnings.add("updateStrategy OnDelete: restartedAt has no effect until pods are deleted.");
+          fields.add(new Field(words.pods(), "None until pods are deleted"));
+          warnings.add("updateStrategy OnDelete: " + words.onDelete());
         } else {
           int unavailable = fencepost(spec.path("updateStrategy").path("rollingUpdate").path("maxUnavailable"), "1",
               Math.max(1, desired), false);
-          fields.add(new Field("Pods restarted", desired + ", one node at a time (maxUnavailable "
+          fields.add(new Field(words.pods(), desired + ", one node at a time (maxUnavailable "
               + Math.max(1, unavailable) + ")"));
         }
       }
     }
-    List<String> images = PodSpecs.images(o);
-    if (!images.isEmpty()) {
-      fields.add(new Field("Image", String.join(", ", images.stream().map(i -> i.substring(i.indexOf('=') + 1))
-          .toList()) + ", unchanged"));
-    }
-    gitOps(o).ifPresent(warnings::add);
-    return new Impact(List.copyOf(fields), List.copyOf(warnings));
   }
 
   /**

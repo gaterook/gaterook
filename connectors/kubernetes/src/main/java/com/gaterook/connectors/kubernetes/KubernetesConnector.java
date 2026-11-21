@@ -28,6 +28,7 @@ import com.gaterook.connectors.kubernetes.K8sRequests.Refusal;
 import com.gaterook.connectors.kubernetes.K8sRequests.Restart;
 import com.gaterook.connectors.kubernetes.K8sRequests.Scale;
 import com.gaterook.connectors.kubernetes.K8sRequests.Top;
+import com.gaterook.connectors.kubernetes.K8sRequests.Undo;
 import com.gaterook.connectors.kubernetes.K8sSettings.Auth;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.SchemaResources;
@@ -41,16 +42,16 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The Kubernetes connector (report 08, ARCHITECTURE.md §3): {@code k8s_get}, {@code k8s_logs}, {@code k8s_top} and
- * {@code k8s_rollout_history} read; {@code k8s_rollout_restart}, {@code k8s_scale}, {@code k8s_apply} and
- * {@code k8s_delete} change the cluster and always wait for a person. There is no exec, attach, cp, port-forward or
- * proxy: those requests can't be built.
+ * {@code k8s_rollout_history} read; {@code k8s_rollout_restart}, {@code k8s_rollout_undo}, {@code k8s_scale},
+ * {@code k8s_apply} and {@code k8s_delete} change the cluster and always wait for a person. There is no exec, attach,
+ * cp, port-forward or proxy: those requests can't be built.
  *
  * <p>What makes it safe: the connection's own credentials only ({@code Config.empty()}, no kubeconfig of the
  * process, no environment); namespaces, resources and verbs checked by {@code classify} against the environment's
  * policy without I/O; Secrets and the {@code last-applied-configuration} that copies them never shown; the approver
- * reads the command or the API server's own dry-run diff, and what runs after approval is that object — held to it by
- * the uid (restart, scale, delete), the {@code resourceVersion} read right before (scale) or the
- * {@code resourceVersion} and hash of the dry run (apply).
+ * reads the command, the pod template's diff or the API server's own dry-run diff, and what runs after approval is
+ * that object — held to it by the uid (restart, undo, scale, delete), the hashes of both templates (undo), the
+ * {@code resourceVersion} read right before (scale) or the {@code resourceVersion} and hash of the dry run (apply).
  */
 public final class KubernetesConnector implements Connector {
 
@@ -70,8 +71,8 @@ public final class KubernetesConnector implements Connector {
         .name("Kubernetes")
         .icon("ship-wheel")
         .group("Kubernetes")
-        .description("Read resources, events, pod logs, resource usage and rollout history. Restarts, scaling, apply "
-            + "and delete wait for approval.")
+        .description("Read resources, events, pod logs, resource usage and rollout history. Restarts, rollbacks, "
+            + "scaling, apply and delete wait for approval.")
         .configSchema(schemas.load("config"))
         .policySchema(schemas.load("policy"))
         .tools(KubernetesTools.definitions(schemas))
@@ -124,6 +125,9 @@ public final class KubernetesConnector implements Connector {
       case History h -> Classification.read();
       case Restart r -> Classification.mutation("Restarts " + r.kind().display(r.name()) + " in " + r.namespace(),
           facts(r.kind(), r.namespace(), r.name()));
+      case Undo u -> Classification.mutation("Rolls back " + u.kind().display(u.name()) + " in " + u.namespace()
+          + (u.toRevision() == null ? " to its previous revision" : " to revision " + u.toRevision()),
+          facts(u.kind(), u.namespace(), u.name()));
       case Scale sc -> Classification.mutation("Scales " + sc.kind().display(sc.name()) + " in " + sc.namespace()
           + " to " + K8sText.plural(sc.replicas(), "replica", "replicas"), facts(sc.kind(), sc.namespace(),
               sc.name()));
@@ -162,6 +166,7 @@ public final class KubernetesConnector implements Connector {
   private static ActionPreview exact(Change plan, ConnectionConfig cfg, String target) {
     return switch (plan) {
       case Restart r -> RestartTool.describe(r, cfg, target);
+      case Undo u -> UndoTool.describe(u, cfg, target);
       case Scale sc -> ScaleTool.describe(sc, cfg, target);
       case Apply a -> ApplyTool.describe(a, cfg, target);
       case Delete d -> DeleteTool.describe(d, cfg, target);
@@ -192,6 +197,7 @@ public final class KubernetesConnector implements Connector {
       String target = client.access().target();
       return switch (change) {
         case Restart r -> RestartTool.prepare(r, client.api(), cfg, target, ctx);
+        case Undo u -> UndoTool.prepare(u, client.api(), cfg, target, ctx);
         case Scale sc -> ScaleTool.prepare(sc, client.api(), cfg, target, ctx);
         case Apply a -> ApplyTool.prepare(a, client.api(), cfg, target, ctx);
         case Delete d -> DeleteTool.prepare(d, client.api(), cfg, target, ctx);
@@ -239,6 +245,7 @@ public final class KubernetesConnector implements Connector {
         case Top t -> TopTool.run(t, client.api(), cfg, ctx);
         case History h -> HistoryTool.run(h, client.api(), cfg, ctx);
         case Restart r -> RestartTool.execute(r, client.api(), cfg, ctx);
+        case Undo u -> UndoTool.execute(u, client.api(), cfg, ctx);
         case Scale sc -> ScaleTool.execute(sc, client.api(), cfg, ctx);
         case Apply a -> ApplyTool.execute(a, client.api(), cfg, ctx);
         case Delete d -> DeleteTool.execute(d, client.api(), cfg, ctx);

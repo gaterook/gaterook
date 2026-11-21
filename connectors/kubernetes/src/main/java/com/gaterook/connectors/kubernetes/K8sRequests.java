@@ -65,7 +65,7 @@ final class K8sRequests {
   sealed interface Read extends Plan permits Get, Logs, Top, History {}
 
   /** A call that changes the cluster: it runs only after a person approved its exact action. */
-  sealed interface Change extends Plan permits Restart, Scale, Apply, Delete {}
+  sealed interface Change extends Plan permits Restart, Undo, Scale, Apply, Delete {}
 
   /**
    * @param namespaces where to look: one namespace, every allowed one for {@code allNamespaces} ({@link K8sPolicy#ALL}
@@ -96,6 +96,12 @@ final class K8sRequests {
   record History(KindInfo kind, String name, String namespace, KindInfo revisions, Long revision) implements Read {}
 
   record Restart(KindInfo kind, String name, String namespace) implements Change {}
+
+  /**
+   * @param revisions where the workload keeps its revisions, as for {@link History}
+   * @param toRevision the revision to go back to, or {@code null} for the one before the current one
+   */
+  record Undo(KindInfo kind, String name, String namespace, KindInfo revisions, Long toRevision) implements Change {}
 
   record Scale(KindInfo kind, String name, String namespace, int replicas) implements Change {}
 
@@ -132,6 +138,7 @@ final class K8sRequests {
       case KubernetesTools.TOP -> top(call, s, policy);
       case KubernetesTools.HISTORY -> history(call, s, kinds, policy);
       case KubernetesTools.RESTART -> restart(call, s, kinds, policy);
+      case KubernetesTools.UNDO -> undo(call, s, kinds, policy);
       case KubernetesTools.SCALE -> scale(call, s, kinds, policy);
       case KubernetesTools.APPLY -> apply(call, s, kinds, policy);
       case KubernetesTools.DELETE -> delete(call, s, kinds, policy);
@@ -358,6 +365,24 @@ final class K8sRequests {
     verb(K8sPolicy.RESTART, policy);
     String ns = namespaces(kind, call.string("namespace"), false, s, policy).get(0);
     return new Restart(kind, name, ns);
+  }
+
+  // ── k8s_rollout_undo ────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * A change of the workload under its own verb: the revisions it reads stay with the approver, who sees their
+   * template in the diff, so their resource needn't be on the list as it must for {@code k8s_rollout_history}.
+   */
+  private static Undo undo(ToolCall call, K8sSettings s, Kinds kinds, K8sPolicy policy) throws Refusal {
+    KindInfo kind = rolloutKind(call, kinds, policy, "k8s_rollout_undo rolls back");
+    String name = call.string("name");
+    if (!K8sNames.object(name)) {
+      throw bad("name must be the name of the " + kind.singular() + ".");
+    }
+    Long to = revision(call, "toRevision");
+    verb(K8sPolicy.UNDO, policy);
+    String ns = namespaces(kind, call.string("namespace"), false, s, policy).get(0);
+    return new Undo(kind, name, ns, revisionKind(kind, kinds), to);
   }
 
   // ── k8s_scale ───────────────────────────────────────────────────────────────────────────────────────────────
