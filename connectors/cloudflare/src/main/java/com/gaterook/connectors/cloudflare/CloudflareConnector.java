@@ -159,7 +159,8 @@ public final class CloudflareConnector implements Connector {
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
     ObjectNode payload = Answers.F.objectNode();
     payload.put("tool", call.tool());
-    payload.set("arguments", call.arguments().deepCopy());
+    ObjectNode arguments = withoutNote(call.arguments());
+    payload.set("arguments", arguments);
     String summary = call.tool() + " on " + cfg.name();
     try {
       CloudflareSettings s = CloudflareSettings.parse(cfg);
@@ -172,7 +173,7 @@ public final class CloudflareConnector implements Connector {
     if (summary.length() > 120) {
       summary = summary.substring(0, 119) + "…";
     }
-    return ActionPreview.of(ActionPreview.Kind.JSON, "json", call.arguments().toString(), cfg.name(), summary)
+    return ActionPreview.of(ActionPreview.Kind.JSON, "json", arguments.toString(), cfg.name(), summary)
         .withFacets(Map.of("tool", call.tool()))
         .withPayload(payload);
   }
@@ -262,7 +263,7 @@ public final class CloudflareConnector implements Connector {
       }
       return ch.execute(c, approved.orElse(null), ctx.preparedState().orElse(null));
     }
-    if (approved.isPresent() && !call.arguments().equals(approved.get().path("arguments"))) {
+    if (approved.isPresent() && !withoutNote(call.arguments()).equals(approved.get().path("arguments"))) {
       throw ConnectorException.denied("The call doesn't match the request that was approved. Not executed.");
     }
     Object read;
@@ -367,5 +368,12 @@ public final class CloudflareConnector implements Connector {
 
   private Call call(ConnectionConfig cfg, CloudflareSettings s, SecretResolver secrets, ExecContext ctx) {
     return new Call(cfg, s, api, zones, secrets, ctx);
+  }
+
+  /** The arguments without the note: the agent's word to the approver, which the core shows apart from the action. */
+  private static ObjectNode withoutNote(ObjectNode arguments) {
+    ObjectNode copy = arguments.deepCopy();
+    copy.remove("note");
+    return copy;
   }
 }

@@ -48,6 +48,11 @@
       "minLength": 1,
       "maxLength": 1000,
       "description": "Why, shown with the deployment in Cloudflare."
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Why you need this change. Shown to the approver as unverified."
     }
   }
 }

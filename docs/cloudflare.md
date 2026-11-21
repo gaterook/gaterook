@@ -65,6 +65,8 @@ The approval shows the exact HTTP request — method, URL with the zone's ID, an
 - a deployment shows the deployment that serves traffic now and each version's number, date and message;
 - a Pages rollback shows the production deployment that is live now and the one that becomes live.
 
+Each change takes an optional `note` in which the agent says why it asks; the approval shows it as unverified, and it is never part of the request.
+
 What runs is the approved request, built again from the call and compared with what was approved first. An update or deletion of a record runs only if the record's `modified_on` is still the one the approval showed, a Worker deployment only if no other deployment happened since, and a Pages rollback only while production is still the deployment the approval showed; otherwise nothing is sent and the agent is asked to read again. Every URL, prefix and host name of a purge must be in the zone. A change is never retried: a lost answer is reported as an unknown outcome, to check before trying again.
 
 ## What GateRook masks and refuses
