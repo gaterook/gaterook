@@ -1,6 +1,7 @@
 package com.gaterook.teams.protocol;
 
 import static com.gaterook.teams.protocol.OrgOperation.Op.MEMBER_INVITE;
+import static com.gaterook.teams.protocol.OrgOperation.Op.ORG_UPDATE;
 import static com.gaterook.teams.protocol.OrgOperation.Op.TEAM_ADD;
 import static com.gaterook.teams.protocol.OrgOperation.Op.TEAM_CREATE;
 import static com.gaterook.teams.protocol.OrgOperation.Op.TEAM_REMOVE;
@@ -47,6 +48,37 @@ class DistributionTest {
     assertThat(plan.clients(w.state, admin.address(), w.now)).containsOnlyKeys(admin.address(), pending.address(), late.address());
     w.append(w.op(TEAM_REMOVE, w.teamMember(teams.get(1), late, null), admin.signer()));
     assertThat(plan.clients(w.state, admin.address(), w.now.plus(Duration.ofDays(3)))).containsOnlyKeys(admin.address());
+  }
+
+  @Test
+  void neverMakesAnEmailCodesPersonAHostOfSomebodyElsesShare() {
+    var w = new OrgWorld();
+    var admin = w.person("alex", "acme.com");
+    var other = w.person("bob", "acme.com");
+    w.append(w.genesis(admin, "company", null));
+    w.append(w.op(ORG_UPDATE, w.fields().put("allowExternal", true), admin.signer()));
+    w.admit(admin, other);
+    String address = "erin@outlook.com";
+    var erin = new OrgWorld.Person("erin", new OrgOperation.Account(EmailIdentity.PROVIDER,
+        EmailIdentity.accountKey(address)), address, null, List.of(DeviceKey.generate(new java.security.SecureRandom())),
+        other.certificate());
+    w.admit(admin, erin, true);
+    var audience = new Distribution.Audience("people", List.of(), List.of(erin.address(), other.address()));
+    var asHost = new Distribution("sh_example01", audience, List.of(new Distribution.Participant(admin.address(), "host"),
+        new Distribution.Participant(erin.address(), "host"), new Distribution.Participant(other.address(), "client")),
+        "ask", "host", null, 1);
+    assertThatThrownBy(() -> asHost.resolve(w.state, admin.key(), w.now)).isInstanceOf(ProtocolException.class)
+        .hasMessageContaining("signs in with a code GateRook emails");
+    assertThat(Distribution.byEmailCode(w.state, erin.address())).isTrue();
+    assertThat(Distribution.byEmailCode(w.state, other.address())).isFalse();
+    // Somebody not yet a member, at an address only an emailed code may vouch for, is one too.
+    assertThat(Distribution.byEmailCode(w.state, "newcomer@yahoo.com")).isTrue();
+    assertThat(Distribution.byEmailCode(w.state, "newcomer@gmail.com")).isFalse();
+    // As a client they take part like anybody.
+    var asClient = new Distribution("sh_example01", audience, List.of(new Distribution.Participant(admin.address(), "host"),
+        new Distribution.Participant(erin.address(), "client"), new Distribution.Participant(other.address(), "host")),
+        "ask", "host", null, 1);
+    assertThat(asClient.resolve(w.state, admin.key(), w.now)).containsEntry(erin.address(), true);
   }
 
   @Test
