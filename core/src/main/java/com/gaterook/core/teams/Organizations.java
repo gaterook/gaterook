@@ -12,9 +12,11 @@ import com.gaterook.teams.protocol.Addresses;
 import com.gaterook.teams.protocol.B64;
 import com.gaterook.teams.protocol.Cic;
 import com.gaterook.teams.protocol.DeviceCertificates;
+import com.gaterook.teams.protocol.DomainNames;
 import com.gaterook.teams.protocol.EcKeys;
 import com.gaterook.teams.protocol.Hashes;
 import com.gaterook.teams.protocol.Jcs;
+import com.gaterook.teams.protocol.MailDomains;
 import com.gaterook.teams.protocol.OrgEntry;
 import com.gaterook.teams.protocol.OrgLog;
 import com.gaterook.teams.protocol.OrgOperation;
@@ -85,8 +87,40 @@ public class Organizations {
   public record Member(Person person, String role, boolean external, String state, String access, String hostTeam,
       boolean computerRemoved) {}
 
-  /** A Workspace domain or Entra tenant bound to a company. */
-  public record Source(String id, String provider, String domain, String tenant) {}
+  /**
+   * A Workspace domain or Entra tenant bound to a company, and how the history says it was bound: {@code how}
+   * {@code create} (the creator's own, at the company's creation), {@code account} (an admin's own domain or tenant)
+   * or {@code trusted} (a domain an admin trusts), {@code by} the address of the admin who bound it, {@code at} when;
+   * {@code unicode} is an internationalized domain as people read it. All four are {@code null} for a source that
+   * isn't bound.
+   */
+  public record Source(String id, String provider, String domain, String tenant, String how, String by, Instant at,
+      String unicode) {
+
+    public Source(String id, String provider, String domain, String tenant) {
+      this(id, provider, domain, tenant, null, null, null, null);
+    }
+  }
+
+  /** A member whose computers must run a newer GateRook before a domain is trusted, with those computers. */
+  public record Behind(String address, List<BehindDevice> devices) {}
+
+  /** One such computer: its name and the GateRook version it last reported. */
+  public record BehindDevice(String name, String appVersion) {}
+
+  /**
+   * What a company's domain field shows an admin: their own domain or tenant while it isn't bound ({@code own}, added
+   * as theirs), the provider whose accounts a typed domain binds ({@code provider}), the members whose computers must
+   * be updated before a domain that isn't the admin's own is trusted ({@code behind}), and whether the Team Service
+   * takes such a domain at all ({@code serviceReady}).
+   */
+  public record TrustedDomains(Source own, String provider, List<Behind> behind, boolean serviceReady) {}
+
+  /**
+   * A domain this computer would trust, as a confirmed action binds it: the source, whether it is the admin's own,
+   * and the addresses of the members it makes the company's own.
+   */
+  record TrustedDomain(Source source, boolean own, List<String> becomeInternal) {}
 
   /** A member of a team. {@code role}: {@code admin} or {@code member}; {@code access} as the team sees them. */
   public record TeamMember(Person person, String role, String access) {}
@@ -189,14 +223,6 @@ public class Organizations {
       Instant expiresAt) {}
 
   /**
-   * A request to join a company, for its admins: the person as the certificate of the computer they asked from says,
-   * verified with their identity provider's keys. {@code problem}: why it can't be admitted (the certificate doesn't
-   * verify, or the Team Service lists it under another account than the certificate's); such a request can only be
-   * declined.
-   */
-  public record JoinRequest(String id, Person person, Instant createdAt, String problem) {}
-
-  /**
    * A root operation that waits for more signatures, as this computer verified it: {@code op} and {@code payload}
    * are the operation its signatures carry, {@code signers} the computers of the root set that signed it.
    */
@@ -218,11 +244,11 @@ public class Organizations {
   record Checked(Proposal proposal, OrgOperation.Parsed op, List<String> signatures, String listedOtherwise) {}
 
   /**
-   * Somebody who waits to be admitted, as the certificate of the computer they asked from says, verified with their
-   * identity provider's keys: their account, the address it vouches for, the Workspace domain or Entra tenant it
-   * names, whether that makes them external to the company, and that computer. This is what the {@code member.add}
-   * names. {@code listedOtherwise}: why the Team Service's listing of the request disagrees with the certificate, or
-   * {@code null}; nobody is admitted on a request listed otherwise.
+   * Somebody who accepted an invitation and waits to be admitted, as the certificate of the computer they accepted on
+   * says, verified with their identity provider's keys: their account, the invited address it vouches for, the
+   * Workspace domain or Entra tenant it names, whether that makes them external to the company, and that computer.
+   * This is what the {@code member.add} names. {@code listedOtherwise}: why the Team Service's listing of the
+   * acceptance disagrees with the certificate, or {@code null}; nobody is admitted on an acceptance listed otherwise.
    */
   record Admission(String id, VerifiedIdentity identity, String address, String organization, boolean external,
       String device, ECPublicKey key, String certificate, String listedOtherwise) {}
@@ -274,6 +300,7 @@ public class Organizations {
   private final InviteRoleStore inviteRoles;
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
+
   private final Map<String, Instant> readAt = new ConcurrentHashMap<>();
   private final Set<String> admitting = ConcurrentHashMap.newKeySet();
 
@@ -284,7 +311,7 @@ public class Organizations {
     this.pins = pins;
     this.inviteRoles = inviteRoles;
     this.clock = clock;
-    // Somebody an admin invited accepted, or asks to join: an admin's computer completes what its admin confirmed.
+    // Somebody an admin invited accepted: an admin's computer completes what its admin confirmed.
     events.on("org.admission", data -> admitSoon(data.path("org").asString("")));
     // And whoever accepted while this computer was away isn't left waiting for the next notice.
     events.onConnected(this::admitWaiting);
@@ -318,7 +345,10 @@ public class Organizations {
 
   // ── Reading ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-  /** The person's organizations, and companies of their domain or tenant they may ask to join. */
+  /**
+   * The person's organizations: those they are a member of or were admitted to. Joining is by invitation only, so the
+   * Team Service lists no company by the person's domain or tenant (docs/teams.md §11).
+   */
   public List<Org> list() {
     JsonNode list = Teams.service(() -> accounts.call("GET", "/v1/orgs", null));
     List<Org> out = new ArrayList<>();
@@ -379,7 +409,8 @@ public class Organizations {
       OrgState.Access access = s.access(key, now).orElse(OrgState.Access.CLIENT);
       OrgState.Signer root = s.rootDevices(key).stream().findFirst().orElse(null);
       members.add(new Member(new Person(memberId(key), names.getOrDefault(key, m.address()), m.address(),
-          root == null ? null : root.organization(), m.account().provider()), s.admin(key) ? "admin" : "member",
+          m.organization() != null ? m.organization() : root == null ? null : root.organization(),
+          m.account().provider()), s.admin(key) ? "admin" : "member",
           m.external(), "active", access.wire(), access.team(), s.removed(m.device())));
     }
     List<Team> teams = new ArrayList<>();
@@ -396,9 +427,7 @@ public class Organizations {
     }
     List<Source> sources = new ArrayList<>();
     for (OrgState.Source src : s.sources()) {
-      boolean tenant = "tenant".equals(OrgOperation.sourceMember(src.provider()));
-      sources.add(new Source(src.provider() + ":" + src.value(), src.provider(), tenant ? null : src.value(),
-          tenant ? src.value() : null));
+      sources.add(source(src, s.binding(src).orElse(null)));
     }
     // Which computers left their accounts is the service's word: it only asks the admins to take one out, and
     // a computer the service doesn't name stays as the history has it.
@@ -758,6 +787,206 @@ public class Organizations {
     append(org, Op.SOURCE_REMOVE, f);
   }
 
+  /** A source as the page shows it, with how the history says it was bound ({@code null}: not bound). */
+  private static Source source(OrgState.Source src, OrgState.Binding how) {
+    boolean tenant = "tenant".equals(OrgOperation.sourceMember(src.provider()));
+    String unicode = tenant ? null : DomainNames.unicode(src.value());
+    return new Source(src.provider() + ":" + src.value(), src.provider(), tenant ? null : src.value(),
+        tenant ? src.value() : null, how == null ? null : how.how(), how == null ? null : how.address(),
+        how == null ? null : how.at(), unicode == null || unicode.equals(src.value()) ? null : unicode);
+  }
+
+  // ── Trusted domains ──────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * What a company's domain field shows its admin (docs/teams.md §6, "Trusted domains"): their own domain or tenant
+   * while it isn't bound, the provider whose accounts a typed domain binds, and the members whose computers must
+   * update GateRook before a domain that isn't the admin's own is trusted.
+   */
+  public TrustedDomains domains(String org) {
+    OrgState s = adminState(org);
+    TeamAccounts.Account me = me();
+    List<Behind> behind = List.of();
+    boolean serviceReady = true;
+    try {
+      behind = behind(s.id());
+    } catch (TeamServiceClient.Failure f) {
+      if (f.status() != 404) {
+        throw Teams.problem(f);
+      }
+      // A Team Service that doesn't know the question takes no domain an admin trusts either.
+      serviceReady = false;
+    }
+    return new TrustedDomains(ownUnbound(s, me), typedProvider(me), behind, serviceReady);
+  }
+
+  /**
+   * The domain a confirmed action would trust, checked against the history this computer verified: what the prompt
+   * describes. The admin's own domain binds as theirs; any other needs every member's computer to read such a
+   * binding, which the Team Service is asked first.
+   *
+   * @throws ProblemException 409 when the domain can't be trusted now: not a company, not an admin's signing
+   *     computer, trusted already, too many, or members who must update first; 422 for what isn't a domain GateRook
+   *     trusts (a public suffix, a public email domain, an address, one label)
+   */
+  TrustedDomain trustedDomain(String org, String typed) {
+    OrgState s = adminState(org);
+    TeamAccounts.Account me = me();
+    if (!s.roots().containsKey(deviceId())) {
+      throw ProblemException.conflict("Not from this computer", "Add it from a computer that signs for "
+          + s.name() + "'s admins.");
+    }
+    String domain = typedDomain(typed);
+    if (bound(s, domain)) {
+      throw ProblemException.conflict("Trusted already", DomainNames.unicode(domain) + " is one of " + s.name()
+          + "'s domains already.");
+    }
+    if (s.sources().size() >= OrgOperation.MAX_SOURCES) {
+      throw ProblemException.conflict("Too many domains", "A company has at most " + OrgOperation.MAX_SOURCES
+          + " domains and tenants. Remove one first.");
+    }
+    String provider = typedProvider(me);
+    boolean own = provider.equals(me.provider()) && domain.equals(me.organization());
+    if (!own) {
+      List<Behind> behind;
+      try {
+        behind = behind(s.id());
+      } catch (TeamServiceClient.Failure f) {
+        if (f.status() == 404) {
+          throw ProblemException.conflict("Not available yet", "GateRook's team service doesn't take trusted "
+              + "domains yet.");
+        }
+        throw Teams.problem(f);
+      }
+      if (!behind.isEmpty()) {
+        throw ProblemException.conflict("Members need a newer GateRook", "Before a domain is trusted, every "
+            + "member's computer needs a GateRook that reads it. Waiting for "
+            + String.join(", ", behind.stream().map(Behind::address).toList()) + ".");
+      }
+    }
+    Source source = source(new OrgState.Source(provider, domain), null);
+    return new TrustedDomain(source, own, becomeInternal(s, source));
+  }
+
+  /** Trusts a domain this computer checked, as confirmed: {@code source.add} of that domain. */
+  Source bindTrusted(String org, TrustedDomain trusted) {
+    ObjectNode f = TeamsJson.object().put("provider", trusted.source().provider());
+    f.put("domain", trusted.source().domain());
+    append(org, Op.SOURCE_ADD, f);
+    return trusted.source();
+  }
+
+  /** The addresses of the external members that binding the signed-in person's own source makes the company's own. */
+  List<String> becomeInternal(String org, Source source) {
+    return becomeInternal(state(org), source);
+  }
+
+  /**
+   * The addresses of the external members that binding {@code source} makes the company's own: whose certificate
+   * names it, or, for a domain, whose vouched address is at it.
+   */
+  private static List<String> becomeInternal(OrgState s, Source source) {
+    String value = source.tenant() != null ? source.tenant() : source.domain();
+    List<String> out = new ArrayList<>();
+    for (OrgState.Member m : s.members().values()) {
+      boolean byOrganization = source.provider().equals(m.account().provider()) && value.equals(m.organization());
+      boolean byAddress = source.domain() != null && source.domain().equals(DomainNames.ofAddress(m.address()));
+      if (m.external() && (byOrganization || byAddress)) {
+        out.add(m.address());
+      }
+    }
+    return out;
+  }
+
+  /** The verified state of a company the signed-in person administers: what the domain field is for. */
+  private OrgState adminState(String org) {
+    OrgState s = state(org);
+    if (!s.company()) {
+      throw ProblemException.conflict("A company's", "Only a company has trusted domains and tenants.");
+    }
+    if (!s.admin(me().accountKey())) {
+      throw ProblemException.conflict("Only an admin", "Only an admin of " + s.name() + " adds its domains.");
+    }
+    return s;
+  }
+
+  /** A typed domain in its ASCII form, or a 422 that says why it isn't one GateRook trusts. */
+  private static String typedDomain(String typed) {
+    String domain;
+    try {
+      domain = DomainNames.normalize(typed);
+    } catch (ProtocolException e) {
+      throw ProblemException.unprocessable("Not a domain", "Type a domain name, like acme.com.", "/domain");
+    }
+    boolean suffix;
+    try {
+      suffix = com.google.common.net.InternetDomainName.from(domain).isPublicSuffix();
+    } catch (IllegalArgumentException e) {
+      throw ProblemException.unprocessable("Not a domain", "Type a domain name, like acme.com.", "/domain");
+    }
+    if (suffix) {
+      throw ProblemException.unprocessable("Shared by many", domain + " is a suffix many owners share. Type your own "
+          + "domain under it.", "/domain");
+    }
+    // Anyone can get an address at a public mail domain, so none is ever a company's: its people join as external
+    // members. GateRook's one list of them (MailDomains), which Invite people reads too.
+    if (MailDomains.isPublic(domain)) {
+      throw ProblemException.unprocessable("A personal email domain", domain + " is a public email domain: anyone can "
+          + "get an address there, so it is never a company's own. Its people join only as external members (Allow "
+          + "external members).", "/domain");
+    }
+    return domain;
+  }
+
+  /** Whether a domain is one of the company's domains, whichever provider's accounts it was bound for. */
+  private static boolean bound(OrgState s, String domain) {
+    return s.sources().stream().anyMatch(src -> src.domain() && src.value().equals(domain));
+  }
+
+  /** The signed-in person's own domain or tenant when the company doesn't bind it; {@code null} otherwise. */
+  private static Source ownUnbound(OrgState s, TeamAccounts.Account me) {
+    if (me.organization() == null || s.sources().contains(new OrgState.Source(me.provider(), me.organization()))) {
+      return null;
+    }
+    boolean tenant = "tenant".equals(OrgOperation.sourceMember(me.provider()));
+    return new Source(me.provider() + ":" + me.organization(), me.provider(), tenant ? null : me.organization(),
+        tenant ? me.organization() : null);
+  }
+
+  /**
+   * The provider a typed domain binds for: the admin's own when their accounts name a domain (Google Workspace, or a
+   * development build's test provider), otherwise Google's. Whichever it is, a domain counts for every provider's
+   * accounts whose vouched address is at it (docs/teams.md §6).
+   */
+  private static String typedProvider(TeamAccounts.Account me) {
+    return !"entra".equals(me.provider()) && "domain".equals(OrgOperation.sourceMember(me.provider()))
+        ? me.provider() : "google";
+  }
+
+  /** The members whose computers the Team Service says must run a newer GateRook before a domain is trusted. */
+  private List<Behind> behind(String org) {
+    JsonNode r;
+    try {
+      r = accounts.call("GET", "/v1/orgs/" + org + "/log-readiness", null);
+    } catch (IllegalStateException e) {
+      throw ProblemException.conflict("Signed out", "Sign in to team features first.");
+    }
+    List<Behind> out = new ArrayList<>();
+    if (r != null) {
+      for (JsonNode m : r.path("behind")) {
+        List<BehindDevice> devices = new ArrayList<>();
+        for (JsonNode d : m.path("devices")) {
+          devices.add(new BehindDevice(text(d, "name"), text(d, "appVersion")));
+        }
+        String address = text(m, "address");
+        if (!address.isEmpty()) {
+          out.add(new Behind(address, List.copyOf(devices)));
+        }
+      }
+    }
+    return out;
+  }
+
   // ── Members ──────────────────────────────────────────────────────────────────────────────────────────────────
 
   /**
@@ -1095,54 +1324,6 @@ public class Organizations {
     return get(id);
   }
 
-  public void askToJoin(String org) {
-    Teams.service(() -> accounts.call("POST", "/v1/orgs/" + Teams.segment(org) + "/join-requests",
-        TeamsJson.object()));
-  }
-
-  /**
-   * The requests to join a company, each person as the certificate of the computer they asked from says: the address
-   * and organization an admission would name. The Team Service's display name is shown only for a request it lists
-   * under that very account; one whose certificate doesn't verify, or that it lists under another account, carries
-   * the reason it can't be admitted.
-   */
-  public List<JoinRequest> joinRequests(String org) {
-    String id = Teams.segment(org);
-    OrgLogs.Followed f = read(id);
-    OrgState s = f != null && f.trusted() ? f.state() : null;
-    List<JoinRequest> out = new ArrayList<>();
-    for (JsonNode a : admissions(id)) {
-      if (!"request".equals(text(a, "kind"))) {
-        continue;
-      }
-      JsonNode listed = a.path("account");
-      Person person;
-      String problem;
-      try {
-        if (s == null) {
-          throw ProblemException.conflict("Check the company code first", "This computer hasn't verified the "
-              + "history of this organization.");
-        }
-        Admission who = admission(s, a, null);
-        problem = who.listedOtherwise();
-        person = new Person(memberId(who.identity().accountKey()), problem == null ? text(listed, "name") : null,
-            who.address(), who.organization(), who.identity().provider());
-      } catch (ProblemException e) {
-        problem = e.getMessage();
-        person = new Person(memberId(text(listed, "accountKey")), text(listed, "name"), text(listed, "email"),
-            text(listed, "organization"), text(listed, "provider"));
-      }
-      out.add(new JoinRequest(text(a, "id"), person, time(a, "at"), problem));
-    }
-    return out;
-  }
-
-  /** Denies a request to join. Approving one is {@link #admit}: it adds a member, which a confirmed action does. */
-  public void deny(String joinRequest) {
-    Teams.service(() -> accounts.call("POST", "/v1/join-requests/" + Teams.segment(joinRequest) + "/decision",
-        TeamsJson.object().put("approve", false)));
-  }
-
   /** Invitations of the signed-in person to organizations. */
   public List<Invitation> invitations() {
     return each(Teams.service(() -> accounts.call("GET", "/v1/org-invitations", null)), i -> new Invitation(
@@ -1184,33 +1365,6 @@ public class Organizations {
       list.forEach(out::add);
     }
     return out;
-  }
-
-  /**
-   * Somebody who asked to join ({@code kind} {@code request}), as the certificate of the computer they asked from
-   * says: what a confirmed action describes, and then admits.
-   *
-   * @throws ProblemException 404 when nobody waits under that request, 409 when the certificate doesn't verify
-   */
-  Admission admission(String org, String request) {
-    String id = Teams.segment(org);
-    OrgState s = state(id);
-    for (JsonNode a : admissions(id)) {
-      if ("request".equals(text(a, "kind")) && text(a, "id").equals(request)) {
-        return admission(s, a, null);
-      }
-    }
-    throw ProblemException.notFound("Nothing to admit", "Nobody waits under that request.");
-  }
-
-  /**
-   * Admits somebody who asked to join, as a confirmed action: this admin's device signs the {@code member.add} that
-   * names them as {@code who} describes them, their certificate's account, address, organization and computer. A
-   * request the Team Service lists under another account than the certificate's admits nobody.
-   */
-  void admit(String org, Admission who) {
-    String id = Teams.segment(org);
-    admit(id, state(id), who, "request", who.id(), null);
   }
 
   /**
@@ -1263,10 +1417,11 @@ public class Organizations {
   }
 
   /**
-   * One admission as the certificate of the computer the person asked from says: it verifies with their identity
-   * provider's keys, is that computer's, and vouches for the address, which for an invitation is the invited one.
-   * Whether they are the company's own is what the certificate says against the company's sources. The Team
-   * Service's listing names the account it holds the request for: one that isn't the certificate's is noted.
+   * One accepted invitation as the certificate of the computer the person accepted on says: it verifies with their
+   * identity provider's keys, is that computer's, and vouches for the invited address. Whether they are the company's
+   * own is what the certificate says against the company's sources: their Workspace domain or tenant, or the domain of
+   * that address (docs/teams.md §6). The Team Service's listing names the account it holds the acceptance for: one
+   * that isn't the certificate's is noted.
    */
   private Admission admission(OrgState s, JsonNode admission, OrgState.Invitation invitation) {
     String device = text(admission, "device");
@@ -1282,20 +1437,19 @@ public class Organizations {
       throw ProblemException.conflict("Can't verify", "The certificate is another computer's.");
     }
     VerifiedIdentity identity = who.identity();
-    String address = invitation != null ? invitation.address()
-        : identity.email() != null && identity.vouchesFor(identity.email()) ? identity.email() : identity.username();
+    String address = invitation.address();
     if (address == null || !identity.vouchesFor(address)) {
       throw ProblemException.conflict("Can't verify", "Their identity provider doesn't vouch for that address.");
     }
     // The admission carries the organization the certificate names, so that every reader of the history checks it.
     String organization = identity.ownOrganization() == null ? null : OrgText.lowerAscii(identity.ownOrganization());
-    boolean internal = s.company() && organization != null && s.sources().contains(
-        new OrgState.Source(identity.provider(), organization));
     String normalized = Addresses.normalize(address);
+    // Their Workspace domain or tenant, or the domain of the address their provider vouches for (docs/teams.md §6).
+    boolean internal = s.company() && s.own(identity.provider(), organization, normalized);
     String listed = text(admission.path("account"), "accountKey");
-    String otherwise = listed.equals(identity.accountKey()) ? null : "GateRook Teams lists this request under "
-        + "another account than the one " + normalized + " signed in with on the computer that asked. Ask them to "
-        + "ask again.";
+    String otherwise = listed.equals(identity.accountKey()) ? null : "GateRook Teams lists this acceptance under "
+        + "another account than the one " + normalized + " signed in with on the computer that accepted. Ask them to "
+        + "accept the invitation again.";
     return new Admission(text(admission, "id"), identity, normalized, organization, s.company() && !internal,
         who.deviceId(), who.key(), who.certificateHash(), otherwise);
   }
@@ -1477,6 +1631,8 @@ public class Organizations {
     }
     ObjectNode body = ((ObjectNode) policy).deepCopy();
     JsonNode madeFrom = body.remove("version");
+    // A setting nothing reads any more isn't signed again, whatever the page sent back of an older policy.
+    OrgPolicies.withoutRetired(body);
     if (madeFrom != null && !(madeFrom.isIntegralNumber() && madeFrom.canConvertToInt())) {
       throw ProblemException.unprocessable("Not a policy", "The version is a whole number.", "/version");
     }

@@ -88,11 +88,6 @@ export function digestId(id: unknown): string | null {
   return typeof id === 'string' && /^[A-Za-z0-9_-]{43}$/.test(id) ? id : null;
 }
 
-/** A request to join an organization (`jr_` and its random part), or null. */
-export function joinRequestId(id: unknown): string | null {
-  return typeof id === 'string' && /^jr_[A-Za-z0-9_-]{8,24}$/.test(id) ? id : null;
-}
-
 /** A proposal of a root operation (`pr_` and 22 base64url characters), or null. */
 export function proposalId(id: unknown): string | null {
   return typeof id === 'string' && /^pr_[A-Za-z0-9_-]{22}$/.test(id) ? id : null;
@@ -213,6 +208,8 @@ export interface OrgChange {
   readonly code?: string;
   readonly role?: string;
   readonly policy?: PolicySettings;
+  /** A domain an admin trusts (`what` `domain`); the core checks it against the history before the prompt. */
+  readonly domain?: string;
 }
 
 /** A policy's settings: further settings by name, or a value (a switch, a whole number, one of a setting's words). */
@@ -456,10 +453,6 @@ export function teamAction(raw: unknown): TeamAction | null {
       const org = orgId(r['org']);
       const c = record(r['change']);
       if (!org || !c) return null;
-      if (c['what'] === 'join') {
-        const request = joinRequestId(r['request']);
-        return request ? { kind: 'org-admit', org, request, change: { what: 'join' } } : null;
-      }
       if (c['what'] === 'device') {
         // Another computer of a member in the place of the one the organization's history names for them.
         const member = digestId(c['member']);
@@ -539,6 +532,13 @@ export function teamAction(raw: unknown): TeamAction | null {
         case 'admission':
         case 'source':
           return { kind: 'org-widen', org, change: { what: c['what'] } };
+        case 'domain': {
+          // A domain an admin typed, which the core checks against the history before the prompt: one name, no address
+          // or path.
+          const domain = typed(c['domain'], 253);
+          if (!domain || /[\s@/:]/u.test(domain)) return null;
+          return { kind: 'org-widen', org, change: { what: 'domain', domain } };
+        }
         case 'team': {
           const team = teamId(c['team']);
           const member = digestId(c['member']);

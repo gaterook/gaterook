@@ -43,8 +43,11 @@ final class FakeOrgLogs {
     volatile OrgState state;
     /** Accepted invitations: the {@code member.invite} operation's id, and the account and device that accepted. */
     final Map<String, String[]> accepted = new ConcurrentHashMap<>();
-    /** Join requests by id: the account and the device that asked. */
-    final Map<String, String[]> joinRequests = new ConcurrentHashMap<>();
+    /**
+     * The lowest version of the organization log's rules its entries need ({@link OrgLog#requiredVersion}): raised,
+     * never lowered, as the service does.
+     */
+    volatile int requiredVersion = 1;
     /** Proposals by id: the JWS collected so far. */
     final Map<String, List<String>> proposals = new ConcurrentHashMap<>();
     /** Who was a member when the organization was deleted: as the service, they read its log while it is kept. */
@@ -349,12 +352,6 @@ final class FakeOrgLogs {
       long after = rest.contains("after=") ? Long.parseLong(rest.substring(rest.indexOf("after=") + 6)) : -1;
       return TeamWorld.json(200, rootPage(o, after));
     }
-    if (method.equals("POST") && rest.equals("/join-requests")) {
-      String id = "jr_" + B64.encode(randomBytes(9));
-      o.joinRequests.put(id, new String[] {account, device});
-      admission(o, "request", id);
-      return TeamWorld.json(202, TeamsJson.object().put("id", id).put("state", "pending"));
-    }
     if (!member) {
       // Somebody invited sees the organization's summary, nobody else anything.
       if (method.equals("GET") && rest.isEmpty() && invited(o, account)) {
@@ -371,6 +368,13 @@ final class FakeOrgLogs {
     }
     if (method.equals("GET") && rest.isEmpty()) {
       return TeamWorld.json(200, view(o, account));
+    }
+    if (method.equals("GET") && rest.equals("/log-readiness")) {
+      if (!o.state.company() || !o.state.admin(account)) {
+        return problem(403, "admin-required", "Only the company's admins may do this");
+      }
+      return TeamWorld.json(200, TeamsJson.object().put("version", OrgLog.VERSION).put("ready", behind(o).isEmpty())
+          .set("behind", behind(o)));
     }
     if (method.equals("GET") && rest.startsWith("/log")) {
       long after = rest.contains("after=") ? Long.parseLong(rest.substring(rest.indexOf("after=") + 6)) : -1;
@@ -450,25 +454,54 @@ final class FakeOrgLogs {
           return problem(403, "device-revoked", "A computer that signed was removed from its account");
         }
       }
-      MockResponse own = serviceChecks(o, op);
+      int needs = OrgLog.requiredVersion(o.state, op, step.applied().signers().getFirst());
+      MockResponse own = serviceChecks(o, op, needs);
       if (own != null) {
         return own;
       }
       OrgState before = o.state;
       o.state = step.state();
+      o.requiredVersion = Math.max(o.requiredVersion, needs);
       deleted(o, before);
       o.entries.add(entry);
-      if (op.op() == OrgOperation.Op.MEMBER_ADD && op.payload().has("request")) {
-        o.joinRequests.remove(op.text("request"));
-      }
       tell(o);
       return TeamWorld.json(201, TeamsJson.object().put("checkpoint", checkpoint(o.id, entry.seq(), entry.hash()))
           .set("entry", entry.toJson()));
     }
   }
 
-  /** What the service checks of its own before it appends an attestation (docs/teams.md §11). */
-  private MockResponse serviceChecks(Org o, OrgOperation.Parsed op) {
+  /**
+   * The members whose computers told an older version of the organization log's rules than a trusted domain needs, as
+   * the service lists them: every active computer of every member counts.
+   */
+  private ArrayNode behind(Org o) {
+    ArrayNode out = TeamsJson.MAPPER.createArrayNode();
+    for (OrgState.Member m : o.state.members().values()) {
+      ArrayNode devices = TeamsJson.MAPPER.createArrayNode();
+      world.accountOfDevice.forEach((device, account) -> {
+        if (account.equals(m.account().key()) && !world.removedDevices.contains(device)
+            && world.logVersion(device) < OrgLog.VERSION) {
+          devices.add(TeamsJson.object().put("id", device).put("name", "Computer").put("appVersion", "2.0.0")
+              .put("logVersion", world.logVersion(device)));
+        }
+      });
+      if (!devices.isEmpty()) {
+        out.add(TeamsJson.object().put("account", m.account().key()).put("address", m.address())
+            .set("devices", devices));
+      }
+    }
+    return out;
+  }
+
+  /**
+   * What the service checks of its own before it appends an attestation (docs/teams.md §11). {@code needs}: the
+   * version of the rules the entry needs; one that version 1 refuses is taken only once every member's computer reads
+   * it.
+   */
+  private MockResponse serviceChecks(Org o, OrgOperation.Parsed op, int needs) {
+    if (needs > 1 && !behind(o).isEmpty()) {
+      return problem(409, "members-behind", "Members' computers need a newer GateRook");
+    }
     // A computer leaves a log once it was removed from its account, never before.
     if (op.op() == OrgOperation.Op.DEVICE_REMOVE && !world.removedDevices.contains(op.text("device"))) {
       return problem(409, "wrong-device", "The operation names a computer that wasn't removed from its account");
@@ -483,6 +516,10 @@ final class FakeOrgLogs {
       if (!certificateHashes(device).contains(op.text("certificate"))) {
         return problem(409, "unknown-certificate", "The certificate named is none of the device's");
       }
+      // A computer that can't read the history it would join, or act in, waits for its update.
+      if (Math.max(o.requiredVersion, needs) > world.logVersion(device)) {
+        return problem(409, "update-required", "The computer named needs a newer GateRook");
+      }
       if (op.payload().has("invite")) {
         String[] accepted = o.accepted.get(op.text("invite"));
         if (accepted == null || !accepted[0].equals(account)) {
@@ -493,13 +530,8 @@ final class FakeOrgLogs {
         }
       }
       if (op.payload().has("request")) {
-        String[] asked = o.joinRequests.get(op.text("request"));
-        if (asked == null || !asked[0].equals(account)) {
-          return problem(409, "request-not-pending", "The join request isn't pending");
-        }
-        if (!asked[1].equals(device)) {
-          return problem(409, "wrong-device", "Another computer than the one the person asked from");
-        }
+        // Joining is by invitation only: the service holds no request anybody could be admitted on.
+        return problem(409, "request-not-pending", "There are no join requests");
       }
     }
     return null;
@@ -721,6 +753,10 @@ final class FakeOrgLogs {
           world.declinedInvitations.add(opId);
           return new MockResponse.Builder().code(204).build();
         }
+        // As the service: a newcomer whose GateRook can't read the history they would join updates first.
+        if (o.requiredVersion > world.logVersion(device)) {
+          return problem(409, "update-required", "This organization's history needs a newer GateRook");
+        }
         o.accepted.put(opId, new String[] {account, device});
         admission(o, "invitation", opId);
         ObjectNode out = TeamsJson.object().put("id", "oi_" + opId).put("state", "waiting");
@@ -750,7 +786,6 @@ final class FakeOrgLogs {
         out.add(a);
       }
     });
-    o.joinRequests.forEach((id, who) -> out.add(admission("request", id, who)));
     return out;
   }
 

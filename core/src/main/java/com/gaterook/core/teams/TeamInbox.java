@@ -23,20 +23,14 @@ import org.springframework.stereotype.Service;
 
 /**
  * What waits for the signed-in person's decision (docs/teams.md §6): teammates asking for a share, teammates asking
- * to use an "ask me each time" share now, shares offered to the person, invitations to organizations, people asking
- * to join an organization the person administers, admins asking this computer to be a host, and changes of an
+ * to use an "ask me each time" share now, shares offered to the person, invitations to organizations, admins asking
+ * this computer to be a host, and changes of an
  * organization's admins that another admin proposed and this computer can sign. One answer for the Teams page and
  * for the sidebar's counter, kept for a few seconds so that a page and a counter asking together read the Team
  * Service once.
  */
 @Service
 public class TeamInbox {
-
-  /**
-   * Someone asking to join an organization the person administers, as the certificate of the computer they asked
-   * from says. {@code problem}: why the request can't be admitted, which then can only be declined.
-   */
-  public record Join(String id, String org, String orgName, String name, String email, Instant at, String problem) {}
 
   /** An admin's request that this computer host (or relay) for an organization or one of its teams. */
   public record ProxyAsk(String org, String orgName, List<String> roles, String admin, Instant until, String team,
@@ -59,13 +53,12 @@ public class TeamInbox {
    * @param complete {@code false} when a part couldn't be read (the Team Service didn't answer): more may wait
    */
   public record Inbox(List<Shares.Request> requests, List<Shares.WindowRequest> windows,
-      List<ReceivedShares.Offer> offers, List<Organizations.Invitation> invitations, List<Join> joins,
-      List<ProxyAsk> proxies, List<Proposed> proposals, List<ShareRoleRequests.Request> roleRequests, int count, boolean complete) {}
+      List<ReceivedShares.Offer> offers, List<Organizations.Invitation> invitations, List<ProxyAsk> proxies, List<Proposed> proposals, List<ShareRoleRequests.Request> roleRequests, int count, boolean complete) {}
 
   private static final Logger log = LoggerFactory.getLogger(TeamInbox.class);
   private static final Duration KEPT = Duration.ofSeconds(15);
   private static final Inbox EMPTY = new Inbox(List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
-      List.of(), List.of(), 0, true);
+      List.of(), 0, true);
 
   private record Kept(String device, Instant at, Inbox inbox) {}
 
@@ -105,7 +98,7 @@ public class TeamInbox {
     kept = null;
   }
 
-  /** Organizations whose join requests and designations one reading looks at: more than anyone administers. */
+  /** Organizations whose proposals and designations one reading looks at: more than anyone administers. */
   private static final int MAX_ORGS = 20;
 
   /**
@@ -166,8 +159,7 @@ public class TeamInbox {
     // The reading this request waited for took too long or failed: what was read last, marked as possibly incomplete.
     Kept k = kept;
     Inbox last = k != null && k.device().equals(device) ? k.inbox() : EMPTY;
-    return new Inbox(last.requests(), last.windows(), last.offers(), last.invitations(), last.joins(),
-        last.proxies(), last.proposals(), last.roleRequests(), last.count(), false);
+    return new Inbox(last.requests(), last.windows(), last.offers(), last.invitations(), last.proxies(), last.proposals(), last.roleRequests(), last.count(), false);
   }
 
   @EventListener
@@ -183,7 +175,6 @@ public class TeamInbox {
     inbox.requests().stream().filter(r -> r.problem() == null).forEach(r -> pending.add("request/" + r.id()));
     inbox.offers().stream().filter(o -> o.problem() == null).forEach(o -> pending.add("offer/" + o.invitation()));
     inbox.windows().forEach(w -> pending.add("window/" + w.grant() + "/" + w.at()));
-    inbox.joins().stream().filter(j -> j.problem() == null).forEach(j -> pending.add("join/" + j.id()));
     inbox.invitations().forEach(i -> pending.add("invite/" + i.id()));
     inbox.proxies().forEach(p -> pending.add("proxy/" + p.org() + "/" + p.team() + "/" + p.until()));
     inbox.proposals().forEach(p -> pending.add("proposal/" + p.id()));
@@ -208,7 +199,6 @@ public class TeamInbox {
     List<Shares.WindowRequest> windows = List.of();
     List<Organizations.Invitation> invitations = List.of();
     List<ReceivedShares.Offer> offers = List.of();
-    List<Join> joins = new ArrayList<>();
     List<ProxyAsk> asks = new ArrayList<>();
     List<Proposed> proposed = new ArrayList<>();
     List<ShareRoleRequests.Request> promotions = new ArrayList<>();
@@ -259,14 +249,6 @@ public class TeamInbox {
             complete = false;
           }
         }
-        if (o.role().equals("admin")) {
-          try {
-            orgs.joinRequests(o.id()).forEach(j -> joins.add(new Join(j.id(), o.id(), o.name(), j.person().name(),
-                j.person().email(), j.createdAt(), j.problem())));
-          } catch (ProblemException e) {
-            complete = false;
-          }
-        }
         // A company deletion can require the creator even when only one admin signature is normally needed.
         if (o.key() != null && o.key().problem() == null && o.key().signsHere() && (o.key().threshold() > 1 || o.key().creatorSignsHere())) {
           try {
@@ -296,9 +278,9 @@ public class TeamInbox {
       complete = false;
     }
     int count = (int) requests.stream().filter(r -> r.problem() == null).count() + windows.size()
-        + (int) offers.stream().filter(o -> o.problem() == null).count() + invitations.size()
-        + (int) joins.stream().filter(j -> j.problem() == null).count() + asks.size() + proposed.size() + promotions.size();
+        + (int) offers.stream().filter(o -> o.problem() == null).count() + invitations.size() + asks.size()
+        + proposed.size() + promotions.size();
     return new Inbox(List.copyOf(requests), List.copyOf(windows), List.copyOf(offers), List.copyOf(invitations),
-        List.copyOf(joins), List.copyOf(asks), List.copyOf(proposed), List.copyOf(promotions), count, complete);
+        List.copyOf(asks), List.copyOf(proposed), List.copyOf(promotions), count, complete);
   }
 }

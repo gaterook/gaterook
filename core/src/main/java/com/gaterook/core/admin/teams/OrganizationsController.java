@@ -18,28 +18,29 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * Companies and groups, administered in the app (docs/teams.md §6, §13): the person's organizations as this computer
- * verified them, their members, invitations and join requests, the domains and tenants bound to a company, teams and
- * their members, policy, the organization's history and the audit log. Every change is an operation this computer
- * signs.
+ * verified them, their members and invitations, the domains and tenants a company trusts, teams and their members,
+ * policy, the organization's history and the audit log. Every change is an operation this computer signs. People
+ * join only by accepting an invitation.
  *
  * <p>What gives someone access, or widens it, is Electron main's alone ({@code /internal/teams/actions}): creating an
- * organization, inviting and admitting people, making someone a host, everything about the admins (who they are, how
- * many sign, the recovery code, deleting the organization), turning external members on, letting hosts admit
- * colleagues, binding a domain or tenant, a looser policy, and putting somebody in a team or making them its admin.
- * The page narrows: it removes members, withdraws invitations, denies requests, leaves, turns external members off,
- * keeps admissions to the admins, unbinds a source, sets a policy as strict or stricter, and takes people out of a
- * team or its administration. A route asked to widen answers "Confirm in the desktop app".
+ * organization, inviting people, making someone a host, everything about the admins (who they are, how many sign,
+ * the recovery code, deleting the organization), turning external members on, letting hosts admit colleagues,
+ * trusting a domain or tenant, a looser policy, and putting somebody in a team or making them its admin. The page
+ * narrows: it removes members, withdraws invitations, leaves, turns external members off, keeps admissions to the
+ * admins, removes a trusted domain or tenant, sets a policy as strict or stricter, and takes people out of a team or
+ * its administration. A route asked to widen answers "Confirm in the desktop app".
  */
 @RestController
 @RegisterReflectionForBinding({Organizations.Org.class, Organizations.Person.class, Organizations.Member.class,
     Organizations.Source.class, Organizations.Team.class, Organizations.TeamMember.class,
-    Organizations.Invitation.class, Organizations.JoinRequest.class, Organizations.AuditEvent.class,
+    Organizations.Invitation.class, Organizations.AuditEvent.class,
     Organizations.AuditPage.class, Organizations.Key.class, Organizations.Signer.class,
     Organizations.Waiting.class, Organizations.FirstContact.class, Organizations.FirstContact.Admin.class,
     Organizations.Proposal.class, Organizations.HistoryEntry.class, Organizations.Created.class,
     OrganizationsController.OrgChange.class, OrganizationsController.Pin.class,
     OrganizationsController.Acceptance.class, OrganizationsController.Role.class,
-    OrganizationsController.Name.class, OrganizationsController.Decision.class, Organizations.DirectoryShare.class,
+    OrganizationsController.Name.class, Organizations.DirectoryShare.class,
+    Organizations.TrustedDomains.class, Organizations.Behind.class, Organizations.BehindDevice.class,
     Organizations.DirectorySource.class, Organizations.DirectoryRole.class, Organizations.DirectoryRecipient.class})
 class OrganizationsController {
 
@@ -55,8 +56,6 @@ class OrganizationsController {
   record Role(String role) {}
 
   record Name(String name) {}
-
-  record Decision(Boolean approve) {}
 
   private final Organizations orgs;
 
@@ -98,19 +97,29 @@ class OrganizationsController {
   }
 
   /**
-   * Binding the signed-in person's own domain or tenant to a company makes its people the company's own: a confirmed
-   * action ({@code org-widen}), which this route only names.
+   * Trusting a domain or tenant counts the people a company invites there as its own: a confirmed action
+   * ({@code org-widen}), which this route only names.
    */
   @PostMapping("/api/orgs/{org}/sources")
   ResponseEntity<Organizations.Source> bindSource(@PathVariable String org) {
-    throw com.gaterook.core.platform.ProblemException.unprocessable("Confirm in the desktop app", "Binding a domain "
-        + "or tenant to a company is confirmed in the GateRook desktop app.", null);
+    throw com.gaterook.core.platform.ProblemException.unprocessable("Confirm in the desktop app", "Trusting a domain "
+        + "or tenant is confirmed in the GateRook desktop app.", null);
   }
 
   @DeleteMapping("/api/orgs/{org}/sources/{source}")
   ResponseEntity<Void> removeSource(@PathVariable String org, @PathVariable String source) {
     orgs.removeSource(org, source);
     return ResponseEntity.noContent().build();
+  }
+
+  /**
+   * A company's trusted-domain field: the admin's own domain or tenant while it isn't trusted, the provider a typed
+   * domain is trusted for, and who must update GateRook before a domain that isn't the admin's own is trusted. Adding
+   * one is a confirmed action ({@code org-widen} {@code domain}).
+   */
+  @GetMapping("/api/orgs/{org}/domains")
+  Organizations.TrustedDomains domains(@PathVariable String org) {
+    return orgs.domains(org);
   }
 
   /** Withdraws an invitation that waits. */
@@ -129,28 +138,6 @@ class OrganizationsController {
   @PostMapping("/api/orgs/{org}/leave")
   ResponseEntity<Void> leave(@PathVariable String org) {
     orgs.leave(org);
-    return ResponseEntity.noContent().build();
-  }
-
-  @PostMapping("/api/orgs/{org}/join-requests")
-  ResponseEntity<Void> askToJoin(@PathVariable String org) {
-    orgs.askToJoin(org);
-    return ResponseEntity.status(HttpStatus.ACCEPTED).build();
-  }
-
-  @GetMapping("/api/orgs/{org}/join-requests")
-  List<Organizations.JoinRequest> joinRequests(@PathVariable String org) {
-    return orgs.joinRequests(org);
-  }
-
-  /** Denies a request to join; admitting someone is a confirmed action. */
-  @PostMapping("/api/org-join-requests/{id}/decision")
-  ResponseEntity<Void> decide(@PathVariable String id, @RequestBody Decision request) {
-    if (request != null && Boolean.TRUE.equals(request.approve())) {
-      throw com.gaterook.core.platform.ProblemException.conflict("Confirm in the app", "Admitting someone is "
-          + "confirmed in the GateRook app.");
-    }
-    orgs.deny(id);
     return ResponseEntity.noContent().build();
   }
 

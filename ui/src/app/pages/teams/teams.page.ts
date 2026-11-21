@@ -18,7 +18,6 @@ import {
   DirectoryShare,
   FirstContact,
   FirstContactAdmin,
-  InboxJoin,
   InboxProposal,
   InboxProxyAsk,
   ManagedShare,
@@ -32,6 +31,8 @@ import {
   OrgPolicy,
   OrgProposal,
   OrgProxy,
+  OrgSource,
+  OrgTrustedDomains,
   OrgTeam,
   OrgWaiting,
   intendedTeamIds,
@@ -598,6 +599,11 @@ export class TeamsPage {
   protected readonly proposals = signal<OrgProposal[]>([]);
   /** For an admin, the open organization's policy as this computer verified it, and why it couldn't be read. */
   private readonly orgPolicy = signal<{ readonly org: string; readonly policy: OrgPolicy } | null>(null);
+  /** The open company's trusted-domain field, for its admin: the account's own domain, and who must update first. */
+  private readonly orgDomains = signal<{ readonly org: string; readonly domains: OrgTrustedDomains } | null>(null);
+  /** What is typed in the domain field, and why the last domain typed wasn't taken. */
+  protected readonly domainDraft = signal('');
+  protected readonly domainError = signal<string | null>(null);
   protected readonly policyFailed = signal<string | null>(null);
   protected readonly policyShown = computed(() => {
     const read = this.orgPolicy();
@@ -987,7 +993,6 @@ export class TeamsPage {
   protected readonly shareRole = signal<InviteRole>('client');
 
   protected readonly myOrgs = computed(() => this.orgs().filter((o) => o.role !== null));
-  protected readonly joinable = computed(() => this.orgs().filter((o) => o.role === null && !this.joining().some((j) => j.org === o.id)));
   protected readonly admin = computed(() => this.open()?.role === 'admin');
   /**
    * For an admin, the other members whose computer the history names was removed from their account: until another
@@ -1178,7 +1183,6 @@ export class TeamsPage {
     const windows = inbox.windows.filter(w => ids.has(w.share));
     const offers = (inbox.offers ?? []).filter(o => ids.has(o.share));
     const invitations = inbox.invitations.filter(i => people && i.org === company.id);
-    const joins = inbox.joins.filter(j => people && j.org === company.id);
     const proxies = inbox.proxies.filter(p => people && p.org === company.id);
     const proposals = (inbox.proposals ?? []).filter(p => people && p.org === company.id);
     const listed = view === 'detail' && this.managedRoot()?.ownedHere ? this.selectedRoleData()?.requests ?? [] : [];
@@ -1186,17 +1190,13 @@ export class TeamsPage {
     const roleRequests = [...new Map(ownerRequests.filter(r => !people && r.org === company.id && r.role === 'host'
       && r.state === 'pending' && (view !== 'detail' || r.root === this.shareId())).map(r => [r.id, r])).values()];
     const count = requests.filter(r => !r.problem).length + windows.length + offers.filter(o => !o.problem).length
-      + invitations.length + joins.filter(j => !j.problem).length + proxies.length + proposals.length + roleRequests.length;
-    return { ...inbox, requests, windows, offers, invitations, joins, proxies, proposals, roleRequests, count };
+      + invitations.length + proxies.length + proposals.length + roleRequests.length;
+    return { ...inbox, requests, windows, offers, invitations, proxies, proposals, roleRequests, count };
   });
   /** Requests the person can approve. */
   protected readonly approvable = computed(() => (this.inbox()?.requests ?? []).filter((r) => !r.problem));
   /** Requests that don't verify or weren't invited: they can only be declined, and come last. */
   protected readonly unapprovable = computed(() => (this.inbox()?.requests ?? []).filter((r) => !!r.problem));
-  /** People asking to join whom an admin can let in, as their computer's certificate names them. */
-  protected readonly admissible = computed(() => (this.inbox()?.joins ?? []).filter((j) => !j.problem));
-  /** Requests to join that can't be admitted (the certificate doesn't verify, or is listed for someone else). */
-  protected readonly inadmissible = computed(() => (this.inbox()?.joins ?? []).filter((j) => !!j.problem));
   protected readonly waitingCount = computed(() => this.inbox()?.count ?? 0);
   protected readonly pageJoining = computed(() => this.companyView() ? [] : this.joining());
   protected readonly pageHostAsks = computed(() => this.companyView() ?
@@ -1609,6 +1609,9 @@ export class TeamsPage {
         this.historyRead.set(false);
         this.proposals.set([]);
         this.orgPolicy.set(null);
+        this.orgDomains.set(null);
+        this.domainDraft.set('');
+        this.domainError.set(null);
         this.policyFailed.set(null);
         this.computerNames.set({});
         this.computersAsked.clear();
@@ -1771,6 +1774,9 @@ export class TeamsPage {
       this.proposals.set([]);
       this.orgPolicy.set(null);
       this.policyFailed.set(null);
+      this.orgDomains.set(null);
+      this.domainDraft.set('');
+      this.domainError.set(null);
     }
     this.open.set(o);
     if (!o.followed || !o.key) return;
@@ -1786,6 +1792,10 @@ export class TeamsPage {
       }),
       // Hosts show as clients until it can be read; the rest of the organization is shown.
       o.key.problem ? Promise.resolve() : this.readHosts(o),
+      // An admin's domain field: their own domain while the company doesn't trust it, and who must update first.
+      o.kind === 'company' && o.role === 'admin' && !o.key.problem ? this.api.domains(o.id).then((domains) => {
+        if (current()) this.orgDomains.set({ org: o.id, domains });
+      }, () => undefined) : Promise.resolve(),
       this.api.history(o.id).then((entries) => {
         if (!current()) return;
         this.history.set(entries);
@@ -2284,21 +2294,6 @@ export class TeamsPage {
   protected decline(i: OrgInvitation): Promise<void> {
     return this.act('invitation', async () => {
       await this.api.declineInvitation(i.id);
-      await this.teams.refreshInbox(true);
-    });
-  }
-
-  /** Lets somebody who asked to join in: it makes them a member, so the desktop confirms it. */
-  protected letJoin(j: InboxJoin): Promise<void> {
-    return this.confirmed({ kind: 'org-admit', org: j.org, request: j.id, change: { what: 'join' } }, async () => {
-      this.toasts.show({ tone: 'success', title: `${j.name || j.email} is a member of ${j.orgName}`, body: 'They are a client until an admin makes them a host or an admin.' });
-      await this.reloadOrgs();
-    });
-  }
-
-  protected declineJoin(j: InboxJoin): Promise<void> {
-    return this.act('join', async () => {
-      await this.api.denyJoin(j.id);
       await this.teams.refreshInbox(true);
     });
   }
@@ -3319,13 +3314,6 @@ export class TeamsPage {
     });
   }
 
-  protected askToJoin(o: Org): Promise<void> {
-    return this.act('join', async () => {
-      await this.api.askToJoin(o.id);
-      this.toasts.show({ tone: 'success', title: `You asked to join ${o.name}`, body: 'Its admins decide.' });
-    });
-  }
-
   protected startInvite(opener?: HTMLElement | null): void {
     const o = this.open();
     this.dialogError.set(null);
@@ -3800,10 +3788,134 @@ export class TeamsPage {
     if (this.open()?.id === org.id) this.open.set(org);
   }
 
-  /** Binds the person's own domain or tenant to the company: its people count as the company's own, so it is confirmed. */
+  /**
+   * Trusts the person's own domain or tenant: the people the company invites there count as its own, so it is
+   * confirmed.
+   */
   protected bindSource(o: Org): Promise<void> {
     if (this.busy()) return Promise.resolve();
-    return this.confirmed({ kind: 'org-widen', org: o.id, change: { what: 'source' } }, () => this.reloadOrgs());
+    return this.confirmed({ kind: 'org-widen', org: o.id, change: { what: 'source' } }, async () => {
+      await this.reloadOrgs();
+      await this.readDomains(o);
+    });
+  }
+
+  // ── Who counts as internal: trusted domains ─────────────────────────────────────────────────────────────────
+
+  /** The open company's domain field as it was read last, for its admin; null before it is read. */
+  protected readonly domainsShown = computed<OrgTrustedDomains | null>(() => {
+    const d = this.orgDomains();
+    return d && d.org === this.open()?.id ? d.domains : null;
+  });
+
+  private async readDomains(o: Org): Promise<void> {
+    if (o.kind !== 'company' || o.role !== 'admin') return;
+    const generation = this.generation;
+    try {
+      const domains = await this.api.domains(o.id);
+      if (generation === this.generation && this.open()?.id === o.id) this.orgDomains.set({ org: o.id, domains });
+    } catch {
+      // The field shows the trusted domains all the same; the rest comes back with the next read.
+    }
+  }
+
+  /** The source as the field names it: a domain as people read it, or a tenant. */
+  protected sourceName(src: OrgSource): string {
+    return src.unicode ?? src.domain ?? src.tenant ?? src.id;
+  }
+
+  /** How the history says a domain or tenant was added, in words: whose account, or which admin trusted it, and when. */
+  protected sourceHow(o: Org, src: OrgSource): string {
+    const by = this.personByAddress(o, src.by);
+    const when = src.at ? this.time.date(src.at) : null;
+    switch (src.how) {
+      case 'create':
+        return `${by ? by + "'s account" : "The creator's account"}, when ${o.name} was created`;
+      case 'trusted':
+        return `Trusted by ${by ?? 'an admin'}${when ? ', ' + when : ''}`;
+      case 'account':
+        return `${by ? by + "'s account" : "An admin's account"}${when ? ', ' + when : ''}`;
+      default:
+        return src.tenant ? 'Microsoft tenant' : 'Work domain';
+    }
+  }
+
+  private personByAddress(o: Org, address: string | null | undefined): string | null {
+    if (!address) return null;
+    return o.members.find((m) => m.person.email === address)?.person.name || address;
+  }
+
+  /** The members who count as the company's own by the source: their Workspace or tenant, or their address's domain. */
+  private membersOf(o: Org, src: OrgSource): OrgMember[] {
+    const value = src.domain ?? src.tenant;
+    return o.members.filter((m) => !!value && ((m.person.provider === src.provider && m.person.organization === value)
+      || (!!src.domain && m.person.email.toLowerCase().endsWith('@' + src.domain))));
+  }
+
+  /** Who must update GateRook before a domain that isn't the admin's own is trusted, by name where the company knows them. */
+  protected behindNames(o: Org, d: OrgTrustedDomains): string {
+    return listOf(d.behind.map((b) => this.personByAddress(o, b.address) ?? b.address));
+  }
+
+  /** Their computers, as the team service last heard of them: "Jonas's ThinkPad runs GateRook 2.0.0". */
+  protected behindDevices(d: OrgTrustedDomains): string {
+    const devices = d.behind.flatMap((b) => b.devices);
+    if (devices.length === 0) return 'Their computers run an older GateRook';
+    return listOf(devices.map((x) => `${x.name || 'A computer'}${x.appVersion ? ' runs GateRook ' + x.appVersion : ''}`));
+  }
+
+  /**
+   * Enter in the domain field: the account's own domain is trusted as theirs, any other domain as one the admin
+   * trusts. Either is confirmed in the desktop's prompt, which names the members it makes the company's own.
+   */
+  protected async trustDomain(o: Org, event: Event): Promise<void> {
+    event.preventDefault();
+    const typed = this.domainDraft().trim();
+    if (!typed || this.busy() || this.prompting()) return;
+    const own = this.domainsShown()?.own;
+    const plain = typed.toLowerCase().replace(/\.$/, '');
+    if (own?.domain && plain === own.domain) {
+      this.domainDraft.set('');
+      this.domainError.set(null);
+      await this.bindSource(o);
+      return;
+    }
+    if (!this.canConfirm()) {
+      this.domainError.set('Trusting a domain is confirmed in the GateRook desktop app.');
+      return;
+    }
+    let refused: string | null = null;
+    await this.confirmed({ kind: 'org-widen', org: o.id, change: { what: 'domain', domain: typed } }, async () => {
+      this.domainDraft.set('');
+      this.domainError.set(null);
+      await this.reloadOrgs();
+      await this.readDomains(o);
+      this.toasts.show({ tone: 'success', title: `${o.name} trusts ${plain}`, body: 'People it invites there count as its own.' });
+    }, (message) => { refused = message; });
+    if (refused) this.domainError.set(refused);
+  }
+
+  /**
+   * Removing a trusted domain or tenant narrows, so it applies at once, after a confirmation that names who counts as
+   * the company's own by it: they stay members and stay its own.
+   */
+  protected askRemoveSource(o: Org, src: OrgSource, opener: Event): void {
+    const name = this.sourceName(src);
+    const members = this.membersOf(o, src).map((m) => m.person.name || m.person.email);
+    const later = `People invited ${src.tenant ? 'from' : 'at'} ${name} from now on are External.`;
+    const who = members.length === 0 ? `No member of ${o.name} counts as its own by ${name} yet.`
+      : `${listOf(members)} ${members.length === 1 ? 'stays a member' : 'stay members'} of ${o.name} and ${members.length === 1 ? 'stays' : 'stay'} its own.`;
+    this.ask(opener, {
+      tone: 'danger', icon: 'globe', title: `Remove ${name} from ${o.name}?`,
+      description: `${who} ${later}`,
+      action: src.tenant ? 'Remove tenant' : 'Remove domain',
+      run: async () => {
+        await this.api.removeSource(o.id, src.id);
+        await this.reloadOrgs();
+        await this.readDomains(o);
+        this.toasts.show({ tone: 'success', title: `${name} removed from ${o.name}`, body: 'Its members stay as they are.' });
+      },
+    });
   }
 
   protected startTeam(opener?: HTMLElement | null): void {
@@ -4495,14 +4607,20 @@ export class TeamsPage {
    * A team action the person confirms in the desktop's prompt; `then` runs when it happened, with the core's answer
    * where the desktop passed one on. Saying no in the prompt is their answer, not a problem.
    */
-  private async confirmed(action: TeamAction, then: (answer: unknown) => Promise<void>): Promise<void> {
+  /**
+   * Runs a team action the desktop confirms, then `then` with its answer. What refuses it is shown at the top of the
+   * page, or handed to `refused` for a field that shows it in place.
+   */
+  private async confirmed(action: TeamAction, then: (answer: unknown) => Promise<void>,
+    refused?: (message: string) => void): Promise<void> {
     if (this.prompting()) return;
     this.problem.set(null);
     try {
       const result = await this.prompt(action);
       if (result.done) await then(result.answer);
     } catch (e) {
-      this.problem.set(text(e));
+      if (refused) refused(text(e));
+      else this.problem.set(text(e));
     }
   }
 

@@ -44,7 +44,7 @@ export class EnterpriseOverview {
       }
     }
     const box = this.inbox();
-    const pending = box ? [...box.invitations, ...box.proxies, ...box.joins.filter(j => !j.problem), ...(box.proposals ?? []),
+    const pending = box ? [...box.invitations, ...box.proxies, ...(box.proposals ?? []),
       ...(box.roleRequests ?? [])].filter(r => r.org === org.id).length +
       [...box.requests.filter(r => !r.problem), ...box.windows, ...(box.offers ?? []).filter(r => !r.problem)].filter(r => shareIds.has(r.share)).length : 0;
     const admin = org.role === 'admin' || org.role === 'owner';

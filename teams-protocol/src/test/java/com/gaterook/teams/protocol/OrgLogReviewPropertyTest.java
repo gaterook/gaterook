@@ -750,9 +750,10 @@ class OrgLogReviewPropertyTest {
       case SOURCE_ADD -> {
         OrgState.Source source = new OrgState.Source(p.get("provider").stringValue(), OrgOperation.sourceValue(p));
         OrgState.Signer root = oneAdmin ? before.roots().get(applied.by().getFirst().id()) : null;
-        rule("source.add: signed by one admin whose certificate names that domain or tenant",
-            root != null && root.account().provider().equals(source.provider())
-                && source.value().equals(root.organization()), name);
+        // Since version 2 an admin trusts any domain (docs/teams.md §6); a tenant still only their own.
+        rule("source.add: signed by one admin; a tenant only by an admin whose certificate names it",
+            root != null && (source.domain() || root.account().provider().equals(source.provider())
+                && source.value().equals(root.organization())), name);
         rule("source.add: not bound before, bound after",
             !before.sources().contains(source) && after.sources().contains(source), name);
       }

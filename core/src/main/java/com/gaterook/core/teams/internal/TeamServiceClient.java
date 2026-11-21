@@ -2,6 +2,7 @@ package com.gaterook.core.teams.internal;
 
 import com.gaterook.teams.protocol.DeviceKey;
 import com.gaterook.teams.protocol.Dpop;
+import com.gaterook.teams.protocol.OrgLog;
 import com.gaterook.teams.protocol.TeamsJson;
 import java.io.IOException;
 import java.net.URI;
@@ -89,11 +90,23 @@ public class TeamServiceClient {
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private final AtomicReference<String> nonce = new AtomicReference<>();
+  /** The version of the organization log's rules this computer tells the service it replays by. */
+  private final int orgLogVersion;
 
-  public TeamServiceClient(TeamsConfig config, TeamHttp http, Clock clock) {
+  /**
+   * {@code gateway.teams.test.org-log-version} lets a development build with the test identity provider tell the
+   * service an older version of the organization log's rules (1: no header at all, as an older GateRook sends),
+   * so that end-to-end tests can play a member who didn't update. It changes only what the header says: this core
+   * replays by its own rules whatever it tells. A release always tells {@link OrgLog#VERSION}.
+   */
+  public TeamServiceClient(TeamsConfig config, TeamHttp http, Clock clock,
+      @org.springframework.beans.factory.annotation.Value("${gateway.teams.test.org-log-version:}") String testOrgLogVersion) {
     this.config = config;
     this.http = http;
     this.clock = clock;
+    this.orgLogVersion = config.testProvider() && !com.gaterook.core.platform.BuildFlags.RELEASE
+        && testOrgLogVersion != null && testOrgLogVersion.strip().matches("[1-9]")
+        ? Integer.parseInt(testOrgLogVersion.strip()) : OrgLog.VERSION;
   }
 
   /** {@code POST /v1/auth/challenges}: a single-use challenge for an enrollment certificate. */
@@ -190,6 +203,11 @@ public class TeamServiceClient {
       String ifMatch, boolean retryNonce) {
     URI uri = URI.create(config.serviceUrl() + path);
     HttpRequest.Builder b = HttpRequest.newBuilder(uri).timeout(TIMEOUT).header("Accept", "application/json");
+    // The organization log's rules this computer replays by: the service takes an entry of a newer version only once
+    // every member's computer reads it. Version 1, which only a test plays, sends none, as an older GateRook.
+    if (orgLogVersion > 1) {
+      b.header(OrgLog.VERSION_HEADER, String.valueOf(orgLogVersion));
+    }
     if (ifMatch != null) {
       b.header("If-Match", "\"" + ifMatch.replaceAll("[^A-Za-z0-9._-]", "") + "\"");
     }
