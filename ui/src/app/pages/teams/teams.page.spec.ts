@@ -3737,7 +3737,7 @@ describe('organizations as signed histories', () => {
     expect(box(dialog).disabled).toBe(false);
     expect(box(dialog).getAttribute('aria-describedby')).toBe('tm-invite-external-hint');
     expect(flat(dialog.querySelector('label[for="tm-invite-external"]'))).toBe('Allow external members');
-    expect(flat(dialog.querySelector('#tm-invite-external-hint'))).toBe('For all of Acme, not only these invitations: sending turns it on first, in a prompt of its own. Production endpoints are never shared with external members.');
+    expect(flat(dialog.querySelector('#tm-invite-external-hint'))).toBe('Applies to all of Acme, not only these invitations: admins may invite addresses outside its domains. Which environments they can use is set in the policy (People outside Acme).');
     expect(flat(dialog.querySelector('#tm-invite-hint'))).toBe('Separated by commas or spaces. Only addresses of your company\'s domains: external members are off.');
 
     // An address of another domain points to the box before anything is sent.
@@ -3906,7 +3906,7 @@ describe('organizations as signed histories', () => {
     // External members are on now: the box says so, checked and disabled, until the dialog opens again.
     expect(box(dialog).checked).toBe(true);
     expect(box(dialog).disabled).toBe(true);
-    expect(flat(dialog.querySelector('#tm-invite-external-hint'))).toBe('On for all of Acme: admins may invite addresses outside its domains. Production endpoints are never shared with external members.');
+    expect(flat(dialog.querySelector('#tm-invite-external-hint'))).toBe('Applies to all of Acme, not only these invitations: admins may invite addresses outside its domains. Which environments they can use is set in the policy (People outside Acme).');
   });
 
   it('saying no to external members, or their failure, sends nothing and leaves Invite people as it was', async () => {

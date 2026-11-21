@@ -2383,7 +2383,7 @@
             <input class="gw-checkbox__input" type="checkbox" id="tm-invite-external" [checked]="inviteExternalChecked()" [disabled]="o.allowExternal || !!externalLocked" [attr.aria-describedby]="ids('tm-invite-external-hint', externalLocked)" (change)="inviteExternalChoice.set(checked($event))">
             <span class="gw-checkbox__control" aria-hidden="true"></span>
             <label class="gw-checkbox__label" for="tm-invite-external">Allow external members</label>
-            <p class="gw-checkbox__hint" id="tm-invite-external-hint">@if (o.allowExternal) {On for all of {{ o.name }}: admins may invite addresses outside its domains. Production endpoints are never shared with external members.} @else {For all of {{ o.name }}, not only these invitations: sending turns it on first, in a prompt of its own. Production endpoints are never shared with external members.}</p>
+            <p class="gw-checkbox__hint" id="tm-invite-external-hint">Applies to all of {{ o.name }}, not only these invitations: admins may invite addresses outside its domains. Which environments they can use is set in the policy (People outside {{ o.name }}).</p>
           </div>
         } }
         @if (open(); as o) { @if (invitationTeamsSupported() && o.teams.length) {
