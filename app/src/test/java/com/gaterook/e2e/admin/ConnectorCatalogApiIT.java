@@ -150,7 +150,7 @@ class ConnectorCatalogApiIT {
               + "expiry, with the connection's Entra ID identity. Changes wait for approval."),
       new KitCard("Cloud", "cloudflare", null, "Cloudflare", "cloud", "built-in", 13,
           "DNS, cache, Workers, Pages, analytics and tunnels. Changes wait for approval."),
-      new KitCard("Cloud", "s3", null, "S3 object storage", "archive", "built-in", 7,
+      new KitCard("Cloud", "s3", null, "S3 object storage", "archive", "built-in", 12,
           "Buckets and objects on Amazon S3, Cloudflare R2, MinIO and other S3-compatible storage. Writes wait for "
               + "approval."),
       new KitCard("HTTP and MCP", "http", null, "HTTP API", "globe", "built-in", 2,
