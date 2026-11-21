@@ -704,6 +704,11 @@ final class AzureSearchBackend extends SearchBackend {
   }
 
   @Override
+  String newFieldRule() {
+    return "a new Azure AI Search field has a name of its own, a letter and then letters, digits and _, at most 128.";
+  }
+
+  @Override
   String createProblem(String primaryKey, List<IndexFields.Field> fields) {
     for (IndexFields.Field f : fields) {
       if (f.name().equals(primaryKey) && !f.type().equals("string")) {
@@ -820,7 +825,7 @@ final class AzureSearchBackend extends SearchBackend {
           + "create the index anew with " + SearchTools.CREATE + ".";
     }
     try {
-      IndexFields.parse(settings.get("fields"), NEW_FIELD, fieldRule());
+      IndexFields.parse(settings.get("fields"), NEW_FIELD, newFieldRule());
     } catch (Args.Refused r) {
       return r.getMessage();
     }

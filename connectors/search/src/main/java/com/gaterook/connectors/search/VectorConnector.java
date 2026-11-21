@@ -686,8 +686,18 @@ final class VectorConnector implements Connector {
         if (s != null && s.metric() != null) {
           fields.add(new Field("Metric", s.metric()));
         }
+        List<String> holds = new ArrayList<>();
+        if (records != null) {
+          holds.add(records + (s.records() == 1 ? " record" : " records"));
+        }
+        if (s != null && s.dimension() != null) {
+          holds.add("dimension " + s.dimension());
+        }
+        if (s != null && s.metric() != null) {
+          holds.add("metric " + s.metric());
+        }
         impact.add(new Field("Deletes", "The " + noun + " " + change.target() + on + " with every record it holds"
-            + (records == null ? "" : " (" + records + ")")));
+            + (holds.isEmpty() ? "" : " (" + String.join(", ", holds) + ")")));
         impact.add(new Field("Undo", "None: the store keeps no copy"));
         warnings.add("Every record of " + change.target() + " is deleted with it" + (records == null ? ""
             : " (" + records + ")") + ", and this can't be undone.");

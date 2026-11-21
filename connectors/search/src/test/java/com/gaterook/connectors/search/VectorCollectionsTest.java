@@ -222,7 +222,8 @@ class VectorCollectionsTest {
       assertThat(dropped.preview().text()).isEqualTo("DELETE " + q.url() + "/collections/docs\napi-key: ‹secret›\n");
       assertThat(fields(dropped.preview().fields())).containsEntry("Records", "7").containsEntry("Dimension", "3")
           .containsEntry("Metric", "Cosine");
-      assertThat(fields(dropped.preview().impact()).get("Deletes")).contains("with every record it holds (7)");
+      assertThat(fields(dropped.preview().impact()).get("Deletes")).isEqualTo("The collection docs on 127.0.0.1:"
+          + q.port() + " with every record it holds (7 records, dimension 3, metric Cosine)");
       assertThat(dropped.preview().warnings()).anySatisfy(w -> assertThat(w).contains("can't be undone"));
       assertThat(dropped.answer().path("deleted").asBoolean()).isTrue();
       assertThat(q.to("DELETE /collections/docs")).hasSize(1);

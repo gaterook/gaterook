@@ -93,6 +93,11 @@ abstract class SearchBackend extends StoreBackend {
     return fieldPattern();
   }
 
+  /** The words of {@link #newFieldPattern} for an agent. */
+  String newFieldRule() {
+    return fieldRule();
+  }
+
   /**
    * Why a new index can't be made here as asked, without I/O: an id field the engine can't take, fields it needs and
    * lacks (Typesense) or can't honour (a type, a flag, any field on Meilisearch); {@code null} when it can.

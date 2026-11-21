@@ -197,8 +197,10 @@ class SearchIndexesTest {
     Connector az = Connectors.azureAiSearch();
     assertThat(classify(az, azure, SearchTools.CREATE, "{\"index\": \"hotels\", \"primaryKey\": \"hotelId\", "
         + "\"fields\": [{\"name\": \"hotelId\", \"type\": \"integer\"}]}").reason()).contains("is a string");
-    assertThat(classify(az, azure, SearchTools.CREATE, "{\"index\": \"hotels\", \"fields\": [{\"name\": "
-        + "\"address/city\", \"type\": \"string\"}]}").ruleId()).isEqualTo("dev.azure-ai-search.bad-argument");
+    Classification nested = classify(az, azure, SearchTools.CREATE, "{\"index\": \"hotels\", \"fields\": "
+        + "[{\"name\": \"address/city\", \"type\": \"string\"}]}");
+    assertThat(nested.ruleId()).isEqualTo("dev.azure-ai-search.bad-argument");
+    assertThat(nested.reason()).contains("a name of its own").doesNotContain("complex fields");
     Classification scoring = classify(az, azure, SearchTools.SETTINGS, "{\"index\": \"hotels\", \"settings\": "
         + "{\"scoringProfiles\": []}}");
     assertThat(scoring.ruleId()).isEqualTo("dev.azure-ai-search.bad-setting");

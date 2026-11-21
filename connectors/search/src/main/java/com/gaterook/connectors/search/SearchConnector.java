@@ -294,12 +294,12 @@ final class SearchConnector implements Connector {
     String key = backend.defaultPrimaryKey();
     if (pk != null && !pk.isNull()) {
       if (!pk.isString() || !backend.newFieldPattern().matcher(pk.asString()).matches()) {
-        throw new Refused("bad-argument", "primaryKey names the id field: " + backend.fieldRule(), null);
+        throw new Refused("bad-argument", "primaryKey names the id field: " + backend.newFieldRule(), null);
       }
       key = pk.asString();
     }
     List<IndexFields.Field> fields = IndexFields.parse(args.get("fields"), backend.newFieldPattern(),
-        backend.fieldRule());
+        backend.newFieldRule());
     String problem = backend.createProblem(key, fields);
     if (problem != null) {
       throw new Refused("unsupported", problem, null);
