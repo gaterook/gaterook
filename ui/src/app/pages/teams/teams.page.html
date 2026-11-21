@@ -677,7 +677,7 @@
                       </div>
                     }
                     @if (grants.length === 0) {
-                      <p class="gw-text-small gw-fg-muted">Nobody has access yet. The people you invited ask from their GateRook. Review their requests in GateRook Team › Overview.</p>
+                      <p class="gw-text-small gw-fg-muted">Nobody has access yet. The people you invited ask from their GateRook. Review their requests in Teamwork › Overview.</p>
                     }
 
                     <!-- How the share runs: immediate settings, so switches. Turning one towards looser asks for a confirmation. -->
@@ -751,7 +751,7 @@
             <div class="gw-empty">
               <span class="gw-empty__icon"><svg lucideIcon="inbox" class="gw-icon gw-icon--lg"></svg></span>
               <h2 class="gw-empty__title" id="tm-received-none-title">Nothing shared with you yet</h2>
-              <p class="gw-empty__text">When a teammate shares an endpoint with {{ teams.account()?.email || 'your address' }}, the invitation appears in GateRook Team › Overview. After you accept and they approve remote access, a shared endpoint appears in Overview. Its tools run on your teammate's computer.</p>
+              <p class="gw-empty__text">When a teammate shares an endpoint with {{ teams.account()?.email || 'your address' }}, the invitation appears in Teamwork › Overview. After you accept and they approve remote access, a shared endpoint appears in Overview. Its tools run on your teammate's computer.</p>
             </div>
           </section>
         }

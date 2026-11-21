@@ -60,7 +60,7 @@ const NAV: readonly NavGroup[] = [
   },
   {
     id: 'gw-nav-enterprise',
-    label: 'GateRook Team',
+    label: 'Teamwork',
     links: [
       { label: 'Overview', route: '/teams', icon: 'house' },
     ],
