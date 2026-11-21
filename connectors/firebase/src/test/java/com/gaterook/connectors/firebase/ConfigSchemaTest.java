@@ -27,7 +27,8 @@ class ConfigSchemaTest {
     Schema meta = REGISTRY.getSchema(SchemaLocation.of("https://json-schema.org/draft/2020-12/schema"));
     Map<String, JsonNode> schemas = new LinkedHashMap<>();
     for (String name : List.of("config", "firestore_list_collections.input", "firestore_get_document.input",
-        "firestore_query.input", "firestore_count.input", "firestore_count.output", "firestore_write.input")) {
+        "firestore_query.input", "firestore_count.input", "firestore_count.output", "firestore_write.input",
+        "firestore_batch_write.input")) {
       schemas.put("firestore " + name, FIRESTORE.load(name));
     }
     for (String name : List.of("config", "rtdb_get.input", "rtdb_write.input")) {

@@ -32,8 +32,9 @@ import tools.jackson.databind.node.ObjectNode;
  * Google on this computer: a token server for the sign-in and the key, IAM's {@code generateAccessToken} for the
  * impersonated service account, the token information, and whatever a test wires in by path prefix — Firestore's
  * {@code /v1/projects/…} (commits and reads of {@link Documents} among them), a database's {@code /<path>.json}, the
- * Realtime Database Management API's {@code /v1beta/projects/…}. The test endpoints {@code gcp.firestore}, {@code gcp.firebase-rtdb},
- * {@code gcp.firebasedatabase} and {@code gcp.oauth2} point here, with the test token endpoint that goes with them.
+ * Realtime Database Management API's {@code /v1beta/projects/…}. The test endpoints {@code gcp.firestore},
+ * {@code gcp.firebase-rtdb}, {@code gcp.firebasedatabase} and {@code gcp.oauth2} point here, with the test token
+ * endpoint that goes with them.
  */
 final class FakeGoogle implements AutoCloseable {
 

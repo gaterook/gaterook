@@ -40,14 +40,16 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * Cloud Firestore (docs/firestore.md): {@code firestore_list_collections}, {@code firestore_get_document},
  * {@code firestore_query} and {@code firestore_count} read; {@code firestore_write} runs one create, set, update or
- * delete of one document that a person approved.
+ * delete of one document that a person approved, and {@code firestore_batch_write} up to 100 of them in one atomic
+ * commit.
  *
  * <p>The route of a call comes from {@link #classify} without I/O: paths and field paths read strictly, the
  * collection on the connection's list, values that are values. {@link #execute} gets no policy and checks the same
- * again; a change runs only with the core's approval and runs the approved write ({@link FirestoreWrite#approved}),
- * never the call's arguments. The token is the connection's Google identity, limited for a key or an impersonated
- * service account to Datastore and Firestore ({@link FirestoreApi#SCOPE}); Google's IAM roles of that identity are the
- * boundary behind the gateway's checks.
+ * again; a change runs only with the core's approval and runs the approved write or batch
+ * ({@link FirestoreWrite#approved}, {@link FirestoreBatch#approved}), never the call's arguments, and is never retried.
+ * The token is the connection's Google identity, limited for a key or an impersonated service account to Datastore
+ * and Firestore ({@link FirestoreApi#SCOPE}); Google's IAM roles of that identity are the boundary behind the
+ * gateway's checks.
  */
 public final class FirestoreConnector implements Connector {
 
@@ -135,6 +137,18 @@ public final class FirestoreConnector implements Connector {
           yield Classification.mutation(w.operation() + " of a document in " + w.document().parent()
               + " changes data", facts);
         }
+        case FirestoreTools.BATCH_WRITE -> {
+          FirestoreBatch b = FirestoreBatch.of(args, s, policy.limits() == null ? 0
+              : policy.limits().maxRequestBytes());
+          int n = b.writes().size();
+          ObjectNode facts = F.objectNode().put("operation", "batch").put("writes", n);
+          ObjectNode operations = facts.putObject("operations");
+          b.counts().forEach(operations::put);
+          ArrayNode collections = facts.putArray("collections");
+          b.collections().forEach(collections::add);
+          yield Classification.mutation(n + (n == 1 ? " write" : " writes") + " of documents in one commit change "
+              + "data", facts);
+        }
         default -> Classification.deny(policy.rule("unknown-tool"), manifest.name() + " has no tool " + call.tool()
             + ".", null);
       };
@@ -199,9 +213,19 @@ public final class FirestoreConnector implements Connector {
         FirestoreSettings s = FirestoreSettings.of(cfg);
         return writePreview(cfg, s, FirestoreWrite.of(call.arguments(), s, 0), Existence.NOT_READ);
       } catch (ConnectorException e) {
-        return notRunnable(cfg, e.getMessage());
+        return notRunnable(cfg, FirestoreTools.WRITE, e.getMessage());
       } catch (Refusal r) {
-        return notRunnable(cfg, r.getMessage());
+        return notRunnable(cfg, FirestoreTools.WRITE, r.getMessage());
+      }
+    }
+    if (FirestoreTools.BATCH_WRITE.equals(call.tool())) {
+      try {
+        FirestoreSettings s = FirestoreSettings.of(cfg);
+        return batchPreview(cfg, s, FirestoreBatch.of(call.arguments(), s, 0));
+      } catch (ConnectorException e) {
+        return notRunnable(cfg, FirestoreTools.BATCH_WRITE, e.getMessage());
+      } catch (Refusal r) {
+        return notRunnable(cfg, FirestoreTools.BATCH_WRITE, r.getMessage());
       }
     }
     // A read tool an endpoint put in Approval: its arguments are the whole action.
@@ -215,9 +239,54 @@ public final class FirestoreConnector implements Connector {
         .withImpact(List.of(new Field("Reads", "Documents, no change")));
   }
 
-  private static ActionPreview notRunnable(ConnectionConfig cfg, String why) {
+  private static ActionPreview notRunnable(ConnectionConfig cfg, String tool, String why) {
     return ActionPreview.of(ActionPreview.Kind.TEXT, "text", "Not runnable: " + why, cfg.name(),
-        shorten(FirestoreTools.WRITE + " on " + cfg.name() + ": not runnable", 120)).withPayload(F.objectNode());
+        shorten(tool + " on " + cfg.name() + ": not runnable", 120)).withPayload(F.objectNode());
+  }
+
+  /**
+   * The approval of a batch: the exact body of its commit, how many writes of each operation, and its writes one by
+   * one up to {@link FirestoreBatch#SHOWN}, each with its index in the body.
+   */
+  private static ActionPreview batchPreview(ConnectionConfig cfg, FirestoreSettings s, FirestoreBatch b) {
+    int n = b.writes().size();
+    String writes = n + (n == 1 ? " write" : " writes");
+    List<Field> fields = new ArrayList<>();
+    fields.add(new Field("Operation", writes + " in one commit: Firestore applies all of them or none"));
+    fields.add(new Field("Writes", b.countsText()));
+    for (int i = 0; i < Math.min(n, FirestoreBatch.SHOWN); i++) {
+      FirestoreWrite w = b.writes().get(i);
+      int k = w.fieldNames().size();
+      fields.add(new Field("writes[" + i + "]", w.operation() + (w.merge() ? " with merge" : "") + " · "
+          + shorten(w.document().text(), 300) + (k == 0 ? "" : " · " + k + (k == 1 ? " field" : " fields"))));
+    }
+    if (n > FirestoreBatch.SHOWN) {
+      fields.add(new Field("More", (n - FirestoreBatch.SHOWN) + " more, writes[" + FirestoreBatch.SHOWN
+          + "] to writes[" + (n - 1) + "]: the request body holds every write"));
+    }
+    List<String> warnings = new ArrayList<>();
+    if (b.has("create") || b.has("update") || b.has("delete")) {
+      warnings.add("One failed precondition refuses the whole batch: a create of a document that exists, an update "
+          + "or a delete of one that doesn't.");
+    }
+    if (b.has("set")) {
+      warnings.add("A set has no precondition: it applies whether or not its document exists when the batch runs, "
+          + "and without merge it replaces every field of a document that exists.");
+    }
+    if (b.has("delete")) {
+      warnings.add("Firestore doesn't delete a document's subcollections: their documents stay.");
+    }
+    return ActionPreview.of(ActionPreview.Kind.JSON, "json", b.text(),
+            cfg.name() + " · " + s.label() + " · " + (n == 1 ? "1 document" : n + " documents"),
+            shorten(FirestoreTools.BATCH_WRITE + " on " + cfg.name() + ": " + writes + " (" + b.countsText() + ")",
+                120))
+        .withFields(fields)
+        .withImpact(List.of(new Field("Documents", n + (n == 1 ? ", written once" : ", each written once")),
+            new Field("Retried", "No: a request whose answer is lost is reported as unknown")))
+        .withWarnings(warnings)
+        .withFacets(Map.of("operation", "batch", "writes", String.valueOf(n), "collections",
+            shorten(String.join(", ", b.collections()), 500)))
+        .withPayload(b.commit());
   }
 
   /**
@@ -343,6 +412,7 @@ public final class FirestoreConnector implements Connector {
         case FirestoreTools.QUERY -> query(c, s, arguments(call, ctx));
         case FirestoreTools.COUNT -> count(c, s, arguments(call, ctx));
         case FirestoreTools.WRITE -> write(c, s, ctx);
+        case FirestoreTools.BATCH_WRITE -> batchWrite(c, s, ctx);
         default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
       };
     } catch (Refusal r) {
@@ -701,6 +771,39 @@ public final class FirestoreConnector implements Connector {
     return ToolResult.json(out, text);
   }
 
+  private ToolResult batchWrite(GoogleHttp.Caller c, FirestoreSettings s, ExecContext ctx)
+      throws ConnectorException {
+    if (!ctx.approved()) {
+      throw ConnectorException.denied("Not approved: firestore_batch_write changes data, so a person approves it "
+          + "first.");
+    }
+    JsonNode payload = ctx.approvedPayload().orElseThrow(() -> ConnectorException.denied("The approved action "
+        + "carries no writes."));
+    FirestoreBatch b;
+    try {
+      b = FirestoreBatch.approved(payload, s);
+    } catch (Refusal r) {
+      throw ConnectorException.denied(r.getMessage());
+    }
+    byte[] body = b.text().getBytes(StandardCharsets.UTF_8);
+    long max = ctx.limits().maxRequestBytes();
+    if (max > 0 && body.length > max) {
+      throw ConnectorException.denied("The batch is larger than the " + GoogleHttp.size(max) + " a request may be "
+          + "on this endpoint.");
+    }
+    JsonNode r = api.commit(c, api.uri(s, "commit"), body, b.names(s), b.described());
+    int n = b.writes().size();
+    ObjectNode out = F.objectNode().put("committed", true).put("writes", n);
+    ObjectNode operations = out.putObject("operations");
+    b.counts().forEach(operations::put);
+    String committed = r == null ? null : r.path("commitTime").asString(null);
+    if (committed != null) {
+      out.put("commitTime", committed);
+    }
+    return ToolResult.json(out, "Committed " + n + (n == 1 ? " write" : " writes") + " in one commit ("
+        + b.countsText() + ")" + (committed == null ? "." : " at " + committed + "."));
+  }
+
   // ── Test connection, health, describe ───────────────────────────────────────────────────────────────────────
 
   @Override
@@ -829,7 +932,8 @@ public final class FirestoreConnector implements Connector {
         + "field over them, without reading them; a count stops at " + FirestoreCount.MAX_COUNT + " (at least)");
     out.put("values", "Plain JSON, or one Firestore typed value such as {\"timestampValue\": \"2026-01-02T03:04:05Z\"}"
         + " or {\"referenceValue\": \"users/alice\"}");
-    out.put("changes", "One create, set, update or delete of one document per firestore_write, after approval");
+    out.put("changes", "One create, set, update or delete of one document per firestore_write, or up to "
+        + FirestoreBatch.MAX_WRITES + " of them in one atomic commit per firestore_batch_write, after approval");
     if (object != null && !object.isBlank()) {
       out.put("collection", "Call firestore_query with collection " + object + ".");
     }

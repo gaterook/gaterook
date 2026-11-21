@@ -21,6 +21,7 @@ final class FirestoreTools {
   static final String QUERY = "firestore_query";
   static final String COUNT = "firestore_count";
   static final String WRITE = "firestore_write";
+  static final String BATCH_WRITE = "firestore_batch_write";
 
   private FirestoreTools() {}
 
@@ -45,6 +46,16 @@ final class FirestoreTools {
             .title("Change a Firestore document (needs approval)")
             .description("Creates, sets, updates or deletes one document. You approve the exact write.")
             .inputSchema(schemas.load(WRITE + ".input"))
+            .annotations(Annotations.write(true))
+            .nature(Nature.MUTATION)
+            .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
+            .resultShape(ResultShape.JSON)
+            .build(),
+        ToolDefinition.builder(BATCH_WRITE)
+            .title("Change Firestore documents in one batch (needs approval)")
+            .description("Creates, sets, updates or deletes up to " + FirestoreBatch.MAX_WRITES + " documents in "
+                + "one atomic commit: all of the writes apply, or none. You approve the exact batch.")
+            .inputSchema(schemas.load(BATCH_WRITE + ".input"))
             .annotations(Annotations.write(true))
             .nature(Nature.MUTATION)
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)

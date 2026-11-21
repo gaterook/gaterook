@@ -21,6 +21,7 @@ import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -120,7 +121,7 @@ class FirestoreConnectorTest {
     assertThat(m.configSchema().at("/x-card/description").asString())
         .isEqualTo("Documents, collections, queries and counts. Changes wait for approval.");
     assertThat(m.tools()).extracting(ToolDefinition::name).containsExactly("firestore_list_collections",
-        "firestore_get_document", "firestore_query", "firestore_count", "firestore_write");
+        "firestore_get_document", "firestore_query", "firestore_count", "firestore_write", "firestore_batch_write");
     for (ToolDefinition t : m.tools()) {
       assertThat(t.name()).matches("^firestore_[a-z0-9_]{1,54}$");
       assertThat(t.inputSchema().path("type").asString()).as(t.name()).isEqualTo("object");
@@ -143,7 +144,7 @@ class FirestoreConnectorTest {
       assertThat(List.of(t.defaultMode(), t.prodDefaultMode())).as(read).containsOnly(ToolDefinition.Mode.READ_ONLY);
     }
     assertThat(byName.get("firestore_count").outputSchema().path("type").asString()).isEqualTo("object");
-    for (String change : List.of("firestore_write")) {
+    for (String change : List.of("firestore_write", "firestore_batch_write")) {
       ToolDefinition write = byName.get(change);
       assertThat(write.mutating()).as(change).isTrue();
       assertThat(write.nature()).as(change).isEqualTo(ToolDefinition.Nature.MUTATION);
@@ -852,6 +853,271 @@ class FirestoreConnectorTest {
           TestCtx.of().approved(t))).as(t.toString()).isInstanceOfSatisfying(ConnectorException.class,
               e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
     }
+    assertThat(google.to(API + ":commit")).isEmpty();
+  }
+
+  // ── Batches ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+  private static String batch(String... writes) {
+    return "{\"writes\": [" + String.join(", ", writes) + "], \"note\": \"Seed the fixture\"}";
+  }
+
+  private static String deletes(String collection, int n) {
+    List<String> out = new ArrayList<>();
+    for (int i = 0; i < n; i++) {
+      out.add("{\"operation\": \"delete\", \"document\": \"" + collection + "/d-" + i + "\"}");
+    }
+    return batch(out.toArray(String[]::new));
+  }
+
+  @Test
+  void aBatchIsOneAtomicCommitOfExactlyTheApprovedWrites() throws Exception {
+    FakeGoogle.Documents docs = google.documents(API).with(DOCS + "/users/bob", DOCS + "/users/carol");
+    ConnectionConfig cfg = config(Env.DEV, "users", "orders");
+    ToolCall call = call("firestore_batch_write", batch(
+        "{\"operation\": \"create\", \"document\": \"users/alice\", \"fields\": {\"name\": \"Alice\"}}",
+        "{\"operation\": \"set\", \"document\": \"/orders/o-1\", \"fields\": {\"total\": 40}}",
+        "{\"operation\": \"set\", \"document\": \"orders/o-2\", \"merge\": true, \"fields\": {\"total\": 50, "
+            + "\"first-name\": \"x\"}}",
+        "{\"operation\": \"update\", \"document\": \"users/bob\", \"fields\": {\"age\": 43}}",
+        "{\"operation\": \"delete\", \"document\": \"users/carol\"}"));
+    Classification c = firestore.classify(call, cfg, policy(Env.DEV));
+    assertThat(c.kind()).isEqualTo(Classification.Kind.MUTATION);
+    assertThat(c.facts().toString()).isEqualTo("{\"operation\":\"batch\",\"writes\":5,\"operations\":{\"create\":1,"
+        + "\"set\":2,\"update\":1,\"delete\":1},\"collections\":[\"users\",\"orders\"]}");
+
+    ActionPreview preview = firestore.describeAction(call, cfg);
+    assertThat(preview.kind()).isEqualTo(ActionPreview.Kind.JSON);
+    assertThat(preview.text()).isEqualTo(GoogleHttp.PRETTY.writeValueAsString(preview.payload()));
+    // Every write with the precondition of its operation in firestore_write, in the order given.
+    JsonNode writes = preview.payload().path("writes");
+    assertThat(preview.payload().size()).isOne();
+    assertThat(writes).hasSize(5);
+    assertThat(writes.get(0).toString()).isEqualTo("{\"update\":{\"name\":\"" + DOCS + "/users/alice\",\"fields\":"
+        + "{\"name\":{\"stringValue\":\"Alice\"}}},\"currentDocument\":{\"exists\":false}}");
+    assertThat(writes.get(1).toString()).isEqualTo("{\"update\":{\"name\":\"" + DOCS + "/orders/o-1\",\"fields\":"
+        + "{\"total\":{\"integerValue\":\"40\"}}}}");
+    assertThat(writes.get(2).toString()).isEqualTo("{\"update\":{\"name\":\"" + DOCS + "/orders/o-2\",\"fields\":"
+        + "{\"total\":{\"integerValue\":\"50\"},\"first-name\":{\"stringValue\":\"x\"}}},\"updateMask\":"
+        + "{\"fieldPaths\":[\"total\",\"`first-name`\"]}}");
+    assertThat(writes.get(3).toString()).isEqualTo("{\"update\":{\"name\":\"" + DOCS + "/users/bob\",\"fields\":"
+        + "{\"age\":{\"integerValue\":\"43\"}}},\"updateMask\":{\"fieldPaths\":[\"age\"]},\"currentDocument\":"
+        + "{\"exists\":true}}");
+    assertThat(writes.get(4).toString()).isEqualTo("{\"delete\":\"" + DOCS + "/users/carol\",\"currentDocument\":"
+        + "{\"exists\":true}}");
+    assertThat(preview.fields()).containsExactly(
+        new ActionPreview.Field("Operation", "5 writes in one commit: Firestore applies all of them or none"),
+        new ActionPreview.Field("Writes", "1 create, 2 set, 1 update, 1 delete"),
+        new ActionPreview.Field("writes[0]", "create · users/alice · 1 field"),
+        new ActionPreview.Field("writes[1]", "set · orders/o-1 · 1 field"),
+        new ActionPreview.Field("writes[2]", "set with merge · orders/o-2 · 2 fields"),
+        new ActionPreview.Field("writes[3]", "update · users/bob · 1 field"),
+        new ActionPreview.Field("writes[4]", "delete · users/carol"));
+    assertThat(preview.warnings()).anySatisfy(w -> assertThat(w).contains("refuses the whole batch"))
+        .anySatisfy(w -> assertThat(w).contains("no precondition"))
+        .anySatisfy(w -> assertThat(w).contains("subcollections"));
+    assertThat(preview.summary())
+        .isEqualTo("firestore_batch_write on dev-firestore: 5 writes (1 create, 2 set, 1 update, 1 delete)");
+    assertThat(preview.target()).isEqualTo("dev-firestore · acme-stage/(default) · 5 documents");
+    assertThat(preview.auditFacets()).containsEntry("operation", "batch").containsEntry("writes", "5")
+        .containsEntry("collections", "users, orders");
+    // prepare reads nothing for a batch: its exact action is the preview.
+    assertThat(firestore.prepare(call, cfg, secrets, TestCtx.of()).preview().payload()).isEqualTo(preview.payload());
+
+    assertThatThrownBy(() -> firestore.execute(call, cfg, secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    assertThat(google.api()).isEmpty();
+
+    // The call's own arguments say something else: what runs is the approved body, in one request.
+    ToolCall other = call("firestore_batch_write", batch("{\"operation\": \"delete\", \"document\": \"users/bob\"}"));
+    ToolResult done = firestore.execute(other, cfg, secrets, TestCtx.of().approved(preview.payload()));
+    List<RecordedRequest> sent = google.to(API + ":commit");
+    assertThat(sent).hasSize(1);
+    assertThat(sent.getFirst().getMethod()).isEqualTo("POST");
+    assertThat(sent.getFirst().getBody().utf8()).isEqualTo(preview.text());
+    assertThat(done.structuredContent().toString()).isEqualTo("{\"committed\":true,\"writes\":5,\"operations\":"
+        + "{\"create\":1,\"set\":2,\"update\":1,\"delete\":1},\"commitTime\":\"" + FakeGoogle.Documents.COMMIT_TIME
+        + "\"}");
+    assertThat(done.content().getFirst().text()).isEqualTo("Committed 5 writes in one commit (1 create, 2 set, "
+        + "1 update, 1 delete) at " + FakeGoogle.Documents.COMMIT_TIME + ".");
+    assertThat(docs.names).containsExactlyInAnyOrder(DOCS + "/users/alice", DOCS + "/orders/o-1",
+        DOCS + "/orders/o-2", DOCS + "/users/bob");
+  }
+
+  @Test
+  void everyWriteOfABatchKeepsToTheListAndADocumentComesOnce() {
+    String[] list = {"orders", "users/*/invoices"};
+    Classification secret = classify("firestore_batch_write", batch(
+        "{\"operation\": \"set\", \"document\": \"orders/o-1\", \"fields\": {}}",
+        "{\"operation\": \"delete\", \"document\": \"secrets/stripe\"}"), list);
+    assertThat(secret.ruleId()).isEqualTo("dev.firestore.collection-not-allowed");
+    assertThat(secret.reason()).startsWith("writes[1]: secrets isn't one of the collections agents may use");
+    Classification twice = classify("firestore_batch_write", batch(
+        "{\"operation\": \"set\", \"document\": \"orders/o-1\", \"fields\": {}}",
+        "{\"operation\": \"update\", \"document\": \"users/u/invoices/i-1\", \"fields\": {\"paid\": true}}",
+        "{\"operation\": \"delete\", \"document\": \"/orders/o-1\"}"), list);
+    assertThat(twice.ruleId()).isEqualTo("dev.firestore.bad-argument");
+    assertThat(twice.reason()).isEqualTo("writes[2] writes orders/o-1 again, as writes[0] does: a document may appear "
+        + "only once in a batch.");
+    for (String args : List.of("{}", "{\"writes\": []}", "{\"writes\": {}}", batch("\"orders/o-1\""),
+        batch("{\"operation\": \"upsert\", \"document\": \"orders/o-1\"}"),
+        batch("{\"operation\": \"update\", \"document\": \"orders/o-1\"}"),
+        batch("{\"operation\": \"create\", \"document\": \"orders/o-1\", \"merge\": true, \"fields\": {\"a\": 1}}"),
+        batch("{\"operation\": \"delete\", \"document\": \"orders/o-1\", \"fields\": {\"a\": 1}}"),
+        batch("{\"operation\": \"set\", \"document\": \"orders\", \"fields\": {\"a\": 1}}"),
+        batch("{\"operation\": \"set\", \"document\": \"orders/o-1\", \"fields\": {\"a\": [[1]]}}"),
+        deletes("orders", FirestoreBatch.MAX_WRITES + 1))) {
+      Classification c = classify("firestore_batch_write", args, list);
+      assertThat(c.kind()).as(args).isEqualTo(Classification.Kind.DENY);
+      assertThat(c.ruleId()).as(args).isEqualTo("dev.firestore.bad-argument");
+    }
+    assertThat(classify("firestore_batch_write", batch("{\"operation\": \"upsert\", \"document\": \"orders/o-1\"}"),
+        list).reason()).isEqualTo("writes[0]: operation must be create, set, update or delete.");
+    Classification hundred = classify("firestore_batch_write", deletes("orders", FirestoreBatch.MAX_WRITES), list);
+    assertThat(hundred.kind()).isEqualTo(Classification.Kind.MUTATION);
+    assertThat(hundred.facts().path("writes").asInt()).isEqualTo(100);
+    // The call's request size bounds the whole batch, though each write alone would fit.
+    String half = "{\"operation\": \"set\", \"document\": \"orders/o-%d\", \"fields\": {\"blob\": \""
+        + "z".repeat(150 * 1024) + "\"}}";
+    assertThat(classify("firestore_write", half.formatted(1), list).kind()).isEqualTo(Classification.Kind.MUTATION);
+    Classification large = classify("firestore_batch_write", batch(half.formatted(1), half.formatted(2)), list);
+    assertThat(large.ruleId()).isEqualTo("dev.firestore.too-large");
+    assertThat(large.reason()).startsWith("The batch is 300 KB, larger than the 256 KB");
+    assertThat(google.requests).isEmpty();
+  }
+
+  @Test
+  void aBatchOfAHundredWritesListsTheFirstOnesAndCountsTheRest() {
+    ActionPreview p = firestore.describeAction(call("firestore_batch_write", deletes("orders",
+        FirestoreBatch.MAX_WRITES)), config(Env.DEV, "orders"));
+    assertThat(p.payload().path("writes")).hasSize(100);
+    assertThat(p.fields()).hasSize(2 + FirestoreBatch.SHOWN + 1);
+    assertThat(p.fields().get(1)).isEqualTo(new ActionPreview.Field("Writes", "100 delete"));
+    assertThat(p.fields().get(2 + FirestoreBatch.SHOWN - 1))
+        .isEqualTo(new ActionPreview.Field("writes[24]", "delete · orders/d-24"));
+    assertThat(p.fields().getLast()).isEqualTo(new ActionPreview.Field("More", "75 more, writes[25] to writes[99]: "
+        + "the request body holds every write"));
+    assertThat(p.warnings()).noneSatisfy(w -> assertThat(w).contains("no precondition"));
+  }
+
+  @Test
+  void aFailedPreconditionNamesItsWriteAndNoWriteApplies() throws Exception {
+    FakeGoogle.Documents docs = google.documents(API).with(DOCS + "/users/alice2", DOCS + "/users/bob");
+    ConnectionConfig cfg = config(Env.DEV, "users");
+    ActionPreview exists = firestore.describeAction(call("firestore_batch_write", batch(
+        "{\"operation\": \"delete\", \"document\": \"users/bob\"}",
+        "{\"operation\": \"create\", \"document\": \"users/alice\", \"fields\": {}}",
+        "{\"operation\": \"create\", \"document\": \"users/alice2\", \"fields\": {}}")), cfg);
+    assertThatThrownBy(() -> firestore.execute(call("firestore_batch_write", "{}"), cfg, secrets,
+        TestCtx.of().approved(exists.payload()))).isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_ERROR);
+          assertThat(e.getMessage()).isEqualTo("Firestore refused the batch at writes[2], the create of "
+              + "users/alice2: the document already exists. No write of the batch was applied.");
+        });
+    assertThat(docs.names).as("all or none").containsExactlyInAnyOrder(DOCS + "/users/alice2", DOCS + "/users/bob");
+    ActionPreview missing = firestore.describeAction(call("firestore_batch_write", batch(
+        "{\"operation\": \"set\", \"document\": \"users/carol\", \"fields\": {}}",
+        "{\"operation\": \"update\", \"document\": \"users/nobody\", \"fields\": {\"a\": 1}}")), cfg);
+    assertThatThrownBy(() -> firestore.execute(call("firestore_batch_write", "{}"), cfg, secrets,
+        TestCtx.of().approved(missing.payload()))).hasMessage("Firestore refused the batch at writes[1], the update "
+            + "of users/nobody: the document doesn't exist. No write of the batch was applied.");
+    assertThat(docs.applied).isEmpty();
+    assertThat(docs.names).doesNotContain(DOCS + "/users/carol");
+
+    // A message that names no write of the batch says what Firestore said; other refusals keep their meaning.
+    google.on(API + ":commit", r -> FakeGoogle.json(404, "{\"error\": {\"code\": 404, \"message\": \"No document to "
+        + "update: somewhere else\", \"status\": \"NOT_FOUND\"}}"));
+    assertThatThrownBy(() -> firestore.execute(call("firestore_batch_write", "{}"), cfg, secrets,
+        TestCtx.of().approved(missing.payload()))).hasMessage("Firestore refused the batch: a document it updates or "
+            + "deletes doesn't exist (No document to update: somewhere else). No write of the batch was applied.");
+    google.on(API + ":commit", r -> FakeGoogle.json(403, "{\"error\": {\"code\": 403, \"message\": \"Missing or "
+        + "insufficient permissions.\", \"status\": \"PERMISSION_DENIED\"}}"));
+    assertThatThrownBy(() -> firestore.execute(call("firestore_batch_write", "{}"), cfg, secrets,
+        TestCtx.of().approved(missing.payload()))).isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_ERROR);
+          assertThat(e.getMessage()).contains("roles/datastore.user").endsWith("No write of the batch was applied.");
+        });
+    google.on(API + ":commit", r -> FakeGoogle.json(400, "{\"error\": {\"code\": 400, \"message\": \"Invalid value "
+        + "in " + DOCS + "/users/nobody.\", \"status\": \"INVALID_ARGUMENT\"}}"));
+    assertThatThrownBy(() -> firestore.execute(call("firestore_batch_write", "{}"), cfg, secrets,
+        TestCtx.of().approved(missing.payload()))).isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT);
+          assertThat(e.getMessage()).startsWith("Firestore refused the batch at writes[1], the update of "
+              + "users/nobody. Firestore refused the request: Invalid value in ");
+        });
+    assertThat(google.to(API + ":commit")).as("one request per approved call").hasSize(5);
+  }
+
+  @Test
+  void aLostAnswerToABatchIsUnknownAndNeverRetried() {
+    ConnectionConfig cfg = config(Env.DEV, "users");
+    JsonNode payload = firestore.describeAction(call("firestore_batch_write", batch(
+        "{\"operation\": \"set\", \"document\": \"users/a\", \"fields\": {}}",
+        "{\"operation\": \"delete\", \"document\": \"users/b\"}")), cfg).payload();
+    google.on(API + ":commit", r -> FakeGoogle.json(503, "{\"error\": {\"code\": 503, \"message\": \"The service is "
+        + "currently unavailable.\", \"status\": \"UNAVAILABLE\"}}"));
+    assertThatThrownBy(() -> firestore.execute(call("firestore_batch_write", "{}"), cfg, secrets,
+        TestCtx.of().approved(payload))).isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN);
+          assertThat(e.getMessage()).contains("all of them or none");
+        });
+    google.on(API + ":commit", r -> new MockResponse.Builder().onResponseStart(SocketEffect.ShutdownConnection.INSTANCE)
+        .build());
+    assertThatThrownBy(() -> firestore.execute(call("firestore_batch_write", "{}"), cfg, secrets,
+        TestCtx.of().approved(payload))).isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN));
+    google.on(API + ":commit", r -> new MockResponse.Builder().onResponseStart(SocketEffect.Stall.INSTANCE).build());
+    assertThatThrownBy(() -> firestore.execute(call("firestore_batch_write", "{}"), cfg, secrets,
+        TestCtx.of().timeout(Duration.ofSeconds(2)).approved(payload))).isInstanceOfSatisfying(
+            ConnectorException.class, e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN));
+    assertThat(google.to(API + ":commit")).as("never retried").hasSize(3);
+    // Committed, with an answer cut short: committed all the same.
+    google.on(API + ":commit", r -> FakeGoogle.json(200, "{\"commitTime\": "));
+    ToolResult done = assertDoesNotThrowExecute(cfg, payload);
+    assertThat(done.structuredContent().path("committed").asBoolean()).isTrue();
+    assertThat(done.structuredContent().has("commitTime")).isFalse();
+    assertThat(done.content().getFirst().text()).isEqualTo("Committed 2 writes in one commit (1 set, 1 delete).");
+  }
+
+  private ToolResult assertDoesNotThrowExecute(ConnectionConfig cfg, JsonNode payload) {
+    try {
+      return firestore.execute(call("firestore_batch_write", "{}"), cfg, secrets, TestCtx.of().approved(payload));
+    } catch (ConnectorException e) {
+      throw new AssertionError(e);
+    }
+  }
+
+  @Test
+  void anApprovedBatchIsReadBackAndNothingElseRuns() {
+    ConnectionConfig cfg = config(Env.DEV, "users");
+    ObjectNode good = (ObjectNode) firestore.describeAction(call("firestore_batch_write", batch(
+        "{\"operation\": \"set\", \"document\": \"users/a\", \"fields\": {\"n\": 1}}",
+        "{\"operation\": \"delete\", \"document\": \"users/b\"}")), cfg).payload();
+    ObjectNode duplicate = good.deepCopy();
+    ((tools.jackson.databind.node.ArrayNode) duplicate.get("writes")).add(good.at("/writes/0").deepCopy());
+    ObjectNode empty = good.deepCopy();
+    empty.putArray("writes");
+    ObjectNode many = (ObjectNode) firestore.describeAction(call("firestore_batch_write", deletes("users", 100)), cfg)
+        .payload().deepCopy();
+    ((tools.jackson.databind.node.ArrayNode) many.get("writes")).add(good.at("/writes/0").deepCopy());
+    ObjectNode notAWrite = good.deepCopy();
+    ((tools.jackson.databind.node.ArrayNode) notAWrite.get("writes")).set(0, JsonNodeFactory.instance.stringNode("x"));
+    ObjectNode unconditional = good.deepCopy();
+    ((ObjectNode) unconditional.at("/writes/1")).remove("currentDocument");
+    List<ObjectNode> tampered = List.of(duplicate, empty, many, notAWrite, unconditional,
+        withAt(good, "/writes/1/delete", DOCS.replace("acme-stage", "acme-prod") + "/users/b"),
+        withAt(good, "/writes/1/delete", DOCS + "/secrets/b"),
+        add(good, "", "transaction"), add(good, "/writes/0", "updateTransforms"),
+        withAt(good, "/writes/0/update/fields/n", "plain"));
+    for (ObjectNode t : tampered) {
+      assertThatThrownBy(() -> firestore.execute(call("firestore_batch_write", "{}"), cfg, secrets,
+          TestCtx.of().approved(t))).as(t.toString()).isInstanceOfSatisfying(ConnectorException.class,
+              e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    }
+    // Two writes don't run as firestore_write.
+    assertThatThrownBy(() -> firestore.execute(call("firestore_write", "{}"), cfg, secrets,
+        TestCtx.of().approved(good))).isInstanceOf(ConnectorException.class);
     assertThat(google.to(API + ":commit")).isEmpty();
   }
 
