@@ -175,7 +175,8 @@ final class BucketSettings {
         unreadable++;
       }
     }
-    boolean cut = fit(out, Reads.budget(ctx));
+    // Room is left for the notes below.
+    boolean cut = fit(out, Reads.budget(ctx) - 512);
     List<String> notes = new ArrayList<>();
     if (unreadable == sections.size()) {
       notes.add("The credentials may read none of these settings." + (s.aws() && !s.listed() ? " Without a bucket "
@@ -391,20 +392,24 @@ final class BucketSettings {
    * {@code ruleCount}. Whether anything was cut.
    */
   private static boolean fit(ObjectNode out, long budget) {
+    // Each rule is measured once: a lifecycle configuration may have 1,000 of them.
+    long size = out.toString().length();
     boolean cut = false;
     for (Section section : List.of(Section.LIFECYCLE, Section.CORS, Section.ENCRYPTION)) {
       JsonNode n = out.get(section.id);
-      if (out.toString().length() <= budget) {
+      if (size <= budget) {
         break;
       }
       if (n == null || !(n.get("rules") instanceof ArrayNode rules) || rules.isEmpty()) {
         continue;
       }
       int all = rules.size();
-      while (!rules.isEmpty() && out.toString().length() > budget) {
+      while (!rules.isEmpty() && size > budget) {
+        size -= rules.get(rules.size() - 1).toString().length() + 1;
         rules.remove(rules.size() - 1);
       }
       ((ObjectNode) n).put("ruleCount", all).put("truncated", true);
+      size += 40;
       cut = true;
     }
     return cut;

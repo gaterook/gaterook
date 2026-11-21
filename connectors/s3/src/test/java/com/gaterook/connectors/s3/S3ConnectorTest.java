@@ -876,6 +876,30 @@ class S3ConnectorTest {
   }
 
   @Test
+  void rulesBeyondTheResponseSizeAreLeftOutWithTheirCount() throws Exception {
+    StringBuilder rules = new StringBuilder();
+    for (int i = 0; i < 300; i++) {
+      rules.append("<Rule><ID>expire-").append(i).append("</ID><Filter><Prefix>tmp/").append(i).append("/</Prefix>"
+          + "</Filter><Status>Enabled</Status><Expiration><Days>7</Days></Expiration></Rule>");
+    }
+    on("GET", "acme-reports", null, r -> xml(200, "<LifecycleConfiguration " + NS + ">" + rules
+        + "</LifecycleConfiguration>"));
+    TestCtx small = TestCtx.of().with(new com.gaterook.connector.api.Limits(100, 200, 8 * 1024, 64 * 1024,
+        256 * 1024, 64 * 1024, 8 * 1024, java.time.Duration.ofSeconds(3), java.time.Duration.ofSeconds(30),
+        java.time.Duration.ofSeconds(5), null));
+    ToolResult r = valid("s3_get_bucket", connector.execute(call("s3_get_bucket", "{\"bucket\": \"acme-reports\", "
+        + "\"sections\": [\"lifecycle\"]}"), aws(Env.DEV, false, "acme-*"), secrets, small));
+    JsonNode lifecycle = r.structuredContent().path("lifecycle");
+    assertThat(lifecycle.path("ruleCount").asInt()).isEqualTo(300);
+    assertThat(lifecycle.path("truncated").asBoolean()).isTrue();
+    assertThat(lifecycle.path("rules").size()).isBetween(1, 299);
+    assertThat(lifecycle.at("/rules/0/id").asString()).as("the first rules stay").isEqualTo("expire-0");
+    assertThat((long) r.structuredContent().toString().length()).isLessThanOrEqualTo(Reads.budget(small) + 64);
+    assertThat(r.truncated()).isTrue();
+    assertThat(r.content().getFirst().text()).contains("lifecycle: 300 rules (", " shown)", "Rules were left out");
+  }
+
+  @Test
   void versionsAndDeleteMarkersPageWithASealedCursorOnTheirOwnBucket() throws Exception {
     on("GET", "acme-reports", null, r -> query(r, "key-marker") == null
         ? xml(200, "<ListVersionsResult " + NS + "><Name>acme-reports</Name><Prefix>reports%2F</Prefix>"
