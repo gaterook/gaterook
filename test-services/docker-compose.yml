@@ -543,6 +543,26 @@ services:
       test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:9090/-/ready"]
       <<: *health
 
+  # Alertmanager (alertmanager/alertmanager.yml) without clustering: one receiver whose webhook nothing answers, and
+  # secret-looking fixture values that open nothing, so the IT shows that no receiver setting reaches an answer. The IT
+  # posts its own alerts; silences and alerts live in a tmpfs and go with the container.
+  alertmanager:
+    image: prom/alertmanager:${GW_ALERTMANAGER_TAG}
+    container_name: gw-test-alertmanager
+    profiles: [prometheus, all]
+    mem_limit: 128m
+    command: ["--config.file=/etc/alertmanager/gw-alertmanager.yml", "--storage.path=/alertmanager",
+              "--cluster.listen-address=", "--data.retention=2h"]
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/gw-alertmanager.yml:ro
+    tmpfs:
+      - /alertmanager:mode=1777
+    ports:
+      - "127.0.0.1:${GW_ALERTMANAGER_PORT}:9093"
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+      <<: *health
+
   # ── InfluxDB ────────────────────────────────────────────────────────────────────────────────────────────────
   # InfluxDB 3 Core in memory. Its admin token is the one of .env, written to a token file at start-up and loaded
   # with --admin-token-file: no setup call and no network. /health stays open for the health check, /ping and the
