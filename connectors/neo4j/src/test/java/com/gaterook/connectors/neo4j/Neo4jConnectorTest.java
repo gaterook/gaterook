@@ -86,13 +86,15 @@ class Neo4jConnectorTest {
   // ── Tools and routes ────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
-  void publishesTwoReadsAndOneApprovedChange() {
+  void publishesThreeReadsAndOneApprovedChange() {
     assertThat(neo4j.manifest().id()).isEqualTo("neo4j");
     assertThat(neo4j.manifest().name()).isEqualTo("Neo4j");
     assertThat(neo4j.manifest().group()).isEqualTo("Databases");
     assertThat(neo4j.manifest().icon()).isEqualTo("waypoints");
+    assertThat(neo4j.manifest().description()).isEqualTo("Cypher reads in read-only transactions, query plans, the "
+        + "graph's schema and its nodes and paths. Writes wait for approval.");
     assertThat(neo4j.manifest().tools()).extracting(ToolDefinition::name)
-        .containsExactly("neo4j_schema", "neo4j_query", "neo4j_execute");
+        .containsExactly("neo4j_schema", "neo4j_query", "neo4j_explain", "neo4j_execute");
     ToolDefinition execute = neo4j.manifest().tools().getLast();
     assertThat(execute.mutating()).isTrue();
     assertThat(execute.readOnlyModeAllowed()).isFalse();
@@ -101,10 +103,31 @@ class Neo4jConnectorTest {
     assertThat(execute.inputSchema().at("/properties/note/maxLength").asInt()).isEqualTo(500);
     assertThat(execute.inputSchema().at("/properties/note/description").asString())
         .isEqualTo("Why you need this change. Shown to the approver as unverified.");
-    for (ToolDefinition read : neo4j.manifest().tools().subList(0, 2)) {
+    for (ToolDefinition read : neo4j.manifest().tools().subList(0, 3)) {
       assertThat(read.nature()).isEqualTo(ToolDefinition.Nature.READ);
+      assertThat(read.annotations()).isEqualTo(ToolDefinition.Annotations.read());
+      assertThat(read.defaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
       assertThat(read.prodDefaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
+      assertThat(read.risk()).isEqualTo(neo4j.manifest().tools().get(1).risk());
     }
+    ToolDefinition explain = neo4j.manifest().tools().get(2);
+    assertThat(explain.name()).matches("^[a-z][a-z0-9_]{0,63}$");
+    assertThat(explain.title()).isEqualTo("Explain a Cypher statement").isNotEqualTo(explain.name());
+    assertThat(explain.description()).contains("EXPLAIN", "READ transaction", "profile", "PROFILE", "discarded");
+    assertThat(explain.resultShape()).isEqualTo(ToolDefinition.ResultShape.JSON);
+    assertThat(explain.outputSchema().path("type").asString()).isEqualTo("object");
+    assertThat(explain.inputSchema().path("additionalProperties").asBoolean(true)).isFalse();
+    assertThat(explain.inputSchema().at("/properties/connection").toString()).isEqualTo("{\"type\":\"string\"}");
+    // The parameters neo4j_query takes, in other words.
+    ObjectNode explainParameters = (ObjectNode) explain.inputSchema().at("/properties/parameters").deepCopy();
+    ObjectNode queryParameters = (ObjectNode) neo4j.manifest().tools().get(1).inputSchema()
+        .at("/properties/parameters").deepCopy();
+    explainParameters.remove("description");
+    queryParameters.remove("description");
+    assertThat(explainParameters).isEqualTo(queryParameters);
+    assertThat(explain.inputSchema().at("/properties/profile/type").asString()).isEqualTo("boolean");
+    assertThat(explain.inputSchema().at("/properties/profile/default").asBoolean(true)).isFalse();
+    assertThat(explain.inputSchema().has("oneOf") || explain.inputSchema().has("anyOf")).isFalse();
   }
 
   @Test
