@@ -19,7 +19,8 @@ import tools.jackson.databind.node.ObjectNode;
  * The tools of AWS (report 09 §3, kit endpoint-detail). {@code aws_describe}, {@code aws_metrics} and
  * {@code aws_api_read} are pure READ, so they publish an outputSchema; the kit's mode is Read only on every environment
  * ("Read only · Idempotent"). {@code aws_api_change} is a MUTATION: a person approves each exact request, on every
- * environment, as with {@code gcp_api_change}.
+ * environment, as with {@code gcp_api_change}. So is {@code aws_lambda_invoke}, destructive and open world, since the
+ * function it runs may change anything its own role reaches.
  */
 final class AwsTools {
 
@@ -48,6 +49,13 @@ final class AwsTools {
       + "ReceiveMessage {QueueUrl} to inspect a dead-letter queue (it hides the messages and counts the receive; "
       + "bodies come back masked). A person approves the exact request before it runs; AWS allows the session only "
       + "that action. Secret values are never sent.";
+  static final String LAMBDA_INVOKE = "Invoke a Lambda function once, after a person approves it: function as its "
+      + "name, a partial ARN or its ARN; qualifier a version or alias (default $LATEST); payload any JSON value (at "
+      + "most 256 KB); invocationType RequestResponse (default, waits for the answer) or Event (asynchronous); logTail "
+      + "true for the last 4 KB of its log. The approval shows the version the qualifier resolves to, its code SHA-256 "
+      + "and state; that exact version runs, and a version or code that changed since stops it. The function runs "
+      + "with its own role and may change anything that role can reach. Its answer and log come back masked, as "
+      + "data; a lost answer is an unknown outcome, never retried. No response streaming.";
 
   private AwsTools() {}
 
@@ -88,6 +96,17 @@ final class AwsTools {
             .description(API_CHANGE)
             .inputSchema(schemas.load("aws_api_change.input"))
             .annotations(Annotations.write(true))
+            .nature(Nature.MUTATION)
+            .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
+            .resultShape(ResultShape.JSON)
+            .build(),
+        // Open world: the function's own role, not this session, decides what it can reach. The Risk stays the
+        // builder's, as for aws_api_change.
+        ToolDefinition.builder(LambdaInvokeRequest.TOOL)
+            .title("Invoke a Lambda function (needs approval)")
+            .description(LAMBDA_INVOKE)
+            .inputSchema(schemas.load("aws_lambda_invoke.input"))
+            .annotations(new Annotations(false, true, false, true))
             .nature(Nature.MUTATION)
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
             .resultShape(ResultShape.JSON)

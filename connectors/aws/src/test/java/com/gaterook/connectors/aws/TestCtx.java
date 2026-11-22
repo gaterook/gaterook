@@ -40,16 +40,23 @@ final class TestCtx implements ExecContext {
   private final Clock clock;
   private final Instant deadline;
   private final JsonNode payload;
+  private final JsonNode state;
   private final BiPredicate<String, Integer> quota;
   private final Handles handles;
 
   private TestCtx(Env env, Limits limits, Clock clock, Duration timeout, JsonNode payload,
+      BiPredicate<String, Integer> quota, Handles handles) {
+    this(env, limits, clock, timeout, payload, null, quota, handles);
+  }
+
+  private TestCtx(Env env, Limits limits, Clock clock, Duration timeout, JsonNode payload, JsonNode state,
       BiPredicate<String, Integer> quota, Handles handles) {
     this.env = env;
     this.limits = limits;
     this.clock = clock;
     this.deadline = clock.instant().plus(timeout);
     this.payload = payload;
+    this.state = state;
     this.quota = quota;
     this.handles = handles;
   }
@@ -70,33 +77,40 @@ final class TestCtx implements ExecContext {
   }
 
   TestCtx with(Limits l) {
-    return new TestCtx(env, l, clock, l.toolTimeout(), payload, quota, handles);
+    return new TestCtx(env, l, clock, l.toolTimeout(), payload, state, quota, handles);
   }
 
   TestCtx env(Env e) {
     return new TestCtx(e, e == Env.PROD ? prod() : dev(), clock, (e == Env.PROD ? prod() : dev()).toolTimeout(),
-        payload, quota, handles);
+        payload, state, quota, handles);
   }
 
   TestCtx clock(Clock c) {
-    return new TestCtx(env, limits, c, Duration.between(clock.instant(), deadline), payload, quota, new Handles(c));
+    return new TestCtx(env, limits, c, Duration.between(clock.instant(), deadline), payload, state, quota,
+        new Handles(c));
   }
 
   TestCtx timeout(Duration d) {
-    return new TestCtx(env, limits, clock, d, payload, quota, handles);
+    return new TestCtx(env, limits, clock, d, payload, state, quota, handles);
   }
 
   TestCtx quota(BiPredicate<String, Integer> q) {
-    return new TestCtx(env, limits, clock, Duration.between(clock.instant(), deadline), payload, q, handles);
+    return new TestCtx(env, limits, clock, Duration.between(clock.instant(), deadline), payload, state, q, handles);
   }
 
   TestCtx approved(JsonNode p) {
-    return new TestCtx(env, limits, clock, Duration.between(clock.instant(), deadline), p, quota, handles);
+    return new TestCtx(env, limits, clock, Duration.between(clock.instant(), deadline), p, state, quota, handles);
+  }
+
+  /** An approved call with the state its {@code prepare} returned, as the core passes both to {@code execute}. */
+  TestCtx approved(JsonNode p, JsonNode preparedState) {
+    return new TestCtx(env, limits, clock, Duration.between(clock.instant(), deadline), p, preparedState, quota,
+        handles);
   }
 
   /** A context of a later call: the same handle key, a fresh deadline. */
   TestCtx next() {
-    return new TestCtx(env, limits, clock, limits.toolTimeout(), payload, quota, handles);
+    return new TestCtx(env, limits, clock, limits.toolTimeout(), payload, state, quota, handles);
   }
 
   @Override public String callId() { return "tc_aws_test"; }
@@ -110,7 +124,7 @@ final class TestCtx implements ExecContext {
   @Override public void onCancel(Runnable action) {}
   @Override public boolean approved() { return payload != null; }
   @Override public Optional<String> approvalId() { return payload == null ? Optional.empty() : Optional.of("ap_x"); }
-  @Override public Optional<JsonNode> preparedState() { return Optional.empty(); }
+  @Override public Optional<JsonNode> preparedState() { return Optional.ofNullable(state); }
   @Override public Optional<JsonNode> approvedPayload() { return Optional.ofNullable(payload); }
   @Override public System.Logger log() { return System.getLogger("aws-test"); }
   @Override public Clock clock() { return clock; }

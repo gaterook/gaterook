@@ -12,12 +12,20 @@ final class Requests {
    * one the policy allows ({@code DENY cloud.scope_not_allowed}).
    */
   static String region(JsonNode args, String connection, Settings s, AwsPolicy p) throws Refusal {
-    String region = args.hasNonNull("region") ? args.get("region").asString("").strip() : s.firstRegion();
+    return region(args.hasNonNull("region") ? args.get("region").asString("").strip() : s.firstRegion(), connection,
+        s, p);
+  }
+
+  /**
+   * {@code region}, checked: one of the connection's regions and, with a policy ({@code null}: the approval preview,
+   * whose call {@code classify} has checked), one it allows ({@code DENY cloud.scope_not_allowed}).
+   */
+  static String region(String region, String connection, Settings s, AwsPolicy p) throws Refusal {
     if (!s.hasRegion(region)) {
       throw new Refusal("scope_not_allowed", "\"" + abbreviate(region) + "\" isn't a region of " + connection + " ("
           + String.join(", ", s.regions()) + ").", null);
     }
-    if (!p.regionAllowed(region)) {
+    if (p != null && !p.regionAllowed(region)) {
       throw new Refusal("scope_not_allowed", region + " isn't allowed: " + p.regionsText() + ".", null);
     }
     return region;
