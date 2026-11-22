@@ -597,6 +597,18 @@ public final class FakeDocker implements AutoCloseable {
         response.write(("HTTP/1.1 " + a.status + " " + (a.status == 200 ? "OK" : "Error") + "\r\n"
             + "Content-Type: " + a.type + "\r\nApi-Version: 1.52\r\nServer: Docker/" + version + " (linux)\r\n")
             .getBytes(StandardCharsets.US_ASCII));
+        if (a.status == 204 || a.status == 304) {
+          // As Docker answers them: no Content-Length, no body, and the stream stays open until the client is done,
+          // so a client that waits for the stream's end waits for its own time to run out.
+          response.write("\r\n".getBytes(StandardCharsets.US_ASCII));
+          out.write(response.toByteArray());
+          out.flush();
+          while (in.read() >= 0) {
+            // Until the client closes the channel.
+          }
+          exit.onExit(0);
+          return;
+        }
         if (chunked) {
           response.write("Transfer-Encoding: chunked\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
           int half = a.body.length / 2;

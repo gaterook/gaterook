@@ -496,6 +496,12 @@ final class DockerApi {
         type = value.toLowerCase(Locale.ROOT);
       }
     }
+    if (code == 204 || code == 304) {
+      // These answers never have a body (RFC 9112 §6.3), and Docker sends them with no Content-Length: waiting for
+      // the stream's end would wait for the channel to close, which a forwarded channel may not do before the call's
+      // time is up, and turn a done start, stop or restart into an unknown outcome.
+      return new Response(code, new byte[0], type, false);
+    }
     ByteArrayOutputStream body = new ByteArrayOutputStream();
     if (chunked) {
       while (true) {
