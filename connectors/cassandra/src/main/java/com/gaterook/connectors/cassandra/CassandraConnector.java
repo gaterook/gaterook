@@ -155,6 +155,10 @@ public final class CassandraConnector implements Connector {
           return deny(policy, r);
         }
         if (read) {
+          if (call.arguments().path("trace").asBoolean(false)) {
+            return Classification.mutation("Record this SELECT in Cassandra's trace tables",
+                F.objectNode().put("requiresHumanApproval", true));
+          }
           return Classification.read();
         }
         ObjectNode facts = F.objectNode().put("statement", st.verb()).put("target", target(st, s));
@@ -240,13 +244,14 @@ public final class CassandraConnector implements Connector {
     // A read tool an endpoint put in Approval: its arguments are the whole action.
     ObjectNode args = call.arguments().deepCopy();
     if (CassandraTools.QUERY.equals(call.tool())) {
-      if (args.path("trace").asBoolean(false)) fields.add(new Field("Trace", "Cassandra records this SELECT on the server."));
+      boolean trace = args.path("trace").asBoolean(false);
+      if (trace) fields.add(new Field("Trace", "Cassandra records this SELECT on the server."));
       return ActionPreview.of(ActionPreview.Kind.SQL, "sql", Objects.requireNonNullElse(call.string("statement"), ""),
               where, shorten(call.tool() + " on " + cfg.name(), 120))
           .withFields(fields)
           .withPayload(F.objectNode().set("arguments", args))
           .withFacets(Map.of("tool", call.tool()))
-          .withImpact(List.of(new Field("Reads", "Rows, no change")));
+          .withImpact(List.of(new Field("Reads", trace ? "Rows, with a server-side trace record" : "Rows, no change")));
     }
     return ActionPreview.of(ActionPreview.Kind.JSON, "json", args.toString(), where,
             shorten(call.tool() + " on " + cfg.name(), 120))
@@ -463,6 +468,10 @@ public final class CassandraConnector implements Connector {
     String issue = CassandraDiagnostics.traceProblem(args);
     if (issue != null) throw ConnectorException.badInput(issue);
     boolean trace = args.path("trace").asBoolean(false);
+    if (trace && (!ctx.approved() || ctx.approvalId().isEmpty()
+        || ctx.approvedPayload().filter(p -> p.path("arguments").equals(args)).isEmpty())) {
+      throw ConnectorException.denied("A person must approve the exact SELECT before Cassandra records its trace.");
+    }
     JsonNode values = args.get("values");
     check(CassandraRules.values(values));
     int limit = Math.max(1, Math.min(args.path("limit").asInt(DEFAULT_LIMIT), ctx.limits().maxRows()));

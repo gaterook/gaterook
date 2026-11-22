@@ -324,8 +324,10 @@ class CassandraIT {
     assertThatThrownBy(() -> connector.execute(call(CassandraTools.CLUSTER, hidden), reader(), secrets(reader()),
         TestCtx.of())).isInstanceOf(ConnectorException.class);
     var adminConfig = config(TestServices.value("GW_CASSANDRA_USER"), Env.DEV, null);
-    var trace = read(adminConfig, CassandraTools.QUERY, "{\"statement\":\"SELECT id FROM typed LIMIT 1\",\"trace\":true}",
-        TestCtx.of()).structuredContent().path("trace");
+    var tracedRead = call(CassandraTools.QUERY, "{\"statement\":\"SELECT id FROM typed LIMIT 1\",\"trace\":true}");
+    var prepared = connector.prepare(tracedRead, adminConfig, secrets(adminConfig), TestCtx.of()).preview();
+    var trace = connector.execute(tracedRead, adminConfig, secrets(adminConfig), TestCtx.of().approved(prepared.payload()))
+        .structuredContent().path("trace");
     assertThat(trace.path("recorded").asBoolean()).isTrue();
     assertThat(trace.has("available")).isTrue();
     assertThat(trace.toString()).doesNotContain("SELECT", "typed", "session_id", "client", "parameters");

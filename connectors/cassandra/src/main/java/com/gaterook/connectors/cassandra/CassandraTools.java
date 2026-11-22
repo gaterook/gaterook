@@ -9,8 +9,7 @@ import com.gaterook.connectors.support.SchemaResources;
 import java.util.List;
 
 /**
- * The tools of the Cassandra connector (docs/cassandra.md): three reads, Read only by default on every environment, and
- * one change a person approves.
+ * Reads, reviewed server-side traces and data or schema changes on Cassandra (docs/cassandra.md).
  */
 final class CassandraTools {
 
@@ -31,10 +30,12 @@ final class CassandraTools {
             "Columns of one table or view with their kinds (partition key, clustering, static, regular), types and "
                 + "clustering order, its secondary indexes and views, default TTL and compaction.",
             ResultShape.JSON),
-        read(schemas, QUERY, "Run a CQL SELECT",
-            "One CQL SELECT with ? or :name values, at the connection's read consistency. Pages with nextCursor. trace requests timing of this read. "
-                + "ALLOW FILTERING scans the cluster and is refused unless a dev connection allows it.",
-            ResultShape.TABLE),
+        ToolDefinition.builder(QUERY).title("Run a CQL SELECT")
+            .description("One CQL SELECT with ? or :name values, at the connection's read consistency. Pages with "
+                + "nextCursor. A person approves each request to record a server-side trace. "
+                + "ALLOW FILTERING scans the cluster and is refused unless a dev connection allows it.")
+            .inputSchema(schemas.load(QUERY + ".input")).annotations(Annotations.write(false)).nature(Nature.MIXED)
+            .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY).resultShape(ResultShape.TABLE).build(),
         read(schemas, CLUSTER, "Inspect Cassandra cluster",
             "Known node states and schema versions. Supply a permitted table for the coordinator's size estimates.",
             ResultShape.JSON),
