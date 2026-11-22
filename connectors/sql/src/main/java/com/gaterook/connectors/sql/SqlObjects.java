@@ -19,8 +19,8 @@ import tools.jackson.databind.node.ObjectNode;
  * {@link SqlCatalog#describeObject}) reads them, and the answers they become.
  *
  * <p>The table allowlist names tables, so it opens objects by schema: with a restricted list only the schemas it may
- * allow show objects at all, and a view, a materialized view or a trigger also needs its table on the list, as
- * {@code sql_describe_table} and {@code sql_query} would.
+ * allow show objects at all, a view or a materialized view must itself be on the list, as {@code sql_query} would
+ * read it, and a trigger needs its table on the list.
  */
 final class SqlObjects {
 

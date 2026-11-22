@@ -183,7 +183,7 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
       case SqlTools.DESCRIBE_OBJECT -> {
         Classification c = SqlRules.describeObject(call.string("object"), call.string("kind"), p);
         if (c.kind() != Classification.Kind.DENY) {
-          // The catalog tells whether the object is a view or a trigger, whose table the allowlist must allow too.
+          // Only the catalog tells a view, which the allowlist must allow, or a trigger, whose table it must allow.
           policies.remember(call.callId(), p);
         }
         yield c;

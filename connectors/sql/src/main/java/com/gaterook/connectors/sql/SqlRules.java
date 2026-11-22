@@ -30,8 +30,8 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>A template's statement: like sql_query for a read, like sql_execute for a change.</li>
  *   <li>{@code sql_explain}: the statement it explains as for sql_query, and it must be a query; {@code analyze}
  *       only where the dialect runs one for a plan.</li>
- *   <li>{@code sql_list_objects}, {@code sql_describe_object}: the allowlist opens objects by schema; a view or
- *       trigger also needs its table, which execute checks once the catalog names it.</li>
+ *   <li>{@code sql_list_objects}, {@code sql_describe_object}: the allowlist opens objects by schema; a view must
+ *       also be on it and a trigger's table too, which execute checks once the catalog names them.</li>
  * </ul>
  * Transaction and session control, denied functions and tables off the allowlist are refused everywhere.
  */
@@ -172,8 +172,8 @@ final class SqlRules {
 
   /**
    * {@code sql_describe_object}: the object must be in a schema the allowlist may allow, and in the call's database.
-   * A view, materialized view or trigger also needs its table on the allowlist, which only the catalog tells: execute
-   * leaves out what isn't.
+   * A view or materialized view must also be on the allowlist, and a trigger's table, which only the catalog tells:
+   * execute leaves out what isn't.
    */
   static Classification describeObject(String written, String kind, SqlPolicy p) {
     if (kind != null && SqlObjects.Kind.of(kind) == null) {
