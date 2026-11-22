@@ -4,7 +4,7 @@
   "name": "Oracle Database",
   "provider": "GateRook",
   "license": "Apache-2.0",
-  "description": "Schemas, tables and queries on Oracle Database 19c and later. Writes wait for approval.",
+  "description": "Schemas, tables, views, routines, queries and their plans on Oracle Database 19c and later. Writes wait for approval.",
   "moduleClass": "com.gaterook.connectors.sql.oracle.module.OracleModule",
   "requires": {
     "gateway": ">=2.0.0 & <3.0.0",
