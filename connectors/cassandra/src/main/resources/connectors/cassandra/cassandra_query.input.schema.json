@@ -40,7 +40,7 @@
     "trace": {
       "type": "boolean",
       "default": false,
-      "description": "Ask a person to approve recording this SELECT in Cassandra. Return only timing metadata for the current trace."
+      "description": "Ask a person to approve tracing a plain SELECT with no bound values, predicates, comments or literal projections. Returns timing for the current request."
     },
     "note": {
       "type": "string",

@@ -21,7 +21,7 @@ final class CassandraDiagnostics {
   private static final JsonNodeFactory JSON = JsonNodeFactory.instance;
   private static final String NAME = "[a-zA-Z_][a-zA-Z_0-9]*";
   private static final Pattern TRACE_SAFE = Pattern.compile("(?i)\\s*SELECT\\s+(?:\\*|" + NAME
-      + "(?:\\s*,\\s*" + NAME + ")*)\\s+FROM\\s+" + NAME + "(?:\\." + NAME
+      + "(?:\\s*,\\s*" + NAME + ")*+)\\s+FROM\\s+" + NAME + "(?:\\." + NAME
       + ")?(?:\\s+LIMIT\\s+[1-9][0-9]{0,5})?\\s*;?\\s*");
   private CassandraDiagnostics() {}
 
@@ -30,7 +30,9 @@ final class CassandraDiagnostics {
     if (!args.has("trace")) return null;
     if (!args.path("trace").isBoolean()) return "trace must be a boolean.";
     if (!args.path("trace").asBoolean()) return null;
-    if (args.has("values") && !args.path("values").isEmpty() || !TRACE_SAFE.matcher(args.path("statement").asString("")).matches()) {
+    JsonNode values = args.get("values");
+    boolean parameterFree = values == null || (values.isArray() || values.isObject()) && values.isEmpty();
+    if (!parameterFree || !TRACE_SAFE.matcher(args.path("statement").asString("")).matches()) {
       return "Cassandra can persist statement text and parameters when tracing. Trace a plain SELECT of columns "
           + "from one table with an optional LIMIT and no values, comments or predicates.";
     }
