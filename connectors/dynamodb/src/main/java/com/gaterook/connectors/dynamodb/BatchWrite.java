@@ -3,7 +3,7 @@ package com.gaterook.connectors.dynamodb;
 import com.gaterook.connector.api.ActionPreview;
 import com.gaterook.connector.api.ActionPreview.Field;
 import com.gaterook.connector.api.ConnectionConfig;
-import com.gaterook.connector.api.ConnectorException;
+import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.PrettyJson;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -375,13 +375,17 @@ record BatchWrite(Mode mode, String table, List<Entry> entries) {
       return out;
     }
 
-    /** {@code customer_id (S) and created (S)}. */
+    /** {@code customer_id (S) and created (S)}: DynamoDB's names, as text that is safe to show. */
     String described() {
       List<String> parts = new ArrayList<>();
       for (int i = 0; i < names.size(); i++) {
-        parts.add(names.get(i) + " (" + types.get(i) + ")");
+        parts.add(shown(i) + " (" + types.get(i) + ")");
       }
       return String.join(" and ", parts);
+    }
+
+    private String shown(int i) {
+      return OutputSanitizer.sanitize(shorten(names.get(i), 80));
     }
 
     /** Why the entry doesn't fit the key, or {@code null}. */
@@ -393,11 +397,11 @@ record BatchWrite(Mode mode, String table, List<Entry> entries) {
       for (int i = 0; i < names.size(); i++) {
         JsonNode a = v.get(names.get(i));
         if (a == null) {
-          return "lacks the table's " + (i == 0 ? "partition" : "sort") + " key " + names.get(i) + " ("
+          return "lacks the table's " + (i == 0 ? "partition" : "sort") + " key " + shown(i) + " ("
               + types.get(i) + ")";
         }
         if (!types.get(i).equals(type(a))) {
-          return "has " + names.get(i) + " as " + type(a) + ", but the table's key holds " + types.get(i);
+          return "has " + shown(i) + " as " + type(a) + ", but the table's key holds " + types.get(i);
         }
       }
       return null;
@@ -415,8 +419,8 @@ record BatchWrite(Mode mode, String table, List<Entry> entries) {
     /** {@code customer_id = "c-1", created = "2026-11-01"}, cut. */
     String shown(ObjectNode v) {
       List<String> parts = new ArrayList<>();
-      for (String name : names) {
-        parts.add(name + " = " + shorten(Items.plain(v.get(name), 80, 0).toString(), 100));
+      for (int i = 0; i < names.size(); i++) {
+        parts.add(shown(i) + " = " + shorten(Items.plain(v.get(names.get(i)), 80, 0).toString(), 100));
       }
       return String.join(", ", parts);
     }
