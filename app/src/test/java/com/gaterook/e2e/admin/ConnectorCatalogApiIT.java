@@ -117,10 +117,12 @@ class ConnectorCatalogApiIT {
           "Collections and objects of Weaviate and Weaviate Cloud: filtered pages, vector, BM25 and hybrid search through GraphQL. Upserts, deletes and collection changes wait for approval."),
       new KitCard("Databases", "chroma", null, "Chroma", "scan-search", "built-in", 8,
           "Collections and records of Chroma and Chroma Cloud: metadata-filtered pages and nearest-neighbour search by embedding or record. Upserts, deletes and collection changes wait for approval."),
-      new KitCard("Databases", "opensearch", null, "OpenSearch", "database", "built-in", 3,
-          "Query OpenSearch indices and use its REST API. Administrative requests require approval by default."),
-      new KitCard("Databases", "elasticsearch", null, "Elasticsearch", "database", "built-in", 3,
-          "Query Elasticsearch indices and use its REST API. Administrative requests require approval by default."),
+      new KitCard("Databases", "opensearch", null, "OpenSearch", "database", "built-in", 5,
+          "Query OpenSearch indices, list their fields and values, and use its REST API. Administrative requests "
+              + "require approval by default."),
+      new KitCard("Databases", "elasticsearch", null, "Elasticsearch", "database", "built-in", 5,
+          "Query Elasticsearch indices, list their fields and values, and use its REST API. Administrative requests "
+              + "require approval by default."),
       new KitCard("Databases", "algolia", null, "Algolia", "search", "built-in", 9,
           "Indices and records of Algolia: search with filters and facets, records by objectID. Writes and deletes of records, indices and settings wait for approval."),
       new KitCard("Databases", "meilisearch", null, "Meilisearch", "search", "built-in", 9,
@@ -131,14 +133,16 @@ class ConnectorCatalogApiIT {
           "Indexes and documents of an Azure AI Search service: full-text, filtered and vector search, documents by key. Writes and deletes of documents and indexes, and new fields, wait for approval."),
       new KitCard("Remote access", "ssh", null, "SSH", "terminal", "built-in", 9,
           "Runbooks with typed parameters, Docker containers and files, through an SSH CA or a key."),
-      new KitCard("Logs", "gcp-logging", null, "GCP Cloud Logging", "scroll-text", "built-in", 2,
-          "Search Google Cloud logs with native Logs Explorer filters and scoped credentials."),
-      new KitCard("Logs", "cloudwatch", null, "AWS CloudWatch", "scroll-text", "built-in", 2,
-          "Search AWS CloudWatch log groups with Logs Insights or filter patterns."),
-      new KitCard("Logs", "azure-monitor", null, "Azure Monitor Logs", "scroll-text", "built-in", 2,
-          "Search Log Analytics workspaces and Application Insights with KQL and Entra ID sign-in."),
-      new KitCard("Logs", "loki", null, "Loki", "scroll-text", "built-in", 2,
-          "Search and tail Loki logs with LogQL and scoped credentials."),
+      new KitCard("Logs", "gcp-logging", null, "GCP Cloud Logging", "scroll-text", "built-in", 4,
+          "Search Google Cloud logs with native Logs Explorer filters and scoped credentials, and list their log "
+              + "names, labels and values."),
+      new KitCard("Logs", "cloudwatch", null, "AWS CloudWatch", "scroll-text", "built-in", 4,
+          "Search AWS CloudWatch log groups with Logs Insights or filter patterns, and list their fields and values."),
+      new KitCard("Logs", "azure-monitor", null, "Azure Monitor Logs", "scroll-text", "built-in", 4,
+          "Search Log Analytics workspaces and Application Insights with KQL and Entra ID sign-in, and list their "
+              + "tables, columns and values."),
+      new KitCard("Logs", "loki", null, "Loki", "scroll-text", "built-in", 4,
+          "Search and tail Loki logs with LogQL and scoped credentials, and list their label names and values."),
       new KitCard("Logs", "ssh-logs", null, "SSH log files", "file-text", "built-in", 3,
           "Read and search selected log files over SSH with bounded server-side commands."),
       new KitCard("Kubernetes", "kubernetes", null, "Kubernetes", "ship-wheel", "built-in", 10,
@@ -228,11 +232,12 @@ class ConnectorCatalogApiIT {
   @Test
   void draftToolPreviewsBelongToTheSpecificServiceAndKeepLegacyConnectionsUsable() throws Exception {
     JsonNode google = preview("gcp-logging", "{\"credentials\":{\"source\":\"adc\"}}");
-    assertThat(each(google, "name")).containsExactly("gcp_logging_search", "gcp_logging_tail");
+    assertThat(each(google, "name")).containsExactly("gcp_logging_search", "gcp_logging_tail", "gcp_logging_fields",
+        "gcp_logging_field_values");
     assertThat(google).allSatisfy(tool -> assertThat(tool.path("description").asString())
         .contains("Google Cloud Logging").doesNotContain("OpenSearch", "Loki", "CloudWatch"));
     JsonNode legacy = preview("logs", "{\"backend\":\"gcp-logging\",\"credentials\":{\"source\":\"adc\"}}");
-    assertThat(each(legacy, "name")).containsExactly("logs_search", "logs_tail");
+    assertThat(each(legacy, "name")).containsExactly("logs_search", "logs_tail", "logs_fields", "logs_field_values");
     assertThat(legacy).allSatisfy(tool -> assertThat(tool.path("description").asString())
         .contains("Google Cloud Logging").doesNotContain("OpenSearch", "Loki", "CloudWatch"));
     JsonNode cloud = preview("gcp", "{}");
@@ -242,11 +247,13 @@ class ConnectorCatalogApiIT {
         .doesNotContain("OpenSearch", "Loki", "CloudWatch"));
     assertThat(each(preview("cloudflare", "{\"accountId\":\"0123456789abcdef0123456789abcdef\",\"credentials\":{}}"),
         "name")).containsExactly(CLOUDFLARE_TOOLS.toArray(String[]::new));
-    assertThat(each(preview("loki", "{}"), "name")).containsExactly("loki_search", "loki_tail");
-    assertThat(each(preview("cloudwatch", "{}"), "name"))
-        .containsExactly("cloudwatch_logs_search", "cloudwatch_logs_tail");
+    assertThat(each(preview("loki", "{}"), "name")).containsExactly("loki_search", "loki_tail", "loki_labels",
+        "loki_label_values");
+    assertThat(each(preview("cloudwatch", "{}"), "name")).containsExactly("cloudwatch_logs_search",
+        "cloudwatch_logs_tail", "cloudwatch_logs_fields", "cloudwatch_logs_field_values");
     JsonNode search = preview("opensearch", "{\"url\":\"https://search.example.test\",\"auth\":{\"mode\":\"none\"}}");
-    assertThat(each(search, "name")).containsExactly("opensearch_indices", "opensearch_query", "opensearch_request");
+    assertThat(each(search, "name")).containsExactly("opensearch_indices", "opensearch_query", "opensearch_request",
+        "opensearch_fields", "opensearch_field_values");
     JsonNode elasticsearch = preview("elasticsearch",
         "{\"url\":\"https://elastic.example.test\",\"auth\":{\"mode\":\"apiKey\"}}");
     assertThat(each(elasticsearch, "name"))
