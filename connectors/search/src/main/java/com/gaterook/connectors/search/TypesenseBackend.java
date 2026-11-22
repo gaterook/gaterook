@@ -23,7 +23,7 @@ import tools.jackson.databind.node.ObjectNode;
  * Typesense applies before it answers). The key goes in {@code X-TYPESENSE-API-KEY}; a key with documents:search and
  * documents:get only is the engine's own boundary.
  */
-final class TypesenseBackend extends SearchBackend {
+final class TypesenseBackend extends SearchBackend implements SharedRelevance {
 
   static final String TYPE = "typesense";
   static final String API_KEY = "/apiKey";
@@ -35,6 +35,29 @@ final class TypesenseBackend extends SearchBackend {
   private record Schema(List<String> text, List<String> vectors, JsonNode description, long atNanos) {}
 
   private final Map<String, Schema> schemas = new ConcurrentHashMap<>();
+
+  private final TypesenseSets sets = new TypesenseSets(this);
+
+  @Override
+  public void validateShared(String family, String name, JsonNode value) throws Args.Refused {
+    TypesenseSets.validate(family, name, value);
+  }
+
+  @Override
+  public SharedRelevance.State inspectShared(Call c, String family, String name, boolean mutation) throws ConnectorException {
+    return sets.inspect(c, family, name, mutation);
+  }
+
+  @Override
+  public void beforeSharedChange(JsonNode value, SharedRelevance.State state) throws ConnectorException {
+    TypesenseSets.beforeChange(value, state);
+  }
+
+  @Override
+  public ObjectNode writeShared(Call c, String family, String name, JsonNode value, SharedRelevance.State state)
+      throws ConnectorException {
+    return sets.write(c, family, name, value, state);
+  }
 
   @Override
   String type() {
