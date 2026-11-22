@@ -13,6 +13,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -177,6 +178,18 @@ final class OracleCatalog implements SqlCatalog {
           .put("definition", "CHECK (" + rows.getString(2) + ")");
     }
     return Optional.of(out);
+  }
+
+  @Override
+  public SqlObjects.Listing objects(Connection c, SqlDialect.ServerInfo server, String onlySchema, String pattern,
+      Set<SqlObjects.Kind> kinds, SqlObjects.Filter allowed, int limit) throws SQLException {
+    return new OracleObjects(this::prepare).list(c, onlySchema, pattern, kinds, allowed, limit);
+  }
+
+  @Override
+  public List<SqlObjects.Description> describeObject(Connection c, SqlDialect.ServerInfo server, TableRef name,
+      SqlObjects.Kind kind, int maxChars) throws SQLException {
+    return new OracleObjects(this::prepare).describe(c, name, kind, maxChars);
   }
 
   private PreparedStatement query(Connection c, String sql, TableRef table) throws SQLException {

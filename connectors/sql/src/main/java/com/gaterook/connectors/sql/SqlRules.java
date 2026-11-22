@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -150,6 +151,46 @@ final class SqlRules {
       return tables;
     }
     return functions(a, p);
+  }
+
+  // ── sql_list_objects, sql_describe_object ───────────────────────────────────────────────────────────────────
+
+  /** {@code sql_list_objects}: kinds the tool knows; the allowlist narrows the listing itself. */
+  static Classification listObjects(JsonNode kinds, SqlPolicy p) {
+    for (JsonNode k : kinds == null ? JsonNodeFactory.instance.arrayNode() : kinds) {
+      if (SqlObjects.Kind.of(k.asString("")) == null) {
+        return Classification.deny(p.rule("unknown-kind"), k.asString("?") + " isn't a kind of object.",
+            "Use view, materialized_view, function, procedure, trigger, sequence or type.");
+      }
+    }
+    return Classification.read();
+  }
+
+  /**
+   * {@code sql_describe_object}: the object must be in a schema the allowlist may allow, and in the call's database.
+   * A view, materialized view or trigger also needs its table on the allowlist, which only the catalog tells: execute
+   * leaves out what isn't.
+   */
+  static Classification describeObject(String written, String kind, SqlPolicy p) {
+    if (kind != null && SqlObjects.Kind.of(kind) == null) {
+      return Classification.deny(p.rule("unknown-kind"), kind + " isn't a kind of object.",
+          "Use view, materialized_view, function, procedure, trigger, sequence or type.");
+    }
+    String text = written == null ? "" : written;
+    TableRef ref = IdentifierRules.table(text, p.syntax(), p.defaultSchema());
+    if (ref == null) {
+      return p.sqlServer() ? Classification.deny(p.rule("object-not-allowed"), "Use an object in the selected "
+          + "database.", "Use schema.name.") : Classification.read();
+    }
+    if (IdentifierRules.otherDatabase(text, p.syntax(), p.database())) {
+      return Classification.deny(p.rule("object-not-allowed"), "An object name must stay in the database of the call: "
+          + text + ".", "Use schema.name.");
+    }
+    if (ref.schema() != null && p.allowlist().restricted() && !p.allowlist().mayAllowSchema(ref.schema())) {
+      return Classification.deny(p.rule("object-not-allowed"), IdentifierRules.display(ref, p.syntax()) + " is in a "
+          + "schema agents may not use on " + p.env() + ".", "Call sql_list_objects to see the objects you can use.");
+    }
+    return Classification.read();
   }
 
   // ── sql_execute ─────────────────────────────────────────────────────────────────────────────────────────────

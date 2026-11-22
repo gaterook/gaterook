@@ -47,9 +47,10 @@ class JdbcSqlConnectorTest {
   }
 
   @Test
-  void allDialectsPublishTheSameFiveTools() {
+  void allDialectsPublishTheSameSevenTools() {
     assertThat(postgres.manifest().tools()).extracting(ToolDefinition::name)
-        .containsExactly("sql_list_schemas", "sql_describe_table", "sql_query", "sql_execute", "sql_explain");
+        .containsExactly("sql_list_schemas", "sql_describe_table", "sql_query", "sql_execute", "sql_explain",
+            "sql_list_objects", "sql_describe_object");
     // Same schemas, so one endpoint with PostgreSQL and MySQL merges them (ARCHITECTURE.md §5 step 4).
     assertThat(mysql.manifest().tools()).isEqualTo(postgres.manifest().tools());
     try (JdbcSqlConnector oracle = new JdbcSqlConnector(new OracleDialect());
@@ -207,7 +208,10 @@ class JdbcSqlConnectorTest {
     assertThat(d.path("database").asString()).isEqualTo("app");
     assertThat(d.path("defaultSchema").asString()).isEqualTo("public");
     assertThat(d.path("table").asString()).isEqualTo("Call sql_describe_table with table orders.");
+    assertThat(d.path("object").asString()).isEqualTo("For a view, routine, trigger or sequence, call "
+        + "sql_describe_object with object orders.");
     assertThat(d.path("plans").asString()).contains("sql_explain", "analyze");
+    assertThat(d.path("objects").asString()).contains("sql_list_objects", "sql_describe_object");
   }
 
   @Test

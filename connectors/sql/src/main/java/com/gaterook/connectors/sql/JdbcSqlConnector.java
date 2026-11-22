@@ -69,12 +69,14 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>{@code sql_explain} gives the statement it explains the rules of {@code sql_query} and runs the dialect's EXPLAIN
  * in a transaction that is rolled back (READ ONLY, or read-write for Oracle's plan table); with {@code analyze} the
- * query runs as {@code sql_query} would run it.
+ * query runs as {@code sql_query} would run it. {@code sql_list_objects} and {@code sql_describe_object} read views,
+ * routines, triggers, sequences and types from the catalog ({@link SqlObjects}).
  *
  * <p>{@link #execute} gets no policy, so it checks again what it can without one (defence in depth): a read is one
  * analyzed read without denied functions, and without approval only built-in ones; a change needs approval. What only
  * the policy knows — the tables agents may use — {@link #classify} remembers for its call:
- * {@code sql_list_schemas} filters its listing with it.
+ * {@code sql_list_schemas} filters its listing with it, {@code sql_list_objects} and {@code sql_describe_object} the
+ * objects they show.
  */
 public final class JdbcSqlConnector implements Connector, SecretResolver.CredentialRotator {
 
@@ -171,6 +173,21 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
       case SqlTools.EXECUTE -> SqlRules.execute(SqlClassifier.analyze(call.string("sql"), syntax()), p);
       case SqlTools.EXPLAIN -> SqlRules.explain(SqlClassifier.analyze(call.string("sql"), syntax()), p,
           analyze(call.arguments()), dialect.analyzeRefusal());
+      case SqlTools.LIST_OBJECTS -> {
+        Classification c = SqlRules.listObjects(call.arguments().get("kinds"), p);
+        if (c.kind() != Classification.Kind.DENY) {
+          policies.remember(call.callId(), p);
+        }
+        yield c;
+      }
+      case SqlTools.DESCRIBE_OBJECT -> {
+        Classification c = SqlRules.describeObject(call.string("object"), call.string("kind"), p);
+        if (c.kind() != Classification.Kind.DENY) {
+          // The catalog tells whether the object is a view or a trigger, whose table the allowlist must allow too.
+          policies.remember(call.callId(), p);
+        }
+        yield c;
+      }
       default -> Classification.deny(p.rule("unknown-tool"), manifest.name() + " has no tool " + call.tool() + ".",
           null);
     };
@@ -666,6 +683,8 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
       case SqlTools.QUERY -> query(call, cfg, s, secrets, ctx);
       case SqlTools.EXECUTE -> change(call, cfg, s, secrets, ctx);
       case SqlTools.EXPLAIN -> explain(call, cfg, s, secrets, ctx);
+      case SqlTools.LIST_OBJECTS -> listObjects(call, cfg, s, secrets, ctx);
+      case SqlTools.DESCRIBE_OBJECT -> describeObject(call, cfg, s, secrets, ctx);
       default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
     };
   }
@@ -1064,6 +1083,116 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
     return ToolResult.json(d, describeText(d));
   }
 
+  /**
+   * {@code sql_list_objects}: the kinds the database has, in the schemas the call's allowlist may allow, and views,
+   * materialized views and triggers only where it allows their table ({@link SqlObjects.Filter}); the kinds it
+   * doesn't have are named with the reason.
+   */
+  private ToolResult listObjects(ToolCall call, ConnectionConfig cfg, ConnectionSettings s, SecretResolver secrets,
+      ExecContext ctx) throws ConnectorException {
+    SqlPolicy p = policies.take(call.callId());
+    if (p == null) {
+      // Only classify knows which tables the policy opens; without it the listing could show what it hides.
+      throw ConnectorException.denied("sql_list_objects wasn't classified for this call.");
+    }
+    JsonNode args = arguments(call, ctx);
+    for (JsonNode k : args.path("kinds")) {
+      if (SqlObjects.Kind.of(k.asString("")) == null) {
+        throw ConnectorException.badInput(k.asString("?") + " isn't a kind of object.");
+      }
+    }
+    List<SqlObjects.Kind> kinds = SqlObjects.kinds(args.path("kinds"));
+    String schema = blankToNull(args.path("schema").asString(null));
+    String pattern = blankToNull(args.path("pattern").asString(null));
+    int limit = Math.max(1, Math.min(args.path("limit").asInt(SqlObjects.DEFAULT_LIMIT), SqlObjects.MAX_LIMIT));
+    String onlySchema = null;
+    if (schema != null) {
+      List<Part> parts = IdentifierRules.parts(schema, syntax());
+      if (parts.size() != 1) {
+        throw ConnectorException.badInput(schema + " isn't a schema name.");
+      }
+      onlySchema = IdentifierRules.normalize(parts.getFirst(), syntax());
+    }
+    SqlObjects.Filter filter = new SqlObjects.Filter(p.allowlist(), syntax());
+    String only = onlySchema;
+    record Found(SqlObjects.Listing listing, List<SqlObjects.Skipped> skipped) {}
+    SqlPools.Pool pool = pool(cfg, s, secrets, ctx, false);
+    Found found = executor.read(pool, s, ctx, cfg.name(), (c, server, timeoutMs) -> {
+      SqlCatalog catalog = dialect.catalog().forCall(ctx, timeoutMs);
+      Set<SqlObjects.Kind> present = java.util.EnumSet.noneOf(SqlObjects.Kind.class);
+      List<SqlObjects.Skipped> skipped = new ArrayList<>();
+      for (SqlObjects.Kind k : kinds) {
+        String why = catalog.missing(k, server);
+        if (why == null) {
+          present.add(k);
+        } else {
+          skipped.add(new SqlObjects.Skipped(k, why));
+        }
+      }
+      SqlObjects.Listing listing = present.isEmpty() || (only != null && !filter.schema(only))
+          ? new SqlObjects.Listing(List.of(), false)
+          : catalog.objects(c, server, only, pattern, present, filter, limit);
+      return new Found(listing, List.copyOf(skipped));
+    });
+    return SqlObjects.listing(found.listing(), found.skipped(), syntax(), ctx.limits());
+  }
+
+  /**
+   * {@code sql_describe_object}: the object's schema must be one the allowlist may allow, a view or trigger also its
+   * table; what it doesn't allow is not found, as if it weren't there. Definitions are read up to the response limit
+   * and cut to the call's limits ({@link SqlObjects#description}).
+   */
+  private ToolResult describeObject(ToolCall call, ConnectionConfig cfg, ConnectionSettings s, SecretResolver secrets,
+      ExecContext ctx) throws ConnectorException {
+    SqlPolicy p = policies.take(call.callId());
+    if (p == null) {
+      throw ConnectorException.denied("sql_describe_object wasn't classified for this call.");
+    }
+    JsonNode args = arguments(call, ctx);
+    String written = args.path("object").asString("");
+    String kindName = blankToNull(args.path("kind").asString(null));
+    SqlObjects.Kind kind = kindName == null ? null : SqlObjects.Kind.of(kindName);
+    if (kindName != null && kind == null) {
+      throw ConnectorException.badInput(kindName + " isn't a kind of object.");
+    }
+    TableRef ref = IdentifierRules.table(written, syntax(), s.defaultSchema());
+    if (ref == null || ref.schema() == null) {
+      throw ConnectorException.badInput(ref == null ? written + " isn't an object name: write name, schema.name or "
+          + (mysql() ? "`Mixed`.`Case`." : "\"Mixed\".\"Case\".") : "Qualify " + written + " with its database: "
+          + cfg.name() + " has no default database.");
+    }
+    if (IdentifierRules.otherDatabase(written, syntax(), s.database())) {
+      throw ConnectorException.denied("Object " + written + " is outside the database of this call. Use schema.name.");
+    }
+    if (mysql() && DatabaseSelection.configured(cfg) && !DatabaseSelection.selected(cfg).contains(ref.schema())) {
+      throw ConnectorException.denied("Database " + ref.schema() + " is not selected for " + cfg.name() + ".");
+    }
+    SqlObjects.Filter filter = new SqlObjects.Filter(p.allowlist(), syntax());
+    if (!filter.schema(ref.schema())) {
+      throw ConnectorException.denied(IdentifierRules.display(ref, syntax()) + " is in a schema agents may not use.");
+    }
+    int maxChars = (int) Math.min(SqlBounds.MAX_READ_CHARS, Math.max(16_384, ctx.limits().maxResponseBytes()));
+    record Found(String missing, List<SqlObjects.Description> objects) {}
+    SqlPools.Pool pool = pool(cfg, s, secrets, ctx, false);
+    Found found = executor.read(pool, s, ctx, cfg.name(), (c, server, timeoutMs) -> {
+      SqlCatalog catalog = dialect.catalog().forCall(ctx, timeoutMs);
+      String missing = kind == null ? null : catalog.missing(kind, server);
+      return missing != null ? new Found(missing, List.of())
+          : new Found(null, catalog.describeObject(c, server, ref, kind, maxChars));
+    });
+    if (found.missing() != null) {
+      throw ConnectorException.badInput(found.missing());
+    }
+    List<SqlObjects.Description> allowed = found.objects().stream().filter(filter::allows).toList();
+    if (allowed.isEmpty()) {
+      throw ConnectorException.badInput("Object " + IdentifierRules.display(ref, syntax()) + (kind == null ? ""
+          : " (" + kind.words() + ")") + " not found on " + cfg.name() + ". Call sql_list_objects to see the "
+          + "objects you can use.");
+    }
+    return SqlObjects.description(allowed, found.objects().size() >= SqlObjects.MAX_DESCRIBED, syntax(),
+        ctx.limits());
+  }
+
   /** {@code public.orders (table, ~1,204 rows): id bigint not null, status text · primary key (id) · 2 indexes}. */
   static String describeText(ObjectNode d) {
     StringBuilder out = new StringBuilder();
@@ -1138,8 +1267,13 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
         + "approval");
     out.put("plans", dialect.analyzeRefusal() == null ? "sql_explain plans one read query; with analyze it runs the "
         + "query as sql_query would and rolls it back" : "sql_explain plans one read query without running it");
+    out.put("objects", sqlite() ? "sql_list_objects lists the file's views and triggers; sql_describe_object shows "
+        + "one's definition" : "sql_list_objects lists views, routines, triggers, sequences and types; "
+        + "sql_describe_object shows one's definition");
     if (object != null && !object.isBlank()) {
       out.put("table", "Call sql_describe_table with table " + object + ".");
+      out.put("object", "For a view, routine, trigger or sequence, call sql_describe_object with object " + object
+          + ".");
     }
     return Optional.of(out);
   }
