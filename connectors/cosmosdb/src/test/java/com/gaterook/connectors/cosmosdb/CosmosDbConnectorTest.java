@@ -101,31 +101,42 @@ class CosmosDbConnectorTest {
     assertThat(m.name()).isEqualTo("Azure Cosmos DB");
     assertThat(m.icon()).isEqualTo("database");
     assertThat(m.group()).isEqualTo("Databases");
-    assertThat(m.description()).endsWith(".");
+    assertThat(m.description()).isEqualTo("Databases, containers, SQL queries, items and transactional batches of "
+        + "Azure Cosmos DB for NoSQL. Changes wait for approval.");
     assertThat(m.configSchema().at("/x-card/description").asString())
-        .isEqualTo("Databases, containers, SQL queries and items. Changes wait for approval.");
+        .isEqualTo("Databases, containers, SQL queries, items and batches. Changes wait for approval.");
     assertThat(m.tools()).extracting(ToolDefinition::name).containsExactly("cosmosdb_list_databases",
         "cosmosdb_list_containers", "cosmosdb_describe_container", "cosmosdb_query", "cosmosdb_read_item",
-        "cosmosdb_execute");
+        "cosmosdb_execute", "cosmosdb_batch");
     for (ToolDefinition t : m.tools()) {
+      assertThat(t.name()).matches("^[a-z][a-z0-9_]{0,63}$").startsWith("cosmosdb_");
+      assertThat(t.inputSchema().path("$schema").asString()).isEqualTo("https://json-schema.org/draft/2020-12/schema");
+      assertThat(t.inputSchema().path("type").asString()).as(t.name()).isEqualTo("object");
       assertThat(t.inputSchema().path("additionalProperties").asBoolean(true)).as(t.name()).isFalse();
       assertThat(t.inputSchema().at("/properties/connection")).as(t.name())
           .isEqualTo(JsonNodeFactory.instance.objectNode().put("type", "string"));
+      assertThat(t.inputSchema().has("oneOf") || t.inputSchema().has("anyOf")).as(t.name()).isFalse();
       assertThat(t.title()).isNotEqualTo(t.name());
+      assertThat(t.description()).as(t.name()).isNotBlank();
     }
     assertThat(m.tools().subList(0, 5)).allSatisfy(t -> {
       assertThat(t.nature()).isEqualTo(ToolDefinition.Nature.READ);
       assertThat(List.of(t.defaultMode(), t.prodDefaultMode())).containsOnly(ToolDefinition.Mode.READ_ONLY);
       assertThat(t.annotations()).isEqualTo(ToolDefinition.Annotations.read());
     });
-    ToolDefinition execute = m.tools().getLast();
-    assertThat(execute.nature()).isEqualTo(ToolDefinition.Nature.MUTATION);
-    assertThat(execute.readOnlyModeAllowed()).isFalse();
-    assertThat(execute.annotations()).isEqualTo(ToolDefinition.Annotations.write(true));
-    assertThat(execute.outputSchema()).isNull();
-    assertThat(List.of(execute.defaultMode(), execute.prodDefaultMode())).containsOnly(ToolDefinition.Mode.APPROVAL);
-    assertThat(execute.inputSchema().at("/properties/note")).isEqualTo(TestCtx.JSON.readTree("{\"type\": \"string\", "
-        + "\"maxLength\": 500, \"description\": \"Why you need this change. Shown to the approver as unverified.\"}"));
+    assertThat(m.tools().subList(5, 7)).extracting(ToolDefinition::name).containsExactly("cosmosdb_execute",
+        "cosmosdb_batch");
+    for (ToolDefinition change : m.tools().subList(5, 7)) {
+      assertThat(change.nature()).as(change.name()).isEqualTo(ToolDefinition.Nature.MUTATION);
+      assertThat(change.readOnlyModeAllowed()).as(change.name()).isFalse();
+      assertThat(change.annotations()).as(change.name()).isEqualTo(ToolDefinition.Annotations.write(true));
+      assertThat(change.outputSchema()).as(change.name()).isNull();
+      assertThat(List.of(change.defaultMode(), change.prodDefaultMode())).as(change.name())
+          .containsOnly(ToolDefinition.Mode.APPROVAL);
+      assertThat(change.inputSchema().at("/properties/note")).as(change.name()).isEqualTo(TestCtx.JSON.readTree(
+          "{\"type\": \"string\", \"maxLength\": 500, \"description\": \"Why you need this change. Shown to the "
+              + "approver as unverified.\"}"));
+    }
     assertThat(m.access().hosts()).contains("*.documents.azure.com", "login.microsoftonline.com");
   }
 
@@ -713,14 +724,22 @@ class CosmosDbConnectorTest {
   void aReadOnlyKeyIsOfferedNoChange() {
     ConnectionConfig ro = config(Env.DEV, KEY_RO, null);
     assertThat(cosmos.supportsTool("cosmosdb_execute", ro)).isFalse();
+    assertThat(cosmos.supportsTool("cosmosdb_batch", ro)).isFalse();
     assertThat(cosmos.supportsTool("cosmosdb_query", ro)).isTrue();
-    assertThat(cosmos.previewTools(ro)).extracting(ToolDefinition::name).doesNotContain("cosmosdb_execute");
-    assertThat(cosmos.supportsTool("cosmosdb_execute", config(null))).isTrue();
-    assertThat(cosmos.supportsTool("cosmosdb_execute", config(Env.DEV, ENTRA, null))).isTrue();
+    assertThat(cosmos.previewTools(ro)).extracting(ToolDefinition::name).doesNotContain("cosmosdb_execute",
+        "cosmosdb_batch");
+    for (String change : List.of("cosmosdb_execute", "cosmosdb_batch")) {
+      assertThat(cosmos.supportsTool(change, config(null))).as(change).isTrue();
+      assertThat(cosmos.supportsTool(change, config(Env.DEV, ENTRA, null))).as(change).isTrue();
+    }
     Classification c = cosmos.classify(call("cosmosdb_execute", "{\"database\": \"app\", \"container\": \"orders\", "
         + "\"operation\": \"delete\", \"id\": \"o-1\", \"partitionKey\": \"c-1\"}"), ro, policy(Env.DEV));
     assertThat(c.ruleId()).isEqualTo("dev.cosmosdb.read-only-key");
     assertThat(c.reason()).contains("can't write");
+    Classification b = cosmos.classify(call("cosmosdb_batch", "{\"database\": \"app\", \"container\": \"orders\", "
+        + "\"partitionKey\": \"c-1\", \"operations\": [{\"operation\": \"delete\", \"id\": \"o-1\"}]}"), ro,
+        policy(Env.DEV));
+    assertThat(b.ruleId()).isEqualTo("dev.cosmosdb.read-only-key");
   }
 
   @Test
@@ -839,6 +858,238 @@ class CosmosDbConnectorTest {
     PreparedAction gone = cosmos.prepare(call("cosmosdb_execute", "{\"database\": \"app\", \"container\": \"nope\", "
         + "\"operation\": \"delete\", \"id\": \"o-1\", \"partitionKey\": \"c-1\"}"), cfg, secrets, TestCtx.of());
     assertThat(gone.message()).contains("doesn't exist");
+    assertThat(fake.refused).isEmpty();
+  }
+
+  // ── Transactional batches ───────────────────────────────────────────────────────────────────────────────────
+
+  static final String BATCH_ARGS = "{\"database\": \"app\", \"container\": \"orders\", \"partitionKey\": \"c-42\", "
+      + "\"operations\": [{\"operation\": \"create\", \"item\": {\"id\": \"o-1\", \"customerId\": \"c-42\"}}, "
+      + "{\"operation\": \"patch\", \"id\": \"o-2\", \"ifMatch\": \"e2\", \"operations\": [{\"op\": \"set\", \"path\": "
+      + "\"/status\", \"value\": \"paid\"}]}, {\"operation\": \"delete\", \"id\": \"o-3\"}], \"note\": \"Close the "
+      + "order\"}";
+
+  @Test
+  void aBatchIsOneTransactionalRequestShownAndSentByteForByte() throws Exception {
+    fake.on("POST " + DOCS, r -> FakeCosmos.json(200, "[{\"statusCode\": 201, \"requestCharge\": 6.1, \"eTag\": "
+        + "\"\\\"e1\\\"\", \"resourceBody\": {\"id\": \"o-1\"}}, {\"statusCode\": 200, \"requestCharge\": 4.2, "
+        + "\"eTag\": \"\\\"e2b\\\"\"}, {\"statusCode\": 204, \"requestCharge\": 2.0}]", "x-ms-request-charge", "12.3"));
+    ConnectionConfig cfg = config("\"containers\": [\"orders\"]");
+    ToolCall batch = call("cosmosdb_batch", BATCH_ARGS);
+    Classification c = cosmos.classify(batch, cfg, policy(Env.DEV));
+    assertThat(c.kind()).isEqualTo(Classification.Kind.MUTATION);
+    assertThat(c.reason()).isEqualTo("A transactional batch of 3 operations (1 create, 1 patch, 1 delete) in "
+        + "app/orders changes data");
+    assertThat(c.facts().toString()).isEqualTo("{\"operation\":\"batch\",\"database\":\"app\",\"container\":"
+        + "\"orders\",\"operations\":3}");
+    ActionPreview preview = cosmos.describeAction(batch, cfg);
+    assertThat(preview.kind()).isEqualTo(ActionPreview.Kind.HTTP);
+    assertThat(preview.text()).isEqualTo("""
+        POST https://acme.documents.azure.com/dbs/app/colls/orders/docs
+        x-ms-documentdb-partitionkey: ["c-42"]
+        x-ms-cosmos-is-batch-request: True
+        x-ms-cosmos-batch-atomic: True
+        x-ms-cosmos-batch-ordered: True
+        Content-Type: application/json
+
+        [ {
+          "operationType" : "Create",
+          "resourceBody" : {
+            "id" : "o-1",
+            "customerId" : "c-42"
+          }
+        }, {
+          "operationType" : "Patch",
+          "id" : "o-2",
+          "ifMatch" : "\\"e2\\"",
+          "resourceBody" : {
+            "operations" : [ {
+              "op" : "set",
+              "path" : "/status",
+              "value" : "paid"
+            } ]
+          }
+        }, {
+          "operationType" : "Delete",
+          "id" : "o-3"
+        } ]""");
+    assertThat(preview.payload().path("body").asString()).isEqualTo(preview.text().substring(preview.text()
+        .indexOf("\n\n") + 2));
+    assertThat(preview.payload().toString()).doesNotContain("Close the order");
+    assertThat(preview.target()).isEqualTo("dev-cosmos · acme.documents.azure.com · app/orders · partition "
+        + "[\"c-42\"]");
+    assertThat(preview.summary()).isEqualTo("cosmosdb_batch on dev-cosmos: 3 operations in app/orders, partition "
+        + "[\"c-42\"]");
+    assertThat(preview.fields()).extracting(ActionPreview.Field::label, ActionPreview.Field::value).containsExactly(
+        org.assertj.core.groups.Tuple.tuple("Container", "app/orders"),
+        org.assertj.core.groups.Tuple.tuple("Partition key", "[\"c-42\"]"),
+        org.assertj.core.groups.Tuple.tuple("Atomic", "Yes: every operation commits, or none does"),
+        org.assertj.core.groups.Tuple.tuple("Operations", "3: 1 create, 1 patch, 1 delete"),
+        org.assertj.core.groups.Tuple.tuple("Operation 1", "create o-1"),
+        org.assertj.core.groups.Tuple.tuple("Operation 2", "patch o-2: 1 operation, If-Match \"e2\""),
+        org.assertj.core.groups.Tuple.tuple("Operation 3", "delete o-3"));
+    assertThat(preview.warnings()).containsExactly("An account key isn't limited to these items: Azure lets it "
+        + "change anything in the account.");
+    assertThat(preview.auditFacets()).containsEntry("operation", "batch").containsEntry("operations", "3");
+
+    assertThatThrownBy(() -> cosmos.execute(batch, cfg, secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    assertThat(fake.to("POST " + DOCS)).isEmpty();
+
+    // The call's own arguments say something else: what runs is what the person approved.
+    ToolResult done = cosmos.execute(call("cosmosdb_batch", "{\"database\": \"app\", \"container\": \"orders\", "
+        + "\"partitionKey\": \"c-7\", \"operations\": [{\"operation\": \"delete\", \"id\": \"o-7\"}]}"), cfg, secrets,
+        TestCtx.of().approved(preview.payload()));
+    assertThat(fake.refused).isEmpty();
+    RecordedRequest sent = fake.to("POST " + DOCS).getFirst();
+    assertThat(sent.getBody().utf8()).isEqualTo(preview.payload().path("body").asString());
+    assertThat(sent.getHeaders().get("x-ms-documentdb-partitionkey")).isEqualTo("[\"c-42\"]");
+    assertThat(sent.getHeaders().get("x-ms-cosmos-is-batch-request")).isEqualTo("True");
+    assertThat(sent.getHeaders().get("x-ms-cosmos-batch-atomic")).isEqualTo("True");
+    assertThat(sent.getHeaders().get("x-ms-cosmos-batch-ordered")).isEqualTo("True");
+    assertThat(sent.getHeaders().get("Content-Type")).startsWith("application/json");
+    JsonNode out = done.structuredContent();
+    assertThat(out.path("committed").asBoolean()).isTrue();
+    assertThat(out.path("operations").toString()).isEqualTo("[{\"operation\":\"create\",\"id\":\"o-1\",\"status\":201,"
+        + "\"etag\":\"\\\"e1\\\"\"},{\"operation\":\"patch\",\"id\":\"o-2\",\"status\":200,\"etag\":\"\\\"e2b\\\"\"},"
+        + "{\"operation\":\"delete\",\"id\":\"o-3\",\"status\":204}]");
+    assertThat(out.path("requestCharge").asDouble()).isEqualTo(12.3);
+    assertThat(done.content().getFirst().text()).isEqualTo("Batch committed in app/orders (partition [\"c-42\"]): 3 "
+        + "operations · 12.30 RU\n1. Created o-1 (201)\n2. Patched o-2 (200)\n3. Deleted o-3 (204)");
+  }
+
+  @Test
+  void aRolledBackBatchNamesTheOperationThatFailedAndALostAnswerIsUnknown() {
+    ConnectionConfig cfg = config(null);
+    JsonNode payload = cosmos.describeAction(call("cosmosdb_batch", BATCH_ARGS), cfg).payload();
+    Map<MockResponse, String> answers = new java.util.LinkedHashMap<>();
+    answers.put(FakeCosmos.json(207, "[{\"statusCode\": 424}, {\"statusCode\": 412, \"requestCharge\": 1.0}, "
+        + "{\"statusCode\": 424}]"), "RESOURCE_ERROR|Cosmos DB rolled back the batch, so nothing changed. Operation 2 "
+        + "(patch o-2) failed with 412: the item changed since its ETag was read, or the patch's condition doesn't hold. "
+        + "Statuses: 1 create o-1: 424, 2 patch o-2: 412, 3 delete o-3: 424.");
+    answers.put(FakeCosmos.json(207, "[{\"statusCode\": 409}, {\"statusCode\": 424}, {\"statusCode\": 424}]"),
+        "RESOURCE_ERROR|Operation 1 (create o-1) failed with 409: an item with this id already exists");
+    answers.put(FakeCosmos.json(207, "[{\"statusCode\": 400, \"subStatusCode\": 1001}, {\"statusCode\": 424}, "
+        + "{\"statusCode\": 424}]"), "BAD_INPUT|Operation 1 (create o-1) failed with 400.1001");
+    answers.put(FakeCosmos.json(207, "{}"), "RESOURCE_ERROR|its answer doesn't say which operation failed");
+    answers.put(FakeCosmos.json(400, "{\"code\": \"BadRequest\", \"message\": \"Batch request has more operations "
+        + "than what is supported.\"}"), "BAD_INPUT|Cosmos DB refused the batch of 3 operations in app/orders (400): "
+        + "Batch request has more operations than what is supported. Nothing changed.");
+    answers.put(FakeCosmos.json(503, "{\"code\": \"ServiceUnavailable\", \"message\": \"Service is currently "
+        + "unavailable.\"}"), "OUTCOME_UNKNOWN|whether it ran is not known");
+    answers.put(new MockResponse.Builder().onResponseStart(SocketEffect.ShutdownConnection.INSTANCE).build(),
+        "OUTCOME_UNKNOWN|whether it ran is not known");
+    int sent = 0;
+    for (Map.Entry<MockResponse, String> e : answers.entrySet()) {
+      fake.on("POST " + DOCS, r -> e.getKey());
+      String[] expected = e.getValue().split("\\|", 2);
+      assertThatThrownBy(() -> cosmos.execute(call("cosmosdb_batch", "{}"), cfg, secrets,
+          TestCtx.of().approved(payload))).as(e.getValue()).isInstanceOfSatisfying(ConnectorException.class, ex -> {
+            assertThat(ex.kind().name()).isEqualTo(expected[0]);
+            assertThat(ex.getMessage()).contains(expected[1]);
+          });
+      sent++;
+      assertThat(fake.to("POST " + DOCS)).as("never retried").hasSize(sent);
+    }
+  }
+
+  @Test
+  void aBatchOutsideTheRulesIsRefusedBeforeAnyRequest() {
+    ConnectionConfig cfg = config("\"containers\": [\"orders\"], \"advanced\": {\"maxItemKb\": 1}");
+    String base = "{\"database\": \"app\", \"container\": \"orders\", \"partitionKey\": \"c-1\", \"operations\": ";
+    StringBuilder many = new StringBuilder("[");
+    for (int i = 0; i < 101; i++) {
+      many.append(i == 0 ? "" : ", ").append("{\"operation\": \"delete\", \"id\": \"o-").append(i).append("\"}");
+    }
+    String blob = "z".repeat(600);
+    Map<String, String> refusals = new java.util.LinkedHashMap<>();
+    refusals.put(base + "[]}", "bad-argument|operations lists the operations");
+    refusals.put(base + many + "]}", "bad-argument|at most 100 operations, not 101");
+    refusals.put(base + "[\"x\"]}", "bad-argument|Operation 1 is an object");
+    refusals.put(base + "[{\"operation\": \"delete\", \"id\": \"o-1\", \"partitionKey\": \"c-2\"}]}",
+        "bad-argument|Operation 1 has partitionKey");
+    refusals.put(base + "[{\"operation\": \"delete\", \"id\": \"o-1\"}, {\"operation\": \"create\", \"item\": "
+        + "{\"id\": \"o-2\"}, \"ifMatch\": \"e\"}]}", "bad-argument|Operation 2: ifMatch applies to an existing item");
+    refusals.put(base + "[{\"operation\": \"patch\", \"id\": \"o-1\", \"operations\": [{\"op\": \"set\", \"path\": "
+        + "\"/id\", \"value\": \"x\"}]}]}", "bad-argument|Operation 1: Patch operation 1's path /id is the item's id");
+    refusals.put(base + "[{\"operation\": \"replace\", \"id\": \"o-2\", \"item\": {\"id\": \"o-1\"}}]}",
+        "bad-argument|Operation 1: id and the item's own id differ");
+    refusals.put(base + "[{\"operation\": \"truncate\", \"id\": \"o-1\"}]}", "bad-argument|operation is create");
+    refusals.put(base + "[{\"operation\": \"delete\", \"id\": \"a/b\"}]}", "bad-argument|holds a slash");
+    refusals.put(base.replace("\"orders\"", "\"secrets\"") + "[{\"operation\": \"delete\", \"id\": \"o-1\"}]}",
+        "container-not-allowed|isn't one of the containers");
+    refusals.put(base.replace("\"c-1\"", "{\"x\": 1}") + "[{\"operation\": \"delete\", \"id\": \"o-1\"}]}",
+        "bad-argument|A partition key value is a string");
+    refusals.put(base + "[{\"operation\": \"create\", \"item\": {\"id\": \"o-1\", \"b\": \"" + blob + "\"}}, "
+        + "{\"operation\": \"create\", \"item\": {\"id\": \"o-2\", \"b\": \"" + blob + "\"}}]}",
+        "too-large|The batch's body is");
+    refusals.forEach((args, expected) -> {
+      String[] rule = expected.split("\\|", 2);
+      Classification c = cosmos.classify(call("cosmosdb_batch", args), cfg, policy(Env.DEV));
+      assertThat(c.kind()).as(args).isEqualTo(Classification.Kind.DENY);
+      assertThat(c.ruleId()).as(args).isEqualTo("dev.cosmosdb." + rule[0]);
+      assertThat(c.reason()).as(args).contains(rule[1]);
+    });
+    assertThat(fake.requests).isEmpty();
+  }
+
+  @Test
+  void anApprovedBatchIsReadBackAndNothingElseRuns() {
+    ConnectionConfig cfg = config("\"databases\": [\"app\"], \"containers\": [\"orders\"]");
+    ObjectNode good = (ObjectNode) cosmos.describeAction(call("cosmosdb_batch", BATCH_ARGS), cfg).payload();
+    String body = good.path("body").asString();
+    List<ObjectNode> tampered = List.of(
+        with(good, "container", "secrets"),
+        with(good, "database", "hr"),
+        with(good, "body", body.replace("\"Delete\"", "\"Read\"")),
+        with(good, "body", body.replace("\"Create\"", "\"create\"")),
+        with(good, "body", body.replace("\"id\" : \"o-3\"", "\"id\" : \"o-3\",\n  \"resourceBody\" : { }")),
+        with(good, "body", body.replace("\"operationType\" : \"Delete\"", "\"operationType\" : \"Delete\",\n  "
+            + "\"sessionToken\" : \"x\"")),
+        with(good, "body", TestCtx.JSON.readTree(body).toString()),
+        with(good, "body", "{}"),
+        with(good, "extra", "x"));
+    for (ObjectNode t : tampered) {
+      assertThatThrownBy(() -> cosmos.execute(call("cosmosdb_batch", "{}"), cfg, secrets, TestCtx.of().approved(t)))
+          .as(t.toString()).isInstanceOfSatisfying(ConnectorException.class,
+              e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    }
+    assertThatThrownBy(() -> cosmos.execute(call("cosmosdb_batch", "{}"), config(Env.DEV, KEY_RO, null), secrets,
+        TestCtx.of().approved(good))).isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.getMessage()).contains("can't write"));
+    assertThat(fake.requests).isEmpty();
+  }
+
+  @Test
+  void prepareChecksEachOperationOfABatchAgainstThePartitionKey() throws Exception {
+    fake.on("GET /dbs/app/colls/orders", r -> FakeCosmos.json(200, "{\"id\": \"orders\", \"partitionKey\": "
+        + "{\"paths\": [\"/customerId\"], \"kind\": \"Hash\"}}"));
+    ConnectionConfig cfg = config(null);
+    PreparedAction ok = cosmos.prepare(call("cosmosdb_batch", BATCH_ARGS), cfg, secrets, TestCtx.of());
+    assertThat(ok.outcome()).as(ok.message()).isEqualTo(PreparedAction.Outcome.APPROVAL);
+    assertThat(ok.preparedState().toString()).isEqualTo("{\"partitionKeyPaths\":[\"/customerId\"]}");
+    assertThat(ok.preview().payload().path("body").isString()).isTrue();
+    String base = "{\"database\": \"app\", \"container\": \"orders\", \"partitionKey\": \"c-42\", \"operations\": ";
+    Map<String, String> rejected = Map.of(
+        base + "[{\"operation\": \"delete\", \"id\": \"o-9\"}, {\"operation\": \"create\", \"item\": {\"id\": \"o-1\", "
+            + "\"customerId\": \"c-7\"}}]}",
+        "Operation 2: partitionKey [\"c-42\"] isn't the item's own value at /customerId ([\"c-7\"]).",
+        base + "[{\"operation\": \"patch\", \"id\": \"o-2\", \"operations\": [{\"op\": \"set\", \"path\": "
+            + "\"/customerId\", \"value\": \"c-7\"}]}]}",
+        "Operation 1: A patch can't change the partition key (/customerId)",
+        base + "[{\"operation\": \"upsert\", \"item\": {\"id\": \"o-1\"}}]}",
+        "Operation 1: The item has no value at the container's partition key path /customerId");
+    for (Map.Entry<String, String> e : rejected.entrySet()) {
+      PreparedAction p = cosmos.prepare(call("cosmosdb_batch", e.getKey()), cfg, secrets, TestCtx.of());
+      assertThat(p.outcome()).as(e.getKey()).isEqualTo(PreparedAction.Outcome.REJECT);
+      assertThat(p.message()).as(e.getKey()).contains(e.getValue());
+    }
+    fake.on("GET /dbs/app/colls/nope", r -> FakeCosmos.json(404, "{\"code\": \"NotFound\", \"message\": \"no\"}"));
+    PreparedAction gone = cosmos.prepare(call("cosmosdb_batch", BATCH_ARGS.replace("\"orders\"", "\"nope\"")), cfg,
+        secrets, TestCtx.of());
+    assertThat(gone.message()).contains("doesn't exist");
+    assertThat(fake.to("POST")).isEmpty();
     assertThat(fake.refused).isEmpty();
   }
 

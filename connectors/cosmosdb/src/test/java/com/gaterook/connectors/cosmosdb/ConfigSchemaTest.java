@@ -28,7 +28,7 @@ class ConfigSchemaTest {
     Schema meta = REGISTRY.getSchema(SchemaLocation.of("https://json-schema.org/draft/2020-12/schema"));
     for (String name : List.of("config", "cosmosdb_list_databases.input", "cosmosdb_list_containers.input",
         "cosmosdb_describe_container.input", "cosmosdb_query.input", "cosmosdb_read_item.input",
-        "cosmosdb_execute.input")) {
+        "cosmosdb_execute.input", "cosmosdb_batch.input")) {
       JsonNode schema = SCHEMAS.load(name);
       assertThat(meta.validate(schema)).as(name).isEmpty();
       REGISTRY.getSchema(SchemaLocation.of("urn:cosmosdb:test:" + name), schema).initializeValidators();

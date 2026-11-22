@@ -152,7 +152,8 @@ final class CosmosSql {
     }
     String first = firstWord(query);
     if (!"SELECT".equals(first)) {
-      return "Cosmos DB's query language only reads: a query starts with SELECT. Change items with cosmosdb_execute.";
+      return "Cosmos DB's query language only reads: a query starts with SELECT. Change items with cosmosdb_execute "
+          + "or cosmosdb_batch.";
     }
     return null;
   }

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   Azure Cosmos DB for NoSQL (docs/cosmosdb.md): databases, containers, SQL queries and point reads as reads, one
-  approved create, upsert, replace, patch or delete of one item per change. Cosmos DB's REST API over java.net.http,
-  signed with the account key's HMAC or authorized with a Microsoft Entra ID token of a service principal. No Azure SDK
-  module. Spring only in the .boot subpackage.
+  approved create, upsert, replace, patch or delete of one item per change, or a transactional batch of them in one
+  partition. Cosmos DB's REST API over java.net.http, signed with the account key's HMAC or authorized with a
+  Microsoft Entra ID token of a service principal. No Azure SDK module. Spring only in the .boot subpackage.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
