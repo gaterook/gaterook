@@ -170,7 +170,8 @@ class OpenSearchDiscoveryTest {
       ConnectionConfig cfg = new ConnectionConfig("c-es", "es", "elasticsearch", Env.DEV, 1, TestCtx.JSON.readTree("""
           {"backend":"elasticsearch","url":"http://127.0.0.1:%d","auth":{"mode":"none"}}""".formatted(
           server.getPort())), Set.of(), null);
-      server.enqueue(json(200, "{\"fields\":{\"category\":{\"keyword\":{\"type\":\"keyword\",\"aggregatable\":true}}}}"));
+      server.enqueue(json(200, "{\"fields\":{\"category\":{\"keyword\":{\"type\":\"keyword\",\"aggregatable\":"
+          + "true}}}}"));
       server.enqueue(json(200, "{\"aggregations\":{\"values\":{\"sum_other_doc_count\":0,\"buckets\":[{\"key\":"
           + "\"books\",\"doc_count\":2}]}}}"));
 

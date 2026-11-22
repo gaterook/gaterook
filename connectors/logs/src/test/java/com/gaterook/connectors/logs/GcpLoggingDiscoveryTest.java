@@ -179,13 +179,14 @@ class GcpLoggingDiscoveryTest {
   void valuesAreCountedInASampleOfTheEntriesThatHaveTheQuotedField() throws Exception {
     logging.put("/v2/entries:list", ENTRIES);
 
-    ToolResult r = OutputSchema.values(run(Configs.gcp(), "logs_field_values", "{\"field\":\"labels.\\\"k8s-pod/app\\\"\","
-        + "\"source\":\"projects/acme-prod\",\"from\":\"2026-11-22T11:00:00Z\",\"to\":\"2026-11-22T12:00:00Z\"}",
-        TestCtx.of().env(Env.PROD)));
+    ToolResult r = OutputSchema.values(run(Configs.gcp(), "logs_field_values", "{\"field\":"
+        + "\"labels.\\\"k8s-pod/app\\\"\",\"source\":\"projects/acme-prod\",\"from\":\"2026-11-22T11:00:00Z\","
+        + "\"to\":\"2026-11-22T12:00:00Z\"}", TestCtx.of().env(Env.PROD)));
 
     JsonNode list = TestCtx.JSON.readTree(logging("/v2/entries:list").getFirst().getBody().utf8());
     assertThat(list.path("filter").asString()).isEqualTo("(resource.type=\"k8s_container\")\nAND "
-        + "(labels.\"k8s-pod/app\":*)\nAND timestamp>=\"2026-11-22T11:00:00Z\"\nAND timestamp<=\"2026-11-22T12:00:00Z\"");
+        + "(labels.\"k8s-pod/app\":*)\nAND timestamp>=\"2026-11-22T11:00:00Z\"\nAND "
+        + "timestamp<=\"2026-11-22T12:00:00Z\"");
     assertThat(list.path("pageSize").asInt()).isEqualTo(GcpLoggingBackend.SAMPLE_VALUES);
     assertThat(list.path("resourceNames").toString()).isEqualTo("[\"projects/acme-prod\"]");
     JsonNode s = r.structuredContent();

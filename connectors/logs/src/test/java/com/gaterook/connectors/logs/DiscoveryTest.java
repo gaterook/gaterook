@@ -74,47 +74,47 @@ class DiscoveryTest {
 
   @ParameterizedTest(name = "{0} {1} {2} → {3}")
   @CsvSource(delimiter = ';', quoteCharacter = '~', textBlock = """
-      loki       ; logs_fields       ; {}                                                        ; READ
-      loki       ; logs_fields       ; {"query":"{app=\\"api\\"}","match":"pod"}               ; READ
-      loki       ; logs_field_values ; {"field":"pod","query":"{app=\\"api\\"}"}               ; READ
-      loki       ; logs_fields       ; {"source":"anything"}                                    ; dev.logs.source_not_allowed
-      loki       ; logs_fields       ; {"query":"app=api"}                                      ; dev.logs.discovery_argument
-      loki       ; logs_fields       ; {"table":"AppTraces"}                                    ; dev.logs.discovery_argument
-      loki       ; logs_field_values ; {"field":"app/../../ready"}                              ; dev.logs.discovery_name
-      loki       ; logs_field_values ; {"field":"9lives"}                                       ; dev.logs.discovery_name
-      loki       ; logs_field_values ; {}                                                        ; dev.logs.discovery_name
-      cloudwatch ; logs_fields       ; {}                                                        ; READ
+      loki       ; logs_fields       ; {}                                                       ; READ
+      loki       ; logs_fields       ; {"query":"{app=\\"api\\"}","match":"pod"}                ; READ
+      loki       ; logs_field_values ; {"field":"pod","query":"{app=\\"api\\"}"}                ; READ
+      loki       ; logs_fields       ; {"source":"anything"}                                    ; source_not_allowed
+      loki       ; logs_fields       ; {"query":"app=api"}                                      ; discovery_argument
+      loki       ; logs_fields       ; {"table":"AppTraces"}                                    ; discovery_argument
+      loki       ; logs_field_values ; {"field":"app/../../ready"}                              ; discovery_name
+      loki       ; logs_field_values ; {"field":"9lives"}                                       ; discovery_name
+      loki       ; logs_field_values ; {}                                                       ; discovery_name
+      cloudwatch ; logs_fields       ; {}                                                       ; READ
       cloudwatch ; logs_fields       ; {"source":"/aws/ecs/worker"}                             ; READ
-      cloudwatch ; logs_fields       ; {"source":"/aws/rds/billing"}                            ; dev.logs.source_not_allowed
-      cloudwatch ; logs_fields       ; {"query":"{app=\\"api\\"}"}                             ; dev.logs.discovery_argument
+      cloudwatch ; logs_fields       ; {"source":"/aws/rds/billing"}                            ; source_not_allowed
+      cloudwatch ; logs_fields       ; {"query":"{app=\\"api\\"}"}                              ; discovery_argument
       cloudwatch ; logs_field_values ; {"field":"@logStream"}                                   ; READ
       cloudwatch ; logs_field_values ; {"field":"kubernetes.pod_name","source":"/aws/ecs/api"}  ; READ
-      cloudwatch ; logs_field_values ; {"field":"level` | source '/aws/rds/billing"}            ; dev.logs.discovery_name
-      cloudwatch ; logs_field_values ; {"field":"x | SOURCE '/aws/rds/billing'"}                ; dev.logs.discovery_name
-      cloudwatch ; logs_field_values ; {"field":"unmask"}                                       ; dev.logs.discovery_name
-      cloudwatch ; logs_field_values ; {"field":"line\\nbreak"}                                 ; dev.logs.discovery_name
+      cloudwatch ; logs_field_values ; {"field":"level` | source '/aws/rds/billing"}            ; discovery_name
+      cloudwatch ; logs_field_values ; {"field":"x | SOURCE '/aws/rds/billing'"}                ; discovery_name
+      cloudwatch ; logs_field_values ; {"field":"unmask"}                                       ; discovery_name
+      cloudwatch ; logs_field_values ; {"field":"line\\nbreak"}                                 ; discovery_name
       gcp        ; logs_fields       ; {"source":"projects/acme-prod"}                          ; READ
-      gcp        ; logs_fields       ; {"source":"projects/acme-billing"}                       ; prod.logs.source_not_allowed
+      gcp        ; logs_fields       ; {"source":"projects/acme-billing"}                       ; source_not_allowed
       gcp        ; logs_field_values ; {"field":"resource.labels.namespace_name"}               ; READ
       gcp        ; logs_field_values ; {"field":"labels.\\"k8s-pod/app\\""}                     ; READ
-      gcp        ; logs_field_values ; {"field":"labels.k8s-pod/app"}                           ; prod.logs.discovery_name
-      gcp        ; logs_field_values ; {"field":"secrets.value"}                                ; prod.logs.discovery_name
-      gcp        ; logs_field_values ; {"field":"jsonPayload.\\"unclosed"}                      ; prod.logs.discovery_name
-      azure      ; logs_fields       ; {}                                                        ; READ
+      gcp        ; logs_field_values ; {"field":"labels.k8s-pod/app"}                           ; discovery_name
+      gcp        ; logs_field_values ; {"field":"secrets.value"}                                ; discovery_name
+      gcp        ; logs_field_values ; {"field":"jsonPayload.\\"unclosed"}                      ; discovery_name
+      azure      ; logs_fields       ; {}                                                       ; READ
       azure      ; logs_fields       ; {"table":"AppTraces","source":"%W1%"}                    ; READ
-      azure      ; logs_fields       ; {"source":"%W2%"}                                        ; dev.logs.source_not_allowed
-      azure      ; logs_fields       ; {"table":"AppTraces | union workspace('x').T"}          ; dev.logs.discovery_name
-      azure      ; logs_field_values ; {"table":"AppTraces","field":"SeverityLevel"}           ; READ
+      azure      ; logs_fields       ; {"source":"%W2%"}                                        ; source_not_allowed
+      azure      ; logs_fields       ; {"table":"AppTraces | union workspace('x').T"}           ; discovery_name
+      azure      ; logs_field_values ; {"table":"AppTraces","field":"SeverityLevel"}            ; READ
       azure      ; logs_field_values ; {"table":"AppTraces","field":"customDimensions.Region"}  ; READ
-      azure      ; logs_field_values ; {"table":"AppTraces","field":"x') | union app('y"}       ; dev.logs.discovery_name
-      azure      ; logs_field_values ; {"field":"SeverityLevel"}                                ; dev.logs.discovery_argument
+      azure      ; logs_field_values ; {"table":"AppTraces","field":"x') | union app('y"}       ; discovery_name
+      azure      ; logs_field_values ; {"field":"SeverityLevel"}                                ; discovery_argument
       opensearch ; logs_fields       ; {"source":"logs-app-*"}                                  ; READ
-      opensearch ; logs_fields       ; {"source":"secrets-db"}                                  ; dev.logs.source_not_allowed
+      opensearch ; logs_fields       ; {"source":"secrets-db"}                                  ; source_not_allowed
       opensearch ; logs_field_values ; {"field":"log.level"}                                    ; READ
-      opensearch ; logs_field_values ; {"field":"log.*"}                                        ; dev.logs.discovery_name
+      opensearch ; logs_field_values ; {"field":"log.*"}                                        ; discovery_name
       fullsearch ; logs_fields       ; {"source":"products,orders-2026.*"}                      ; READ
-      fullsearch ; logs_fields       ; {"source":"../_cluster/settings?x"}                      ; dev.logs.source_not_allowed
-      fullsearch ; logs_fields       ; {"source":"-logs"}                                       ; dev.logs.source_not_allowed
+      fullsearch ; logs_fields       ; {"source":"../_cluster/settings?x"}                      ; source_not_allowed
+      fullsearch ; logs_fields       ; {"source":"-logs"}                                       ; source_not_allowed
       """)
   void callsAreCheckedAgainstTheConnectionAndTheLanguage(String backend, String tool, String arguments,
       String expected) {
@@ -124,7 +124,7 @@ class DiscoveryTest {
       assertThat(c.kind()).as(c.reason()).isEqualTo(Classification.Kind.READ);
     } else {
       assertThat(c.kind()).isEqualTo(Classification.Kind.DENY);
-      assertThat(c.ruleId()).as(c.reason()).isEqualTo(expected);
+      assertThat(c.ruleId()).as(c.reason()).isEqualTo(cfg.env().id() + ".logs." + expected);
       assertThat(c.reason()).isNotBlank();
     }
   }
