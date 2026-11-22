@@ -1093,4 +1093,36 @@ class SnowflakeConnectorTest {
     assertThat(d.path("table").asString()).contains("snowflake_describe_table");
     assertThat(fake.requests).isEmpty();
   }
+  @Test
+  void providerJobHistoryIsReservedForClientScopedTools() throws Exception {
+    ConnectionConfig cfg = config();
+    PolicyView dev = policy(Env.DEV);
+    for (String source : List.of("SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY", "query_history",
+        "TABLE(information_schema.query_history_by_warehouse())", "TABLE(result_scan('fixture'))")) {
+      String read = "SELECT * FROM " + source;
+      for (String tool : List.of("snowflake_query", "snowflake_explain")) {
+        assertThat(snowflake.classify(sql(tool, read), cfg, dev).kind()).isEqualTo(Classification.Kind.DENY);
+      }
+      assertThat(snowflake.classify(sql("snowflake_execute", "INSERT INTO audit " + read), cfg, dev).kind())
+          .isEqualTo(Classification.Kind.DENY);
+    }
+    for (String source : List.of("sales.public.query_history", "information_schema.tables")) {
+      assertThat(snowflake.classify(sql("snowflake_query", "SELECT * FROM " + source), cfg, dev).kind())
+          .isEqualTo(Classification.Kind.READ);
+    }
+    assertThat(snowflake.classify(sql("snowflake_query", "DESCRIBE RESULT 'fixture'"), cfg, dev).kind())
+        .isEqualTo(Classification.Kind.DENY);
+    String history = "SELECT * FROM snowflake.account_usage.query_history";
+    ToolCall readCall = sql("snowflake_query", history);
+    ToolCall writeCall = sql("snowflake_execute", "INSERT INTO audit " + history);
+    assertThatThrownBy(() -> snowflake.execute(readCall, cfg, secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    TestCtx reviewed = TestCtx.of().approved(snowflake.describeAction(writeCall, cfg).payload());
+    assertThatThrownBy(() -> snowflake.execute(writeCall, cfg, secrets, reviewed))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    assertThat(fake.requests).isEmpty();
+  }
+
 }

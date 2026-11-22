@@ -356,6 +356,9 @@ public final class RedshiftConnector implements Connector {
     }
     String sql = Objects.requireNonNullElse(call.string("sql"), "");
     RedshiftSql.Statement st = RedshiftSql.read(sql);
+    if (st.kind() == RedshiftSql.Kind.FORBIDDEN || st.kind() == RedshiftSql.Kind.UNREADABLE) {
+      return PreparedAction.reject(st.problem());
+    }
     boolean explainable = change ? st.kind() == RedshiftSql.Kind.CHANGE && st.explainable()
         : st.kind() == RedshiftSql.Kind.READ && (st.type().equals("SELECT") || st.type().equals("WITH"));
     List<Field> impact = new ArrayList<>();

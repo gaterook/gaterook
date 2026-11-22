@@ -234,7 +234,6 @@ class BigQueryConnectorTest {
         "SELECT * FROM `other-project.sales.INFORMATION_SCHEMA.TABLES`",
         "SELECT * FROM `other-project` . sales.INFORMATION_SCHEMA.TABLES",
         "SELECT * FROM `region-us`.INFORMATION_SCHEMA.SCHEMATA", "SELECT * FROM INFORMATION_SCHEMA.SCHEMATA",
-        "SELECT * FROM `region-eu`.INFORMATION_SCHEMA.JOBS_BY_PROJECT",
         "SELECT * FROM sales.orders o JOIN hr.information_schema.columns c ON true")) {
       Classification c = classify("bigquery_query", sql(read), "sales");
       assertThat(c.kind()).as(read).isEqualTo(Classification.Kind.DENY);
@@ -994,4 +993,32 @@ class BigQueryConnectorTest {
       assertThat(noTokenServer.requests).isEmpty();
     }
   }
+  @Test
+  void providerJobHistoryIsReservedForClientScopedTools() throws Exception {
+    String history = "SELECT * FROM `region-us.INFORMATION_SCHEMA.JOBS_TIMELINE_BY_PROJECT`";
+    assertThat(classify("bigquery_query", sql(history)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("bigquery_execute", sql("INSERT INTO audit " + history)).kind())
+        .isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("bigquery_dry_run", sql(history)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("bigquery_query", sql("SELECT * FROM sales.jobs")).kind())
+        .isEqualTo(Classification.Kind.READ);
+    assertThat(classify("bigquery_query", sql("SELECT * FROM sales.INFORMATION_SCHEMA.TABLES")).kind())
+        .isEqualTo(Classification.Kind.READ);
+    assertThat(classify("bigquery_preview_rows", "{\"table\":\"INFORMATION_SCHEMA.JOBS\"}").kind())
+        .isEqualTo(Classification.Kind.DENY);
+    ConnectionConfig cfg = config(Env.DEV);
+    ToolCall readCall = call("bigquery_query", sql(history));
+    ToolCall writeCall = call("bigquery_execute", sql("INSERT INTO audit " + history));
+    assertThat(bigquery.prepare(writeCall, cfg, secrets, TestCtx.of()).outcome())
+        .isEqualTo(PreparedAction.Outcome.REJECT);
+    assertThatThrownBy(() -> bigquery.execute(readCall, cfg, secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    TestCtx reviewed = TestCtx.of().approved(bigquery.describeAction(writeCall, cfg).payload());
+    assertThatThrownBy(() -> bigquery.execute(writeCall, cfg, secrets, reviewed))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    assertThat(google.requests).isEmpty();
+  }
+
 }

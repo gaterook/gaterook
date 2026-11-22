@@ -20,6 +20,7 @@ import com.gaterook.connector.api.TestResult.Severity;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.ssh.SshTunnels;
+import com.gaterook.connectors.support.TrinoRuntimeHistory;
 import com.gaterook.connectors.support.WarehouseJobs;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.SchemaResources;
@@ -180,17 +181,26 @@ public final class TrinoConnector implements Connector {
    * {@code SHOW} or {@code DESCRIBE} names, the catalogs of qualified functions, and the forms whose plan can't tell.
    */
   static String refs(TrinoSql.Statement st, TrinoSettings s, String env) {
+    List<Ref> all = new ArrayList<>(st.refs());
+    if (st.target() != null) {
+      all.add(st.target());
+    }
+    for (Ref ref : all) {
+      if ((ref.role() == Role.TABLE || ref.role() == Role.HISTORY_CANDIDATE)
+          && TrinoRuntimeHistory.restricted(ref.name().parts(), s.catalog(), s.schema())) {
+        return "Use trino_job_history for jobs submitted by this client.";
+      }
+    }
     if (s.catalogs().isEmpty()) {
       return null;
     }
     if (st.catalogs()) {
       return "SHOW CATALOGS lists every catalog, and on " + env + " only some are open to agents.";
     }
-    List<Ref> all = new ArrayList<>(st.refs());
-    if (st.target() != null) {
-      all.add(st.target());
-    }
     for (Ref ref : all) {
+      if (ref.role() == Role.HISTORY_CANDIDATE) {
+        continue;
+      }
       String catalog = s.catalogOf(ref);
       if (catalog == null) {
         return "The gateway can't tell the catalog of " + ref.name().text() + ", and on " + env + " only some "
@@ -314,16 +324,16 @@ public final class TrinoConnector implements Connector {
     TrinoSettings s = TrinoSettings.of(cfg);
     Call c = new Call(cfg, s, secrets, ctx, route(cfg, secrets, ctx));
     TrinoSql.Statement st = TrinoSql.read(call.string("sql"));
+    String problem = refs(st, s, ctx.env() == null ? "this environment" : ctx.env().id());
+    if (problem != null) {
+      return PreparedAction.reject(problem);
+    }
     List<Field> impact = new ArrayList<>();
     try {
       if (change) {
         if (!st.change()) {
           return PreparedAction.reject(st.read() ? "This is a read. Use trino_query; it doesn't need approval."
               : Objects.requireNonNullElse(st.problem(), "trino_execute runs one analyzed change."));
-        }
-        String problem = refs(st, s, ctx.env() == null ? "this environment" : ctx.env().id());
-        if (problem != null) {
-          return PreparedAction.reject(problem);
         }
         impact.add(new Field("Statement", st.type()));
         if (st.planned() != null) {
@@ -444,6 +454,9 @@ public final class TrinoConnector implements Connector {
 
   private static void checkInputs(IoPlan plan, TrinoSettings s) throws ConnectorException {
     for (IoPlan.Table t : plan.inputs()) {
+      if (TrinoRuntimeHistory.restricted(List.of(t.catalog(), t.schema(), t.table()), null, null)) {
+        throw ConnectorException.denied("Use trino_job_history for jobs submitted by this client.");
+      }
       if (!s.allows(t.catalog())) {
         throw ConnectorException.denied("The statement reads " + t.text() + ", which isn't in a catalog of this "
             + "connection.");

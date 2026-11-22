@@ -654,4 +654,31 @@ class DatabricksConnectorTest {
         .endsWith("…‹300 bytes›");
     assertThat(Cells.cell(JSON.readTree("null"), "STRING", 100).isNull()).isTrue();
   }
+  @Test
+  void providerJobHistoryIsReservedForClientScopedTools() throws Exception {
+    String history = "SELECT * FROM `system`.`query`.`history`";
+    assertThat(classify("databricks_query", sql(history)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("databricks_execute", sql("INSERT INTO audit " + history)).kind())
+        .isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("databricks_query", sql("EXPLAIN " + history)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("databricks_query", sql("SELECT * FROM main.query.history")).kind())
+        .isEqualTo(Classification.Kind.READ);
+    assertThat(classify("databricks_query", sql("SELECT * FROM system.information_schema.tables")).kind())
+        .isEqualTo(Classification.Kind.READ);
+    ConnectionConfig cfg = config(Env.DEV);
+    assertThat(classify("databricks_query", sql("TABLE history"), c -> c.put("catalog", "system")
+        .put("schema", "query")).kind()).isEqualTo(Classification.Kind.DENY);
+
+    ToolCall readCall = call("databricks_query", sql(history));
+    ToolCall writeCall = call("databricks_execute", sql("INSERT INTO audit " + history));
+    assertThatThrownBy(() -> databricks.execute(readCall, cfg, secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    TestCtx reviewed = TestCtx.of().approved(databricks.describeAction(writeCall, cfg).payload());
+    assertThatThrownBy(() -> databricks.execute(writeCall, cfg, secrets, reviewed))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    assertThat(dbx.requests).isEmpty();
+  }
+
 }

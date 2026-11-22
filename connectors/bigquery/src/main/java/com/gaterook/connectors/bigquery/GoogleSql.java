@@ -60,6 +60,8 @@ final class GoogleSql {
 
   private GoogleSql() {}
 
+  private static final Pattern JOB_METADATA = Pattern.compile(
+      "(?i)(?<![A-Za-z0-9_])INFORMATION_SCHEMA\\s*\\.\\s*(?:JOBS|SESSIONS)(?:_[A-Z0-9_]+)?(?![A-Z0-9_])");
   private static final Pattern METADATA = Pattern.compile("(?i)(?<![A-Za-z0-9_])INFORMATION_SCHEMA(?![A-Za-z0-9_])");
   /** {@code dataset.} or {@code project.dataset.} right before INFORMATION_SCHEMA, and no longer path in front. */
   private static final Pattern METADATA_OF = Pattern.compile(
@@ -72,6 +74,10 @@ final class GoogleSql {
    * @param problem  why a use of INFORMATION_SCHEMA names no single dataset, or {@code null}
    */
   record Metadata(List<String[]> datasets, String problem) {}
+
+  static boolean historyTable(String dataset, String table) {
+    return JOB_METADATA.matcher(dataset + "." + table).find();
+  }
 
   /**
    * Where the statement reads INFORMATION_SCHEMA. BigQuery's dry run names the tables a statement reads, but not
@@ -124,7 +130,11 @@ final class GoogleSql {
       return new Statement(Kind.UNREADABLE, "statement", "The statement has no keyword.");
     }
     String first = words.getFirst().toUpperCase(Locale.ROOT);
-    java.util.regex.Matcher call = OTHER_SERVICES.matcher(scan.code().replace("`", ""));
+    String names = scan.code().replace("`", "");
+    if (JOB_METADATA.matcher(names).find()) {
+      return new Statement(Kind.FORBIDDEN, first, "Use bigquery_job_history for jobs submitted by this client.");
+    }
+    java.util.regex.Matcher call = OTHER_SERVICES.matcher(names);
     if (call.find()) {
       String name = call.group().replaceAll("[\\s(]", "").toUpperCase(Locale.ROOT);
       return new Statement(Kind.FORBIDDEN, first, name + " calls another service or database from BigQuery: "

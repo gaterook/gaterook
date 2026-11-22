@@ -25,6 +25,7 @@ import com.gaterook.connectors.athena.AthenaSql.Ref;
 import com.gaterook.connectors.athena.AthenaSql.Role;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudLocal;
+import com.gaterook.connectors.support.TrinoRuntimeHistory;
 import com.gaterook.connectors.support.WarehouseJobs;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
@@ -207,17 +208,26 @@ public final class AthenaConnector implements Connector {
    * {@code DESCRIBE} names, the catalogs of qualified functions, and a listing of every database.
    */
   static String refs(AthenaSql.Statement st, AthenaSettings s, String env) {
+    List<Ref> all = new ArrayList<>(st.refs());
+    if (st.target() != null) {
+      all.add(st.target());
+    }
+    for (Ref ref : all) {
+      if ((ref.role() == Role.TABLE || ref.role() == Role.HISTORY_CANDIDATE)
+          && TrinoRuntimeHistory.restricted(ref.name().parts(), s.catalog(), s.database())) {
+        return "Use athena_job_history for jobs submitted by this client.";
+      }
+    }
     if (s.databases().isEmpty()) {
       return null;
     }
     if (st.type().equals("SHOW DATABASES") || st.type().equals("SHOW SCHEMAS")) {
       return st.type() + " lists every database, and on " + env + " only some are open to agents.";
     }
-    List<Ref> all = new ArrayList<>(st.refs());
-    if (st.target() != null) {
-      all.add(st.target());
-    }
     for (Ref ref : all) {
+      if (ref.role() == Role.HISTORY_CANDIDATE) {
+        continue;
+      }
       String catalog = s.catalogOf(ref);
       if (ref.role() == Role.CATALOG || ref.role() == Role.FUNCTION) {
         if (!s.allowsCatalog(catalog)) {
@@ -323,16 +333,16 @@ public final class AthenaConnector implements Connector {
     AthenaSettings s = AthenaSettings.of(cfg);
     Call c = new Call(cfg, s, secrets, ctx);
     AthenaSql.Statement st = AthenaSql.read(call.string("sql"));
+    String problem = refs(st, s, ctx.env() == null ? "this environment" : ctx.env().id());
+    if (problem != null) {
+      return PreparedAction.reject(problem);
+    }
     List<Field> impact = new ArrayList<>();
     try {
       if (change) {
         if (!st.change()) {
           return PreparedAction.reject(st.read() ? "This is a read. Use athena_query; it doesn't need approval."
               : Objects.requireNonNullElse(st.problem(), "athena_execute runs one analyzed change."));
-        }
-        String problem = refs(st, s, ctx.env() == null ? "this environment" : ctx.env().id());
-        if (problem != null) {
-          return PreparedAction.reject(problem);
         }
         impact.add(new Field("Statement", st.type()));
         if (st.planned() != null) {
@@ -676,6 +686,9 @@ public final class AthenaConnector implements Connector {
 
   private static void checkInputs(IoPlan plan, AthenaSettings s) throws ConnectorException {
     for (IoPlan.Table t : plan.inputs()) {
+      if (TrinoRuntimeHistory.restricted(List.of(t.catalog(), t.schema(), t.table()), null, null)) {
+        throw ConnectorException.denied("Use athena_job_history for jobs submitted by this client.");
+      }
       if (!s.allows(t.catalog(), t.schema())) {
         throw ConnectorException.denied("The statement reads " + t.text() + ", which isn't in a database of this "
             + "connection.");

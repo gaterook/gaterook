@@ -24,6 +24,8 @@ While you fill in the form, GateRook offers the workspace profiles of `~/.databr
 
 `databricks_job_history` lists the jobs this authenticated client submitted through the current connection revision, with their start times and opaque handles. GateRook keeps up to 2,048 submissions for this connector in memory for 24 hours. When the provider returns the same job identifier and location to two clients on the same connection revision, both lose access to that job. The identifier remains unavailable for 24 hours after its last ambiguous submission. Restarting GateRook or changing the connection clears access to earlier submissions. The history contains no SQL or results.
 
+The SQL tools reserve Unity Catalog query history, audit and lineage records, Lakeflow execution timelines and warehouse event history for client-scoped diagnostics. They resolve table names against the configured catalog and schema. Ordinary Delta tables, table-specific version history and catalog metadata follow the usual connection policy. Use Unity Catalog privileges to control views and routines that publish system records. [Databricks system tables](https://docs.databricks.com/aws/en/admin/system-tables/)
+
 `databricks_job_status` checks a handle against Databricks. `databricks_job_cancel` requires a person to approve cancellation of each queued or running job. GateRook checks the owner, connection and provider job again when an approved cancellation runs. Check status afterwards to see the outcome.
 
 ## Bound reads and review exact changes

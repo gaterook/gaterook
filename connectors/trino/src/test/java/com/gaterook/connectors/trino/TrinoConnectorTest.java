@@ -644,4 +644,34 @@ class TrinoConnectorTest {
     assertThat(sent.getHeaders().get("X-Trino-User")).isNull();
     assertThat(ctx.taints).contains("eyJ.test-only.jwt");
   }
+  @Test
+  void providerJobHistoryIsReservedForClientScopedTools() throws Exception {
+    String history = "SELECT * FROM system.runtime.\"Queries\"";
+    assertThat(classify("trino_query", sql(history)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("trino_execute", sql("INSERT INTO audit " + history)).kind())
+        .isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("trino_query", sql("EXPLAIN " + history)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("trino_query", sql("SELECT * FROM tpch.tiny.queries")).kind())
+        .isEqualTo(Classification.Kind.READ);
+    assertThat(classify("trino_query", sql("SELECT * FROM system.runtime.nodes")).kind())
+        .isEqualTo(Classification.Kind.READ);
+    ConnectionConfig cfg = config(Env.DEV);
+    IoPlan plan = new IoPlan(List.of(new IoPlan.Table("system", "runtime", "transactions")), null, true);
+    TrinoSettings settings = TrinoSettings.of(cfg);
+    assertThatThrownBy(() -> TrinoConnector.checkRead(plan, settings)).hasMessageContaining("job_history");
+    assertThatThrownBy(() -> TrinoConnector.checkChange(plan, settings)).hasMessageContaining("job_history");
+    ToolCall readCall = call("trino_query", sql(history));
+    ToolCall writeCall = call("trino_execute", sql("INSERT INTO audit " + history));
+    assertThat(connector.prepare(writeCall, cfg, secrets, TestCtx.of()).outcome())
+        .isEqualTo(PreparedAction.Outcome.REJECT);
+    assertThatThrownBy(() -> connector.execute(readCall, cfg, secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    TestCtx reviewed = TestCtx.of().approved(connector.describeAction(writeCall, cfg).payload());
+    assertThatThrownBy(() -> connector.execute(writeCall, cfg, secrets, reviewed))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    assertThat(trino.requests).isEmpty();
+  }
+
 }

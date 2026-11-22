@@ -29,7 +29,7 @@ final class SparkSql {
   enum Kind { READ, CHANGE, FORBIDDEN, UNREADABLE }
 
   /** What a name in a statement names. */
-  enum Ref { TABLE, SCHEMA, CATALOG, FUNCTION }
+  enum Ref { TABLE, SCHEMA, CATALOG, FUNCTION, HISTORY_CANDIDATE }
 
   /**
    * A name the statement uses: its parts without backticks, lower case, as Unity Catalog compares them.
@@ -371,6 +371,23 @@ final class SparkSql {
     return null;
   }
 
+  static boolean historyTable(List<String> parts, String defaultCatalog, String defaultSchema) {
+    String schema = switch (parts.getLast().toLowerCase(Locale.ROOT)) {
+      case "history" -> "query";
+      case "audit", "table_lineage", "column_lineage" -> "access";
+      case "job_run_timeline", "job_task_run_timeline", "pipeline_update_timeline" -> "lakeflow";
+      case "warehouse_events" -> "compute";
+      default -> null;
+    };
+    if (schema == null) {
+      return false;
+    }
+    String catalog = parts.size() >= 3 ? parts.get(parts.size() - 3) : defaultCatalog;
+    String actualSchema = parts.size() >= 2 ? parts.get(parts.size() - 2) : defaultSchema;
+    return (catalog == null || catalog.equalsIgnoreCase("system"))
+        && (actualSchema == null || actualSchema.equalsIgnoreCase(schema));
+  }
+
   /**
    * The names the statement uses, in order and each once: tables after FROM, after each comma of a FROM clause at its
    * own depth of parentheses (also after a JOIN's ON condition), and after JOIN, INTO, UPDATE, TABLE, VIEW, USING,
@@ -402,6 +419,11 @@ final class SparkSql {
       }
       if (t.name() && (k == 0 || !tokens.get(k - 1).is("."))) {
         Parsed call = dotted(tokens, k);
+        if (call != null && historyTable(call.parts(), null, null)
+            && (call.parts().size() > 1 || k > 0 && (tokens.get(k - 1).is("FROM")
+                || tokens.get(k - 1).is("JOIN") || tokens.get(k - 1).is("TABLE") || tokens.get(k - 1).is(",")))) {
+          out.add(new Name(Ref.HISTORY_CANDIDATE, call.parts()));
+        }
         if (call != null && call.parts().size() >= 2 && call.end() < tokens.size()
             && tokens.get(call.end()).is("(")) {
           out.add(new Name(Ref.FUNCTION, call.parts()));

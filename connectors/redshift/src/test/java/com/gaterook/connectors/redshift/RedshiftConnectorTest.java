@@ -689,4 +689,30 @@ class RedshiftConnectorTest {
     assertThat(Records.cell(JSON.readTree("{\"blobValue\":\"" + "A".repeat(400) + "\"}"), "varbyte", 100)
         .asString()).endsWith("…‹300 bytes›");
   }
+  @Test
+  void providerJobHistoryIsReservedForClientScopedTools() throws Exception {
+    String history = "SELECT * FROM pg_catalog.\"Sys_Query_History\"";
+    assertThat(classify("redshift_query", sql(history)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("redshift_execute", sql("INSERT INTO audit " + history)).kind())
+        .isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("redshift_query", sql("EXPLAIN " + history)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("redshift_query", sql("SELECT * FROM sales.stl_query")).kind())
+        .isEqualTo(Classification.Kind.READ);
+    assertThat(classify("redshift_query", sql("SELECT * FROM pg_catalog.pg_class")).kind())
+        .isEqualTo(Classification.Kind.READ);
+    ConnectionConfig cfg = config(Env.DEV);
+    ToolCall readCall = call("redshift_query", sql(history));
+    ToolCall writeCall = call("redshift_execute", sql("INSERT INTO audit " + history));
+    assertThat(redshift.prepare(writeCall, cfg, secrets, TestCtx.of()).outcome())
+        .isEqualTo(PreparedAction.Outcome.REJECT);
+    assertThatThrownBy(() -> redshift.execute(readCall, cfg, secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    TestCtx reviewed = TestCtx.of().approved(redshift.describeAction(writeCall, cfg).payload());
+    assertThatThrownBy(() -> redshift.execute(writeCall, cfg, secrets, reviewed))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    assertThat(aws.requests).isEmpty();
+  }
+
 }

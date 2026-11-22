@@ -1,5 +1,6 @@
 package com.gaterook.connectors.trino;
 
+import com.gaterook.connectors.support.TrinoRuntimeHistory;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -35,7 +36,7 @@ final class TrinoSql {
   enum Kind { READ, CHANGE, FORBIDDEN, UNREADABLE }
 
   /** What a name in a statement stands for: which of its parts is the catalog. */
-  enum Role { CATALOG, SCHEMA, TABLE, COLUMN, FUNCTION }
+  enum Role { CATALOG, SCHEMA, TABLE, COLUMN, FUNCTION, HISTORY_CANDIDATE }
 
   /**
    * A name as written: its parts, quoted ones without their quotes.
@@ -58,7 +59,7 @@ final class TrinoSql {
       int qualified = switch (role) {
         case CATALOG -> 1;
         case SCHEMA -> 2;
-        case TABLE, FUNCTION -> 3;
+        case TABLE, FUNCTION, HISTORY_CANDIDATE -> 3;
         case COLUMN -> 4;
       };
       return parts.size() >= qualified ? parts.getFirst().toLowerCase(Locale.ROOT) : null;
@@ -1185,6 +1186,11 @@ final class TrinoSql {
       }
       Name fn = name(t, k);
       int after = k + tokens(fn);
+      if (TrinoRuntimeHistory.restricted(fn.parts(), null, null) && (fn.parts().size() > 1
+          || k > 0 && (t.get(k - 1).is("FROM") || t.get(k - 1).is("JOIN") || t.get(k - 1).is("USING")
+              || t.get(k - 1).is("TABLE") || t.get(k - 1).punct(',')))) {
+        refs.add(new Ref(fn, Role.HISTORY_CANDIDATE));
+      }
       if (after >= t.size() || !t.get(after).punct('(')) {
         continue;
       }

@@ -482,12 +482,15 @@ public final class SnowflakeConnector implements Connector {
 
   /** Refuse an off-list object, including one behind a view, without revealing its name. */
   private static void checkPlanTables(Plans.Plan plan, SnowflakeSettings s, String env) throws ConnectorException {
-    if (!s.tables().restricted()) {
-      return;
-    }
     for (String object : plan.objects()) {
       ObjectName name = ObjectName.parse(object);
-      ObjectName full = name == null ? null : name.resolve(s.database(), s.schema());
+      if (name == null || SnowflakeHistory.table(name, s)) {
+        throw ConnectorException.denied(SnowflakeHistory.REASON);
+      }
+      if (!s.tables().restricted()) {
+        continue;
+      }
+      ObjectName full = name.resolve(s.database(), s.schema());
       if (full == null || !s.tables().allows(full)) {
         throw ConnectorException.denied("Snowflake's plan of this query reads a table that isn't one of the tables "
             + "agents may use on " + env + ".");

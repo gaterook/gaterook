@@ -228,6 +228,12 @@ public final class DatabricksConnector implements Connector {
    * listing of every catalog or schema (SHOW CATALOGS, SHOW SCHEMAS) would show names off the lists.
    */
   static String outsideLists(SparkSql.Statement st, DatabricksSettings s, String env) {
+    for (SparkSql.Name name : st.names()) {
+      if ((name.ref() == SparkSql.Ref.TABLE || name.ref() == SparkSql.Ref.HISTORY_CANDIDATE)
+          && SparkSql.historyTable(name.parts(), s.catalog(), s.defaultSchema())) {
+        return "Use databricks_job_history for jobs submitted by this client.";
+      }
+    }
     if (!s.limited()) {
       return null;
     }
@@ -240,6 +246,9 @@ public final class DatabricksConnector implements Connector {
           + "the ones agents may use.";
     }
     for (SparkSql.Name n : st.names()) {
+      if (n.ref() == SparkSql.Ref.HISTORY_CANDIDATE) {
+        continue;
+      }
       List<String> p = n.parts();
       String catalog;
       String schema;

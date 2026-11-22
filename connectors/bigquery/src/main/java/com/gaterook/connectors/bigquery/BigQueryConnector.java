@@ -271,7 +271,7 @@ public final class BigQueryConnector implements Connector {
   static String[] previewed(BigQuerySettings s, String table) {
     String[] t = s.table(table);
     return t == null || !BigQuerySettings.DATASET.matcher(t[1]).matches()
-        || !BigQuerySettings.TABLE.matcher(t[2]).matches() ? null : t;
+        || !BigQuerySettings.TABLE.matcher(t[2]).matches() || GoogleSql.historyTable(t[1], t[2]) ? null : t;
   }
 
   /**
@@ -406,9 +406,14 @@ public final class BigQueryConnector implements Connector {
       return PreparedAction.approval(preview, null);
     }
     BigQuerySettings s = BigQuerySettings.of(cfg);
+    String sql = Objects.requireNonNullElse(call.string("sql"), "");
+    GoogleSql.Statement statement = GoogleSql.read(sql);
+    if (statement.kind() == GoogleSql.Kind.FORBIDDEN || statement.kind() == GoogleSql.Kind.UNREADABLE) {
+      return PreparedAction.reject(statement.problem());
+    }
     DryRun dry;
     try {
-      dry = dryRun(new BigQueryApi.Call(cfg, s, secrets, ctx), Objects.requireNonNullElse(call.string("sql"), ""),
+      dry = dryRun(new BigQueryApi.Call(cfg, s, secrets, ctx), sql,
           call.arguments().path("parameters"));
       if (change) {
         dry.checkChange(s);
@@ -800,6 +805,9 @@ public final class BigQueryConnector implements Connector {
     /** Check tables, logical views and DDL targets before showing a plan, requesting approval or running SQL. */
     void checkDatasets(BigQuerySettings s) throws ConnectorException {
       for (String[] ref : refs) {
+        if (GoogleSql.historyTable(ref[1], ref[2])) {
+          throw ConnectorException.denied("Use bigquery_job_history for jobs submitted by this client.");
+        }
         if (!s.allows(ref[0], ref[1])) {
           throw ConnectorException.denied("BigQuery's dry run refers to an object outside the datasets of this "
               + "connection.");

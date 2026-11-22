@@ -679,4 +679,34 @@ class AthenaConnectorTest {
         null))).hasMessageContaining("S3 URI");
     assertThat(athena.requests).isEmpty();
   }
+  @Test
+  void providerJobHistoryIsReservedForClientScopedTools() throws Exception {
+    String history = "SELECT * FROM \"system\".runtime.tasks";
+    assertThat(classify("athena_query", sql(history)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("athena_execute", sql("INSERT INTO audit " + history)).kind())
+        .isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("athena_query", sql("EXPLAIN " + history)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("athena_query", sql("SELECT * FROM AwsDataCatalog.sales.tasks")).kind())
+        .isEqualTo(Classification.Kind.READ);
+    assertThat(classify("athena_query", sql("SELECT * FROM AwsDataCatalog.information_schema.tables")).kind())
+        .isEqualTo(Classification.Kind.READ);
+    ConnectionConfig cfg = config(Env.DEV);
+    IoPlan plan = new IoPlan(List.of(new IoPlan.Table("system", "runtime", "transactions")), null, true);
+    AthenaSettings settings = AthenaSettings.of(cfg);
+    assertThatThrownBy(() -> AthenaConnector.checkRead(plan, settings)).hasMessageContaining("job_history");
+    assertThatThrownBy(() -> AthenaConnector.checkChange(plan, settings)).hasMessageContaining("job_history");
+    ToolCall readCall = call("athena_query", sql(history));
+    ToolCall writeCall = call("athena_execute", sql("INSERT INTO audit " + history));
+    assertThat(connector.prepare(writeCall, cfg, secrets, TestCtx.of()).outcome())
+        .isEqualTo(PreparedAction.Outcome.REJECT);
+    assertThatThrownBy(() -> connector.execute(readCall, cfg, secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    TestCtx reviewed = TestCtx.of().approved(connector.describeAction(writeCall, cfg).payload());
+    assertThatThrownBy(() -> connector.execute(writeCall, cfg, secrets, reviewed))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    assertThat(athena.requests).isEmpty();
+  }
+
 }
