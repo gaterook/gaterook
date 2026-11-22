@@ -175,7 +175,7 @@ class DemoWorldIT {
     EndpointService.Summary dev = endpoints.get("dev");
     assertThat(dev.url()).endsWith("/mcp/dev");
     assertThat(dev.connections()).isEqualTo(8);
-    assertThat(dev.tools()).as("26 read only · 36 approval · 1 off").isEqualTo(new EndpointService.ToolCounts(26, 36,
+    assertThat(dev.tools()).as("29 read only · 36 approval · 1 off").isEqualTo(new EndpointService.ToolCounts(29, 36,
         1));
     assertThat(dev.tokensActive()).isEqualTo(2);
     Map<String, Mode> modes = snapshots.bySlug("dev").orElseThrow().pairs().stream()
@@ -183,6 +183,8 @@ class DemoWorldIT {
     assertThat(modes).containsExactlyInAnyOrderEntriesOf(Map.ofEntries(
         Map.entry("dev-db sql_list_schemas", Mode.READ_ONLY), Map.entry("dev-db sql_describe_table", Mode.READ_ONLY),
         Map.entry("dev-db sql_query", Mode.READ_ONLY), Map.entry("dev-db sql_execute", Mode.APPROVAL),
+        Map.entry("dev-db sql_explain", Mode.READ_ONLY), Map.entry("dev-db sql_list_objects", Mode.READ_ONLY),
+        Map.entry("dev-db sql_describe_object", Mode.READ_ONLY),
         Map.entry("orders-mongo mongo_find", Mode.READ_ONLY), Map.entry("orders-mongo mongo_aggregate",
             Mode.READ_ONLY),
         Map.entry("orders-mongo mongo_update", Mode.APPROVAL),
@@ -416,7 +418,7 @@ class DemoWorldIT {
 
     EndpointService.Summary dev = endpoints.get("dev");
     assertThat(dev.connections()).isEqualTo(7);
-    assertThat(dev.tools()).as("dev-db's 3 read only and 1 approval are gone").isEqualTo(
+    assertThat(dev.tools()).as("dev-db's 6 read only and 1 approval are gone").isEqualTo(
         new EndpointService.ToolCounts(23, 35, 1));
     assertThat(endpoints.get("sql-mix").connections()).isEqualTo(1);
   }

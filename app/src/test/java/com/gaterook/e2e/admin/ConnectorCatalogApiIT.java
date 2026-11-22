@@ -58,15 +58,15 @@ class ConnectorCatalogApiIT {
       Integer tools, String description) {}
 
   private static final List<KitCard> KIT = List.of(
-      new KitCard("Databases", "postgres", null, "PostgreSQL", "database", "built-in", 4,
+      new KitCard("Databases", "postgres", null, "PostgreSQL", "database", "built-in", 7,
           "Read queries, schema, EXPLAIN. Writes wait for approval."),
-      new KitCard("Databases", "mysql", null, "MySQL", "database", "built-in", 4,
+      new KitCard("Databases", "mysql", null, "MySQL", "database", "built-in", 7,
           "MySQL 8 and MariaDB. Read queries, schema, EXPLAIN."),
-      new KitCard("Databases", "oracle", null, "Oracle Database", "database", "built-in", 4,
+      new KitCard("Databases", "oracle", null, "Oracle Database", "database", "built-in", 7,
           "Oracle Database 19c and later. Read queries and schema."),
-      new KitCard("Databases", "sqlserver", null, "SQL Server", "database", "built-in", 4,
+      new KitCard("Databases", "sqlserver", null, "SQL Server", "database", "built-in", 7,
           "Microsoft SQL Server. Read queries, schema, execution plans."),
-      new KitCard("Databases", "sqlite", null, "SQLite", "database", "built-in", 4,
+      new KitCard("Databases", "sqlite", null, "SQLite", "database", "built-in", 7,
           "A SQLite database file on this computer. Read queries and schema."),
       new KitCard("Databases", "spanner", null, "Google Cloud Spanner", "database", "built-in", 5,
           "Tables, query plans and GoogleSQL or PostgreSQL queries in read-only transactions. Changes wait for approval."),
@@ -214,7 +214,8 @@ class ConnectorCatalogApiIT {
       assertThat(row.path("kind").asString()).isEqualTo("built-in");
     }
     assertThat(catalog.path("installed").get(0).path("description").asString())
-        .isEqualTo("Schemas, tables and queries on PostgreSQL 12 and later. Writes wait for approval.");
+        .isEqualTo("Schemas, tables, views, routines, queries and their plans on PostgreSQL 12 and later. Writes wait "
+            + "for approval.");
     assertThat(catalog.path("installed")).allSatisfy(row -> assertThat(row.path("variants").isEmpty()).isTrue());
     assertThat(installed).doesNotContain("logs");
   }

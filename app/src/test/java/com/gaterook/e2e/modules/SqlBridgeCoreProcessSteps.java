@@ -70,7 +70,7 @@ abstract class SqlBridgeCoreProcessSteps {
     assertThat(rows.at("/result/isError").asBoolean(true)).as(rows.toString()).isFalse();
     assertThat(rows.at("/result/structuredContent").toString()).contains("42");
     assertThat(module.api.card(dialect.type()).path("module").isNull()).as("still the build's own type").isTrue();
-    assertThat(module.api.modes("db", "db-dev")).containsEntry("sql_query", "READ_ONLY").hasSize(4);
+    assertThat(module.api.modes("db", "db-dev")).containsEntry("sql_query", "READ_ONLY").hasSize(7);
 
     // Asked again, nothing more is fetched.
     module.api.json(module.api.admin("POST", "/api/modules/refresh", null), 200);
