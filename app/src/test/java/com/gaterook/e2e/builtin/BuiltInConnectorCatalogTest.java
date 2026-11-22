@@ -41,7 +41,7 @@ class BuiltInConnectorCatalogTest {
 
   /** Current built-in tool counts used by the runtime connector catalog. */
   private static final Map<String, Integer> TOOLS_PER_CONNECTOR = orderedMap(
-      "PostgreSQL", 4, "MySQL", 4, "Oracle Database", 4, "SQL Server", 4, "SQLite", 4, "MongoDB", 12, "Redis", 19, "Amazon DynamoDB", 6, "Google BigQuery", 7, "Google Cloud Spanner", 5, "Snowflake", 6, "Amazon Redshift", 5, "Databricks SQL", 6, "Trino / Presto", 6, "Amazon Athena", 6, "Cloud Firestore", 6, "Firebase Realtime Database", 2, "Azure Cosmos DB", 6, "Apache Cassandra", 4, "Neo4j", 3, "Prometheus", 9, "InfluxDB", 5, "Pinecone", 8, "Qdrant", 8, "Milvus", 8, "Weaviate", 8, "Chroma", 8, "Algolia", 9, "Meilisearch", 9, "Typesense", 9, "Azure AI Search", 9, "SSH", 2, "Logs", 5, "SSH log files", 3,
+      "PostgreSQL", 4, "MySQL", 4, "Oracle Database", 4, "SQL Server", 4, "SQLite", 4, "MongoDB", 12, "Redis", 19, "Amazon DynamoDB", 7, "Google BigQuery", 7, "Google Cloud Spanner", 5, "Snowflake", 6, "Amazon Redshift", 5, "Databricks SQL", 6, "Trino / Presto", 6, "Amazon Athena", 6, "Cloud Firestore", 6, "Firebase Realtime Database", 2, "Azure Cosmos DB", 7, "Apache Cassandra", 4, "Neo4j", 3, "Prometheus", 9, "InfluxDB", 5, "Pinecone", 8, "Qdrant", 8, "Milvus", 8, "Weaviate", 8, "Chroma", 8, "Algolia", 9, "Meilisearch", 9, "Typesense", 9, "Azure AI Search", 9, "SSH", 2, "Logs", 5, "SSH log files", 3,
       "Kubernetes", 9, "GCP", 7, "AWS", 4, "Azure", 11, "Cloudflare", 16, "S3 object storage", 12, "HTTP API", 2, "GCP Cloud Logging", 2, "AWS CloudWatch", 2,
       "Azure Monitor Logs", 2, "Loki", 2, "OpenSearch", 3, "Elasticsearch", 3);
 
@@ -228,10 +228,10 @@ class BuiltInConnectorCatalogTest {
         }
       }
     }
-    // 212 with every connector; the tools of a module-delivered one are its own (no shared family).
+    // 214 with every connector; the tools of a module-delivered one are its own (no shared family).
     int absent = ConnectorDelivery.inProcess() ? 0
         : MODULE_DELIVERED_NAMES.stream().mapToInt(TOOLS_PER_CONNECTOR::get).sum();
-    assertThat(seen).hasSize(212 - absent);
+    assertThat(seen).hasSize(214 - absent);
   }
 
   @Test

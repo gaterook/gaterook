@@ -3669,7 +3669,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "title": "Amazon DynamoDB",
     "type": "object",
     "x-card": {
-      "description": "Tables, Query, Scan and PartiQL. Changes wait for approval."
+      "description": "Tables, Query, Scan, PartiQL and batch writes. Changes wait for approval."
     },
     "additionalProperties": false,
     "required": [
@@ -3830,13 +3830,28 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "title": "Advanced",
         "x-collapsed": true,
         "additionalProperties": false,
-        "description": "Read consistency. Policies set row limits and timeouts per environment.",
+        "description": "Read consistency, and a local endpoint for development. Policies set row limits and timeouts per environment.",
         "properties": {
           "consistentReads": {
             "type": "boolean",
             "title": "Strongly consistent reads",
             "default": false,
             "description": "Query and Scan read the latest data at twice the read capacity. A call may still ask for either."
+          },
+          "endpoint": {
+            "type": "string",
+            "title": "Local endpoint",
+            "maxLength": 32,
+            "pattern": "^https?://(?:localhost|127\\.0\\.0\\.1|\\[::1\\]):(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])/?$",
+            "examples": [
+              "http://localhost:8000"
+            ],
+            "x-forbidden-env": [
+              "stage",
+              "prod"
+            ],
+            "x-person-only": true,
+            "description": "Dev connections only: DynamoDB Local or LocalStack on this computer, such as http://localhost:8000 (LocalStack: http://localhost:4566). Requests go there instead of AWS, still signed, and STS isn't asked, so no role. Only you set it: an AI import can't."
           }
         }
       }
@@ -5802,7 +5817,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "title": "Azure Cosmos DB for NoSQL",
     "type": "object",
     "x-card": {
-      "description": "Databases, containers, SQL queries and items. Changes wait for approval."
+      "description": "Databases, containers, SQL queries, items and batches. Changes wait for approval."
     },
     "additionalProperties": false,
     "required": [
@@ -22802,6 +22817,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
       "/advanced": [
         [
           "/advanced/consistentReads"
+        ],
+        [
+          "/advanced/endpoint"
         ]
       ]
     },
@@ -23025,6 +23043,22 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "multiline": false,
         "envDefault": {},
         "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/advanced/endpoint",
+        "kind": "text",
+        "title": "Local endpoint",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": "all but default",
         "optionsFrom": null,
         "confirm": null
       }
