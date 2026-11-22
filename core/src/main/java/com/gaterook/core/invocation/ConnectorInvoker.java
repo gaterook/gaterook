@@ -16,6 +16,7 @@ import com.gaterook.core.connectors.CallContexts;
 import com.gaterook.core.connectors.CallListener;
 import com.gaterook.core.connectors.ConnectorRegistry;
 import com.gaterook.core.invocation.internal.ApprovedContext;
+import com.gaterook.core.platform.ConnectorCaller;
 import com.gaterook.core.platform.MaskPolicy;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.Taint;
@@ -63,7 +64,12 @@ public class ConnectorInvoker {
 
   /** One call. */
   public record Request(String callId, ConnectionConfig cfg, ToolCall call, Limits limits, MaskPolicy mask,
-      String traceId, String traceparent, ExecutionAllowed executionAllowed) {
+      String traceId, String traceparent, ExecutionAllowed executionAllowed, ConnectorCaller caller) {
+
+    public Request(String callId, ConnectionConfig cfg, ToolCall call, Limits limits, MaskPolicy mask,
+        String traceId, String traceparent, ExecutionAllowed executionAllowed) {
+      this(callId, cfg, call, limits, mask, traceId, traceparent, executionAllowed, null);
+    }
 
     public Request(String callId, ConnectionConfig cfg, ToolCall call, Limits limits, MaskPolicy mask,
         String traceId, String traceparent) {
@@ -354,7 +360,11 @@ public class ConnectorInvoker {
   }
 
   private CallContext context(Request r, Taint taint, Duration timeout, CallListener listener) {
-    return contexts.builder(r.callId(), r.cfg(), r.limits()).trace(r.traceId(), r.traceparent()).timeout(timeout)
+    CallContext.Builder builder = contexts.builder(r.callId(), r.cfg(), r.limits());
+    if (r.caller() != null) {
+      builder.callerScope(contexts.callerScope(r.caller(), r.cfg()));
+    }
+    return builder.trace(r.traceId(), r.traceparent()).timeout(timeout)
         .taint(taint).mask(r.mask()).listener(listener).build();
   }
 

@@ -73,6 +73,7 @@ public final class Gpp {
    */
   public static final String QUOTA_ACQUIRE = "quota/acquire";
   /** {@code ExecContext.masked} of a module's call: the tree as the core will mask the answer. */
+  public static final String CALLER_SCOPE = "context/callerScope";
   public static final String MASK_PREVIEW = "mask/preview";
   /** Notification: {@code ExecContext.progress} of a call, for the client that asked to hear it. */
   public static final String PROGRESS = "call/progress";

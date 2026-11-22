@@ -21,6 +21,15 @@ public interface ExecContext {
   /** {@code tc_…}: Mongo comment, SSH certificate key_id, log correlation. */
   String callId();
 
+  /**
+   * Opaque namespace for work started by this authenticated client on this endpoint and connection version.
+   * Use it only to scope server-issued IDs recorded by the connector. An absent scope conveys no ownership.
+   * Never accept a scope supplied in tool arguments or expose the scope to the agent or the upstream service.
+   */
+  default Optional<String> callerScope() {
+    return Optional.empty();
+  }
+
   String traceId();
 
   String traceparent();

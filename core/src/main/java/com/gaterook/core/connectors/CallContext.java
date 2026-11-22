@@ -43,6 +43,7 @@ public final class CallContext implements ExecContext {
   private final Instant deadline;
   private final Clock clock;
   private final HandleCodec handles;
+  private final String callerScope;
   private final Egress egress;
   private final Taint taint;
   private final MaskPolicy mask;
@@ -78,6 +79,7 @@ public final class CallContext implements ExecContext {
     this.clock = b.clock;
     this.deadline = b.deadline != null ? b.deadline : b.clock.instant().plus(b.timeout);
     this.handles = b.handles;
+    this.callerScope = b.callerScope;
     this.egress = b.egress;
     this.taint = b.taint;
     this.mask = b.mask != null ? b.mask : MaskPolicy.defaults(b.env);
@@ -94,6 +96,11 @@ public final class CallContext implements ExecContext {
   @Override
   public String callId() {
     return callId;
+  }
+
+  @Override
+  public Optional<String> callerScope() {
+    return Optional.ofNullable(callerScope);
   }
 
   @Override
@@ -310,6 +317,7 @@ public final class CallContext implements ExecContext {
     private Duration timeout;
     private Instant deadline;
     private HandleCodec handles;
+    private String callerScope;
     private Egress egress;
     private Taint taint = new Taint();
     private MaskPolicy mask;
@@ -339,6 +347,11 @@ public final class CallContext implements ExecContext {
 
     public Builder deadline(Instant value) {
       this.deadline = value;
+      return this;
+    }
+
+    public Builder callerScope(String value) {
+      this.callerScope = value;
       return this;
     }
 

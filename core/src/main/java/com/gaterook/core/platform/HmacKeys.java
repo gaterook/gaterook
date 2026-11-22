@@ -28,6 +28,8 @@ public interface HmacKeys {
     REQUEST_STATE("request-state/v1"),
     /** Opaque cursors handed to agents ({@code ExecContext.handles()}). */
     HANDLES("handles/v1"),
+    /** Unlinkable connector namespaces for work owned by an authenticated caller on a particular connection. */
+    CONNECTOR_CALLER("connector-caller/v1"),
     /** MAC of the audit hash-chain head stored in {@code setting} and in every export. */
     AUDIT_HEAD("audit-head/v1"),
     /**

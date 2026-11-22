@@ -222,6 +222,28 @@ class SecretCallbackRegistryTest {
     permit.close();
   }
 
+  @Test
+  void onlyALiveModuleCallOnItsOwnHostCanReadCallerScope() throws Exception {
+    SecretCallbackRegistry registry = new SecretCallbackRegistry();
+    start(registry);
+    try (var module = registry.openForModule(1, "clickhouse@2", "c1", "tc_1", Set.of(), new FakeSecrets(),
+             new FakeContext(), log);
+         var otherHost = registry.openForModule(2, "clickhouse@2", "c1", "tc_2", Set.of(), new FakeSecrets(),
+             new FakeContext(), log);
+         var plugin = registry.open(1, "other@2", "c1", "tc_3", Set.of(), new FakeSecrets(), new FakeContext(), log)) {
+      assertThat(callerScope(module.token())).isEqualTo("test-client-scope");
+      assertThatThrownBy(() -> callerScope(otherHost.token())).isInstanceOf(RpcException.class);
+      assertThatThrownBy(() -> callerScope(plugin.token())).isInstanceOf(RpcException.class);
+      module.close();
+      assertThatThrownBy(() -> callerScope(module.token())).isInstanceOf(RpcException.class);
+    }
+  }
+
+  private String callerScope(String token) throws Exception {
+    var params = com.gaterook.plugin.protocol.GppJson.object().put("callToken", token);
+    return host.request(Gpp.CALLER_SCOPE, params).get(Duration.ofSeconds(2)).path("scope").asString();
+  }
+
   /** Notifications are handled in order before a later answer: one request makes the core catch up. */
   private void syncWith(SecretCallbackRegistry.Permit permit) throws Exception {
     host.request(Gpp.SECRETS_META, Messages.secretField(permit.token(), "/apiToken")).get(Duration.ofSeconds(2));
@@ -333,6 +355,7 @@ class SecretCallbackRegistryTest {
     final CopyOnWriteArrayList<String> tainted = new CopyOnWriteArrayList<>();
 
     @Override public String callId() { return "tc_1"; }
+    @Override public Optional<String> callerScope() { return Optional.of("test-client-scope"); }
     @Override public String traceId() { return null; }
     @Override public String traceparent() { return null; }
     @Override public com.gaterook.connector.api.Env env() { return com.gaterook.connector.api.Env.DEV; }

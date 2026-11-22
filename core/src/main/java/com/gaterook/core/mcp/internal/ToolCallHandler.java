@@ -25,6 +25,7 @@ import com.gaterook.core.endpoints.ToolCatalog;
 import com.gaterook.core.invocation.ConnectorInvoker;
 import com.gaterook.core.invocation.ToolGuard;
 import com.gaterook.core.mcp.McpGateway;
+import com.gaterook.core.platform.ConnectorCaller;
 import com.gaterook.core.platform.Caller;
 import com.gaterook.core.platform.Ids;
 import com.gaterook.core.platform.PrincipalStatus;
@@ -470,7 +471,7 @@ public class ToolCallHandler {
         () -> {
           return snapshots.requirePair(r.snapshot().id(), r.caller().kind(), r.caller().principalId(), pair)
               && (pair.bypassUntil() == null || temporaryBypassStillAllowed(r, pair, decision, classification));
-        });
+        }, new ConnectorCaller(r.caller().kind(), r.caller().principalId(), r.snapshot().id()));
   }
 
   private boolean temporaryBypassStillAllowed(McpRequest r, EndpointSnapshot.Pair original, Decision decision,
