@@ -700,7 +700,7 @@ class AlertmanagerConnectorTest {
   }
 
   @Test
-  void aPendingSilenceThatStartedAfterTheApprovalIsNotExpired() throws Exception {
+  void aPendingSilenceThatStartedAfterTheApprovalIsStillExpiredOnce() throws Exception {
     Instant start = Instant.now().plusSeconds(2);
     String id = am.silence("bob", "Tonight", start, start.plusSeconds(3_600), "alertname", "DiskFull").path("id")
         .asString();
@@ -709,9 +709,11 @@ class AlertmanagerConnectorTest {
     assertThat(p.preparedState().path("state").asString()).isEqualTo("pending");
     assertThat(p.preview().impact().getFirst().value()).startsWith("It never starts: it was to start at ");
     Thread.sleep(Duration.between(Instant.now(), start).toMillis() + 100);
-    assertThatThrownBy(() -> approved("alertmanager_expire_silence", args, p))
-        .hasMessageContaining("its state is active, it was pending");
-    assertThat(am.to("DELETE")).isEmpty();
+
+    // Only time passed: the same silence (its updatedAt unchanged) ends, as the person approved.
+    ToolResult r = approved("alertmanager_expire_silence", args, p);
+    assertThat(r.structuredContent().path("stateBefore").asString()).isEqualTo("active");
+    assertThat(am.to("DELETE")).hasSize(1);
   }
 
   @Test

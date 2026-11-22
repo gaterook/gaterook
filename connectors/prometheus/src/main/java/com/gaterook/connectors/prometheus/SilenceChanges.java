@@ -34,7 +34,8 @@ import tools.jackson.databind.node.ObjectNode;
  *       instant, compares it with the approved payload, and posts it once;</li>
  *   <li>{@code alertmanager_expire_silence}: {@code prepare} reads the silence and refuses one that has expired; the
  *       prepared state pins its {@code updatedAt} and state. {@code execute} reads it again, refuses when either
- *       changed, and sends {@code DELETE /api/v2/silence/{id}} once.</li>
+ *       changed (but for a pending silence that has merely started), and sends {@code DELETE /api/v2/silence/{id}}
+ *       once.</li>
  * </ul>
  *
  * <p>Nothing is retried. A request whose answer is lost after it may have arrived is {@code OUTCOME_UNKNOWN}, with how
@@ -279,7 +280,11 @@ final class SilenceChanges {
       throw ConnectorException.denied("Silence " + id + " no longer exists. Not executed.");
     }
     ObjectNode pin = now.pin(id);
-    if (!pin.equals(state)) {
+    // A pending silence that has started since the approval is the same silence (its updatedAt says so): ending it is
+    // still what the person approved. Any edit changes updatedAt; an expired one is refused below.
+    boolean started = "pending".equals(state.path("state").asString())
+        && "active".equals(pin.path("state").asString()) && pin.path("updatedAt").equals(state.path("updatedAt"));
+    if (!pin.equals(state) && !started) {
       String what = !pin.path("state").equals(state.path("state")) ? "its state is " + pin.path("state").asString()
           + ", it was " + state.path("state").asString() : "it was updated at " + pin.path("updatedAt").asString();
       throw ConnectorException.denied("Silence " + id + " changed after the approval (" + Matchers.abbreviate(what)

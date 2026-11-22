@@ -67,7 +67,7 @@ After the approval, GateRook builds the request again from the call and the mome
 
 ### Expiring a silence
 
-`alertmanager_expire_silence` takes the silence's `id`. Preparing it reads the silence and refuses one that has expired. The approver sees the exact `DELETE /api/v2/silence/<id>`, the silence's matchers, comment, creator, start, end and last update, whether it ends now or, still pending, never starts, and the alerts it silences now. The approval pins the silence's last update and state: when either changed before the approval runs — the silence was extended, edited, ended or started — nothing is sent. Otherwise the `DELETE` is sent once; a lost answer is an unknown outcome, which `alertmanager_silences` with the `id` resolves.
+`alertmanager_expire_silence` takes the silence's `id`. Preparing it reads the silence and refuses one that has expired. The approver sees the exact `DELETE /api/v2/silence/<id>`, the silence's matchers, comment, creator, start, end and last update, whether it ends now or, still pending, never starts, and the alerts it silences now. The approval pins the silence's last update and state: when either changed before the approval runs — the silence was extended, edited or ended — nothing is sent. A pending silence that merely started meanwhile is the same silence, and it is ended as approved. Otherwise the `DELETE` is sent once; a lost answer is an unknown outcome, which `alertmanager_silences` with the `id` resolves.
 
 ## Policy
 
