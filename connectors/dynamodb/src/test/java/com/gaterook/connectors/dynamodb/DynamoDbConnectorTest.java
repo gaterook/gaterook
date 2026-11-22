@@ -3,11 +3,13 @@ package com.gaterook.connectors.dynamodb;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gaterook.connector.api.ActionPreview;
 import com.gaterook.connector.api.Classification;
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.PolicyView;
+import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolDefinition;
@@ -22,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -32,6 +35,7 @@ import mockwebserver3.Dispatcher;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import mockwebserver3.RecordedRequest;
+import mockwebserver3.SocketEffect;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -169,14 +173,57 @@ class DynamoDbConnectorTest {
   void publishesItsToolsWithScanAskingAPersonOnProd() {
     assertThat(dynamo.manifest().id()).isEqualTo("dynamodb");
     assertThat(dynamo.manifest().group()).isEqualTo("Databases");
+    assertThat(dynamo.manifest().description())
+        .isEqualTo("Tables, Query, Scan, PartiQL and batch writes on Amazon DynamoDB. Changes wait for approval.");
+    assertThat(dynamo.manifest().configSchema().at("/x-card/description").asString())
+        .isEqualTo("Tables, Query, Scan, PartiQL and batch writes. Changes wait for approval.");
     assertThat(dynamo.manifest().tools()).extracting(ToolDefinition::name).containsExactly("dynamodb_list_tables",
-        "dynamodb_describe_table", "dynamodb_query", "dynamodb_scan", "dynamodb_partiql", "dynamodb_execute");
-    ToolDefinition scan = dynamo.manifest().tools().get(3);
+        "dynamodb_describe_table", "dynamodb_query", "dynamodb_scan", "dynamodb_partiql", "dynamodb_execute",
+        "dynamodb_batch_write");
+    ToolDefinition scan = tool("dynamodb_scan");
     assertThat(scan.defaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
     assertThat(scan.prodDefaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
-    ToolDefinition execute = dynamo.manifest().tools().getLast();
-    assertThat(execute.mutating()).isTrue();
-    assertThat(execute.readOnlyModeAllowed()).isFalse();
+    for (String change : List.of("dynamodb_execute", "dynamodb_batch_write")) {
+      ToolDefinition t = tool(change);
+      assertThat(t.mutating()).as(change).isTrue();
+      assertThat(t.readOnlyModeAllowed()).as(change).isFalse();
+    }
+  }
+
+  private ToolDefinition tool(String name) {
+    return dynamo.manifest().tools().stream().filter(t -> t.name().equals(name)).findFirst().orElseThrow();
+  }
+
+  /** The rules every tool keeps: names, schemas, the note of a change, annotations and modes that need a person. */
+  @Test
+  void everyToolKeepsTheRulesOfAPublishedTool() {
+    JsonNode connection = JSON.readTree("{\"type\": \"string\"}");
+    JsonNode note = JSON.readTree("{\"type\": \"string\", \"maxLength\": 500, \"description\": \"Why you need this "
+        + "change. Shown to the approver as unverified.\"}");
+    for (ToolDefinition t : dynamo.manifest().tools()) {
+      assertThat(t.name()).matches("^[a-z][a-z0-9_]{0,63}$").startsWith("dynamodb_");
+      assertThat(t.title()).as(t.name()).isNotBlank().isNotEqualTo(t.name());
+      assertThat(t.description()).as(t.name()).isNotBlank();
+      assertThat(t.annotations()).as(t.name()).isNotNull();
+      JsonNode schema = t.inputSchema();
+      assertThat(schema.path("$schema").asString()).isEqualTo("https://json-schema.org/draft/2020-12/schema");
+      assertThat(schema.path("type").asString()).as(t.name()).isEqualTo("object");
+      assertThat(schema.path("additionalProperties").isBoolean() && !schema.get("additionalProperties").asBoolean())
+          .as(t.name()).isTrue();
+      assertThat(schema.at("/properties/connection")).as(t.name()).isEqualTo(connection);
+      assertThat(schema.has("oneOf") || schema.has("anyOf")).as(t.name()).isFalse();
+      if (t.mutating()) {
+        assertThat(t.nature()).as(t.name()).isEqualTo(ToolDefinition.Nature.MUTATION);
+        assertThat(t.annotations()).as(t.name()).isEqualTo(ToolDefinition.Annotations.write(true));
+        assertThat(t.outputSchema()).as(t.name()).isNull();
+        assertThat(List.of(t.defaultMode(), t.prodDefaultMode())).as(t.name())
+            .containsOnly(ToolDefinition.Mode.APPROVAL);
+        assertThat(schema.at("/properties/note")).as(t.name()).isEqualTo(note);
+      } else {
+        assertThat(List.of(t.defaultMode(), t.prodDefaultMode())).as(t.name())
+            .doesNotContain(ToolDefinition.Mode.OFF, ToolDefinition.Mode.BYPASS);
+      }
+    }
   }
 
   @Test
@@ -440,6 +487,334 @@ class DynamoDbConnectorTest {
         .isEqualTo(Classification.Kind.DENY);
     assertThat(dynamo.test(broken, secrets, TestCtx.of()).error().code()).isEqualTo("dynamodb.settings");
     assertThat(requests).isEmpty();
+  }
+
+  // ── Batch writes ────────────────────────────────────────────────────────────────────────────────────────────
+
+  private static final String ITEM_1 = "{\"customer_id\": {\"S\": \"c-1\"}, \"created\": {\"S\": \"2026-11-01\"}, "
+      + "\"total\": {\"N\": \"12.50\"}, \"tags\": {\"SS\": [\"b\", \"a\"]}}";
+  private static final String PUT_1 = "{\"put\": " + ITEM_1 + "}";
+  private static final String PUT_2 = "{\"put\": {\"customer_id\": {\"S\": \"c-2\"}, \"created\": {\"S\": "
+      + "\"2026-11-02\"}, \"status\": {\"S\": \"open\"}}}";
+  private static final String KEY_3 = "{\"customer_id\": {\"S\": \"c-1\"}, \"created\": {\"S\": \"2026-10-01\"}}";
+  private static final String DELETE_3 = "{\"delete\": " + KEY_3 + "}";
+  private static final String ORDERS_POLICY = "\"Resource\":[\"arn:aws:dynamodb:eu-central-1:*:table/orders\"]";
+
+  private static String batch(String mode, String... entries) {
+    return "{\"table\": \"orders\"" + (mode == null ? "" : ", \"mode\": \"" + mode + "\"") + ", \"operations\": ["
+        + String.join(", ", entries) + "], \"note\": \"Close October\"}";
+  }
+
+  private void describeOrders() {
+    handlers.put("DescribeTable", r -> json(200, "{\"Table\": {\"TableName\": \"orders\", \"KeySchema\": ["
+        + "{\"AttributeName\": \"customer_id\", \"KeyType\": \"HASH\"}, {\"AttributeName\": \"created\", \"KeyType\": "
+        + "\"RANGE\"}], \"AttributeDefinitions\": [{\"AttributeName\": \"customer_id\", \"AttributeType\": \"S\"}, "
+        + "{\"AttributeName\": \"created\", \"AttributeType\": \"S\"}]}}"));
+  }
+
+  private ActionPreview prepared(String args, ConnectionConfig cfg) throws ConnectorException {
+    PreparedAction p = dynamo.prepare(call("dynamodb_batch_write", args), cfg, secrets, TestCtx.of());
+    assertThat(p.outcome()).as(p.message()).isEqualTo(PreparedAction.Outcome.APPROVAL);
+    return p.preview();
+  }
+
+  @Test
+  void aBatchWriteIsClassifiedWithoutIoAndRefusedOutsideItsRules() {
+    Classification c = classify("dynamodb_batch_write", batch(null, PUT_1, DELETE_3), "orders");
+    assertThat(c.kind()).isEqualTo(Classification.Kind.MUTATION);
+    assertThat(c.reason()).isEqualTo("BatchWriteItem of 1 put and 1 delete on orders changes data");
+    assertThat(c.facts().toString()).isEqualTo("{\"mode\":\"batch\",\"table\":\"orders\",\"puts\":1,\"deletes\":1}");
+    assertThat(classify("dynamodb_batch_write", batch("transaction", PUT_1), "orders").reason())
+        .isEqualTo("TransactWriteItems of 1 put on orders changes data");
+    StringBuilder many = new StringBuilder();
+    for (int i = 0; i < 101; i++) {
+      many.append(i == 0 ? "" : ", ").append("{\"delete\": {\"id\": {\"N\": \"").append(i).append("\"}}}");
+    }
+    String big = "{\"put\": {\"id\": {\"S\": \"o-9\"}, \"blob\": {\"S\": \"" + "z".repeat(300_000) + "\"}}}";
+    Map<String, String> refused = new LinkedHashMap<>();
+    refused.put(batch(null, PUT_1).replace("orders", "secrets"), "table-not-allowed|isn't one of the tables");
+    refused.put("{\"table\": \"orders\", \"operations\": []}", "bad-argument|operations lists the entries");
+    refused.put(batch(null, many.substring(0, many.indexOf("{\"delete\": {\"id\": {\"N\": \"26\"")).replaceAll(
+        ", $", "")), "bad-argument|BatchWriteItem takes at most 25 entries, not 26");
+    refused.put(batch("transaction", many.toString()), "bad-argument|TransactWriteItems takes at most 100 entries, not "
+        + "101");
+    refused.put(batch(null, "{\"put\": " + ITEM_1 + ", \"delete\": " + KEY_3 + "}"), "bad-argument|both put and delete");
+    refused.put(batch(null, "{}"), "bad-argument|neither put nor delete");
+    refused.put(batch(null, "{\"update\": " + KEY_3 + "}"), "bad-argument|has update");
+    refused.put(batch(null, "{\"put\": {}}"), "bad-argument|the whole item");
+    refused.put(batch(null, "{\"put\": {\"id\": {\"S\": 1}}}"), "bad-argument|S takes a string");
+    refused.put(batch(null, "{\"delete\": {\"a\": {\"S\": \"1\"}, \"b\": {\"S\": \"2\"}, \"c\": {\"S\": \"3\"}}}"),
+        "bad-argument|full primary key");
+    refused.put(batch(null, "{\"delete\": {\"id\": {\"BOOL\": true}}}"), "bad-argument|a string, a number or binary");
+    refused.put(batch(null, "{\"put\": " + ITEM_1 + ", \"condition\": \"attribute_not_exists(id)\"}"),
+        "bad-argument|which BatchWriteItem doesn't take");
+    refused.put(batch("transaction", "{\"put\": " + ITEM_1 + ", \"names\": {\"#s\": \"status\"}}"),
+        "bad-argument|names and values belong to a condition");
+    refused.put(batch("transaction", "{\"put\": " + ITEM_1 + ", \"condition\": \"a = b\\u0007\"}"),
+        "bad-argument|control character");
+    refused.put(batch("transaction", "{\"put\": " + ITEM_1 + ", \"condition\": \"#s = :v\", \"values\": {\":v\": "
+        + "{\"X\": \"1\"}}}"), "bad-argument|unknown type X");
+    refused.put(batch("transaction", "{\"put\": " + ITEM_1 + ", \"condition\": \"s = :v\", \"names\": {\"s\": "
+        + "\"status\"}}"), "bad-argument|isn't one");
+    refused.put(batch(null, "{\"delete\": {\"id\": {\"N\": \"1.0\"}}}", "{\"delete\": {\"id\": {\"N\": \"1\"}}}"),
+        "bad-argument|Entries 1 and 2 name the same item");
+    refused.put(batch("transaction", PUT_2, PUT_2), "bad-argument|Entries 1 and 2 name the same item");
+    refused.put(batch("bulk", PUT_1), "bad-argument|mode is batch");
+    refused.put(batch(null, big), "too-large|larger than the 256 KB a change may send on this endpoint");
+    refused.forEach((args, expected) -> {
+      Classification d = classify("dynamodb_batch_write", args, "orders");
+      String[] rule = expected.split("\\|", 2);
+      assertThat(d.kind()).as(expected).isEqualTo(Classification.Kind.DENY);
+      assertThat(d.ruleId()).as(expected).isEqualTo("dev.dynamodb." + rule[0]);
+      assertThat(d.reason()).as(expected).contains(rule[1]);
+    });
+    assertThat(requests).isEmpty();
+  }
+
+  @Test
+  void aBatchIsOneBatchWriteItemShownAndSentByteForByte() throws Exception {
+    describeOrders();
+    handlers.put("BatchWriteItem", r -> json(200, "{\"UnprocessedItems\": {}, \"ConsumedCapacity\": [{\"TableName\": "
+        + "\"orders\", \"CapacityUnits\": 3.0}]}"));
+    ConnectionConfig cfg = config(Env.DEV, true, "orders");
+    ActionPreview preview = prepared(batch(null, PUT_1, PUT_2, DELETE_3), cfg);
+    // DescribeTable ran under the read session, before any approval.
+    assertThat(policyOf(to("AssumeRole").getLast())).contains("dynamodb:DescribeTable").doesNotContain("Write");
+
+    assertThat(preview.kind()).isEqualTo(ActionPreview.Kind.JSON);
+    assertThat(JSON.readTree(preview.text())).isEqualTo(JSON.readTree("{\"RequestItems\": {\"orders\": ["
+        + "{\"PutRequest\": {\"Item\": " + ITEM_1 + "}}, {\"PutRequest\": {\"Item\": {\"customer_id\": {\"S\": \"c-2\"}, "
+        + "\"created\": {\"S\": \"2026-11-02\"}, \"status\": {\"S\": \"open\"}}}}, {\"DeleteRequest\": {\"Key\": " + KEY_3
+        + "}}]}, \"ReturnConsumedCapacity\": \"TOTAL\"}"));
+    assertThat(preview.text()).startsWith("{\n  \"RequestItems\" : {\n    \"orders\" : [ {\n      \"PutRequest\" : {")
+        .doesNotContain("Close October");
+    assertThat(preview.payload().path("request").asString()).isEqualTo(preview.text());
+    assertThat(preview.payload().path("key").toString()).isEqualTo("[{\"name\":\"customer_id\",\"type\":\"S\"},"
+        + "{\"name\":\"created\",\"type\":\"S\"}]");
+    assertThat(preview.payload().toString()).doesNotContain("Close October");
+    assertThat(preview.target()).isEqualTo("dev-ddb · eu-central-1 · orders");
+    assertThat(preview.summary()).isEqualTo("dynamodb_batch_write on dev-ddb: BatchWriteItem, 2 puts and 1 delete in "
+        + "orders");
+    assertThat(preview.fields()).extracting(ActionPreview.Field::label, ActionPreview.Field::value).contains(
+        org.assertj.core.groups.Tuple.tuple("Table", "orders"), org.assertj.core.groups.Tuple.tuple("Puts", "2"),
+        org.assertj.core.groups.Tuple.tuple("Deletes", "1"),
+        org.assertj.core.groups.Tuple.tuple("Key", "customer_id (S) and created (S): each item appears once"),
+        org.assertj.core.groups.Tuple.tuple("Session limited to", "dynamodb:BatchWriteItem on orders"));
+    assertThat(preview.warnings()).isEmpty();
+    assertThat(preview.auditFacets()).containsEntry("mode", "batch").containsEntry("puts", "2");
+
+    // The call's own arguments say something else: what runs is what the person approved.
+    ToolResult done = dynamo.execute(call("dynamodb_batch_write", batch(null, DELETE_3)), cfg, secrets,
+        TestCtx.of().approved(preview.payload()));
+    RecordedRequest sent = to("BatchWriteItem").getFirst();
+    assertThat(sent.getBody().utf8()).isEqualTo(preview.text());
+    assertThat(sent.getHeaders().get("X-Amz-Target")).isEqualTo("DynamoDB_20120810.BatchWriteItem");
+    assertThat(sent.getHeaders().get("Authorization")).contains("AWS4-HMAC-SHA256", "Credential=ASIATESTSESSION00001/",
+        "/eu-central-1/dynamodb/");
+    assertThat(policyOf(to("AssumeRole").getLast())).isEqualTo("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":"
+        + "\"Allow\",\"Action\":[\"dynamodb:BatchWriteItem\"]," + ORDERS_POLICY + "}]}");
+    JsonNode out = done.structuredContent();
+    assertThat(out.path("complete").asBoolean()).isTrue();
+    assertThat(out.path("written").asInt()).isEqualTo(3);
+    assertThat(out.path("notWritten").isEmpty()).isTrue();
+    assertThat(done.content().getFirst().text()).isEqualTo("3 entries written to orders: 2 puts and 1 delete · 3.0 "
+        + "write capacity units.");
+  }
+
+  @Test
+  void unprocessedEntriesAreReportedAsNotWrittenAndNeverSentAgain() throws Exception {
+    handlers.put("BatchWriteItem", r -> json(200, "{\"UnprocessedItems\": {\"orders\": [{\"PutRequest\": {\"Item\": "
+        + "{\"tags\": {\"SS\": [\"a\", \"b\"]}, \"customer_id\": {\"S\": \"c-1\"}, \"created\": {\"S\": \"2026-11-01\"}, "
+        + "\"total\": {\"N\": \"12.5\"}}}}, {\"DeleteRequest\": {\"Key\": {\"created\": {\"S\": \"2026-10-01\"}, "
+        + "\"customer_id\": {\"S\": \"c-1\"}}}}]}, \"ConsumedCapacity\": [{\"TableName\": \"orders\", "
+        + "\"CapacityUnits\": 1.0}]}"));
+    ConnectionConfig cfg = config(Env.DEV, "orders");
+    ActionPreview preview = dynamo.describeAction(call("dynamodb_batch_write", batch(null, PUT_1, PUT_2, DELETE_3)),
+        cfg);
+    assertThat(preview.warnings()).containsExactly("AWS doesn't limit this change to orders: the credentials' own "
+        + "permissions apply.");
+    ToolResult r = dynamo.execute(call("dynamodb_batch_write", "{}"), cfg, secrets,
+        TestCtx.of().approved(preview.payload()));
+    assertThat(to("BatchWriteItem")).as("never sent again").hasSize(1);
+    JsonNode out = r.structuredContent();
+    assertThat(out.path("complete").asBoolean()).isFalse();
+    assertThat(out.path("written").asInt()).isEqualTo(1);
+    assertThat(out.path("notWritten").toString()).isEqualTo("[{\"entry\":1,\"operation\":\"put\"},{\"entry\":3,"
+        + "\"operation\":\"delete\"}]");
+    assertThat(r.isError()).isFalse();
+    assertThat(r.content().getFirst().text()).contains("1 of 3 entries written to orders",
+        "Not written, left unprocessed by DynamoDB: entries 1 (put), 3 (delete).", "doesn't send unprocessed entries "
+        + "again");
+
+    // A request DynamoDB returns that is none of the entries leaves part of the outcome unknown, and says so.
+    handlers.put("BatchWriteItem", r2 -> json(200, "{\"UnprocessedItems\": {\"orders\": [{\"DeleteRequest\": {\"Key\": "
+        + "{\"customer_id\": {\"S\": \"c-9\"}, \"created\": {\"S\": \"x\"}}}}]}}"));
+    JsonNode odd = dynamo.execute(call("dynamodb_batch_write", "{}"), cfg, secrets,
+        TestCtx.of().approved(preview.payload())).structuredContent();
+    assertThat(odd.path("unmatchedUnprocessed").asInt()).isEqualTo(1);
+    assertThat(odd.path("complete").asBoolean()).isFalse();
+    assertThat(odd.path("written").asInt()).isEqualTo(2);
+  }
+
+  @Test
+  void aTransactionIsAllOrNothingAndACancellationNamesEachReason() throws Exception {
+    describeOrders();
+    String conditional = "{\"put\": " + ITEM_1 + ", \"condition\": \"attribute_not_exists(customer_id)\"}";
+    String guarded = "{\"delete\": " + KEY_3 + ", \"condition\": \"#s = :closed\", \"names\": {\"#s\": \"status\"}, "
+        + "\"values\": {\":closed\": {\"S\": \"closed\"}}}";
+    ConnectionConfig cfg = config(Env.DEV, true, "orders");
+    String args = batch("transaction", conditional, guarded);
+    assertThat(classify("dynamodb_batch_write", args, "orders").kind()).isEqualTo(Classification.Kind.MUTATION);
+    ActionPreview preview = prepared(args, cfg);
+    assertThat(JSON.readTree(preview.text())).isEqualTo(JSON.readTree("{\"TransactItems\": [{\"Put\": {\"TableName\": "
+        + "\"orders\", \"Item\": " + ITEM_1 + ", \"ConditionExpression\": \"attribute_not_exists(customer_id)\"}}, "
+        + "{\"Delete\": {\"TableName\": \"orders\", \"Key\": " + KEY_3 + ", \"ConditionExpression\": \"#s = :closed\", "
+        + "\"ExpressionAttributeNames\": {\"#s\": \"status\"}, \"ExpressionAttributeValues\": {\":closed\": {\"S\": "
+        + "\"closed\"}}}}], \"ReturnConsumedCapacity\": \"TOTAL\"}"));
+    assertThat(preview.fields()).extracting(ActionPreview.Field::label, ActionPreview.Field::value).contains(
+        org.assertj.core.groups.Tuple.tuple("Conditions", "2"),
+        org.assertj.core.groups.Tuple.tuple("Session limited to", "dynamodb:PutItem, dynamodb:DeleteItem on orders"));
+    assertThat(preview.impact()).extracting(ActionPreview.Field::value).anyMatch(v -> v.startsWith("Yes: a condition "
+        + "that fails"));
+
+    handlers.put("TransactWriteItems", r -> json(400, "{\"__type\": \"com.amazonaws.dynamodb.v20120810#"
+        + "TransactionCanceledException\", \"Message\": \"Transaction cancelled, please refer cancellation reasons for "
+        + "specific reasons [ConditionalCheckFailed, None]\", \"CancellationReasons\": [{\"Code\": "
+        + "\"ConditionalCheckFailed\", \"Message\": \"The conditional request failed\"}, {\"Code\": \"None\"}]}"));
+    assertThatThrownBy(() -> dynamo.execute(call("dynamodb_batch_write", "{}"), cfg, secrets,
+        TestCtx.of().approved(preview.payload())))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_ERROR);
+          assertThat(e.getMessage()).isEqualTo("DynamoDB cancelled the transaction, so nothing was written. Entry 1: "
+              + "ConditionalCheckFailed (The conditional request failed). Entry 2: None, no problem of its own.");
+        });
+    RecordedRequest sent = to("TransactWriteItems").getFirst();
+    assertThat(sent.getBody().utf8()).isEqualTo(preview.text());
+    assertThat(policyOf(to("AssumeRole").getLast())).isEqualTo("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":"
+        + "\"Allow\",\"Action\":[\"dynamodb:PutItem\",\"dynamodb:DeleteItem\"]," + ORDERS_POLICY + "}]}");
+
+    handlers.put("TransactWriteItems", r -> json(200, "{\"ConsumedCapacity\": [{\"TableName\": \"orders\", "
+        + "\"CapacityUnits\": 4.0}]}"));
+    ToolResult done = dynamo.execute(call("dynamodb_batch_write", "{}"), cfg, secrets,
+        TestCtx.of().approved(preview.payload()));
+    assertThat(to("TransactWriteItems")).as("one request per approved call").hasSize(2);
+    assertThat(done.structuredContent().path("committed").asBoolean()).isTrue();
+    assertThat(done.content().getFirst().text()).isEqualTo("Transaction committed on orders: 1 put and 1 delete · 4.0 "
+        + "write capacity units.");
+
+    // A transaction of puts only may put, and nothing else.
+    ActionPreview puts = prepared(batch("transaction", PUT_1, PUT_2), cfg);
+    dynamo.execute(call("dynamodb_batch_write", "{}"), cfg, secrets, TestCtx.of().approved(puts.payload()));
+    assertThat(policyOf(to("AssumeRole").getLast())).isEqualTo("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":"
+        + "\"Allow\",\"Action\":[\"dynamodb:PutItem\"]," + ORDERS_POLICY + "}]}");
+  }
+
+  @Test
+  void aBatchWriteRunsOnlyAsApprovedAndALostAnswerIsUnknown() throws Exception {
+    ConnectionConfig cfg = config(Env.DEV, "orders", "audit");
+    ObjectNode good = (ObjectNode) dynamo.describeAction(call("dynamodb_batch_write", batch(null, PUT_1, DELETE_3)),
+        cfg).payload();
+    assertThatThrownBy(() -> dynamo.execute(call("dynamodb_batch_write", batch(null, PUT_1)), cfg, secrets,
+        TestCtx.of())).isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    String text = good.path("request").asString();
+    List<ObjectNode> tampered = List.of(
+        with(good, "request", text.replace("\"N\" : \"12.50\"", "\"N\" :  \"12.50\"")),
+        with(good, "request", JSON.readTree(text).toString()),
+        with(good, "request", text.replace("\"ReturnConsumedCapacity\" : \"TOTAL\"", "\"ReturnConsumedCapacity\" : "
+            + "\"TOTAL\",\n  \"ReturnItemCollectionMetrics\" : \"SIZE\"")),
+        with(good, "request", text.replace("\"orders\" : [", "\"audit\" : [")),
+        with(good, "table", "secrets"),
+        with(good, "mode", "transaction"),
+        with(good, "extra", "x"),
+        withKey(good, "[{\"name\": \"customer_id\", \"type\": \"BOOL\"}]"));
+    for (ObjectNode t : tampered) {
+      assertThatThrownBy(() -> dynamo.execute(call("dynamodb_batch_write", "{}"), cfg, secrets,
+          TestCtx.of().approved(t))).as(t.toString()).isInstanceOfSatisfying(ConnectorException.class,
+              e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    }
+    // Checked again before sending: with the key schema of the approval, two entries of one item are refused.
+    ObjectNode partitionOnly = withKey(good, "[{\"name\": \"customer_id\", \"type\": \"S\"}]");
+    assertThatThrownBy(() -> dynamo.execute(call("dynamodb_batch_write", "{}"), cfg, secrets,
+        TestCtx.of().approved(partitionOnly))).isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.getMessage()).contains("(delete) names a key of customer_id, created"));
+    assertThat(to("BatchWriteItem")).isEmpty();
+
+    Map<MockResponse, String> answers = new LinkedHashMap<>();
+    answers.put(json(500, "{\"__type\": \"com.amazonaws.dynamodb.v20120810#InternalServerError\", \"message\": "
+        + "\"Internal server error\"}"), "OUTCOME_UNKNOWN");
+    answers.put(new MockResponse.Builder().onResponseStart(SocketEffect.ShutdownConnection.INSTANCE).build(),
+        "OUTCOME_UNKNOWN");
+    answers.put(json(200, "<html>proxy</html>"), "OUTCOME_UNKNOWN");
+    answers.put(json(400, "{\"__type\": \"com.amazon.coral.validate#ValidationException\", \"message\": \"Provided "
+        + "list of item keys contains duplicates\"}"), "BAD_INPUT");
+    answers.put(json(400, "{\"__type\": \"com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException\", "
+        + "\"message\": \"The level of configured provisioned throughput for the table was exceeded\"}"),
+        "RESOURCE_ERROR");
+    int sent = 0;
+    for (Map.Entry<MockResponse, String> a : answers.entrySet()) {
+      handlers.put("BatchWriteItem", r -> a.getKey());
+      assertThatThrownBy(() -> dynamo.execute(call("dynamodb_batch_write", "{}"), cfg, secrets,
+          TestCtx.of().approved(good))).as(a.getValue()).isInstanceOfSatisfying(ConnectorException.class, e -> {
+            assertThat(e.kind().name()).isEqualTo(a.getValue());
+            if (!a.getValue().equals("OUTCOME_UNKNOWN")) {
+              assertThat(e.getMessage()).endsWith("Nothing changed.");
+            }
+          });
+      sent++;
+      assertThat(to("BatchWriteItem")).as("never retried").hasSize(sent);
+    }
+  }
+
+  private static ObjectNode with(ObjectNode tree, String key, String value) {
+    ObjectNode copy = tree.deepCopy();
+    copy.put(key, value);
+    return copy;
+  }
+
+  private static ObjectNode withKey(ObjectNode tree, String key) {
+    ObjectNode copy = tree.deepCopy();
+    copy.set("key", JSON.readTree(key));
+    return copy;
+  }
+
+  @Test
+  void prepareReadsTheKeySchemaAndRefusesAnItemTwice() throws Exception {
+    describeOrders();
+    ConnectionConfig cfg = config(Env.DEV, "orders");
+    Map<String, String> rejected = Map.of(
+        batch(null, PUT_1, "{\"delete\": {\"created\": {\"S\": \"2026-11-01\"}, \"customer_id\": {\"S\": \"c-1\"}}}"),
+        "Entries 1 and 2 name the same item (customer_id = \"c-1\", created = \"2026-11-01\")",
+        batch(null, "{\"put\": {\"customer_id\": {\"S\": \"c-1\"}}}"), "lacks the table's sort key created (S)",
+        batch(null, "{\"put\": {\"customer_id\": {\"S\": \"c-1\"}, \"created\": {\"N\": \"1\"}}}"),
+        "has created as N, but the table's key holds S",
+        batch(null, "{\"delete\": {\"customer_id\": {\"S\": \"c-1\"}}}"),
+        "names a key of customer_id, but the table's key is customer_id (S) and created (S)");
+    rejected.forEach((args, why) -> {
+      try {
+        PreparedAction p = dynamo.prepare(call("dynamodb_batch_write", args), cfg, secrets, TestCtx.of());
+        assertThat(p.outcome()).as(args).isEqualTo(PreparedAction.Outcome.REJECT);
+        assertThat(p.message()).as(args).contains(why);
+      } catch (ConnectorException e) {
+        throw new AssertionError(e);
+      }
+    });
+    // Credentials that may not describe the table still get the approval, with what wasn't checked.
+    handlers.put("DescribeTable", r -> json(400, "{\"__type\": \"com.amazon.coral.service#AccessDeniedException\", "
+        + "\"Message\": \"User is not authorized to perform: dynamodb:DescribeTable\"}"));
+    PreparedAction unread = dynamo.prepare(call("dynamodb_batch_write", batch(null, PUT_1, PUT_2)), cfg, secrets,
+        TestCtx.of());
+    assertThat(unread.outcome()).isEqualTo(PreparedAction.Outcome.APPROVAL);
+    assertThat(unread.preview().warnings()).anyMatch(w -> w.startsWith("GateRook couldn't read the key schema of "
+        + "orders"));
+    assertThat(unread.preview().payload().has("key")).isFalse();
+    handlers.put("DescribeTable", r -> json(400, "{\"__type\": \"com.amazonaws.dynamodb.v20120810#"
+        + "ResourceNotFoundException\", \"message\": \"Requested resource not found: Table: orders not found\"}"));
+    PreparedAction missing = dynamo.prepare(call("dynamodb_batch_write", batch(null, PUT_1)), cfg, secrets,
+        TestCtx.of());
+    assertThat(missing.outcome()).isEqualTo(PreparedAction.Outcome.REJECT);
+    assertThat(missing.message()).contains("Table: orders not found");
+    assertThat(to("BatchWriteItem")).isEmpty();
   }
 
   @Test
