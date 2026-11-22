@@ -172,8 +172,10 @@ class RedisWriteTest {
     assertThatThrownBy(() -> connector.execute(call, cfg, TestSecrets.password("x"), TestCtx.of()))
         .isInstanceOfSatisfying(ConnectorException.class, e -> {
           assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED);
-          assertThat(e.getMessage()).isEqualTo(tool + " changes Redis: it runs only with the request a person "
-              + "approved, or under an explicit Bypass. Nothing was sent to Redis.");
+          String expected = tool.equals("redis_rename") ? "A human must approve renaming a Redis key."
+              : tool + " changes Redis: it runs only with the request a person approved, or under an explicit Bypass. "
+                  + "Nothing was sent to Redis.";
+          assertThat(e.getMessage()).isEqualTo(expected);
         });
     assertThat(connector.clients().pools()).isEmpty();
   }

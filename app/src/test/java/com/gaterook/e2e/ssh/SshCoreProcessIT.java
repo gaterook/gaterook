@@ -140,9 +140,8 @@ class SshCoreProcessIT {
     assertThat(second.path("ok").asBoolean()).as(second.toString()).isTrue();
     assertThat(second.path("serverVersion").asString()).startsWith("APACHE-SSHD-");
     assertThat(second.path("checks").toString()).contains("\"host key\"", "\"auth\"", "\"probe\"");
-    // The test's one read-only probe: who the user is and which commands it has, after the login shell said what it
-    // is.
-    assertThat(COMMANDS).containsExactly(ENVIRONMENT_PROBE);
+    // The environment probe finds the fixture's docker executable, so the connector also asks for the engine version.
+    assertThat(COMMANDS).containsExactly(ENVIRONMENT_PROBE, "docker system dial-stdio");
     assertThat(SHELL_QUESTIONS).hasValue(1);
     COMMANDS.clear();
 
@@ -151,7 +150,7 @@ class SshCoreProcessIT {
          "secrets":{"/credentials/password":{"source":"local","value":"%s"}}}""".formatted(pinned, PASSWORD)), 201);
 
     // Saving a connection starts health and fact discovery. Wait for its completed metadata write before
-    // isolating the runbook command ledger; only this exact read-only probe may run during setup.
+    // isolating the runbook command ledger. Setup runs the same two discovery commands.
     JsonNode stored = null;
     long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
     while (System.nanoTime() < deadline) {
@@ -164,7 +163,7 @@ class SshCoreProcessIT {
     assertThat(stored).isNotNull();
     assertThat(stored.path("serverVersion").asString()).as("automatic SSH fact discovery completes")
         .isEqualTo(second.path("serverVersion").asString());
-    assertThat(COMMANDS).as("only the environment probe runs after saving").containsExactly(ENVIRONMENT_PROBE);
+    assertThat(COMMANDS).as("only discovery runs after saving").containsExactly(ENVIRONMENT_PROBE, "docker system dial-stdio");
     COMMANDS.clear();
   }
 
