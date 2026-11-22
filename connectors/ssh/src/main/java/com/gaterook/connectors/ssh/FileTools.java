@@ -465,7 +465,7 @@ final class FileTools {
       shown++;
     }
     ArrayNode unreadable = out.putArray("unreadable");
-    listing.unreadable().forEach(u -> unreadable.add(OutputSanitizer.sanitize(u)));
+    listing.unreadable().forEach(u -> unreadable.add(visible(u)));
     out.put("truncated", reason != null);
     if (reason == null) {
       out.putNull("truncatedReason");
@@ -489,10 +489,13 @@ final class FileTools {
     return reason == null ? result : result.truncated(reason);
   }
 
-  /** One entry of the answer; names that a call couldn't pass back as they are say so. */
+  /**
+   * One entry of the answer. A name with a character a call can't pass back (a control or invisible one, bytes that
+   * aren't UTF-8) is shown escaped and says so: it can't start a line of its own or hide in the listing.
+   */
   private static ObjectNode entry(RemoteFiles.Entry e) {
     ObjectNode o = F.objectNode();
-    String name = OutputSanitizer.sanitize(e.path());
+    String name = visible(e.path());
     o.put("name", name);
     if (!name.equals(e.path()) || e.path().indexOf('�') >= 0) {
       o.put("escaped", true);
@@ -511,9 +514,14 @@ final class FileTools {
     o.put("group", st.group());
     o.put("links", st.links());
     if (e.target() != null) {
-      o.put("target", OutputSanitizer.sanitize(e.target()));
+      o.put("target", visible(e.target()));
     }
     return o;
+  }
+
+  /** A host's name as one line: control characters, newlines and tabs too, shown as escapes. */
+  private static String visible(String s) {
+    return OutputSanitizer.sanitize(s).replace("\n", "\\n").replace("\t", "\\t");
   }
 
   /** {@code -rw-r--r-- root root 1,234 2026-11-20T10:00:00Z nginx.conf}, a link with {@code -> target}. */
@@ -531,8 +539,8 @@ final class FileTools {
       throws ConnectorException, SshExec.ChannelRefused {
     // The text goes into the answer twice (its text and the structured field) and JSON may escape it: a third of
     // the response size leaves room for both.
-    long fit = (ctx.limits().maxResponseBytes() - OVERHEAD) / 3;
-    int want = (int) Math.max(1024, Math.min(args.maxBytes(), fit));
+    long fit = Math.max(1024, (ctx.limits().maxResponseBytes() - OVERHEAD) / 3);
+    int want = (int) Math.min(args.maxBytes(), fit);
     SshExec.Result r = host.run(RemoteFiles.readCommand(args.path(), args.offset(), want), null, want + 1L,
         16 * 1024);
     unfinished(r, args.path());

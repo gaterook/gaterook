@@ -881,8 +881,12 @@ final class DockerTools {
         } catch (ConnectorException ignored) {
           // Its state stays unknown.
         }
+        String proxy = answer.status() == 401 || answer.status() == 403 || answer.status() == 405
+            ? " A read-only Docker API proxy allows no changes: ssh_docker_action needs the Docker CLI, or a Docker "
+                + "API address that allows POST on /containers/{id}/start, /stop and /restart." : "";
         throw ConnectorException.resourceError("Docker on " + docker.where() + " answered " + request + " with "
-            + answer.status() + (answer.message().isEmpty() ? "" : ": " + answer.message()) + "." + after, null);
+            + answer.status() + (answer.message().isEmpty() ? "" : ": " + answer.message()) + "." + after + proxy,
+            null);
       }
     }
     ObjectNode out = F.objectNode();
@@ -1007,12 +1011,15 @@ final class DockerTools {
     return at > 0 ? image.substring(0, at) : image;
   }
 
-  /** A name's text as a Go regular expression that Docker's {@code name} filter matches anywhere in a name. */
+  /**
+   * A name's text as a Go regular expression that Docker's {@code name} filter matches anywhere in a name, ignoring
+   * case as the tool's own comparison does.
+   */
   static String nameRegex(String name) {
     if (name == null) {
       return null;
     }
-    StringBuilder b = new StringBuilder();
+    StringBuilder b = new StringBuilder("(?i)");
     for (int i = 0; i < name.length(); i++) {
       char ch = name.charAt(i);
       if ("\\.+*?()|[]{}^$".indexOf(ch) >= 0) {
