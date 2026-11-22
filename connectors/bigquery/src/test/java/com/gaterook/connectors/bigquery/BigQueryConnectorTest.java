@@ -103,8 +103,8 @@ class BigQueryConnectorTest {
     assertThat(bigquery.manifest().description()).isEqualTo(bigquery.manifest().configSchema()
         .at("/x-card/description").asString());
     assertThat(bigquery.manifest().tools()).extracting(ToolDefinition::name).containsExactly("bigquery_list_datasets",
-        "bigquery_list_tables", "bigquery_describe_table", "bigquery_dry_run", "bigquery_query",
-        "bigquery_execute");
+        "bigquery_list_tables", "bigquery_describe_table", "bigquery_preview_rows", "bigquery_dry_run",
+        "bigquery_query", "bigquery_execute");
     ToolDefinition execute = bigquery.manifest().tools().getLast();
     assertThat(execute.mutating()).isTrue();
     assertThat(execute.readOnlyModeAllowed()).isFalse();
@@ -121,7 +121,11 @@ class BigQueryConnectorTest {
           .isEqualTo(JsonNodeFactory.instance.objectNode().put("type", "string"));
       assertThat(t.inputSchema().has("oneOf") || t.inputSchema().has("anyOf")).as(t.name()).isFalse();
     }
-    ToolDefinition dryRun = bigquery.manifest().tools().get(3);
+    ToolDefinition preview = bigquery.manifest().tools().get(3);
+    assertThat(preview.outputSchema()).isNotNull();
+    assertThat(preview.resultShape()).isEqualTo(ToolDefinition.ResultShape.TABLE);
+    assertThat(preview.description()).contains("tabledata.list", "free");
+    ToolDefinition dryRun = bigquery.manifest().tools().get(4);
     assertThat(dryRun.outputSchema()).isNotNull();
     assertThat(dryRun.description()).contains("nothing runs", "DML and DDL");
   }
@@ -623,6 +627,166 @@ class BigQueryConnectorTest {
     assertThat(BigQueryApi.size(512)).isEqualTo("512 bytes");
     assertThat(BigQueryApi.size(1536)).isEqualTo("1.5 KiB");
     assertThat(BigQueryApi.size(5L << 40)).isEqualTo("5.0 TiB");
+  }
+
+  // ── Previews ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  private static final String ORDERS = "GET /projects/" + P + "/datasets/sales/tables/orders";
+
+  /** {@code tables.get} of a table of {@code type} with the test's schema. */
+  private void table(String type) {
+    google.on(ORDERS, "{\"type\":\"" + type + "\",\"numRows\":\"3\",\"schema\":" + SCHEMA + "}");
+  }
+
+  @Test
+  void aPreviewReadsStoredRowsWithoutAQueryTypedAsAQueryTypesThem() throws Exception {
+    table("TABLE");
+    google.on(ORDERS + "/data", "{\"kind\":\"bigquery#tableDataList\",\"totalRows\":\"3\",\"pageToken\":\"p2\","
+        + "\"rows\":[" + ROW + "]}");
+    ToolCall c = call("bigquery_preview_rows", "{\"table\": \"sales.orders\", \"limit\": 1}");
+    assertThat(bigquery.classify(c, config(Env.DEV, "sales"), policy(Env.DEV)).kind())
+        .isEqualTo(Classification.Kind.READ);
+    ToolResult r = OutputSchemas.table("bigquery_preview_rows", bigquery.execute(c, config(Env.DEV, "sales"),
+        secrets, TestCtx.of()));
+
+    RecordedRequest listed = google.to(ORDERS + "/data").getFirst();
+    assertThat(listed.getMethod()).isEqualTo("GET");
+    assertThat(param(listed, "maxResults")).isEqualTo("1");
+    assertThat(param(listed, "formatOptions.useInt64Timestamp")).isEqualTo("true");
+    assertThat(param(listed, "selectedFields")).isNull();
+    assertThat(param(listed, "pageToken")).isNull();
+    assertThat(listed.getHeaders().get("Authorization")).isEqualTo("Bearer " + FakeBigQuery.USER_TOKEN);
+    // tables.get and tabledata.list: no job, no query, no bytes.
+    assertThat(google.to("POST /")).isEmpty();
+
+    assertThat(r.table().columns()).extracting(ToolResult.Column::name).containsExactly("id", "big", "amount",
+        "paid", "at", "raw", "tags", "buyer");
+    JsonNode row = r.table().rows().get(0);
+    assertThat(row.get(0).isIntegralNumber()).isTrue();
+    assertThat(row.get(1).asString()).isEqualTo("123456789012345678901");
+    assertThat(row.get(2).asString()).isEqualTo("12.50");
+    assertThat(row.get(3).asBoolean()).isTrue();
+    assertThat(row.get(4).asString()).isEqualTo("2023-11-14T22:13:20.123456Z");
+    assertThat(row.get(5).asString()).isEqualTo("\\x00ff10");
+    assertThat(row.get(6).toString()).isEqualTo("[\"a\",\"b\"]");
+    assertThat(row.get(7).path("name").asString()).isEqualTo("Ada");
+    assertThat(r.structuredContent().path("table").asString()).isEqualTo(P + ".sales.orders");
+    assertThat(r.structuredContent().path("kind").asString()).isEqualTo("table");
+    assertThat(r.structuredContent().path("totalRows").asLong()).isEqualTo(3);
+    assertThat(r.table().nextCursor()).startsWith("bq1.");
+  }
+
+  @Test
+  void fieldsComeInTheTablesOrderAndMustBeItsColumns() throws Exception {
+    table("SNAPSHOT");
+    google.on(ORDERS + "/data", "{\"totalRows\":\"1\",\"rows\":[{\"f\":[{\"v\":\"7\"},{\"v\":{\"f\":[{\"v\":"
+        + "\"Ada\"},{\"v\":\"0.5\"}]}}]}]}");
+    ToolResult r = OutputSchemas.table("bigquery_preview_rows", bigquery.execute(call("bigquery_preview_rows",
+        "{\"table\": \"sales.orders\", \"fields\": [\"buyer\", \"ID\"]}"), config(Env.DEV), secrets, TestCtx.of()));
+    assertThat(param(google.to(ORDERS + "/data").getFirst(), "selectedFields")).isEqualTo("id,buyer");
+    assertThat(r.table().columns()).extracting(ToolResult.Column::name).containsExactly("id", "buyer");
+    assertThat(r.table().rows().toString()).isEqualTo("[[7,{\"name\":\"Ada\",\"score\":0.5}]]");
+    assertThat(r.structuredContent().path("kind").asString()).isEqualTo("snapshot");
+    assertThat(r.table().nextCursor()).isNull();
+
+    ConnectorException unknown = thrown(() -> bigquery.execute(call("bigquery_preview_rows", "{\"table\": "
+        + "\"sales.orders\", \"fields\": [\"id\", \"salary\"]}"), config(Env.DEV), secrets, TestCtx.of()));
+    assertThat(unknown.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT);
+    assertThat(unknown.getMessage()).isEqualTo("salary isn't a column of " + P + ".sales.orders. Its columns: id, big, "
+        + "amount, paid, at, raw, tags, buyer.");
+    for (String fields : List.of("[\"buyer.name\"]", "[\"id,amount\"]", "[\"`id`\"]", "[\"\"]")) {
+      assertThat(classify("bigquery_preview_rows", "{\"table\": \"sales.orders\", \"fields\": " + fields + "}")
+          .ruleId()).as(fields).isEqualTo("dev.bigquery.bad-argument");
+    }
+  }
+
+  @Test
+  void pagesGoOnFromBigQuerysPageTokenAndACutPageFromItsOwn() throws Exception {
+    String schema = "{\"fields\":[{\"name\":\"note\",\"type\":\"STRING\"}]}";
+    google.on(ORDERS, "{\"type\":\"TABLE\",\"schema\":" + schema + "}");
+    String big = "x".repeat(1_500);
+    google.on(ORDERS + "/data", r -> "p2".equals(param(r, "pageToken"))
+        ? json(200, "{\"totalRows\":\"4\",\"rows\":[{\"f\":[{\"v\":\"d\"}]}]}")
+        : json(200, "{\"totalRows\":\"4\",\"pageToken\":\"p2\",\"rows\":[{\"f\":[{\"v\":\"a" + big + "\"}]},"
+            + "{\"f\":[{\"v\":\"b" + big + "\"}]},{\"f\":[{\"v\":\"c" + big + "\"}]}]}"));
+    // A small response limit: the rows' budget (at least 4 KiB) holds two of these rows, not three.
+    TestCtx small = TestCtx.of().with(new com.gaterook.connector.api.Limits(1_000, 1_000, 4_096, 256 * 1024,
+        256 * 1024, 64 * 1024, 8 * 1024, java.time.Duration.ofSeconds(5), java.time.Duration.ofSeconds(30),
+        java.time.Duration.ofSeconds(10), null));
+    String args = "{\"table\": \"sales.orders\", \"limit\": 10";
+    ToolResult first = OutputSchemas.table("bigquery_preview_rows", bigquery.execute(call("bigquery_preview_rows",
+        args + "}"), config(Env.DEV), secrets, small));
+    assertThat(first.table().rows()).hasSize(2);
+    assertThat(first.truncatedReason()).isEqualTo("size_limit");
+
+    ToolResult second = bigquery.execute(call("bigquery_preview_rows", args + ", \"cursor\": \""
+        + first.table().nextCursor() + "\"}"), config(Env.DEV), secrets, small.next());
+    // The same page again from its own (first) token, past the two rows shown: only the third is new.
+    assertThat(second.table().rows().get(0).get(0).asString()).startsWith("c");
+    assertThat(second.table().rows()).hasSize(1);
+    List<RecordedRequest> pages = google.to(ORDERS + "/data");
+    assertThat(param(pages.get(1), "pageToken")).isNull();
+    assertThat(param(pages.get(1), "maxResults")).isEqualTo("12");
+
+    ToolResult third = bigquery.execute(call("bigquery_preview_rows", args + ", \"cursor\": \""
+        + second.table().nextCursor() + "\"}"), config(Env.DEV), secrets, small.next());
+    assertThat(param(google.to(ORDERS + "/data").getLast(), "pageToken")).isEqualTo("p2");
+    assertThat(third.table().rows().toString()).isEqualTo("[[\"d\"]]");
+    assertThat(third.table().nextCursor()).isNull();
+
+    // A cursor belongs to its table, its fields and its connection, and can't be forged.
+    for (String other : List.of("{\"table\": \"sales.customers\", \"cursor\": \"" + first.table().nextCursor()
+        + "\"}", "{\"table\": \"sales.orders\", \"fields\": [\"note\"], \"cursor\": \"" + first.table().nextCursor()
+        + "\"}", "{\"table\": \"sales.orders\", \"cursor\": \"bq1.forged\"}")) {
+      google.on("GET /projects/" + P + "/datasets/sales/tables/customers", "{\"type\":\"TABLE\",\"schema\":" + schema
+          + "}");
+      assertThat(thrown(() -> bigquery.execute(call("bigquery_preview_rows", other), config(Env.DEV), secrets,
+          TestCtx.of())).kind()).as(other).isEqualTo(ConnectorException.Kind.BAD_INPUT);
+    }
+  }
+
+  @Test
+  void theRowLimitIsTheEndpointsAtMost() throws Exception {
+    table("TABLE");
+    google.on(ORDERS + "/data", "{\"totalRows\":\"0\"}");
+    ToolResult r = bigquery.execute(call("bigquery_preview_rows", "{\"table\": \"sales.orders\", \"limit\": 5000}"),
+        config(Env.PROD), secrets, TestCtx.of().env(Env.PROD));
+    assertThat(param(google.to(ORDERS + "/data").getFirst(), "maxResults")).isEqualTo("100");
+    assertThat(r.table().rows()).isEmpty();
+    assertThat(r.table().nextCursor()).isNull();
+  }
+
+  @Test
+  void viewsAndExternalTablesPointToAQueryAndItsDryRun() {
+    for (String type : List.of("VIEW", "MATERIALIZED_VIEW", "EXTERNAL")) {
+      table(type);
+      ConnectorException e = thrown(() -> bigquery.execute(call("bigquery_preview_rows", "{\"table\": "
+          + "\"sales.orders\"}"), config(Env.DEV), secrets, TestCtx.of()));
+      assertThat(e.kind()).as(type).isEqualTo(ConnectorException.Kind.BAD_INPUT);
+      assertThat(e.getMessage()).as(type).contains("stores no rows", "bigquery_query", "bigquery_dry_run");
+    }
+    assertThat(google.to(ORDERS + "/data")).isEmpty();
+  }
+
+  @Test
+  void aPreviewKeepsToTheDatasetList() {
+    assertThat(classify("bigquery_preview_rows", "{\"table\": \"hr.salaries\"}", "sales").ruleId())
+        .isEqualTo("dev.bigquery.table-not-allowed");
+    assertThat(classify("bigquery_preview_rows", "{\"table\": \"other-project.sales.orders\"}", "sales").ruleId())
+        .isEqualTo("dev.bigquery.table-not-allowed");
+    for (String table : List.of("orders", "sales.", "sales.orders/data", "sa-les.orders", ".orders")) {
+      assertThat(classify("bigquery_preview_rows", "{\"table\": \"" + table + "\"}", "sales").ruleId()).as(table)
+          .isEqualTo("dev.bigquery.bad-argument");
+    }
+    ConnectorException e = thrown(() -> bigquery.execute(call("bigquery_preview_rows", "{\"table\": "
+        + "\"hr.salaries\"}"), config(Env.DEV, "sales"), secrets, TestCtx.of()));
+    assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED);
+    assertThat(google.requests).isEmpty();
+    ActionPreview p = bigquery.describeAction(call("bigquery_preview_rows", "{\"table\": \"sales.orders\"}"),
+        config(Env.DEV));
+    assertThat(p.kind()).isEqualTo(ActionPreview.Kind.JSON);
+    assertThat(p.impact()).extracting(ActionPreview.Field::value)
+        .containsExactly("Stored rows of one table through tabledata.list: no query, no change");
   }
 
   private static ConnectorException thrown(ThrowingCall c) {

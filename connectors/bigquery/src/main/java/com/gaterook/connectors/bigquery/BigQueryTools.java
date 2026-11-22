@@ -14,6 +14,7 @@ final class BigQueryTools {
   static final String LIST_DATASETS = "bigquery_list_datasets";
   static final String LIST_TABLES = "bigquery_list_tables";
   static final String DESCRIBE_TABLE = "bigquery_describe_table";
+  static final String PREVIEW_ROWS = "bigquery_preview_rows";
   static final String DRY_RUN = "bigquery_dry_run";
   static final String QUERY = "bigquery_query";
   static final String EXECUTE = "bigquery_execute";
@@ -29,6 +30,10 @@ final class BigQueryTools {
         read(schemas, DESCRIBE_TABLE, "Describe a BigQuery table",
             "Columns with nested fields, partitioning, clustering, row count, size and a view's query.",
             ResultShape.JSON, false),
+        read(schemas, PREVIEW_ROWS, "Preview rows of a BigQuery table",
+            "Stored rows of one table or table snapshot through tabledata.list: free, no query and no bytes billed, "
+                + "typed as bigquery_query types them. Views and external tables store no rows: query them instead. "
+                + "Pages with nextCursor.", ResultShape.TABLE, true),
         read(schemas, DRY_RUN, "Dry-run a GoogleSQL statement",
             "BigQuery's dry run of one statement: its type, the bytes it would process against the connection's "
                 + "limit, the tables it reads and a SELECT's columns. Free: nothing runs and nothing is billed, so "

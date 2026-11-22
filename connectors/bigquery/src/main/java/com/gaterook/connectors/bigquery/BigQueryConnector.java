@@ -28,6 +28,7 @@ import com.gaterook.connectors.support.SchemaResources;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -42,8 +43,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Google BigQuery (docs/bigquery.md): datasets, tables, dry runs and GoogleSQL reads; {@code bigquery_execute} runs
- * one DML or DDL statement a person approved.
+ * Google BigQuery (docs/bigquery.md): datasets, tables, row previews, dry runs and GoogleSQL reads;
+ * {@code bigquery_execute} runs one DML or DDL statement a person approved.
  *
  * <p>{@link #classify} reads the text by GoogleSQL's tokens ({@link GoogleSql}) and picks the route without I/O. The
  * guarantee comes from BigQuery itself before anything runs: a dry run, which is free and runs nothing, names the
@@ -51,7 +52,8 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code SELECT} of datasets on the connection's list within its byte limit, and runs with that limit as
  * {@code maximumBytesBilled}. A change shows the same facts in its approval, runs once with a request id derived from
  * the approval, and is never retried. {@code bigquery_dry_run} answers with that dry run itself, of a read or a change
- * alike, and only when everything it names is on the connection's list.
+ * alike, and only when everything it names is on the connection's list. {@code bigquery_preview_rows} reads a table's
+ * stored rows through {@code tabledata.list}, which runs no query and bills nothing.
  */
 public final class BigQueryConnector implements Connector {
 
@@ -70,6 +72,10 @@ public final class BigQueryConnector implements Connector {
   /** The tables and views a dry run's answer names, and the columns it lists. */
   static final int MAX_NAMED = 100;
   static final int MAX_DRY_RUN_COLUMNS = 200;
+  /** The fields one preview may ask for, their length together, and the rows one tabledata.list page may ask for. */
+  static final int MAX_PREVIEW_FIELDS = 100;
+  static final int MAX_SELECTED_CHARS = 8_000;
+  static final long MAX_PREVIEW_PAGE = 100_000;
 
   private final CloudCredentials cloud;
   private final CloudLocal local;
@@ -90,7 +96,8 @@ public final class BigQueryConnector implements Connector {
         .name("Google BigQuery")
         .icon("database")
         .group("Databases")
-        .description("Datasets, tables, dry runs and GoogleSQL queries with a cost limit. Changes wait for approval.")
+        .description("Datasets, tables, free row previews and dry runs, and GoogleSQL queries with a cost limit. "
+            + "Changes wait for approval.")
         .configSchema(schemas.load("config"))
         .tools(BigQueryTools.definitions(schemas))
         .access(new ConnectorManifest.RequiredAccess(List.of("bigquery.googleapis.com", "oauth2.googleapis.com",
@@ -132,6 +139,19 @@ public final class BigQueryConnector implements Connector {
         if (t == null || !BigQuerySettings.DATASET.matcher(t[1]).matches() || t[2].isEmpty()) {
           return Classification.deny(policy.rule("bad-argument"), "Name a table: dataset.table or "
               + "project.dataset.table.", "Call bigquery_list_tables to see the tables.");
+        }
+        return s.allows(t[0], t[1]) ? Classification.read() : notAllowed(t[0] + "." + t[1], env, policy);
+      }
+      case BigQueryTools.PREVIEW_ROWS -> {
+        String[] t = previewed(s, call.string("table"));
+        if (t == null) {
+          return Classification.deny(policy.rule("bad-argument"), "Name a table: dataset.table or "
+              + "project.dataset.table.", "Call bigquery_list_tables to see the tables.");
+        }
+        String problem = previewFields(call.arguments().path("fields"));
+        if (problem != null) {
+          return Classification.deny(policy.rule("bad-argument"), problem, "Call bigquery_describe_table to see the "
+              + "columns.");
         }
         return s.allows(t[0], t[1]) ? Classification.read() : notAllowed(t[0] + "." + t[1], env, policy);
       }
@@ -242,6 +262,38 @@ public final class BigQueryConnector implements Connector {
     return null;
   }
 
+  /** The {@code [project, dataset, table]} a preview names, or {@code null} when it names no table. */
+  static String[] previewed(BigQuerySettings s, String table) {
+    String[] t = s.table(table);
+    return t == null || !BigQuerySettings.DATASET.matcher(t[1]).matches()
+        || !BigQuerySettings.TABLE.matcher(t[2]).matches() ? null : t;
+  }
+
+  /**
+   * Why {@code fields} aren't top-level column names, or {@code null}: tabledata.list takes them as one comma-separated
+   * list in which a dot selects into a record, so a name may hold neither.
+   */
+  static String previewFields(JsonNode fields) {
+    if (fields == null || fields.isMissingNode() || fields.isNull()) {
+      return null;
+    }
+    if (!fields.isArray()) {
+      return "fields must be a list of column names.";
+    }
+    if (fields.size() > MAX_PREVIEW_FIELDS) {
+      return "At most " + MAX_PREVIEW_FIELDS + " fields per preview.";
+    }
+    for (JsonNode f : fields) {
+      String name = f.isString() ? f.asString() : "";
+      if (name.isEmpty() || name.length() > 300 || name.chars().anyMatch(ch -> ch == ',' || ch == '.' || ch == '`'
+          || Character.isISOControl(ch))) {
+        return (name.isEmpty() ? "A field" : OutputSanitizer.sanitize(shorten(name, 80))) + " isn't a column name: "
+            + "fields are top-level columns, without dots, commas or backticks.";
+      }
+    }
+    return null;
+  }
+
   /** The {@code [project, dataset, …]} a change names: a dataset for {@code … SCHEMA}, a table otherwise. */
   private static String[] target(GoogleSql.Statement st, BigQuerySettings s) {
     if (st.target() == null) {
@@ -323,7 +375,8 @@ public final class BigQueryConnector implements Connector {
             shorten(call.tool() + " on " + cfg.name(), 120))
         .withPayload(F.objectNode().set("arguments", args))
         .withFacets(Map.of("tool", call.tool()))
-        .withImpact(List.of(new Field("Reads", "Metadata, no change")));
+        .withImpact(List.of(new Field("Reads", BigQueryTools.PREVIEW_ROWS.equals(call.tool())
+            ? "Stored rows of one table through tabledata.list: no query, no change" : "Metadata, no change")));
   }
 
   /**
@@ -382,6 +435,7 @@ public final class BigQueryConnector implements Connector {
       case BigQueryTools.LIST_DATASETS -> listDatasets(c, arguments(call, ctx));
       case BigQueryTools.LIST_TABLES -> listTables(c, arguments(call, ctx));
       case BigQueryTools.DESCRIBE_TABLE -> describeTable(c, arguments(call, ctx));
+      case BigQueryTools.PREVIEW_ROWS -> previewRows(c, arguments(call, ctx));
       case BigQueryTools.DRY_RUN -> dryRunAnswer(c, arguments(call, ctx));
       case BigQueryTools.QUERY -> query(c, arguments(call, ctx));
       case BigQueryTools.EXECUTE -> change(c);
@@ -541,6 +595,132 @@ public final class BigQueryConnector implements Connector {
       }
     }
     return out;
+  }
+
+  /**
+   * {@code bigquery_preview_rows}: stored rows of one table through {@code tabledata.list}, which runs no query and
+   * bills nothing, typed by the table's schema as a query's rows are typed by theirs. The table's metadata comes
+   * first ({@code tables.get}, free as well): a view, a materialized view or an external table stores no rows to
+   * list, and the fields asked for must be its top-level columns. They are sent in the table's order, so the cells
+   * line up with the columns whichever order BigQuery returns them in.
+   *
+   * <p>The cursor holds BigQuery's page token and how many rows of that page were shown already: a page cut at the
+   * response size is read again from its token and goes on past those rows.
+   */
+  private ToolResult previewRows(BigQueryApi.Call c, JsonNode args) throws ConnectorException {
+    ExecContext ctx = c.ctx();
+    BigQuerySettings s = c.settings();
+    String[] t = previewed(s, args.path("table").asString(null));
+    if (t == null) {
+      throw ConnectorException.badInput("Name a table: dataset.table or project.dataset.table.");
+    }
+    if (!s.allows(t[0], t[1])) {
+      throw ConnectorException.denied(t[0] + "." + t[1] + " isn't one of the datasets of this connection.");
+    }
+    String problem = previewFields(args.path("fields"));
+    if (problem != null) {
+      throw ConnectorException.badInput(problem);
+    }
+    String name = t[0] + "." + t[1] + "." + t[2];
+    String tablePath = BigQueryApi.path("projects", t[0], "datasets", t[1], "tables", t[2]);
+    JsonNode meta = api.get(c, tablePath, "BigQuery tables.get");
+    String type = meta.path("type").asString("TABLE");
+    if (!type.equals("TABLE") && !type.equals("SNAPSHOT")) {
+      throw ConnectorException.badInput(name + " is " + switch (type) {
+        case "VIEW" -> "a view";
+        case "MATERIALIZED_VIEW" -> "a materialized view";
+        case "EXTERNAL" -> "an external table";
+        default -> "a " + kind(type);
+      } + ", which stores no rows that tabledata.list could read. Query it with bigquery_query, after "
+          + "bigquery_dry_run shows what that would process.");
+    }
+    ArrayNode selected = F.arrayNode();
+    List<String> names = new ArrayList<>();
+    boolean some = args.path("fields").isArray() && !args.get("fields").isEmpty();
+    if (some) {
+      Map<String, String> wanted = new LinkedHashMap<>();
+      args.get("fields").forEach(f -> wanted.putIfAbsent(f.asString().toLowerCase(Locale.ROOT), f.asString()));
+      for (JsonNode f : meta.path("schema").path("fields")) {
+        if (wanted.remove(f.path("name").asString("").toLowerCase(Locale.ROOT)) != null) {
+          selected.add(f);
+          names.add(f.path("name").asString(""));
+        }
+      }
+      if (!wanted.isEmpty()) {
+        List<String> columns = new ArrayList<>();
+        meta.path("schema").path("fields").forEach(f -> columns.add(f.path("name").asString("")));
+        throw ConnectorException.badInput(OutputSanitizer.sanitize(shorten(wanted.values().iterator().next(), 80))
+            + " isn't a column of " + name + ". Its columns: " + String.join(", ", columns.subList(0,
+            Math.min(columns.size(), 50))) + (columns.size() > 50 ? ", …" : "") + ".");
+      }
+    } else {
+      meta.path("schema").path("fields").forEach(selected::add);
+    }
+    ObjectNode schema = F.objectNode();
+    schema.set("fields", selected);
+    String fieldsParam = some ? String.join(",", names) : null;
+    if (fieldsParam != null && fieldsParam.length() > MAX_SELECTED_CHARS) {
+      throw ConnectorException.badInput("Those fields are too long together for one request: ask for fewer.");
+    }
+    ObjectNode request = F.objectNode().put("table", name);
+    names.forEach(request.putArray("fields")::add);
+    String hash = Cursors.hash(request);
+    String token = null;
+    long skip = 0;
+    if (args.path("cursor").isString()) {
+      JsonNode at = Cursors.open(ctx, BigQueryTools.PREVIEW_ROWS, args.get("cursor").asString(), c.cfg().id(), hash);
+      token = at.path("t").isString() ? at.get("t").asString() : null;
+      skip = Math.max(0, at.path("s").asLong(0));
+    }
+    int limit = Math.max(1, Math.min(args.path("limit").asInt(DEFAULT_LIMIT), ctx.limits().maxRows()));
+    JsonNode page;
+    for (int hop = 0; ; hop++) {
+      page = api.get(c, tablePath + "/data" + BigQueryApi.query("maxResults", Long.toString(Math.min(skip + limit,
+          MAX_PREVIEW_PAGE)), "pageToken", token, "selectedFields", fieldsParam, "formatOptions.useInt64Timestamp",
+          "true"), "BigQuery tabledata.list");
+      int n = page.path("rows").size();
+      String following = page.path("pageToken").asString("");
+      if (skip < n || following.isEmpty() || hop >= 2) {
+        break;
+      }
+      // The page holds fewer rows than were shown of it before (the table changed): the rest is on the next one.
+      skip -= n;
+      token = following;
+    }
+    JsonNode rows = page.path("rows");
+    long budget = Math.max(4_096, ctx.limits().maxResponseBytes() * 3 / 4 - 2_048);
+    long used = 0;
+    boolean cut = false;
+    ArrayNode shown = F.arrayNode();
+    int i = (int) Math.min(skip, rows.size());
+    for (; i < rows.size() && shown.size() < limit; i++) {
+      ArrayNode cells = Rows.row(rows.get(i), schema, ctx.limits().maxCellChars());
+      used += cells.toString().length();
+      if (used > budget && !shown.isEmpty()) {
+        cut = true;
+        break;
+      }
+      shown.add(cells);
+    }
+    String following = page.path("pageToken").asString("");
+    String next = null;
+    if (i < rows.size()) {
+      // Rows of this page are left: the same page again, past what was shown.
+      ObjectNode at = F.objectNode().put("s", i);
+      if (token == null) {
+        at.putNull("t");
+      } else {
+        at.put("t", token);
+      }
+      next = Cursors.seal(ctx, BigQueryTools.PREVIEW_ROWS, c.cfg().id(), hash, at);
+    } else if (!following.isEmpty()) {
+      next = Cursors.seal(ctx, BigQueryTools.PREVIEW_ROWS, c.cfg().id(), hash, F.objectNode().put("t", following)
+          .put("s", Math.max(0, skip - rows.size())));
+    }
+    ObjectNode facts = F.objectNode().put("table", name).put("kind", kind(type))
+        .put("totalRows", Rows.count(page.path("totalRows")));
+    ToolResult result = ToolResult.table(new ToolResult.Table(List.copyOf(Rows.columns(schema)), shown, next), facts);
+    return cut ? result.truncated("size_limit") : result;
   }
 
   /**
@@ -1164,6 +1344,8 @@ public final class BigQueryConnector implements Connector {
         + "and pass values as named parameters (@name)");
     out.put("dryRuns", "bigquery_dry_run shows what one statement, a read or a change, would process and read "
         + "without running it: free");
+    out.put("previews", "bigquery_preview_rows reads a table's stored rows through tabledata.list, without a query: "
+        + "free");
     out.put("changes", "One DML or DDL statement per bigquery_execute, after approval");
     if (object != null && !object.isBlank()) {
       out.put("table", "Call bigquery_describe_table with table " + object + ".");

@@ -9,6 +9,9 @@ import com.networknt.schema.SchemaLocation;
 import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 /** Every answer of a read tool the tests see must match the {@code outputSchema} the tool publishes. */
 final class OutputSchemas {
@@ -29,6 +32,39 @@ final class OutputSchemas {
     assertThat(s).as("structuredContent").isNotNull();
     assertThat(schema(tool).validate(s)).as(s.toString()).isEmpty();
     assertThat(r.content()).as("the same answer as text").isNotEmpty();
+    assertThat(r.isError()).isFalse();
+    return r;
+  }
+
+  /**
+   * A table answer: the structured content the core makes of it keeps to the schema. The core (ResultLimiter) keeps
+   * the connector's facts and adds the columns, their types, the rows, their count, whether they were cut and why,
+   * the time, what was masked and the next cursor; this builds the same here.
+   */
+  static ToolResult table(String tool, ToolResult r) {
+    assertThat(r.table()).as("a table").isNotNull();
+    ObjectNode s = JsonNodeFactory.instance.objectNode();
+    if (r.structuredContent() instanceof ObjectNode facts) {
+      s.setAll(facts.deepCopy());
+    }
+    ArrayNode columns = s.putArray("columns");
+    ArrayNode types = s.putArray("types");
+    for (ToolResult.Column c : r.table().columns()) {
+      columns.add(c.name());
+      types.add(c.type() == null ? "" : c.type());
+    }
+    s.set("rows", r.table().rows().deepCopy());
+    s.put("rowCount", r.table().rows().size());
+    s.put("truncated", r.truncated());
+    if (r.truncated()) {
+      s.put("truncatedReason", r.truncatedReason());
+    }
+    s.put("elapsedMs", 12);
+    s.putArray("masked");
+    if (r.table().nextCursor() != null) {
+      s.put("nextCursor", r.table().nextCursor());
+    }
+    assertThat(schema(tool).validate(s)).as(s.toString()).isEmpty();
     assertThat(r.isError()).isFalse();
     return r;
   }
