@@ -7,7 +7,7 @@ import { ActivityApi } from '../../core/api/activity.api';
 import { ApiError } from '../../core/api/api-error';
 import { EndpointsApi } from '../../core/api/endpoints.api';
 import {
-  CopyPreview, DirectoryShare, FirstContact, MailDomains, ManagedShare, NewShare, Org, OrgComputer, OrgHistoryEntry, OrgKey, OrgMember, OrgPerson, OrgPolicy, OrgProposal, OrgProxy, OrgTrustedDomains, PeerPath, ProxyRole, ReceivedShare, Share, ShareInvitation, ShareOffer, ShareRoleRequest,
+  CopyPreview, DirectoryShare, FirstContact, MailDomains, ManagedShare, NewShare, Org, OrgComputer, OrgHistoryEntry, OrgKey, OrgMember, OrgPerson, OrgPolicy, OrgProposal, OrgProxy, OrgSource, OrgTrustedDomains, PeerPath, ProxyRole, ReceivedShare, Share, ShareInvitation, ShareOffer, ShareRoleRequest,
   TeamDevice, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus, ShareToolChange, ShareToolChoice, TransferPlan,
 } from '../../core/api/teams.api';
 import { DesktopBridge, IncomingAnswer, IncomingConnections, TeamAction, TeamActionResult } from '../../core/desktop/desktop-bridge';
@@ -5608,6 +5608,33 @@ describe('organizations as signed histories', () => {
     el.querySelector<HTMLDialogElement>('#tm-recovery')!.close();
     await settle();
     expect(document.activeElement?.id).toBe('enterprise-company-' + ACME);
+  });
+
+  it('names a Microsoft tenant on its company card by the domain its people sign in with, not by its id', async () => {
+    const tenant = '7b430506-1207-46b9-914e-d8f263e7460e';
+    const other = '0d9f2c1e-5a7b-4c3d-9e8f-1a2b3c4d5e6f';
+    const unknown = '5c3b7a9d-0e1f-4a2b-8c6d-7e9f0a1b2c3d';
+    const lee: OrgPerson = { id: member('lee'), name: 'Lee Park', email: 'lee@partner.example', organization: other, provider: 'entra' };
+    const entra = (id: string, over: Partial<OrgSource> = {}): OrgSource => ({ id: `entra:${id}`, provider: 'entra', domain: null, tenant: id, ...over });
+    world.orgs = [
+      org(),
+      // The admin whose own tenant it is: the address the history says added it.
+      org({ id: `og${'contoso'.padEnd(23, 'c')}`, name: 'Contoso', sources: [entra(tenant, { how: 'create', by: 'vd@contoso.onmicrosoft.com', at: '2026-11-20T10:00:00Z' })] }),
+      // Else a member who belongs to it by their certificate.
+      org({ id: PARTNER, name: 'Partner Co', role: 'member', access: 'client', sources: [entra(other)], members: [person(me), person(lee, 'admin')], memberCount: 2 }),
+      org({ id: `og${'fabrikam'.padEnd(23, 'f')}`, name: 'Fabrikam', sources: [entra(unknown)] }),
+    ];
+    const el = await render();
+    fixture.componentRef.setInput('overviewRoute', true);
+    await settle();
+    const lines = Array.from(el.querySelectorAll('[aria-label="Your companies"] .gw-card__description'));
+    expect(lines.map(flat)).toEqual([
+      'acme.example · You’re an admin',
+      'contoso.onmicrosoft.com · You’re an admin',
+      'partner.example · You’re a member',
+      `${unknown} · You’re an admin`,
+    ]);
+    expect(lines.map((l) => l.getAttribute('title'))).toEqual([null, `Microsoft tenant ${tenant}`, `Microsoft tenant ${other}`, null]);
   });
 
   it('deleting is a change to the admins: asked first, then confirmed in the desktop', async () => {
