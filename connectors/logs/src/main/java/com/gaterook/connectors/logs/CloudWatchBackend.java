@@ -777,7 +777,9 @@ final class CloudWatchBackend implements Backend {
     } catch (ApiCallTimeoutException e) {
       throw ConnectorException.timeout("CloudWatch Logs " + operation + " didn't answer in time.");
     } catch (AwsServiceException e) {
-      String code = e.awsErrorDetails() == null ? "" : e.awsErrorDetails().errorCode();
+      // An answer without an error code (a proxy's or an emulator's HTML page) is told by its status alone.
+      String code = e.awsErrorDetails() == null || e.awsErrorDetails().errorCode() == null ? ""
+          : e.awsErrorDetails().errorCode();
       String message = e.awsErrorDetails() == null || e.awsErrorDetails().errorMessage() == null ? e.getMessage()
           : e.awsErrorDetails().errorMessage();
       throw switch (code) {

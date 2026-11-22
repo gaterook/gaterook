@@ -193,6 +193,19 @@ class CloudWatchDiscoveryTest {
   }
 
   @Test
+  void anAnswerWithoutAnErrorCodeIsToldByItsStatus() {
+    // moto 5.2.4 answers GetLogGroupFields, which it doesn't implement, like this: no error type, an HTML page.
+    answers.put("GetLogGroupFields", b -> new MockResponse.Builder().code(500).addHeader("Content-Type", "text/html")
+        .body("<!doctype html><title>500 Internal Server Error</title>").build());
+
+    assertThatThrownBy(() -> run(Configs.cloudWatch(true), "logs_fields", "{\"source\":\"/aws/ecs/api\"}",
+        TestCtx.of().timeout(Duration.ofSeconds(20)))).isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_UNAVAILABLE);
+          assertThat(e.getMessage()).startsWith("CloudWatch Logs GetLogGroupFields failed: ");
+        });
+  }
+
+  @Test
   void theReadOnlyClientAndSessionPolicyAllowGetLogGroupFieldsAndStillRefuseChanges() {
     assertThat(CloudWatchBackend.SESSION_POLICY).contains("logs:GetLogGroupFields").contains("logs:Unmask");
     try (Clients clients = new Clients()) {
