@@ -43,9 +43,10 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Snowflake (docs/snowflake.md): {@code snowflake_list_schemas}, {@code snowflake_describe_table} and
- * {@code snowflake_query} read; {@code snowflake_execute} runs one INSERT, UPDATE, DELETE, MERGE, TRUNCATE or DDL
- * statement that a person approved. Everything goes through Snowflake's SQL API ({@link SnowflakeApi}).
+ * Snowflake (docs/snowflake.md): {@code snowflake_list_databases}, {@code snowflake_list_schemas},
+ * {@code snowflake_describe_table} and {@code snowflake_query} read; {@code snowflake_execute} runs one INSERT, UPDATE,
+ * DELETE, MERGE, TRUNCATE or DDL statement that a person approved. Everything goes through Snowflake's SQL API
+ * ({@link SnowflakeApi}).
  *
  * <p>The route of a call comes from {@link #classify} without I/O ({@link SnowflakeClassifier}). Snowflake has no
  * read-only transaction, so a read is checked again where only Snowflake can tell: before a SELECT runs, Snowflake
@@ -60,6 +61,9 @@ public final class SnowflakeConnector implements Connector {
   static final int DEFAULT_LIST_LIMIT = 500;
   static final int MAX_COLUMNS = 2_000;
   static final int MAX_GRANTS = 5_000;
+  /** The databases and warehouses one listing shows at most, and the rows SHOW returns at most (its own limit). */
+  static final int MAX_DATABASES = 1_000;
+  static final int SHOW_LIMIT = 10_000;
   /** The system roles that can change anything in an account. */
   static final Set<String> ADMIN_ROLES = Set.of("ACCOUNTADMIN", "ORGADMIN", "GLOBALORGADMIN", "SECURITYADMIN",
       "SYSADMIN", "USERADMIN");
@@ -93,7 +97,8 @@ public final class SnowflakeConnector implements Connector {
         .name("Snowflake")
         .icon("database")
         .group("Databases")
-        .description("Read queries, schemas and tables in Snowflake through its SQL API. Changes wait for approval.")
+        .description("Databases, schemas, tables and read queries in Snowflake through its SQL API. Changes wait for "
+            + "approval.")
         .configSchema(schemas.load("config"))
         .tools(SnowflakeTools.definitions(schemas))
         .access(new ConnectorManifest.RequiredAccess(List.of("*.snowflakecomputing.com"), List.of(), List.of()))
@@ -117,6 +122,8 @@ public final class SnowflakeConnector implements Connector {
     }
     String env = policy.env() == null ? "this environment" : policy.env().id();
     return switch (call.tool()) {
+      // The connector writes the SHOW statements itself; a table list narrows the answer, not the call.
+      case SnowflakeTools.LIST_DATABASES -> Classification.read();
       case SnowflakeTools.LIST_SCHEMAS -> refusal(policy, listing(call.arguments(), s, env));
       case SnowflakeTools.DESCRIBE_TABLE -> refusal(policy, described(call.string("table"), s, env));
       case SnowflakeTools.QUERY -> refusal(policy, SnowflakeClassifier.query(SnowflakeClassifier.analyze(
@@ -211,7 +218,8 @@ public final class SnowflakeConnector implements Connector {
     return ActionPreview.of(ActionPreview.Kind.JSON, "json", args.toString(), target,
             shorten(call.tool() + " on " + cfg.name()))
         .withFields(context(s))
-        .withImpact(List.of(new Field("Reads", "INFORMATION_SCHEMA of the database, no change")))
+        .withImpact(List.of(new Field("Reads", SnowflakeTools.LIST_DATABASES.equals(call.tool())
+            ? "SHOW DATABASES and SHOW WAREHOUSES, no change" : "INFORMATION_SCHEMA of the database, no change")))
         .withFacets(Map.of("tool", call.tool()))
         .withPayload(F.objectNode().set("arguments", args).set("context", contextNode(s)));
   }
@@ -298,6 +306,7 @@ public final class SnowflakeConnector implements Connector {
       throws ConnectorException {
     SnowflakeSettings s = SnowflakeSettings.of(cfg);
     return switch (call.tool()) {
+      case SnowflakeTools.LIST_DATABASES -> listDatabases(cfg, s, secrets, ctx, arguments(call, ctx, s));
       case SnowflakeTools.LIST_SCHEMAS -> listSchemas(cfg, s, secrets, ctx, arguments(call, ctx, s));
       case SnowflakeTools.DESCRIBE_TABLE -> describeTable(cfg, s, secrets, ctx, arguments(call, ctx, s));
       case SnowflakeTools.QUERY -> query(cfg, s, secrets, ctx, call);
@@ -482,6 +491,156 @@ public final class SnowflakeConnector implements Connector {
       }
       data = api.partition(c, a.handle(), partition);
     }
+  }
+
+  /**
+   * {@code snowflake_list_databases}: {@code SHOW DATABASES}, and with {@code warehouses} {@code SHOW WAREHOUSES}, which
+   * the connector writes itself and runs in the connection's session; SHOW needs no running warehouse. With a table
+   * list, only the databases its entries name are shown: Snowflake lists every database the role sees, up to SHOW's
+   * 10,000, and the list decides about each. Warehouses hold no data, so the list doesn't narrow them, and of their
+   * columns only state, size, clusters, load and suspension are shown (an interactive warehouse's tables aren't).
+   */
+  private ToolResult listDatabases(ConnectionConfig cfg, SnowflakeSettings s, SecretResolver secrets, ExecContext ctx,
+      JsonNode args) throws ConnectorException {
+    int limit = Math.max(1, Math.min(MAX_DATABASES, ctx.limits().maxRows()));
+    int cell = ctx.limits().maxCellChars();
+    SnowflakeApi.Call c = call(cfg, s, secrets, ctx, SnowflakeTools.LIST_DATABASES);
+    int asked = s.tables().restricted() ? SHOW_LIMIT : limit + 1;
+    Answer a = api.run(c, SnowflakeApi.Statement.read("SHOW DATABASES LIMIT " + asked, asked));
+    Show show = Show.of(a, "SHOW DATABASES");
+    ArrayNode databases = F.arrayNode();
+    List<String> names = new ArrayList<>();
+    List<JsonNode> found = rows(c, a, asked);
+    boolean truncated = s.tables().restricted() && found.size() >= SHOW_LIMIT;
+    for (JsonNode r : found) {
+      String name = show.text(r, "name", cell);
+      if (name == null || !s.tables().mayAllowDatabase(name)) {
+        continue;
+      }
+      if (databases.size() >= limit) {
+        truncated = true;
+        break;
+      }
+      String kind = Objects.requireNonNullElse(show.text(r, "kind", cell), "STANDARD");
+      ObjectNode d = databases.addObject().put("name", name).put("kind", kind);
+      putOrNull(d, "owner", show.text(r, "owner", cell));
+      putOrNull(d, "comment", show.text(r, "comment", cell));
+      putOrNull(d, "createdOn", show.time(r, "created_on", cell));
+      putInteger(d, "retentionDays", show.text(r, "retention_time", cell));
+      String origin = show.text(r, "origin", cell);
+      putOrNull(d, "origin", origin);
+      d.put("current", yes(show.text(r, "is_current", cell))).put("default", yes(show.text(r, "is_default", cell)));
+      List<String> facts = new ArrayList<>();
+      if (!kind.equals("STANDARD")) {
+        facts.add(kind.toLowerCase(Locale.ROOT) + (origin == null ? "" : " from " + origin));
+      }
+      if (d.path("current").asBoolean()) {
+        facts.add("current");
+      }
+      names.add(ObjectName.quoteIfNeeded(name) + (facts.isEmpty() ? "" : " (" + String.join(", ", facts) + ")"));
+    }
+    ObjectNode out = F.objectNode();
+    out.set("databases", databases);
+    StringBuilder text = new StringBuilder(names.isEmpty() ? (s.tables().restricted()
+        ? "The role sees no database that the connection's table list names." : "The role sees no database.")
+        : "Databases: " + String.join(", ", names));
+    if (args.path("warehouses").asBoolean(false)) {
+      Answer w = api.run(c, SnowflakeApi.Statement.read("SHOW WAREHOUSES", limit + 1));
+      Show wshow = Show.of(w, "SHOW WAREHOUSES");
+      ArrayNode warehouses = out.putArray("warehouses");
+      List<String> seen = new ArrayList<>();
+      for (JsonNode r : rows(c, w, limit + 1)) {
+        String name = wshow.text(r, "name", cell);
+        if (name == null) {
+          continue;
+        }
+        if (warehouses.size() >= limit) {
+          truncated = true;
+          break;
+        }
+        String state = Objects.requireNonNullElse(wshow.text(r, "state", cell), "UNKNOWN");
+        ObjectNode o = warehouses.addObject().put("name", name).put("state", state);
+        putOrNull(o, "type", wshow.text(r, "type", cell));
+        String size = wshow.text(r, "size", cell);
+        putOrNull(o, "size", size);
+        putInteger(o, "minClusters", wshow.text(r, "min_cluster_count", cell));
+        putInteger(o, "maxClusters", wshow.text(r, "max_cluster_count", cell));
+        putInteger(o, "startedClusters", wshow.text(r, "started_clusters", cell));
+        putInteger(o, "running", wshow.text(r, "running", cell));
+        putInteger(o, "queued", wshow.text(r, "queued", cell));
+        putInteger(o, "autoSuspendSeconds", wshow.text(r, "auto_suspend", cell));
+        String resume = wshow.text(r, "auto_resume", cell);
+        if (resume == null) {
+          o.putNull("autoResume");
+        } else {
+          o.put("autoResume", yes(resume));
+        }
+        putOrNull(o, "owner", wshow.text(r, "owner", cell));
+        putOrNull(o, "comment", wshow.text(r, "comment", cell));
+        o.put("current", yes(wshow.text(r, "is_current", cell))).put("default", yes(wshow.text(r, "is_default", cell)));
+        seen.add(ObjectName.quoteIfNeeded(name) + " (" + (size == null ? "" : size + ", ")
+            + state.toLowerCase(Locale.ROOT) + (o.path("current").asBoolean() ? ", current" : "") + ")");
+      }
+      text.append('\n').append(seen.isEmpty() ? "The role may use no warehouse." : "Warehouses: "
+          + String.join(", ", seen));
+    }
+    out.put("truncated", truncated);
+    if (truncated) {
+      text.append("\nThere are more: at most ").append(limit).append(" of each are listed here.");
+    }
+    return ToolResult.json(out, text.toString());
+  }
+
+  /** The columns of a SHOW statement's answer, by their lower-case names. */
+  private record Show(Map<String, Integer> at, List<Values.Column> columns) {
+
+    static Show of(Answer a, String what) throws ConnectorException {
+      Map<String, Integer> at = new LinkedHashMap<>();
+      JsonNode rowType = a.rowType();
+      for (int i = 0; i < rowType.size(); i++) {
+        at.putIfAbsent(rowType.get(i).path("name").asString("").toLowerCase(Locale.ROOT), i);
+      }
+      if (!at.containsKey("name")) {
+        throw ConnectorException.resourceError(what + " came back in a form GateRook doesn't read.", null);
+      }
+      return new Show(at, Values.columns(rowType));
+    }
+
+    /** A column's text, cut to the cell size; {@code null} when it is missing, null or blank. */
+    String text(JsonNode row, String column, int cell) {
+      Integer i = at.get(column);
+      JsonNode v = i == null ? null : row.path(i);
+      return v == null || !v.isString() || v.asString().isBlank() ? null : Values.text(v.asString(), cell).asString();
+    }
+
+    /** A time column as ISO-8601, typed by the answer's row type. */
+    String time(JsonNode row, String column, int cell) {
+      Integer i = at.get(column);
+      if (i == null || !row.path(i).isString()) {
+        return null;
+      }
+      JsonNode v = Values.cell(row.get(i), columns.get(i), cell);
+      return v.isString() ? v.asString() : null;
+    }
+  }
+
+  /** SHOW's flags: {@code Y} or {@code true}. */
+  private static boolean yes(String flag) {
+    return flag != null && (flag.equalsIgnoreCase("Y") || flag.equalsIgnoreCase("YES")
+        || flag.equalsIgnoreCase("true"));
+  }
+
+  /** A whole number SHOW wrote as text, or null. */
+  private static void putInteger(ObjectNode o, String key, String text) {
+    try {
+      if (text != null) {
+        o.put(key, new java.math.BigDecimal(text.strip()).longValueExact());
+        return;
+      }
+    } catch (NumberFormatException | ArithmeticException e) {
+      // Not a whole number GateRook can show exactly.
+    }
+    o.putNull(key);
   }
 
   private ToolResult listSchemas(ConnectionConfig cfg, SnowflakeSettings s, SecretResolver secrets, ExecContext ctx,
@@ -1072,6 +1231,9 @@ public final class SnowflakeConnector implements Connector {
       out.put("tables", "Every table the role may read");
     }
     out.put("names", "Unquoted names are upper case in Snowflake; write \"Mixed\" in double quotes to keep case");
+    out.put("databases", "snowflake_list_databases lists the databases the role sees" + (s.tables().restricted()
+        ? " that the table list names" : "") + ", and with warehouses the warehouses it may use; SHOW needs no running "
+        + "warehouse");
     out.put("reads", "One SELECT, WITH … SELECT, SHOW or DESCRIBE per snowflake_query; Snowflake plans a SELECT "
         + "first, and one whose plan changes data is refused");
     out.put("changes", "One INSERT, UPDATE, DELETE, MERGE, TRUNCATE or DDL statement per snowflake_execute, after "

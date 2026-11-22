@@ -113,25 +113,30 @@ class SnowflakeConnectorTest {
   // ── Manifest ────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
-  void publishesFourToolsWithChangesWaitingForApproval() {
+  void publishesReadsAndOneChangeWaitingForApproval() {
     assertThat(snowflake.manifest().id()).isEqualTo("snowflake");
     assertThat(snowflake.manifest().name()).isEqualTo("Snowflake");
     assertThat(snowflake.manifest().icon()).isEqualTo("database");
     assertThat(snowflake.manifest().group()).isEqualTo("Databases");
     assertThat(snowflake.manifest().description()).endsWith(".");
     assertThat(snowflake.manifest().configSchema().at("/x-card/description").asString())
-        .isEqualTo("Read queries, schemas and tables. Changes wait for approval.");
+        .isEqualTo("Databases, schemas, tables and read queries. Changes wait for approval.");
     assertThat(snowflake.manifest().tools()).extracting(ToolDefinition::name).containsExactly(
-        "snowflake_list_schemas", "snowflake_describe_table", "snowflake_query", "snowflake_execute");
+        "snowflake_list_databases", "snowflake_list_schemas", "snowflake_describe_table", "snowflake_query",
+        "snowflake_execute");
     for (ToolDefinition t : snowflake.manifest().tools()) {
+      assertThat(t.name()).matches("^[a-z][a-z0-9_]{0,63}$").startsWith("snowflake_");
+      assertThat(t.inputSchema().path("type").asString()).as(t.name()).isEqualTo("object");
       assertThat(t.inputSchema().path("additionalProperties").asBoolean(true)).as(t.name()).isFalse();
       assertThat(t.inputSchema().at("/properties/connection")).as(t.name())
           .isEqualTo(JsonNodeFactory.instance.objectNode().put("type", "string"));
+      assertThat(t.inputSchema().has("oneOf") || t.inputSchema().has("anyOf")).as(t.name()).isFalse();
       assertThat(t.title()).isNotEqualTo(t.name());
     }
-    List<ToolDefinition> reads = snowflake.manifest().tools().subList(0, 3);
+    List<ToolDefinition> reads = snowflake.manifest().tools().subList(0, snowflake.manifest().tools().size() - 1);
     assertThat(reads).allSatisfy(t -> {
       assertThat(t.nature()).isEqualTo(ToolDefinition.Nature.READ);
+      assertThat(t.annotations()).isEqualTo(ToolDefinition.Annotations.read());
       assertThat(t.defaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
       assertThat(t.prodDefaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
       assertThat(t.outputSchema()).isNotNull();
@@ -362,6 +367,141 @@ class SnowflakeConnectorTest {
     assertThat(fake.statementsSent().getLast().path("parameters").path("ROWS_PER_RESULTSET").asString())
         .isEqualTo("101");
     assertThat(r.table().rows()).hasSize(3);
+  }
+
+  // ── Databases and warehouses ────────────────────────────────────────────────────────────────────────────────
+
+  /** SHOW DATABASES' columns as Snowflake documents them. */
+  private static final List<Col> DATABASE_COLUMNS = List.of(Col.of("created_on", "TIMESTAMP_LTZ"),
+      Col.of("name", "TEXT"), Col.of("is_default", "TEXT"), Col.of("is_current", "TEXT"), Col.of("origin", "TEXT"),
+      Col.of("owner", "TEXT"), Col.of("comment", "TEXT"), Col.of("options", "TEXT"), Col.of("retention_time", "TEXT"),
+      Col.of("kind", "TEXT"), Col.of("owner_role_type", "TEXT"));
+
+  private static List<String> database(String name, String current, String origin, String kind, String comment) {
+    return Arrays.asList("1616173619.000000000", name, "N", current, origin, "SYSADMIN", comment, "", "1", kind,
+        "ROLE");
+  }
+
+  private void databases(List<List<String>> rows) {
+    fake.on("SHOW DATABASES", b -> FakeSnowflake.result(DATABASE_COLUMNS, rows));
+  }
+
+  @Test
+  void listsTheDatabasesTheRoleSeesWithShowAlone() throws Exception {
+    databases(List.of(database("ANALYTICS", "Y", "", "STANDARD", "Curated"),
+        database("RAW", "N", "", "STANDARD", null),
+        database("SHARED_SALES", "N", "PARTNER.ACCT.SALES_SHARE", "IMPORTED DATABASE", null)));
+    ToolCall c = call("snowflake_list_databases", "{}");
+    assertThat(snowflake.classify(c, config(), policy(Env.DEV)).kind()).isEqualTo(Classification.Kind.READ);
+    TestCtx ctx = TestCtx.of();
+    ToolResult r = OutputSchemas.listDatabases(snowflake.execute(c, config(), secrets, ctx));
+
+    JsonNode sent = fake.statementsSent().getFirst();
+    assertThat(fake.sqlSent()).containsExactly("SHOW DATABASES LIMIT 1001");
+    assertThat(sent.at("/parameters/ROWS_PER_RESULTSET").asString()).isEqualTo("1001");
+    assertThat(sent.at("/parameters/MULTI_STATEMENT_COUNT").asString()).isEqualTo("1");
+    assertThat(JSON.readTree(sent.at("/parameters/QUERY_TAG").asString()).path("tool").asString())
+        .isEqualTo("snowflake_list_databases");
+    assertThat(sent.path("role").asString()).isEqualTo("ANALYST_RO");
+
+    JsonNode out = r.structuredContent();
+    assertThat(out.path("databases")).extracting(d -> d.path("name").asString()).containsExactly("ANALYTICS", "RAW",
+        "SHARED_SALES");
+    JsonNode analytics = out.path("databases").get(0);
+    assertThat(analytics.path("current").asBoolean()).isTrue();
+    assertThat(analytics.path("default").asBoolean()).isFalse();
+    assertThat(analytics.path("kind").asString()).isEqualTo("STANDARD");
+    assertThat(analytics.path("owner").asString()).isEqualTo("SYSADMIN");
+    assertThat(analytics.path("comment").asString()).isEqualTo("Curated");
+    assertThat(analytics.path("retentionDays").asLong()).isEqualTo(1);
+    assertThat(analytics.path("createdOn").asString()).isEqualTo("2021-03-19T17:06:59Z");
+    assertThat(analytics.path("origin").isNull()).isTrue();
+    assertThat(out.path("databases").get(2).path("origin").asString()).isEqualTo("PARTNER.ACCT.SALES_SHARE");
+    assertThat(out.has("warehouses")).isFalse();
+    assertThat(out.path("truncated").asBoolean()).isFalse();
+    assertThat(r.content().getFirst().text()).isEqualTo("Databases: ANALYTICS (current), RAW, SHARED_SALES (imported "
+        + "database from PARTNER.ACCT.SALES_SHARE)");
+  }
+
+  @Test
+  void warehousesComeWithTheirStateAndSizeAndNothingMore() throws Exception {
+    databases(List.of(database("ANALYTICS", "Y", "", "STANDARD", null)));
+    // SHOW WAREHOUSES' columns as Snowflake documents them, the tables of an interactive warehouse among them.
+    List<Col> columns = List.of(Col.of("name", "TEXT"), Col.of("state", "TEXT"), Col.of("type", "TEXT"),
+        Col.of("size", "TEXT"), Col.of("min_cluster_count", "FIXED"), Col.of("max_cluster_count", "FIXED"),
+        Col.of("started_clusters", "FIXED"), Col.of("running", "FIXED"), Col.of("queued", "FIXED"),
+        Col.of("is_default", "TEXT"), Col.of("is_current", "TEXT"), Col.of("auto_suspend", "FIXED"),
+        Col.of("auto_resume", "TEXT"), Col.of("available", "TEXT"), Col.of("created_on", "TIMESTAMP_LTZ"),
+        Col.of("owner", "TEXT"), Col.of("comment", "TEXT"), Col.of("resource_monitor", "TEXT"),
+        Col.of("tables", "TEXT"));
+    fake.on("SHOW WAREHOUSES", b -> FakeSnowflake.result(columns, List.of(
+        Arrays.asList("COMPUTE_WH", "SUSPENDED", "STANDARD", "X-Small", "1", "1", "0", "0", "0", "Y", "Y", "600",
+            "true", "100", "1616173619.000000000", "SYSADMIN", null, "null", null),
+        Arrays.asList("FAST_WH", "STARTED", "INTERACTIVE", "Large", "1", "3", "2", "4", "1", "N", "N", null,
+            "false", "100", "1616173619.000000000", "SYSADMIN", "Dashboards", "MONTHLY",
+            "HR.PEOPLE.SALARIES,ANALYTICS.PUBLIC.ORDERS"))));
+    ToolResult r = OutputSchemas.listDatabases(snowflake.execute(call("snowflake_list_databases",
+        "{\"warehouses\": true}"), config("ANALYTICS.PUBLIC.*"), secrets, TestCtx.of()));
+    assertThat(fake.sqlSent()).containsExactly("SHOW DATABASES LIMIT 10000", "SHOW WAREHOUSES");
+    JsonNode warehouses = r.structuredContent().path("warehouses");
+    assertThat(warehouses).extracting(w -> w.path("name").asString()).containsExactly("COMPUTE_WH", "FAST_WH");
+    JsonNode compute = warehouses.get(0);
+    assertThat(compute.path("state").asString()).isEqualTo("SUSPENDED");
+    assertThat(compute.path("size").asString()).isEqualTo("X-Small");
+    assertThat(compute.path("autoSuspendSeconds").asLong()).isEqualTo(600);
+    assertThat(compute.path("autoResume").asBoolean()).isTrue();
+    assertThat(compute.path("current").asBoolean()).isTrue();
+    JsonNode fast = warehouses.get(1);
+    assertThat(fast.path("maxClusters").asLong()).isEqualTo(3);
+    assertThat(fast.path("running").asLong()).isEqualTo(4);
+    assertThat(fast.path("autoSuspendSeconds").isNull()).isTrue();
+    assertThat(fast.path("autoResume").asBoolean()).isFalse();
+    // An interactive warehouse's tables would name tables off the list: never shown.
+    assertThat(r.structuredContent().toString()).doesNotContain("SALARIES", "HR.");
+    assertThat(r.content().getFirst().text()).endsWith("Warehouses: COMPUTE_WH (X-Small, suspended, current), "
+        + "FAST_WH (Large, started)").doesNotContain("SALARIES");
+  }
+
+  @Test
+  void aTableListShowsOnlyTheDatabasesItNames() throws Exception {
+    databases(List.of(database("ANALYTICS", "Y", "", "STANDARD", null), database("HR", "N", "", "STANDARD", "Pay"),
+        database("RAW", "N", "", "STANDARD", null), database("RAW_ARCHIVE", "N", "", "STANDARD", null)));
+    ToolResult r = OutputSchemas.listDatabases(snowflake.execute(call("snowflake_list_databases", "{}"),
+        config("analytics.public.*", "RAW.*.EVENTS"), secrets, TestCtx.of()));
+    // Every database the role sees is asked for, and the list decides about each.
+    assertThat(fake.sqlSent()).containsExactly("SHOW DATABASES LIMIT 10000");
+    assertThat(r.structuredContent().path("databases")).extracting(d -> d.path("name").asString())
+        .containsExactly("ANALYTICS", "RAW");
+    assertThat(r.structuredContent().toString()).doesNotContain("HR", "Pay", "RAW_ARCHIVE");
+    assertThat(r.content().getFirst().text()).doesNotContain("HR", "RAW_ARCHIVE");
+
+    databases(List.of(database("HR", "N", "", "STANDARD", null)));
+    ToolResult none = OutputSchemas.listDatabases(snowflake.execute(call("snowflake_list_databases", "{}"),
+        config("ANALYTICS.PUBLIC.*"), secrets, TestCtx.of()));
+    assertThat(none.structuredContent().path("databases")).isEmpty();
+    assertThat(none.content().getFirst().text()).isEqualTo("The role sees no database that the connection's table "
+        + "list names.");
+  }
+
+  @Test
+  void theRowLimitCapsTheDatabasesListed() throws Exception {
+    List<List<String>> many = new ArrayList<>();
+    for (int i = 0; i < 101; i++) {
+      many.add(database("DB_" + i, "N", "", "STANDARD", null));
+    }
+    databases(many);
+    ToolResult r = OutputSchemas.listDatabases(snowflake.execute(call("snowflake_list_databases", "{}"),
+        config(Env.PROD, settings()), secrets, TestCtx.of().env(Env.PROD)));
+    assertThat(fake.sqlSent()).containsExactly("SHOW DATABASES LIMIT 101");
+    assertThat(r.structuredContent().path("databases")).hasSize(100);
+    assertThat(r.structuredContent().path("truncated").asBoolean()).isTrue();
+    assertThat(r.content().getFirst().text()).endsWith("There are more: at most 100 of each are listed here.");
+
+    fake.on("SHOW DATABASES", b -> FakeSnowflake.result(List.of(Col.of("database", "TEXT")), List.of(List.of("X"))));
+    ConnectorException odd = thrown(() -> snowflake.execute(call("snowflake_list_databases", "{}"), config(), secrets,
+        TestCtx.of()));
+    assertThat(odd.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_ERROR);
+    assertThat(odd.getMessage()).contains("SHOW DATABASES came back in a form GateRook doesn't read");
   }
 
   // ── Table list ──────────────────────────────────────────────────────────────────────────────────────────────

@@ -17,6 +17,7 @@ final class OutputSchemas {
   private static final SchemaResources SCHEMAS = SchemaResources.of(SnowflakeConnector.class, "snowflake");
   private static final Schema LIST = schema("snowflake_list_schemas.output");
   private static final Schema DESCRIBE = schema("snowflake_describe_table.output");
+  private static final Schema DATABASES = schema("snowflake_list_databases.output");
 
   private OutputSchemas() {}
 
@@ -30,6 +31,10 @@ final class OutputSchemas {
 
   static ToolResult describeTable(ToolResult r) {
     return valid(DESCRIBE, r);
+  }
+
+  static ToolResult listDatabases(ToolResult r) {
+    return valid(DATABASES, r);
   }
 
   private static ToolResult valid(Schema schema, ToolResult r) {

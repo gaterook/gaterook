@@ -25,12 +25,15 @@ Nothing in a Snowflake session stops a role from writing. Give the user only rol
 
 ## Bound reads and review exact changes
 
-| Tool | What it does | Default mode |
-| --- | --- | --- |
-| `snowflake_list_schemas` | Schemas and tables of one database from its INFORMATION_SCHEMA, with row counts and sizes | Read only |
-| `snowflake_describe_table` | Columns, types, nullability, defaults and comments of one table or view | Read only |
-| `snowflake_query` | One `SELECT`, `WITH … SELECT`, `SHOW` or `DESCRIBE` | Read only |
-| `snowflake_execute` | One `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE` or DDL statement | Approval |
+| Tool | What it does | Cost | Default mode |
+| --- | --- | --- | --- |
+| `snowflake_list_databases` | Databases the role sees, with their kind, owner and retention, and optionally the warehouses it may use with their state and size | No warehouse: `SHOW` runs in cloud services | Read only |
+| `snowflake_list_schemas` | Schemas and tables of one database from its INFORMATION_SCHEMA, with row counts and sizes | Warehouse time of two small queries | Read only |
+| `snowflake_describe_table` | Columns, types, nullability, defaults and comments of one table or view | Warehouse time of two small queries | Read only |
+| `snowflake_query` | One `SELECT`, `WITH … SELECT`, `SHOW` or `DESCRIBE` | Warehouse time of the query, after its plan is compiled | Read only |
+| `snowflake_execute` | One `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE` or DDL statement | Warehouse time of the statement | Approval |
+
+`snowflake_list_databases` runs `SHOW DATABASES`, and with `warehouses` `SHOW WAREHOUSES`, statements GateRook writes itself, in the connection's session: Snowflake lists what the session's role may see, and `SHOW` needs no running warehouse. A database comes with its kind (`STANDARD`, `IMPORTED DATABASE` with the share it comes from, `APPLICATION`, …), owner, comment, creation time and Time Travel retention, and whether the connection's statements run in it; a warehouse with its state, type, size, clusters, running and queued statements, auto-suspend and auto-resume. With a table list, only the databases its entries name are shown: GateRook asks for every database the role sees, up to `SHOW`'s 10,000, and checks each against the list. Warehouses hold no data, so the list doesn't narrow them; only the columns above are shown, never the tables of an interactive warehouse. At most the endpoint's row limit, and 1,000, of each are listed.
 
 The listing and the description run GateRook's own statements over INFORMATION_SCHEMA, with the names and patterns as bound values, and with a table list show only listed tables.
 
@@ -44,6 +47,6 @@ Answers are typed by the statement's result metadata: `FIXED` integers within ±
 
 ## Verification limits
 
-No Snowflake account was used to build or test this connector, and Snowflake has no emulator. The tests run against a fake of the SQL API that verifies each JWT's signature and claims, and check the requests, the plan check, partitions, typed values, table lists, approvals and error mapping. How Snowflake itself behaves is not verified: the operation names of its plans for every kind of query, its partition sizes, `ROWS_PER_RESULTSET`, its error codes, and whether `SELECT 1` and the context functions of Test connection run without a warehouse. JVM checks do not establish native-image or installer compatibility.
+No Snowflake account was used to build or test this connector, and Snowflake has no emulator. The tests run against a fake of the SQL API that verifies each JWT's signature and claims, and check the requests, the plan check, partitions, typed values, table lists, approvals and error mapping. How Snowflake itself behaves is not verified: the operation names of its plans for every kind of query, its partition sizes, `ROWS_PER_RESULTSET`, its error codes, the types `SHOW DATABASES` and `SHOW WAREHOUSES` give their columns (the fake answers with the columns Snowflake documents), and whether `SELECT 1` and the context functions of Test connection run without a warehouse. JVM checks do not establish native-image or installer compatibility.
 
-Snowflake documents the [SQL API](https://docs.snowflake.com/en/developer-guide/sql-api/reference), [authentication for it](https://docs.snowflake.com/en/developer-guide/sql-api/authenticating), [programmatic access tokens](https://docs.snowflake.com/en/user-guide/programmatic-access-tokens), [EXPLAIN](https://docs.snowflake.com/en/sql-reference/sql/explain) and [secondary roles](https://docs.snowflake.com/en/sql-reference/sql/use-secondary-roles).
+Snowflake documents the [SQL API](https://docs.snowflake.com/en/developer-guide/sql-api/reference), [authentication for it](https://docs.snowflake.com/en/developer-guide/sql-api/authenticating), [programmatic access tokens](https://docs.snowflake.com/en/user-guide/programmatic-access-tokens), [EXPLAIN](https://docs.snowflake.com/en/sql-reference/sql/explain), [SHOW DATABASES](https://docs.snowflake.com/en/sql-reference/sql/show-databases), [SHOW WAREHOUSES](https://docs.snowflake.com/en/sql-reference/sql/show-warehouses) and [secondary roles](https://docs.snowflake.com/en/sql-reference/sql/use-secondary-roles).
