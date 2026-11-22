@@ -31,11 +31,15 @@ final class MongoTools {
   static final String DELETE_MANY = "mongo_delete_many";
   static final String CREATE_INDEX = "mongo_create_index";
   static final String DROP_INDEX = "mongo_drop_index";
+  static final String CREATE_COLLECTION = "mongo_create_collection";
+  static final String RENAME_COLLECTION = "mongo_rename_collection";
+  static final String COLLECTION_STATS = "mongo_collection_stats";
+  static final String DATABASE_STATS = "mongo_database_stats";
   static final String DROP_COLLECTION = "mongo_drop_collection";
 
   /** The tools that change documents, indexes or collections. */
   static final Set<String> CHANGES = Set.of(INSERT, UPDATE, UPDATE_MANY, DELETE, DELETE_MANY, CREATE_INDEX,
-      DROP_INDEX, DROP_COLLECTION);
+      DROP_INDEX, DROP_COLLECTION, CREATE_COLLECTION, RENAME_COLLECTION);
 
   private MongoTools() {}
 
@@ -72,6 +76,14 @@ final class MongoTools {
             + "large collection takes time and server resources.", true),
         change(schemas, DROP_INDEX, "mongo_drop_index.input", "Drop an index", "Drop one index of a collection by "
             + "its name; the _id index can't be dropped. Requires approval by default.", true),
+        read(schemas, COLLECTION_STATS, "Inspect collection storage", "Document count, storage bytes and index bytes "
+            + "for one permitted collection."),
+        read(schemas, DATABASE_STATS, "Inspect database storage", "Sum document counts and storage and index bytes "
+            + "over visible permitted collections in this database, within the call's deadline and limits."),
+        change(schemas, CREATE_COLLECTION, CREATE_COLLECTION + ".input", "Create a collection",
+            "Create a normal collection with an optional JSON Schema validator, or a time-series collection. Requires approval by default.", false),
+        change(schemas, RENAME_COLLECTION, RENAME_COLLECTION + ".input", "Rename a collection",
+            "Rename the exact reviewed collection within its database. The destination must be allowed and unused. Requires approval by default.", true),
         change(schemas, DROP_COLLECTION, "mongo_drop_collection.input", "Drop a collection", "Drop a collection "
             + "with all its documents and indexes; system collections are refused. Requires approval by default.",
             true));

@@ -158,8 +158,8 @@ final class InfluxHttp implements AutoCloseable {
     try {
       HttpResponse<InputStream> response = client(c).send(request, HttpResponse.BodyHandlers.ofInputStream());
       try (InputStream in = response.body()) {
-        long cap = response.statusCode() / 100 == 2 ? limit : MAX_ERROR_BODY;
-        return new Response(response.statusCode(), response.headers(), read(in, cap, r.what()));
+        boolean error = response.statusCode() / 100 != 2;
+        return new Response(response.statusCode(), response.headers(), read(in, error ? MAX_ERROR_BODY : limit, r, error));
       }
     } catch (IOException e) {
       throw failure(e, request.uri(), r);
@@ -179,6 +179,9 @@ final class InfluxHttp implements AutoCloseable {
 
   /** A call cancelled while its request was out: for a write, whether it ran is not known. */
   private static ConnectorException cancelled(Request r) {
+    if (r.change() && !r.what().equals("InfluxDB write")) {
+      return ConnectorException.outcomeUnknown("InfluxDB did not confirm the change before cancellation. Inspect the target before retrying.", null);
+    }
     return r.change() ? ConnectorException.outcomeUnknown("The write was cancelled after it was sent, so whether the "
         + "points were written is not known. Read them back before writing again.", null)
         : ConnectorException.timeout(r.what() + " was cancelled.");
@@ -195,7 +198,7 @@ final class InfluxHttp implements AutoCloseable {
       InputStream body = response.body();
       try (InputStream in = body) {
         if (response.statusCode() / 100 != 2) {
-          throw Errors.of(response.statusCode(), read(in, MAX_ERROR_BODY, r.what()), r, c);
+          throw Errors.of(response.statusCode(), read(in, MAX_ERROR_BODY, r, true), r, c);
         }
         // A cancelled call ends its request: a read blocked on a stalled server returns.
         c.ctx().onCancel(() -> closeQuietly(body));
@@ -294,6 +297,9 @@ final class InfluxHttp implements AutoCloseable {
           + "server's certificate comes from a private CA, paste the CA certificate under Advanced.", e);
     }
     if (r.change()) {
+      if (!r.what().equals("InfluxDB write")) {
+        return ConnectorException.outcomeUnknown("The connection to InfluxDB failed during the change. Inspect the target before retrying.", e);
+      }
       return ConnectorException.outcomeUnknown("The connection to InfluxDB failed during the write (" + reason(e)
           + "), so whether the points were written is not known. Read them back before writing again.", e);
     }
@@ -315,7 +321,7 @@ final class InfluxHttp implements AutoCloseable {
   }
 
   /** At most {@code cap} bytes of {@code in}; more is an error, as the answer would be cut where nobody can tell. */
-  static byte[] read(InputStream in, long cap, String what) throws IOException, ConnectorException {
+  private static byte[] read(InputStream in, long cap, Request request, boolean error) throws IOException, ConnectorException {
     ByteArrayOutputStream out = new ByteArrayOutputStream(8192);
     byte[] buf = new byte[16384];
     long total = 0;
@@ -323,10 +329,13 @@ final class InfluxHttp implements AutoCloseable {
     while ((n = in.read(buf)) > 0) {
       total += n;
       if (total > cap) {
-        if (cap == MAX_ERROR_BODY) {
+        if (error) {
           break;
         }
-        throw ConnectorException.resourceError(what + " answered with more than " + (cap >> 20) + " MiB.", null);
+        if (request.change()) {
+          throw ConnectorException.outcomeUnknown("The change returned an oversized acknowledgment. Inspect the target before retrying.", null);
+        }
+        throw ConnectorException.resourceError(request.what() + " exceeded the response limit of " + cap + " bytes.", null);
       }
       out.write(buf, 0, n);
     }

@@ -39,6 +39,7 @@ record RedisWrite(Cmd command, RedisRequest.Key key, List<byte[]> arguments, int
   private static final Set<String> COMMON = Set.of("connection", "tool", "database", "encoding", "note");
   /** The arguments of each tool besides {@link #COMMON}. */
   private static final Map<String, Set<String>> ARGUMENTS = Map.ofEntries(
+      Map.entry("redis_rename", Set.of("key", "destination")),
       Map.entry("redis_set", Set.of("key", "value", "valueEncoding", "condition", "ttlMs", "keepTtl")),
       Map.entry("redis_hset", Set.of("key", "fields")),
       Map.entry("redis_zadd", Set.of("key", "members")),
@@ -88,6 +89,17 @@ record RedisWrite(Cmd command, RedisRequest.Key key, List<byte[]> arguments, int
     Cmd command;
     int items = 1;
     switch (tool) {
+      case "redis_rename" -> {
+        String destination = string(a.path("destination"), "destination");
+        if (destination.isEmpty() || destination.length() > RedisRequest.MAX_NAME) {
+          throw bad("destination is 1 to 1,024 characters.");
+        }
+        Key target = RedisRequest.name(destination, "destination", key.base64(), cfg, s, "rename to");
+        if (java.util.Arrays.equals(target.bytes(), key.bytes())) throw bad("Choose a different destination key.");
+        command = Cmd.RENAMENX;
+        args.add(target.bytes());
+        p.put("destination", target.text());
+      }
       case "redis_set" -> {
         command = Cmd.SET;
         String value = string(a.path("value"), "value");
@@ -277,6 +289,7 @@ record RedisWrite(Cmd command, RedisRequest.Key key, List<byte[]> arguments, int
     return switch (command) {
       case DEL -> "Delete Redis keys.";
       case PEXPIRE, PERSIST -> "Change the expiration of a Redis key.";
+      case RENAMENX -> "Rename a Redis key to an unused name.";
       case HDEL -> "Remove fields from a Redis hash.";
       case SREM -> "Remove members from a Redis set.";
       case ZREM -> "Remove members from a Redis sorted set.";
@@ -291,6 +304,7 @@ record RedisWrite(Cmd command, RedisRequest.Key key, List<byte[]> arguments, int
   /** What a reply lost after the command was sent leaves open, in the agent's words. */
   String unconfirmed() {
     return switch (command) {
+      case RENAMENX -> "it may have renamed the key. Check both names before retrying.";
       case DEL -> "it may have deleted the keys. Read them before retrying.";
       case LPOP, RPOP -> "it may have removed values, which are then lost. Read the list before retrying.";
       case PUBLISH -> "it may have been delivered. Publishing it again may deliver it twice.";
@@ -342,6 +356,11 @@ record RedisWrite(Cmd command, RedisRequest.Key key, List<byte[]> arguments, int
       out.put("encoding", "base64");
     }
     String text = switch (command) {
+      case RENAMENX -> {
+        boolean renamed = Replies.integer(reply, 0) == 1;
+        out.put("renamed", renamed).put("destination", payload.path("destination").asString());
+        yield renamed ? "Key renamed." : "The destination already exists. Both keys were preserved.";
+      }
       case SET -> {
         boolean applied = reply != null;
         out.put("applied", applied);

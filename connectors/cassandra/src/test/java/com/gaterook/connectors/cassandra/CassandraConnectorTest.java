@@ -82,14 +82,14 @@ class CassandraConnectorTest {
   // ── Tools ───────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
-  void publishesThreeReadsAndOneApprovedChange() {
+  void publishesFourReadsAndOneApprovedChange() {
     assertThat(cassandra.manifest().id()).isEqualTo("cassandra");
     assertThat(cassandra.manifest().name()).isEqualTo("Apache Cassandra");
     assertThat(cassandra.manifest().group()).isEqualTo("Databases");
     assertThat(cassandra.manifest().icon()).isEqualTo("database");
     assertThat(cassandra.manifest().description()).endsWith(".");
     assertThat(cassandra.manifest().tools()).extracting(ToolDefinition::name).containsExactly(
-        "cassandra_list_keyspaces", "cassandra_describe_table", "cassandra_query", "cassandra_execute");
+        "cassandra_list_keyspaces", "cassandra_describe_table", "cassandra_query", "cassandra_cluster", "cassandra_execute");
     for (ToolDefinition t : cassandra.manifest().tools()) {
       assertThat(t.title()).isNotBlank().isNotEqualTo(t.name());
       assertThat(t.inputSchema().path("additionalProperties").asBoolean(true)).as(t.name()).isFalse();

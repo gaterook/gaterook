@@ -69,6 +69,16 @@ class BoundedConnectionTest {
         .isNull();
   }
 
+  @Test
+  void inspectionCapsAllResponseBytesIncludingStringsHeadersAndDeepArrays() {
+    for (String wire : List.of("$9999999999\r\n", "*2000000000\r\n", "+" + "x".repeat(2048) + "\r\n",
+        "*1\r\n".repeat(14) + ":1\r\n", "-" + "e".repeat(2048) + "\r\n",
+        "*3\r\n" + ("$400\r\n" + "v".repeat(400) + "\r\n").repeat(3))) {
+      assertThatThrownBy(() -> BoundedConnection.inspect(stream(wire), 32, 1024))
+          .isInstanceOf(BoundedConnection.Oversized.class);
+    }
+  }
+
   private static RedisInputStream stream(String resp) {
     return new RedisInputStream(new ByteArrayInputStream(resp.getBytes(StandardCharsets.UTF_8)));
   }

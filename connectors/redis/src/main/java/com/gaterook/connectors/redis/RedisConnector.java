@@ -252,6 +252,9 @@ public final class RedisConnector implements Connector {
     s = s.withDatabase(r.database());
     if (r instanceof RedisWrite write) {
       write.checkLimits(ctx);
+      if (write.command() == Cmd.RENAMENX && ctx.approvalId().isEmpty()) {
+        throw ConnectorException.denied("A human must approve renaming a Redis key.");
+      }
       // Defence in depth: the core sends a change here only with the payload a person approved, or under Bypass.
       if (!ctx.approved() || approved.isEmpty()) {
         throw ConnectorException.denied(write.tool() + " changes Redis: it runs only with the request a person "
@@ -262,6 +265,7 @@ public final class RedisConnector implements Connector {
       case RedisRequest.Get g -> g.limit();
       case RedisRequest.Scan sc -> sc.count();
       case RedisRequest.Info i -> 1;
+      case RedisInspection inspection -> inspection.limit();
       case RedisWrite w -> w.items();
     });
     try (RedisSession session = open(cfg, s, secrets, ctx.deadline(), ctx)) {
@@ -270,6 +274,7 @@ public final class RedisConnector implements Connector {
         write.checkLimits(ctx);
         return write.result(session.write(write, write.keep(budget)), budget);
       }
+      if (r instanceof RedisInspection inspection) return inspection.read(session, budget);
       if (r instanceof RedisRequest.Info info) {
         ObjectNode out = RedisInfo.read(session, info, budget);
         ToolResult result = ToolResult.json(out, RedisText.info(out));
@@ -278,6 +283,7 @@ public final class RedisConnector implements Connector {
       RedisReads.Reading reading = switch (r) {
         case RedisRequest.Get g -> RedisReads.get(session, g, budget, ctx, s.cursorScope(cfg.id()));
         case RedisRequest.Scan sc -> ScanLoop.scan(session, sc, budget, ctx, s.cursorScope(cfg.id()));
+        case RedisInspection ignored -> throw new IllegalStateException("Inspection already handled");
         case RedisRequest.Info ignored -> throw new IllegalStateException("INFO already handled");
         case RedisWrite ignored -> throw new IllegalStateException("Write already handled");
       };

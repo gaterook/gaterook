@@ -1,6 +1,6 @@
 {
   "id": "cassandra",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "name": "Apache Cassandra",
   "provider": "GateRook",
   "license": "Apache-2.0",

@@ -49,6 +49,12 @@ final class RedisTools {
         read(schemas, "redis_get", "Read a key", GET_DESCRIPTION),
         read(schemas, "redis_scan", "Scan keys", SCAN_DESCRIPTION),
         read(schemas, "redis_info", "Read server info", INFO_DESCRIPTION),
+        read(schemas, "redis_json_get", "Read a JSON path", "Read a named field or array index in a permitted RedisJSON document."),
+        read(schemas, "redis_search_info", "Describe a search index", "Inspect schema and document counts of a permitted Redis Search 8+ index."),
+        read(schemas, "redis_search", "Search for keys", "Find document keys by text in a Redis Search 8+ index. Supply explicit permitted keys on a filtered connection."),
+        read(schemas, "redis_stream_groups", "List stream groups", "Inspect consumer groups and their lag for one permitted stream."),
+        read(schemas, "redis_stream_pending", "List pending entries", "Inspect unacknowledged entry IDs, consumers and idle times in one stream group."),
+        write(schemas, "redis_rename", "Rename a key", "Move a key and its expiration to an unused name in the same database.", true),
         write(schemas, "redis_set", "Write a string", "Set a string value, replacing any existing value and type. "
             + "Supports NX/XX, ttlMs and keepTtl; without either TTL option an existing TTL is removed.", true),
         write(schemas, "redis_hset", "Write hash fields", "Set one or more hash fields. Existing fields are "

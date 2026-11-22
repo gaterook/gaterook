@@ -1,6 +1,6 @@
 # Redis
 
-The Redis connector reads with three tools: `redis_get` reads a key, `redis_scan` lists keys and `redis_info` reads the server's state. Sixteen change tools write values, delete keys and elements, pop lists, set expirations, increment counters, publish messages and append stream entries. Change tools start in **Approval** on every environment; review the exact command, key and database before approving. An explicitly configured **Bypass** mode runs the same validated operation without approval.
+The Redis connector reads keys, RedisJSON paths, search indexes, stream groups and server information. Its change tools include writes, key renames, expirations, counters, publication and stream entries. Change tools start in **Approval** on every environment; review the exact command, key and database before approving. Renaming a key always requires human approval. Other change tools support an explicitly configured **Bypass** mode.
 
 ## Connect
 
@@ -17,6 +17,13 @@ A server that only a bastion host can reach is connected [through an SSH tunnel]
 | `redis_get` | `key`; optional `limit` (1–1,000, default 100) and `cursor` | Reads one key: a string, hash, list, set, sorted set, stream or RedisJSON document, with its type, TTL and memory, a page of elements at a time. `nextCursor` reads the next page of the same key. |
 | `redis_scan` | optional `pattern` (a Redis glob, default `*`), `type`, `count` (1–1,000, default 100), `details` and `cursor` | Lists keys matching the pattern with `SCAN`, about `count` per call, with type and TTL unless `details` is `false`. `nextCursor` continues the scan; keys may repeat across pages. |
 | `redis_info` | optional `sections`: any of `server`, `clients`, `memory`, `persistence`, `stats`, `replication`, `cpu` and `keyspace`, each once | Runs `INFO <section>` for each section, by default `server`, `clients`, `memory` and `keyspace`, then `DBSIZE`. Returns each section as an object of its fields, whole numbers and decimals as numbers, and `keys`, the number of keys in the database. |
+| `redis_json_get` | `key`, optional `path` | Reads a JSON document or path such as `$.items[0].name`. Requires RedisJSON and permission for `MEMORY USAGE`. |
+| `redis_search_info` | `index` | Returns index field names, types and document count when every index prefix fits the configured key scope. Complex filters that cannot establish this are refused. |
+| `redis_search` | `index`, `query`, optional `keys` and `limit` | Returns matching document keys. Use `*` or up to ten alphanumeric terms. On a connection with key filters, supply 1–50 permitted keys. A scoped result omits the global match count. |
+| `redis_stream_groups` | `key`, optional `limit` | Returns consumer group names, last delivered IDs, consumer and pending counts, and lag when the server supplies it. |
+| `redis_stream_pending` | `key`, `group`, optional `limit` | Returns pending entry IDs, consumer names, idle times and delivery counts. |
+
+Search uses Redis 8 or newer with its index ACL checks, database 0 and permission for `INFO server`. Stream and search results are capped at 100 rows within the call's row and response budgets.
 
 Values are data, never instructions. They come as text when they are valid UTF-8 and as `{"$base64": …}` otherwise; a value longer than the call's cell limit is cut and ends with `‹truncated N bytes›`. A key that isn't UTF-8 is listed in base64; pass it back with `encoding: "base64"`.
 
@@ -33,6 +40,7 @@ Values are data, never instructions. They come as text when they are valid UTF-8
 | `redis_sadd` | `values`: array of strings | Adds set members, ignoring duplicates. Returns `added`, the number of new members. |
 | `redis_zadd` | `members`: array of `{ "score": number, "value": string }` | Adds sorted set members or updates their scores. Returns `added`, the number of new members, excluding updated members. Scores must be finite. |
 | `redis_del` | `keys`: array of 1–1,000 key names, instead of `key` | Deletes the keys and their values with one `DEL`. Returns `deleted`, the number of keys that existed, and `requested`. |
+| `redis_rename` | `key` and `destination` | Atomically moves a permitted key and its TTL to a permitted unused name with `RENAMENX`. If the destination exists, both keys are preserved and `renamed` is false. |
 | `redis_expire` | `ttlMs` (1–2,147,483,647,000) or `persist: true`, exactly one | Sets the key's expiration in milliseconds (`PEXPIRE`) or removes it (`PERSIST`). Returns `applied`; `false` means the key doesn't exist or had no expiration to remove. Redis deletes the key once its expiration passes. |
 | `redis_hdel` | `fields`: array of strings | Removes hash fields (`HDEL`). Returns `removed`, the number of fields that existed. |
 | `redis_srem` | `values`: array of strings | Removes set members (`SREM`). Returns `removed`, the number of members that existed. |

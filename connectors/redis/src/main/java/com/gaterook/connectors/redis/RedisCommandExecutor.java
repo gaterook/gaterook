@@ -127,6 +127,12 @@ final class RedisCommandExecutor implements CommandExecutor {
       case "HELLO" -> n == 2 && (a.get(1).equals("2") || a.get(1).equals("3"));
       case "CLIENT" -> n == 3 && is(a.get(1), "NO-TOUCH") && (is(a.get(2), "ON") || is(a.get(2), "OFF"));
       case "MEMORY" -> n == 3 && is(a.get(1), "USAGE");
+      case "JSON.GET" -> n == 2 || n == 3 && RedisInspection.path(a.get(2));
+      case "FT.INFO" -> mode == Mode.READS && n == 2 && RedisInspection.index(a.get(1));
+      case "FT.SEARCH" -> mode == Mode.READS && RedisInspection.searchShape(a);
+      case "XINFO" -> mode == Mode.READS && n == 3 && is(a.get(1), "GROUPS");
+      case "XPENDING" -> mode == Mode.READS && n == 6 && a.get(3).equals("-") && a.get(4).equals("+")
+          && whole(a.get(5), 1, RedisInspection.MAX_ROWS);
       case "GETRANGE", "LRANGE" -> n == 4;
       case "ZRANGE" -> n == 4 || (n == 5 && is(a.get(4), "WITHSCORES"));
       case "XREVRANGE" -> n == 4 || (n == 6 && is(a.get(4), "COUNT"));
@@ -181,6 +187,7 @@ final class RedisCommandExecutor implements CommandExecutor {
         }
         yield i == n;
       }
+      case "RENAMENX" -> n == 3 && !a.get(1).equals(a.get(2));
       case "DEL" -> n >= 2 && n <= 1 + RedisWrite.MAX_ITEMS;
       case "PEXPIRE" -> n == 3 && whole(a.get(2), 1, RedisWrite.MAX_TTL_MS);
       case "PERSIST" -> n == 2;

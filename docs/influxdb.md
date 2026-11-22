@@ -50,6 +50,12 @@ Quote a measurement, tag or field spelled like a keyword (`"drop"`). The stateme
 
 The approval shows the exact request: its URL, its headers with the credentials as `‹masked›`, and the body byte for byte, with the points decoded into measurement, tags, typed fields and timestamp. It says how many points have no timestamp (the server stamps them), warns when a timestamp lands before 1980 (most likely a smaller unit than `precision`) and, on InfluxDB 3, when the database doesn't exist yet, as the write would create it. A point with the same measurement, tags and timestamp as an existing one replaces the fields it writes. What runs is the approved payload, once. InfluxDB 3 writes all points or none (`accept_partial=false`); InfluxDB 1.x and 2.x keep the points they accept when they refuse others, which GateRook reports as an unknown outcome, as it does for an answer lost after sending. Read the points back before writing again.
 
+## Create databases and delete points
+
+`influxdb_create_database` creates one permitted database on InfluxDB 1.x or 3, or a bucket in the configured organization on 2.x. Creation uses the server's default retention for 1.x and 3, and an unlimited retention period for the new 2.x bucket. A person must approve each database creation and point deletion.
+
+`influxdb_delete` requires one database, a measurement, a start time (inclusive) and a stop time (exclusive), both in RFC 3339 format. Optionally provide exact tag matches as an object. An empty tag map includes every tag set of the chosen measurement during that window. On 1.x, specify the retention policy too. On 2.x, the approval identifies the organization and bucket IDs, and changing either invalidates it. The native 2.x request uses the last included nanosecond because the OSS endpoint includes its stop timestamp. A successful response acknowledges the request. Cloud can apply it asynchronously. The InfluxDB 3 Core 3.12 API supports database creation and has no scoped point-delete endpoint.
+
 ## Verify
 
 The connector's unit tests run against a fake of the three APIs in every build. The integration test runs against InfluxDB 3 Core 3.12.1 and InfluxDB 2.9.1 of the [test services](../test-services/README.md): start them with `scripts/test-services.sh up influxdb` and run `InfluxDbIT` with `-Pservices,influxdb-it`. InfluxDB 1.x is checked against the fake only; InfluxDB 3 Enterprise and the InfluxDB Cloud services are not verified. JVM checks do not establish native-image or installer compatibility.

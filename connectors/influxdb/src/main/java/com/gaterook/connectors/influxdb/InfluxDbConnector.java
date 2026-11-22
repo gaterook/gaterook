@@ -173,6 +173,16 @@ public final class InfluxDbConnector implements Connector {
       case InfluxTools.QUERY -> {
         return classifyQuery(call, s, policy, env);
       }
+      case InfluxTools.DELETE, InfluxTools.CREATE_DB -> {
+        try {
+          var change = InfluxChanges.parse(call.tool(), call.arguments(), s);
+          return Classification.mutation(change.deletion() ? "Delete points from " + change.database() + " / "
+              + change.measurement() : "Create " + change.database());
+        } catch (ConnectorException e) {
+          return Classification.deny(policy.rule(e.kind() == ConnectorException.Kind.DENIED ? "database-not-allowed"
+              : "bad-argument"), e.getMessage(), null);
+        }
+      }
       case InfluxTools.WRITE -> {
         return classifyWrite(call, s, policy, env);
       }
@@ -366,6 +376,13 @@ public final class InfluxDbConnector implements Connector {
           call.arguments().deepCopy()));
     }
     String where = cfg.name() + " · " + s.target();
+    if (InfluxChanges.handles(call.tool())) {
+      try {
+        return InfluxChanges.parse(call.tool(), call.arguments(), s).preview(cfg, s, null);
+      } catch (ConnectorException e) {
+        return ActionPreview.of(ActionPreview.Kind.TEXT, "text", e.getMessage(), where, "Invalid InfluxDB change");
+      }
+    }
     if (InfluxTools.WRITE.equals(call.tool())) {
       return describeWrite(call, cfg, s, where);
     }
@@ -554,6 +571,16 @@ public final class InfluxDbConnector implements Connector {
    */
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
+    if (InfluxChanges.handles(call.tool())) {
+      try {
+        var settings = InfluxSettings.of(cfg);
+        var change = InfluxChanges.parse(call.tool(), call.arguments(), settings);
+        var resource = new Call(cfg, settings, secrets, ctx, route(cfg, secrets, ctx));
+        return PreparedAction.approval(change.preview(cfg, settings, change.target(http, resource)), null);
+      } catch (ConnectorException e) {
+        return PreparedAction.reject(e.getMessage());
+      }
+    }
     ActionPreview preview = describeAction(call, cfg);
     if (!InfluxTools.WRITE.equals(call.tool())) {
       return PreparedAction.approval(preview, null);
@@ -588,6 +615,7 @@ public final class InfluxDbConnector implements Connector {
       case InfluxTools.LIST_MEASUREMENTS -> listMeasurements(c, arguments(call, ctx));
       case InfluxTools.DESCRIBE -> describeMeasurement(c, arguments(call, ctx));
       case InfluxTools.QUERY -> query(c, arguments(call, ctx));
+      case InfluxTools.DELETE, InfluxTools.CREATE_DB -> InfluxChanges.execute(call.tool(), http, c);
       case InfluxTools.WRITE -> write(c);
       default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
     };

@@ -1,6 +1,6 @@
 # MongoDB
 
-The MongoDB connector (`mongodb`) reads documents with `mongo_find`, `mongo_aggregate`, `mongo_count` and `mongo_explain`, and changes them with eight tools that start in **Approval** on every environment: review the exact command, database and collection before approving. An explicitly configured **Bypass** mode runs the same validated command without approval. No tool takes an arbitrary command, runs server-side JavaScript or drops a database. The [security model](security.md) explains execution controls and the audit trail.
+The MongoDB connector (`mongodb`) reads documents with `mongo_find`, `mongo_aggregate`, `mongo_count` and `mongo_explain`, reports collection and database storage, and provides ten change tools that start in **Approval** on every environment. Review the exact command, database and collection before approving. Creating or renaming a collection always requires human approval. Other change tools support an explicitly configured **Bypass** mode. No tool takes an arbitrary command, runs server-side JavaScript or drops a database. The [security model](security.md) explains execution controls and the audit trail.
 
 ## Connect
 
@@ -10,7 +10,7 @@ Connect with **Host and port**, or with a **Connection string** (`mongodb://` or
 
 **Test connection** shows the server's version and what the user may really do (`connectionStatus` with its privileges), and warns when the user can write. While you fill in the form, GateRook offers `localhost` when a server answers on port 27017 and, once the form can sign in, lists the databases the user may read. A server that only a bastion host can reach is connected [through an SSH tunnel](ssh-tunnels.md); MongoDB Atlas, Amazon DocumentDB and the other [compatible services](compatible-services.md#mongodb-protocol) use this connector too.
 
-The user's roles are the boundary on the server. Give agents a user with the `read` role, and the write privileges only on what they should change: `insert`, `update`, `remove`, `createIndex`, `dropIndex` and `dropCollection` for the change tools.
+The user's roles are the boundary on the server. Give agents a user with the `read` role, and the write privileges only on what they should change: `insert`, `update`, `remove`, `createIndex`, `dropIndex` `dropCollection`, `createCollection` and `renameCollectionSameDB` for the corresponding change tools. A rename also needs permission to list the source collection with its UUID.
 
 ## Tools
 
@@ -20,6 +20,10 @@ The user's roles are the boundary on the server. Give agents a user with the `re
 | `mongo_aggregate` | An aggregation pipeline of read stages; `$out` and `$merge` are refused | Read only | no |
 | `mongo_count` | The number of documents matching a filter, or with `estimate` the collection's metadata count | Read only | no |
 | `mongo_explain` | MongoDB's plan for a find or an aggregation; `executionStats` also runs it | Read only | no |
+| `mongo_collection_stats` | Document count, storage bytes and index bytes for one collection | Read only | no |
+| `mongo_database_stats` | Totals for visible, permitted user collections in a database, up to 100 collections and the call’s row limit. `truncated` indicates partial totals | Read only | no |
+| `mongo_create_collection` | Create an ordinary collection with an optional declarative validator, or a time-series collection | Approval | no |
+| `mongo_rename_collection` | Rename a permitted ordinary collection within the same database to a permitted, unused name | Approval | yes |
 | `mongo_insert` | 1 to 1,000 documents in one ordered insert | Approval | no |
 | `mongo_update` | The first document matching a filter, with update operators or an update pipeline | Approval | yes |
 | `mongo_update_many` | Every document matching a filter | Approval | yes |
@@ -36,6 +40,8 @@ Filters, documents, pipelines and keys are Extended JSON, canonical or relaxed; 
 GateRook checks every argument before anything is sent: `$where`, `$function`, `$accumulator` and MongoDB's internal `$_` operators are refused at any depth, `$out` and `$merge` wherever they appear, and a stage that isn't on the list of read stages. `mongo_explain` gets exactly the checks of the `mongo_find` or `mongo_aggregate` call it explains, and the filters of counts, deletes and partial indexes those of a find's filter. Inserted documents are data: a field named `$where` in one is stored, not run. No change tool touches a `system.*` collection.
 
 `mongo_explain` with `verbosity` `queryPlanner`, the default, plans the query and runs nothing; `executionStats` runs it within the time limit. Its answer summarizes the winning plan's stages, the indexes it uses, whether it scans the whole collection and, with `executionStats`, what it returned and examined; the server's own explain document follows, without its `serverInfo`, when it fits the response size limit.
+
+A collection validator accepts `$jsonSchema` with `bsonType`, `required`, `properties`, `items` and boolean `additionalProperties`. For a time-series collection, specify `timeSeries.timeField` and optionally `metaField` and `granularity` (seconds, minutes or hours). A rename binds the approval to the source collection UUID. The server checks the UUID and refuses to overwrite an existing destination. Compatible services must implement these server-side checks to accept a rename.
 
 ## Limits
 

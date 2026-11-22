@@ -17,6 +17,7 @@ final class CassandraTools {
   static final String LIST_KEYSPACES = "cassandra_list_keyspaces";
   static final String DESCRIBE_TABLE = "cassandra_describe_table";
   static final String QUERY = "cassandra_query";
+  static final String CLUSTER = "cassandra_cluster";
   static final String EXECUTE = "cassandra_execute";
 
   private CassandraTools() {}
@@ -31,9 +32,12 @@ final class CassandraTools {
                 + "clustering order, its secondary indexes and views, default TTL and compaction.",
             ResultShape.JSON),
         read(schemas, QUERY, "Run a CQL SELECT",
-            "One CQL SELECT with ? or :name values, at the connection's read consistency. Pages with nextCursor. "
+            "One CQL SELECT with ? or :name values, at the connection's read consistency. Pages with nextCursor. trace requests timing of this read. "
                 + "ALLOW FILTERING scans the cluster and is refused unless a dev connection allows it.",
             ResultShape.TABLE),
+        read(schemas, CLUSTER, "Inspect Cassandra cluster",
+            "Known node states and schema versions. Supply a permitted table for the coordinator's size estimates.",
+            ResultShape.JSON),
         // No outputSchema: the answer may be an approval handle (report 01).
         ToolDefinition.builder(EXECUTE)
             .title("Change Cassandra data or schema (needs approval)")

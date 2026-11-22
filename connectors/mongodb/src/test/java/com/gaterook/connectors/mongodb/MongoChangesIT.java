@@ -55,7 +55,8 @@ class MongoChangesIT {
   void seed() {
     try (MongoClient root = mongod.root()) {
       MongoDatabase orders = root.getDatabase("orders");
-      for (String name : List.of(COLLECTION, "validated", "created_by_insert", "created_by_index")) {
+      for (String name : List.of(COLLECTION, "validated", "created_by_insert", "created_by_index",
+          "created_by_schema", "samples_ts", "renamed_cases")) {
         orders.getCollection(name).drop();
       }
       orders.getCollection(COLLECTION).insertMany(List.of(
@@ -141,6 +142,90 @@ class MongoChangesIT {
   private static String field(ActionPreview p, String label) {
     return p.impact().stream().filter(f -> f.label().equals(label)).findFirst().map(ActionPreview.Field::value)
         .orElse(null);
+  }
+
+  @Test
+  void creationEnforcesTheReviewedValidatorAndTimeSeriesOptions() throws Exception {
+    assertThat(run("mongo_create_collection", """
+        {"collection":"created_by_schema","validator":{"$jsonSchema":{"bsonType":"object",
+          "required":["sku"],"properties":{"sku":{"bsonType":"string"}}}}}
+        """).isError()).isFalse();
+    assertThat(run("mongo_insert", """
+        {"collection":"created_by_schema","documents":[{"sku":15}]}
+        """).structuredContent().at("/writeError/code").asInt()).isEqualTo(121);
+    assertThat(run("mongo_create_collection", """
+        {"collection":"samples_ts","timeSeries":{"timeField":"observed","metaField":"sensor","granularity":"hours"}}
+        """).isError()).isFalse();
+    try (MongoClient root = mongod.root()) {
+      var item = root.getDatabase("orders").listCollections().filter(new Document("name", "samples_ts")).first();
+      assertThat(item.getString("type")).isEqualTo("timeseries");
+      assertThat(item.get("options", Document.class).get("timeseries", Document.class).get("timeField"))
+          .isEqualTo("observed");
+    }
+  }
+
+  @Test
+  void renamePinsTheCollectionAndPreservesAnExistingDestination() throws Exception {
+    var rename = """
+        {"collection":"change_cases","destination":"renamed_cases"}
+        """;
+    var approved = prepare("mongo_rename_collection", rename).preview().payload();
+    assertThat(approved.path("sourceUuid").asString()).isNotBlank();
+    assertThatThrownBy(() -> CONNECTOR.execute(call("mongo_rename_collection", rename), config("gw_rw"), secrets("gw_rw"),
+        Fixtures.Context.bypassed(Env.DEV, approved))).hasMessageContaining("human");
+    String create = "{\"collection\":\"created_by_schema\"}";
+    var createPayload = prepare("mongo_create_collection", create).preview().payload();
+    assertThatThrownBy(() -> CONNECTOR.execute(call("mongo_create_collection", create), config("gw_rw"), secrets("gw_rw"),
+        Fixtures.Context.bypassed(Env.DEV, createPayload))).hasMessageContaining("human");
+    try (MongoClient root = mongod.root()) {
+      var db = root.getDatabase("orders");
+      db.getCollection(COLLECTION).drop();
+      db.getCollection(COLLECTION).insertOne(new Document("_id", "replacement"));
+    }
+    assertThatThrownBy(() -> CONNECTOR.execute(call("mongo_rename_collection", rename), config("gw_rw"),
+        secrets("gw_rw"), Fixtures.Context.approved(Env.DEV, approved))).isInstanceOf(ConnectorException.class);
+    assertThat(collections()).contains(COLLECTION).doesNotContain("renamed_cases");
+    assertThatThrownBy(() -> run("mongo_rename_collection", """
+        {"collection":"change_cases","destination":"validated"}
+        """)).isInstanceOf(ConnectorException.class);
+    assertThat(collections()).contains(COLLECTION, "validated");
+    assertThat(run("mongo_rename_collection", rename).structuredContent().path("acknowledged").asBoolean()).isTrue();
+    assertThat(documents("renamed_cases")).extracting(d -> d.get("_id")).containsExactly("replacement");
+  }
+
+  @Test
+  void databaseStatisticsOnlyIncludePermittedCollectionsAndRenameChecksBothNames() throws Exception {
+    var config = config("gw_rw");
+    var scoped = config.config().deepCopy();
+    ((ObjectNode) scoped).putObject("advanced").putArray("namespaceAllowlist").add("orders.change_cases");
+    var cfg = Fixtures.config("restricted-stats", Env.DEV, scoped.toString(), 1);
+    var ctx = Fixtures.Context.of(Env.DEV);
+    var dbStats = CONNECTOR.execute(Fixtures.call("mongo_database_stats", "{}"), cfg, secrets("gw_rw"), ctx)
+        .structuredContent();
+    assertThat(dbStats.path("documents").asInt()).isEqualTo(3);
+    assertThat(dbStats.path("collections").asInt()).isOne();
+    assertThat(dbStats.path("truncated").asBoolean()).isFalse();
+    assertThat(dbStats.has("collection")).isFalse();
+    var collStats = CONNECTOR.execute(call("mongo_collection_stats", "{}"), cfg, secrets("gw_rw"), ctx)
+        .structuredContent();
+    assertThat(collStats.path("documents").asInt()).isEqualTo(3);
+    assertThat(collStats.path("storageBytes").asLong()).isPositive();
+    assertThatThrownBy(() -> CONNECTOR.execute(call("mongo_collection_stats", "{\"collection\":\"validated\"}"),
+        cfg, secrets("gw_rw"), ctx)).isInstanceOf(ConnectorException.class);
+    assertThat(CONNECTOR.prepare(call("mongo_rename_collection", "{\"destination\":\"other\"}"), cfg,
+        secrets("gw_rw"), ctx).outcome()).isEqualTo(PreparedAction.Outcome.REJECT);
+  }
+
+  @Test
+  void canonicalScalarWrappersSurviveReviewAtTheDocumentDepthLimit() throws Exception {
+    String doc = "{\"child\":".repeat(Ejson.MAX_DEPTH - 1) + "{\"value\":27}" + "}".repeat(Ejson.MAX_DEPTH - 1);
+    var args = Fixtures.json("{}");
+    args.putArray("documents").add(doc);
+    assertThat(run("mongo_insert", args.toString()).structuredContent().path("insertedCount").asInt()).isOne();
+    var excessive = Fixtures.json("{}");
+    excessive.putArray("documents").add("{\"nested\":" + doc + "}");
+    assertThat(CONNECTOR.classify(call("mongo_insert", excessive.toString()), config("gw_rw"), Fixtures.policy(Env.DEV))
+        .reason()).contains("nested deeper than");
   }
 
   // ── mongo_insert ──────────────────────────────────────────────────────────────────────────────────────────────

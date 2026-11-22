@@ -36,6 +36,7 @@ final class TestCtx implements ExecContext {
   private final Limits limits;
   private final Instant deadline;
   private final JsonNode payload;
+  private boolean bypass;
   private volatile boolean cancelled;
 
   private TestCtx(Env env, Limits limits, Duration timeout, JsonNode payload) {
@@ -67,6 +68,12 @@ final class TestCtx implements ExecContext {
     return new TestCtx(env, limits, d, payload);
   }
 
+  TestCtx bypassed(JsonNode p) {
+    var context = approved(p);
+    context.bypass = true;
+    return context;
+  }
+
   TestCtx approved(JsonNode p) {
     return new TestCtx(env, limits, Duration.between(Instant.now(), deadline), p);
   }
@@ -87,7 +94,7 @@ final class TestCtx implements ExecContext {
   @Override public boolean cancelled() { return cancelled || Thread.currentThread().isInterrupted(); }
   @Override public void onCancel(Runnable action) { onCancel.add(action); }
   @Override public boolean approved() { return payload != null; }
-  @Override public Optional<String> approvalId() { return payload == null ? Optional.empty() : Optional.of("ap_x"); }
+  @Override public Optional<String> approvalId() { return payload == null || bypass ? Optional.empty() : Optional.of("ap_x"); }
   @Override public Optional<JsonNode> preparedState() { return Optional.empty(); }
   @Override public Optional<JsonNode> approvedPayload() { return Optional.ofNullable(payload); }
   @Override public System.Logger log() { return System.getLogger("redis-test"); }

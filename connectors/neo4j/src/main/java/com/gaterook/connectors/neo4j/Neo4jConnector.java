@@ -104,6 +104,10 @@ public final class Neo4jConnector implements Connector {
       return Classification.deny(policy.rule("bad-config"), e.getMessage(), "Complete the connection's settings.");
     }
     switch (call.tool()) {
+      case Neo4jTools.ROUTINES -> {
+        String problem = routineProblem(call.arguments());
+        return problem == null ? Classification.read() : Classification.deny(policy.rule("bad-argument"), problem, null);
+      }
       case Neo4jTools.SCHEMA -> {
         return Classification.read();
       }
@@ -201,6 +205,12 @@ public final class Neo4jConnector implements Connector {
     }
     // A read tool an endpoint put in Approval: its arguments are the whole action.
     ObjectNode args = call.arguments().deepCopy();
+    if (Neo4jTools.ROUTINES.equals(call.tool())) {
+      String command = routineProblem(args) == null ? routineCommand(args) : "Invalid routine listing";
+      return ActionPreview.of(ActionPreview.Kind.COMMAND, "cypher", command, where, "List executable routines")
+          .withFields(List.of(new Field("Name prefix", args.path("prefix").asString(""))))
+          .withPayload(F.objectNode().set("arguments", args));
+    }
     if (Neo4jTools.QUERY.equals(call.tool())) {
       return ActionPreview.of(ActionPreview.Kind.COMMAND, "cypher", Objects.requireNonNullElse(call.string("cypher"),
               ""), where, shorten(call.tool() + " on " + cfg.name(), 120))
@@ -383,6 +393,7 @@ public final class Neo4jConnector implements Connector {
       throws ConnectorException {
     Neo4jSettings s = Neo4jSettings.of(cfg);
     return switch (call.tool()) {
+      case Neo4jTools.ROUTINES -> routines(cfg, s, secrets, ctx, arguments(call, ctx));
       case Neo4jTools.SCHEMA -> schema(cfg, s, secrets, ctx, arguments(call, ctx));
       case Neo4jTools.QUERY -> query(cfg, s, secrets, ctx, arguments(call, ctx));
       case Neo4jTools.EXPLAIN -> explain(cfg, s, secrets, ctx, arguments(call, ctx));
@@ -439,6 +450,40 @@ public final class Neo4jConnector implements Connector {
   /** Bytes of the answer's rows; leaves room for the rest of it. */
   private static long budget(ExecContext ctx) {
     return Math.max(4_096, ctx.limits().maxResponseBytes() * 3 / 4 - 2_048);
+  }
+
+  private static String routineProblem(JsonNode args) {
+    String kind = args.path("kind").asString("");
+    if (!kind.equals("procedure") && !kind.equals("function")) return "Choose procedure or function.";
+    var prefix = args.get("prefix");
+    if (prefix != null && (!prefix.isString() || prefix.asString().length() > 128)) {
+      return "The name prefix must be text up to 128 characters.";
+    }
+    return null;
+  }
+
+  private static String routineCommand(JsonNode args) {
+    boolean procedures = args.path("kind").asString("").equals("procedure");
+    String type = procedures ? "PROCEDURES" : "FUNCTIONS";
+    String field = procedures ? "mode" : "category";
+    return "SHOW " + type + " EXECUTABLE BY CURRENT USER YIELD name, " + field
+        + " WHERE name STARTS WITH $prefix RETURN name, " + field + " ORDER BY name LIMIT $limit";
+  }
+
+  private ToolResult routines(ConnectionConfig cfg, Neo4jSettings settings, SecretResolver secrets, ExecContext ctx,
+      JsonNode args) throws ConnectorException {
+    String problem = routineProblem(args);
+    if (problem != null) throw ConnectorException.badInput(problem);
+    int count = limit(args, ctx, settings);
+    Duration timeout = timeout(ctx, settings);
+    try (Bolt.Lease lease = bolts.lease(cfg, settings, Neo4jAuth.resolve(settings, secrets, ctx), ctx);
+         Bolt.Tx tx = lease.client().begin(AccessMode.READ, settings.database(), timeout, metadata(ctx, "routines"),
+             Math.min(count + 1, 1000))) {
+      return read(tx, routineCommand(args), Map.of("prefix", args.path("prefix").asString(""), "limit", count + 1),
+          count, ctx, settings.database(), false);
+    } catch (RuntimeException e) {
+      throw Neo4jErrors.read(e, settings, timeout);
+    }
   }
 
   private ToolResult query(ConnectionConfig cfg, Neo4jSettings s, SecretResolver secrets, ExecContext ctx,

@@ -60,10 +60,11 @@ class RedisConnectorTest {
     List<ToolDefinition> tools = connector.manifest().tools();
 
     assertThat(tools).extracting(ToolDefinition::name).containsExactly("redis_get", "redis_scan", "redis_info",
+        "redis_json_get", "redis_search_info", "redis_search", "redis_stream_groups", "redis_stream_pending", "redis_rename",
         "redis_set", "redis_hset", "redis_lpush", "redis_rpush", "redis_sadd", "redis_zadd", "redis_del",
         "redis_expire", "redis_hdel", "redis_srem", "redis_zrem", "redis_lpop", "redis_rpop", "redis_incrby",
         "redis_publish", "redis_xadd");
-    for (ToolDefinition t : tools.subList(0, 3)) {
+    for (ToolDefinition t : tools.subList(0, 8)) {
       assertThat(t.nature()).as(t.name()).isEqualTo(Nature.READ);
       assertThat(t.defaultMode()).isEqualTo(Mode.READ_ONLY);
       assertThat(t.prodDefaultMode()).isEqualTo(Mode.READ_ONLY);

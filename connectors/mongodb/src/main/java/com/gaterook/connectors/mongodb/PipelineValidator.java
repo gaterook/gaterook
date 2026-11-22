@@ -106,6 +106,16 @@ final class PipelineValidator {
           + "allowlist names one. They are the server's own: system.js holds stored JavaScript, system.views "
           + "defines views.", null));
     }
+    if (target instanceof MongoArgs.Stats stats && stats.collection() == null) {
+      return namespaces.databaseVisible(stats.database()) && !Namespaces.SYSTEM_DATABASES.contains(stats.database())
+          ? Optional.empty() : Optional.of(namespace(stats.database(), "*"));
+    }
+    if (target instanceof MongoArgs.CollectionChange c) {
+      if (Namespaces.SYSTEM_DATABASES.contains(c.database())) return Optional.of(namespace(c.database(), c.collection()));
+      if (c.rename() && (c.destination().startsWith("system.") || !namespaces.allowed(c.database(), c.destination()))) {
+        return Optional.of(namespace(c.database(), c.destination()));
+      }
+    }
     if (!namespaces.allowed(target.database(), target.collection())) {
       return Optional.of(namespace(target.database(), target.collection()));
     }
@@ -140,6 +150,8 @@ final class PipelineValidator {
       case MongoArgs.Insert i -> Optional.empty();
       case MongoArgs.DropIndex d -> Optional.empty();
       case MongoArgs.DropCollection d -> Optional.empty();
+      case MongoArgs.Stats s -> Optional.empty();
+      case MongoArgs.CollectionChange c -> c.validator() == null ? Optional.empty() : scan(c.validator(), tool);
     };
   }
 

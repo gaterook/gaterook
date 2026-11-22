@@ -36,6 +36,11 @@
       "type": "string",
       "maxLength": 8192,
       "description": "nextCursor of the previous answer, with the same statement and values; leave it out for the first page."
+    },
+    "trace": {
+      "type": "boolean",
+      "default": false,
+      "description": "Trace this read on Cassandra and return only its timing metadata. Cassandra may store the statement on the server."
     }
   }
 }

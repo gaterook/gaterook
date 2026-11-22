@@ -127,14 +127,14 @@ class InfluxDbConnectorTest {
   // ── Tools, settings and routes ─────────────────────────────────────────────────────────────────────────────
 
   @Test
-  void publishesFourReadsAndOneApprovedWrite() {
+  void publishesFourReadsAndThreeApprovedChanges() {
     assertThat(connector.manifest().id()).isEqualTo("influxdb");
     assertThat(connector.manifest().name()).isEqualTo("InfluxDB");
     assertThat(connector.manifest().group()).isEqualTo("Databases");
     assertThat(connector.manifest().icon()).isEqualTo("activity");
     assertThat(connector.manifest().tools()).extracting(ToolDefinition::name).containsExactly(
         "influxdb_list_databases", "influxdb_list_measurements", "influxdb_describe", "influxdb_query",
-        "influxdb_write");
+        "influxdb_create_database", "influxdb_delete", "influxdb_write");
     ToolDefinition write = connector.manifest().tools().getLast();
     assertThat(write.mutating()).isTrue();
     assertThat(write.readOnlyModeAllowed()).isFalse();
@@ -331,6 +331,40 @@ class InfluxDbConnectorTest {
   }
 
   // ── Writes ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void v1CreationAndDeletionUseExactReviewedScopedCommandsAndRequireAcknowledgment() throws Exception {
+    influx.on("POST /query", 200, "{\"results\":[{\"statement_id\":0}]}");
+    var cfg = config("1", "sensors");
+    var create = call(InfluxTools.CREATE_DB, args("database", "sensors"));
+    var approved = connector.prepare(create, cfg, secrets("1"), TestCtx.of()).preview().payload();
+    assertThatThrownBy(() -> connector.execute(create, cfg, secrets("1"), TestCtx.of().bypassed(approved)))
+        .hasMessageContaining("human");
+    connector.execute(create, cfg, secrets("1"), TestCtx.of().approved(approved));
+    assertThat(form(influx.requests.getFirst()).get("q")).isEqualTo("CREATE DATABASE \"sensors\"");
+    var delete = call(InfluxTools.DELETE, args("database", "sensors", "retentionPolicy", "autogen", "measurement", "ambient",
+        "start", "2024-01-01T00:00:00Z", "stop", "2024-01-01T01:00:00Z", "tags", Map.of("room", "north")));
+    var reviewed = connector.prepare(delete, cfg, secrets("1"), TestCtx.of()).preview().payload();
+    assertThatThrownBy(() -> connector.execute(delete, cfg, secrets("1"), TestCtx.of().bypassed(reviewed)))
+        .hasMessageContaining("human");
+    connector.execute(delete, cfg, secrets("1"), TestCtx.of().approved(reviewed));
+    assertThat(form(influx.requests.getLast())).containsEntry("db", "sensors").containsEntry("q",
+        "DELETE FROM \"autogen\".\"ambient\" WHERE time >= '2024-01-01T00:00:00Z' AND time < '2024-01-01T01:00:00Z' AND \"room\" = 'north'");
+    assertThatThrownBy(() -> connector.execute(create, cfg, secrets("1"), TestCtx.of().approved(reviewed)))
+        .isInstanceOf(ConnectorException.class);
+    assertThatThrownBy(() -> connector.execute(delete, config("1", "other"), secrets("1"), TestCtx.of().approved(reviewed)))
+        .isInstanceOf(ConnectorException.class);
+    assertThat(influx.requests).hasSize(2);
+    influx.on("POST /query", 200, "{\"results\":[{\"error\":\"permission denied\"}]}");
+    assertThatThrownBy(() -> connector.execute(delete, cfg, secrets("1"), TestCtx.of().approved(reviewed)))
+        .isInstanceOf(ConnectorException.class).hasMessageContaining("refused");
+    influx.on("POST /query", 200, " ".repeat(65536) + "{}");
+    assertThatThrownBy(() -> connector.execute(delete, cfg, secrets("1"), TestCtx.of().approved(reviewed)))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN));
+    influx.on("POST /query", 200, "unexpected acknowledgement");
+    assertThatThrownBy(() -> connector.execute(delete, cfg, secrets("1"), TestCtx.of().approved(reviewed)))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN));
+  }
 
   @Test
   void aWriteRunsOnlyApprovedAndSendsTheApprovedPoints() throws Exception {

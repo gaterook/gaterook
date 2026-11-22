@@ -79,6 +79,10 @@ final class MongoErrors {
     DROP_INDEX("index drop", "dropping the index", false, null, "It may have dropped the index; list the "
         + "collection's indexes with describe_connection before retrying.", "MongoDB may have dropped the index "
         + "before the timeout; list the collection's indexes with describe_connection before retrying."),
+    CREATE_COLLECTION("creation", "creating the collection", false, null, "Check the collection before retrying.",
+        "Creation timed out. Check whether the collection exists before retrying."),
+    RENAME_COLLECTION("rename", "renaming the collection", false, null, "Check both names before retrying.",
+        "The rename timed out. Check both collection names before retrying."),
     DROP_COLLECTION("drop", "dropping the collection", false, null, "It may have dropped the collection; list "
         + "the collections with describe_connection before retrying.", "MongoDB may have dropped the collection "
         + "before the timeout; list the collections with describe_connection before retrying.");

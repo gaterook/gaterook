@@ -82,6 +82,7 @@ final class MongoChanges {
       case MongoArgs.Delete d -> d.many() ? "deleteMany" : "delete";
       case MongoArgs.CreateIndex i -> "createIndexes";
       case MongoArgs.DropIndex d -> "dropIndexes";
+      case MongoArgs.CollectionChange x -> x.rename() ? "renameCollection" : "create";
       case MongoArgs.DropCollection d -> "drop";
     };
   }
@@ -94,6 +95,7 @@ final class MongoChanges {
       case MongoArgs.Delete d -> d.many() ? MongoErrors.Change.DELETE_MANY : MongoErrors.Change.DELETE;
       case MongoArgs.CreateIndex i -> MongoErrors.Change.CREATE_INDEX;
       case MongoArgs.DropIndex d -> MongoErrors.Change.DROP_INDEX;
+      case MongoArgs.CollectionChange x -> x.rename() ? MongoErrors.Change.RENAME_COLLECTION : MongoErrors.Change.CREATE_COLLECTION;
       case MongoArgs.DropCollection d -> MongoErrors.Change.DROP_COLLECTION;
     };
   }
@@ -110,6 +112,7 @@ final class MongoChanges {
               + ns + ".";
       case MongoArgs.CreateIndex i -> "Create index " + PipelineValidator.clip(i.name()) + " on " + ns + ".";
       case MongoArgs.DropIndex d -> "Drop index " + PipelineValidator.clip(d.name()) + " of " + ns + ".";
+      case MongoArgs.CollectionChange x -> x.rename() ? "Rename " + ns + " to " + x.destination() + "." : "Create " + ns + ".";
       case MongoArgs.DropCollection d -> "Drop collection " + ns + " with its documents and indexes.";
     };
   }
@@ -122,6 +125,7 @@ final class MongoChanges {
       case MongoArgs.Delete d -> "deletes";
       case MongoArgs.CreateIndex i -> "index changes";
       case MongoArgs.DropIndex d -> "index changes";
+      case MongoArgs.CollectionChange x -> "collection changes";
       case MongoArgs.DropCollection d -> "collection drops";
     };
     return "MongoDB " + what + " require a prepared payload authorized by approval or Bypass.";
@@ -147,7 +151,7 @@ final class MongoChanges {
 
   /** Whether {@code prepare} reads the server to show what the change would touch now. */
   static boolean measures(MongoArgs.Change c) {
-    return !(c instanceof MongoArgs.Update);
+    return !(c instanceof MongoArgs.Update) && !(c instanceof MongoArgs.CollectionChange);
   }
 
   // ── preview ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -209,6 +213,10 @@ final class MongoChanges {
         fields.add(new Field("Index", d.name()));
         warnings.add("Queries that use " + d.name() + " fall back to another index or a collection scan until it is "
             + "built again.");
+      }
+      case MongoArgs.CollectionChange x -> {
+        if (x.rename()) fields.add(new Field("Destination", x.database() + "." + x.destination()));
+        if (x.uuid() != null) fields.add(new Field("Source UUID", x.uuid().asUuid().toString()));
       }
       case MongoArgs.DropCollection d -> {
         fields.add(new Field("Removes", "the collection, all its documents and all its indexes"));
@@ -350,6 +358,7 @@ final class MongoChanges {
           }
         }
       }
+      case MongoArgs.CollectionChange x -> { }
       case MongoArgs.Update u -> {
         // Updates don't read the server before approval.
       }
@@ -473,6 +482,7 @@ final class MongoChanges {
       case MongoArgs.Delete d -> delete(collection(client, d, timeoutMs), tool, cfg, d, comment, start);
       case MongoArgs.CreateIndex i -> runCommand(client, tool, cfg, i, timeoutMs, comment, start);
       case MongoArgs.DropIndex d -> runCommand(client, tool, cfg, d, timeoutMs, comment, start);
+      case MongoArgs.CollectionChange x -> runCommand(client, tool, cfg, x, timeoutMs, comment, start);
       case MongoArgs.DropCollection d -> runCommand(client, tool, cfg, d, timeoutMs, comment, start);
       case MongoArgs.Update u -> throw new IllegalArgumentException("Updates run in MongoConnector.");
     };
@@ -590,7 +600,11 @@ final class MongoChanges {
   private static ToolResult runCommand(MongoClient client, String tool, ConnectionConfig cfg, MongoArgs.Change c,
       int timeoutMs, String comment, long start) throws ConnectorException {
     BsonDocument command = MongoConnector.wireCommand(c, 1, 0).append("comment", new BsonString(comment));
-    MongoDatabase db = client.getDatabase(c.database()).withTimeout(timeoutMs, TimeUnit.MILLISECONDS);
+    if (c instanceof MongoArgs.CollectionChange x && x.rename() && x.uuid() == null) {
+      throw ConnectorException.denied("The rename requires approval for a verified source collection UUID.");
+    }
+    String commandDb = c instanceof MongoArgs.CollectionChange x && x.rename() ? "admin" : c.database();
+    MongoDatabase db = client.getDatabase(commandDb).withTimeout(timeoutMs, TimeUnit.MILLISECONDS);
     BsonDocument reply = db.runCommand(command, ReadPreference.primary(), BsonDocument.class);
     if (reply.get("writeConcernError") instanceof BsonDocument wce) {
       MongoErrors.Change kind = kind(c);
@@ -629,6 +643,11 @@ final class MongoChanges {
           out.put("indexesBefore", was.intValue());
         }
         text = "Dropped index " + d.name() + " of " + ns + " on " + cfg.name() + ".";
+      }
+      case MongoArgs.CollectionChange x -> {
+        if (x.rename()) out.put("destination", x.destination());
+        out.put("acknowledged", true);
+        text = x.rename() ? "Renamed " + ns + " to " + x.destination() + "." : "Collection " + ns + " is ready.";
       }
       case MongoArgs.DropCollection d -> {
         out.put("dropped", true);

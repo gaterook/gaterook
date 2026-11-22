@@ -81,6 +81,7 @@ final class Ejson {
       JsonReader reader = new JsonReader(text);
       BsonDocument doc = new BsonDocumentCodec().decode(reader, DecoderContext.builder().build());
       requireEnd(reader, field);
+      checkBsonDepth(doc, field, 1);
       return doc;
     } catch (JsonParseException | org.bson.BsonInvalidOperationException | IllegalArgumentException e) {
       throw new BadArgument(field, field + " isn't Extended JSON: " + firstLine(e.getMessage()));
@@ -101,6 +102,7 @@ final class Ejson {
       JsonReader reader = new JsonReader(text);
       BsonArray array = new BsonArrayCodec().decode(reader, DecoderContext.builder().build());
       requireEnd(reader, field);
+      checkBsonDepth(array, field, 1);
       return array;
     } catch (JsonParseException | org.bson.BsonInvalidOperationException | IllegalArgumentException e) {
       throw new BadArgument(field, field + " isn't Extended JSON: " + firstLine(e.getMessage()));
@@ -162,8 +164,22 @@ final class Ejson {
         depth--;
       }
     }
-    if (max > MAX_DEPTH) {
+    if (max > MAX_DEPTH + 3) {
       throw tooDeep(field);
+    }
+  }
+
+  // Canonical Extended JSON wraps scalar BSON types, sometimes in two objects. Check meaningful BSON nesting
+  // after decoding, keeping a tight lexical bound above so untrusted text cannot exhaust the driver's stack.
+  private static void checkBsonDepth(BsonValue value, String field, int depth) {
+    if (!value.isArray() && !value.isDocument() && !value.isJavaScriptWithScope()) return;
+    if (depth > MAX_DEPTH) throw tooDeep(field);
+    if (value.isDocument()) {
+      for (BsonValue child : value.asDocument().values()) checkBsonDepth(child, field, depth + 1);
+    } else if (value.isArray()) {
+      for (BsonValue child : value.asArray()) checkBsonDepth(child, field, depth + 1);
+    } else {
+      checkBsonDepth(value.asJavaScriptWithScope().getScope(), field, depth + 1);
     }
   }
 

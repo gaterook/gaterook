@@ -50,6 +50,7 @@ class RedisWriteTest {
       entry("redis_rpop", "{\"key\":\"cache:k\"}"),
       entry("redis_incrby", "{\"key\":\"cache:k\",\"by\":-1}"),
       entry("redis_publish", "{\"channel\":\"cache:events\",\"message\":\"m\"}"),
+      entry("redis_rename", "{\"key\":\"cache:k\",\"destination\":\"cache:dest\"}"),
       entry("redis_xadd", "{\"key\":\"cache:k\",\"fields\":{\"a\":\"1\"},\"maxLen\":100}"));
 
   /** Whether a change can make data disappear (replace, delete, remove, expire). */
@@ -58,7 +59,7 @@ class RedisWriteTest {
       entry("redis_sadd", false), entry("redis_zadd", true), entry("redis_del", true), entry("redis_expire", true),
       entry("redis_hdel", true), entry("redis_srem", true), entry("redis_zrem", true), entry("redis_lpop", true),
       entry("redis_rpop", true), entry("redis_incrby", false), entry("redis_publish", false),
-      entry("redis_xadd", false));
+      entry("redis_rename", true), entry("redis_xadd", false));
 
   private final RedisConnector connector = new RedisConnector();
   private final ConnectionConfig cfg = Configs.redis("127.0.0.1", 1)

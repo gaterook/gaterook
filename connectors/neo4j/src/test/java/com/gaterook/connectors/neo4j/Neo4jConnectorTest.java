@@ -86,7 +86,7 @@ class Neo4jConnectorTest {
   // ── Tools and routes ────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
-  void publishesThreeReadsAndOneApprovedChange() {
+  void publishesFourReadsAndOneApprovedChange() {
     assertThat(neo4j.manifest().id()).isEqualTo("neo4j");
     assertThat(neo4j.manifest().name()).isEqualTo("Neo4j");
     assertThat(neo4j.manifest().group()).isEqualTo("Databases");
@@ -94,7 +94,7 @@ class Neo4jConnectorTest {
     assertThat(neo4j.manifest().description()).isEqualTo("Cypher reads in read-only transactions, query plans, the "
         + "graph's schema and its nodes and paths. Writes wait for approval.");
     assertThat(neo4j.manifest().tools()).extracting(ToolDefinition::name)
-        .containsExactly("neo4j_schema", "neo4j_query", "neo4j_explain", "neo4j_execute");
+        .containsExactly("neo4j_schema", "neo4j_query", "neo4j_explain", "neo4j_list_routines", "neo4j_execute");
     ToolDefinition execute = neo4j.manifest().tools().getLast();
     assertThat(execute.mutating()).isTrue();
     assertThat(execute.readOnlyModeAllowed()).isFalse();
@@ -103,7 +103,7 @@ class Neo4jConnectorTest {
     assertThat(execute.inputSchema().at("/properties/note/maxLength").asInt()).isEqualTo(500);
     assertThat(execute.inputSchema().at("/properties/note/description").asString())
         .isEqualTo("Why you need this change. Shown to the approver as unverified.");
-    for (ToolDefinition read : neo4j.manifest().tools().subList(0, 3)) {
+    for (ToolDefinition read : neo4j.manifest().tools().subList(0, 4)) {
       assertThat(read.nature()).isEqualTo(ToolDefinition.Nature.READ);
       assertThat(read.annotations()).isEqualTo(ToolDefinition.Annotations.read());
       assertThat(read.defaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);

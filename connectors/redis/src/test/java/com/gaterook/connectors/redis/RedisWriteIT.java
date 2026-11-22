@@ -73,6 +73,51 @@ class RedisWriteIT {
   }
 
   @Test
+  void renameChecksBothKeysAndNeverOverwritesAnExistingDestination() throws Exception {
+    try (Jedis server = redis.admin()) {
+      server.set("write:source", "from");
+      server.pexpire("write:source", 60_000);
+      server.set("write:destination", "existing");
+      String args = "{\"key\":\"write:source\",\"destination\":\"write:destination\"}";
+      var cfg = Configs.local(redis).user("rw").advanced("keyAllowlist", new String[] {"write:*"}).build();
+      assertThat(write(cfg, "redis_rename", args).path("renamed").asBoolean()).isFalse();
+      assertThat(server.get("write:destination")).isEqualTo("existing");
+      assertThat(server.get("write:source")).isEqualTo("from");
+      var denied = Configs.local(redis).user("rw").advanced("keyDenylist", new String[] {"write:dest*"}).build();
+      var payload = connector.describeAction(Configs.call("redis_rename", args), cfg).payload();
+      assertThatThrownBy(() -> connector.execute(Configs.call("redis_rename", args), denied,
+          TestSecrets.password("rw-pass"), TestCtx.of().approved(payload))).isInstanceOf(ConnectorException.class);
+      server.del("write:destination");
+      assertThatThrownBy(() -> connector.execute(Configs.call("redis_rename", args), cfg, TestSecrets.password("rw-pass"),
+          TestCtx.of().bypassed(payload))).hasMessageContaining("human");
+      assertThat(write(cfg, "redis_rename", args).path("renamed").asBoolean()).isTrue();
+      assertThat(server.pttl("write:destination")).isPositive();
+      assertThat(server.exists("write:source")).isFalse();
+    }
+  }
+
+  @Test
+  void streamInspectionReportsConsumerLagAndPendingEntriesWithoutMessages() throws Exception {
+    try (Jedis server = redis.admin()) {
+      server.del("write:inspection-stream");
+      server.sendCommand(Protocol.Command.XGROUP, "CREATE", "write:inspection-stream", "workers", "0", "MKSTREAM");
+      server.sendCommand(Protocol.Command.XADD, "write:inspection-stream", "*", "private-message", "value");
+      server.sendCommand(Protocol.Command.XREADGROUP, "GROUP", "workers", "consumer", "COUNT", "1",
+          "STREAMS", "write:inspection-stream", ">");
+      var groups = connector.execute(Configs.call("redis_stream_groups", "{\"key\":\"write:inspection-stream\"}"),
+          cfg(), TestSecrets.password("rw-pass"), TestCtx.of()).structuredContent();
+      assertThat(groups.at("/groups/0/name").asString()).isEqualTo("workers");
+      assertThat(groups.at("/groups/0/pending").asInt()).isOne();
+      var pending = connector.execute(Configs.call("redis_stream_pending",
+          "{\"key\":\"write:inspection-stream\",\"group\":\"workers\"}"), cfg(), TestSecrets.password("rw-pass"), TestCtx.of())
+          .structuredContent();
+      assertThat(pending.at("/entries/0/consumer").asString()).isEqualTo("consumer");
+      assertThat(pending.has("entries")).isTrue();
+      assertThat(pending.toString()).doesNotContain("private-message");
+    }
+  }
+
+  @Test
   void setOverwritesWithAtomicConditionsAndExpirationOptions() throws Exception {
     var c = cfg();
     String key = "write:string";
