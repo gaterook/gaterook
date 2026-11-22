@@ -39,11 +39,11 @@ public class TeamsConfig {
       "1095451952221-q0qf2s56cr2eh2gk297153fg5tbu65is.apps.googleusercontent.com";
 
   /**
-   * The thumbprints of the Team Service's email-identity keys this build trusts (docs/teams.md §3). Empty until the
-   * service at https://teams.gaterook.com signs email identities with a key: a release pins that key's thumbprint
-   * before it offers sign-in by emailed code, and pins the next one a release before the service changes keys.
+   * The thumbprints of the Team Service's email-identity keys this build trusts (docs/teams.md §3): the key the Team
+   * Service at https://teams.gaterook.com signs email identities with since 2026-11-22. A build pins the next key a
+   * release before the service changes keys, and a build for another service names that service's keys.
    */
-  public static final String EMAIL_KEYS = "";
+  public static final String EMAIL_KEYS = "3Uq6vH5Hbxid4v5j-CE8Tr9AKhm4BG-d3dMTFr3rI8c";
 
 
   /** Exact ICE hosts the Team Service may offer in addition to its own hostname. */
