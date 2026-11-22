@@ -3837,9 +3837,13 @@ describe('organizations as signed histories', () => {
     submit(dialog);
     await settle();
     expect(dialog.querySelector('#tm-invite-err')?.textContent).toContain('“not-an-address” isn’t an email address.');
+    expect(tags(dialog)).toEqual(['dana@acme.example', 'not-an-address (wrong)']);
+    expect(dialog.querySelector('button[aria-label="Remove not-an-address"]')!.getAttribute('aria-describedby')).toBe('tm-invite-err');
+    expect(dialog.querySelector('button[aria-label="Remove dana@acme.example"]')!.hasAttribute('aria-describedby')).toBe(false);
     expect(actions).toEqual([]);
 
-    type(dialog, '#tm-invite-people', 'dana@acme.example, eve@acme.example');
+    dialog.querySelector<HTMLButtonElement>('button[aria-label="Remove not-an-address"]')!.click();
+    type(dialog, '#tm-invite-people', 'eve@acme.example');
     choose(dialog, '#tm-invite-team', PLATFORM);
     await settle();
     submit(dialog);
@@ -3901,10 +3905,22 @@ describe('organizations as signed histories', () => {
     await settle();
     expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['dana@acme.example'] } }]);
     expect(dialog.open).toBe(true);
-    expect(dialog.querySelector<HTMLTextAreaElement>('#tm-invite-people')!.value).toBe('dana@acme.example');
+    expect(tags(dialog)).toEqual(['dana@acme.example']);
     expect(el.querySelector('[role="alert"]')).toBeNull();
     expect(toasts()).toEqual([]);
   });
+
+  /** The tags of Invite people's addresses, each marked when it shows as wrong. */
+  function tags(dialog: HTMLElement): string[] {
+    return Array.from(dialog.querySelectorAll('[aria-label="Addresses to invite"] .gw-tag'))
+      .map((t) => flat(t.querySelector('.gw-tag__label')) + (t.classList.contains('gw-tag--danger') ? ' (wrong)' : ''));
+  }
+
+  /** Removes every tag of Invite people's addresses, then types `text`: the field as if typed from nothing. */
+  function retype(dialog: HTMLElement, text: string): void {
+    for (const remove of Array.from(dialog.querySelectorAll<HTMLButtonElement>('[aria-label="Addresses to invite"] .gw-tag__remove'))) remove.click();
+    type(dialog, '#tm-invite-people', text);
+  }
 
   /** Opens Invite people from the Members card. */
   async function openInvite(el: HTMLElement): Promise<HTMLDialogElement> {
@@ -3936,7 +3952,7 @@ describe('organizations as signed histories', () => {
     expect(box(dialog).getAttribute('aria-describedby')).toBe('tm-invite-external-hint');
     expect(flat(dialog.querySelector('label[for="tm-invite-external"]'))).toBe('Allow external members');
     expect(flat(dialog.querySelector('#tm-invite-external-hint'))).toBe('Applies to all of Acme, not only these invitations: admins may invite addresses outside its domains. Which environments they can use is set in the policy (People outside Acme).');
-    expect(flat(dialog.querySelector('#tm-invite-hint'))).toBe('Separated by commas or spaces. Only addresses of your company\'s domains: external members are off.');
+    expect(flat(dialog.querySelector('#tm-invite-hint'))).toBe('Press Enter, a comma or a space after each address. Only addresses of your company\'s domains: external members are off.');
 
     // An address of another domain points to the box before anything is sent.
     type(dialog, '#tm-invite-people', 'dana@partner.example');
@@ -3974,7 +3990,7 @@ describe('organizations as signed histories', () => {
     type(dialog, '#tm-invite-people', 'dana@acme.example, Sam@Gmail.com');
     await settle();
     expect(box(dialog).checked).toBe(true);
-    expect(flat(dialog.querySelector('#tm-invite-hint'))).toBe('Separated by commas or spaces. Personal addresses, such as gmail.com ones, always join as external members.');
+    expect(flat(dialog.querySelector('#tm-invite-hint'))).toBe('Press Enter, a comma or a space after each address. Personal addresses, such as gmail.com ones, always join as external members.');
 
     // The admin's choice holds while they type.
     flip(box(dialog), false);
@@ -3987,7 +4003,9 @@ describe('organizations as signed histories', () => {
     expect(dialog.querySelector('#tm-invite-people')!.getAttribute('aria-describedby')).toBe('tm-invite-err tm-invite-hint');
     expect(actions).toEqual([]);
 
-    type(dialog, '#tm-invite-people', 'Sam@Gmail.com');
+    expect(tags(dialog)).toEqual(['dana@acme.example', 'Sam@Gmail.com (wrong)', 'lee@gmail.com (wrong)']);
+
+    retype(dialog, 'Sam@Gmail.com');
     await settle();
     submit(dialog);
     await settle();
@@ -4027,7 +4045,7 @@ describe('organizations as signed histories', () => {
     submit(groupDialog);
     await settle();
     expect(flat(groupDialog.querySelector('#tm-invite-err'))).toBe('kim@outlook.com can’t accept yet: of personal addresses, only gmail.com ones can sign in to GateRook for now.');
-    type(groupDialog, '#tm-invite-people', 'sam@gmail.com');
+    retype(groupDialog, 'sam@gmail.com');
     await settle();
     submit(groupDialog);
     await settle();
@@ -4052,7 +4070,7 @@ describe('organizations as signed histories', () => {
     let dialog = await openInvite(el);
     expect(dialog.open).toBe(true);
     expect(box(dialog)).toBeNull();
-    expect(flat(dialog.querySelector('#tm-invite-hint'))).toBe('Separated by commas or spaces.');
+    expect(flat(dialog.querySelector('#tm-invite-hint'))).toBe('Press Enter, a comma or a space after each address.');
 
     fixture.destroy();
     document.body.innerHTML = '';
@@ -4135,7 +4153,7 @@ describe('organizations as signed histories', () => {
     expect(dialog.open).toBe(true);
     expect(flat(dialog.querySelector('[role="alert"] .gw-alert__title'))).toBe('External members weren’t turned on.');
     expect(flat(dialog.querySelector('[role="alert"] .gw-alert__body'))).toBe('This changed meanwhile. Reload the page and try again.');
-    expect(dialog.querySelector<HTMLTextAreaElement>('#tm-invite-people')!.value).toBe('sam@gmail.com');
+    expect(tags(dialog)).toEqual(['sam@gmail.com']);
     expect(toasts()).toEqual([]);
   });
 
