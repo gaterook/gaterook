@@ -230,7 +230,8 @@ class ImportPersonOnlySettingsTest {
     }
     assertThat(marked.get("ssh")).containsExactly("/hostKeys/knownHosts", "/hostKeys/pinned",
         "/jump/hostKeys/knownHosts", "/jump/hostKeys/pinned");
-    assertThat(marked.get("http")).containsExactly("/tls/caCertificates", "/tls/pins");
+    // GraphQL paths turn POSTs into reads (docs/http-api.md): a person declares them.
+    assertThat(marked.get("http")).containsExactly("/graphqlPaths", "/tls/caCertificates", "/tls/pins");
   }
 
   /**

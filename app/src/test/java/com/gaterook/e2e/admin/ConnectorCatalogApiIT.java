@@ -153,8 +153,9 @@ class ConnectorCatalogApiIT {
       new KitCard("Cloud", "s3", null, "S3 object storage", "archive", "built-in", 12,
           "Buckets and objects on Amazon S3, Cloudflare R2, MinIO and other S3-compatible storage. Writes wait for "
               + "approval."),
-      new KitCard("HTTP and MCP", "http", null, "HTTP API", "globe", "built-in", 2,
-          "One base URL with an allowlist. GET reads; every other method waits for approval."),
+      new KitCard("HTTP and MCP", "http", null, "HTTP API", "globe", "built-in", 5,
+          "One base URL with an allowlist. GET reads, and GraphQL queries on the paths you declare; every other request "
+              + "waits for approval."),
       new KitCard("HTTP and MCP", "mcp-server", null, "External MCP server", "plug", "mcp-server", null,
           "Put any MCP server behind modes, approvals and audit."));
 
