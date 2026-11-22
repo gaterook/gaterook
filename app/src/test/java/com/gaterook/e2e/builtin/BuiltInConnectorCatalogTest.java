@@ -3,9 +3,11 @@ package com.gaterook.e2e.builtin;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.gaterook.connector.api.ApiVersion;
+import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.Connector;
 import com.gaterook.connector.api.ConnectorManifest;
 import com.gaterook.connector.api.ConnectorManifest.Kind;
+import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.connectors.support.BuiltIn;
@@ -31,6 +33,7 @@ import org.springframework.boot.context.annotation.ImportCandidates;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The built-in connector catalog against the kit's demo world: every connector module
@@ -188,14 +191,16 @@ class BuiltInConnectorCatalogTest {
 
   @Test
   void devEndpointUsesTheCurrentDefaultModes() {
-    // The demo endpoint has 66 tools, 29 read only · 36 approval · 1 off. Defaults of its 8 connection types (none
-    // Off), then the Setup change of 10:40 (http_get on billing-api: Read only → Off), plus the core tools
-    // list_connections and describe_connection, both Read only.
+    // Apply the billing-api override to the defaults of the eight connections, then count both core discovery tools.
     Map<Mode, Integer> modes = new EnumMap<>(Mode.class);
     DEV_ENDPOINT.forEach((type, expected) -> {
-      Map<String, Mode> defaults = byId.get(type).tools().stream()
-          // The demo uses Loki: OpenSearch-only tools do not belong to that connection's catalog.
-          .filter(tool -> !type.equals("logs") || tool.name().startsWith("logs_"))
+      Connector connector = connectors.stream().filter(c -> c.manifest().id().equals(type)).findFirst().orElseThrow();
+      ObjectNode settings = JsonNodeFactory.instance.objectNode();
+      if (type.equals("logs")) {
+        settings.put("backend", "loki");
+      }
+      ConnectionConfig config = new ConnectionConfig(type, type, type, Env.DEV, 1, settings, Set.of(), null);
+      Map<String, Mode> defaults = connector.previewTools(config).stream()
           .collect(Collectors.toMap(ToolDefinition::name, ToolDefinition::defaultMode));
       assertThat(defaults.keySet()).as(type).containsExactlyInAnyOrderElementsOf(expected.keySet());
       expected.forEach((tool, mode) -> {

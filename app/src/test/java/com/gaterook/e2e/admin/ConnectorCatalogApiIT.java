@@ -372,13 +372,15 @@ class ConnectorCatalogApiIT {
     assertThat(send("POST", "/api/endpoints/catalog-stored-user/connections/catalog-stored-user", "{}").status())
         .isEqualTo(200);
     EndpointService endpoints = core.getBean(EndpointService.class);
+    List<String> tools = List.of("opensearch_field_values", "opensearch_fields", "opensearch_indices",
+        "opensearch_query", "opensearch_request");
     List<String> grants = endpoints.snapshot("catalog-stored-user").pairs().stream()
         .map(EndpointSnapshot.Pair::rowId).toList();
-    assertThat(grants).hasSize(3).doesNotContainNull();
+    assertThat(grants).hasSameSizeAs(tools).doesNotContainNull();
     JsonNode before = get("/api/connections/catalog-stored-user");
-    assertThat(each(before.path("usedBy"), "tool"))
-        .containsExactly("opensearch_indices", "opensearch_query", "opensearch_request");
-    assertThat(each(before.path("usedBy"), "mode")).containsExactly("READ_ONLY", "READ_ONLY", "APPROVAL");
+    assertThat(each(before.path("usedBy"), "tool")).containsExactlyElementsOf(tools);
+    assertThat(each(before.path("usedBy"), "mode"))
+        .containsExactly("READ_ONLY", "READ_ONLY", "READ_ONLY", "READ_ONLY", "APPROVAL");
 
     // The store stays disconnected: saving and discovering tools must never resolve credentials.
     Answer changed = send("PUT", "/api/connections/catalog-stored-user", """
@@ -400,9 +402,7 @@ class ConnectorCatalogApiIT {
         .containsExactlyElementsOf(grants);
     ToolCatalog.Catalog published = core.getBean(ToolCatalog.class).forEndpoint(endpoints.snapshot("catalog-stored-user"));
     assertThat(published.problems()).isEmpty();
-    assertThat(published.tool("opensearch_indices")).isPresent();
-    assertThat(published.tool("opensearch_query")).isPresent();
-    assertThat(published.tool("opensearch_request")).isPresent();
+    assertThat(tools).allSatisfy(tool -> assertThat(published.tool(tool)).as(tool).isPresent());
   }
 
   @Test
