@@ -408,6 +408,63 @@ class SshConnectorTest {
   }
 
   @Test
+  void anEndpointPublishesEveryToolWithItsStrictestLimits() {
+    Limits strict = new Limits(100, 200, 512 * 1024, 64 * 1024, 256 * 1024, 64 * 1024, 8192, Duration.ofSeconds(5),
+        Duration.ofSeconds(30), Duration.ofSeconds(5), null);
+    EndpointView view = new EndpointView("prod-tools", Env.PROD, List.of(dev), Map.of("c1", strict), List.of());
+
+    List<ToolDefinition> tools = connector.tools(view);
+
+    assertThat(tools).extracting(ToolDefinition::name).containsExactlyElementsOf(connector.manifest().tools().stream()
+        .map(ToolDefinition::name).toList());
+    assertThat(tools.get(3).description()).endsWith("Here tail is at most 200 lines.");
+    assertThat(tools.get(8).description()).endsWith("Here content may have at most 65,536 bytes.");
+    assertThat(tools.get(3).outputSchema()).isNotNull();
+  }
+
+  @Test
+  void aContainerActionGetsACommandsDeadlineAndTheReadsDont() {
+    assertThat(connector.runsCommand(DockerTools.ACTION)).isTrue();
+    assertThat(connector.runsCommand(DockerTools.LOGS)).isFalse();
+    assertThat(connector.runsCommand(FileTools.WRITE)).isFalse();
+  }
+
+  @Test
+  void theChangesOfDockerAndFilesRunOnlyAfterApprovalAndConnectToNothingBefore() {
+    ToolCall action = new ToolCall("tc_3", DockerTools.ACTION, "dev-vm", JsonNodeFactory.instance.objectNode()
+        .put("container", "web").put("action", "restart").put("note", "n"), null);
+    ToolCall write = new ToolCall("tc_4", FileTools.WRITE, "dev-vm", JsonNodeFactory.instance.objectNode()
+        .put("path", "/etc/app.conf").put("content", "x").put("mode", "replace").put("note", "n"), null);
+
+    assertThat(connector.classify(action, dev, policy(Env.DEV, null)).kind()).isEqualTo(Classification.Kind.MUTATION);
+    assertThat(connector.classify(write, dev, policy(Env.DEV, "{\"allowExec\":false}")).ruleId())
+        .isEqualTo("dev.ssh.exec-not-allowed");
+    for (ToolCall c : List.of(action, write)) {
+      assertThatThrownBy(() -> connector.execute(c, dev, new TestSecrets(), TestCtx.read()))
+          .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind())
+              .isEqualTo(ConnectorException.Kind.DENIED))
+          .hasMessage(c.tool() + " runs only after a person approves it.");
+    }
+  }
+
+  @Test
+  void theNewToolsPreviewWithoutIoAndAReadInApprovalNeedsNoPrepare() throws Exception {
+    ToolCall read = new ToolCall("tc_5", FileTools.READ, "dev-vm", JsonNodeFactory.instance.objectNode()
+        .put("path", "/etc/nginx/nginx.conf"), null);
+    ToolCall ps = new ToolCall("tc_6", DockerTools.PS, "dev-vm", JsonNodeFactory.instance.objectNode(), null);
+
+    ActionPreview p = connector.describeAction(read, dev);
+    ActionPreview d = connector.describeAction(ps, dev);
+    var prepared = connector.prepare(read, dev, new TestSecrets(), TestCtx.read());
+
+    assertThat(p.text()).isEqualTo(RemoteFiles.readCommand("/etc/nginx/nginx.conf", 0, FileTools.DEFAULT_READ));
+    assertThat(p.target()).isEqualTo("dev-vm · deploy@127.0.0.1:1");
+    assertThat(d.text()).isEqualTo("GET /containers/json");
+    assertThat(prepared.preview().text()).isEqualTo(p.text());
+    assertThat(prepared.preparedState()).isNull();
+  }
+
+  @Test
   void resourcesAndDescribeListTheRunbooksWithoutIo() throws Exception {
     List<ResourceDescriptor> resources = connector.resources(dev);
     ToolResult list = connector.readResource("mcpgw://connections/dev-vm/runbooks", dev, new TestSecrets(),

@@ -255,6 +255,15 @@ public final class FakeDocker implements AutoCloseable {
     }
   }
 
+  /** One answer as a unit test sees it: its status, body and content type. */
+  public record Exchange(int status, byte[] body, String type) {}
+
+  /** The answer to one request in this JVM, without a channel; {@code null} for a change whose answer is dropped. */
+  public Exchange exchange(String method, String rawPath) {
+    Answer a = answer(method, rawPath);
+    return a == null ? null : new Exchange(a.status, a.body, a.type);
+  }
+
   // ── Answers ───────────────────────────────────────────────────────────────────────────────────────────────────
 
   private record Answer(int status, byte[] body, String type) {

@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.Limits;
+import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
@@ -43,6 +44,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -286,6 +288,62 @@ class OpenSshIT {
 
     assertThat(results).allSatisfy(r -> assertThat(r.structuredContent().path("stdout").asString())
         .isEqualTo("ok\n"));
+  }
+
+  /** The file tools' commands under dash and GNU coreutils of a real Ubuntu host: create, replace, read and list. */
+  @Test
+  void theFileToolsWriteReadAndListWithTheHostsOwnUtilities() throws Exception {
+    ConnectionConfig cfg = offer(keyConfig(true));
+    TestSecrets secrets = keySecrets();
+    String name = "gw-files-it-" + Long.toHexString(System.nanoTime());
+    String path = "/tmp/" + name + ".conf";
+    try {
+      write(cfg, secrets, path, "a=1\nkeep\n", "create");
+      approvedExec(cfg, secrets, "chmod 640 " + path);
+      PreparedAction replace = connector.prepare(writeCall(path, "a=2\nkeep\n", "replace"), cfg, secrets,
+          TestCtx.read());
+      assertThat(replace.preview().text()).contains("-a=1\n+a=2\n keep\n");
+      connector.execute(writeCall(path, "a=2\nkeep\n", "replace"), cfg, secrets, TestCtx.approved(TestCtx.devLimits(),
+          "ap_w", replace.preview().payload(), replace.preparedState()));
+
+      ToolCall read = new ToolCall("tc_r", FileTools.READ, "dev-vm", JsonNodeFactory.instance.objectNode()
+          .put("path", path), null);
+      ToolResult text = connector.execute(read, cfg, secrets, TestCtx.approved(TestCtx.devLimits(), "ap_r",
+          connector.describeAction(read, cfg).payload()));
+      ToolResult list = connector.execute(new ToolCall("tc_l", FileTools.LIST, "dev-vm",
+          JsonNodeFactory.instance.objectNode().put("path", "/tmp").put("pattern", name + "*"), null), cfg, secrets,
+          TestCtx.read());
+
+      assertThat(text.structuredContent().path("text").asString()).isEqualTo("a=2\nkeep\n");
+      JsonNode entry = list.structuredContent().path("entries").get(0);
+      assertThat(entry.path("name").asString()).isEqualTo(name + ".conf");
+      assertThat(entry.path("permissions").asString()).as("the replacement kept the mode").isEqualTo("-rw-r-----");
+      assertThat(entry.path("owner").asString()).isEqualTo(USER);
+      assertThat(entry.path("size").asLong()).isEqualTo(9);
+    } finally {
+      approvedExec(cfg, secrets, "rm -f " + path);
+    }
+  }
+
+  private static ToolCall writeCall(String path, String content, String mode) {
+    return new ToolCall("tc_w", FileTools.WRITE, "dev-vm", JsonNodeFactory.instance.objectNode().put("path", path)
+        .put("content", content).put("mode", mode).put("note", "test"), null);
+  }
+
+  private void write(ConnectionConfig cfg, TestSecrets secrets, String path, String content, String mode)
+      throws Exception {
+    PreparedAction p = connector.prepare(writeCall(path, content, mode), cfg, secrets, TestCtx.read());
+    assertThat(p.outcome()).as(p.message()).isEqualTo(PreparedAction.Outcome.APPROVAL);
+    connector.execute(writeCall(path, content, mode), cfg, secrets, TestCtx.approved(TestCtx.devLimits(), "ap_c",
+        p.preview().payload(), p.preparedState()));
+  }
+
+  private void approvedExec(ConnectionConfig cfg, TestSecrets secrets, String command) throws Exception {
+    ToolCall exec = new ToolCall("tc_x", SshTools.EXEC, "dev-vm", JsonNodeFactory.instance.objectNode()
+        .put("command", command), null);
+    ToolResult r = connector.execute(exec, cfg, secrets, TestCtx.approved(TestCtx.devLimits(), "ap_x",
+        connector.describeAction(exec, cfg).payload()));
+    assertThat(r.structuredContent().path("exitCode").asInt()).as(command).isZero();
   }
 
   private static boolean sleeping() {
