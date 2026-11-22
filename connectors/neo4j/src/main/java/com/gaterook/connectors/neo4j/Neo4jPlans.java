@@ -409,10 +409,16 @@ final class Neo4jPlans {
     int n = details.length();
     Deque<Character> open = new ArrayDeque<>();
     int i = 0;
+    int afterParameter = -1;
     while (i < n) {
       char c = details.charAt(i);
       if (c == '`') {
         i = name(details, i, null);
+      } else if (c == '$') {
+        // A parameter is no variable: $p:x names nothing.
+        i = i + 1 < n && (details.charAt(i + 1) == '`' || Character.isLetterOrDigit(details.charAt(i + 1))
+            || details.charAt(i + 1) == '_') ? name(details, i + 1, null) : i + 1;
+        afterParameter = i;
       } else if (c == '\'' || c == '"') {
         int j = i + 1;
         while (j < n && details.charAt(j) != c) {
@@ -427,8 +433,8 @@ final class Neo4jPlans {
           open.pop();
         }
         i++;
-      } else if (c == ':' && i + 1 < n && (Character.isLetter(details.charAt(i + 1)) || details.charAt(i + 1) == '_'
-          || details.charAt(i + 1) == '`') && i > 0 && before(details.charAt(i - 1))) {
+      } else if (c == ':' && i + 1 < n && expressionStart(details.charAt(i + 1)) && i > 0 && i != afterParameter
+          && before(details.charAt(i - 1))) {
         boolean type = !open.isEmpty() && open.peek() == '[';
         i = expression(details, i + 1, type ? types : labels);
       } else {
@@ -440,6 +446,11 @@ final class Neo4jPlans {
   /** Whether a label or type may follow this character and a colon: the end of a variable, or an opening bracket. */
   private static boolean before(char c) {
     return Character.isLetterOrDigit(c) || c == '_' || c == '`' || c == '(' || c == '[';
+  }
+
+  /** Whether a label expression may start with this character: a name, a negation, a group or any label. */
+  private static boolean expressionStart(char c) {
+    return Character.isLetter(c) || c == '_' || c == '`' || c == '!' || c == '(' || c == '%';
   }
 
   /**
