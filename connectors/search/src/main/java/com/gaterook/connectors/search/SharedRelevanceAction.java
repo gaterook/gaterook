@@ -71,10 +71,14 @@ record SharedRelevanceAction(String family, String name, String action, JsonNode
     if (state.indexes().isEmpty() && !SharedRelevance.allIndexes(c.cfg())) {
       throw ConnectorException.denied("The shared resource cannot be associated with an allowed index.");
     }
-    if (ServiceHttp.bytes(snapshot(state)).length > MAX_BYTES) {
+    if (!fitsReview(state)) {
       throw ConnectorException.denied("The complete resource and its index references exceed 64 KiB.");
     }
     return state;
+  }
+
+  static boolean fitsReview(SharedRelevance.State state) {
+    return ServiceHttp.bytes(snapshot(state)).length <= MAX_BYTES;
   }
 
   private static ObjectNode snapshot(SharedRelevance.State state) {
