@@ -30,7 +30,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Test connection (report 06 §5): TCP, key exchange and the host key, the banner, the sign-in, one read-only probe.
+ * Test connection (report 06 §5): TCP, key exchange and the host key, the banner, the sign-in, one read-only probe,
+ * and on a host with a {@code docker} command (or with a Docker API address) Docker's version for the Docker tools.
  * Nothing is saved. A host key nobody trusted yet stops the test before any credential is resolved: the person
  * compares the fingerprint, "Trust" pins the key (a Setup change) and the test runs again. A pinned key that changed
  * fails with no way to trust it from here.

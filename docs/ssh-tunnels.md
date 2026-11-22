@@ -13,7 +13,7 @@ A database, search engine or metrics server that only a bastion host can reach c
 | Search and logs | OpenSearch, Elasticsearch, Loki |
 | Vector databases and search engines | [Qdrant, Milvus, Weaviate, Chroma](vector-databases.md), [Meilisearch and Typesense](search-engines.md) |
 
-A SQLite file, the cloud services reached over their vendor's API (BigQuery, Snowflake, Redshift, DynamoDB, Spanner, Firestore, Cosmos DB, Athena, Databricks, Pinecone, Algolia, Azure AI Search) and the connectors of the cloud platforms have no tunnel: their endpoints are public services. The SSH connector has its own jump host. Apache Cassandra and Neo4j don't offer a tunnel yet.
+A SQLite file, the cloud services reached over their vendor's API (BigQuery, Snowflake, Redshift, DynamoDB, Spanner, Firestore, Cosmos DB, Athena, Databricks, Pinecone, Algolia, Azure AI Search) and the connectors of the cloud platforms have no tunnel: their endpoints are public services. The [SSH connector](ssh.md) has its own jump host, and its Docker tools reach the host's Docker the ways Docker mode below does. Apache Cassandra and Neo4j don't offer a tunnel yet.
 
 ## Set up a connection
 
