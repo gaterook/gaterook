@@ -92,6 +92,15 @@ final class SearchConnector implements Connector {
           like(args);
           return Classification.read();
         }
+        case SearchTools.GET_SHARED, SearchTools.CHANGE_SHARED -> {
+          boolean mutation = call.tool().equals(SearchTools.CHANGE_SHARED);
+          SharedRelevanceAction shared = SharedRelevanceAction.parse(backend, args, mutation);
+          if (mutation && !SharedRelevance.allIndexes(cfg)) {
+            return Classification.deny(policy.rule("not-listed"), "A shared change needs access to all indexes.", null);
+          }
+          return mutation ? Classification.mutation(shared.summary(), F.objectNode().put("family", shared.family())
+              .put("name", shared.name())) : Classification.read();
+        }
         case SearchTools.GET_RELEVANCE -> {
           algolia();
           index(args, cfg);
@@ -420,6 +429,13 @@ final class SearchConnector implements Connector {
 
   @Override
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
+    if (SearchTools.CHANGE_SHARED.equals(call.tool())) {
+      try {
+        return SharedRelevanceAction.parse(backend, call.arguments(), true).preview(target(cfg), null);
+      } catch (Refused r) {
+        return ActionPreview.of(ActionPreview.Kind.TEXT, "text", r.getMessage(), cfg.name(), "Invalid shared change");
+      }
+    }
     if (changes(call.tool())) {
       try {
         Change change = change(call.tool(), call.arguments(), cfg);
@@ -442,6 +458,14 @@ final class SearchConnector implements Connector {
 
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
+    if (SearchTools.CHANGE_SHARED.equals(call.tool())) {
+      try {
+        return SharedRelevanceAction.parse(backend, call.arguments(), true)
+            .prepare(call(cfg, secrets, ctx), backend, target(cfg));
+      } catch (Refused | ConnectorException e) {
+        return PreparedAction.reject(e.getMessage());
+      }
+    }
     if (!changes(call.tool())) {
       return PreparedAction.approval(describeAction(call, cfg), null);
     }
@@ -714,6 +738,8 @@ final class SearchConnector implements Connector {
     try {
       return switch (call.tool()) {
         case SearchTools.LIST -> list(c, like(args));
+        case SearchTools.GET_SHARED -> SharedRelevanceAction.parse(backend, args, false).read(c, backend);
+        case SearchTools.CHANGE_SHARED -> SharedRelevanceAction.execute(c, backend);
         case SearchTools.GET_RELEVANCE -> {
           String index = index(args, cfg);
           ObjectNode target = AlgoliaRelevance.target(args);

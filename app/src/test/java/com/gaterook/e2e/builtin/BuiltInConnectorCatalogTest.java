@@ -49,7 +49,7 @@ class BuiltInConnectorCatalogTest {
       "Databricks SQL", 10, "Trino / Presto", 9, "Amazon Athena", 9, "Cloud Firestore", 11,
       "Firebase Realtime Database", 3, "Azure Cosmos DB", 10, "Apache Cassandra", 5, "Neo4j", 5, "Prometheus", 12,
       "Alertmanager", 6, "InfluxDB", 7, "Pinecone", 9, "Qdrant", 9, "Milvus", 8, "Weaviate", 8, "Chroma", 9,
-      "Algolia", 12, "Meilisearch", 10, "Typesense", 9, "Azure AI Search", 9, "SSH", 13, "Logs", 9,
+      "Algolia", 12, "Meilisearch", 10, "Typesense", 11, "Azure AI Search", 11, "SSH", 13, "Logs", 9,
       "SSH log files", 3, "Kubernetes", 13, "GCP", 9, "AWS", 5, "Azure", 16, "Cloudflare", 21,
       "S3 object storage", 12, "HTTP API", 5, "GCP Cloud Logging", 5, "AWS CloudWatch", 6, "Azure Monitor Logs", 5,
       "Loki", 6, "OpenSearch", 5, "Elasticsearch", 5);
@@ -304,10 +304,10 @@ class BuiltInConnectorCatalogTest {
         }
       }
     }
-    // 336 with every connector; the tools of a module-delivered one are its own (no shared family).
+    // 338 with every connector; the tools of a module-delivered one are its own (no shared family).
     int absent = ConnectorDelivery.inProcess() ? 0
         : MODULE_DELIVERED_NAMES.stream().mapToInt(TOOLS_PER_CONNECTOR::get).sum();
-    assertThat(seen).hasSize(336 - absent);
+    assertThat(seen).hasSize(338 - absent);
   }
 
   @Test
@@ -318,7 +318,7 @@ class BuiltInConnectorCatalogTest {
         "dynamodb_create_table", "dynamodb_delete_table", "dynamodb_update_ttl", "firestore_create_index",
         "firestore_delete_index", "gcp_invoke", "gcp_storage_change", "influxdb_create_database", "influxdb_delete",
         "k8s_job_from_cronjob", "k8s_patch", "mongo_create_collection", "mongo_rename_collection", "redis_rename",
-        "redshift_job_cancel", "search_update_relevance", "snowflake_job_cancel", "spanner_batch_dml", "sql_cancel_query",
+        "redshift_job_cancel", "search_change_shared_relevance", "search_update_relevance", "snowflake_job_cancel", "spanner_batch_dml", "sql_cancel_query",
         "ssh_systemd_restart", "trino_job_cancel", "vector_update_metadata");
     Set<String> seen = new java.util.HashSet<>();
     for (ConnectorManifest manifest : byId.values()) {
