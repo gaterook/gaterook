@@ -20,7 +20,7 @@
         "https://acme-default-rtdb.firebaseio.com",
         "https://acme-eu.europe-west1.firebasedatabase.app"
       ],
-      "description": "As the Firebase console shows it: https://<database>.firebaseio.com or https://<database>.<region>.firebasedatabase.app."
+      "description": "As the Firebase console shows it: https://<database>.firebaseio.com or https://<database>.<region>.firebasedatabase.app. With the Realtime Database emulator, <database> is the emulator's namespace."
     },
     "paths": {
       "type": "array",
@@ -112,6 +112,30 @@
           }
         }
       ]
+    },
+    "advanced": {
+      "type": "object",
+      "title": "Advanced",
+      "x-collapsed": true,
+      "additionalProperties": false,
+      "description": "The Realtime Database emulator for development.",
+      "properties": {
+        "emulator": {
+          "type": "string",
+          "title": "Realtime Database emulator",
+          "maxLength": 32,
+          "pattern": "^https?://(?:localhost|127\\.0\\.0\\.1|\\[::1\\]):(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])/?$",
+          "examples": [
+            "http://localhost:9000"
+          ],
+          "x-forbidden-env": [
+            "stage",
+            "prod"
+          ],
+          "x-person-only": true,
+          "description": "Dev connections only: the Realtime Database emulator of the Firebase Local Emulator Suite on this computer, such as http://localhost:9000. Requests go there instead of Google, to the namespace Database URL names (its first label), without Google credentials, with the emulators' admin token, so its security rules don't apply. Only you set it: an AI import can't."
+        }
+      }
     }
   }
 }

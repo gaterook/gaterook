@@ -10,15 +10,20 @@ import java.util.regex.Pattern;
 
 /**
  * The settings of one Firestore connection ({@code firestore/config.schema.json}): the project and the database, the
- * Google credentials of connectors/cloud-auth, and the collections agents may use.
+ * Google credentials of connectors/cloud-auth, the collections agents may use, and on a dev connection the Firestore
+ * emulator that takes the place of Google.
  *
  * <p>An entry of {@code collections} without a slash is a glob of collection IDs ({@code orders}, {@code audit-*}):
  * it allows every collection with a matching ID wherever it is, and collection-group queries on that ID. An entry with
  * a slash is a glob of collection paths ({@code users/*}{@code /orders}, {@code /orders}: a leading slash anchors it at
  * the root), matched segment by segment ({@code *} within one, {@code **} across any number); it never allows a
  * collection group, which spans every path. An empty list allows every collection the credentials may read.
+ *
+ * @param emulator the Firestore emulator on this computer that requests go to instead of Google, with the same paths
+ *                 and no Google credentials ({@link Emulator}); {@code null}: Google
  */
-record FirestoreSettings(String project, String database, List<String> collections, GcpSpec credentials) {
+record FirestoreSettings(String project, String database, List<String> collections, GcpSpec credentials,
+    Emulator emulator) {
 
   static final Pattern PROJECT = Pattern.compile("^[a-z][a-z0-9-]{4,28}[a-z0-9]$");
   static final Pattern DATABASE = Pattern.compile("^(\\(default\\)|[a-z][a-z0-9-]{2,61}[a-z0-9])$");
@@ -57,7 +62,7 @@ record FirestoreSettings(String project, String database, List<String> collectio
       throw ConnectorException.badInput("The Google credentials of " + cfg.name() + " aren't complete: "
           + e.getMessage() + ".");
     }
-    return new FirestoreSettings(project, database, collections, spec);
+    return new FirestoreSettings(project, database, collections, spec, Emulator.of(cfg, Emulator.Kind.FIRESTORE));
   }
 
   /** Why an entry of {@code collections} can't be used, or {@code null}. */
@@ -92,6 +97,19 @@ record FirestoreSettings(String project, String database, List<String> collectio
   /** {@code acme/(default)}, for texts. */
   String label() {
     return project + "/" + database;
+  }
+
+  /**
+   * Where the documents are, for texts: {@code acme/(default)}, or with an emulator
+   * {@code acme/(default) in the Firestore emulator at 127.0.0.1:8080}, so emulator data is never taken for Google's.
+   */
+  String place() {
+    return emulator == null ? label() : label() + " in " + emulator.what();
+  }
+
+  /** An approval's target: {@code acme/(default)}, or {@code Firestore emulator at 127.0.0.1:8080 · acme/(default)}. */
+  String target() {
+    return emulator == null ? label() : emulator.label() + " · " + label();
   }
 
   boolean restricted() {
