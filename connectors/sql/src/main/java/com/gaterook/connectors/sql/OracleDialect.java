@@ -18,7 +18,8 @@ public final class OracleDialect implements SqlDialect {
   @Override public String type() { return "oracle"; }
   @Override public String displayName() { return "Oracle Database"; }
   @Override public String description() {
-    return "Schemas, tables and queries on Oracle Database 19c and later. Writes wait for approval.";
+    return "Schemas, tables, views, routines, queries and their plans on Oracle Database 19c and later. Writes wait "
+        + "for approval.";
   }
   @Override public String configSchemaName() { return "oracle.config"; }
   @Override public boolean mysql() { return false; }

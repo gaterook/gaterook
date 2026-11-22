@@ -13,8 +13,8 @@ import java.util.Properties;
 /**
  * What differs between the SQL servers behind {@link JdbcSqlConnector} (report 04 §7.1): the connector type and its
  * catalog card, how to connect (a JDBC URL from checked fields and a fixed list of properties, never free-form
- * parameters: report 04 §6.5), the settings of every call, plan estimates, introspection, the probes of Test
- * connection and password changes.
+ * parameters: report 04 §6.5), the settings of every call, plan estimates and the plans of {@code sql_explain},
+ * introspection, the probes of Test connection and password changes.
  */
 public sealed interface SqlDialect permits PostgresDialect, MySqlDialect, OracleDialect, SqlServerDialect,
     SqliteDialect {

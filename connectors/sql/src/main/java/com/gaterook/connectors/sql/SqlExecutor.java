@@ -27,6 +27,9 @@ import java.util.List;
  * <p>A <b>change</b> runs in a read-write transaction with the same prelude and ends with COMMIT; any error before it
  * rolls back. A connection lost during COMMIT leaves the outcome unknown, and the call says so; it is never retried.
  *
+ * <p>A <b>plan</b> of {@code sql_explain} runs as a read, except where the dialect's EXPLAIN writes its plan (Oracle's
+ * plan table): then its transaction is read-write, and it too always ends with ROLLBACK.
+ *
  * <p>SQLite reads use connections that open the file read-only, changes connections of their own (the pool picks
  * them); its prelude turns {@code query_only} on for reads and starts the statement deadline that the driver's query
  * timeout doesn't enforce.

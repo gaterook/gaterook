@@ -28,6 +28,10 @@ import tools.jackson.databind.node.ObjectNode;
  *       policy blocks it; a statement the gateway can't analyze is a request with a warning, refused where DDL is
  *       blocked or an allowlist restricts the tables (neither can be checked).</li>
  *   <li>A template's statement: like sql_query for a read, like sql_execute for a change.</li>
+ *   <li>{@code sql_explain}: the statement it explains as for sql_query, and it must be a query; {@code analyze}
+ *       only where the dialect runs one for a plan.</li>
+ *   <li>{@code sql_list_objects}, {@code sql_describe_object}: the allowlist opens objects by schema; a view or
+ *       trigger also needs its table, which execute checks once the catalog names it.</li>
  * </ul>
  * Transaction and session control, denied functions and tables off the allowlist are refused everywhere.
  */

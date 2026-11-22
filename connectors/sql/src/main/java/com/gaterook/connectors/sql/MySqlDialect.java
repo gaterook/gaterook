@@ -46,7 +46,7 @@ public final class MySqlDialect implements SqlDialect {
 
   @Override
   public String description() {
-    return "MySQL 8 and MariaDB: schemas, tables and queries. Writes wait for approval.";
+    return "MySQL 8 and MariaDB: schemas, tables, views, routines, queries and their plans. Writes wait for approval.";
   }
 
   @Override

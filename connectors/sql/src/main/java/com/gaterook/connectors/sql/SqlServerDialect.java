@@ -33,7 +33,8 @@ public final class SqlServerDialect implements SqlDialect {
 
   @Override
   public String description() {
-    return "Microsoft SQL Server: schemas, tables and queries. Writes wait for approval.";
+    return "Microsoft SQL Server: schemas, tables, views, routines, queries and their plans. Writes wait for "
+        + "approval.";
   }
 
   @Override

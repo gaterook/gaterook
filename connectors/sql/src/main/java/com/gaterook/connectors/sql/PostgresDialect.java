@@ -47,7 +47,8 @@ public final class PostgresDialect implements SqlDialect {
 
   @Override
   public String description() {
-    return "Schemas, tables and queries on PostgreSQL 12 and later. Writes wait for approval.";
+    return "Schemas, tables, views, routines, queries and their plans on PostgreSQL 12 and later. Writes wait for "
+        + "approval.";
   }
 
   @Override

@@ -1084,9 +1084,9 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
   }
 
   /**
-   * {@code sql_list_objects}: the kinds the database has, in the schemas the call's allowlist may allow, and views,
-   * materialized views and triggers only where it allows their table ({@link SqlObjects.Filter}); the kinds it
-   * doesn't have are named with the reason.
+   * {@code sql_list_objects}: the kinds the database has, in the schemas the call's allowlist may allow, views and
+   * materialized views only where it allows them, and triggers only where it allows their table
+   * ({@link SqlObjects.Filter}); the kinds it doesn't have are named with the reason.
    */
   private ToolResult listObjects(ToolCall call, ConnectionConfig cfg, ConnectionSettings s, SecretResolver secrets,
       ExecContext ctx) throws ConnectorException {

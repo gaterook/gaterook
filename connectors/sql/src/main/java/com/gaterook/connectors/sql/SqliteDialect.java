@@ -44,7 +44,8 @@ public final class SqliteDialect implements SqlDialect {
 
   @Override
   public String description() {
-    return "Tables and queries of a SQLite database file on this computer. Writes wait for approval.";
+    return "Tables, views, triggers, queries and their plans of a SQLite database file on this computer. Writes wait "
+        + "for approval.";
   }
 
   @Override public String configSchemaName() { return "sqlite.config"; }

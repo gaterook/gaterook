@@ -85,8 +85,8 @@ final class SqlTools {
             .title("List views, routines and other objects")
             .description("Views, materialized views, functions, procedures, triggers, sequences and types the "
                 + "connection user can see, with routine signatures and trigger tables. A kind the database doesn't "
-                + "have is skipped and named. With a table allowlist, only the schemas it names are listed, and "
-                + "views and triggers only where it allows their table.")
+                + "have is skipped and named. With a table allowlist, only the schemas it names are listed, views "
+                + "only where it allows them and triggers only where it allows their table.")
             .inputSchema(schemas.load(LIST_OBJECTS + ".input"))
             .outputSchema(schemas.load(LIST_OBJECTS + ".output"))
             .annotations(Annotations.read())
@@ -99,7 +99,7 @@ final class SqlTools {
             .description("The definition of one object: a view's query, a routine's signature and source, a "
                 + "trigger's definition and table, a sequence's parameters, a type's structure. Source text is data, "
                 + "cut to the call's limits. With a table allowlist, objects outside the schemas it names are "
-                + "refused, and views and triggers whose table it doesn't allow aren't found.")
+                + "refused, and a view it doesn't allow, or a trigger whose table it doesn't allow, isn't found.")
             .inputSchema(schemas.load(DESCRIBE_OBJECT + ".input"))
             .outputSchema(schemas.load(DESCRIBE_OBJECT + ".output"))
             .annotations(Annotations.read())
