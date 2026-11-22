@@ -70,7 +70,9 @@ class HttpConfigSchemaTest {
     assertThat(paths.path("title").asString()).isEqualTo("GraphQL paths");
     assertThat(paths.path("x-person-only").asBoolean()).isTrue();
     assertThat(paths.path("x-agent-visible").asBoolean()).isTrue();
-    assertThat(paths.path("default").toString()).isEqualTo("[]");
+    // No default, as the TLS pins have none: an import or a share that carries an empty list would still hold the
+    // setting, and an AI that copied the default into a proposal would see it refused.
+    assertThat(paths.has("default")).isFalse();
     assertThat(paths.path("x-forbidden-env").isMissingNode()).as("allowed on every environment").isTrue();
     assertThat(paths.path("description").asString()).contains("http_graphql").contains("Only you set it");
     assertThat(PersonOnly.covers(schema, "/graphqlPaths")).isTrue();

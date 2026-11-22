@@ -10,6 +10,7 @@ import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.PolicyView;
 import java.time.Duration;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -38,6 +39,27 @@ class GraphqlClassifyTest {
     ObjectNode a = Fixtures.object("{}");
     a.put("connection", "shop-api").put("path", path).put("query", query);
     return a.toString();
+  }
+
+  @Test
+  void theGraphqlToolsArePublishedOnlyWhereAPersonDeclaredAPath() {
+    ConnectionConfig rest = cfg("billing", Env.STAGE, """
+        {"baseUrls":["https://billing.stage.example.invalid/v1"],"auth":{"type":"bearer"}}""");
+    ConnectionConfig emptied = cfg("billing", Env.STAGE, """
+        {"baseUrls":["https://billing.stage.example.invalid/v1"],"auth":{"type":"bearer"},"graphqlPaths":[]}""");
+
+    for (String tool : List.of("http_graphql", "http_graphql_mutation", "http_graphql_schema")) {
+      assertThat(connector.supportsTool(tool, shop)).as(tool).isTrue();
+      assertThat(connector.supportsTool(tool, rest)).as(tool).isFalse();
+      assertThat(connector.supportsTool(tool, emptied)).as(tool).isFalse();
+    }
+    assertThat(connector.supportsTool("http_get", rest)).isTrue();
+    assertThat(connector.supportsTool("http_request", rest)).isTrue();
+    assertThat(connector.previewTools(rest)).extracting(t -> t.name()).containsExactly("http_get", "http_request");
+    // A call that reaches it anyway is still refused by classification, with where a person declares the path.
+    assertThat(connector.classify(call("http_graphql", "{\"connection\":\"billing\",\"path\":\"/graphql\","
+        + "\"query\":\"{ a }\"}"), rest, policy(Env.STAGE, "https://billing.stage.example.invalid")).kind())
+        .isEqualTo(Classification.Kind.DENY);
   }
 
   @Test

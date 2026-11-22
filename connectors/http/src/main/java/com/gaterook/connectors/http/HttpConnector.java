@@ -79,6 +79,19 @@ public final class HttpConnector implements Connector {
     return manifest;
   }
 
+  /**
+   * The GraphQL tools only on a connection where a person declared a GraphQL path: elsewhere every call of theirs is
+   * refused, and a REST API's endpoint would publish three tools that can't run. No I/O; classify still refuses them.
+   */
+  @Override
+  public boolean supportsTool(String tool, ConnectionConfig cfg) {
+    if (!HttpTools.graphql(tool)) {
+      return true;
+    }
+    JsonNode paths = cfg.config() == null ? null : cfg.config().path("graphqlPaths");
+    return paths != null && paths.isArray() && !paths.isEmpty();
+  }
+
   @Override
   public List<TemplateKind> templateKinds() {
     return List.of(openApi);

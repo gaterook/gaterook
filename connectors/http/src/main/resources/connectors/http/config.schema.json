@@ -51,7 +51,6 @@
         "type": "string",
         "maxLength": 256
       },
-      "default": [],
       "x-person-only": true,
       "description": "GraphQL endpoints such as /graphql: a query that http_graphql POSTs here runs as a read without approval, a mutation asks a person first. Globs like allowedPaths, and within them. Only you set it: an AI import can't.",
       "x-agent-visible": true
