@@ -102,6 +102,9 @@ class ConnectorCatalogApiIT {
           "Cypher reads in read-only transactions, the graph's schema and its nodes and paths. Writes wait for approval."),
       new KitCard("Databases", "prometheus", null, "Prometheus", "activity", "built-in", 9,
           "PromQL queries, series, labels, targets, rules and alerts of Prometheus-compatible servers. Read only."),
+      new KitCard("Databases", "alertmanager", null, "Alertmanager", "bell-ring", "built-in", 6,
+          "Alerts, alert groups, silences and status of Prometheus Alertmanager. Reads are read only; creating or "
+              + "expiring a silence waits for approval."),
       new KitCard("Databases", "influxdb", null, "InfluxDB", "activity", "built-in", 5,
           "Databases, measurements and SQL or InfluxQL reads of InfluxDB 3, 2.x and 1.x. Writes wait for approval."),
       new KitCard("Databases", "pinecone", null, "Pinecone", "scan-search", "built-in", 8,
@@ -209,7 +212,7 @@ class ConnectorCatalogApiIT {
 
     // Connectors › Installed: one row per type, the MCP server type isn't one (its servers are, with K5).
     List<String> installed = each(catalog.path("installed"), "id");
-    assertThat(installed).containsExactlyElementsOf(ConnectorDelivery.present(List.of("postgres", "mysql", "oracle", "sqlserver", "sqlite", "spanner", "mongodb", "redis", "dynamodb", "bigquery", "snowflake", "redshift", "databricks", "trino", "athena", "firestore", "firebase-rtdb", "cosmosdb", "cassandra", "neo4j", "prometheus", "influxdb", "pinecone", "qdrant", "milvus", "weaviate", "chroma", "opensearch", "elasticsearch", "algolia", "meilisearch", "typesense", "azure-ai-search", "ssh", "gcp-logging", "cloudwatch", "azure-monitor", "loki", "ssh-logs", "kubernetes",
+    assertThat(installed).containsExactlyElementsOf(ConnectorDelivery.present(List.of("postgres", "mysql", "oracle", "sqlserver", "sqlite", "spanner", "mongodb", "redis", "dynamodb", "bigquery", "snowflake", "redshift", "databricks", "trino", "athena", "firestore", "firebase-rtdb", "cosmosdb", "cassandra", "neo4j", "prometheus", "alertmanager", "influxdb", "pinecone", "qdrant", "milvus", "weaviate", "chroma", "opensearch", "elasticsearch", "algolia", "meilisearch", "typesense", "azure-ai-search", "ssh", "gcp-logging", "cloudwatch", "azure-monitor", "loki", "ssh-logs", "kubernetes",
         "gcp", "aws", "azure", "cloudflare", "s3", "http")));
     for (JsonNode row : catalog.path("installed")) {
       assertThat(row.path("state").asString()).isEqualTo("enabled");

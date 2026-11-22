@@ -65,6 +65,7 @@ const CATEGORY_OF: Readonly<Record<string, string>> = {
   typesense: 'Search engines',
   'azure-ai-search': 'Search engines',
   prometheus: 'Metrics and time series',
+  alertmanager: 'Metrics and time series',
   influxdb: 'Metrics and time series',
 };
 
@@ -110,6 +111,8 @@ const MARKS: Readonly<Record<string, string>> = {
   typesense: 'typesense.png',
   'azure-ai-search': 'azure-ai-search',
   prometheus: 'prometheus',
+  // Alertmanager is the Prometheus project's own component and carries its mark.
+  alertmanager: 'prometheus',
   influxdb: 'influxdb',
   'gcp-logging': 'cloud-logging',
   cloudwatch: 'cloudwatch',
@@ -165,6 +168,7 @@ const ALIASES: Readonly<Record<string, string>> = {
   typesense: 'search full-text typo facets',
   'azure-ai-search': 'azure microsoft cognitive search full-text vector rag',
   prometheus: 'promql metrics',
+  alertmanager: 'prometheus alerts alerting silences on-call',
   influxdb: 'influx influxql time series metrics',
   'gcp-logging': 'google cloud logging gke',
   cloudwatch: 'aws amazon',

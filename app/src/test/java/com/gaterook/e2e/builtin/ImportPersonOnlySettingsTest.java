@@ -210,7 +210,8 @@ class ImportPersonOnlySettingsTest {
       List<String> templates = ConnectionForms.personOnlyFields(m.configSchema());
       if (!templates.isEmpty()) marked.put(m.id(), templates);
     });
-    assertThat(marked).containsOnlyKeys("kubernetes", "ssh", "ssh-logs", "http", "aws", "azure", "azure-monitor", "logs",
+    assertThat(marked).containsOnlyKeys("alertmanager", "kubernetes", "ssh", "ssh-logs", "http", "aws", "azure",
+        "azure-monitor", "logs",
         "sqlite", "azure-ai-search", "chroma", "dynamodb", "elasticsearch", "firebase-rtdb", "firestore", "influxdb",
         "loki", "meilisearch", "milvus",
         "mongodb", "mysql", "opensearch", "oracle", "postgres", "prometheus", "qdrant", "redis", "sqlserver", "trino",
@@ -223,7 +224,8 @@ class ImportPersonOnlySettingsTest {
     assertThat(marked.get("firebase-rtdb")).containsExactly("/advanced/emulator");
     // The SSH tunnel of a server's connection (docs/ssh-tunnels.md): its trusted host keys are the person's alone.
     for (String tunneled : List.of("postgres", "mysql", "sqlserver", "oracle", "mongodb", "redis", "trino",
-        "prometheus", "influxdb", "loki", "opensearch", "elasticsearch", "qdrant", "milvus", "weaviate", "chroma",
+        "prometheus", "alertmanager", "influxdb", "loki", "opensearch", "elasticsearch", "qdrant", "milvus", "weaviate",
+        "chroma",
         "meilisearch", "typesense")) {
       assertThat(marked.get(tunneled)).as(tunneled).containsExactly("/sshTunnel/hostKeys/knownHosts",
           "/sshTunnel/hostKeys/pinned");

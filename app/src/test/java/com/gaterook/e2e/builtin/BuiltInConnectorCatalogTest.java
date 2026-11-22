@@ -41,7 +41,7 @@ class BuiltInConnectorCatalogTest {
 
   /** Current built-in tool counts used by the runtime connector catalog. */
   private static final Map<String, Integer> TOOLS_PER_CONNECTOR = orderedMap(
-      "PostgreSQL", 7, "MySQL", 7, "Oracle Database", 7, "SQL Server", 7, "SQLite", 7, "MongoDB", 12, "Redis", 19, "Amazon DynamoDB", 7, "Google BigQuery", 7, "Google Cloud Spanner", 5, "Snowflake", 6, "Amazon Redshift", 5, "Databricks SQL", 6, "Trino / Presto", 6, "Amazon Athena", 6, "Cloud Firestore", 6, "Firebase Realtime Database", 2, "Azure Cosmos DB", 7, "Apache Cassandra", 4, "Neo4j", 4, "Prometheus", 9, "InfluxDB", 5, "Pinecone", 8, "Qdrant", 8, "Milvus", 8, "Weaviate", 8, "Chroma", 8, "Algolia", 9, "Meilisearch", 9, "Typesense", 9, "Azure AI Search", 9, "SSH", 9, "Logs", 5, "SSH log files", 3,
+      "PostgreSQL", 7, "MySQL", 7, "Oracle Database", 7, "SQL Server", 7, "SQLite", 7, "MongoDB", 12, "Redis", 19, "Amazon DynamoDB", 7, "Google BigQuery", 7, "Google Cloud Spanner", 5, "Snowflake", 6, "Amazon Redshift", 5, "Databricks SQL", 6, "Trino / Presto", 6, "Amazon Athena", 6, "Cloud Firestore", 6, "Firebase Realtime Database", 2, "Azure Cosmos DB", 7, "Apache Cassandra", 4, "Neo4j", 4, "Prometheus", 9, "Alertmanager", 6, "InfluxDB", 5, "Pinecone", 8, "Qdrant", 8, "Milvus", 8, "Weaviate", 8, "Chroma", 8, "Algolia", 9, "Meilisearch", 9, "Typesense", 9, "Azure AI Search", 9, "SSH", 9, "Logs", 5, "SSH log files", 3,
       "Kubernetes", 10, "GCP", 7, "AWS", 5, "Azure", 11, "Cloudflare", 16, "S3 object storage", 12, "HTTP API", 5, "GCP Cloud Logging", 2, "AWS CloudWatch", 2,
       "Azure Monitor Logs", 2, "Loki", 2, "OpenSearch", 3, "Elasticsearch", 3);
 
@@ -89,7 +89,7 @@ class BuiltInConnectorCatalogTest {
 
   /** Names a tool of each built-in family must start with; reserved for them against plugins and MCP servers. */
   private static final Map<String, String> TOOL_PREFIX = orderedMap("postgres", "sql_", "mysql", "sql_", "oracle", "sql_", "sqlserver", "sql_", "sqlite", "sql_",
-      "mongodb", "mongo_", "redis", "redis_", "dynamodb", "dynamodb_", "bigquery", "bigquery_", "spanner", "spanner_", "snowflake", "snowflake_", "redshift", "redshift_", "databricks", "databricks_", "trino", "trino_", "athena", "athena_", "firestore", "firestore_", "firebase-rtdb", "rtdb_", "cosmosdb", "cosmosdb_", "cassandra", "cassandra_", "neo4j", "neo4j_", "prometheus", "prometheus_", "influxdb", "influxdb_", "pinecone", "vector_", "qdrant", "vector_", "milvus", "vector_", "weaviate", "vector_", "chroma", "vector_", "algolia", "search_", "meilisearch", "search_", "typesense", "search_", "azure-ai-search", "search_", "ssh", "ssh_", "ssh-logs", "ssh_logs_", "logs", "logs_",
+      "mongodb", "mongo_", "redis", "redis_", "dynamodb", "dynamodb_", "bigquery", "bigquery_", "spanner", "spanner_", "snowflake", "snowflake_", "redshift", "redshift_", "databricks", "databricks_", "trino", "trino_", "athena", "athena_", "firestore", "firestore_", "firebase-rtdb", "rtdb_", "cosmosdb", "cosmosdb_", "cassandra", "cassandra_", "neo4j", "neo4j_", "prometheus", "prometheus_", "alertmanager", "alertmanager_", "influxdb", "influxdb_", "pinecone", "vector_", "qdrant", "vector_", "milvus", "vector_", "weaviate", "vector_", "chroma", "vector_", "algolia", "search_", "meilisearch", "search_", "typesense", "search_", "azure-ai-search", "search_", "ssh", "ssh_", "ssh-logs", "ssh_logs_", "logs", "logs_",
       "kubernetes", "k8s_", "gcp", "gcp_", "aws", "aws_", "azure", "azure_", "cloudflare", "cloudflare_", "s3", "s3_", "http", "http_",
       "gcp-logging", "gcp_logging_", "cloudwatch", "cloudwatch_logs_", "azure-monitor", "azure_logs_", "loki", "loki_", "opensearch", "opensearch_",
       "elasticsearch", "elasticsearch_");
@@ -231,10 +231,10 @@ class BuiltInConnectorCatalogTest {
         }
       }
     }
-    // 230 with every connector; the tools of a module-delivered one are its own (no shared family).
+    // 236 with every connector; the tools of a module-delivered one are its own (no shared family).
     int absent = ConnectorDelivery.inProcess() ? 0
         : MODULE_DELIVERED_NAMES.stream().mapToInt(TOOLS_PER_CONNECTOR::get).sum();
-    assertThat(seen).hasSize(230 - absent);
+    assertThat(seen).hasSize(236 - absent);
   }
 
   @Test
