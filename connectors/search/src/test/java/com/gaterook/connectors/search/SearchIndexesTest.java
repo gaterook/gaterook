@@ -138,6 +138,7 @@ class SearchIndexesTest {
         var optional = switch (c.manifest().id()) {
           case "algolia" -> List.of(SearchTools.TASK, SearchTools.GET_RELEVANCE, SearchTools.UPDATE_RELEVANCE);
           case "meilisearch" -> List.of(SearchTools.TASK);
+          case "typesense", "azure-ai-search" -> List.of(SearchTools.GET_SHARED, SearchTools.CHANGE_SHARED);
           default -> List.<String>of();
         };
         var all = c.manifest().tools();

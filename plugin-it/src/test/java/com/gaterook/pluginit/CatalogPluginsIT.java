@@ -69,7 +69,7 @@ class CatalogPluginsIT {
       }
       return new MockResponse.Builder().code(404).body("{\"error\":\"Object Not Found\"}").build();
     });
-    host = Harness.start("rabbitmq@0.4.0", Harness.pluginJar("rabbitmq", "gw-rabbitmq-0.4.0.jar"), home, true);
+    host = Harness.start("rabbitmq@0.5.0", Harness.pluginJar("rabbitmq", "gw-rabbitmq-0.5.0.jar"), home, true);
     ObjectNode c = GppJson.object();
     c.put("host", "127.0.0.1");
     c.put("port", server.getPort());
@@ -79,31 +79,31 @@ class CatalogPluginsIT {
         Set.of("/password"), null);
     Map<String, String> secret = Map.of("/password", "cnry-rmq-pass-7d2c");
 
-    var queues = WireCodec.result(host.execute("rabbitmq@0.4.0", call("rabbitmq_queues", "orders-rabbit", "{}"),
+    var queues = WireCodec.result(host.execute("rabbitmq@0.5.0", call("rabbitmq_queues", "orders-rabbit", "{}"),
         cfg, false, grant(server), secret, Duration.ofSeconds(10)));
     assertThat(queues.table().rows().get(0).get(0).asString()).isEqualTo("orders");
     assertThat(server.takeRequest(2, TimeUnit.SECONDS).getHeaders().get("Authorization")).startsWith("Basic ");
 
     String publish = "{\"exchange\":\"orders\",\"routingKey\":\"orders.retry\",\"payload\":\"{}\"}";
-    assertThatThrownBy(() -> host.execute("rabbitmq@0.4.0", call("rabbitmq_publish", "orders-rabbit", publish), cfg,
+    assertThatThrownBy(() -> host.execute("rabbitmq@0.5.0", call("rabbitmq_publish", "orders-rabbit", publish), cfg,
         false, grant(server), secret, Duration.ofSeconds(10))).isInstanceOf(Harness.ProtocolError.class)
         .hasMessageContaining("approved");
     assertThat(server.takeRequest(300, TimeUnit.MILLISECONDS)).isNull();
 
-    JsonNode published = host.execute("rabbitmq@0.4.0", call("rabbitmq_publish", "orders-rabbit", publish), cfg,
+    JsonNode published = host.execute("rabbitmq@0.5.0", call("rabbitmq_publish", "orders-rabbit", publish), cfg,
         true, grant(server), secret, Duration.ofSeconds(10));
     assertThat(WireCodec.result(published).structuredContent().path("routed").asBoolean()).isTrue();
     assertThat(published.toString()).doesNotContain("cnry-rmq-pass");
     assertThat(server.takeRequest(2, TimeUnit.SECONDS).getMethod()).isEqualTo("POST");
     var peek = call("rabbitmq_peek", "orders-rabbit", "{\"queue\":\"orders\",\"count\":1}");
-    JsonNode payload = host.describedPayload("rabbitmq@0.4.0", peek, cfg);
+    JsonNode payload = host.describedPayload("rabbitmq@0.5.0", peek, cfg);
     assertThat(payload.path("method").asString()).isEqualTo("POST");
     var wrong = (ObjectNode) payload.deepCopy();
     wrong.put("connection", "another-connection");
-    assertThatThrownBy(() -> host.execute("rabbitmq@0.4.0", peek, cfg, true, wrong, grant(server), secret,
+    assertThatThrownBy(() -> host.execute("rabbitmq@0.5.0", peek, cfg, true, wrong, grant(server), secret,
         Duration.ofSeconds(5))).hasMessageContaining("does not match");
     assertThat(server.takeRequest(200, TimeUnit.MILLISECONDS)).isNull();
-    var peeked = WireCodec.result(host.execute("rabbitmq@0.4.0", peek, cfg, true, payload, grant(server), secret,
+    var peeked = WireCodec.result(host.execute("rabbitmq@0.5.0", peek, cfg, true, payload, grant(server), secret,
         Duration.ofSeconds(5)));
     assertThat(peeked.structuredContent().at("/messages/0/payload").asString()).isEqualTo("fixture");
     assertThat(server.takeRequest(2, TimeUnit.SECONDS).getTarget()).isEqualTo("/api/queues/%2F/orders/get");

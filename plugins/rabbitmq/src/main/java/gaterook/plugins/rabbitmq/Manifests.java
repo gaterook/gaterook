@@ -53,7 +53,7 @@ final class Manifests {
         .configSchema(m.path("configSchema").deepCopy())
         .tools(tools)
         .access(new ConnectorManifest.RequiredAccess(strings(access.path("hosts")), strings(access.path("commands")),
-            strings(access.path("files"))))
+            strings(access.path("files")), strings(access.path("tcp"))))
         .build();
   }
 

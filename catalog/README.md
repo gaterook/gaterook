@@ -48,3 +48,5 @@ The release's core gets `gateway.plugins.catalog-keys=catalog-2026-1=<base64url>
 must have a larger `sequence` (the core refuses a rollback) and be published before the last one expires (the core
 then shows the cached catalog with "Checked … ago" and installs nothing new from it). To revoke a build:
 `--revoke <sha256>=<reason>`; revocations stay in every later index.
+
+The RabbitMQ plugin supports a bounded dead-letter redrive on an owner-configured route. Each transfer requires approval and can produce duplicate deliveries. [RabbitMQ redrive configuration and delivery semantics](../plugins/rabbitmq/README.md)

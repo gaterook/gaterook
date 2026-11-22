@@ -125,8 +125,39 @@ class CassandraConnectorTest {
     var prepared = cassandra.prepare(query, cfg, secrets, TestCtx.of()).preview();
     var bypass = org.mockito.Mockito.spy(TestCtx.of().approved(prepared.payload()));
     org.mockito.Mockito.doReturn(java.util.Optional.empty()).when(bypass).approvalId();
-    for (var denied : List.of(TestCtx.of(), bypass, TestCtx.of().approved(JSON.createObjectNode()))) {
+    ObjectNode stale = (ObjectNode) prepared.payload().deepCopy();
+    stale.put("connectionVersion", cfg.version() + 1);
+    ObjectNode foreign = (ObjectNode) prepared.payload().deepCopy();
+    foreign.put("connectionId", "other-connection");
+    for (var denied : List.of(TestCtx.of(), bypass, TestCtx.of().approved(JSON.createObjectNode()),
+        TestCtx.of().approved(stale), TestCtx.of().approved(foreign))) {
       assertThatThrownBy(() -> cassandra.execute(query, cfg, secrets, denied)).hasMessageContaining("A person must approve");
+    }
+  }
+
+  @Test
+  void traceReviewRejectsBoundValuesAndInlineDataWithoutIncludingThemInThePreview() throws Exception {
+    var cfg = config(Env.DEV, null);
+    String marker = "trace-test-private-value";
+    for (var args : List.of(
+        Map.of("statement", "SELECT * FROM orders WHERE id = ?", "values", List.of(marker)),
+        Map.of("statement", "SELECT * FROM orders WHERE id = :id", "values", Map.of("id", marker)),
+        Map.of("statement", "SELECT id FROM orders", "values", List.of(marker)),
+        Map.of("statement", "SELECT id FROM orders", "values", marker),
+        Map.of("statement", "SELECT '" + marker + "' FROM orders"),
+        Map.of("statement", "SELECT id FROM orders /* " + marker + " */"))) {
+      ObjectNode input = JSON.valueToTree(args);
+      input.put("trace", true);
+      var call = call(CassandraTools.QUERY, input.toString());
+      assertThat(cassandra.classify(call, cfg, policy(Env.DEV)).kind()).isEqualTo(Classification.Kind.DENY);
+      var review = cassandra.prepare(call, cfg, new TestSecrets(), TestCtx.of());
+      assertThat(review.outcome()).isEqualTo(PreparedAction.Outcome.REJECT);
+      assertThat(review.message()).doesNotContain(marker);
+      var preview = cassandra.describeAction(call, cfg);
+      assertThat(preview.payload()).isNull();
+      assertThat(preview.text()).doesNotContain(marker);
+      assertThatThrownBy(() -> cassandra.execute(call, cfg, new TestSecrets(), TestCtx.of()))
+          .isInstanceOf(ConnectorException.class);
     }
   }
 

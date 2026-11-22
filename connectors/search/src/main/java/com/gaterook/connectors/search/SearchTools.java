@@ -24,6 +24,8 @@ final class SearchTools {
   static final String DROP = "search_delete_index";
   static final String GET_RELEVANCE = "search_get_relevance";
   static final String UPDATE_RELEVANCE = "search_update_relevance";
+  static final String GET_SHARED = "search_get_shared_relevance";
+  static final String CHANGE_SHARED = "search_change_shared_relevance";
   static final String TASK = "search_task_status";
   static final String SETTINGS = "search_update_settings";
 
@@ -67,6 +69,13 @@ final class SearchTools {
       tools.add(read(schemas, GET_RELEVANCE, "Get a synonym or query rule", "Read one named index-local synonym or rule."));
       tools.add(change(schemas, UPDATE_RELEVANCE, "Change a synonym or query rule (needs approval)",
           "Set or delete one synonym or text-matched promote/hide rule on one index. Review the previous value and the exact request.", true));
+    }
+    if (backend instanceof SharedRelevance) {
+      tools.add(read(schemas, GET_SHARED, "Get a shared relevance resource",
+          "Read a named synonym map or set, or a Typesense curation set, and all indexes using it."));
+      tools.add(change(schemas, CHANGE_SHARED, "Change a shared relevance resource (needs approval)",
+          "Set or delete one service-wide synonym map or set, or a Typesense curation set. A person reviews the "
+              + "complete change and affected indexes. Requires verified access to all indexes.", true));
     }
     return List.copyOf(tools);
   }

@@ -245,11 +245,18 @@ public final class CassandraConnector implements Connector {
     ObjectNode args = call.arguments().deepCopy();
     if (CassandraTools.QUERY.equals(call.tool())) {
       boolean trace = args.path("trace").asBoolean(false);
-      if (trace) fields.add(new Field("Trace", "Cassandra records this SELECT on the server."));
+      ObjectNode payload = F.objectNode();
+      payload.set("arguments", args);
+      if (trace) {
+        String problem = CassandraDiagnostics.traceProblem(args);
+        if (problem != null) return ActionPreview.of(ActionPreview.Kind.TEXT, "text", problem, where, "Invalid trace");
+        fields.add(new Field("Trace", "Cassandra records this plain SELECT without bound values."));
+        payload.put("tool", CassandraTools.QUERY).put("connectionId", cfg.id()).put("connectionVersion", cfg.version());
+      }
       return ActionPreview.of(ActionPreview.Kind.SQL, "sql", Objects.requireNonNullElse(call.string("statement"), ""),
               where, shorten(call.tool() + " on " + cfg.name(), 120))
           .withFields(fields)
-          .withPayload(F.objectNode().set("arguments", args))
+          .withPayload(payload)
           .withFacets(Map.of("tool", call.tool()))
           .withImpact(List.of(new Field("Reads", trace ? "Rows, with a server-side trace record" : "Rows, no change")));
     }
@@ -286,6 +293,10 @@ public final class CassandraConnector implements Connector {
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
+    if (CassandraTools.QUERY.equals(call.tool())) {
+      String problem = CassandraDiagnostics.traceProblem(call.arguments());
+      if (problem != null) return PreparedAction.reject(problem);
+    }
     ActionPreview preview = describeAction(call, cfg);
     if (!CassandraTools.EXECUTE.equals(call.tool())) {
       return PreparedAction.approval(preview, null);
@@ -468,8 +479,11 @@ public final class CassandraConnector implements Connector {
     String issue = CassandraDiagnostics.traceProblem(args);
     if (issue != null) throw ConnectorException.badInput(issue);
     boolean trace = args.path("trace").asBoolean(false);
-    if (trace && (!ctx.approved() || ctx.approvalId().isEmpty()
-        || ctx.approvedPayload().filter(p -> p.path("arguments").equals(args)).isEmpty())) {
+    if (trace && (!ctx.approved() || ctx.approvalId().filter(id -> !id.isBlank()).isEmpty()
+        || ctx.approvedPayload().filter(p -> p.path("arguments").equals(args)
+            && CassandraTools.QUERY.equals(p.path("tool").asString(""))
+            && cfg.id().equals(p.path("connectionId").asString(""))
+            && cfg.version() == p.path("connectionVersion").asLong(-1)).isEmpty())) {
       throw ConnectorException.denied("A person must approve the exact SELECT before Cassandra records its trace.");
     }
     JsonNode values = args.get("values");

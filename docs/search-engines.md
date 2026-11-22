@@ -71,6 +71,8 @@ Without Reader, name the indexes agents may use and GateRook looks documents up 
 | `search_task_status` | Status of one index task by numeric ID on Meilisearch or Algolia | Read only | no |
 | `search_get_relevance` | One Algolia synonym or text-matched query rule by objectID | Read only | no |
 | `search_update_relevance` | Set or delete one Algolia synonym or query rule on an existing index | Approval | yes |
+| `search_get_shared_relevance` | Read one shared Typesense set or Azure synonym map and the indexes that reference it | Read only | no |
+| `search_change_shared_relevance` | Set or delete a shared resource after reviewing its previous value and references | Approval | yes |
 
 Dev, stage and prod endpoints use the default modes shown above. All four engines share nine tools. Meilisearch also provides task status. Algolia provides task status, synonyms and query rules.
 
@@ -140,7 +142,12 @@ Pass the task ID from a write and the same allowed index to `search_task_status`
 
 On Meilisearch, use `search_update_settings` to change the index's `synonyms` dictionary and `rankingRules` list. On Algolia, use `search_update_relevance` with `family` set to `synonyms` or `rules`, one `objectID`, and `action` set to `set` or `delete`. For example, the value `{"type":"synonym","synonyms":["phone","mobile"]}` makes the two terms equivalent. Rules accept text conditions and record promotions or exclusions. A person must approve each change. GateRook shows the previous value and the outgoing request, checks the same object again before sending, and disables forwarding to replicas. Algolia offers no conditional write for concurrent updates of these objects.
 
-Typesense 30 uses service-wide synonym and curation sets. Azure AI Search uses service-wide synonym maps. The index-scoped tools do not change those shared resources.
+Typesense 30 synonym and curation sets and Azure AI Search synonym maps belong to the service. Use `search_get_shared_relevance` with `family` and `name` to read a resource and its current index references. GateRook verifies the provider inventory before returning the definition. A connection with a limited index list can read it only when one or more permitted indexes reference it and every reference is in scope.
+
+Use `search_change_shared_relevance` with `action: "set"` and the complete `value`, or `action: "delete"` without a value. A person reviews the previous value, the requested change and the indexes affected. GateRook rechecks the resource and its references before executing. Both engines allow administrators to attach additional indexes concurrently. Writes therefore require a connection covering all indexes and credentials with verifiable service-wide index visibility. An incomplete inventory or a changed approval stops the write. The provider may still attach an index after the final check. A deletion can disrupt queries or leave a reference that applies again if the resource is recreated.
+
+- On Typesense, use `family: "synonyms"` or `"curation"`. The value contains an `items` array, for example `{"items":[{"id":"phones","synonyms":["phone","mobile"]}]}`. Curation rules accept exact or substring queries, promoted document IDs with positions, and excluded document IDs. A generated key must cover all collections and allow listing keys and collections, searching documents, and accessing the requested set. A set containing unsupported rule fields supports reads and approved deletions. GateRook refuses to replace it because that could discard those fields. Typesense 30 provides no conditional write for a set. A concurrent external edit after the last check can be overwritten.
+- On Azure, changes require an admin API key. Entra credentials can read a map after GateRook verifies access to the affected indexes. Use `family: "synonyms"` and a Solr map such as `{"format":"solr","synonyms":"phone, mobile"}`. GateRook checks the service index count and index field definitions and uses conditional requests for map changes. A replacement of a map with customer-managed encryption is refused because Azure does not return all the settings needed to preserve it.
 
 ## Verify
 

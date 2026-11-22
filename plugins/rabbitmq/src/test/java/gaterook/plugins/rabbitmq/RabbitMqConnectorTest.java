@@ -104,7 +104,7 @@ class RabbitMqConnectorTest {
     assertThat(read.structuredContent().at("/messages/0/payloadTruncated").asBoolean()).isTrue();
     assertThat(read.structuredContent().toString()).contains("hello").doesNotContain("ZmFrZQ==", "private-header");
     on("DELETE /api/queues/%2F/orders/contents", 204, "");
-    assertThat(connector.execute(purge, cfg, secrets, approvedQueue(purge, cfg)).isError()).isFalse();
+    assertThat(connector.execute(purge, cfg, secrets, new TestCalls.Context(true)).isError()).isFalse();
     assertThat(seen.getLast().getHeaders().get("Accept")).contains("*/*");
     var create = TestCalls.call("rabbitmq_declare_test_queue", "{\"queue\":\"gaterook-test-smoke\"}");
     on("PUT /api/queues/%2F/gaterook-test-smoke", 201, "");

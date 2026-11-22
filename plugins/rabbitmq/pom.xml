@@ -1,14 +1,4 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!--
-  RabbitMQ, a plugin the signed catalog lists unsigned (ARCHITECTURE.md §7.5, step K6: "community code, not
-  reviewed"): queue depth, consumers and dead letters over the management API, and publishing a message, which waits
-  for a person's approval. connector-api and Jackson are provided by the host (parent-first); HTTP goes through the
-  host's guarded ExecContext.egress(). No other library.
-
-  The JAR is the catalog's package gw-rabbitmq-0.4.0.jar (manifest src/main/resources/mcp-gateway-plugin.json); the
-  fixed outputTimestamp makes the build reproducible, so the SHA-256 the catalog pins can be checked by a rebuild.
-  Built by step K6.
--->
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
@@ -43,6 +33,11 @@
     </dependency>
 
     <dependency>
+      <groupId>com.rabbitmq</groupId>
+      <artifactId>amqp-client</artifactId>
+      <version>5.38.0</version>
+    </dependency>
+    <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
       <scope>test</scope>
@@ -71,6 +66,28 @@
   </dependencies>
 
   <build>
-    <finalName>gw-rabbitmq-0.4.0</finalName>
+    <finalName>gw-rabbitmq-0.5.0</finalName>
+    <plugins>
+      <plugin>
+        <artifactId>maven-jar-plugin</artifactId>
+        <configuration><forceCreation>true</forceCreation></configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-shade-plugin</artifactId>
+        <executions><execution>
+          <phase>package</phase><goals><goal>shade</goal></goals>
+          <configuration combine.self="override">
+            <createDependencyReducedPom>false</createDependencyReducedPom>
+            <!-- The host exports SLF4J, Jackson and the connector API. -->
+            <artifactSet><includes><include>com.rabbitmq:amqp-client</include></includes></artifactSet>
+            <filters><filter>
+              <artifact>com.rabbitmq:amqp-client</artifact>
+              <excludes><exclude>META-INF/MANIFEST.MF</exclude></excludes>
+            </filter></filters>
+          </configuration>
+        </execution></executions>
+      </plugin>
+    </plugins>
   </build>
 </project>

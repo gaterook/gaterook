@@ -54,7 +54,9 @@ import tools.jackson.databind.node.ObjectNode;
  *       key.</li>
  * </ul>
  */
-final class AzureSearchBackend extends SearchBackend {
+final class AzureSearchBackend extends SearchBackend implements SharedRelevance {
+
+  private final AzureSynonymMaps synonymMaps = new AzureSynonymMaps(this);
 
   static final String TYPE = "azure-ai-search";
   static final String API_KEY = "/apiKey";
@@ -150,6 +152,26 @@ final class AzureSearchBackend extends SearchBackend {
         + "key. Writes and deletes of documents and indexes, and new fields, wait for approval.";
   }
 
+  @Override
+  public void validateShared(String family, String name, JsonNode value) throws Args.Refused {
+    AzureSynonymMaps.validate(family, name, value);
+  }
+
+  @Override
+  public State inspectShared(Call c, String family, String name, boolean mutation) throws ConnectorException {
+    return synonymMaps.inspect(c, family, name, mutation);
+  }
+
+  @Override
+  public void beforeSharedChange(JsonNode value, State state) throws ConnectorException {
+    AzureSynonymMaps.beforeChange(value, state);
+  }
+
+  @Override
+  public ObjectNode writeShared(Call c, String family, String name, JsonNode value, State state) throws ConnectorException {
+    return synonymMaps.write(c, family, name, value, state);
+  }
+
   /** Whether the connection signs in with Microsoft Entra ID rather than an API key. */
   static boolean entra(ConnectionConfig cfg) {
     return ENTRA_ID.equals(cfg.string("/auth"));
@@ -165,7 +187,7 @@ final class AzureSearchBackend extends SearchBackend {
   }
 
   /** The service endpoint as the connection names it: lower case, without a trailing slash. */
-  private static URI configured(ConnectionConfig cfg) throws ConnectorException {
+  static URI configured(ConnectionConfig cfg) throws ConnectorException {
     String endpoint = cfg.string("/endpoint");
     if (endpoint == null || !ENDPOINT.matcher(endpoint.strip().toLowerCase(Locale.ROOT)).matches()) {
       throw ConnectorException.badInput("Enter the service endpoint: https://<service>.search.windows.net (or "
