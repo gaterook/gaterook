@@ -129,6 +129,7 @@ export function modeNote(t: ToolRow, endpoint: { readonly slug: string; readonly
       needsConfirmation: false,
     };
   }
+  if (t.requiresHumanApproval) return lock('Every call requires human approval');
   if (t.mode === 'BYPASS') {
     const readOnlyDisabled = t.declaredBy ? !!t.annotations.destructiveHint || !t.annotations.readOnlyHint : !t.readOnlyAllowed;
     return {
@@ -163,7 +164,7 @@ function lock(text: string): ModeNote {
  * changes data never takes Read only.
  */
 export function unattended(tools: readonly ToolRow[], mode: ToolMode | 'DEFAULT', external: boolean): number {
-  if (mode === 'BYPASS') return tools.filter((t) => t.mode !== 'BYPASS').length;
+  if (mode === 'BYPASS') return tools.filter((t) => !t.requiresHumanApproval && t.mode !== 'BYPASS').length;
   if ((mode === 'READ_ONLY' || mode === 'DEFAULT') && external) {
     return tools.filter((t) => t.mode !== 'READ_ONLY' && !!t.declaredBy && t.annotations.readOnlyHint && !t.annotations.destructiveHint && (t.readOnlyAllowed || t.readOnlyConfirmed)).length;
   }
@@ -191,7 +192,12 @@ export function bulkHints(
   }
   if (unconfirmed.length) read += `; ${names(unconfirmed)} ${unconfirmed.length === 1 ? 'needs' : 'need'} your confirmation first`;
   if (undeclared.length) read += `; ${names(undeclared)} ${undeclared.length === 1 ? 'stays as it is: it is' : 'stay as they are: they are'} not declared read only`;
-  return { off: `Agents can't call any ${connection} tool`, read, approval, bypass: endpoint.readOnly ? 'Unavailable: the endpoint is read only' : 'Calls run without approval, including changes to data; policy limits still apply' };
+  const protectedCount = tools.filter((t) => t.requiresHumanApproval).length;
+  let bypass = 'Calls run without approval, including changes to data; policy limits still apply';
+  if (endpoint.readOnly) bypass = 'Unavailable: the endpoint is read only';
+  else if (protectedCount === tools.length && protectedCount > 0) bypass = 'Every listed tool requires human approval';
+  else if (protectedCount) bypass = `${protectedCount} ${protectedCount === 1 ? 'tool requires' : 'tools require'} human approval and will keep ${protectedCount === 1 ? 'its' : 'their'} current mode`;
+  return { off: `Agents can't call any ${connection} tool`, read, approval, bypass };
 }
 
 /** One per-tool limit field: a key of the environment policy that a pair may narrow (`overrides`). */

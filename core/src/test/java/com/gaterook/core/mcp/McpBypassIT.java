@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.ToolDefinition.Mode;
+import com.gaterook.core.approvals.ApprovalService;
 import com.gaterook.core.endpoints.EndpointConnections;
 import com.gaterook.core.endpoints.EndpointService;
 import com.gaterook.core.endpoints.EndpointTools;
@@ -96,6 +97,17 @@ class McpBypassIT {
       assertThat(client.legacyCall("sql_execute", args("connection", "bypass-db", "sql", "UPDATE leak_payload"))
           .result().path("isError").asBoolean()).isTrue();
       assertThat(FakeConnectors.EXECUTIONS).hasSize(2);
+      var review = client.legacyCall("sql_execute", args("connection", "bypass-db", "sql",
+          "UPDATE reviewed_records SET status = 'ready' WHERE id = 1")).result().path("structuredContent");
+      assertThat(review.path("status").asString()).isEqualTo("pending");
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(2);
+      var approvals = core.bean(ApprovalService.class);
+      String handle = review.path("handle").asString();
+      approvals.decide(handle, ApprovalService.Decision.APPROVE, "app", "Verified the single-record update",
+          approvals.find(handle).orElseThrow().digest());
+      TestCore.await(() -> approvals.find(handle).orElseThrow().terminal(), "the reviewed action to complete");
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(3);
+      assertThat(FakeConnectors.EXECUTIONS.getLast().approvalId()).isEqualTo(handle);
       endpoints.updateSettings("bypass-prod", new EndpointService.SettingsUpdate(null, "read-only", null, null,
           null, null, null), endpoints.get("bypass-prod").version(), "Make read only");
       var clamped = endpoints.snapshot("bypass-prod").pairs().stream()

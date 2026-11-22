@@ -473,3 +473,5 @@ A connector or plugin with a Trust step marks what its patch writes. An unmarked
 ## Client-owned operations
 
 Since connector API 2.1.0, `ExecContext.callerScope()` identifies the authenticated client, endpoint and connection version by a single opaque value. The host supplies the same scope at preparation and approved execution. Bind remote job IDs observed on submission to this scope. A tool that needs ownership must refuse when the scope is absent. Background calls, manually distributed bearer tokens and forwarded team grants do not identify a particular client. Treat the scope as internal metadata and keep it out of upstream requests, tool results and logs.
+
+A tool whose input schema sets `x-requires-human-approval` to the boolean `true` always goes through an approval request. For a tool with several operations, set the boolean `requiresHumanApproval` in the mutation's classification facts to require approval for that call. The connector must also check `ctx.approvalId()` when it executes the reviewed action. This protects existing Bypass configurations and direct invocation through a module host.

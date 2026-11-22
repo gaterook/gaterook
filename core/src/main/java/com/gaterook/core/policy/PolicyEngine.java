@@ -138,6 +138,12 @@ public class PolicyEngine {
       return deny(pair.endpointEnv().id() + ".endpoint.read-only", pair.endpointSlug() + " is read only: it "
           + "doesn't allow Bypass or anything that changes data.", view, perToken, perTool, mask);
     }
+    if (pair.tool().requiresHumanApproval() || (mutation && classification.facts() != null
+        && classification.facts().path("requiresHumanApproval").isBoolean()
+        && classification.facts().get("requiresHumanApproval").booleanValue())) {
+      return new Decision(Outcome.APPROVAL, view.rule("human-approval"), "A person must approve this action on "
+          + pair.connectionName() + ".", null, view, view.limits(), perToken, perTool, mask);
+    }
     if (pair.mode() == Mode.BYPASS) {
       return new Decision(Outcome.ALLOW, "core.bypass", "Bypass is enabled for this tool on " + pair.endpointSlug(),
           null, view, view.limits(), perToken, perTool, mask);

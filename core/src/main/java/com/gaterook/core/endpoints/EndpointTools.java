@@ -56,7 +56,7 @@ public class EndpointTools {
   public record ToolRow(String toolKey, String name, ToolDefinition.Annotations annotations, String declaredBy,
       String mode, String storedMode, boolean readOnlyAllowed, String reason, boolean readOnlyConfirmed,
       String definitionHash, JsonNode overrides, String rowId, long version, Instant bypassUntil,
-      boolean temporaryBypassAllowed, String temporaryBypassReason, boolean shared, String forward,
+      boolean temporaryBypassAllowed, String temporaryBypassReason, boolean requiresHumanApproval, boolean shared, String forward,
       String description) {}
 
   /**
@@ -114,7 +114,7 @@ public class EndpointTools {
           p.tool().name(), p.tool().annotations(), p.declaredBy(), label(p.mode()), label(p.storedMode()),
           why.isEmpty(), why.orElse(p.held()), p.readOnlyConfirmed(), ToolPairs.definitionHash(p.tool()), p.overrides(),
           p.rowId(), p.rowVersion(), p.bypassUntil(), bypassRefusal == null, bypassRefusal,
-          shared, forward == null ? null : forward.name(), shared ? p.tool().description() : null));
+          ToolPairs.requiresLocalApproval(p.tool()), shared, forward == null ? null : forward.name(), shared ? p.tool().description() : null));
     }
     List<Group> out = new ArrayList<>();
     for (EndpointSnapshot.Wired w : s.connections()) {
@@ -126,7 +126,7 @@ public class EndpointTools {
       ToolDefinition d = CoreTools.withMode(c.tool());
       core.add(new ToolRow(c.tool(), c.tool(), d.annotations(), null, label(c.mode()), label(c.storedMode()), true,
           null, true, ToolPairs.definitionHash(d), null, c.rowId(), c.rowVersion(), null, false,
-          "Temporary bypass is available only for a connection's tools.", false, null, null));
+          "Temporary bypass is available only for a connection's tools.", false, false, null, null));
     }
     out.add(new Group("Core", null, null, core));
     return out;
@@ -197,6 +197,9 @@ public class EndpointTools {
   }
 
   private static String temporaryBypassRefusal(EndpointSnapshot s, EndpointSnapshot.Pair p) {
+    if (ToolPairs.requiresLocalApproval(p.tool())) {
+      return "This tool requires human approval for every call.";
+    }
     if (PeerEndpoints.tool(p.tool())) {
       return "A tool of a teammate's share has no temporary bypass: it is Off, Forward or Approval.";
     }

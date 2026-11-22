@@ -343,6 +343,11 @@ public class ToolPairs {
     return mode;
   }
 
+  /** Forward is a transport choice. The tool's owner enforces any required human approval. */
+  public static boolean requiresLocalApproval(ToolDefinition tool) {
+    return !PeerEndpoints.tool(tool) && tool.requiresHumanApproval();
+  }
+
   /**
    * Why {@code mode} can't be set on a pair, or empty when it can.
    *
@@ -360,7 +365,11 @@ public class ToolPairs {
           ? "The person who shared " + d.name() + " left its approval to you: choose Approval or Off"
           : d.name() + " comes from a teammate's share: it can be Off, Forward or Approval");
     }
+    if (requiresLocalApproval(d) && mode == Mode.BYPASS) {
+      return Optional.of(d.name() + " requires human approval for every call.");
+    }
     if (mode == Mode.READ_ONLY && !d.readOnlyModeAllowed()) {
+      if (requiresLocalApproval(d)) return Optional.of(d.name() + " requires human approval. Choose Approval or Off.");
       return Optional.of(d.name() + " changes data, so Read only isn't available: choose Approval, Bypass or Off");
     }
     if (mode == Mode.READ_ONLY && t.needsReadOnlyConfirmation() && !roConfirmed) {

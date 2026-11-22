@@ -374,6 +374,11 @@ public class EndpointSnapshotService {
           mode = ceiling;
           bypassUntil = null;
         }
+        if (mode == Mode.BYPASS && ToolPairs.requiresLocalApproval(offered.definition())) {
+          mode = Mode.APPROVAL;
+          bypassUntil = null;
+          held = "This tool requires human approval for every call.";
+        }
         if (mode == Mode.READ_ONLY && offered.needsReadOnlyConfirmation() && !confirmed) {
           mode = Mode.APPROVAL;
         }

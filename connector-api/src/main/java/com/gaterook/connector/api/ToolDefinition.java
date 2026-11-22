@@ -63,6 +63,12 @@ public record ToolDefinition(String name, String title, String description, Json
     return nature != Nature.READ;
   }
 
+  /** The connector requires a human decision for every execution, including when a pair previously used Bypass. */
+  public boolean requiresHumanApproval() {
+    return inputSchema != null && inputSchema.path("x-requires-human-approval").isBoolean()
+        && inputSchema.get("x-requires-human-approval").booleanValue();
+  }
+
   /** Read only is offered, else natively disabled with a reason. */
   public boolean readOnlyModeAllowed() {
     return nature != Nature.MUTATION && !Boolean.TRUE.equals(annotations.destructiveHint());

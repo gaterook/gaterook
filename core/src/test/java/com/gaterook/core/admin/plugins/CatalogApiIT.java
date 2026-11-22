@@ -95,7 +95,7 @@ class CatalogApiIT {
 
     JARS.put("gw-jira-service-desk-1.3.0.jar", jar(Path.of("..", "plugins", "jira-service-desk", "src", "main",
         "releases", "1.3.0", "mcp-gateway-plugin.json")));
-    JARS.put("gw-rabbitmq-0.3.0.jar", jar(Path.of("..", "plugins", "rabbitmq", "src", "main", "resources",
+    JARS.put("gw-rabbitmq-0.4.0.jar", jar(Path.of("..", "plugins", "rabbitmq", "src", "main", "resources",
         "mcp-gateway-plugin.json")));
     JARS.forEach((name, bytes) -> serve("/catalog/" + name, bytes));
     serve("/catalog/fixture-mcp.package-lock.json", lockfile());
@@ -153,8 +153,8 @@ class CatalogApiIT {
     assertThat(cards).containsExactly(
         "plugin | jira-service-desk | Jira Service Desk | v1.3.0 | Signed | This release adds SLA timers: one new "
             + "read-only tool, no new hosts. | 6 tools | puzzle | not installed",
-        "plugin | rabbitmq | RabbitMQ | v0.3.0 | Unsigned | Queue depth, consumers and dead letters. Community code, "
-            + "not reviewed. | 4 tools | puzzle | not installed",
+        "plugin | rabbitmq | RabbitMQ | v0.4.0 | Unsigned | Queue depth, consumers and dead letters. Community code, "
+            + "not reviewed. | 8 tools | puzzle | not installed",
         "template | pg-slow-queries | PostgreSQL slow queries | v1.0.0 | Signed | pg_slow_queries and pg_locks as "
             + "read-only SQL tools. No code runs. | 2 tools | file-code | not installed",
         "mcp-server | fixture-mcp | Fixture MCP server | v1.0.0 | Signed | A test-only server for catalog "
@@ -190,7 +190,7 @@ class CatalogApiIT {
       assertThat(r.path("sandbox").asString()).isEqualTo("sandbox-exec");
     }
 
-    JsonNode rabbit = api.expect(200, HttpMethod.POST, "/api/plugins/check", "{\"catalog\":\"rabbitmq@0.3.0\"}");
+    JsonNode rabbit = api.expect(200, HttpMethod.POST, "/api/plugins/check", "{\"catalog\":\"rabbitmq@0.4.0\"}");
     assertThat(rabbit.path("report").path("signed").asBoolean()).as("signed:false in the catalog").isFalse();
     assertThat(rabbit.path("report").path("configPreview")).extracting(JsonNode::asString)
         .containsExactly("Host", "Port", "Virtual host", "User", "Password");

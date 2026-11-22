@@ -43,6 +43,38 @@ describe('tool-policy-list bypass mode', () => {
     expect(changes).toEqual([]);
   });
 
+  it('keeps required approvals visible and excludes protected tools from individual, timed and bulk bypass', async () => {
+    const { fixture, changes } = await render();
+    const group = DEMO_TOOL_GROUPS[0];
+    const tools = group.group.tools.slice(0, 2).map((t, i) => ({
+      ...t, requiresHumanApproval: i === 0, temporaryBypassAllowed: true, readOnlyAllowed: i !== 0,
+    }));
+    fixture.componentRef.setInput('groups', [{ ...group, group: { ...group.group, tools } }]);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const root = fixture.nativeElement as HTMLElement;
+    const protectedRow = [...root.querySelectorAll<HTMLElement>('tr.gw-tool-policy-list__row')]
+      .find((row) => row.textContent?.includes(tools[0].name))!;
+    const radio = protectedRow.querySelector<HTMLInputElement>('input[value="bypass"]')!;
+    expect(radio.disabled).toBe(true);
+    radio.click();
+    expect(changes).toEqual([]);
+    expect(protectedRow.textContent).toContain('Every call requires human approval');
+    expect(protectedRow.textContent).not.toContain('Temporary bypass…');
+    const bulk = vi.fn();
+    fixture.componentInstance.bulk.subscribe(bulk);
+    const menu = root.querySelector<HTMLElement>('[role="menu"][id$="-bulk"]')!.parentElement!;
+    menu.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!.click();
+    menu.querySelector<HTMLButtonElement>('[data-value="BYPASS"]')!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(bulk).toHaveBeenCalledExactlyOnceWith({connection: group.group.connection, mode: 'BYPASS',
+      tools: [{ toolKey: tools[1].toolKey, definitionHash: tools[1].definitionHash }]});
+    fixture.componentRef.setInput('groups', [{...group, group: {...group.group, tools: [tools[0]]}}]);
+    fixture.detectChanges();
+    expect(root.querySelector<HTMLButtonElement>('[id$="-bulk"] [data-value="BYPASS"]')!.disabled).toBe(true);
+  });
+
   it('offers temporary bypass for an eligible DEV pair and passes its exact scope', async () => {
     const { fixture, writer } = await render();
     const group = DEMO_TOOL_GROUPS[0];

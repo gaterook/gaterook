@@ -220,6 +220,22 @@ class PolicyEngineTest {
   }
 
   @Test
+  void aStoredBypassStillCreatesAnApprovalForAHumanOnlyToolOrAction() {
+    var connection = cfg(Env.DEV, null);
+    var ordinary = pair(Env.DEV, false, Env.DEV, Nature.MUTATION, Mode.BYPASS, null, null);
+    var action = Classification.mutation("Upload binary content", JSON.createObjectNode().put("requiresHumanApproval", true));
+    assertThat(engine.decide(ordinary, connection, action).outcome()).isEqualTo(Outcome.APPROVAL);
+    var definition = ToolDefinition.builder("test_change").nature(Nature.MUTATION).defaultMode(Mode.APPROVAL, Mode.APPROVAL)
+        .inputSchema(JSON.createObjectNode().put("x-requires-human-approval", true)).build();
+    var mandatory = new PairView("ep_1", "ep", Env.DEV, false, "cn_1", "db", Env.DEV, SQL, definition,
+        definition.name(), Mode.BYPASS, null, null);
+    assertThat(engine.decide(mandatory, connection, Classification.mutation("Change")).outcome()).isEqualTo(Outcome.APPROVAL);
+    assertThat(engine.decide(mandatory.withMode(Mode.OFF), connection, action).outcome()).isEqualTo(Outcome.UNKNOWN_TOOL);
+    assertThat(engine.decide(mandatory, connection, Classification.deny("deny", "Denied", null)).outcome())
+        .isEqualTo(Outcome.DENY);
+  }
+
+  @Test
   void bypassKeepsTheSameNarrowedLimitsAndRateBudgets() {
     JsonNode limits = JSON.readTree("{\"rowLimit\":12,\"statementTimeoutMs\":500}");
     ConnectionConfig connection = cfg(Env.DEV, null);

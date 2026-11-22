@@ -194,6 +194,17 @@ class ToolPairsTest {
    * call that isn't a plain read.
    */
   @Test
+  void aHumanOnlyToolAllowsApprovalAndOffAndRejectsLocalBypass() {
+    var required = ToolDefinition.builder("reviewed_change").nature(ToolDefinition.Nature.MUTATION)
+        .inputSchema(JsonNodeFactory.instance.objectNode().put("type", "object").put("x-requires-human-approval", true))
+        .defaultMode(Mode.APPROVAL, Mode.APPROVAL).build();
+    var offered = builtIn(required);
+    assertThat(ToolPairs.refusal(offered, Mode.BYPASS, false, true, "dev")).get().asString().contains("human approval");
+    assertThat(ToolPairs.refusal(offered, Mode.APPROVAL, false, true, "dev")).isEmpty();
+    assertThat(ToolPairs.refusal(offered, Mode.OFF, false, true, "dev")).isEmpty();
+  }
+
+  @Test
   void aBuiltInToolNeverStartsOffOrInBypass() {
     ToolDefinition exec = ToolDefinition.builder("ssh_exec").nature(ToolDefinition.Nature.MUTATION)
         .annotations(ToolDefinition.Annotations.write(true)).defaultMode(Mode.OFF, Mode.OFF).build();

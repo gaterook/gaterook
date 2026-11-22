@@ -232,7 +232,8 @@ describe('the shell notices a core that went away after start (browser, no Elect
     http.match('/api/health').forEach((r) => r.flush(ok));
     await settle();
     await fixture.whenStable();
-    http.match(() => true); // the frame's first loads (approvals, tunnel, settings, info) are not under test
+    // Keep a periodic health request available to the test. The store coalesces subsequent checks until it completes.
+    http.match((req) => req.url !== '/api/health');
     expect(TestBed.inject(CoreStore).running()).toBe(true);
     return { http, fixture };
   }
@@ -285,6 +286,7 @@ describe('the shell notices a core that went away after start (browser, no Elect
 
   it('banners without an event (audit catching up, a failed backup) follow /api/health while the window is visible', async () => {
     TestBed.overrideProvider(BANNER_REFRESH_MS, { useValue: 25 });
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
     const { http, fixture } = await running();
     await new Promise((r) => setTimeout(r, 60));
     const checks = http.match('/api/health');
@@ -294,13 +296,13 @@ describe('the shell notices a core that went away after start (browser, no Elect
     expect(banners(fixture)).toEqual(['The last database backup failed: the disk is full']);
 
     // Hidden: no check. Visible again: one at once, and the banner goes when health no longer reports it.
-    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    visibility.mockReturnValue('hidden');
     try {
       await new Promise((r) => setTimeout(r, 30));
       http.match('/api/health').forEach((r) => r.flush({ ...ok, warnings: [] }));
       await new Promise((r) => setTimeout(r, 80));
       expect(http.match('/api/health').length).toBe(0);
-      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      visibility.mockReturnValue('visible');
       document.dispatchEvent(new Event('visibilitychange'));
       await settle();
       const again = http.match('/api/health');
@@ -309,7 +311,7 @@ describe('the shell notices a core that went away after start (browser, no Elect
       await shown(fixture);
       expect(banners(fixture)).toEqual([]);
     } finally {
-      delete (document as { visibilityState?: unknown }).visibilityState;
+      visibility.mockRestore();
     }
     fixture.destroy();
   });

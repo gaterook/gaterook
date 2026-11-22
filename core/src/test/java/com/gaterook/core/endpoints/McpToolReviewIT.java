@@ -62,6 +62,27 @@ class McpToolReviewIT {
 
   // ── What the server changes ─────────────────────────────────────────────────────────────────────────────────
 
+  @Test
+  void aToolRequiringHumanApprovalRejectsSavedAndTimedBypassAndBulkSkipsIt() {
+    String server = "requires-human";
+    core.connection(server, "mcpfake", Env.DEV, "defs.test");
+    endpoints.create(server, null, EndpointService.StartFrom.EMPTY, null);
+    wiring.add(server, server, null);
+    list(server, "human-approval");
+    var row = tools.list(server).stream().flatMap(g -> g.tools().stream())
+        .filter(t -> t.name().equals("gh_write")).findFirst().orElseThrow();
+    assertThat(row.requiresHumanApproval()).isTrue();
+    assertThat(row.temporaryBypassAllowed()).isFalse();
+    assertThatThrownBy(() -> grant(server, "gh_write")).isInstanceOf(ProblemException.class)
+        .hasMessageContaining("human approval");
+    assertThatThrownBy(() -> set(server, "gh_write", Mode.BYPASS)).isInstanceOf(ProblemException.class)
+        .hasMessageContaining("human approval");
+    var changed = tools.bulk(server, server, "BYPASS", shown(server, "gh_list", "gh_write"), null);
+    assertThat(changed.changed()).containsExactly("mcp:" + server + ":gh_list");
+    assertThat(changed.skipped()).extracting(EndpointTools.Skipped::toolKey).containsExactly(row.toolKey());
+    assertThat(pair(server, "gh_write").mode()).isEqualTo(Mode.APPROVAL);
+  }
+
   @ParameterizedTest
   @CsvSource({"desc,gh_search", "schema,gh_search", "hint,gh_search", "ui,gh_chart"})
   void aChangedDefinitionTakesReadOnlyAndBypassBackToApprovalAndSaysSo(String note, String changed) {

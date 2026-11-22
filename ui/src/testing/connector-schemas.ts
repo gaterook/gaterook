@@ -2308,8 +2308,34 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "required": [
       "project",
       "instance",
-      "database",
-      "credentials"
+      "database"
+    ],
+    "allOf": [
+      {
+        "if": {
+          "required": [
+            "advanced"
+          ],
+          "properties": {
+            "advanced": {
+              "required": [
+                "emulator"
+              ],
+              "properties": {
+                "emulator": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "else": {
+          "required": [
+            "credentials"
+          ]
+        }
+      }
     ],
     "properties": {
       "project": {
@@ -2436,6 +2462,16 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "additionalProperties": false,
         "description": "Fine-grained access control. Policies set row limits and timeouts per environment.",
         "properties": {
+          "emulator": {
+            "type": "string",
+            "title": "Local emulator REST endpoint",
+            "description": "Dev connections only. The Spanner emulator's loopback HTTP endpoint, usually http://127.0.0.1:9020. Requests carry no Google credentials.",
+            "x-person-only": true,
+            "maxLength": 128,
+            "examples": [
+              "http://127.0.0.1:9020"
+            ]
+          },
           "databaseRole": {
             "type": "string",
             "title": "Database role",
@@ -3837,6 +3873,18 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
             "title": "Strongly consistent reads",
             "default": false,
             "description": "Query and Scan read the latest data at twice the read capacity. A call may still ask for either."
+          },
+          "testTables": {
+            "type": "array",
+            "title": "Test tables",
+            "description": "Exact disposable table names a dev connection may create or permanently delete after approval. The Tables filter also applies.",
+            "x-person-only": true,
+            "maxItems": 50,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.-]{3,255}$"
+            }
           },
           "endpoint": {
             "type": "string",
@@ -5876,6 +5924,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
       "endpoint": {
         "type": "string",
         "title": "Account endpoint",
+        "x-person-only": true,
         "maxLength": 300,
         "pattern": "^(https://[A-Za-z0-9](?:[A-Za-z0-9-]{1,61}[A-Za-z0-9])\\.documents\\.azure\\.(?:com|us|cn)(?::443)?|https?://(?:localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5})/?$",
         "examples": [
@@ -11628,6 +11677,20 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         }
       },
+      "restartableUnits": {
+        "type": "array",
+        "title": "Services allowed for restart",
+        "x-person-only": true,
+        "uniqueItems": true,
+        "maxItems": 100,
+        "default": [],
+        "items": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,244}\\.service$"
+        },
+        "description": "Exact systemd service names this connection may restart. An empty list permits no restart."
+      },
       "runbooksOnly": {
         "type": "boolean",
         "title": "Runbooks only",
@@ -16379,6 +16442,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     ],
     "properties": {
       "endpoint": {
+        "x-person-only": true,
         "type": "string",
         "title": "Endpoint",
         "maxLength": 2048,
@@ -16689,7 +16753,9 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               "bearer",
               "apiKeyHeader",
               "apiKeyQuery",
-              "basic"
+              "basic",
+              "oauthClient",
+              "sigv4"
             ],
             "default": "bearer",
             "x-enumTitles": [
@@ -16697,7 +16763,9 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               "Bearer token",
               "API key in a header",
               "API key in the query (not on prod)",
-              "User and password"
+              "User and password",
+              "OAuth client credentials",
+              "AWS Signature Version 4"
             ],
             "x-forbidden-env-values": {
               "prod": [
@@ -16708,7 +16776,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           }
         },
         "patternProperties": {
-          "^(token|headerName|queryName|apiKey|username|password)$": {}
+          "^(token|headerName|queryName|apiKey|username|password|resourceOrigin|tokenUrl|clientId|clientSecret|scope|service|region|accessKeyId|secretAccessKey|sessionToken)$": {}
         },
         "allOf": [
           {
@@ -16831,6 +16899,111 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
               },
               "required": [
                 "password"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "oauthClient"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "resourceOrigin": {
+                  "type": "string",
+                  "title": "HTTPS resource origin",
+                  "x-person-only": true,
+                  "description": "The exact HTTPS origin allowed to receive these credentials, for example https://api.example.com."
+                },
+                "tokenUrl": {
+                  "type": "string",
+                  "title": "HTTPS token URL",
+                  "x-person-only": true
+                },
+                "clientId": {
+                  "type": "string",
+                  "title": "Client ID",
+                  "x-person-only": true,
+                  "maxLength": 256
+                },
+                "clientSecret": {
+                  "type": "string",
+                  "title": "Client secret",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value"
+                },
+                "scope": {
+                  "type": "string",
+                  "title": "OAuth scopes",
+                  "x-person-only": true,
+                  "maxLength": 1024
+                }
+              },
+              "required": [
+                "resourceOrigin",
+                "tokenUrl",
+                "clientId",
+                "clientSecret"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "sigv4"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "resourceOrigin": {
+                  "type": "string",
+                  "title": "HTTPS resource origin",
+                  "x-person-only": true,
+                  "description": "The exact HTTPS origin allowed to receive these credentials, for example https://api.example.com."
+                },
+                "service": {
+                  "type": "string",
+                  "title": "AWS signing service",
+                  "x-person-only": true
+                },
+                "region": {
+                  "type": "string",
+                  "title": "AWS signing region",
+                  "x-person-only": true
+                },
+                "accessKeyId": {
+                  "type": "string",
+                  "title": "AWS access key ID",
+                  "x-person-only": true
+                },
+                "secretAccessKey": {
+                  "type": "string",
+                  "title": "AWS secret access key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value"
+                },
+                "sessionToken": {
+                  "type": "string",
+                  "title": "AWS session token (optional)",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value"
+                }
+              },
+              "required": [
+                "resourceOrigin",
+                "accessKeyId",
+                "secretAccessKey"
               ]
             }
           }
@@ -21242,6 +21415,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
       ],
       "/advanced": [
         [
+          "/advanced/emulator"
+        ],
+        [
           "/advanced/databaseRole"
         ]
       ]
@@ -21299,7 +21475,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/credentials",
         "kind": "object",
         "title": "Credentials",
-        "required": true,
+        "required": false,
         "secret": null,
         "mono": false,
         "unit": null,
@@ -21429,6 +21605,22 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "confirm": null
       },
       {
+        "pointer": "/advanced/emulator",
+        "kind": "text",
+        "title": "Local emulator REST endpoint",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
         "pointer": "/advanced/databaseRole",
         "kind": "text",
         "title": "Database role",
@@ -21446,17 +21638,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
       }
     ],
     "defaults": {
-      "credentials": {
-        "source": "adc",
-        "lifetimeSeconds": 900
-      },
       "advanced": {}
     },
     "prodDefaults": {
-      "credentials": {
-        "source": "adc",
-        "lifetimeSeconds": 900
-      },
       "advanced": {}
     }
   },
@@ -23469,6 +23653,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "/advanced/consistentReads"
         ],
         [
+          "/advanced/testTables"
+        ],
+        [
           "/advanced/endpoint"
         ]
       ]
@@ -23687,6 +23874,22 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "required": false,
         "secret": null,
         "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/advanced/testTables",
+        "kind": "tags",
+        "title": "Test tables",
+        "required": false,
+        "secret": null,
+        "mono": true,
         "unit": null,
         "options": [],
         "when": [],
@@ -34588,6 +34791,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
       "/advanced"
     ],
     "loose": [
+      "/restartableUnits",
       "/runbooksOnly"
     ],
     "rows": {
@@ -34746,6 +34950,22 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
       ]
     },
     "fields": [
+      {
+        "pointer": "/restartableUnits",
+        "kind": "tags",
+        "title": "Services allowed for restart",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
       {
         "pointer": "/runbooksOnly",
         "kind": "checkbox",
@@ -42348,6 +42568,39 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/auth/password"
+        ],
+        [
+          "/auth/resourceOrigin"
+        ],
+        [
+          "/auth/tokenUrl"
+        ],
+        [
+          "/auth/clientId"
+        ],
+        [
+          "/auth/clientSecret"
+        ],
+        [
+          "/auth/scope"
+        ],
+        [
+          "/auth/resourceOrigin"
+        ],
+        [
+          "/auth/service"
+        ],
+        [
+          "/auth/region"
+        ],
+        [
+          "/auth/accessKeyId"
+        ],
+        [
+          "/auth/secretAccessKey"
+        ],
+        [
+          "/auth/sessionToken"
         ]
       ],
       "/tls": [
@@ -42513,7 +42766,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "bearer",
           "apiKeyHeader",
           "apiKeyQuery",
-          "basic"
+          "basic",
+          "oauthClient",
+          "sigv4"
         ],
         "when": [],
         "multiline": false,
@@ -42643,6 +42898,204 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "options": [],
         "when": [
           "auth.type in [\"basic\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/auth/resourceOrigin",
+        "kind": "text",
+        "title": "HTTPS resource origin",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "auth.type in [\"oauthClient\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/auth/tokenUrl",
+        "kind": "text",
+        "title": "HTTPS token URL",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "auth.type in [\"oauthClient\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/auth/clientId",
+        "kind": "text",
+        "title": "Client ID",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "auth.type in [\"oauthClient\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/auth/clientSecret",
+        "kind": "secret",
+        "title": "Client secret",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "auth.type in [\"oauthClient\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/auth/scope",
+        "kind": "text",
+        "title": "OAuth scopes",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "auth.type in [\"oauthClient\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/auth/resourceOrigin",
+        "kind": "text",
+        "title": "HTTPS resource origin",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "auth.type in [\"sigv4\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/auth/service",
+        "kind": "text",
+        "title": "AWS signing service",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "auth.type in [\"sigv4\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/auth/region",
+        "kind": "text",
+        "title": "AWS signing region",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "auth.type in [\"sigv4\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/auth/accessKeyId",
+        "kind": "text",
+        "title": "AWS access key ID",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "auth.type in [\"sigv4\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/auth/secretAccessKey",
+        "kind": "secret",
+        "title": "AWS secret access key",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "auth.type in [\"sigv4\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/auth/sessionToken",
+        "kind": "secret",
+        "title": "AWS session token (optional)",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "auth.type in [\"sigv4\"]"
         ],
         "multiline": false,
         "envDefault": {},
