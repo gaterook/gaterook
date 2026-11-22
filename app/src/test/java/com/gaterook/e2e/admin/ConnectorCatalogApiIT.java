@@ -138,8 +138,9 @@ class ConnectorCatalogApiIT {
           "Search and tail Loki logs with LogQL and scoped credentials."),
       new KitCard("Logs", "ssh-logs", null, "SSH log files", "file-text", "built-in", 3,
           "Read and search selected log files over SSH with bounded server-side commands."),
-      new KitCard("Kubernetes", "kubernetes", null, "Kubernetes", "ship-wheel", "built-in", 9,
-          "Pods, logs, events, usage and rollout history; rollouts, scaling, apply and delete with approval."),
+      new KitCard("Kubernetes", "kubernetes", null, "Kubernetes", "ship-wheel", "built-in", 10,
+          "Pods, logs, events, usage and rollout history; rollouts, scaling, apply, delete and commands in containers "
+              + "with approval."),
       new KitCard("Cloud", "gcp", null, "GCP", "cloud", "built-in", 7,
           "Resources, metrics, Cloud Logging and any Google Cloud API, with the connection's Google identity. "
               + "Changes wait for approval."),

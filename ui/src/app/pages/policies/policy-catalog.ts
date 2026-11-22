@@ -160,6 +160,7 @@ const K8S_VERBS: Readonly<Record<string, string>> = {
   scale: 'scale',
   apply: 'apply',
   delete: 'delete',
+  exec: 'exec',
 };
 
 /** The verbs of the Kubernetes section as the kit writes them: `rollout-restart` → "rollout restart". */
@@ -167,7 +168,7 @@ export function verbLabel(v: JsonValue): string {
   return typeof v === 'string' ? (K8S_VERBS[v] ?? v) : String(v);
 }
 
-export const MUTATING_VERBS: readonly string[] = ['rollout-restart', 'rollout-undo', 'scale', 'apply', 'delete'];
+export const MUTATING_VERBS: readonly string[] = ['rollout-restart', 'rollout-undo', 'scale', 'apply', 'delete', 'exec'];
 
 function k8sVerb(text: string, ks: KeySchema): { value: JsonValue } | { error: string } {
   const v = text.trim().toLowerCase().replace(/\s+/g, '-');
@@ -305,13 +306,13 @@ export const FIELDS: Readonly<Record<string, FieldSpec>> = {
   'k8s.verbs': {
     label: 'Allowed verbs',
     noun: 'allowed verbs',
-    describe: () => [c('rollout restart'), t(', '), c('rollout undo'), t(', '), c('scale'), t(', '), c('apply'), t(' and '), c('delete'), t(' change the cluster and need approval unless their tool uses Bypass. '), c('exec'), t(" isn't offered.")],
+    describe: () => [c('rollout restart'), t(', '), c('rollout undo'), t(', '), c('scale'), t(', '), c('apply'), t(' and '), c('delete'), t(' change the cluster and need approval unless their tool uses Bypass. '), c('exec'), t(' runs a command in a container, which can read the Secrets mounted in it, and always needs approval.')],
     tags: {
       list: (env) => `Allowed verbs on ${env}`,
       remove: (v, env) => `Remove verb ${v} on ${env}`,
       add: (env) => `Add verb on ${env}`,
       placeholder: () => 'Add a verb, for example describe',
-      empty: () => [t('None: no verb is left out. '), c('exec'), t(" isn't offered.")],
+      empty: () => [t('None: no verb is left out.')],
       parse: k8sVerb,
       label: verbLabel,
       approval: (v) => typeof v === 'string' && MUTATING_VERBS.includes(v),
