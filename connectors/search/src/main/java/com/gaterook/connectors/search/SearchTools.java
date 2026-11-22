@@ -22,12 +22,15 @@ final class SearchTools {
   static final String DELETE = "search_delete_documents";
   static final String CREATE = "search_create_index";
   static final String DROP = "search_delete_index";
+  static final String GET_RELEVANCE = "search_get_relevance";
+  static final String UPDATE_RELEVANCE = "search_update_relevance";
+  static final String TASK = "search_task_status";
   static final String SETTINGS = "search_update_settings";
 
   private SearchTools() {}
 
-  static List<ToolDefinition> definitions(SchemaResources schemas) {
-    return List.of(
+  static List<ToolDefinition> definitions(SchemaResources schemas, SearchBackend backend) {
+    var tools = new java.util.ArrayList<>(List.of(
         read(schemas, LIST, "List search indexes",
             "Indexes agents may use (collections on Typesense), with their size where the engine says it."),
         read(schemas, DESCRIBE, "Describe a search index",
@@ -56,19 +59,31 @@ final class SearchTools {
             "Changes how an index searches, filters, facets and sorts: Meilisearch's and Algolia's own settings "
                 + "(never keys or credentials), fields added to or dropped from a Typesense collection, fields "
                 + "added to an Azure AI Search index. You approve the exact request and see each setting before and "
-                + "after. Never retried.", false));
+                + "after. Never retried.", false)));
+    if (backend.hasTaskStatus()) {
+      tools.add(read(schemas, TASK, "Read indexing task status", "Read the status of one task belonging to an allowed index."));
+    }
+    if (backend instanceof AlgoliaBackend) {
+      tools.add(read(schemas, GET_RELEVANCE, "Get a synonym or query rule", "Read one named index-local synonym or rule."));
+      tools.add(change(schemas, UPDATE_RELEVANCE, "Change a synonym or query rule (needs approval)",
+          "Set or delete one synonym or text-matched promote/hide rule on one index. Review the previous value and the exact request.", true));
+    }
+    return List.copyOf(tools);
   }
 
   private static ToolDefinition read(SchemaResources schemas, String name, String title, String description) {
-    return ToolDefinition.builder(name)
+    var tool = ToolDefinition.builder(name)
         .title(title)
         .description(description)
         .inputSchema(schemas.load(name + ".input"))
         .annotations(Annotations.read())
         .nature(Nature.READ)
         .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY)
-        .resultShape(ResultShape.JSON)
-        .build();
+        .resultShape(ResultShape.JSON);
+    if (TASK.equals(name)) {
+      tool.outputSchema(schemas.load(name + ".output"));
+    }
+    return tool.build();
   }
 
   private static ToolDefinition change(SchemaResources schemas, String name, String title, String description,

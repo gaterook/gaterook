@@ -75,6 +75,17 @@ public final class HostExecContext implements ExecContext {
   }
 
   @Override
+  public Optional<String> callerScope() {
+    if (!spec.coreServices()) {
+      return Optional.empty();
+    }
+    ObjectNode params = GppJson.object().put("callToken", spec.callToken());
+    JsonNode result = await(peer.request(Gpp.CALLER_SCOPE, params));
+    JsonNode scope = result == null ? null : result.get("scope");
+    return scope != null && scope.isString() ? Optional.of(scope.asString()) : Optional.empty();
+  }
+
+  @Override
   public String traceId() {
     return spec.traceId();
   }

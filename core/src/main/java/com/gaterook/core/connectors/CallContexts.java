@@ -6,7 +6,9 @@ import com.gaterook.connectors.support.egress.AddressPolicy;
 import com.gaterook.connectors.support.egress.Cidr;
 import com.gaterook.connectors.support.egress.EgressClients;
 import com.gaterook.connectors.support.egress.EgressSpec;
+import com.gaterook.core.platform.ConnectorCaller;
 import com.gaterook.core.platform.GatewayPaths;
+import com.gaterook.core.platform.HmacKeys;
 import com.gaterook.core.platform.SealedHandles;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -36,13 +38,15 @@ public class CallContexts {
   private final SealedHandles handles;
   private final GatewayPaths paths;
   private final Clock clock;
+  private final HmacKeys keys;
   private final RemoteQuotas quotas = new RemoteQuotas();
   private final Map<String, CachedSpec> specs = new ConcurrentHashMap<>();
 
   private record CachedSpec(String fingerprint, EgressSpec spec) {}
 
   public CallContexts(EnvironmentPolicies policies, EgressClients egress, SealedHandles handles, GatewayPaths paths,
-      Clock clock) {
+      Clock clock, HmacKeys keys) {
+    this.keys = keys;
     this.policies = policies;
     this.egress = egress;
     this.handles = handles;
@@ -58,6 +62,10 @@ public class CallContexts {
         .quotas(quotas)
         .workDir(workDir(cfg.type()))
         .connectorType(cfg.type());
+  }
+
+  public String callerScope(ConnectorCaller caller, ConnectionConfig cfg) {
+    return caller.scope(keys, cfg.id(), cfg.version());
   }
 
   /** Drops the pooled sockets of a connection that changed or was removed. */

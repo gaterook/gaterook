@@ -21,6 +21,7 @@ final class HostProcess {
   enum State { STARTING, RUNNING, DRAINING, STOPPED }
 
   private final String generation;
+  private final String packageHash;
   private final int instance;
   private final Process process;
   private final JsonRpcPeer peer;
@@ -32,13 +33,20 @@ final class HostProcess {
   private volatile Messages.HelloResult hello;
   private volatile Messages.Loaded loaded;
 
-  HostProcess(String generation, int instance, Process process, JsonRpcPeer peer, PluginLog log, Instant startedAt) {
+  HostProcess(String generation, String packageHash, int instance, Process process, JsonRpcPeer peer, PluginLog log,
+      Instant startedAt) {
     this.generation = generation;
+    this.packageHash = packageHash;
     this.instance = instance;
     this.process = process;
     this.peer = peer;
     this.log = log;
     this.startedAt = startedAt;
+  }
+
+  /** Digest the host verified at load time for this process instance. */
+  boolean runsPackage(String expectedGeneration, String expectedHash) {
+    return generation.equals(expectedGeneration) && expectedHash != null && expectedHash.equals(packageHash);
   }
 
   String generation() {

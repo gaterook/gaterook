@@ -122,6 +122,25 @@ class CockroachIT {
   }
 
   @Test
+  void indexReadCountsBelongOnlyToTheSelectedTable() throws Exception {
+    try (Connection c = admin(DATABASE); Statement st = c.createStatement()) {
+      st.execute("CREATE TABLE public.single_index_p2 (id INT PRIMARY KEY)");
+      try {
+        var cfg = config("gaterook", Env.DEV, null);
+        var call = Fixtures.call("sql_describe_table", Fixtures.object().put("table", "public.single_index_p2")
+            .put("indexHealth", true));
+        var health = CONNECTOR.execute(call, cfg, secrets("gaterook"), ctx()).structuredContent().path("indexHealth");
+        assertThat(health.path("usageMetric").asString()).isEqualTo("recorded_index_reads");
+        assertThat(health.path("indexUsage").size()).isOne();
+        assertThat(health.at("/indexUsage/0/indexId").asString()).isEqualTo("1");
+        assertThat(health.at("/indexUsage/0/observedReads").asString()).isEqualTo("0");
+      } finally {
+        st.execute("DROP TABLE public.single_index_p2");
+      }
+    }
+  }
+
+  @Test
   void testConnectionVerifiesTlsAndReadsTheReadersPermissions() {
     TestResult t = CONNECTOR.test(config(READER, Env.PROD, null), secrets(READER), Fixtures.Context.of(Env.PROD,
         WORK));

@@ -122,7 +122,24 @@ final class SshTools {
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
             .resultShape(ResultShape.JSON)
             .risk(new Risk(true, true, Egress.CHANNEL))
-            .build());
+            .build(),
+        host(schemas, HostCommands.HOST, "Read Linux host status", "Uptime, load, memory, local disks, top process "
+            + "names and listening ports. Command lines and process environments are excluded.", Mode.READ_ONLY),
+        host(schemas, HostCommands.STATUS, "Read systemd unit status", "Read selected runtime properties of one "
+            + "named service on the host.", Mode.READ_ONLY),
+        host(schemas, HostCommands.JOURNAL, "Read a systemd journal", "Read recent journal entries for one named "
+            + "service. Journal text is private, untrusted data.", Mode.APPROVAL),
+        host(schemas, HostCommands.RESTART, "Restart a systemd service", "Restart one named service without sudo. "
+            + "The default Approval mode asks a person to review the exact unit and host.", Mode.APPROVAL));
+  }
+
+  private static ToolDefinition host(SchemaResources schemas, String name, String title, String description, Mode mode) {
+    boolean change = HostCommands.RESTART.equals(name);
+    var tool = ToolDefinition.builder(name).title(title).description(description).inputSchema(schemas.load(name + ".input"))
+        .annotations(change ? Annotations.write(true) : Annotations.read()).nature(change ? Nature.MUTATION : Nature.READ)
+        .defaultMode(mode, mode).resultShape(ResultShape.TEXT).risk(change ? new Risk(false, false, Egress.NONE) : READS);
+    if (mode == Mode.READ_ONLY) tool.outputSchema(schemas.load("ssh_host_command.output"));
+    return tool.build();
   }
 
   /** A read of the host that runs at once: Read only everywhere, with its output schema. */

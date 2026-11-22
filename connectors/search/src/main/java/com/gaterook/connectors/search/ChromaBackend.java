@@ -539,6 +539,12 @@ final class ChromaBackend extends VectorBackend implements VectorConnector.Recor
       throw ConnectorException.badInput("Chroma named no id of " + change.target() + ".");
     }
     ObjectNode body = F.objectNode();
+    if (Change.METADATA.equals(change.op())) {
+      JsonNode record = change.records().get(0);
+      body.putArray("ids").add(record.get("id"));
+      body.putArray("metadatas").add(record.get("metadata"));
+      return post(cfg, id, "update", body, "Update Chroma record metadata", true);
+    }
     if (Change.DELETE_WHERE.equals(change.op())) {
       body.set("where", mongo(filterOf(change)));
       return post(cfg, id, "delete", body, "Chroma's delete of records from " + change.target(), true);
@@ -582,9 +588,17 @@ final class ChromaBackend extends VectorBackend implements VectorConnector.Recor
   }
 
   @Override
+  boolean updatesMetadata() {
+    return true;
+  }
+
+  @Override
   ObjectNode changed(Change change, ServiceHttp.Response r) throws ConnectorException {
     ObjectNode out = F.objectNode();
     switch (change.op()) {
+      case Change.METADATA -> {
+        return out.put("accepted", true);
+      }
       case Change.CREATE -> {
         JsonNode d = r.body().length == 0 ? F.objectNode() : ServiceHttp.json(r, "Chroma's answer");
         out.put("created", true);

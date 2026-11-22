@@ -379,6 +379,35 @@ final class LokiBackend implements Backend {
 
   // ── HTTP ────────────────────────────────────────────────────────────────────────────────────────────────────
 
+  LogPatterns.Groups patterns(String selector, long from, long to) throws ConnectorException {
+    Http.Response response = get(s.base() + "/loki/api/v1/patterns?query=" + enc(selector) + "&start=" + from
+        + "&end=" + Math.addExact(to, 1));
+    if (!response.ok()) {
+      throw error(response, "reading patterns (enable the Loki pattern ingester for this tenant)");
+    }
+    JsonNode data = parse(response).path("data");
+    if (!data.isArray()) {
+      throw ConnectorException.resourceError("Loki returned an invalid pattern response.", null);
+    }
+    List<LogPatterns.Row> rows = new ArrayList<>();
+    for (JsonNode row : data) {
+      String pattern = row.path("pattern").asString(null);
+      if (pattern == null || !row.path("samples").isArray()) {
+        throw ConnectorException.resourceError("Loki returned a pattern without a template or counts.", null);
+      }
+      long count = 0;
+      for (JsonNode sample : row.path("samples")) {
+        long n = sample.path(1).asLong(-1);
+        if (n < 0 || count > Long.MAX_VALUE - n) {
+          throw ConnectorException.resourceError("Loki returned an invalid pattern count.", null);
+        }
+        count += n;
+      }
+      rows.add(new LogPatterns.Row(pattern, count));
+    }
+    return new LogPatterns.Groups("loki-patterns", rows, null, null);
+  }
+
   private Http.Response get(String url) throws ConnectorException {
     return Http.send(client(), request(url).GET(), call.ctx(), "Loki");
   }

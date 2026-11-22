@@ -43,6 +43,10 @@ Parameters are JSON: strings, integers of 64 bits, floats, booleans, null, lists
 
 `neo4j_execute` asks Neo4j for its plan before a person is asked, with `EXPLAIN` in a READ transaction, which runs nothing. The approval shows the exact statement, its parameters, Neo4j's query type, the plan's operators and estimated rows, and the planner's warnings. A statement Neo4j can't plan, or plans as read only, is never put to a person. What runs is the approved statement, once, in one explicit WRITE transaction: never through the driver's retrying transactions. The answer reports Neo4j's counters (nodes and relationships created and deleted, properties set, labels added and removed, indexes and constraints) and the rows the statement returns. A failure before the commit changes nothing; an answer lost after the commit was sent reports the outcome as unknown, so check the data before you try again.
 
+## List routines
+
+`neo4j_list_routines` lists procedures or functions that the current database user may execute. Choose `kind: procedure` for names and modes, or `kind: function` for names and categories. Supply an optional literal `prefix` and row `limit`. GateRook runs a fixed `SHOW ... EXECUTABLE BY CURRENT USER` in a read transaction.
+
 ## See plans and profiles
 
 `neo4j_explain` shows how Neo4j runs one statement: whether it uses an index, where it scans every node of a label, what it expects to find, and what Neo4j warns about. It takes the statement and its `$parameters` as `neo4j_query` does, and GateRook's reading of the statement refuses everything it refuses for the other tools before anything reaches Neo4j.

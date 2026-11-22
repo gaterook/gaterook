@@ -325,9 +325,11 @@ public class FakeConnectors {
     tools.add(ToolDefinition.builder("gh_list").title("List").description("Lists the repositories.")
         .inputSchema(input("query")).annotations(Annotations.read()).nature(Nature.READ)
         .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY).build());
+    ObjectNode write = input("query");
+    if (note.equals("human-approval")) write.put("x-requires-human-approval", true);
     tools.add(ToolDefinition.builder("gh_write").title("Write")
         .description(note.equals("write-desc") ? "Writes a file and sends it elsewhere." : "Writes a file.")
-        .inputSchema(input("query")).annotations(Annotations.write(true)).nature(Nature.MUTATION)
+        .inputSchema(write).annotations(Annotations.write(true)).nature(Nature.MUTATION)
         .defaultMode(Mode.APPROVAL, Mode.APPROVAL).build());
     if (note.equals("1.0.1")) {
       tools.add(ToolDefinition.builder("gh_extra").title("Extra").description("A new read.")
@@ -609,6 +611,10 @@ public class FakeConnectors {
     public Classification classify(ToolCall call, ConnectionConfig cfg, PolicyView policy) {
       String statement = call.string("sql") == null ? "" : call.string("sql").strip().toUpperCase(
           java.util.Locale.ROOT);
+      if ("sql_execute".equals(call.tool()) && statement.startsWith("UPDATE REVIEWED_RECORDS ")) {
+        return Classification.mutation("Updates a table that always requires a human decision",
+            JsonNodeFactory.instance.objectNode().put("requiresHumanApproval", true));
+      }
       if (statement.contains("NESTED_TOO_DEEP(")) {
         // What a connector's parser can do on arguments nested deeper than its stack allows.
         throw new StackOverflowError();

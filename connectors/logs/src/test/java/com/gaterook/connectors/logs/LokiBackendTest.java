@@ -46,6 +46,23 @@ class LokiBackendTest {
   }
 
   @Test
+  void nativePatternsUseOnlyTheSelectedTenantWindowAndSumTheBuckets() throws Exception {
+    server.enqueue(json("""
+        {"status":"success","data":[{"pattern":"worker <*>","samples":[[123,2],[124,7]]},
+          {"pattern":"api <*>","samples":[[124,4]]}]}
+        """));
+    var tool = Configs.call("logs_patterns", "{\"query\":\"{app=\\\"api\\\"}\",\"limit\":1}");
+    ToolResult result = OutputSchema.of(connector.manifest(), "logs_patterns",
+        connector.execute(tool, cfg, secrets, TestCtx.of()));
+    RecordedRequest req = server.takeRequest(1, TimeUnit.SECONDS);
+    assertThat(req.getUrl().encodedPath()).isEqualTo("/loki/api/v1/patterns");
+    assertThat(req.getHeaders().get("X-Scope-OrgID")).isEqualTo("team-a");
+    assertThat(result.structuredContent().at("/patterns/0/count").asLong()).isEqualTo(9);
+    assertThat(result.structuredContent().at("/patterns/0/pattern").asString()).isEqualTo("worker <*>");
+    assertThat(result.truncated()).isTrue();
+  }
+
+  @Test
   void searchesNewestFirstWithTheTenantAndMergesTheStreams() throws Exception {
     server.enqueue(json("""
         {"status":"success","data":{"resultType":"streams","result":[

@@ -26,6 +26,14 @@ public enum AzureCloud {
       "api.loganalytics.azure.cn", "core.chinacloudapi.cn", "vault.azure.cn", "servicebus.chinacloudapi.cn",
       "search.azure.cn", "search.azure.cn");
 
+  public String configurationSuffix() {
+    return switch (this) {
+      case AZURE_PUBLIC -> "azconfig.io";
+      case AZURE_US_GOVERNMENT -> "azconfig.azure.us";
+      case AZURE_CHINA -> "azconfig.azure.cn";
+    };
+  }
+
   /** What a token is for: its {@code aud}, the resource of {@code <audience>/.default}. */
   public enum Audience {
     ARM("Azure Resource Manager"),
@@ -33,7 +41,8 @@ public enum AzureCloud {
     STORAGE("Azure Storage"),
     KEY_VAULT("Key Vault"),
     SERVICE_BUS("Service Bus"),
-    SEARCH("Azure AI Search");
+    SEARCH("Azure AI Search"),
+    APP_CONFIG("Azure App Configuration");
 
     private final String title;
 
@@ -187,6 +196,11 @@ public enum AzureCloud {
       case KEY_VAULT -> "https://" + keyVaultSuffix;
       case SERVICE_BUS -> "https://servicebus.azure.net";
       case SEARCH -> "https://" + searchResourceHost;
+      case APP_CONFIG -> "https://appconfig." + switch (this) {
+        case AZURE_PUBLIC -> "azure.com";
+        case AZURE_US_GOVERNMENT -> "azure.us";
+        case AZURE_CHINA -> "azure.cn";
+      };
     };
   }
 
@@ -221,6 +235,7 @@ public enum AzureCloud {
       case KEY_VAULT -> oneLabelUnder(h, keyVaultSuffix);
       case SERVICE_BUS -> oneLabelUnder(h, serviceBusSuffix);
       case SEARCH -> oneLabelUnder(h, searchSuffix);
+      case APP_CONFIG -> oneLabelUnder(h, configurationSuffix());
     };
   }
 

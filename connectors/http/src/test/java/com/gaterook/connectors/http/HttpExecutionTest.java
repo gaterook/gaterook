@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gaterook.connector.api.ActionPreview;
+import com.gaterook.connector.api.Classification;
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.Env;
@@ -112,6 +113,238 @@ class HttpExecutionTest {
     assertThat(seen.getHeaders().get("User-Agent")).isEqualTo("GateRook/test");
     assertThat(seen.getHeaders().get("Accept")).isEqualTo("application/json");
     assertThat(seen.getHeaders().get("Cookie")).isNull();
+  }
+
+  @Test
+  void checksTheReturnedResponseWithTypedPathsAndVisibleHeaders() throws Exception {
+    server.enqueue(new MockResponse.Builder().code(202).addHeader("Content-Type", "application/json")
+        .addHeader("X-Request-Id", "request-17").body("""
+            {"items":[{"value":1.00,"optional":null}],"lookup":{"0":17}}
+            """).build());
+    ToolResult result = get(billing(""), """
+        {"path":"/items","expect":{"status":201,"maxElapsedMs":600000,"headers":{"X-Request-Id":"request-17"},
+        "json":[{"path":"$.items[0].value","equals":1},{"path":"$.items[0].optional","equals":null},
+        {"path":"$.absent","equals":null},{"path":"$.lookup[0]","equals":17}]}}
+        """);
+    assertThat(result.structuredContent().path("checks").valueStream().map(v -> v.path("passed").asBoolean()))
+        .containsExactly(false, true, true, true, true, false, false);
+    assertThat(server.getRequestCount()).isOne();
+  }
+
+  @Test
+  void checksCannotConfirmHiddenFieldValues() throws Exception {
+    var visible = Fixtures.JSON.readTree("""
+        {"json":{"password":"[masked]"}}
+        """);
+    var raw = Fixtures.JSON.readTree("""
+        {"json":{"password":"stored secret"}}
+        """);
+    var ctx = org.mockito.Mockito.mock(com.gaterook.connector.api.ExecContext.class);
+    org.mockito.Mockito.when(ctx.masked(raw)).thenReturn(visible);
+    var spec = Fixtures.JSON.readTree("""
+        {"json":[{"path":"$.password","equals":"stored secret"},{"path":"$.password","equals":"[masked]"}]}
+        """);
+    var result = ResponseChecks.apply(spec, ToolResult.json(raw, "response"), ctx);
+    assertThat(result.structuredContent().path("checks").valueStream().map(v -> v.path("passed").asBoolean()))
+        .containsExactly(false, true);
+  }
+
+  @Test
+  void sigV4RejectsBucketAdministrationAndSecretCommandHeadersBeforeIo() throws Exception {
+    var cfg = advancedAuth("\"type\":\"sigv4\",\"service\":\"s3\",\"region\":\"eu-west-1\","
+        + "\"accessKeyId\":\"AKIAIOSFODNN7EXAMPLE\"");
+    ObjectNode settings = (ObjectNode) cfg.config().deepCopy();
+    String origin = settings.at("/auth/resourceOrigin").asString();
+    settings.putArray("baseUrls").add(origin);
+    var s3 = cfg("storage", Env.DEV, settings.toString());
+    for (String method : List.of("PUT", "DELETE")) {
+      var call = call("http_request", "{\"path\":\"/test-bucket\",\"method\":\"" + method + "\"}");
+      var settingsForCall = HttpSettings.of(s3);
+      var request = RequestPlanner.plan(call, s3, settingsForCall);
+      assertThatThrownBy(() -> RequestPlanner.checkConnection(request, settingsForCall, s3))
+          .isInstanceOf(Refusal.class).hasMessageContaining("Bucket administration");
+    }
+    ((ObjectNode) settings.get("auth")).put("service", "dynamodb");
+    var dynamo = cfg("nosql", Env.DEV, settings.toString());
+    var dynamoSettings = HttpSettings.of(dynamo);
+    var deleteTable = RequestPlanner.plan(call("http_request", """
+        {"path":"/","method":"POST","headers":{"X-Amz-Target":"DynamoDB_20120810.DeleteTable"},
+        "json":{"TableName":"UnselectedTable"}}
+        """), dynamo, dynamoSettings);
+    assertThatThrownBy(() -> RequestPlanner.checkConnection(deleteTable, dynamoSettings, dynamo))
+        .isInstanceOf(Refusal.class).hasMessageContaining("selected test table");
+    settings.putArray("secretHeaders").addObject().put("name", "X-Amz-Target");
+    assertThatThrownBy(() -> HttpSettings.of(cfg("storage", Env.DEV, settings.toString())))
+        .isInstanceOf(ConnectorException.class).hasMessageContaining("More secret headers");
+    assertThat(server.getRequestCount()).isZero();
+  }
+
+  @Test
+  void warehouseJobManagementStaysWithTheAuthenticatedWarehouseCaller() throws Exception {
+    for (String operation : List.of("ListQueryExecutions", "GetQueryExecution", "BatchGetQueryExecution",
+        "GetQueryResults", "GetQueryResultsStream", "GetQueryRuntimeStatistics", "StopQueryExecution")) {
+      signedOperation("athena", jsonTarget("AmazonAthena." + operation), false);
+    }
+    for (String operation : List.of("ListStatements", "DescribeStatement", "GetStatementResult",
+        "GetStatementResultV2", "CancelStatement")) {
+      signedOperation("redshift-data", jsonTarget("RedshiftData." + operation), false);
+    }
+    signedOperation("athena", jsonTarget("AmazonAthena.ListWorkGroups"), true);
+    signedOperation("redshift-data", jsonTarget("RedshiftData.ListDatabases"), true);
+    signedOperation("athena", jsonTarget("Other.ListWorkGroups"), false);
+    signedOperation("redshift-data", "{\"method\":\"POST\",\"path\":\"/\",\"json\":{}}", false);
+    assertThat(server.getRequestCount()).isZero();
+  }
+
+  @Test
+  void cloudControlResourceChangesRequireTheStructuredAwsConnectorInBothProtocols() throws Exception {
+    for (String service : List.of("cloudformation", "cloudcontrol", "cloudcontrolapi")) {
+      for (String operation : List.of("CreateResource", "UpdateResource", "DeleteResource", "CancelResourceRequest")) {
+        signedOperation(service, jsonTarget("CloudApiService." + operation), false);
+      }
+      signedOperation(service, jsonTarget("CloudApiService.GetResource"), true);
+    }
+    signedOperation("cloudformation", """
+        {"method":"POST","path":"/","form":{"Action":"CreateStack","Version":"2010-05-15"}}
+        """, false);
+    signedOperation("cloudformation", """
+        {"method":"POST","path":"/","body":"Action=DeleteResource","contentType":"application/x-www-form-urlencoded"}
+        """, false);
+    signedOperation("cloudformation", "{\"method\":\"GET\",\"path\":\"/?Action=DeleteStack\"}", false);
+    signedOperation("cloudformation", "{\"method\":\"GET\",\"path\":\"/?Action=DescribeStacks\"}", true);
+    signedOperation("cloudformation", """
+        {"method":"POST","path":"/","form":{"Action":"ListStacks"}}
+        """, true);
+    signedOperation("cloudformation", """
+        {"method":"POST","path":"/?Action=DescribeStacks","form":{"Action":"ListStacks"}}
+        """, false);
+    signedOperation("cloudformation", """
+        {"method":"POST","path":"/?Action=DescribeStacks","headers":{"X-Amz-Target":"CloudApiService.GetResource"}}
+        """, false);
+    signedOperation("execute-api", jsonTarget("RedshiftData.DescribeStatement"), true);
+    assertThat(server.getRequestCount()).isZero();
+  }
+
+  private static String jsonTarget(String target) {
+    return "{\"method\":\"POST\",\"path\":\"/\",\"headers\":{\"X-Amz-Target\":\"" + target + "\"},\"json\":{}}";
+  }
+
+  private void signedOperation(String service, String args, boolean allowed) throws Exception {
+    var baseConfig = advancedAuth("\"type\":\"sigv4\",\"region\":\"eu-west-1\",\"service\":\"" + service
+        + "\",\"accessKeyId\":\"AKIAIOSFODNN7EXAMPLE\"");
+    var fields = (ObjectNode) baseConfig.config().deepCopy();
+    fields.putArray("baseUrls").add(fields.at("/auth/resourceOrigin").asString());
+    var config = cfg("aws", Env.DEV, fields.toString());
+    var settings = HttpSettings.of(config);
+    var call = call("http_request", args);
+    var planned = RequestPlanner.plan(call, config, settings);
+    var result = connector.classify(call, config, Fixtures.policy(Env.DEV, settings.baseUrls().getFirst().toString()));
+    if (allowed) {
+      assertThat(result.kind()).as("%s on %s", args, service).isNotEqualTo(Classification.Kind.DENY);
+      settings.auth().credentials().validateAwsRequest(planned);
+      return;
+    }
+    assertThat(result.kind()).as("%s on %s", args, service).isEqualTo(Classification.Kind.DENY);
+    var resolver = org.mockito.Mockito.mock(com.gaterook.connector.api.SecretResolver.class);
+    var ctx = Fixtures.Context.approved(guard, planned.payload(settings));
+    assertThatThrownBy(() -> connector.execute(call, config, resolver, ctx)).isInstanceOf(ConnectorException.class);
+    assertThatThrownBy(() -> settings.auth().credentials().apply(new okhttp3.Request.Builder(), planned,
+        guard, resolver, ctx)).isInstanceOf(ConnectorException.class);
+    org.mockito.Mockito.verifyNoInteractions(resolver);
+  }
+
+  @Test
+  void refusesHiddenHeadersAndUnboundedJsonPathsBeforeSending() throws Exception {
+    for (String expect : List.of("{\"headers\":{\"Set-Cookie\":\"guess\"}}",
+        "{\"json\":[{\"path\":\"$..secret\",\"equals\":\"guess\"}]}")) {
+      assertThatThrownBy(() -> get(billing(""), "{\"path\":\"/items\",\"expect\":" + expect + "}"))
+          .isInstanceOf(ConnectorException.class);
+    }
+    assertThat(server.getRequestCount()).isZero();
+  }
+
+  private ConnectionConfig advancedAuth(String fields) {
+    String origin = "https://api.test:" + server.getPort();
+    return cfg("test-api", Env.DEV, "{\"baseUrls\":[\"" + origin + "/v1\"],\"tls\":{\"caCertificates\":"
+        + Fixtures.JSON.writeValueAsString(CA.certificatePem()) + "},\"auth\":{\"resourceOrigin\":\"" + origin + "\"," + fields + "}}");
+  }
+
+  @Test
+  void oauthCredentialsGoOnlyToTheConfiguredIssuerAndTheBearerOnlyToTheResource() throws Exception {
+    String origin = "https://api.test:" + server.getPort();
+    var config = advancedAuth("\"type\":\"oauthClient\",\"clientId\":\"client:id\",\"scope\":\"orders.read orders.write\","
+        + "\"tokenUrl\":\"" + origin + "/token\"");
+    secrets.with(HttpCredentials.CLIENT_SECRET, "client+secret");
+    server.enqueue(new MockResponse.Builder().code(200).body("{\"access_token\":\"returned-bearer\",\"token_type\":\"Bearer\"}").build());
+    server.enqueue(new MockResponse.Builder().code(200).body("ok").build());
+    var ctx = Fixtures.Context.of(guard);
+    connector.execute(call("http_get", "{\"path\":\"/orders\"}"), config, secrets, ctx);
+    var exchange = server.takeRequest(2, TimeUnit.SECONDS);
+    assertThat(exchange.getTarget()).isEqualTo("/token");
+    assertThat(exchange.getBody().utf8()).isEqualTo("grant_type=client_credentials&scope=orders.read+orders.write");
+    assertThat(exchange.getHeaders().get("Authorization")).isEqualTo("Basic "
+        + java.util.Base64.getEncoder().encodeToString("client%3Aid:client%2Bsecret".getBytes(StandardCharsets.US_ASCII)));
+    var resource = server.takeRequest(2, TimeUnit.SECONDS);
+    assertThat(resource.getTarget()).isEqualTo("/v1/orders");
+    assertThat(resource.getHeaders().get("Authorization")).isEqualTo("Bearer returned-bearer");
+    assertThat(ctx.taints).contains("returned-bearer");
+    server.enqueue(new MockResponse.Builder().code(307).addHeader("Location", origin + "/other").build());
+    assertThatThrownBy(() -> connector.execute(call("http_get", "{\"path\":\"/orders\"}"), config, secrets, ctx))
+        .hasMessageContaining("token endpoint");
+    assertThat(server.getRequestCount()).isEqualTo(3);
+    ObjectNode different = (ObjectNode) config.config().deepCopy();
+    different.withArray("baseUrls").add("https://api2.test/v1");
+    assertThatThrownBy(() -> HttpSettings.of(cfg("changed", Env.DEV, different.toString())))
+        .hasMessageContaining("credential");
+  }
+
+  @Test
+  void sigV4BindsTheApprovedMultipartBytesAndCommandHeaders() throws Exception {
+    var config = advancedAuth("\"type\":\"sigv4\",\"service\":\"execute-api\",\"region\":\"eu-west-1\","
+        + "\"accessKeyId\":\"AKIAIOSFODNN7EXAMPLE\"");
+    secrets.with(HttpCredentials.SECRET_KEY, "test-signing-key").with(HttpCredentials.SESSION_TOKEN, "session-overlay");
+    var upload = call("http_request", """
+        {"path":"/files","method":"POST","headers":{"X-Amz-Target":"Example.Store"},"multipart":[
+        {"name":"description","text":"test"},{"name":"file","filename":"test.bin","base64":"AP8="}]}
+        """);
+    var approval = connector.describeAction(upload, config);
+    assertThat(approval.text()).contains("Base64 of the exact request body");
+    server.enqueue(new MockResponse.Builder().code(201).build());
+    connector.execute(call("http_request", "{\"path\":\"/elsewhere\"}"), config, secrets,
+        Fixtures.Context.approved(guard, approval.payload()));
+    RecordedRequest received = server.takeRequest(2, TimeUnit.SECONDS);
+    assertThat(received.getTarget()).isEqualTo("/v1/files");
+    assertThat(received.getHeaders().get("Authorization")).contains("AWS4-HMAC-SHA256", "/eu-west-1/execute-api/",
+        "content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token;x-amz-target");
+    assertThat(received.getHeaders().get("X-Amz-Security-Token")).isEqualTo("session-overlay");
+    assertThat(received.getBody().toByteArray()).isEqualTo(java.util.Base64.getDecoder().decode(
+        approval.payload().path("body").asString()));
+    assertThat(received.getHeaders().get("X-Amz-Content-Sha256")).isEqualTo(java.util.HexFormat.of().formatHex(
+        java.security.MessageDigest.getInstance("SHA-256").digest(received.getBody().toByteArray())));
+    assertThat(received.getHeaders().get("Content-Type")).startsWith("multipart/form-data; boundary=gaterook-");
+    assertThat(server.getRequestCount()).isOne();
+  }
+
+  @Test
+  void binaryBodiesAreExactAndInvalidUploadsNeverReachTheResource() throws Exception {
+    var config = billing("");
+    var binary = call("http_request", "{\"path\":\"/blob\",\"method\":\"PUT\",\"base64\":\"AP8=\"}");
+    var approval = connector.describeAction(binary, config);
+    assertThat(approval.text()).contains("application/octet-stream", "AP8=");
+    assertThat(approval.payload().path("requiresHumanApproval").asBoolean()).isTrue();
+    var bypass = org.mockito.Mockito.spy(Fixtures.Context.approved(guard, approval.payload()));
+    org.mockito.Mockito.doReturn(java.util.Optional.empty()).when(bypass).approvalId();
+    assertThatThrownBy(() -> connector.execute(binary, config, secrets, bypass)).hasMessageContaining("person must approve");
+    assertThat(server.getRequestCount()).isZero();
+    server.enqueue(new MockResponse.Builder().code(204).build());
+    connector.execute(binary, config, secrets, Fixtures.Context.approved(guard, approval.payload()));
+    assertThat(server.takeRequest(2, TimeUnit.SECONDS).getBody().toByteArray()).containsExactly((byte) 0, (byte) 255);
+    for (String bad : List.of("\"base64\":\"%%%%\"", "\"base64\":\"AP8=\",\"body\":\"also text\"",
+        "\"multipart\":[{\"name\":\"file\",\"filename\":\"../test.sh\",\"text\":\"x\"}]")) {
+      assertThatThrownBy(() -> RequestPlanner.plan(call("http_request",
+          "{\"path\":\"/blob\",\"method\":\"PUT\"," + bad + "}"), config, HttpSettings.of(config))).isInstanceOf(Refusal.class);
+    }
+    assertThat(server.getRequestCount()).isOne();
   }
 
   @Test

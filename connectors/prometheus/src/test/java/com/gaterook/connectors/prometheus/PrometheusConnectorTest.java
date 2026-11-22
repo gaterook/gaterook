@@ -89,6 +89,28 @@ class PrometheusConnectorTest {
   // ── What is sent ──────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
+  void statusFiltersPrivateFieldsAndExemplarsHonorTimeAndRowBounds() throws Exception {
+    prom.on("/api/v1/status/runtimeinfo", r -> json(200, success(
+        "{\"goroutineCount\":42,\"CWD\":\"/private/path\",\"other\":\"hidden\"}")));
+    var info = run("prometheus_status", "{\"section\":\"runtime\"}").structuredContent();
+    assertThat(info.toString()).contains("goroutineCount", "42").doesNotContain("/private/path", "hidden");
+    prom.on("/api/v1/status/tsdb", r -> json(200, success("""
+        {"headStats":{"numSeries":32},"seriesCountByMetricName":[{"name":"up","value":28}]}
+        """)));
+    assertThat(run("prometheus_tsdb_status", "{}").structuredContent().at("/headStats/numSeries").asInt()).isEqualTo(32);
+    prom.on("/api/v1/query_exemplars", r -> json(200, success("""
+        [{"seriesLabels":{"job":"api"},"exemplars":[{"timestamp":10,"labels":{},"value":"older"},
+          {"timestamp":20,"labels":{"trace_id":"abc"},"value":"1"},{"timestamp":21,"labels":{},"value":"2"}]}]
+        """)));
+    var sample = run("prometheus_exemplars", """
+        {"query":"up","start":"1970-01-01T00:00:15Z","end":"1970-01-01T00:00:30Z","limit":1}
+        """);
+    assertThat(sample.structuredContent().at("/exemplars/0/labels/trace_id").asString()).isEqualTo("abc");
+    assertThat(sample.structuredContent().toString()).doesNotContain("older");
+    assertThat(sample.truncated()).isTrue();
+  }
+
+  @Test
   void aQueryIsOneGetOfItsReadPathWithEncodedParametersAndTheCallsTime() throws Exception {
     prom.on("/api/v1/query", vector("1700000000", UP, "1"));
     run("prometheus_query", "{\"query\": \"sum by (job) (rate(x{a=\\\"b c\\\"}[5m]))\", \"limit\": 10}");
@@ -167,7 +189,8 @@ class PrometheusConnectorTest {
         {"prometheus_query_range", "{\"query\": \"up\"}"}, {"prometheus_series", "{\"match\": [\"up\"]}"},
         {"prometheus_labels", "{}"}, {"prometheus_label_values", "{\"label\": \"../../admin/tsdb/snapshot\"}"},
         {"prometheus_metadata", "{}"}, {"prometheus_targets", "{}"}, {"prometheus_rules", "{}"},
-        {"prometheus_alerts", "{}"}};
+        {"prometheus_alerts", "{}"}, {"prometheus_tsdb_status", "{}"}, {"prometheus_status", "{}"},
+        {"prometheus_status", "{\"section\":\"runtime\"}"}, {"prometheus_exemplars", "{\"query\":\"up\"}"}};
     for (String[] c : calls) {
       try {
         run(c[0], c[1]);
@@ -180,7 +203,7 @@ class PrometheusConnectorTest {
       assertThat(r.getMethod()).isEqualTo("GET");
       // A label's name, whatever it says, is one encoded segment of the label values path.
       assertThat(r.getUrl().encodedPath()).matches("/api/v1/(query|query_range|series|labels|label/[A-Za-z0-9_]+/values"
-          + "|metadata|targets|rules|alerts)").doesNotStartWith("/api/v1/admin").doesNotContain("/-/", "..");
+          + "|metadata|targets|rules|alerts|query_exemplars|status/(tsdb|buildinfo|runtimeinfo))").doesNotStartWith("/api/v1/admin").doesNotContain("/-/", "..");
       assertThat(r.getBodySize()).isZero();
     }
   }

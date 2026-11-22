@@ -87,6 +87,7 @@ public class ToolGuard implements DisposableBean {
   private final CircuitBreakerConfig breakerConfig;
   private final Map<String, CircuitBreaker> breakers = new ConcurrentHashMap<>();
   private final Map<String, Bulkhead> bulkheads = new ConcurrentHashMap<>();
+  private final Map<String, Bulkhead> queryControl = new ConcurrentHashMap<>();
   private final Map<String, Places> queues = new ConcurrentHashMap<>();
   private final Map<String, RateLimiter> limiters = new ConcurrentHashMap<>();
   private final ExecutorService calls = Executors.newThreadPerTaskExecutor(
@@ -191,6 +192,12 @@ public class ToolGuard implements DisposableBean {
    */
   public <T> T run(String connectionId, String connectionName, int maxConcurrency, Duration timeout,
       Duration queueWait, CallContext ctx, ConnectorCall<T> call) throws ConnectorException {
+    return run(connectionId, connectionName, maxConcurrency, timeout, queueWait, false, ctx, call);
+  }
+
+  /** A local SQL connection has one bounded control request in addition to ordinary JDBC calls. */
+  <T> T run(String connectionId, String connectionName, int maxConcurrency, Duration timeout, Duration queueWait,
+      boolean control, CallContext ctx, ConnectorCall<T> call) throws ConnectorException {
     CircuitBreaker breaker = breakers.computeIfAbsent(connectionId, id -> CircuitBreaker.of(id, breakerConfig));
     long timeoutNanos = Math.max(1, timeout.toMillis()) * 1_000_000L;
     long submitted = System.nanoTime();
@@ -223,7 +230,10 @@ public class ToolGuard implements DisposableBean {
     };
     Callable<T> placed;
     if (queueWait == null) {
-      placed = Bulkhead.decorateCallable(bulkhead(connectionId, maxConcurrency), recorded);
+      Bulkhead capacity = control ? queryControl.computeIfAbsent(connectionId, id -> Bulkhead.of(id + "-query-control",
+          BulkheadConfig.custom().maxConcurrentCalls(1).maxWaitDuration(BULKHEAD_WAIT).build()))
+          : bulkhead(connectionId, maxConcurrency);
+      placed = Bulkhead.decorateCallable(capacity, recorded);
     } else {
       Semaphore places = places(connectionId, maxConcurrency);
       long waitNanos = queueWait.toNanos();
@@ -349,6 +359,7 @@ public class ToolGuard implements DisposableBean {
   public void forget(String connectionId) {
     breakers.remove(connectionId);
     bulkheads.remove(connectionId);
+    queryControl.remove(connectionId);
     queues.remove(connectionId);
   }
 

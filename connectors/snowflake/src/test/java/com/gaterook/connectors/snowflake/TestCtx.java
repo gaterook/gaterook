@@ -35,6 +35,7 @@ final class TestCtx implements ExecContext {
 
   final List<String> taints = new CopyOnWriteArrayList<>();
   final List<String> quotaKeys = new CopyOnWriteArrayList<>();
+  private String caller;
   private final Env env;
   private final Limits limits;
   private final Clock clock;
@@ -68,6 +69,13 @@ final class TestCtx implements ExecContext {
     return new TestCtx(Env.DEV, dev(), Clock.systemUTC(), Duration.ofSeconds(10), null, (k, n) -> true,
         new Handles(Clock.systemUTC()));
   }
+
+  TestCtx caller(String value) {
+    caller = value;
+    return this;
+  }
+
+  @Override public Optional<String> callerScope() { return Optional.ofNullable(caller); }
 
   TestCtx with(Limits l) {
     return new TestCtx(env, l, clock, l.toolTimeout(), payload, quota, handles);

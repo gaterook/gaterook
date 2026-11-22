@@ -275,7 +275,7 @@ final class ApiCall {
   }
 
   /** A project of the connection, or one under a folder or organization scope of it. */
-  private void requireProject(String project) throws ConnectorException {
+  void requireProject(String project) throws ConnectorException {
     Settings s = call.settings();
     if (ApiRequest.ownProject(project, s)) {
       return;

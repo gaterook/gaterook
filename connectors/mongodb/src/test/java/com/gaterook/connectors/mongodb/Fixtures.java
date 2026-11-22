@@ -169,6 +169,14 @@ final class Fixtures {
       return new Context(env, limits, Duration.ofSeconds(15), null);
     }
 
+    private boolean bypass;
+
+    static Context bypassed(Env env, JsonNode payload) {
+      var context = approved(env, payload);
+      context.bypass = true;
+      return context;
+    }
+
     static Context approved(Env env, JsonNode payload) {
       return new Context(env, limits(env), Duration.ofSeconds(15), payload);
     }
@@ -238,7 +246,7 @@ final class Fixtures {
 
     @Override
     public Optional<String> approvalId() {
-      return payload == null ? Optional.empty() : Optional.of("ap_test");
+      return payload == null || bypass ? Optional.empty() : Optional.of("ap_test");
     }
 
     @Override

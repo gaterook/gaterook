@@ -37,6 +37,11 @@ Only you set the emulator (it is marked `x-person-only`): which program listens 
 | `firestore_get_document` | One document by its path, its fields as plain JSON | Read only |
 | `firestore_query` | Documents of one collection or collection group, with filters, order and a limit | Read only |
 | `firestore_count` | How many documents of one collection or collection group the filters match, without reading them, or the sum or average of a field over them | Read only |
+| `firestore_list_indexes` | Composite indexes of one allowed collection group | Read only |
+| `firestore_create_index` | Start building an approved composite index | Approval |
+| `firestore_delete_index` | Delete the approved index ID of an allowed group | Approval |
+| `firestore_read_rules` | Read the active rules of the configured database | Read only |
+| `firestore_check_rules` | Compile supplied rules source and return syntax issues | Read only |
 | `firestore_write` | One create, set, update or delete of one document | Approval |
 | `firestore_batch_write` | Up to 100 creates, sets, updates and deletes of documents in one atomic commit | Approval |
 
@@ -61,3 +66,12 @@ The connector's tests run against a fake of Firestore's REST API and of Google's
 `FirestoreEmulatorIT` runs the connector against Google's Cloud Firestore emulator 1.22.0 through the setting: Test connection, reads, queries with their cursors, collection groups, counts with sums and averages, approved writes and batches, preconditions and atomic refusals as the emulator decides them, the suggestions, and the admin token past rules that deny every request without it. It starts the emulator from the jar firebase-tools keeps in `~/.cache/firebase/emulators` (`firebase setup:emulators:firestore` downloads it), or from the jar `GW_FIRESTORE_EMULATOR_JAR` names, on a free loopback port, and skips its tests without one: `mvn -B -ntp -pl connectors/firebase -am verify`. The emulator's answers and refusals aren't Firestore's own in every detail. JVM tests do not establish native-image or installer compatibility, nor behaviour against Google's service itself.
 
 Google documents the [Firestore REST API](https://cloud.google.com/firestore/docs/reference/rest), [structured queries](https://cloud.google.com/firestore/docs/reference/rest/v1/StructuredQuery), [aggregation queries](https://cloud.google.com/firestore/docs/reference/rest/v1/projects.databases.documents/runAggregationQuery) and [their pricing](https://cloud.google.com/firestore/pricing), [commits](https://cloud.google.com/firestore/docs/reference/rest/v1/projects.databases.documents/commit) and [batched writes](https://cloud.google.com/firestore/docs/manage-data/transactions), [Firestore IAM roles](https://cloud.google.com/firestore/docs/security/iam) and [service account impersonation](https://cloud.google.com/iam/docs/service-account-impersonation). Firebase documents the [Local Emulator Suite](https://firebase.google.com/docs/emulator-suite) and [connecting to the Firestore emulator](https://firebase.google.com/docs/emulator-suite/connect_firestore).
+
+Composite indexes apply to a whole collection group. The connection must allow that group by ID. Each index
+change is approved separately. A collection path filter alone does not authorize a group-wide index. Creating an index builds it asynchronously and may incur storage costs.
+
+Reading active rules requires an unrestricted database connection, because the rules cover every collection.
+GateRook obtains the exact database release and verifies the returned ruleset belongs to the same project.
+`firestore_check_rules` sends only one source file to Firebase Rules `projects.test` with the read-only Firebase
+OAuth scope. It accepts no test suite, accesses no documents and publishes no rules. Cloud Rules operations are
+unavailable on an emulator connection.

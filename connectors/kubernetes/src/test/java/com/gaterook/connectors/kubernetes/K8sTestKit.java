@@ -225,6 +225,7 @@ final class K8sTestKit {
     Duration timeout = Duration.ofSeconds(10);
     Instant deadline;
     boolean approved;
+    boolean bypass;
     JsonNode preparedState;
     JsonNode approvedPayload;
     Limits limits;
@@ -306,7 +307,7 @@ final class K8sTestKit {
 
     @Override
     public Optional<String> approvalId() {
-      return approved ? Optional.of("apr_1") : Optional.empty();
+      return approved && !bypass ? Optional.of("apr_1") : Optional.empty();
     }
 
     @Override

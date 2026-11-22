@@ -59,6 +59,29 @@ class ToolGuardTest {
   }
 
   @Test
+  void oneControlCallCanRunWhileEveryOrdinarySlotIsOccupied() throws Exception {
+    var entered = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    var timeout = Duration.ofSeconds(3);
+    try (var workers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var ordinary = workers.submit(() -> guard.run("saturated", "db", 1, timeout, ctx(), () -> {
+        entered.countDown();
+        awaitQuietly(release);
+        return true;
+      }));
+      try {
+        assertThat(entered.await(1, TimeUnit.SECONDS)).isTrue();
+        assertThatThrownBy(() -> guard.run("saturated", "db", 1, timeout, ctx(), () -> "another read"))
+            .isInstanceOf(ConnectorException.class);
+        assertThat(guard.run("saturated", "db", 1, timeout, null, true, ctx(), () -> "cancel")).isEqualTo("cancel");
+      } finally {
+        release.countDown();
+      }
+      assertThat(ordinary.get(2, TimeUnit.SECONDS)).isTrue();
+    }
+  }
+
+  @Test
   void ratesArePerPrincipalAndPerPrincipalAndTool() {
     for (int i = 0; i < 3; i++) {
       assertThat(guard.admit("tok_a", "sql_query", 5, 3).allowed()).isTrue();

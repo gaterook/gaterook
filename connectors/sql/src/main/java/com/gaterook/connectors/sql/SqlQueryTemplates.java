@@ -169,8 +169,12 @@ final class SqlQueryTemplates implements TemplateKind {
         errors.add("A template runs one statement; this SQL has " + analysis.count() + ".");
       } else if (analysis.kind() == Kind.FORBIDDEN) {
         String type = analysis.statements().getFirst().type();
-        errors.add(Character.toUpperCase(type.charAt(0)) + type.substring(1) + " isn't allowed in a template: "
-            + "GateRook runs every call in its own transaction and session.");
+        if (JdbcSqlHistory.STATEMENT_TYPE.equals(type)) {
+          errors.add(JdbcSqlHistory.REFUSAL);
+        } else {
+          errors.add(Character.toUpperCase(type.charAt(0)) + type.substring(1) + " isn't allowed in a template: "
+              + "GateRook runs every call in its own transaction and session.");
+        }
       } else {
         FunctionRules.Verdict v = FunctionRules.check(analysis.functions(), dialect.syntax(),
             FunctionRules.fromMetadata(runsOn == null ? null : runsOn.metadata()), List.of(),

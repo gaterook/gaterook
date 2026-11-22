@@ -104,7 +104,21 @@ final class DynamoApi {
    */
   JsonNode call(Call call, String operation, String json, String sessionPolicy, boolean change)
       throws ConnectorException {
-    URI uri = endpoint(call.settings());
+    return send(call, operation, json, sessionPolicy, change, endpoint(call.settings()), TARGET + operation);
+  }
+
+  JsonNode stream(Call call, String operation, ObjectNode body, String arn) throws ConnectorException {
+    DynamoSettings s = call.settings();
+    URI uri = s.local() ? s.localEndpoint() : cloud.endpoints().service("aws.dynamodbstreams");
+    if (uri == null) {
+      uri = URI.create(s.endpoint().replace("://dynamodb.", "://streams.dynamodb.") + "/");
+    }
+    return send(call, operation, JSON.writeValueAsString(body), s.streamPolicy(operation, arn), false, uri,
+        "DynamoDBStreams_20120810." + operation);
+  }
+
+  private JsonNode send(Call call, String operation, String json, String sessionPolicy, boolean change, URI uri,
+      String target) throws ConnectorException {
     if (call.settings().local()) {
       requireLoopback(call.settings());
     }
@@ -116,9 +130,9 @@ final class DynamoApi {
     HttpRequest.Builder request = HttpRequest.newBuilder(uri)
         .timeout(left.compareTo(MAX_REQUEST) > 0 ? MAX_REQUEST : left)
         .header("Content-Type", CONTENT_TYPE)
-        .header("X-Amz-Target", TARGET + operation)
+        .header("X-Amz-Target", target)
         .POST(HttpRequest.BodyPublishers.ofString(json));
-    sign(call, request, uri, operation, json, sessionPolicy);
+    sign(call, request, uri, target, json, sessionPolicy);
     HttpResponse<InputStream> response;
     byte[] answer;
     try {
@@ -218,7 +232,7 @@ final class DynamoApi {
   }
 
   /** SigV4 for {@code dynamodb}: the signer's headers onto the request {@code java.net.http} sends. */
-  private void sign(Call call, HttpRequest.Builder b, URI uri, String operation, String body, String sessionPolicy)
+  private void sign(Call call, HttpRequest.Builder b, URI uri, String target, String body, String sessionPolicy)
       throws ConnectorException {
     AwsCredentials credentials;
     try {
@@ -231,7 +245,7 @@ final class DynamoApi {
     }
     SdkHttpRequest unsigned = SdkHttpRequest.builder().method(SdkHttpMethod.POST).uri(uri)
         .putHeader("Content-Type", CONTENT_TYPE)
-        .putHeader("X-Amz-Target", TARGET + operation)
+        .putHeader("X-Amz-Target", target)
         .build();
     SignedRequest signed = AwsV4HttpSigner.create().sign(r -> r.identity(credentials).request(unsigned)
         .payload(ContentStreamProvider.fromUtf8String(body))

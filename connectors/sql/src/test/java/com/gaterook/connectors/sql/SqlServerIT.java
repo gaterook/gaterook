@@ -67,6 +67,12 @@ class SqlServerIT {
     }
   }
 
+  @Test
+  void onlyTheCallingClientCanManageItsActiveRead() throws Exception {
+    SqlActivityDriverChecks.verify(connector, config(READER), secrets(READER), WORK,
+        "WAITFOR DELAY '00:00:08'; SELECT 1");
+  }
+
   static Connection admin(String database) throws Exception {
     Properties p = new Properties();
     p.setProperty("user", "sa");
@@ -106,6 +112,71 @@ class SqlServerIT {
   @AfterEach
   void close() {
     connector.close();
+  }
+
+  @Test
+  void reportsStructuralIndexHealthForTheSelectedTable() throws Exception {
+    var cfg = config("sa");
+    var call = Fixtures.call("sql_describe_table", Fixtures.object().put("table", "dbo.orders").put("indexHealth", true));
+    var health = connector.execute(call, cfg, secrets("sa"), context()).structuredContent().path("indexHealth");
+    assertThat(health.path("hasPrimaryKey").asBoolean()).isTrue();
+    assertThat(health.path("declaredIndexes").asInt()).isPositive();
+    assertThat(health.path("checkedIndexStatus").asBoolean()).isTrue();
+    assertThat(health.path("missingIndexSuggestions").asString()).matches("[0-9]+");
+    assertThat(health.path("usageMetric").asString()).isEqualTo("seeks_scans_lookups");
+    var restricted = connector.execute(call, config(READER), secrets(READER), context()).structuredContent().path("indexHealth");
+    assertThat(restricted.path("checkedIndexStatus").asBoolean()).isTrue();
+    assertThat(restricted.has("missingIndexSuggestions")).isFalse();
+    assertThat(restricted.has("indexUsage")).isFalse();
+  }
+
+  @Test
+  void committedBatchAndFailedBatchAreAtomic() throws Exception {
+    try (Connection c = admin(DATABASE); Statement st = c.createStatement()) {
+      st.execute("CREATE TABLE dbo.batch_p2(id INT PRIMARY KEY)");
+      try {
+        var cfg = config("sa");
+        var ok = Fixtures.sql("sql_execute", "INSERT INTO dbo.batch_p2 VALUES (1); INSERT INTO dbo.batch_p2 VALUES (2)");
+        assertThat(connector.execute(ok, cfg, secrets("sa"), context().approved(connector.describeAction(ok, cfg)
+            .payload())).structuredContent().path("rowsAffected").asInt()).isEqualTo(2);
+        var duplicate = Fixtures.sql("sql_execute",
+            "INSERT INTO dbo.batch_p2 VALUES (3); INSERT INTO dbo.batch_p2 VALUES (1)");
+        assertThatThrownBy(() -> connector.execute(duplicate, cfg, secrets("sa"), context().approved(
+            connector.describeAction(duplicate, cfg).payload()))).isInstanceOf(ConnectorException.class);
+        try (var rs = st.executeQuery("SELECT COUNT(*) FROM dbo.batch_p2")) {
+          assertThat(rs.next()).isTrue();
+          assertThat(rs.getInt(1)).isEqualTo(2);
+        }
+      } finally {
+        st.execute("DROP TABLE dbo.batch_p2");
+      }
+    }
+  }
+
+  @Test
+  void aBatchRequiresVisibleProofThatTheTargetHasNoInboundReferences() throws Exception {
+    try (Connection c = admin(DATABASE); Statement st = c.createStatement()) {
+      st.execute("CREATE TABLE dbo.batch_parent(id INT PRIMARY KEY)");
+      try {
+        st.execute("CREATE TABLE dbo.batch_child(id INT REFERENCES dbo.batch_parent(id) ON DELETE CASCADE)");
+        st.execute("INSERT INTO dbo.batch_parent VALUES (1)");
+        st.execute("INSERT INTO dbo.batch_child VALUES (1)");
+        st.execute("GRANT DELETE ON OBJECT::dbo.batch_parent TO [" + READER + "]");
+        st.execute("DENY VIEW DEFINITION ON OBJECT::dbo.batch_child TO [" + READER + "]");
+        st.execute("DENY SELECT ON OBJECT::dbo.batch_child TO [" + READER + "]");
+        var cfg = config(READER);
+        var change = Fixtures.sql("sql_execute", "DELETE FROM dbo.batch_parent WHERE id=1; DELETE FROM dbo.batch_parent WHERE id=2");
+        assertThatThrownBy(() -> connector.execute(change, cfg, secrets(READER), context().approved(
+            connector.describeAction(change, cfg).payload()))).hasMessageContaining("verify transactional");
+        try (var rs = st.executeQuery("SELECT COUNT(*) FROM dbo.batch_child")) {
+          assertThat(rs.next()).isTrue();
+          assertThat(rs.getInt(1)).isEqualTo(1);
+        }
+      } finally {
+        st.execute("DROP TABLE IF EXISTS dbo.batch_child");
+        st.execute("DROP TABLE dbo.batch_parent");
+      }
+    }
   }
 
   @Test

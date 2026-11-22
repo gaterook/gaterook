@@ -389,9 +389,17 @@ final class SnowflakeClassifier {
       return new Refusal("function-denied", "IDENTIFIER() with a SYSTEM$ name isn't allowed in a read.", null);
     }
     if (restricted) {
-      return tablesOfRead(st, s, env);
+      Refusal listed = tablesOfRead(st, s, env);
+      if (listed != null) {
+        return listed;
+      }
     }
-    return null;
+    return history(st, s);
+  }
+
+  private static Refusal history(Statement st, SnowflakeSettings s) {
+    return SnowflakeHistory.restricted(st.scan(), s)
+        ? new Refusal("job-history", SnowflakeHistory.REASON, null) : null;
   }
 
   /** With a table list: what a read names beyond the tables Snowflake's plan will show. */
@@ -440,9 +448,12 @@ final class SnowflakeClassifier {
           + "(CREATE, ALTER, DROP, UNDROP, COMMENT); this is " + st.type() + ".", null);
     }
     if (s.tables().restricted()) {
-      return tablesOfChange(st, s, env);
+      Refusal listed = tablesOfChange(st, s, env);
+      if (listed != null) {
+        return listed;
+      }
     }
-    return null;
+    return history(st, s);
   }
 
   /**

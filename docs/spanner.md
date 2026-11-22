@@ -4,7 +4,7 @@ GateRook's MCP Firewall lets AI apps explore a Spanner database, see the plan of
 
 ## Connect a database
 
-The built-in **Google Cloud Spanner** connector (`spanner`) calls Spanner's REST API v1 at `spanner.googleapis.com`. There is no Spanner client library in GateRook; requests go only to Google's APIs, and Google tokens never go anywhere else. One connection is one database. Choose:
+The built-in **Google Cloud Spanner** connector (`spanner`) calls Spanner's REST API v1 at `spanner.googleapis.com`. A dev connection can instead use the Google Spanner emulator. Under **Advanced**, the connection owner can set its REST endpoint, for example `http://127.0.0.1:9020`. Emulator calls use no Google credentials. The address must use HTTP and loopback with an explicit port. One connection is one database. Choose:
 
 - the **project**, the **instance** and the **database**. GoogleSQL and PostgreSQL-dialect databases both work; GateRook learns the dialect from the database;
 - the **credentials**: your Google sign-in on this computer (Application Default Credentials, from `gcloud auth application-default login`) or a service account key, stored encrypted in GateRook. Either can **impersonate** a service account; outside dev, **Test connection** warns when calls use your own sign-in;
@@ -24,6 +24,7 @@ Spanner bills an instance's compute capacity, not each query: what a tool costs 
 | `spanner_describe_table` | Columns with their types, defaults and generated expressions, the primary key, indexes with their stored columns, the interleaving parent and, where the credentials may read it, the table's DDL | Small INFORMATION_SCHEMA queries and the DDL | Read only |
 | `spanner_explain` | The plan of one query: its operators, table and index scans, distributed unions and rows, with the plan itself; `mode` `plan` or `profile` | `plan`: nothing runs. `profile`: the query runs to its end | Read only |
 | `spanner_query` | One query in the database's dialect, with parameters | The query, read until the page is full | Read only |
+| `spanner_batch_dml` | Up to 100 ordered DML statements with typed parameters | One read-write transaction | Approval |
 | `spanner_execute` | One DML statement or one schema change | The change | Approval |
 
 `spanner_query` runs one query in a single-use read-only transaction. Spanner refuses DML in that transaction, and schema changes never go through a query at all, so a statement GateRook misreads still can't change anything. GoogleSQL's pipe syntax (`FROM … |> …`) and Spanner Graph queries (`GRAPH … MATCH …`) are queries too. Pass values as parameters of a scalar type (`STRING`, `INT64`, `FLOAT64`, `NUMERIC`, `BOOL`, `DATE`, `TIMESTAMP`, `BYTES` as base64, or `JSON`): `@since` in GoogleSQL, or `$1`, `$2` named `p1`, `p2` in a PostgreSQL-dialect database. Answers keep Spanner's types, named in the database's dialect: an `INT64` is a JSON number only where JavaScript keeps it exact, `NUMERIC` stays text, `BYTES` show their first 256 bytes in hex, arrays stay arrays and structs become objects.
@@ -34,7 +35,11 @@ Results stream: GateRook stops reading once the page is full, so a large table c
 
 GateRook first reads each statement by the tokens of both dialects: strings with doubled quotes or backslash escapes, PostgreSQL's dollar quotes, backtick and double-quoted names, `--`, `#` and block comments, and statement hints. It refuses what it can't read with certainty (an open quote, comment or hint, a nested comment, and the two places where the dialects end a quoted token differently: a token that starts with three quotes, and a backslash right before the token's own quote; pass such a value as a parameter), more than one statement, transactions and session settings, `CALL`, `GRANT` and `REVOKE`, roles, `ALTER DATABASE`, placements, models, and functions that call Vertex AI from Spanner (`ML.PREDICT`, `spanner.ML_PREDICT_ROW`), as what they cost and send isn't the database's.
 
+`spanner_batch_dml` verifies the complete ordered list at execution and commits once after Spanner confirms every statement succeeded. A partial batch response triggers rollback. A lost commit response leaves the outcome unknown.
+
 `spanner_execute` runs one `INSERT`, `UPDATE` or `DELETE`, or one `CREATE`, `ALTER`, `DROP`, `RENAME` or `ANALYZE` schema change. The approval shows the exact statement, its parameters and the table it names. A DML statement runs in its own read-write transaction and is committed once; rows of `THEN RETURN` (GoogleSQL) or `RETURNING` (PostgreSQL) come back with the answer. A commit that Spanner aborts because another transaction changed the same data changed nothing; run it again. A schema change runs as one Spanner operation whose id derives from the approval, so the same approval can't apply it twice; GateRook follows it until the call's time is up, and a longer one (an index backfill) goes on in Spanner and is reported as still running. A change is never retried: an answer lost after the commit was sent reports the outcome as unknown.
+
+GateRook refuses direct SQL access to shared query history, active queries, active partitioned DMLs and statistics that identify individual reads, transactions or lock requests. Database-wide table sizes and aggregate transaction counters remain available. [Spanner built-in statistics tables](https://docs.cloud.google.com/spanner/docs/introspection)
 
 ## Verify
 

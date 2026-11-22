@@ -82,14 +82,14 @@ class CassandraConnectorTest {
   // ── Tools ───────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
-  void publishesThreeReadsAndOneApprovedChange() {
+  void publishesTheClusterToolsAndClassifiesOptionalServerSideRecording() {
     assertThat(cassandra.manifest().id()).isEqualTo("cassandra");
     assertThat(cassandra.manifest().name()).isEqualTo("Apache Cassandra");
     assertThat(cassandra.manifest().group()).isEqualTo("Databases");
     assertThat(cassandra.manifest().icon()).isEqualTo("database");
     assertThat(cassandra.manifest().description()).endsWith(".");
     assertThat(cassandra.manifest().tools()).extracting(ToolDefinition::name).containsExactly(
-        "cassandra_list_keyspaces", "cassandra_describe_table", "cassandra_query", "cassandra_execute");
+        "cassandra_list_keyspaces", "cassandra_describe_table", "cassandra_query", "cassandra_cluster", "cassandra_execute");
     for (ToolDefinition t : cassandra.manifest().tools()) {
       assertThat(t.title()).isNotBlank().isNotEqualTo(t.name());
       assertThat(t.inputSchema().path("additionalProperties").asBoolean(true)).as(t.name()).isFalse();
@@ -110,6 +110,24 @@ class CassandraConnectorTest {
     assertThat(execute.inputSchema().at("/properties/note")).isEqualTo(JSON.readTree("{\"type\": \"string\", "
         + "\"maxLength\": 500, \"description\": \"Why you need this change. Shown to the approver as unverified.\"}"));
     assertThat(cassandra.manifest().tools().get(2).resultShape()).isEqualTo(ToolDefinition.ResultShape.TABLE);
+  }
+
+  @Test
+  void tracingNeedsTheExactHumanReviewEvenWithAnApprovedBypassPayload() throws Exception {
+    var cfg = config(Env.DEV, null);
+    var query = call(CassandraTools.QUERY, """
+        {"statement":"SELECT id FROM shop.orders LIMIT 1","trace":true}
+        """);
+    var decision = cassandra.classify(query, cfg, policy(Env.DEV));
+    assertThat(decision.kind()).isEqualTo(Classification.Kind.MUTATION);
+    assertThat(decision.facts().path("requiresHumanApproval").asBoolean()).isTrue();
+    var secrets = new TestSecrets();
+    var prepared = cassandra.prepare(query, cfg, secrets, TestCtx.of()).preview();
+    var bypass = org.mockito.Mockito.spy(TestCtx.of().approved(prepared.payload()));
+    org.mockito.Mockito.doReturn(java.util.Optional.empty()).when(bypass).approvalId();
+    for (var denied : List.of(TestCtx.of(), bypass, TestCtx.of().approved(JSON.createObjectNode()))) {
+      assertThatThrownBy(() -> cassandra.execute(query, cfg, secrets, denied)).hasMessageContaining("A person must approve");
+    }
   }
 
   @Test

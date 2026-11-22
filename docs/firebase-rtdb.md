@@ -33,6 +33,7 @@ Only you set the emulator (it is marked `x-person-only`): which program listens 
 | Tool | What it does | Default mode |
 | --- | --- | --- |
 | `rtdb_get` | The data at one path: its keys only (`shallow`), or a query of its children | Read only |
+| `rtdb_read_rules` | Read the deployed rules at `/.settings/rules.json` on a connection with whole-database scope | Read only |
 | `rtdb_write` | One set (`PUT`), push (`POST`), update (`PATCH`) or delete (`DELETE`) at one path | Approval |
 
 A path is keys joined by slashes (`/users/alice`). GateRook checks every key before it becomes part of a URL and percent-encodes it itself: a key that is empty, longer than 768 bytes, or holds `.`, `$`, `#`, `[`, `]`, `/`, `\`, `?`, `%`, a control character or an invisible formatting character is refused, as is a path deeper than the database's 32 levels.

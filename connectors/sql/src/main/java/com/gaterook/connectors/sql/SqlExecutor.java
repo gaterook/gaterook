@@ -50,9 +50,14 @@ final class SqlExecutor {
     this.dialect = dialect;
   }
 
+  <T> T batch(SqlPools.Pool pool, ConnectionSettings settings, ExecContext ctx, String connection, boolean commit,
+      Work<T> work) throws ConnectorException {
+    return inTransaction(pool, settings, ctx, connection, false, commit, work);
+  }
+
   /** Work on a connection inside the call's transaction. */
   interface Work<T> {
-    T run(Connection c, ServerInfo server, long timeoutMs) throws SQLException;
+    T run(Connection c, ServerInfo server, long timeoutMs) throws SQLException, ConnectorException;
   }
 
   /**
@@ -250,9 +255,26 @@ final class SqlExecutor {
   }
 
   /** Runs a read and reads its rows within the call's limits. */
-  ResultReader.Read query(Connection c, ExecContext ctx, long timeoutMs, BoundSql bound, int limit)
-      throws SQLException {
-    try (Statement st = statement(c, ctx, timeoutMs, bound)) {
+  ResultReader.Read query(Connection c, ExecContext ctx, long timeoutMs, BoundSql bound, int limit,
+      SqlActivity activity, SqlActivity.Owner owner) throws SQLException {
+    Runnable cancelSqlite = owner != null && dialect.syntax() == SqlSyntax.SQLITE
+        ? SqliteDialect.trackRead(c, Math.min(timeoutMs, ctx.remaining().toMillis())) : null;
+    try (Statement st = statement(c, ctx, timeoutMs, bound);
+         var tracked = activity.start(owner, ctx.callId(), owner == null ? null : SqlActivity.session(c, dialect.syntax()), () -> {
+           if (cancelSqlite != null) {
+             cancelSqlite.run();
+             st.cancel();
+             return;
+           }
+           try {
+             // PostgreSQL targets the backend using its private cancellation key. MySQL KILL addresses a reusable
+             // session number; disconnect the exact borrowed socket instead. A disconnect can take time to reach SQL.
+             if (!dialect.mysql()) st.cancel();
+           } finally {
+             // A request before execute() starts must prevent the read as well. The socket cannot return to the pool.
+             c.abort(Runnable::run);
+           }
+         })) {
       st.setMaxRows(limit + 1);
       // PostgreSQL: a cursor (autoCommit is off) of batches small enough for its result buffer
       // (PostgresDialect.RESULT_BUFFER); MySQL: rows streamed one by one, not buffered whole.

@@ -16,7 +16,7 @@ import tools.jackson.databind.node.ObjectNode;
  * rule) and again in {@code execute} (report 05 §3.6). They come from the agent's arguments or, for a call a person
  * approved, from the payload stored with the request, which has the same shape ({@link #payload()}).
  */
-sealed interface RedisRequest permits RedisRequest.Get, RedisRequest.Scan, RedisRequest.Info, RedisWrite {
+sealed interface RedisRequest permits RedisRequest.Get, RedisRequest.Scan, RedisRequest.Info, RedisInspection, RedisWrite {
 
   String GET_TOOL = "redis_get";
   String SCAN_TOOL = "redis_scan";
@@ -104,7 +104,9 @@ sealed interface RedisRequest permits RedisRequest.Get, RedisRequest.Scan, Redis
       case GET_TOOL -> get(arguments, cfg, s);
       case SCAN_TOOL -> scan(arguments, cfg, s);
       case INFO_TOOL -> info(arguments, s);
-      case "redis_set", "redis_hset", "redis_lpush", "redis_rpush", "redis_sadd", "redis_zadd", "redis_del",
+      case "redis_json_get", "redis_search_info", "redis_search", "redis_stream_groups", "redis_stream_pending" ->
+          RedisInspection.parse(tool, arguments, cfg, s);
+      case "redis_rename", "redis_set", "redis_hset", "redis_lpush", "redis_rpush", "redis_sadd", "redis_zadd", "redis_del",
           "redis_expire", "redis_hdel", "redis_srem", "redis_zrem", "redis_lpop", "redis_rpop", "redis_incrby",
           "redis_publish", "redis_xadd" -> RedisWrite.parse(tool, arguments, cfg, s);
       default -> throw new Refusal("unknown-tool", "The Redis connector has no tool " + tool + ".", null);

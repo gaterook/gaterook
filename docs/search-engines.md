@@ -68,8 +68,11 @@ Without Reader, name the indexes agents may use and GateRook looks documents up 
 | `search_create_index` | An empty index with its id field and, on an engine with a schema, its fields | Approval | no |
 | `search_delete_index` | One index with every document it holds | Approval | yes |
 | `search_update_settings` | What an index searches, filters, facets and sorts by: Meilisearch's and Algolia's settings, Typesense's fields, new Azure AI Search fields | Approval | no |
+| `search_task_status` | Status of one index task by numeric ID on Meilisearch or Algolia | Read only | no |
+| `search_get_relevance` | One Algolia synonym or text-matched query rule by objectID | Read only | no |
+| `search_update_relevance` | Set or delete one Algolia synonym or query rule on an existing index | Approval | yes |
 
-The default modes are the same on dev, stage and prod endpoints; no tool defaults to Off or Bypass. All four engines publish the same nine tools.
+Dev, stage and prod endpoints use the default modes shown above. All four engines share nine tools. Meilisearch also provides task status. Algolia provides task status, synonyms and query rules.
 
 A hit comes back as `{"id", "score", "document"}`. Facets come back as `{field: {value: count}}`. `total` is the engine's count of matches (`totalIsEstimate` for Meilisearch's estimate), and `nextOffset` is the offset of the next page. Highlights and ranking details are left out. An answer stays within the endpoint's response size; hits are dropped from its end and `truncated` says how many.
 
@@ -130,6 +133,14 @@ A flag says what is needed. An engine may give more: Typesense filters every fie
 | Azure AI Search | `POST /indexes` with the key field (`id` by default: a string, filterable for lookups by id) and each field's `searchable`, `filterable`, `sortable`, `facetable` and `retrievable` written out, as `Edm.String`, `Collection(Edm.String)`, `Edm.Int64`, `Edm.Double`, `Edm.Boolean` or `Edm.DateTimeOffset` | `DELETE /indexes/<name>` with `If-Match`: the ETag of the definition the approver saw | New fields only, as Azure AI Search changes little of a definition in place: `PUT /indexes/<name>` with the definition read before the approval and the new fields appended, under `If-Match` | Settings other than `fields`; a field that exists; a definition with vectorizers or an encryption key, whose credentials the service doesn't return with it; a key field that isn't a string |
 
 GateRook never sends a key or a credential in settings: an embedder with an `apiKey`, or one that names where Meilisearch sends the documents (`url`, `headers`), is refused; configure such an embedder in Meilisearch itself. A missing index is refused rather than made from its settings, which Algolia and Meilisearch would do. Algolia and Meilisearch apply index and settings changes as tasks, and GateRook waits a few seconds for each, as for documents; Algolia's status of the deletion of an index isn't readable once the index is gone, and the answer says so. Typesense alters a schema before it answers: a dropped field leaves the schema and the index, while its values stay in the documents on disk. An Azure AI Search definition that changed between the approval and the run fails its `If-Match`, and nothing changes. With Entra ID these three tools need Search Service Contributor.
+
+### Tasks, synonyms and query rules
+
+Pass the task ID from a write and the same allowed index to `search_task_status`. The result includes the index, task ID and status. Meilisearch filters by both index and task ID, then GateRook verifies the returned identities.
+
+On Meilisearch, use `search_update_settings` to change the index's `synonyms` dictionary and `rankingRules` list. On Algolia, use `search_update_relevance` with `family` set to `synonyms` or `rules`, one `objectID`, and `action` set to `set` or `delete`. For example, the value `{"type":"synonym","synonyms":["phone","mobile"]}` makes the two terms equivalent. Rules accept text conditions and record promotions or exclusions. A person must approve each change. GateRook shows the previous value and the outgoing request, checks the same object again before sending, and disables forwarding to replicas. Algolia offers no conditional write for concurrent updates of these objects.
+
+Typesense 30 uses service-wide synonym and curation sets. Azure AI Search uses service-wide synonym maps. The index-scoped tools do not change those shared resources.
 
 ## Verify
 

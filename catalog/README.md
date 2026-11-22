@@ -1,8 +1,8 @@
 # Catalog
 
 The signed catalog of plugins, templates and MCP servers (ARCHITECTURE.md §7.5 "Catalog", report 11 §4.4).
-The source index currently lists Java plugins and SQL templates. MCP server entries remain supported by the signing
-format and are covered by test-only fixtures.
+The source index currently lists Java plugins. The signing format also supports SQL templates and MCP servers.
+The catalog integration tests install examples from a local signed index.
 The core shows it in Connectors › Catalog, installs from it, and trusts it only by an Ed25519 signature over the raw
 bytes of `index.json`, made with a key whose public half a release ships (`gateway.plugins.catalog-keys`).
 
@@ -29,6 +29,10 @@ bytes of `index.json`, made with a key whose public half a release ships (`gatew
 
 An artifact `url` is a file name (or an `https://` URL): the core resolves it against the folder the index came from,
 so one GitHub release carries the index, its signature and every file it pins.
+
+## PostgreSQL monitoring templates
+
+The current catalog omits `pg-slow-queries@1.0.0`. GateRook refuses its two definitions when an older signed catalog offers them. On connections that previously installed the recipe, use `sql_activity` for active reads and lock waits and `sql_top_queries` for recent slow reads. Both tools report activity for the authenticated client on the selected endpoint, connection and database. [SQL diagnostics](../docs/sql-diagnostics.md)
 
 ## Signing and publishing
 

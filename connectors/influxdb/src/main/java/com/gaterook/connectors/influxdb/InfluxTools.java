@@ -15,6 +15,8 @@ final class InfluxTools {
   static final String LIST_MEASUREMENTS = "influxdb_list_measurements";
   static final String DESCRIBE = "influxdb_describe";
   static final String QUERY = "influxdb_query";
+  static final String DELETE = "influxdb_delete";
+  static final String CREATE_DB = "influxdb_create_database";
   static final String WRITE = "influxdb_write";
 
   private InfluxTools() {}
@@ -30,6 +32,8 @@ final class InfluxTools {
         read(schemas, QUERY, "Run an InfluxDB query",
             "One read: SQL on InfluxDB 3, or InfluxQL SELECT and SHOW. GateRook reads each statement first and runs "
                 + "only reads; the connection caps rows and size. Flux isn't supported.", ResultShape.TABLE),
+        change(schemas, CREATE_DB, "Create an InfluxDB database", "Create one permitted database or bucket with the default retention.", false),
+        change(schemas, DELETE, "Delete matching points", "Delete from one measurement in a fixed time range with optional exact tag matches on InfluxDB 1.x or 2.x.", true),
         // No outputSchema: the answer may be an approval handle (report 01).
         ToolDefinition.builder(WRITE)
             .title("Write points (needs approval)")
@@ -41,6 +45,13 @@ final class InfluxTools {
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
             .resultShape(ResultShape.JSON)
             .build());
+  }
+
+  private static ToolDefinition change(SchemaResources schemas, String name, String title, String description,
+      boolean destructive) {
+    return ToolDefinition.builder(name).title(title).description(description + " Requires approval by default.")
+        .inputSchema(schemas.load(name + ".input")).annotations(Annotations.write(destructive))
+        .nature(Nature.MUTATION).defaultMode(Mode.APPROVAL, Mode.APPROVAL).resultShape(ResultShape.JSON).build();
   }
 
   private static ToolDefinition read(SchemaResources schemas, String name, String title, String description,

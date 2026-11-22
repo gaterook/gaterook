@@ -76,10 +76,28 @@ final class RabbitClient {
     }
   }
 
+  Response change(String method, String path, JsonNode body) throws ConnectorException {
+    try {
+      Response reply = send(method, path, body == null ? null : Manifests.JSON.writeValueAsBytes(body));
+      if (reply.status() >= 500) {
+        throw ConnectorException.outcomeUnknown("RabbitMQ returned HTTP " + reply.status()
+            + " after a queue operation. Check the queue before retrying.", null);
+      }
+      return reply;
+    } catch (ConnectorException e) {
+      if (e.kind() == ConnectorException.Kind.RESOURCE_UNAVAILABLE || e.kind() == ConnectorException.Kind.TIMEOUT
+          || e.kind() == ConnectorException.Kind.RESOURCE_ERROR) {
+        throw ConnectorException.outcomeUnknown("The queue operation may have reached RabbitMQ. Check the queue before retrying.", e);
+      }
+      throw e;
+    }
+  }
+
   private Response send(String method, String pathAndQuery, byte[] body) throws ConnectorException {
     URI uri = config.uri(pathAndQuery);
     Map<String, List<String>> headers = new LinkedHashMap<>();
-    headers.put("Accept", List.of("application/json"));
+    // Some DELETE endpoints negotiate a text representation before returning an empty 204.
+    headers.put("Accept", List.of("DELETE".equals(method) ? "application/json, */*;q=0.1" : "application/json"));
     headers.put("Authorization", List.of(authorization()));
     if (body != null) {
       headers.put("Content-Type", List.of("application/json"));

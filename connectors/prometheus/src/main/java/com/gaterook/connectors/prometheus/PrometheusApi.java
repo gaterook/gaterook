@@ -444,6 +444,9 @@ final class PrometheusApi implements AutoCloseable {
       case RULES -> "the rules";
       case ALERTS -> "the alerts";
       case BUILD_INFO -> "the build information";
+      case RUNTIME_INFO -> "the runtime information";
+      case TSDB -> "the TSDB cardinality";
+      case EXEMPLARS -> "the exemplars";
     };
   }
 

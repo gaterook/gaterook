@@ -118,6 +118,11 @@ abstract class VectorBackend extends StoreBackend {
   /** Why {@code q} can't run here whatever the collection (a text on Chroma), or {@code null}: no I/O. */
   abstract String queryProblem(Query q);
 
+  /** A native operation that changes only the requested metadata fields of an existing id. */
+  boolean updatesMetadata() {
+    return false;
+  }
+
   /** Whether a record carries a text of its own besides its metadata (Chroma's documents). */
   boolean documents() {
     return false;

@@ -180,7 +180,9 @@ class PluginSupervisorIT {
           public com.gaterook.core.connectors.EnvironmentPolicies getObject() {
             return null;
           }
-        }, null, clock, new com.gaterook.core.platform.EventBus(clock));
+        }, null, clock, new com.gaterook.core.platform.EventBus(clock),
+        new org.springframework.beans.factory.support.StaticListableBeanFactory()
+            .getBeanProvider(com.gaterook.connectors.support.SqlHistoryPolicy.class));
     source.register(manifestOf(v12.jar()).connectorManifest(), v12, "info", 15, true, false);
     supervisor = source.supervisor("jira-service-desk");
     HostProcess host;

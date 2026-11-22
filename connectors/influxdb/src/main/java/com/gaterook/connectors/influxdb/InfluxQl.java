@@ -95,6 +95,10 @@ final class InfluxQl {
   }
 
   static Statement read(String text) {
+    return read(text, null);
+  }
+
+  static Statement read(String text, String database) {
     if (text == null || text.isBlank()) {
       return Statement.not(Kind.UNREADABLE, "statement", "The statement is empty.");
     }
@@ -115,10 +119,10 @@ final class InfluxQl {
       return Statement.not(Kind.FORBIDDEN, "script", "One statement per call: this text has " + statements.size()
           + ". Send them one by one.");
     }
-    return analyze(statements.getFirst());
+    return analyze(statements.getFirst(), database);
   }
 
-  private static Statement analyze(List<Tok> t) {
+  private static Statement analyze(List<Tok> t, String database) {
     Tok first = t.getFirst();
     if (first.type() != T.WORD) {
       return Statement.not(Kind.UNREADABLE, "statement", "The statement doesn't start with a keyword.");
@@ -169,11 +173,12 @@ final class InfluxQl {
           return Statement.not(Kind.UNREADABLE, type, "Name the database after ON as a name, not a parameter. "
               + "GateRook doesn't run what it can't read with certainty.");
         }
-        databases.add(db.text());
+        database = db.text();
+        databases.add(database);
         on = true;
       } else if (tok.word("FROM")) {
         from = true;
-        Sources sources = sources(t, k + 1);
+        Sources sources = sources(t, k + 1, database);
         if (sources.problem() != null) {
           return Statement.not(Kind.UNREADABLE, type, sources.problem() + " GateRook doesn't run what it can't read "
               + "with certainty.");
@@ -181,6 +186,9 @@ final class InfluxQl {
         databases.addAll(sources.databases());
         unqualified |= sources.unqualified();
       }
+    }
+    if ("_internal".equalsIgnoreCase(database) && !from && (type.equals("SHOW TAG VALUES") || type.equals("SHOW SERIES"))) {
+      return Statement.not(Kind.FORBIDDEN, type, "Name a measurement to keep the internal query log out of the result.");
     }
     boolean defaultDatabase;
     if (type.equals("SHOW DATABASES")) {
@@ -232,7 +240,7 @@ final class InfluxQl {
    * The sources of the FROM list starting at {@code j}: measurements ({@code m}, {@code rp.m}, {@code db.rp.m},
    * {@code db..m}, the last one possibly a regular expression) and subqueries, separated by commas.
    */
-  static Sources sources(List<Tok> t, int j) {
+  private static Sources sources(List<Tok> t, int j, String database) {
     List<String> databases = new ArrayList<>();
     boolean unqualified = false;
     while (true) {
@@ -247,6 +255,7 @@ final class InfluxQl {
         }
         j = close + 1;
       } else if (s.type() == T.REGEX) {
+        if ("_internal".equalsIgnoreCase(database)) return Sources.refused("Name a measurement in the internal database.");
         unqualified = true;
         j++;
       } else if (s.type() == T.QUOTED
@@ -282,6 +291,14 @@ final class InfluxQl {
         if (segments.size() > 3) {
           return Sources.refused("A measurement's name has at most three parts: database.retention_policy."
               + "measurement.");
+        }
+        String sourceDatabase = segments.size() == 3 ? segments.getFirst() : database;
+        if ("_internal".equalsIgnoreCase(sourceDatabase) && (regex || segments.getLast().equalsIgnoreCase("query_log"))) {
+          return Sources.refused("The internal database's query log includes other callers. Name a different measurement.");
+        }
+        if (segments.size() > 1 && segments.get(segments.size() - 2).equalsIgnoreCase("system")
+            && (regex || segments.getLast().equalsIgnoreCase("queries"))) {
+          return Sources.refused("The server's query log includes other callers.");
         }
         if (segments.size() == 3) {
           if (segments.getFirst().isEmpty()) {

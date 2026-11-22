@@ -191,13 +191,7 @@ final class KvChange extends Change {
   @Override
   Request request(Call c) throws ConnectorException {
     namespace = KvNamespaces.resolve(c, ref);
-    if (!CloudflareApi.encode(key).equals(key) && !Boolean.TRUE.equals(namespace.urlDecoding())) {
-      throw ConnectorException.badInput((namespace.urlDecoding() == null ? "Cloudflare doesn't say whether KV "
-          + "namespace " + namespace.text() + " URL-decodes the keys written on its URLs" : "KV namespace "
-          + namespace.text() + " doesn't URL-decode the keys written on its URLs (supports_url_encoding is false)")
-          + ", so key " + Args.abbreviate(key) + ", which has to be percent-encoded there, could be stored under its "
-          + "encoded name. Use a key of letters, digits and - . _ ~, or write this one with Wrangler.");
-    }
+    KvNamespaces.checkEncoding(namespace, key);
     CloudflareApi api = c.api();
     List<String> path = List.of("accounts", c.settings().accountId(), "storage", "kv", "namespaces", namespace.id(),
         "values", key);

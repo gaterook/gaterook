@@ -142,7 +142,7 @@ class InfluxDbIT {
 
     @AfterAll
     void dropDatabases() throws Exception {
-      for (String name : List.of(db, db + "_limits")) {
+      for (String name : List.of(db, db + "_limits", db + "_empty")) {
         api("DELETE", base + "/api/v3/configure/database?db=" + q(name), "Bearer " + token, null, null);
       }
     }
@@ -177,6 +177,18 @@ class InfluxDbIT {
       assertThat(mismatch.error().code()).isEqualTo("influxdb.version");
       assertThat(connector.test(config(), new TestSecrets().with("/auth/token", "apiv3_wrong-token-0001"),
           TestCtx.of()).error().code()).isEqualTo("influxdb.credentials");
+    }
+
+    @Test
+    void createsAPermittedDatabaseAndRefusesUnsupportedRowDeletion() throws Exception {
+      String fresh = db + "_empty";
+      assertThat(approvedWrite(call(InfluxTools.CREATE_DB, "database", fresh), config(fresh), secrets)
+          .structuredContent().path("accepted").asBoolean()).isTrue();
+      assertThat(read(call(InfluxTools.LIST_DATABASES), config(fresh), secrets).structuredContent()
+          .path("databases").toString()).contains(fresh);
+      assertThat(classify(call(InfluxTools.DELETE, "database", fresh, "measurement", "cpu",
+          "start", "2025-01-01T00:00:00Z", "stop", "2025-01-02T00:00:00Z"), config(fresh)).kind())
+          .isEqualTo(Classification.Kind.DENY);
     }
 
     @Test
@@ -248,6 +260,7 @@ class InfluxDbIT {
       approvedWrite(call("influxdb_write", "database", db, "lines", "guard,host=a v=1 1730000000", "precision", "s"),
           cfg, secrets);
       for (String[] statement : new String[][] {{"sql", "DELETE FROM guard"}, {"sql", "DROP TABLE guard"},
+          {"sql", "SELECT * FROM public.system.queries"}, {"influxql", "SHOW QUERIES"},
           {"sql", "SELECT 1; DELETE FROM guard"}, {"sql", "COPY (SELECT * FROM guard) TO 'out.parquet'"},
           {"influxql", "SELECT * INTO guard_copy FROM guard"}, {"influxql", "DROP MEASUREMENT guard"},
           {"influxql", "DELETE FROM guard"}, {"influxql", "SELECT * FROM guard; DROP DATABASE " + db}}) {
@@ -370,6 +383,41 @@ class InfluxDbIT {
       }
       return new ConnectionConfig("it-influx2-" + String.join("-", databases), "it-influx", "influxdb", Env.DEV, 1,
           c, Set.of("/auth/token"), null);
+    }
+
+    @Test
+    void deletesOnlyReviewedPointsAndRefusesARecreatedBucket() throws Exception {
+      String fresh = bucket + "_target";
+      ConnectionConfig cfg = config(fresh);
+      var create = call(InfluxTools.CREATE_DB, "database", fresh);
+      approvedWrite(create, cfg, operatorSecrets);
+      var filter = call(InfluxTools.DELETE, "database", fresh, "measurement", "sample", "tags", Map.of("host", "one"),
+          "start", "2024-10-27T03:33:20Z", "stop", "2024-10-27T03:33:30Z");
+      try {
+        approvedWrite(call(InfluxTools.WRITE, "database", fresh, "precision", "s", "lines",
+            "sample,host=one n=1i 1730000000\nsample,host=two n=2i 1730000000\nsample,host=one n=3i 1730000010"),
+            cfg, operatorSecrets);
+        var reviewed = connector.prepare(filter, cfg, operatorSecrets, TestCtx.of()).preview().payload();
+        assertThat(reviewed.at("/target/bucketId").asString()).hasSize(16);
+        assertThatThrownBy(() -> connector.execute(filter, cfg, operatorSecrets, TestCtx.of()))
+            .isInstanceOf(ConnectorException.class);
+        var substitute = call(InfluxTools.DELETE, "database", fresh, "measurement", "sample", "tags", Map.of("host", "two"),
+            "start", "2024-01-01T00:00:00Z", "stop", "2025-01-01T00:00:00Z");
+        connector.execute(substitute, cfg, operatorSecrets, TestCtx.of().approved(reviewed));
+        var remaining = read(call(InfluxTools.QUERY, "database", fresh, "query", "SELECT n FROM sample"),
+            cfg, operatorSecrets);
+        assertThat(cells(remaining)).extracting(row -> row.getLast()).containsExactlyInAnyOrder("2", "3");
+        api("DELETE", base + "/api/v2/buckets/" + reviewed.at("/target/bucketId").asString(), "Token " + operator, null, null);
+        approvedWrite(create, cfg, operatorSecrets);
+        assertThatThrownBy(() -> connector.execute(filter, cfg, operatorSecrets, TestCtx.of().approved(reviewed)))
+            .isInstanceOf(ConnectorException.class).hasMessageContaining("target changed");
+      } finally {
+        var buckets = JSON.readTree(api("GET", base + "/api/v2/buckets?name=" + fresh, "Token " + operator, null, null).body()).path("buckets");
+        for (var found : buckets) {
+          if (fresh.equals(found.path("name").asString())) api("DELETE", base + "/api/v2/buckets/" + found.path("id").asString(),
+              "Token " + operator, null, null);
+        }
+      }
     }
 
     @Test

@@ -133,6 +133,22 @@ class Neo4jIT {
     }
   }
 
+  @Test
+  void listsOnlyExecutableRoutinesWithABoundNamePrefix() throws Exception {
+    var procedures = CONNECTOR.execute(call(Neo4jTools.ROUTINES, Map.of("kind", "procedure", "prefix", "db.labels")),
+        plain(), secrets(), TestCtx.of());
+    assertThat(procedures.table().rows().get(0).get(0).asString()).isEqualTo("db.labels");
+    var functions = CONNECTOR.execute(call(Neo4jTools.ROUTINES, Map.of("kind", "function", "prefix", "abs")),
+        plain(), secrets(), TestCtx.of());
+    assertThat(functions.table().rows().get(0).get(0).asString()).isEqualTo("abs");
+    assertThat(functions.table().columns()).hasSize(2);
+    var literal = CONNECTOR.execute(call(Neo4jTools.ROUTINES, Map.of("kind", "function", "prefix", "a' or true")),
+        plain(), secrets(), TestCtx.of());
+    assertThat(literal.table().rows()).isEmpty();
+    assertThatThrownBy(() -> CONNECTOR.execute(call(Neo4jTools.ROUTINES, Map.of("kind", "other")),
+        plain(), secrets(), TestCtx.of())).isInstanceOf(ConnectorException.class);
+  }
+
   // ── Test connection and TLS ─────────────────────────────────────────────────────────────────────────────────
 
   @Test

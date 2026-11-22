@@ -99,6 +99,18 @@ final class TestCtx implements ExecContext {
     return new TestCtx(env, limits, clock, limits.toolTimeout(), payload, quota, handles);
   }
 
+  private String caller;
+
+  TestCtx caller(String scope) {
+    caller = scope;
+    return this;
+  }
+
+  @Override
+  public Optional<String> callerScope() {
+    return Optional.ofNullable(caller);
+  }
+
   @Override public String callId() { return "tc_bq_test"; }
   @Override public String traceId() { return "4f2a9c71e8d04b5a9c3e2b1f0a6d8e81"; }
   @Override public String traceparent() { return "00-4f2a9c71e8d04b5a9c3e2b1f0a6d8e81-7a1c2e9b4d3f6a10-01"; }

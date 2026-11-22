@@ -87,7 +87,8 @@ public final class MongoConnector implements Connector {
 
   private static final List<String> TOOLS = List.of(MongoTools.FIND, MongoTools.AGGREGATE, MongoTools.COUNT,
       MongoTools.EXPLAIN, MongoTools.INSERT, MongoTools.UPDATE, MongoTools.UPDATE_MANY, MongoTools.DELETE,
-      MongoTools.DELETE_MANY, MongoTools.CREATE_INDEX, MongoTools.DROP_INDEX, MongoTools.DROP_COLLECTION);
+      MongoTools.DELETE_MANY, MongoTools.CREATE_INDEX, MongoTools.DROP_INDEX, MongoTools.DROP_COLLECTION, MongoTools.CREATE_COLLECTION,
+      MongoTools.RENAME_COLLECTION, MongoTools.COLLECTION_STATS, MongoTools.DATABASE_STATS);
 
   private final ConnectorManifest manifest;
   private final SrvDns dns;
@@ -237,6 +238,20 @@ public final class MongoConnector implements Connector {
     }
     int n = Math.min(args.limit(), Math.max(1, ctx.limits().maxRows()));
     int maxTime = (int) timeLimit(s, ctx.limits()).toMillis();
+    if (args instanceof MongoArgs.CollectionChange collection && collection.rename()) {
+      long remaining = Math.min(maxTime > 0 ? maxTime : Long.MAX_VALUE, ctx.remaining().toMillis() - 100);
+      if (remaining <= 0) return PreparedAction.reject("No time remains to verify the collection UUID.");
+      try {
+        SshTunnels.Route route = route(cfg, secrets, ctx);
+        try (MongoLogin login = MongoLogin.resolve(s, secrets);
+             MongoClientCache.Lease lease = clients.acquire(cfg, s, login, readTimeout(ctx.limits()), route)) {
+          args = collection.pinned(MongoCollections.currentUuid(lease.client(), collection, remaining));
+        }
+      } catch (ConnectorException | MongoException | IllegalArgumentException e) {
+        return PreparedAction.reject("Cannot verify the source collection UUID. Check the connection and "
+            + "listCollections permission before retrying.");
+      }
+    }
     ActionPreview preview = preview(cfg, s, args, n, maxTime);
     if (args instanceof MongoArgs.Change c && MongoChanges.measures(c)) {
       MongoChanges.Impact impact = impact(cfg, s, secrets, ctx, c);
@@ -277,6 +292,12 @@ public final class MongoConnector implements Connector {
     }
     if (args instanceof MongoArgs.Change c) {
       return MongoChanges.preview(cfg, s, c, maxTimeMs);
+    }
+    if (args instanceof MongoArgs.Stats stats) {
+      String label = stats.collection() == null ? "Sum storage counts across permitted collections of " + stats.database()
+          : "Read storage counts for " + stats.database() + "." + stats.collection();
+      return ActionPreview.of(ActionPreview.Kind.JSON, "json", Ejson.relaxed(MongoCollections.statsCommand(stats)),
+          cfg.name() + " · " + stats.database(), label).withPayload(stats.canonical());
     }
     BsonDocument command = wireCommand(args, n, maxTimeMs);
     String verb = switch (args) {
@@ -368,6 +389,8 @@ public final class MongoConnector implements Connector {
           .append("indexes", new BsonArray(List.of(i.spec()))), maxTimeMs);
       case MongoArgs.DropIndex d -> timed(new BsonDocument("dropIndexes", new BsonString(d.collection()))
           .append("index", new BsonString(d.name())), maxTimeMs);
+      case MongoArgs.CollectionChange x -> timed(MongoCollections.command(x), maxTimeMs);
+      case MongoArgs.Stats x -> timed(MongoCollections.statsCommand(x), maxTimeMs);
       case MongoArgs.DropCollection d -> timed(new BsonDocument("drop", new BsonString(d.collection())), maxTimeMs);
       case MongoArgs.Update u -> {
         BsonDocument update = new BsonDocument("q", u.filter()).append("u", u.update())
@@ -436,6 +459,12 @@ public final class MongoConnector implements Connector {
     } catch (BadArgument e) {
       throw ConnectorException.badInput(e.getMessage());
     }
+    if (args instanceof MongoArgs.CollectionChange && ctx.approvalId().isEmpty()) {
+      throw ConnectorException.denied("A human must approve creating or renaming a collection.");
+    }
+    if (args instanceof MongoArgs.CollectionChange collection && collection.rename() && approved.isPresent()) {
+      args = collection.pinned(MongoCollections.approvedUuid(approved.get().path("sourceUuid")));
+    }
     // Defence in depth: the same validation as classify, on the documents about to be sent.
     Optional<Verdict> v = new PipelineValidator(new Namespaces(s.namespaceAllowlist(), s.databases())).check(call.tool(), args);
     if (v.isPresent()) {
@@ -488,11 +517,14 @@ public final class MongoConnector implements Connector {
 
   private static ToolResult run(MongoClient client, String tool, ConnectionConfig cfg, MongoSettings s,
       MongoArgs args, int n, int maxTimeMs, Limits limits, ExecContext ctx) throws ConnectorException {
+    if (args instanceof MongoArgs.Stats stats) return MongoCollections.stats(client, stats, s, ctx, maxTimeMs,
+        "gaterook " + ctx.callId());
     MongoCollection<RawBsonDocument> col = client.getDatabase(args.database())
         .getCollection(args.collection(), RawBsonDocument.class);
     String comment = "gaterook " + ctx.callId();
     long start = System.nanoTime();
     return switch (args) {
+      case MongoArgs.Stats stats -> throw new IllegalStateException("Statistics already handled.");
       case MongoArgs.Update u -> update(col, tool, cfg, u, maxTimeMs, comment, start);
       case MongoArgs.Change c -> MongoChanges.execute(client, tool, cfg, c, maxTimeMs, comment, start, limits);
       case MongoArgs.Count c -> count(client, col, cfg, c, maxTimeMs, comment, start);

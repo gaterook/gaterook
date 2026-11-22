@@ -21,7 +21,9 @@
           "scale",
           "apply",
           "delete",
-          "exec"
+          "exec",
+          "patch",
+          "create-job"
         ]
       },
       "default": [
@@ -35,7 +37,9 @@
         "scale",
         "apply",
         "delete",
-        "exec"
+        "exec",
+        "patch",
+        "create-job"
       ],
       "x-stricter": "intersect",
       "x-empty": "all"

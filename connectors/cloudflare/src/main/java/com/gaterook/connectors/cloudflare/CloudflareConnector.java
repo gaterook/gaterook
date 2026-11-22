@@ -132,6 +132,7 @@ public final class CloudflareConnector implements Connector {
       throws Refusal {
     return switch (tool) {
       case CloudflareTools.DNS_CHANGE -> DnsChange.parse(args, s, cfg.name(), cfg.metadata());
+      case CloudflareTools.QUEUE_SEND -> QueueSend.parse(args, limits == null ? 32768 : limits.maxRequestBytes());
       case CloudflareTools.CACHE_PURGE -> CachePurge.parse(args, s, cfg.name(), cfg.metadata());
       case CloudflareTools.WORKERS_DEPLOY -> WorkersDeploy.parse(args);
       case CloudflareTools.KV_CHANGE -> KvChange.parse(args, limits);
@@ -145,6 +146,8 @@ public final class CloudflareConnector implements Connector {
   static Object read(String tool, ObjectNode args, CloudflareSettings s, ConnectionConfig cfg, Instant now,
       Duration maxRange, int maxLines) throws Refusal {
     return switch (tool) {
+      case CloudflareTools.QUEUES, CloudflareTools.HYPERDRIVE, CloudflareTools.DURABLE_OBJECTS,
+          CloudflareTools.ZONE_SECURITY -> PlatformRead.parse(tool, args, s, cfg);
       case CloudflareTools.ZONES -> ZonesRead.parse(args, s, cfg.name(), cfg.metadata());
       case CloudflareTools.DNS_RECORDS -> DnsRead.parse(args, s, cfg.name(), cfg.metadata());
       case CloudflareTools.WORKERS -> WorkersRead.parse(args, s, cfg.name(), cfg.metadata());
@@ -261,7 +264,7 @@ public final class CloudflareConnector implements Connector {
     Call c = call(cfg, s, secrets, ctx);
     if (change) {
       // A change runs only as approved: its request is rebuilt from the call and compared with the approved payload.
-      if (!ctx.approved()) {
+      if (!ctx.approved() || CloudflareTools.QUEUE_SEND.equals(call.tool()) && ctx.approvalId().isEmpty()) {
         throw ConnectorException.denied(call.tool() + " changes Cloudflare resources and runs only after a person "
             + "approved it.");
       }
@@ -284,6 +287,7 @@ public final class CloudflareConnector implements Connector {
       throw ConnectorException.denied(r.forAgent());
     }
     return switch (read) {
+      case PlatformRead r -> r.run(c);
       case ZonesRead r -> r.run(c);
       case DnsRead r -> r.run(c);
       case WorkersRead r -> r.run(c);

@@ -34,6 +34,10 @@ class HttpConnectionPolicy {
     for (JsonNode url : event.config().path("baseUrls")) {
       changed |= urls.add(url.asString());
     }
+    JsonNode auth = event.config().path("auth");
+    if ("oauthClient".equals(auth.path("type").asString("")) && auth.path("tokenUrl").isString()) {
+      changed |= urls.add(auth.path("tokenUrl").asString());
+    }
     if (!changed) {
       return;
     }

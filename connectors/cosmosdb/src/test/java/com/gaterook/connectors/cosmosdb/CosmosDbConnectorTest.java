@@ -107,7 +107,8 @@ class CosmosDbConnectorTest {
         .isEqualTo("Databases, containers, SQL queries, items and batches. Changes wait for approval.");
     assertThat(m.tools()).extracting(ToolDefinition::name).containsExactly("cosmosdb_list_databases",
         "cosmosdb_list_containers", "cosmosdb_describe_container", "cosmosdb_query", "cosmosdb_read_item",
-        "cosmosdb_execute", "cosmosdb_batch");
+        "cosmosdb_execute", "cosmosdb_batch", "cosmosdb_create_container", "cosmosdb_delete_container",
+        "cosmosdb_change_feed");
     for (ToolDefinition t : m.tools()) {
       assertThat(t.name()).matches("^[a-z][a-z0-9_]{0,63}$").startsWith("cosmosdb_");
       assertThat(t.inputSchema().path("$schema").asString()).isEqualTo("https://json-schema.org/draft/2020-12/schema");
@@ -138,6 +139,58 @@ class CosmosDbConnectorTest {
               + "approver as unverified.\"}"));
     }
     assertThat(m.access().hosts()).contains("*.documents.azure.com", "login.microsoftonline.com");
+  }
+
+  @Test
+  void containerChangesUseTheApprovedTargetAndTheOriginalEtag() throws Exception {
+    String scope = "\"databases\":[\"app\"],\"containers\":[\"app/orders\"]";
+    ConnectionConfig cfg = config(scope);
+    ToolCall create = call(CosmosTools.CREATE, "{\"database\":\"app\",\"container\":\"orders\",\"partitionKeyPath\":\"/tenant\"}");
+    fake.on("POST /dbs/app/colls", req -> FakeCosmos.json(201, "{}"));
+    JsonNode approved = cosmos.prepare(create, cfg, secrets, TestCtx.of()).preview().payload();
+    assertThatThrownBy(() -> cosmos.execute(create, cfg, secrets, TestCtx.of().bypassed(approved)))
+        .isInstanceOf(ConnectorException.class);
+    cosmos.execute(call(CosmosTools.CREATE, "{}"), cfg, secrets, TestCtx.of().approved(approved));
+    assertThat(FakeCosmos.body(fake.to("POST /dbs/app/colls").getFirst()).at("/partitionKey/paths/0").asString())
+        .isEqualTo("/tenant");
+    assertThat(cosmos.supportsTool(CosmosTools.CREATE, config(Env.DEV, KEY_RO, scope))).isFalse();
+
+    ToolCall delete = call(CosmosTools.DELETE, "{\"database\":\"app\",\"container\":\"orders\"}");
+    fake.on("GET /dbs/app/colls/orders", req -> FakeCosmos.json(200, "{\"id\":\"orders\",\"_etag\":\"\\\"v1\\\"\"}"));
+    fake.on("DELETE /dbs/app/colls/orders", req -> FakeCosmos.json(412, "{\"code\":\"PreconditionFailed\"}"));
+    JsonNode confirmation = cosmos.prepare(delete, cfg, secrets, TestCtx.of()).preview().payload();
+    assertThatThrownBy(() -> cosmos.execute(delete, cfg, secrets, TestCtx.of().bypassed(confirmation)))
+        .isInstanceOf(ConnectorException.class);
+    assertThatThrownBy(() -> cosmos.execute(delete, cfg, secrets, TestCtx.of().approved(confirmation)))
+        .isInstanceOf(ConnectorException.class);
+    assertThat(fake.to("DELETE /dbs/app/colls/orders")).hasSize(1);
+    assertThat(fake.to("DELETE /dbs/app/colls/orders").getFirst().getHeaders().get("If-Match")).isEqualTo("\"v1\"");
+    ((ObjectNode) cfg.config()).putArray("containers").add("app/other");
+    assertThatThrownBy(() -> cosmos.execute(delete, cfg, secrets, TestCtx.of().approved(confirmation)))
+        .hasMessageContaining("containers");
+    assertThat(fake.to("DELETE /dbs/app/colls/orders")).hasSize(1);
+  }
+
+  @Test
+  void changeFeedContinuationsStayWithTheirContainerAndPartitionRange() throws Exception {
+    ConnectionConfig cfg = config("\"advanced\":{\"crossPartitionQueries\":true}");
+    fake.on("GET /dbs/app/colls/orders/pkranges", req -> FakeCosmos.json(200, "{\"PartitionKeyRanges\":[{\"id\":\"0\"}]}"));
+    fake.on("GET " + DOCS, req -> req.getHeaders().get("If-None-Match") == null
+        ? FakeCosmos.json(200, "{\"Documents\":[{\"id\":\"o1\"}]}", "etag", "\"checkpoint\"")
+        : new MockResponse.Builder().code(304).build());
+    ToolCall feed = call(CosmosTools.FEED, "{\"database\":\"app\",\"container\":\"orders\"}");
+    TestCtx ctx = TestCtx.of();
+    assertThat(cosmos.execute(feed, cfg, secrets, ctx).structuredContent().path("ranges").get(0).asString()).isEqualTo("0");
+    feed.arguments().put("range", "0");
+    JsonNode result = cosmos.execute(feed, cfg, secrets, ctx).structuredContent();
+    assertThat(result.at("/changes/0/id").asString()).isEqualTo("o1");
+    feed.arguments().put("cursor", result.path("nextCursor").asString());
+    JsonNode empty = cosmos.execute(feed, cfg, secrets, ctx.next()).structuredContent();
+    assertThat(empty.path("changes").size()).isZero();
+    assertThat(empty.path("nextCursor").asString()).isNotBlank();
+    assertThat(fake.to("GET " + DOCS).getLast().getHeaders().get("If-None-Match")).isEqualTo("\"checkpoint\"");
+    feed.arguments().put("range", "1");
+    assertThatThrownBy(() -> cosmos.execute(feed, cfg, secrets, ctx.next())).hasMessageContaining("another connection or request");
   }
 
   @Test

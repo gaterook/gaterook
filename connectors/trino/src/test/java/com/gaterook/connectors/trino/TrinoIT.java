@@ -63,7 +63,7 @@ class TrinoIT {
         + "-Pservices,trino-it");
     base = URI.create("http://127.0.0.1:" + TestServices.port("GW_TRINO_PORT"));
     connector = new TrinoConnector();
-    cfg = config();
+    cfg = config("tpch", "memory");
     direct("DROP TABLE IF EXISTS " + TABLE);
   }
 
@@ -75,11 +75,14 @@ class TrinoIT {
     }
   }
 
-  private static ConnectionConfig config() {
+  private static ConnectionConfig config(String... catalogs) {
     ObjectNode c = JsonNodeFactory.instance.objectNode().put("url", base.toString()).put("catalog", "tpch")
         .put("schema", "tiny");
     c.putObject("auth").put("mode", "none").put("user", "gaterook_it");
-    c.putArray("catalogs").add("tpch").add("memory");
+    var allowed = c.putArray("catalogs");
+    for (String catalog : catalogs) {
+      allowed.add(catalog);
+    }
     return new ConnectionConfig("conn-trino-it", "it-trino", "trino", Env.DEV, 1, c, Set.of(), null);
   }
 
@@ -211,6 +214,17 @@ class TrinoIT {
     assertThat(read("trino_query", sql("DESCRIBE tpch.tiny.region"), TestCtx.of()).table().rows()).hasSize(3);
     assertThat(read("trino_query", sql("EXPLAIN SELECT * FROM tpch.tiny.region"), TestCtx.of()).table().rows())
         .isNotEmpty();
+  }
+
+  @Test
+  void runtimeMetadataAndJobHistoryHaveDistinctAccess() throws Exception {
+    ConnectionConfig system = config("tpch", "system");
+    ToolCall nodes = call("trino_query", sql("SELECT count(*) FROM system.runtime.nodes"));
+    assertThat(connector.execute(nodes, system, NONE, TestCtx.of()).table().rows()).hasSize(1);
+    ToolCall history = call("trino_query", sql("SELECT count(*) FROM system.runtime.queries"));
+    assertThatThrownBy(() -> connector.execute(history, system, NONE, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
   }
 
   @Test

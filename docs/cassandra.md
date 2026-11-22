@@ -50,6 +50,12 @@ The approval of `cassandra_execute` shows the exact statement, its values (with 
 
 GateRook runs one statement per approval, so batches are refused: a logged batch's atomicity across partitions, its batchlog and its size limits are not something an approver can judge from the text. Send the statements one by one, or run the batch yourself.
 
+## Diagnostics
+
+`cassandra_cluster` lists known nodes with their state, data center and schema version when available. Pass an optional permitted `table` to read the coordinator's size estimates. GateRook checks that the role can select from the target using a constant projection before requesting estimates. These are local, periodically refreshed token-range estimates. `available` and `truncated` distinguish absent or partial estimates, and decimal strings preserve exact counts and byte totals.
+
+Set `trace: true` on `cassandra_query` to request server-side tracing. A person must approve the exact SELECT before the database records it. Cassandra may persist the statement in `system_traces`. The connector accepts a plain column selection with an optional `LIMIT` for tracing, and returns only timing for the request it just issued. Trace tables populate asynchronously and require read privileges. `available: false` means timings were unavailable when the read finished.
+
 ## Driver details
 
 The driver gets its options in code and from nothing else: no `application.conf`, no system properties, no schema metadata of its own, no metrics and no logging of server warnings, which go to the answer instead. Jackson 2, JNR and Dropwizard Metrics are not on GateRook's classpath. The driver's STARTUP message therefore carries its name and version, a client id and the application (GateRook and its version, shown in `system_views.clients` on Cassandra 4 and later), but not the driver's "baggage" JSON. Each connection's session has its own Netty threads (two for I/O, one for administration); it closes when the connection changes, and at the next call of any connection once it has been idle for ten minutes.

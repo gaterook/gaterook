@@ -83,7 +83,11 @@ class VectorCollectionsTest {
   void everyStorePublishesTheSameChangeToolsWithANoteAndApprovalByDefault() {
     List<ToolDefinition> first = null;
     for (Connector c : Connectors.vectorDatabases()) {
-      List<ToolDefinition> tools = c.manifest().tools();
+      List<String> optional = java.util.Set.of("chroma", "pinecone", "qdrant").contains(c.manifest().id())
+          ? List.of(VectorTools.METADATA) : List.of();
+      var all = c.manifest().tools();
+      assertThat(all.subList(8, all.size())).extracting(ToolDefinition::name).containsExactlyElementsOf(optional);
+      List<ToolDefinition> tools = all.subList(0, 8);
       assertThat(tools).extracting(ToolDefinition::name).containsExactly(VectorTools.LIST, VectorTools.DESCRIBE,
           VectorTools.GET, VectorTools.QUERY, VectorTools.UPSERT, VectorTools.DELETE, VectorTools.CREATE,
           VectorTools.DROP);

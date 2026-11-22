@@ -67,6 +67,16 @@ final class KvNamespaces {
     return ref.id() != null ? ref.id() : byTitle(c, ref.title()).id();
   }
 
+  static void checkEncoding(Namespace namespace, String key) throws ConnectorException {
+    if (!CloudflareApi.encode(key).equals(key) && !Boolean.TRUE.equals(namespace.urlDecoding())) {
+      throw ConnectorException.badInput((namespace.urlDecoding() == null ? "Cloudflare doesn't say whether KV "
+          + "namespace " + namespace.text() + " URL-decodes keys in its URLs" : "KV namespace "
+          + namespace.text() + " doesn't URL-decode keys in its URLs (supports_url_encoding is false)")
+          + ", so key " + Args.abbreviate(key) + ", which has to be percent-encoded there, could resolve to its "
+          + "encoded name. Use a key of letters, digits and - . _ ~, or use a namespace that decodes URL keys.");
+    }
+  }
+
   private static Namespace byId(Call c, String id) throws ConnectorException {
     String account = c.settings().accountId();
     JsonNode n;

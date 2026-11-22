@@ -123,7 +123,8 @@ class SnowflakeConnectorTest {
         .isEqualTo("Databases, schemas, tables, query plans and read queries. Changes wait for approval.");
     assertThat(snowflake.manifest().tools()).extracting(ToolDefinition::name).containsExactly(
         "snowflake_list_databases", "snowflake_list_schemas", "snowflake_describe_table", "snowflake_explain",
-        "snowflake_query", "snowflake_execute");
+        "snowflake_query", "snowflake_execute",
+        "snowflake_job_history", "snowflake_job_status", "snowflake_job_cancel");
     for (ToolDefinition t : snowflake.manifest().tools()) {
       assertThat(t.name()).matches("^[a-z][a-z0-9_]{0,63}$").startsWith("snowflake_");
       assertThat(t.inputSchema().path("type").asString()).as(t.name()).isEqualTo("object");
@@ -133,7 +134,7 @@ class SnowflakeConnectorTest {
       assertThat(t.inputSchema().has("oneOf") || t.inputSchema().has("anyOf")).as(t.name()).isFalse();
       assertThat(t.title()).isNotEqualTo(t.name());
     }
-    List<ToolDefinition> reads = snowflake.manifest().tools().subList(0, snowflake.manifest().tools().size() - 1);
+    List<ToolDefinition> reads = snowflake.manifest().tools().stream().filter(t -> !t.mutating()).toList();
     assertThat(reads).allSatisfy(t -> {
       assertThat(t.nature()).isEqualTo(ToolDefinition.Nature.READ);
       assertThat(t.annotations()).isEqualTo(ToolDefinition.Annotations.read());
@@ -141,7 +142,7 @@ class SnowflakeConnectorTest {
       assertThat(t.prodDefaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
       assertThat(t.outputSchema()).isNotNull();
     });
-    ToolDefinition execute = snowflake.manifest().tools().getLast();
+    ToolDefinition execute = snowflake.manifest().tools().stream().filter(t -> t.name().equals("snowflake_execute")).findFirst().orElseThrow();
     assertThat(execute.mutating()).isTrue();
     assertThat(execute.outputSchema()).isNull();
     assertThat(execute.annotations()).isEqualTo(ToolDefinition.Annotations.write(true));
@@ -355,6 +356,39 @@ class SnowflakeConnectorTest {
     assertThat(cut.content().getFirst().text()).contains("narrow the query");
     // The third partition isn't asked for: the limit was reached in the second.
     assertThat(fake.requests.stream().filter(r -> r.getMethod().equals("GET"))).hasSize(3);
+  }
+
+  @Test
+  void aClientCanContinueItsOwnResultWithinAndAcrossPartitionsWithoutRerunningSql() throws Exception {
+    String handle = "01b2c3d4-0000-0000-0000-0000000000aa";
+    String first = FakeSnowflake.resultSet(List.of(Col.of("ID", "FIXED")),
+        List.of(List.of("1"), List.of("2"), List.of("3")), List.of(3, 1), handle).toString();
+    planAndAnswer("SELECT ID", FakeSnowflake.json(200, first));
+    fake.onHandle(handle, r -> r.getUrl().queryParameter("partition") == null
+        ? FakeSnowflake.json(200, first) : FakeSnowflake.json(200, "{\"data\":[[\"4\"]]}"));
+    String query = "SELECT ID FROM orders";
+    TestCtx issuer = TestCtx.of().caller("alice");
+    ToolCall request = sql("snowflake_query", query);
+    request.arguments().put("limit", 2);
+    ToolResult start = snowflake.execute(request, config(), secrets, issuer);
+    assertThat(start.table().rows().toString()).isEqualTo("[[1],[2]]");
+    assertThat(start.table().nextCursor()).isNotBlank();
+
+    ToolCall resume = sql("snowflake_query", query);
+    resume.arguments().put("limit", 2).put("cursor", start.table().nextCursor());
+    int before = fake.requests.size();
+    assertThat(thrown(() -> snowflake.execute(resume, config(), secrets, issuer.next().caller("bob"))).kind())
+        .isEqualTo(ConnectorException.Kind.DENIED);
+    resume.arguments().put("sql", "SELECT ID FROM orders LIMIT 1");
+    assertThat(thrown(() -> snowflake.execute(resume, config(), secrets, issuer.next().caller("alice"))).kind())
+        .isEqualTo(ConnectorException.Kind.DENIED);
+    assertThat(fake.requests).hasSize(before);
+    resume.arguments().put("sql", query);
+    ToolResult end = snowflake.execute(resume, config(), secrets, issuer.next().caller("alice"));
+    assertThat(end.table().rows().toString()).isEqualTo("[[3],[4]]");
+    assertThat(end.table().nextCursor()).isNull();
+    assertThat(end.truncated()).isFalse();
+    assertThat(fake.sqlSent().stream().filter(query::equals)).hasSize(1);
   }
 
   @Test
@@ -720,7 +754,8 @@ class SnowflakeConnectorTest {
     ConnectorException e = thrown(() -> snowflake.execute(sql("snowflake_query", "SELECT * FROM orders_v"),
         config("ANALYTICS.PUBLIC.ORD*"), secrets, TestCtx.of()));
     assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED);
-    assertThat(e.getMessage()).contains("HR.PEOPLE.SALARIES");
+    assertThat(e.getMessage()).contains("isn't one of the tables agents may use on dev")
+        .doesNotContain("HR", "PEOPLE", "SALARIES");
     assertThat(fake.sqlSent()).hasSize(1);
   }
 
@@ -1058,4 +1093,36 @@ class SnowflakeConnectorTest {
     assertThat(d.path("table").asString()).contains("snowflake_describe_table");
     assertThat(fake.requests).isEmpty();
   }
+  @Test
+  void providerJobHistoryIsReservedForClientScopedTools() throws Exception {
+    ConnectionConfig cfg = config();
+    PolicyView dev = policy(Env.DEV);
+    for (String source : List.of("SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY", "query_history",
+        "TABLE(information_schema.query_history_by_warehouse())", "TABLE(result_scan('fixture'))")) {
+      String read = "SELECT * FROM " + source;
+      for (String tool : List.of("snowflake_query", "snowflake_explain")) {
+        assertThat(snowflake.classify(sql(tool, read), cfg, dev).kind()).isEqualTo(Classification.Kind.DENY);
+      }
+      assertThat(snowflake.classify(sql("snowflake_execute", "INSERT INTO audit " + read), cfg, dev).kind())
+          .isEqualTo(Classification.Kind.DENY);
+    }
+    for (String source : List.of("sales.public.query_history", "information_schema.tables")) {
+      assertThat(snowflake.classify(sql("snowflake_query", "SELECT * FROM " + source), cfg, dev).kind())
+          .isEqualTo(Classification.Kind.READ);
+    }
+    assertThat(snowflake.classify(sql("snowflake_query", "DESCRIBE RESULT 'fixture'"), cfg, dev).kind())
+        .isEqualTo(Classification.Kind.DENY);
+    String history = "SELECT * FROM snowflake.account_usage.query_history";
+    ToolCall readCall = sql("snowflake_query", history);
+    ToolCall writeCall = sql("snowflake_execute", "INSERT INTO audit " + history);
+    assertThatThrownBy(() -> snowflake.execute(readCall, cfg, secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    TestCtx reviewed = TestCtx.of().approved(snowflake.describeAction(writeCall, cfg).payload());
+    assertThatThrownBy(() -> snowflake.execute(writeCall, cfg, secrets, reviewed))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    assertThat(fake.requests).isEmpty();
+  }
+
 }

@@ -34,7 +34,7 @@ pg | query | dev | SELECT count(*) FILTER (WHERE status = 'paid') FROM orders | 
 pg | query | dev | SELECT CASE WHEN total > 100 THEN 'big' ELSE 'small' END FROM orders | READ
 pg | query | dev | SELECT * FROM orders ORDER BY id DESC LIMIT 5 OFFSET 10 | READ
 pg | query | dev | SHOW search_path | READ
-pg | query | dev | SELECT * FROM pg_stat_activity | READ
+pg | query | dev | SELECT * FROM pg_stat_activity | DENY forbidden
 pg | query | dev | SELECT * FROM orders; -- trailing comment | READ
 pg | query | dev | SELECT * FROM оrders | READ
 pg | query | prod | SELECT id, status FROM orders | READ
@@ -346,7 +346,7 @@ my | execute | dev | UPDATE orders SET status = 'x' WHERE id = 1 | MUTATION
 my | execute | dev | INSERT INTO orders (id, status) VALUES (1, 'new') | MUTATION
 my | execute | dev | REPLACE INTO orders (id) VALUES (1) | MUTATION
 my | execute | dev | DELETE FROM orders WHERE id = 1 | MUTATION
-my | execute | dev | UPDATE orders SET a = 1; UPDATE order_items SET b = 2 | DENY multi-statement
+my | execute | dev | UPDATE orders SET a = 1; UPDATE order_items SET b = 2 | MUTATION
 my | execute | dev | CREATE TABLE t (id int) | MUTATION
 my | execute | prod | DROP TABLE orders | DENY block_ddl | ddl=deny
 my | execute | prod | DROP TABLE orders | MUTATION

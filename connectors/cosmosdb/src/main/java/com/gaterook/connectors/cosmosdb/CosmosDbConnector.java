@@ -133,7 +133,7 @@ public final class CosmosDbConnector implements Connector {
    */
   @Override
   public boolean supportsTool(String tool, ConnectionConfig cfg) {
-    if (!CosmosTools.EXECUTE.equals(tool) && !CosmosTools.BATCH.equals(tool)) {
+    if (!CosmosTools.EXECUTE.equals(tool) && !CosmosTools.BATCH.equals(tool) && !ContainerOperations.changes(tool)) {
       return true;
     }
     try {
@@ -168,6 +168,11 @@ public final class CosmosDbConnector implements Connector {
         case CosmosTools.QUERY -> {
           parseQuery(args, s);
           yield Classification.read();
+        }
+        case CosmosTools.CREATE, CosmosTools.DELETE, CosmosTools.FEED -> {
+          CosmosTarget target = ContainerOperations.target(call.tool(), args, s);
+          yield CosmosTools.FEED.equals(call.tool()) ? Classification.read()
+              : Classification.mutation(call.tool() + " on " + target.shown(), F.objectNode().put("container", target.shown()));
         }
         case CosmosTools.READ_ITEM -> {
           parseItem(args, s);
@@ -239,6 +244,13 @@ public final class CosmosDbConnector implements Connector {
 
   @Override
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
+    if (ContainerOperations.changes(call.tool())) {
+      try {
+        return ContainerOperations.preview(call.tool(), call.arguments(), cfg, settings(cfg), null);
+      } catch (ConnectorException | Refusal e) {
+        return notRunnable(cfg, call.tool(), e.getMessage());
+      }
+    }
     if (CosmosTools.EXECUTE.equals(call.tool()) || CosmosTools.BATCH.equals(call.tool())) {
       try {
         CosmosSettings s = settings(cfg);
@@ -317,6 +329,13 @@ public final class CosmosDbConnector implements Connector {
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
+    if (ContainerOperations.changes(call.tool())) {
+      try {
+        return ContainerOperations.prepare(call.tool(), call.arguments(), http, new CosmosHttp.Call(cfg, settings(cfg), secrets, ctx));
+      } catch (Refusal r) {
+        return PreparedAction.reject(r.getMessage());
+      }
+    }
     boolean batch = CosmosTools.BATCH.equals(call.tool());
     if (!CosmosTools.EXECUTE.equals(call.tool()) && !batch) {
       return PreparedAction.approval(describeAction(call, cfg), null);
@@ -415,6 +434,8 @@ public final class CosmosDbConnector implements Connector {
         case CosmosTools.DESCRIBE_CONTAINER -> describeContainer(c, arguments(call, ctx));
         case CosmosTools.QUERY -> query(c, arguments(call, ctx));
         case CosmosTools.READ_ITEM -> readItem(c, arguments(call, ctx));
+        case CosmosTools.CREATE, CosmosTools.DELETE -> ContainerOperations.change(call.tool(), http, c);
+        case CosmosTools.FEED -> ContainerOperations.feed(arguments(call, ctx), http, c);
         case CosmosTools.EXECUTE -> change(c);
         case CosmosTools.BATCH -> batch(c);
         default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");

@@ -28,10 +28,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * RabbitMQ for agents (catalog plugin {@code rabbitmq} 0.3.0, listed unsigned, step K6): queue depth, consumers and
- * dead letters of one virtual host over the management API, and publishing a message, which waits for a person's
- * approval in the gateway and runs here only with {@code ctx.approved()}. Every tool stays in the connection's virtual
- * host; nothing here takes a message off a queue.
+ * RabbitMQ queue depth, consumers, dead-letter diagnostics, publishing and approved queue operations in the
+ * virtual host configured by the owner. Queue changes require a human approval bound to the prepared HTTP request.
  *
  * <p>Answers of RabbitMQ about the request (not found, no permission) are results the agent reads ({@code isError});
  * trouble reaching RabbitMQ is an exception the gateway counts against the connection.
@@ -73,6 +71,14 @@ public final class RabbitMqConnector implements Connector {
       return Classification.deny(policy.rule("unknown-tool"), call.tool() + " isn't a tool of RabbitMQ "
           + manifest.version() + ".", null);
     }
+    if (QueueOperations.TOOLS.contains(call.tool())) {
+      try {
+        QueueOperations.Request r = QueueOperations.plan(call, cfg, RabbitConfig.of(cfg), policy.limits());
+        return Classification.mutation(r.summary());
+      } catch (ConnectorException e) {
+        return Classification.deny(policy.rule("queue-operation"), e.getMessage(), null);
+      }
+    }
     return t.get().nature() == ToolDefinition.Nature.READ ? Classification.read()
         : Classification.mutation("rabbitmq_publish puts a message on the broker.");
   }
@@ -89,6 +95,14 @@ public final class RabbitMqConnector implements Connector {
     }
     String target = cfg.name() + " · " + config.host() + " · vhost " + config.vhost();
     String vhost = config.vhostSegment();
+    if (QueueOperations.TOOLS.contains(call.tool())) {
+      try {
+        QueueOperations.Request r = QueueOperations.plan(call, cfg, config, null);
+        return http(r.method(), config, r.path(), r.body(), target, r.summary()).withPayload(r.payload());
+      } catch (ConnectorException e) {
+        return ActionPreview.of(ActionPreview.Kind.TEXT, "text", e.getMessage(), target, call.tool());
+      }
+    }
     return switch (call.tool()) {
       case "rabbitmq_publish" -> {
         String exchange = exchange(call);
@@ -182,10 +196,20 @@ public final class RabbitMqConnector implements Connector {
         + " isn't a tool of RabbitMQ " + manifest.version() + "."));
     if (t.nature() != ToolDefinition.Nature.READ && !ctx.approved()) {
       // Defence in depth: the gateway sends a change only after a person approved it.
-      throw ConnectorException.denied(call.tool() + " puts a message on the broker: it runs only after a person "
+      throw ConnectorException.denied(call.tool() + " changes the broker: it runs only after a person "
           + "approved it.");
     }
+    if (QueueOperations.TOOLS.contains(call.tool()) && ctx.approvalId().filter(id -> !id.isBlank()).isEmpty()) {
+      throw ConnectorException.denied("A person must approve this queue operation.");
+    }
     RabbitClient rabbit = RabbitClient.of(cfg, secrets, ctx);
+    if (QueueOperations.TOOLS.contains(call.tool())) {
+      QueueOperations.Request r = QueueOperations.plan(call, cfg, rabbit.config(), ctx.limits());
+      if (ctx.approvedPayload().filter(r.payload()::equals).isEmpty()) {
+        throw ConnectorException.denied("This queue operation does not match the approved request.");
+      }
+      return QueueOperations.execute(r, rabbit, ctx);
+    }
     return switch (call.tool()) {
       case "rabbitmq_queues" -> queues(rabbit, call);
       case "rabbitmq_consumers" -> consumers(rabbit, call);
@@ -546,7 +570,7 @@ public final class RabbitMqConnector implements Connector {
    * What RabbitMQ's refusal means for the agent: credentials, permissions, the request itself. Overload and outages
    * are exceptions instead.
    */
-  private static ToolResult failure(RabbitClient.Response r, String what) throws ConnectorException {
+  static ToolResult failure(RabbitClient.Response r, String what) throws ConnectorException {
     int s = r.status();
     if (s == 401) {
       return ToolResult.error("RabbitMQ rejected the user or the password. Test the connection.");

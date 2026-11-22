@@ -65,15 +65,15 @@ class CassandraModuleCoreProcessIT {
     JsonNode card = module.api.card("cassandra");
     assertThat(card.path("name").asString()).isEqualTo("Apache Cassandra");
     assertThat(card.path("kind").asString()).isEqualTo("built-in");
-    assertThat(card.path("tools").asInt()).isEqualTo(4);
+    assertThat(card.path("tools").asInt()).isEqualTo(module.atLeast("2.0.2") ? 5 : 4);
     assertThat(card.at("/module/installed").asBoolean()).isFalse();
-    assertThat(card.at("/module/sizeBytes").asLong()).isEqualTo(module.jar.length);
+    module.assertCardPackage(card);
 
     JsonNode form = module.api.json(module.api.admin("GET", "/api/connector-types/cassandra/form", null), 200);
     assertThat(form.at("/schema/properties/contactPoints").isObject()).as(form.toString()).isTrue();
     JsonNode installed = module.api.module(module.manifest.id());
     assertThat(installed.path("state").asString()).isEqualTo("ready");
-    assertThat(installed.path("version").asString()).isEqualTo(module.manifest.version());
+    assertThat(installed.path("version").asString()).isEqualTo(card.at("/module/version").asString());
   }
 
   @Test
@@ -97,8 +97,17 @@ class CassandraModuleCoreProcessIT {
     assertThat(tested.path("serverVersion").asString()).contains("Cassandra 5.");
 
     module.api.endpoint("cass", "cass-dev");
-    assertThat(module.api.modes("cass", "cass-dev")).containsEntry("cassandra_query", "READ_ONLY")
-        .containsEntry("cassandra_execute", "APPROVAL").hasSize(4);
+    boolean extended = module.atLeast("2.0.2");
+    var modes = module.api.modes("cass", "cass-dev");
+    assertThat(modes).containsEntry("cassandra_query", "READ_ONLY")
+        .containsEntry("cassandra_list_keyspaces", "READ_ONLY").containsEntry("cassandra_describe_table", "READ_ONLY")
+        .containsEntry("cassandra_execute", "APPROVAL").hasSize(extended ? 5 : 4);
+    if (extended) {
+      assertThat(modes).containsEntry("cassandra_cluster", "READ_ONLY");
+      JsonNode cluster = module.api.call(20, "cassandra_cluster", "{\"connection\":\"cass-dev\"}");
+      assertThat(cluster.at("/result/isError").asBoolean(true)).as(cluster.toString()).isFalse();
+      assertThat(cluster.at("/result/structuredContent/nodes/0/id").asString("")).isNotBlank();
+    }
 
     JsonNode keyspaces = module.api.call(2, "cassandra_list_keyspaces", "{\"connection\":\"cass-dev\"}");
     assertThat(keyspaces.at("/result/isError").asBoolean(true)).as(keyspaces.toString()).isFalse();

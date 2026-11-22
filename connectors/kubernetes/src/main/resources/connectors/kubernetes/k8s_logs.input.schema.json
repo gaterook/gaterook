@@ -2,8 +2,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "connection",
-    "pod"
+    "connection"
   ],
   "properties": {
     "connection": {
@@ -19,6 +18,18 @@
       "type": "string",
       "maxLength": 253,
       "description": "Pod name, or deployment/<name>, statefulset/<name>, job/<name> to pick one pod like kubectl logs"
+    },
+    "labelSelector": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Select pods in one namespace. The line and byte budgets are shared across the selected pods."
+    },
+    "podLimit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5,
+      "description": "Maximum pods to read with labelSelector, five by default. Narrow the selector if more match."
     },
     "container": {
       "type": "string",

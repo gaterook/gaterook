@@ -160,7 +160,25 @@ final class AzureTools {
             .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY)
             .resultShape(ResultShape.JSON)
             .risk(new Risk(false, true, Egress.NONE))
-            .build());
+            .build(),
+        dataTool(schemas, DataRequest.QUEUE, "Send a Storage Queue message", "Send the approved UTF-8 text to one Azure Storage queue."),
+        dataTool(schemas, DataRequest.TABLE, "Change a Storage Table entity", "Create one entity or replace or delete one matching its ETag."),
+        dataTool(schemas, DataRequest.BUS, "Send a Service Bus message", "Send the approved UTF-8 text to one Service Bus queue or topic."),
+        dataTool(schemas, DataRequest.CONFIG_READ, "Read an App Configuration setting", "Read a named key and label or a feature flag from one configuration store."),
+        dataTool(schemas, DataRequest.CONFIG_CHANGE, "Change an App Configuration setting", "Create one key or flag, or replace or delete it by ETag."));
+  }
+
+  private static ToolDefinition dataTool(SchemaResources schemas, String name, String title, String description) {
+    boolean read = name.equals(DataRequest.CONFIG_READ);
+    Mode mode = read ? Mode.READ_ONLY : Mode.APPROVAL;
+    var builder = ToolDefinition.builder(name).title(title).description(description)
+        .inputSchema(schemas.load(name + ".input")).annotations(read ? Annotations.read() : Annotations.write(true))
+        .nature(read ? Nature.READ : Nature.MUTATION).defaultMode(mode, mode).resultShape(ResultShape.JSON)
+        .risk(new Risk(read, read, read ? Egress.NONE : Egress.CHANNEL));
+    if (read) {
+      builder.outputSchema(schemas.load(name + ".output"));
+    }
+    return builder.build();
   }
 
   /**

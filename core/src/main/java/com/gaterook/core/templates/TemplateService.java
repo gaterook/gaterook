@@ -224,9 +224,8 @@ public class TemplateService implements ConnectionRemovalParticipant {
   }
 
   /**
-   * {@code POST /api/templates {catalogRef, connection}} (step K6): a template of the signed catalog
-   * ({@code pg-slow-queries@1.0.0}) installed on a connection — one template per definition of the entry, each
-   * compiled against the connection like a pasted one and saved with its {@code catalogRef}, all or none. Read-only
+   * {@code POST /api/templates {catalogRef, connection}} installs a signed catalog entry on a connection. It compiles
+   * each definition against the connection, then saves all the templates with their {@code catalogRef}. Read-only
    * confirmations a definition carries ({@code readOnlyConfirmedFor} of a runbook, {@code readOnlyConfirmed} of an
    * OpenAPI operation) are dropped first: a catalog states what a template does, the person confirms it here
    * (ARCHITECTURE.md §6, §9 "READ is a declaration"). Nothing is saved when one doesn't compile: 200 with the errors.

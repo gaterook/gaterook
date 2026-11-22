@@ -57,6 +57,11 @@ sealed interface Backend permits LokiBackend, GcpLoggingBackend, CloudWatchBacke
   Page newest(String query, String source, long fromNs, long toNs, int want, String continuation)
       throws ConnectorException;
 
+  /** The earlier half of a context query uses the same language as the later half. */
+  default Page before(String query, String source, long fromNs, long toNs, int want) throws ConnectorException {
+    return newest(query, source, fromNs, toNs, want, null);
+  }
+
   /** Entries of {@code [fromNs, toNs]} (both inclusive), oldest first, at most {@code want}: one poll of a tail. */
   Page oldest(String query, String source, long fromNs, long toNs, int want) throws ConnectorException;
 

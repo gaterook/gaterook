@@ -4,6 +4,7 @@ import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.Connector;
 import com.gaterook.connector.api.ConnectorManifest;
 import com.gaterook.connector.api.ToolDefinition;
+import com.gaterook.connectors.support.SqlHistoryPolicy;
 import com.gaterook.connectors.support.egress.EgressClients;
 import com.gaterook.core.connectors.ConnectorProcessStatus;
 import com.gaterook.core.connectors.ConnectorSource;
@@ -57,6 +58,7 @@ public class PluginConnectorSource implements ConnectorSource, ConnectorProcessS
   private final SecretCallbackRegistry secrets;
   private final ObjectProvider<EnvironmentPolicies> policies;
   private final EgressClients egress;
+  private final ObjectProvider<SqlHistoryPolicy> sqlHistory;
   private final Clock clock;
   private final EventBus events;
   private final Map<String, Live> byId = new ConcurrentHashMap<>();
@@ -66,10 +68,12 @@ public class PluginConnectorSource implements ConnectorSource, ConnectorProcessS
   private ScheduledExecutorService housekeeping;
 
   PluginConnectorSource(HostLauncher launcher, SecretCallbackRegistry secrets,
-      ObjectProvider<EnvironmentPolicies> policies, EgressClients egress, Clock clock, EventBus events) {
+      ObjectProvider<EnvironmentPolicies> policies, EgressClients egress, Clock clock, EventBus events,
+      ObjectProvider<SqlHistoryPolicy> sqlHistory) {
     this.launcher = launcher;
     this.secrets = secrets;
     this.policies = policies;
+    this.sqlHistory = sqlHistory;
     this.egress = egress;
     this.clock = clock;
     this.events = events;
@@ -179,7 +183,7 @@ public class PluginConnectorSource implements ConnectorSource, ConnectorProcessS
         continue;
       }
       byId.put(manifest.id(), new Live(manifest, supervisor, new ModuleConnector(module, manifest, supervisor,
-          secrets, policies.getObject(), egress, gate, signed), id));
+          secrets, policies.getObject(), egress, gate, signed, sqlHistory.getIfAvailable()), id));
       types.add(manifest.id());
     }
     if (existing != null) {

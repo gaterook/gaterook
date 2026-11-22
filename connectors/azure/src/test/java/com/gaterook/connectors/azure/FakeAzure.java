@@ -77,7 +77,7 @@ final class FakeAzure implements AutoCloseable {
     server.start(InetAddress.getByName("127.0.0.1"), 0);
     Map<String, URI> services = new LinkedHashMap<>();
     for (String k : List.of("azure.login", "azure.arm", "azure.logs", "azure.storage", "azure.servicebus",
-        "azure.keyvault")) {
+        "azure.keyvault", "azure.appconfig")) {
       services.put(k, URI.create(base() + "/"));
     }
     cloud = new CloudCredentials(new CloudEndpoints(null, null, null, null, null, null, services, az),

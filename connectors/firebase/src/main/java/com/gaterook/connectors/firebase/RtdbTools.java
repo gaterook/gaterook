@@ -17,6 +17,8 @@ final class RtdbTools {
   static final String GET = "rtdb_get";
   static final String WRITE = "rtdb_write";
 
+  static final String RULES = "rtdb_read_rules";
+
   private RtdbTools() {}
 
   static List<ToolDefinition> definitions(SchemaResources schemas) {
@@ -32,6 +34,10 @@ final class RtdbTools {
             .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY)
             .resultShape(ResultShape.JSON)
             .build(),
+        ToolDefinition.builder(RULES).title("Read Realtime Database rules")
+            .description("Read the rules active on the configured Realtime Database. Requires whole-database scope.")
+            .inputSchema(schemas.load(RULES + ".input")).annotations(Annotations.read()).nature(Nature.READ)
+            .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY).resultShape(ResultShape.JSON).build(),
         // No outputSchema: the answer may be an approval handle (report 01).
         ToolDefinition.builder(WRITE)
             .title("Change Realtime Database data (needs approval)")

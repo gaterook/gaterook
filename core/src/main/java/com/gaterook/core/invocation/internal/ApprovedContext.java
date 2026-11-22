@@ -57,6 +57,11 @@ public final class ApprovedContext implements ExecContext {
   }
 
   @Override
+  public Optional<String> callerScope() {
+    return call.callerScope();
+  }
+
+  @Override
   public String traceId() {
     return call.traceId();
   }

@@ -27,6 +27,9 @@ import com.gaterook.connectors.kubernetes.K8sRequests.Logs;
 import com.gaterook.connectors.kubernetes.K8sRequests.Plan;
 import com.gaterook.connectors.kubernetes.K8sRequests.Refusal;
 import com.gaterook.connectors.kubernetes.K8sRequests.Restart;
+import com.gaterook.connectors.kubernetes.K8sRequests.Resources;
+import com.gaterook.connectors.kubernetes.K8sRequests.Patch;
+import com.gaterook.connectors.kubernetes.K8sRequests.CreateJob;
 import com.gaterook.connectors.kubernetes.K8sRequests.Scale;
 import com.gaterook.connectors.kubernetes.K8sRequests.Top;
 import com.gaterook.connectors.kubernetes.K8sRequests.Undo;
@@ -62,6 +65,7 @@ public final class KubernetesConnector implements Connector {
   private final ConnectorManifest manifest;
   private final K8sClients clients;
   private final ClassifiedScopes scopes = new ClassifiedScopes();
+  private final ClassifiedScopes resourceScopes = new ClassifiedScopes();
 
   public KubernetesConnector() {
     this(Clock.systemUTC());
@@ -93,6 +97,9 @@ public final class KubernetesConnector implements Connector {
 
   @Override
   public Classification classify(ToolCall call, ConnectionConfig cfg, PolicyView policy) {
+    if (KubernetesTools.RESOURCES.equals(call.tool())) {
+      resourceScopes.take(resourceScopeKey(call, cfg));
+    }
     K8sSettings s;
     try {
       s = K8sSettings.of(cfg);
@@ -117,6 +124,10 @@ public final class KubernetesConnector implements Connector {
         }
         yield Classification.read();
       }
+      case Resources r -> {
+        resourceScopes.put(resourceScopeKey(call, cfg), r.visible().stream().map(ResourceSchema::key).toList());
+        yield Classification.read();
+      }
       case Logs l -> Classification.read();
       case Top t -> {
         if (t.allNamespaces()) {
@@ -133,6 +144,10 @@ public final class KubernetesConnector implements Connector {
       case Scale sc -> Classification.mutation("Scales " + sc.kind().display(sc.name()) + " in " + sc.namespace()
           + " to " + K8sText.plural(sc.replicas(), "replica", "replicas"), facts(sc.kind(), sc.namespace(),
               sc.name()));
+      case Patch p -> Classification.mutation("Patches " + p.kind().display(p.name()) + " in " + p.namespace(),
+          facts(p.kind(), p.namespace(), p.name()));
+      case CreateJob j -> Classification.mutation("Creates Job " + j.name() + " from CronJob " + j.cronJob()
+          + " in " + j.namespace(), facts(Kinds.builtIn().resolve("jobs").orElseThrow(), j.namespace(), j.name()));
       case Apply a -> Classification.mutation("Applies " + K8sText.plural(a.items().size(), "object", "objects")
           + (a.force() ? " with force" : ""), facts(a.items().get(0).kind(), a.items().get(0).namespace(),
               a.items().get(0).name()));
@@ -174,6 +189,8 @@ public final class KubernetesConnector implements Connector {
       case Restart r -> RestartTool.describe(r, cfg, target);
       case Undo u -> UndoTool.describe(u, cfg, target);
       case Scale sc -> ScaleTool.describe(sc, cfg, target);
+      case Patch p -> ReviewedChanges.describe(p, cfg, target);
+      case CreateJob j -> ReviewedChanges.describe(j, cfg, target);
       case Apply a -> ApplyTool.describe(a, cfg, target);
       case Delete d -> DeleteTool.describe(d, cfg, target);
       case Exec x -> ExecTool.describe(x, cfg, target);
@@ -206,6 +223,8 @@ public final class KubernetesConnector implements Connector {
         case Restart r -> RestartTool.prepare(r, client.api(), cfg, target, ctx);
         case Undo u -> UndoTool.prepare(u, client.api(), cfg, target, ctx);
         case Scale sc -> ScaleTool.prepare(sc, client.api(), cfg, target, ctx);
+        case Patch p -> ReviewedChanges.prepare(p, client.api(), cfg, target, ctx);
+        case CreateJob j -> ReviewedChanges.prepare(j, client.api(), cfg, target, ctx);
         case Apply a -> ApplyTool.prepare(a, client.api(), cfg, target, ctx);
         case Delete d -> DeleteTool.prepare(d, client.api(), cfg, target, ctx);
         case Exec x -> ExecTool.prepare(x, client.api(), cfg, target, ctx);
@@ -220,6 +239,10 @@ public final class KubernetesConnector implements Connector {
   @Override
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
+    if (("k8s_patch".equals(call.tool()) || "k8s_job_from_cronjob".equals(call.tool()))
+        && (!ctx.approved() || ctx.approvalId().filter(id -> !id.isBlank()).isEmpty())) {
+      throw ConnectorException.denied("Not approved: a person must approve " + call.tool() + ".");
+    }
     K8sSettings s = K8sSettings.of(cfg);
     Plan plan;
     try {
@@ -245,9 +268,22 @@ public final class KubernetesConnector implements Connector {
       plan = new Top(t.kind(), t.name(), classified(call), true, t.labelSelector(), t.containers(), t.sortBy(),
           t.limit());
     }
+    if (plan instanceof Resources r) {
+      List<String> allowed = resourceScopes.take(resourceScopeKey(call, cfg));
+      if (allowed == null) {
+        throw ConnectorException.denied("Classify this API resource request again before reading the schema.");
+      }
+      if (r.kind() == null) {
+        return ResourceSchema.inventory(Kinds.of(cfg.metadata()), allowed, r.limit(), ctx);
+      }
+      if (!allowed.contains(ResourceSchema.key(r.kind()))) {
+        throw ConnectorException.denied("The resource schema is outside this call's scope.");
+      }
+    }
     K8sClients.Client client = client(cfg, s, secrets, ctx);
     try {
       return switch (plan) {
+        case Resources r -> ResourceSchema.describe(r, client.api(), ctx);
         case Get g -> GetTool.run(g, client.api(), cfg, ctx);
         case Logs l -> LogsTool.run(l, client.api(), cfg, ctx);
         case Top t -> TopTool.run(t, client.api(), cfg, ctx);
@@ -255,6 +291,8 @@ public final class KubernetesConnector implements Connector {
         case Restart r -> RestartTool.execute(r, client.api(), cfg, ctx);
         case Undo u -> UndoTool.execute(u, client.api(), cfg, ctx);
         case Scale sc -> ScaleTool.execute(sc, client.api(), cfg, ctx);
+        case Patch p -> ReviewedChanges.execute(p, client.api(), cfg, ctx);
+        case CreateJob j -> ReviewedChanges.execute(j, client.api(), cfg, ctx);
         case Apply a -> ApplyTool.execute(a, client.api(), cfg, ctx);
         case Delete d -> DeleteTool.execute(d, client.api(), cfg, ctx);
         case Exec x -> ExecTool.execute(x, client.api(), cfg, ctx);
@@ -262,6 +300,10 @@ public final class KubernetesConnector implements Connector {
     } finally {
       release(cfg, client, ctx);
     }
+  }
+
+  private static String resourceScopeKey(ToolCall call, ConnectionConfig cfg) {
+    return cfg.id() + "\0" + cfg.version() + "\0" + call.callId() + "\0" + K8sText.sha256(call.arguments());
   }
 
   private static boolean samePayload(JsonNode expected, ExecContext ctx) {

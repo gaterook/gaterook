@@ -301,6 +301,33 @@ sealed interface MongoArgs {
     }
   }
 
+  record Stats(String database, String collection) implements MongoArgs {
+    @Override public int limit() { return 1; }
+    @Override public ObjectNode canonical() {
+      ObjectNode n = Ejson.JSON.createObjectNode().put("database", database);
+      if (collection != null) n.put("collection", collection);
+      return n;
+    }
+  }
+
+  record CollectionChange(String database, String collection, String destination, BsonDocument validator,
+      BsonDocument timeSeries, org.bson.BsonBinary uuid) implements Change {
+    boolean rename() { return destination != null; }
+
+    @Override public ObjectNode canonical() {
+      ObjectNode n = Ejson.JSON.createObjectNode().put("database", database).put("collection", collection);
+      if (destination != null) n.put("destination", destination);
+      if (validator != null) n.set("validator", Ejson.JSON.readTree(Ejson.canonical(validator)));
+      if (timeSeries != null) n.set("timeSeries", Ejson.JSON.readTree(Ejson.canonical(timeSeries)));
+      if (uuid != null) n.put("sourceUuid", java.util.Base64.getEncoder().encodeToString(uuid.getData()));
+      return n;
+    }
+
+    CollectionChange pinned(org.bson.BsonBinary source) {
+      return new CollectionChange(database, collection, destination, validator, timeSeries, source);
+    }
+  }
+
   /**
    * Parses the arguments of {@code tool}. {@code defaultDatabase} is the connection string's; without one the
    * argument is required.
@@ -317,12 +344,16 @@ sealed interface MongoArgs {
       throw new BadArgument("database", "Name the database: this connection has no single default database.");
     }
     checkDatabase(database);
+    if (MongoTools.DATABASE_STATS.equals(tool)) return new Stats(database, null);
     String collection = text(args, "collection");
     if (collection == null || collection.isEmpty()) {
       throw new BadArgument("collection", "Name the collection.");
     }
     checkCollection(collection);
     return switch (tool) {
+      case MongoTools.COLLECTION_STATS -> new Stats(database, collection);
+      case MongoTools.CREATE_COLLECTION, MongoTools.RENAME_COLLECTION ->
+          MongoCollections.change(tool, database, collection, args);
       case MongoTools.FIND -> find(args, database, collection);
       case MongoTools.AGGREGATE -> aggregate(args, database, collection);
       case MongoTools.COUNT -> {

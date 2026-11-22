@@ -94,7 +94,7 @@ final class FakeGoogle implements AutoCloseable {
   /** The test endpoints, with the test token endpoint or, with {@code testTokens} false, Google's real one. */
   CloudEndpoints endpoints(boolean testTokens) {
     Map<String, URI> services = new LinkedHashMap<>();
-    for (String key : List.of("gcp.firestore", "gcp.firebase-rtdb", "gcp.firebasedatabase", "gcp.oauth2")) {
+    for (String key : List.of("gcp.firestore", "gcp.firebaserules", "gcp.firebase-rtdb", "gcp.firebasedatabase", "gcp.oauth2")) {
       services.put(key, URI.create(base()));
     }
     return new CloudEndpoints(testTokens ? server.url("/token").uri() : null,

@@ -44,10 +44,14 @@ final class Decisions {
 
   /** The policy {@code classify} applied to this tool and connection version, once; {@code null} if none. */
   AzurePolicy take(String callId, String tool, String connectionId, long version) {
-    if (callId == null) {
-      return null;
-    }
-    Decided d = decided.remove(callId);
+    return checked(callId == null ? null : decided.remove(callId), tool, connectionId, version);
+  }
+
+  AzurePolicy peek(String callId, String tool, String connectionId, long version) {
+    return checked(callId == null ? null : decided.get(callId), tool, connectionId, version);
+  }
+
+  private AzurePolicy checked(Decided d, String tool, String connectionId, long version) {
     if (d == null || System.nanoTime() - d.atNanos() > TTL.toNanos() || !d.tool().equals(tool)
         || !d.connectionId().equals(connectionId) || d.version() != version) {
       return null;

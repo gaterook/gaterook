@@ -23,6 +23,11 @@ final class DynamoTools {
   static final String EXECUTE = "dynamodb_execute";
   static final String BATCH_WRITE = "dynamodb_batch_write";
 
+  static final String STREAMS = "dynamodb_stream_records";
+  static final String CREATE = "dynamodb_create_table";
+  static final String DELETE = "dynamodb_delete_table";
+  static final String TTL = "dynamodb_update_ttl";
+
   private DynamoTools() {}
 
   static List<ToolDefinition> definitions(SchemaResources schemas) {
@@ -59,7 +64,17 @@ final class DynamoTools {
             .nature(Nature.MUTATION)
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
             .resultShape(ResultShape.JSON)
-            .build());
+            .build(),
+        write(schemas, CREATE, "Create a test table", "Create an on-demand DynamoDB test table with one partition key."),
+        write(schemas, DELETE, "Delete a test table", "Permanently delete an explicitly configured test table and its data."),
+        write(schemas, TTL, "Change table TTL", "Enable or disable expiration of items using a timestamp attribute."),
+        read(schemas, STREAMS, "Read DynamoDB stream records", "List the shards of a visible table, or read records from one shard."));
+  }
+
+  private static ToolDefinition write(SchemaResources schemas, String name, String title, String description) {
+    return ToolDefinition.builder(name).title(title).description(description).inputSchema(schemas.load(name + ".input"))
+        .annotations(Annotations.write(true)).nature(Nature.MUTATION).defaultMode(Mode.APPROVAL, Mode.APPROVAL)
+        .resultShape(ResultShape.JSON).build();
   }
 
   private static ToolDefinition read(SchemaResources schemas, String name, String title, String description) {

@@ -108,6 +108,7 @@ interface GroupView {
   readonly shared: boolean;
   readonly hints: { readonly off: string; readonly read: string; readonly approval: string; readonly bypass: string };
   readonly total: number;
+  readonly hasBypassChoice: boolean;
 }
 
 /**
@@ -259,6 +260,7 @@ export class GwToolPolicyList {
         shared,
         hints: bulkHints(connection ?? g.group.group, rows.map((r) => r.tool), { readOnly: this.readOnly() }),
         total: rows.length,
+        hasBypassChoice: rows.some((r) => !r.tool.requiresHumanApproval),
       };
     }),
   );
@@ -343,7 +345,7 @@ export class GwToolPolicyList {
       return;
     }
     const mode = (Object.keys(MODE_VALUE) as ToolMode[]).find((m) => MODE_VALUE[m] === value);
-    if (!mode || mode === r.tool.mode || r.note?.locked || (mode === 'BYPASS' && this.readOnly())) return;
+    if (!mode || mode === r.tool.mode || r.note?.locked || (mode === 'BYPASS' && (this.readOnly() || r.tool.requiresHumanApproval))) return;
     if (mode === 'READ_ONLY' && r.note?.needsConfirmation) {
       // The current mode keeps the check until "Allow read only"; closing the dialog returns the keyboard here.
       const current = picked?.closest('fieldset')?.querySelector<HTMLInputElement>(`input[value="${MODE_VALUE[r.tool.mode]}"]`);
@@ -357,7 +359,7 @@ export class GwToolPolicyList {
 
   protected canManageTemporaryBypass(g: GroupView, r: RowView): boolean {
     return !!g.connection && this.endpointEnv() !== 'prod' && (g.source.group.env === 'dev' || g.source.group.env === 'stage')
-      && !this.readOnly() && (!!r.tool.temporaryBypassAllowed || !!r.tool.bypassUntil);
+      && !this.readOnly() && !r.tool.requiresHumanApproval && (!!r.tool.temporaryBypassAllowed || !!r.tool.bypassUntil);
   }
 
   protected openTemporaryBypass(g: GroupView, r: RowView, opener: HTMLElement): void {
@@ -372,15 +374,16 @@ export class GwToolPolicyList {
    */
   protected onBulk(g: GroupView, pick: MenuPick): void {
     const mode = pick.value as ToolMode | 'DEFAULT';
-    if (mode === 'BYPASS' && this.readOnly()) return;
+    if (mode === 'BYPASS' && (this.readOnly() || !g.hasBypassChoice)) return;
     // A teammate's tools take Off, Approval, or their defaults (Forward where the teammate lets them through).
     if (g.shared && mode !== 'OFF' && mode !== 'APPROVAL' && mode !== 'DEFAULT') return;
+    const eligible = mode === 'BYPASS' ? g.rows.filter((r) => !r.tool.requiresHumanApproval) : g.rows;
     const change: ToolBulkChange = {
       connection: g.connection,
       mode,
-      tools: g.rows.map((r) => ({ toolKey: r.tool.toolKey, definitionHash: r.tool.definitionHash })),
+      tools: eligible.map((r) => ({ toolKey: r.tool.toolKey, definitionHash: r.tool.definitionHash })),
     };
-    const count = unattended(g.rows.map((r) => r.tool), mode, g.external);
+    const count = unattended(eligible.map((r) => r.tool), mode, g.external);
     if (count > 1) {
       const trigger = pick.item.closest('.gw-menu-host')?.querySelector<HTMLElement>('button[aria-haspopup="menu"]') ?? null;
       this.bulkConfirm.set({ change, title: g.title, count, external: g.external });

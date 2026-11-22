@@ -173,6 +173,16 @@ public final class InfluxDbConnector implements Connector {
       case InfluxTools.QUERY -> {
         return classifyQuery(call, s, policy, env);
       }
+      case InfluxTools.DELETE, InfluxTools.CREATE_DB -> {
+        try {
+          var change = InfluxChanges.parse(call.tool(), call.arguments(), s);
+          return Classification.mutation(change.deletion() ? "Delete points from " + change.database() + " / "
+              + change.measurement() : "Create " + change.database());
+        } catch (ConnectorException e) {
+          return Classification.deny(policy.rule(e.kind() == ConnectorException.Kind.DENIED ? "database-not-allowed"
+              : "bad-argument"), e.getMessage(), null);
+        }
+      }
       case InfluxTools.WRITE -> {
         return classifyWrite(call, s, policy, env);
       }
@@ -217,7 +227,7 @@ public final class InfluxDbConnector implements Connector {
       return Classification.deny(policy.rule("bad-argument"), problem, null);
     }
     String query = call.string("query");
-    Reading r = reading(language, query);
+    Reading r = reading(language, query, call.string("database"));
     if (r.kind() != InfluxQl.Kind.READ) {
       if (InfluxQl.looksLikeFlux(query)) {
         return Classification.deny(policy.rule("flux-not-supported"), "Flux isn't supported: a Flux script can "
@@ -308,9 +318,9 @@ public final class InfluxDbConnector implements Connector {
     return l;
   }
 
-  static Reading reading(Language language, String query) {
+  static Reading reading(Language language, String query, String database) {
     if (language == Language.SQL) {
-      InfluxSql.Statement st = InfluxSql.read(query);
+      InfluxSql.Statement st = InfluxSql.read(query, database);
       InfluxQl.Kind kind = switch (st.kind()) {
         case READ -> InfluxQl.Kind.READ;
         case WRITE -> InfluxQl.Kind.WRITE;
@@ -320,7 +330,7 @@ public final class InfluxDbConnector implements Connector {
       // SQL on InfluxDB 3 reads the request's database, and only that one.
       return new Reading(kind, st.type(), List.of(), true, st.problem());
     }
-    InfluxQl.Statement st = InfluxQl.read(query);
+    InfluxQl.Statement st = InfluxQl.read(query, database);
     return new Reading(st.kind(), st.type(), st.databases(), st.defaultDatabase(), st.problem());
   }
 
@@ -366,6 +376,13 @@ public final class InfluxDbConnector implements Connector {
           call.arguments().deepCopy()));
     }
     String where = cfg.name() + " · " + s.target();
+    if (InfluxChanges.handles(call.tool())) {
+      try {
+        return InfluxChanges.parse(call.tool(), call.arguments(), s).preview(cfg, s, null);
+      } catch (ConnectorException e) {
+        return ActionPreview.of(ActionPreview.Kind.TEXT, "text", e.getMessage(), where, "Invalid InfluxDB change");
+      }
+    }
     if (InfluxTools.WRITE.equals(call.tool())) {
       return describeWrite(call, cfg, s, where);
     }
@@ -554,6 +571,16 @@ public final class InfluxDbConnector implements Connector {
    */
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
+    if (InfluxChanges.handles(call.tool())) {
+      try {
+        var settings = InfluxSettings.of(cfg);
+        var change = InfluxChanges.parse(call.tool(), call.arguments(), settings);
+        var resource = new Call(cfg, settings, secrets, ctx, route(cfg, secrets, ctx));
+        return PreparedAction.approval(change.preview(cfg, settings, change.target(http, resource)), null);
+      } catch (ConnectorException e) {
+        return PreparedAction.reject(e.getMessage());
+      }
+    }
     ActionPreview preview = describeAction(call, cfg);
     if (!InfluxTools.WRITE.equals(call.tool())) {
       return PreparedAction.approval(preview, null);
@@ -588,6 +615,7 @@ public final class InfluxDbConnector implements Connector {
       case InfluxTools.LIST_MEASUREMENTS -> listMeasurements(c, arguments(call, ctx));
       case InfluxTools.DESCRIBE -> describeMeasurement(c, arguments(call, ctx));
       case InfluxTools.QUERY -> query(c, arguments(call, ctx));
+      case InfluxTools.DELETE, InfluxTools.CREATE_DB -> InfluxChanges.execute(call.tool(), http, c);
       case InfluxTools.WRITE -> write(c);
       default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
     };
@@ -781,7 +809,7 @@ public final class InfluxDbConnector implements Connector {
     ExecContext ctx = c.ctx();
     String query = args.path("query").asString("");
     Language language = language(args.path("language").asString(null), s);
-    Reading r = reading(language, query);
+    Reading r = reading(language, query, args.path("database").asString(null));
     if (r.kind() != InfluxQl.Kind.READ) {
       throw ConnectorException.denied("influxdb_query runs one statement GateRook reads as a read: " + r.problem());
     }

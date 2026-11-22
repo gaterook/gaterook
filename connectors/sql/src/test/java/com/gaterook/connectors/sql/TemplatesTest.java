@@ -191,6 +191,7 @@ class TemplatesTest {
   void whatCantRunSafelyIsntSaved() {
     record Case(String sql, String error) {}
     for (Case c : List.of(
+        new Case("SELECT query FROM pg_stat_activity", JdbcSqlHistory.REFUSAL),
         new Case("SELECT 1; SELECT 2", "A template runs one statement; this SQL has 2."),
         new Case("BEGIN", "BEGIN isn't allowed in a template: GateRook runs every call in its own transaction and "
             + "session."),

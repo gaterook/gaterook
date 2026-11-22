@@ -55,12 +55,12 @@ final class S3Tools {
         read(schemas, GET_OBJECT_TAGS, "Read an object's tags",
             "The tag set of one object, or of one version of it. Values of tags named like secrets are masked.",
             true),
-        read(schemas, READ_OBJECT, "Read a text object",
+        read(schemas, READ_OBJECT, "Read an object",
             "Up to maxBytes of one text object (JSON, CSV, logs, configuration) from offset, within the endpoint's "
-                + "response size; continue with nextOffset. Binary objects are refused with their metadata.", false),
+                + "response size. Use format base64 for one complete bounded binary object.", false),
         // No outputSchema for the changes: the answer may be an approval handle (report 01).
-        change(schemas, PUT_OBJECT, "Write a text object (needs approval)",
-            "Creates or replaces one object with text content. You approve the exact request."),
+        change(schemas, PUT_OBJECT, "Write an object (needs approval)",
+            "Creates or replaces one object with text or base64-encoded bytes. You approve the exact request."),
         change(schemas, PUT_OBJECT_TAGS, "Replace an object's tags (needs approval)",
             "Replaces the whole tag set of one object, or of one version of it, with up to 10 tags; {} removes every "
                 + "tag. You approve the exact request."),

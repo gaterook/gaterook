@@ -24,6 +24,8 @@ final class Actions {
       case RedisRequest.Get g -> get(g, s, cfg, target);
       case RedisRequest.Scan sc -> scan(sc, cfg, target);
       case RedisRequest.Info i -> info(i, cfg, target);
+      case RedisInspection inspection -> ActionPreview.of(ActionPreview.Kind.COMMAND, "text", inspection.preview(),
+          target, inspection.tool() + " on " + cfg.name()).withPayload(inspection.payload());
       case RedisWrite w -> write(w, cfg, target);
     };
   }
@@ -41,6 +43,10 @@ final class Actions {
     List<String> warnings = new ArrayList<>();
     String end = w.command() == Cmd.LPOP ? "head" : "tail";
     switch (w.command()) {
+      case RENAMENX -> {
+        fields.add(new ActionPreview.Field("Source key", k));
+        fields.add(new ActionPreview.Field("Destination key", RedisValues.quote(w.arguments().get(1))));
+      }
       case DEL -> {
         fields.add(new ActionPreview.Field("Keys", String.format(Locale.US, "%,d", n)));
         // Nothing is read before the approval, so the text can't know which of the keys exist.

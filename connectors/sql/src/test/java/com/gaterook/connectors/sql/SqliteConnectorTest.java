@@ -61,6 +61,12 @@ class SqliteConnectorTest {
     sqlite = new JdbcSqlConnector(new SqliteDialect());
   }
 
+  @Test
+  void onlyTheCallingClientCanManageItsActiveRead() throws Exception {
+    SqlActivityDriverChecks.verify(sqlite, config(Env.DEV), Fixtures.Secrets.none(), workDir,
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000000) SELECT sum(i) FROM n");
+  }
+
   @AfterEach
   void tearDown() {
     sqlite.close();
@@ -102,6 +108,31 @@ class SqliteConnectorTest {
   // ── The connector ───────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
+  void reportsStructuralIndexHealthForTheSelectedTable() throws Exception {
+    var cfg = config(Env.DEV);
+    var call = Fixtures.call("sql_describe_table", Fixtures.object().put("table", "main.Orders").put("indexHealth", true));
+    var health = sqlite.execute(call, cfg, Fixtures.Secrets.none(), context(Env.DEV)).structuredContent().path("indexHealth");
+    assertThat(health.path("hasPrimaryKey").asBoolean()).isTrue();
+    assertThat(health.path("declaredIndexes").asInt()).isPositive();
+    assertThat(health.path("checkedIndexStatus").asBoolean()).isFalse();
+    try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + database); Statement st = c.createStatement()) {
+      boolean available;
+      try (var rs = st.executeQuery("SELECT sqlite_compileoption_used('ENABLE_DBSTAT_VTAB')")) {
+        available = rs.next() && rs.getBoolean(1);
+      }
+      assertThat(health.has("tablePageSample")).isEqualTo(available);
+      if (available) {
+        assertThat(health.at("/tablePageSample/pages").asLong()).isPositive();
+        assertThat(health.at("/tablePageSample/unusedBytes").asLong()).isBetween(0L, health.at("/tablePageSample/pageBytes").asLong());
+        st.execute("CREATE TABLE filler(bytes BLOB)");
+        st.execute("INSERT INTO filler VALUES(zeroblob(2*1024*1024))");
+        var large = sqlite.execute(call, cfg, Fixtures.Secrets.none(), context(Env.DEV)).structuredContent().path("indexHealth");
+        assertThat(large.has("tablePageSample")).isFalse();
+      }
+    }
+  }
+
+  @Test
   void sharesTheSqlToolsAndDescribesItsFile() {
     assertThat(sqlite.manifest().id()).isEqualTo("sqlite");
     assertThat(sqlite.manifest().name()).isEqualTo("SQLite");
@@ -112,7 +143,7 @@ class SqliteConnectorTest {
     assertThat(d.path("file").asString()).isEqualTo("shop.sqlite3");
     assertThat(d.toString()).doesNotContain(temp.toString());
     assertThat(d.path("reads").asString()).contains("read-only handle");
-    assertThat(d.path("changes").asString()).contains("One statement");
+    assertThat(d.path("changes").asString()).contains("20 statements");
     assertThat(sqlite.canRotate(config(Env.DEV), ConnectionSettings.PASSWORD)).isFalse();
   }
 
@@ -198,8 +229,7 @@ class SqliteConnectorTest {
   void readsAndChangesOneStatementAtATime() {
     assertThat(classify("sql_query", "SELECT 1; DELETE FROM customers").kind()).isEqualTo(Classification.Kind.DENY);
     Classification many = classify("sql_execute", "DELETE FROM \"Orders\" WHERE id = 10; DELETE FROM customers");
-    assertThat(many.kind()).isEqualTo(Classification.Kind.DENY);
-    assertThat(many.reason()).contains("SQLite runs one statement per sql_execute");
+    assertThat(many.kind()).isEqualTo(Classification.Kind.MUTATION);
     assertThat(classify("sql_query", "DELETE FROM customers").kind()).isEqualTo(Classification.Kind.DENY);
   }
 
@@ -301,6 +331,68 @@ class SqliteConnectorTest {
         context(Env.DEV).approved(Fixtures.object().put("sql", cascade)));
     assertThat(query("SELECT count(*) FROM \"Orders\" WHERE customer_id = 1").table().rows().get(0).get(0).asLong())
         .isZero();
+  }
+
+  @Test
+  void aReviewedRehearsalRollsBackTheAutoincrementCounter() throws Exception {
+    try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + database); Statement st = c.createStatement()) {
+      st.executeUpdate("CREATE TABLE sequence_test (id INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT)");
+      st.executeUpdate("INSERT INTO sequence_test(item) VALUES ('first')");
+    }
+    var cfg = config(Env.DEV);
+    String sql = "INSERT INTO sequence_test(item) VALUES ('second')";
+    var call = Fixtures.call("sql_execute", Fixtures.object().put("sql", sql).put("rehearse", true));
+    var payload = sqlite.describeAction(call, cfg).payload();
+    var writeApproval = context(Env.DEV).approved(Fixtures.object().put("sql", sql));
+    assertThatThrownBy(() -> sqlite.execute(call, cfg, Fixtures.Secrets.none(), writeApproval))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    var result = sqlite.execute(call, cfg, Fixtures.Secrets.none(), context(Env.DEV).approved(payload));
+    assertThat(result.structuredContent().path("committed").asBoolean()).isFalse();
+    assertThat(query("SELECT count(*) FROM sequence_test").table().rows().get(0).get(0).asInt()).isOne();
+    sqlite.execute(Fixtures.sql("sql_execute", sql), cfg, Fixtures.Secrets.none(),
+        context(Env.DEV).approved(Fixtures.object().put("sql", sql)));
+    assertThat(query("SELECT max(id) FROM sequence_test").table().rows().get(0).get(0).asInt()).isEqualTo(2);
+  }
+
+  @Test
+  void reviewedSqliteBatchCommitsOrRollsBackEveryStatement() throws Exception {
+    var cfg = config(Env.DEV);
+    String valid = "UPDATE customers SET name='Rehearsed' WHERE id=1; UPDATE customers SET name='Second' WHERE id=2";
+    var args = Fixtures.object().put("sql", valid).put("rehearse", true);
+    var rehearsal = Fixtures.call("sql_execute", args);
+    var payload = sqlite.describeAction(rehearsal, cfg).payload();
+    assertThat(sqlite.classify(rehearsal, cfg, Fixtures.policy(Env.DEV, null)).kind())
+        .isEqualTo(Classification.Kind.MUTATION);
+    var currentPolicy = Fixtures.policy(Env.DEV, null);
+    assertThat(sqlite.classify(rehearsal, cfg, currentPolicy).facts().path("requiresHumanApproval").asBoolean()).isTrue();
+    var regularBatch = Fixtures.sql("sql_execute", valid);
+    assertThat(sqlite.classify(regularBatch, cfg, currentPolicy).facts().path("requiresHumanApproval").asBoolean()).isTrue();
+    assertThat(sqlite.classify(Fixtures.sql("sql_execute", "DELETE FROM customers WHERE id=99"), cfg, currentPolicy)
+        .facts().has("requiresHumanApproval")).isFalse();
+    assertThatThrownBy(() -> sqlite.execute(regularBatch, cfg, Fixtures.Secrets.none(), context(Env.DEV)
+        .bypassed(sqlite.describeAction(regularBatch, cfg).payload()))).hasMessageContaining("human");
+    assertThatThrownBy(() -> sqlite.execute(rehearsal, cfg, Fixtures.Secrets.none(), context(Env.DEV)
+        .bypassed(payload))).hasMessageContaining("human");
+    var result = sqlite.execute(Fixtures.sql("sql_execute", valid), cfg, Fixtures.Secrets.none(),
+        context(Env.DEV).approved(payload));
+    assertThat(result.structuredContent().path("committed").asBoolean()).isFalse();
+    assertThat(result.structuredContent().path("rowsAffected").asInt()).isEqualTo(2);
+    assertThat(query("SELECT name FROM customers WHERE id=1").table().rows().get(0).get(0).asString()).isEqualTo("Ada");
+    String broken = valid + "; INSERT INTO customers(id,email) VALUES(1,'duplicate')";
+    var failed = Fixtures.sql("sql_execute", broken);
+    assertThatThrownBy(() -> sqlite.execute(failed, cfg, Fixtures.Secrets.none(),
+        context(Env.DEV).approved(sqlite.describeAction(failed, cfg).payload()))).isInstanceOf(ConnectorException.class);
+    assertThat(query("SELECT name FROM customers WHERE id=1").table().rows().get(0).get(0).asString()).isEqualTo("Ada");
+    var normal = Fixtures.sql("sql_execute", valid);
+    assertThat(sqlite.execute(normal, cfg, Fixtures.Secrets.none(), context(Env.DEV).approved(
+        sqlite.describeAction(normal, cfg).payload())).structuredContent().path("committed").asBoolean()).isTrue();
+    assertThat(query("SELECT name FROM customers WHERE id=1").table().rows().get(0).get(0).asString())
+        .isEqualTo("Rehearsed");
+    try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + database); Statement st = c.createStatement()) {
+      st.execute("CREATE TRIGGER external_state BEFORE UPDATE ON customers BEGIN SELECT 1; END");
+    }
+    assertThatThrownBy(() -> sqlite.execute(rehearsal, cfg, Fixtures.Secrets.none(),
+        context(Env.DEV).approved(payload))).hasMessageContaining("verify transactional");
   }
 
   @Test

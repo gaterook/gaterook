@@ -201,6 +201,8 @@ public final class BackendConnector implements Connector {
   /** The Logs connector's operation behind one of this type's names; a name of another type isn't in its manifest. */
   private String internalTool(String tool) {
     if (tool.equals(LogsTools.searchName(type))) return "logs_search";
+    if (tool.equals(LogsTools.patternsName(type))) return LogsRequest.Tool.PATTERNS.id;
+    if (tool.equals(LogsTools.contextName(type))) return LogsRequest.Tool.CONTEXT.id;
     if (tool.equals(LogsTools.tailName(type))) return "logs_tail";
     if (tool.equals(DiscoveryTools.fieldsName(type))) return Discovery.Tool.FIELDS.id;
     if (tool.equals(DiscoveryTools.valuesName(type))) return Discovery.Tool.VALUES.id;

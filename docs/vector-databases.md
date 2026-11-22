@@ -4,7 +4,7 @@ GateRook's MCP Firewall lets AI apps read the collections of Pinecone, Qdrant, M
 
 ## Connect a store
 
-Each store is a built-in connector over its REST API; GateRook uses no vendor SDK. All five share the `vector_*` tools, so an agent learns them once and names the connection it means.
+Each store is a built-in connector over its REST API; GateRook uses no vendor SDK. The stores share the `vector_*` namespace. Each call identifies the connection to use.
 
 | Store | Type | Address | Credentials | Read-only credentials |
 | --- | --- | --- | --- | --- |
@@ -45,11 +45,12 @@ It never writes to find out.
 | `vector_get` | Records by id (up to 100), or a page of the records a filter matches (all of them without one), with `nextCursor` | Read only | no |
 | `vector_query` | The `topK` records nearest to a vector, to a stored record (`id`), or to a text the store embeds or matches itself | Read only | no |
 | `vector_upsert` | Up to 100 records into one collection | Approval | no |
+| `vector_update_metadata` | Merge selected metadata fields into one existing record in Chroma, Pinecone or Qdrant | Approval | no |
 | `vector_delete` | Records of one collection: up to 1,000 by id, or every record a metadata filter matches | Approval | yes |
 | `vector_create_collection` | An empty collection with a dimension and a metric | Approval | no |
 | `vector_delete_collection` | One collection with every record it holds | Approval | yes |
 
-The default modes are the same on dev, stage and prod endpoints; no tool defaults to Off or Bypass. All five stores publish the same eight tools.
+Dev, stage and prod endpoints use the default modes shown above. All five stores share eight tools. Chroma, Pinecone and Qdrant also provide metadata-only updates.
 
 A record comes back in one shape whatever the store calls it (point, entity, object, vector, embedding): `{"id", "score", "metadata", "document", "vector"}`. `score` is the store's own: Qdrant's and Pinecone's similarity, Milvus's distance by the index's metric, Weaviate's distance, or its BM25 or hybrid score. Vectors come back only with `includeVectors`.
 
@@ -119,6 +120,10 @@ What runs is the approved payload, rebuilt by the same code, once:
 - An answer lost after sending is reported as an unknown outcome and never retried: read the records back first.
 
 Milvus reads with its collection's consistency level, so a change may show in reads a moment later. A collection must be loaded to be read.
+
+### Update record metadata
+
+Supply the allowed `collection`, one exact `id`, the new `metadata` fields and, for Pinecone, the optional `namespace`. GateRook checks that the record exists and requires a human approval for each update. Qdrant uses its set-payload operation, Pinecone uses `setMetadata`, and Chroma updates the record's metadata by ID. Each request omits document and vector values. The result reports acceptance because a concurrent deletion can remove the record before the store processes the update.
 
 ### Collections
 

@@ -40,6 +40,7 @@ final class TestCtx implements ExecContext {
   private final Clock clock;
   private final Instant deadline;
   private final JsonNode payload;
+  private boolean bypass;
   private final BiPredicate<String, Integer> quota;
   private final Handles handles;
 
@@ -90,6 +91,12 @@ final class TestCtx implements ExecContext {
     return new TestCtx(env, limits, clock, Duration.between(clock.instant(), deadline), payload, q, handles);
   }
 
+  TestCtx bypassed(JsonNode p) {
+    var context = approved(p);
+    context.bypass = true;
+    return context;
+  }
+
   TestCtx approved(JsonNode p) {
     return new TestCtx(env, limits, clock, Duration.between(clock.instant(), deadline), p, quota, handles);
   }
@@ -109,7 +116,7 @@ final class TestCtx implements ExecContext {
   @Override public boolean cancelled() { return Thread.currentThread().isInterrupted(); }
   @Override public void onCancel(Runnable action) {}
   @Override public boolean approved() { return payload != null; }
-  @Override public Optional<String> approvalId() { return payload == null ? Optional.empty() : Optional.of("ap_x"); }
+  @Override public Optional<String> approvalId() { return payload == null || bypass ? Optional.empty() : Optional.of("ap_x"); }
   @Override public Optional<JsonNode> preparedState() { return Optional.empty(); }
   @Override public Optional<JsonNode> approvedPayload() { return Optional.ofNullable(payload); }
   @Override public System.Logger log() { return System.getLogger("influxdb-test"); }

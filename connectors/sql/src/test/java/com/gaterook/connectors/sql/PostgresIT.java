@@ -79,6 +79,38 @@ class PostgresIT {
         BoundSql.plain(sql), 100);
   }
 
+  @Test
+  void reportsStructuralIndexHealthForTheSelectedTable() throws Exception {
+    var cfg = rw();
+    var call = Fixtures.call("sql_describe_table", Fixtures.object().put("table", "public.orders").put("indexHealth", true));
+    var health = CONNECTOR.execute(call, cfg, secrets("rw"), ctx()).structuredContent().path("indexHealth");
+    assertThat(health.path("hasPrimaryKey").asBoolean()).isTrue();
+    assertThat(health.path("declaredIndexes").asInt()).isPositive();
+    assertThat(health.path("checkedIndexStatus").asBoolean()).isTrue();
+    assertThat(health.path("usageMetric").asString()).isEqualTo("index_scans");
+    assertThat(health.at("/heapTupleEstimate/dead").asString()).matches("[0-9]+");
+    try (var admin = PG.superuser(); var st = admin.createStatement()) {
+      st.execute("CREATE TABLE public.p2_index_observations(id int)");
+      try {
+        st.execute("CREATE INDEX p2_unused_index ON public.p2_index_observations(id)");
+        st.execute("GRANT SELECT ON public.p2_index_observations TO rw");
+        var exact = Fixtures.call("sql_describe_table", Fixtures.object().put("table", "public.p2_index_observations")
+            .put("indexHealth", true));
+        var observations = CONNECTOR.execute(exact, cfg, secrets("rw"), ctx()).structuredContent().at("/indexHealth/indexUsage");
+        assertThat(observations.size()).isOne();
+        assertThat(observations.get(0).path("index").asString()).isEqualTo("p2_unused_index");
+        assertThat(observations.get(0).path("observedReads").asString()).isEqualTo("0");
+      } finally {
+        st.execute("DROP TABLE public.p2_index_observations");
+      }
+    }
+  }
+
+  @Test
+  void cancelsOnlyTheCallingClientsLiveRead() throws Exception {
+    SqlActivityDriverChecks.verify(CONNECTOR, rw(), secrets("rw"), WORK, "SELECT pg_sleep(8)");
+  }
+
   // ── The guarantee: a read doesn't write, with the classifier off ──────────────────────────────────────────
 
   @Test

@@ -47,7 +47,7 @@ and neither is a word after the dot of a qualified name such as `c.precision`. A
 bracket, such as `[a]]b]`, is not analyzed either, because the parser would end it at the first bracket; write such a
 name in double quotes (`"a]b"`).
 
-Writes use `sql_execute`, require approval by default, and run one analyzed statement in a transaction. Existing
+Writes use `sql_execute`, require approval by default, and can run a batch of up to 20 verified DML statements in a transaction. Existing
 DDL and table policies still apply. Before requesting approval, GateRook estimates DML impact using
 `SHOWPLAN_XML`, which does not execute the change and requires `SHOWPLAN` permission. If the login cannot obtain
 a plan, the approval states that the estimate is unavailable. Statements with `OUTPUT` are currently refused
@@ -96,3 +96,5 @@ JVM checks and database integration tests do not establish native-image or insta
 Microsoft documents the [JDBC read-only limitation](https://learn.microsoft.com/en-us/sql/connect/jdbc/reference/setreadonly-method-sqlserverconnection?view=sql-server-ver17),
 [connection properties](https://learn.microsoft.com/en-us/sql/connect/jdbc/setting-the-connection-properties?view=sql-server-ver17)
 and [SHOWPLAN_XML](https://learn.microsoft.com/en-us/sql/t-sql/statements/set-showplan-xml-transact-sql?view=sql-server-ver17).
+
+See [SQL diagnostics and transactional batches](sql-diagnostics.md) for index health and the transaction requirements.

@@ -25,11 +25,13 @@ record Change(String op, String target, String namespace, ArrayNode records, Arr
     ObjectNode spec) {
 
   static final String UPSERT = "upsert";
+  static final String METADATA = "metadata";
   static final String MERGE = "merge";
   static final String DELETE = "delete";
   static final String DELETE_WHERE = "deleteWhere";
   static final String CREATE = "create";
   static final String DROP = "drop";
+  static final String RELEVANCE = "relevance";
   static final String SETTINGS = "settings";
 
   private static final JsonNodeFactory F = JsonNodeFactory.instance;
@@ -52,7 +54,7 @@ record Change(String op, String target, String namespace, ArrayNode records, Arr
 
   /** Whether the change is of the collection or index itself, or of its settings, rather than of its records. */
   boolean ofTarget() {
-    return CREATE.equals(op) || DROP.equals(op) || SETTINGS.equals(op);
+    return CREATE.equals(op) || DROP.equals(op) || SETTINGS.equals(op) || RELEVANCE.equals(op);
   }
 
   /** The approved payload. A change of records keeps the shape it had before {@code spec} existed. */
@@ -89,7 +91,7 @@ record Change(String op, String target, String namespace, ArrayNode records, Arr
   int count() {
     return switch (op) {
       case DELETE -> ids.size();
-      case UPSERT, MERGE -> records.size();
+      case UPSERT, MERGE, METADATA -> records.size();
       default -> 0;
     };
   }

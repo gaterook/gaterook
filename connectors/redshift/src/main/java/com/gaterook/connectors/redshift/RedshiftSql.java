@@ -116,6 +116,9 @@ final class RedshiftSql {
     if (first == null) {
       return Statement.refused(Kind.UNREADABLE, "statement", "The statement has no keyword.");
     }
+    if (systemHistory(tokens)) {
+      return Statement.refused(Kind.FORBIDDEN, first, "Use redshift_job_history for jobs submitted by this client.");
+    }
     String function = forbiddenFunction(tokens);
     if (function != null) {
       return Statement.refused(Kind.FORBIDDEN, first, function + " stops other sessions, changes their priority or "
@@ -133,6 +136,52 @@ final class RedshiftSql {
       return change(first, words, tokens, scan);
     }
     return Statement.refused(Kind.UNREADABLE, first, first + " isn't a statement GateRook runs on Redshift.");
+  }
+
+  /** Logging tables and current/recent execution views in Redshift's system namespace. */
+  private static boolean systemHistory(List<Token> tokens) {
+    for (int i = 0; i < tokens.size(); i++) {
+      Token token = tokens.get(i);
+      if (!token.word() && !token.quoted()) {
+        continue;
+      }
+      String name = identifier(token);
+      boolean history = name.startsWith("STL_") || name.startsWith("SVL_") || name.startsWith("SVCS_")
+          || name.startsWith("SYS_QUERY_") || name.startsWith("SYS_EXTERNAL_QUERY_")
+          || name.startsWith("SYS_") && (name.endsWith("_HISTORY") || name.endsWith("_DETAIL")
+              || name.endsWith("_ERROR_DETAIL") || name.equals("SYS_MONITORING_DATA"))
+          || name.startsWith("STV_WLM_QUERY") || name.startsWith("SVV_QUERY_")
+          || switch (name) {
+            case "SYS_PROCEDURE_CALL", "SYS_PROCEDURE_MESSAGES", "SYS_CONNECTION_LOG", "SYS_UDF_LOG", "SYS_USERLOG",
+                "SYS_COPY_REPLACEMENTS", "SYS_RESTORE_LOG", "SYS_DATASHARE_CHANGE_LOG",
+                "STV_RECENTS", "STV_INFLIGHT", "STV_EXEC_STATE", "STV_ACTIVE_CURSORS", "STV_SESSIONS",
+                "SVV_TRANSACTIONS", "SVV_ACTIVE_CURSORS", "PG_STAT_ACTIVITY", "PG_STAT_STATEMENTS",
+                "PG_STAT_GET_ACTIVITY", "PG_STAT_GET_BACKEND_ACTIVITY", "PG_LAST_QUERY_ID",
+                "PG_LAST_QUERY_ID_COMPLETED", "PG_LAST_COPY_ID", "PG_LAST_UNLOAD_ID" -> true;
+            default -> false;
+          };
+      if (!history) {
+        continue;
+      }
+      boolean qualified = i >= 2 && tokens.get(i - 1).text().equals(".");
+      if (qualified) {
+        if (Set.of("PG_CATALOG", "PG_INTERNAL", "SYS", "INFORMATION_SCHEMA").contains(identifier(tokens.get(i - 2)))) {
+          return true;
+        }
+      } else if (i > 0 && (switch (tokens.get(i - 1).upper()) {
+          case "FROM", "JOIN", "USING", "INTO", "UPDATE", "TABLE", "VIEW", "ONLY", "LIKE", "DESCRIBE", "DESC",
+              ",", "(" -> true;
+          default -> false;
+        } || i + 1 < tokens.size() && tokens.get(i + 1).text().equals("("))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static String identifier(Token token) {
+    return (token.quoted() ? token.text().substring(1, token.text().length() - 1) : token.text())
+        .toUpperCase(Locale.ROOT);
   }
 
   private static Statement readStatement(String first, List<String> words, Scan scan) {

@@ -36,7 +36,9 @@ final class SpannerSuggestions {
   static Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope,
       SpannerApi api, CloudCredentials cloud, CloudLocal local) {
     Suggestions.Builder out = Suggestions.builder();
-    GoogleLocal.suggest(out, GoogleLocal.projects(cfg, secrets, local, out), "/project", "");
+    if (cfg.string("/advanced/emulator") == null || cfg.string("/advanced/emulator").isBlank()) {
+      GoogleLocal.suggest(out, GoogleLocal.projects(cfg, secrets, local, out), "/project", "");
+    }
     if (scope == Suggestions.Scope.SERVICE) {
       service(cfg, secrets, ctx, api, cloud, out);
     }

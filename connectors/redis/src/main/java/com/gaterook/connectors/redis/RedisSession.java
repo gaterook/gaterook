@@ -26,6 +26,7 @@ final class RedisSession implements AutoCloseable {
   private BoundedConnection connection;
   private RedisCommandExecutor executor;
   private int keep = -1;
+  private int inspectionBytes;
   private boolean reused;
   private boolean sentAny;
   private volatile boolean aborted;
@@ -68,6 +69,7 @@ final class RedisSession implements AutoCloseable {
     CommandArguments a = args(command, args);
     while (true) {
       connection.keep(keep);
+      connection.inspectionBytes(inspectionBytes);
       try {
         RedisCommandExecutor x = mode == RedisCommandExecutor.Mode.READS ? executor
             : new RedisCommandExecutor(connection, mode, clock, deadline, pool.settings.commandTimeoutMs());
@@ -79,6 +81,19 @@ final class RedisSession implements AutoCloseable {
           throw e;
         }
       }
+    }
+  }
+
+  Object inspect(int bytes, int cell, Cmd command, Object... args) throws ConnectorException {
+    inspectionBytes = bytes;
+    try {
+      return read(cell, command, args);
+    } catch (BoundedConnection.Oversized e) {
+      abort(); // The unread tail must not become the next call's response.
+      throw ConnectorException.resourceError(e.getMessage(), null);
+    } finally {
+      inspectionBytes = 0;
+      if (connection != null) connection.inspectionBytes(0);
     }
   }
 
@@ -200,7 +215,7 @@ final class RedisSession implements AutoCloseable {
   }
 
   private boolean retry(JedisConnectionException e) throws ConnectorException {
-    if (aborted || sentAny || !reused || e.getCause() instanceof SocketTimeoutException) {
+    if (aborted || sentAny || !reused || e instanceof BoundedConnection.Oversized || e.getCause() instanceof SocketTimeoutException) {
       return false;
     }
     pool.release(connection, true);

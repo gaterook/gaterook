@@ -490,13 +490,73 @@ class S3ConnectorTest {
         + "\"img/logo.png\"}"), cfg, secrets, TestCtx.of()))
         .isInstanceOfSatisfying(ConnectorException.class, e -> {
           assertThat(e.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT);
-          assertThat(e.getMessage()).contains("image/png", "5,120 bytes", "\"e1\"", "reads text only");
+          assertThat(e.getMessage()).contains("image/png", "5,120 bytes", "\"e1\"", "format base64");
         });
     assertThatThrownBy(() -> connector.execute(call("s3_read_object", "{\"bucket\": \"acme-reports\", \"key\": "
         + "\"old/2019.csv\"}"), cfg, secrets, TestCtx.of())).hasMessageContaining("DEEP_ARCHIVE");
     assertThatThrownBy(() -> connector.execute(call("s3_read_object", "{\"bucket\": \"acme-reports\", \"key\": "
         + "\"logs/app.log.gz\"}"), cfg, secrets, TestCtx.of())).hasMessageContaining("Content-Encoding gzip");
     assertThat(sent(KEY_SECRET)).extracting(RecordedRequest::getMethod).containsOnly("HEAD");
+  }
+
+  @Test
+  void binaryReadsRequireACompleteStableObjectAndRespectStructuredMasking() {
+    String body = "{\"password\":\"fixture-only\"}";
+    on("HEAD", "acme-reports", "data.bin", r -> new MockResponse.Builder().code(200)
+        .setHeader("Content-Length", Integer.toString(body.length())).setHeader("ETag", "\"v1\"").build());
+    on("GET", "acme-reports", "data.bin", r -> {
+      assertThat(r.getHeaders().get("If-Match")).isEqualTo("\"v1\"");
+      return new MockResponse.Builder().code(200).body(body).build();
+    });
+    var cfg = aws(Env.DEV, false, "acme-reports");
+    var ctx = org.mockito.Mockito.spy(TestCtx.of());
+    org.mockito.Mockito.doAnswer(invocation -> {
+      JsonNode node = invocation.getArgument(0);
+      return node.isObject() && node.has("password") ? tools.jackson.databind.node.JsonNodeFactory.instance
+          .objectNode().put("password", "[masked]") : node;
+    }).when(ctx).masked(org.mockito.ArgumentMatchers.any());
+    String args = "\"bucket\":\"acme-reports\",\"key\":\"data.bin\",\"format\":\"base64\"";
+    assertThatThrownBy(() -> connector.execute(call("s3_read_object", "{" + args + ",\"offset\":1}"), cfg, secrets, ctx))
+        .hasMessageContaining("one complete object");
+    assertThatThrownBy(() -> connector.execute(call("s3_read_object", "{" + args + "}"), cfg, secrets, ctx))
+        .hasMessageContaining("masked fields");
+  }
+
+  @Test
+  void uploadingBinaryDataRequiresAPersonEvenWithAnExactPreparedRequest() {
+    var cfg = aws(Env.DEV, false, "acme-reports");
+    String args = "{\"bucket\":\"acme-reports\",\"key\":\"data.bin\",\"base64\":\"AA==\",\"overwrite\":false}";
+    var upload = call("s3_put_object", args);
+    assertThat(classify(cfg, upload.tool(), args).facts().path("requiresHumanApproval").asBoolean()).isTrue();
+    var bypass = org.mockito.Mockito.spy(TestCtx.of().approved(connector.describeAction(upload, cfg).payload()));
+    org.mockito.Mockito.doReturn(java.util.Optional.empty()).when(bypass).approvalId();
+    assertThatThrownBy(() -> connector.execute(upload, cfg, secrets, bypass)).hasMessageContaining("person must approve");
+    assertThat(s3).isEmpty();
+  }
+
+  @Test
+  void binaryJsonInspectsUnicodeAndRejectsDuplicateProperties() {
+    var cfg = aws(Env.DEV, false, "acme-reports");
+    var ctx = org.mockito.Mockito.spy(TestCtx.of());
+    org.mockito.Mockito.doAnswer(invocation -> {
+      JsonNode node = invocation.getArgument(0);
+      return node.isObject() && node.has("password") ? tools.jackson.databind.node.JsonNodeFactory.instance
+          .stringNode("[masked]") : node;
+    }).when(ctx).masked(org.mockito.ArgumentMatchers.any());
+    var cases = List.of("\uFEFF{\"password\":\"fixture\"}".getBytes(StandardCharsets.UTF_8),
+        "{\"password\":\"fixture\"}".getBytes(StandardCharsets.UTF_16),
+        "{\"password\":\"fixture\"}".getBytes(StandardCharsets.UTF_32LE),
+        "{\"row\":{\"password\":\"fixture\"},\"row\":{}}".getBytes(StandardCharsets.UTF_8));
+    for (int i = 0; i < cases.size(); i++) {
+      byte[] bytes = cases.get(i);
+      String key = "object-" + i + ".bin";
+      on("HEAD", "acme-reports", key, r -> new MockResponse.Builder().code(200).setHeader("Content-Length",
+          Integer.toString(bytes.length)).setHeader("ETag", "\"test\"").build());
+      on("GET", "acme-reports", key, r -> new MockResponse.Builder().code(200).body(new Buffer().write(bytes)).build());
+      var call = call("s3_read_object", "{\"bucket\":\"acme-reports\",\"key\":\"" + key + "\",\"format\":\"base64\"}");
+      assertThatThrownBy(() -> connector.execute(call, cfg, secrets, ctx)).isInstanceOfSatisfying(ConnectorException.class,
+          failure -> assertThat(failure.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    }
   }
 
   @Test

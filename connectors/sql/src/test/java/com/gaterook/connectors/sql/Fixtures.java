@@ -107,6 +107,8 @@ final class Fixtures {
     final boolean approved;
     final JsonNode payload;
     final Path workDir;
+    private String caller;
+    private boolean bypass;
     final List<Runnable> cancels = new ArrayList<>();
     final AtomicBoolean cancelled = new AtomicBoolean();
     final List<String> tainted = new ArrayList<>();
@@ -126,8 +128,24 @@ final class Fixtures {
       return new Context("tc_ctx", env, Fixtures.limits(env), Duration.ofSeconds(10), false, null, workDir);
     }
 
+    Context asCaller(String caller) {
+      this.caller = caller;
+      return this;
+    }
+
+    @Override
+    public Optional<String> callerScope() {
+      return Optional.ofNullable(caller);
+    }
+
+    Context bypassed(JsonNode payload) {
+      var context = approved(payload);
+      context.bypass = true;
+      return context;
+    }
+
     Context approved(JsonNode payload) {
-      return new Context(callId, env, limits, Duration.between(Instant.now(), deadline), true, payload, workDir);
+      return new Context(callId, env, limits, Duration.between(Instant.now(), deadline), true, payload, workDir).asCaller(caller);
     }
 
     Context with(Limits l) {
@@ -201,7 +219,7 @@ final class Fixtures {
 
     @Override
     public Optional<String> approvalId() {
-      return approved ? Optional.of("ap_test") : Optional.empty();
+      return approved && !bypass ? Optional.of("ap_test") : Optional.empty();
     }
 
     @Override

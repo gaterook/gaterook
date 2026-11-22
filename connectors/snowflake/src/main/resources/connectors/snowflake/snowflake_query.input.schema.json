@@ -22,6 +22,10 @@
       "maximum": 1000,
       "default": 50,
       "description": "Max rows; the endpoint caps it."
+    },
+    "cursor": {
+      "type": "string",
+      "maxLength": 8192
     }
   }
 }

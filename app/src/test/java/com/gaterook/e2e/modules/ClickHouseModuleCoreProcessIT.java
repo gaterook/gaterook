@@ -74,7 +74,9 @@ class ClickHouseModuleCoreProcessIT {
   void aQueryGoesThroughTheHostsGuardedClientToTheConnectionsHostAndPort() throws Exception {
     JsonNode card = module.api.card("clickhouse");
     assertThat(card.path("kind").asString()).isEqualTo("built-in");
-    assertThat(card.path("tools").asInt()).isEqualTo(6);
+    boolean changes = module.atLeast("2.0.2");
+    module.assertCardPackage(card);
+    assertThat(card.path("tools").asInt()).isEqualTo(changes ? 8 : 6);
     assertThat(card.at("/module/installed").asBoolean()).isFalse();
     JsonNode form = module.api.get("/api/connector-types/clickhouse/form");
     assertThat(form.at("/schema/properties/host").isObject()).as(form.toString()).isTrue();
@@ -85,10 +87,24 @@ class ClickHouseModuleCoreProcessIT {
          "config":{"host":"127.0.0.1","port":8123,"database":"analytics","user":"gw_reader","options":{"tls":false}},
          "secrets":{"/password":{"source":"local","value":"%s"}}}""".formatted(PASSWORD)), 201);
     module.api.endpoint("events", "events-ch");
-    assertThat(module.api.modes("events", "events-ch")).as("six reads of one of GateRook's own types")
-        .containsEntry("clickhouse_query", "READ_ONLY").containsEntry("clickhouse_list_databases", "READ_ONLY")
-        .hasSize(6).containsOnlyKeys("clickhouse_query", "clickhouse_list_databases", "clickhouse_list_tables",
-            "clickhouse_describe_table", "clickhouse_explain", "clickhouse_running_queries");
+    var modes = module.api.modes("events", "events-ch");
+    assertThat(modes).containsEntry("clickhouse_query", "READ_ONLY")
+        .containsEntry("clickhouse_list_databases", "READ_ONLY").containsEntry("clickhouse_list_tables", "READ_ONLY")
+        .containsEntry("clickhouse_describe_table", "READ_ONLY").containsEntry("clickhouse_explain", "READ_ONLY")
+        .containsEntry("clickhouse_running_queries", "READ_ONLY").hasSize(changes ? 8 : 6);
+    if (changes) {
+      assertThat(modes).containsEntry("clickhouse_execute", "APPROVAL")
+          .containsEntry("clickhouse_cancel_query", "APPROVAL");
+    }
+
+    JsonNode history = module.api.call(20, "clickhouse_query",
+        "{\"connection\":\"events-ch\",\"sql\":\"SELECT count() FROM system.query_log\"}");
+    assertThat(history.at("/result/isError").asBoolean()).as(history.toString()).isTrue();
+    assertThat(history.at("/result/content/0/text").asString()).contains("history");
+    if (!changes) {
+      JsonNode processes = module.api.call(21, "clickhouse_running_queries", "{\"connection\":\"events-ch\"}");
+      assertThat(processes.at("/result/isError").asBoolean()).as(processes.toString()).isTrue();
+    }
 
     String query = "{\"connection\":\"events-ch\",\"sql\":\"SELECT event, count() AS n FROM events GROUP BY event\"}";
     JsonNode refused = module.api.call(2, "clickhouse_query", query);

@@ -52,14 +52,16 @@ class MongoConnectorTest {
   @Test
   void publishesReadToolsAndApprovalByDefaultChangeTools() {
     List<ToolDefinition> tools = connector.manifest().tools();
-    List<String> reads = List.of("mongo_find", "mongo_aggregate", "mongo_count", "mongo_explain");
+    List<String> reads = List.of("mongo_find", "mongo_aggregate", "mongo_count", "mongo_explain",
+        "mongo_collection_stats", "mongo_database_stats");
     // Inserting loses nothing; the others remove or overwrite data, an index too: a TTL index makes MongoDB delete
     // documents by itself.
-    List<String> constructive = List.of("mongo_insert");
+    List<String> constructive = List.of("mongo_insert", "mongo_create_collection");
 
     assertThat(tools).extracting(ToolDefinition::name).containsExactly("mongo_find", "mongo_aggregate",
         "mongo_count", "mongo_explain", "mongo_insert", "mongo_update", "mongo_update_many", "mongo_delete",
-        "mongo_delete_many", "mongo_create_index", "mongo_drop_index", "mongo_drop_collection");
+        "mongo_delete_many", "mongo_create_index", "mongo_drop_index", "mongo_collection_stats", "mongo_database_stats",
+        "mongo_create_collection", "mongo_rename_collection", "mongo_drop_collection");
     for (ToolDefinition t : tools) {
       assertThat(t.name()).matches("^mongo_[a-z0-9_]{1,58}$");
       assertThat(t.title()).as(t.name()).isNotBlank().isNotEqualTo(t.name());
@@ -67,8 +69,10 @@ class MongoConnectorTest {
       assertThat(t.inputSchema().path("type").asString()).isEqualTo("object");
       assertThat(t.inputSchema().path("additionalProperties").asBoolean(true)).as(t.name()).isFalse();
       assertThat(t.inputSchema().at("/properties/connection").toString()).isEqualTo("{\"type\":\"string\"}");
-      assertThat(t.inputSchema().path("required").toString()).as(t.name()).contains("\"connection\"",
-          "\"collection\"");
+      assertThat(t.inputSchema().path("required").toString()).as(t.name()).contains("\"connection\"");
+      if (!t.name().equals("mongo_database_stats")) {
+        assertThat(t.inputSchema().path("required").toString()).contains("\"collection\"");
+      }
       assertThat(t.risk().privateData()).isTrue();
       assertThat(t.risk().untrustedContent()).isTrue();
       assertThat(t.defaultMode()).as(t.name()).isNotIn(Mode.OFF, Mode.BYPASS);
@@ -217,7 +221,7 @@ class MongoConnectorTest {
     ConnectionConfig ok = Fixtures.uri(Env.DEV, "mongodb://h/orders");
     ConnectionConfig userInUri = Fixtures.uri(Env.DEV, "mongodb://gw:hunter2@h/orders");
 
-    Classification unknown = connector.classify(Fixtures.call("mongo_rename_collection",
+    Classification unknown = connector.classify(Fixtures.call("mongo_unknown_command",
         "{\"collection\":\"orders\"}"), ok, Fixtures.policy(Env.DEV));
     Classification bad = connector.classify(Fixtures.call("mongo_find", "{\"collection\":\"orders\"}"), userInUri,
         Fixtures.policy(Env.DEV));

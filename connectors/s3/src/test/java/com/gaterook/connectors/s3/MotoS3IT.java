@@ -121,6 +121,21 @@ class MotoS3IT {
   }
 
   @Test
+  void transfersOneBoundedBinaryObjectAndPreservesTheSensitiveKeyGuard() throws Exception {
+    String data = "AAr/gDQ=";
+    approved(custom, "s3_put_object", JSON.writeValueAsString(Map.of("bucket", BUCKET, "key", "samples/image.bin",
+        "base64", data, "overwrite", false)));
+    String read = JSON.writeValueAsString(Map.of("bucket", BUCKET, "key", "samples/image.bin", "format", "base64"));
+    assertThat(run(custom, "s3_read_object", read).structuredContent().path("base64").asString()).isEqualTo(data);
+    assertThatThrownBy(() -> run(custom, "s3_read_object", read.replace("image.bin", "private.pem")))
+        .isInstanceOf(ConnectorException.class);
+    assertThatThrownBy(() -> run(custom, "s3_read_object", read.replace("}", ",\"maxBytes\":2}")))
+        .hasMessageContaining("complete object");
+    assertThatThrownBy(() -> run(custom, "s3_read_object", read.replace("}", ",\"offset\":1}")))
+        .hasMessageContaining("complete object");
+  }
+
+  @Test
   void everyToolOnAnS3CompatibleEndpoint() throws Exception {
     assertThat(run(custom, "s3_list_buckets", "{}").structuredContent().path("buckets").toString())
         .contains(BUCKET, ARCHIVE);

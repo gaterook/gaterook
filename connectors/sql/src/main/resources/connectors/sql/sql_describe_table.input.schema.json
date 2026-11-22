@@ -20,6 +20,11 @@
       "minLength": 1,
       "maxLength": 300,
       "description": "orders, billing.invoices or \"Mixed\".\"Case\". Without a schema: the connection's default schema."
+    },
+    "indexHealth": {
+      "type": "boolean",
+      "default": false,
+      "description": "Include structural index diagnostics and available table-scoped usage, dead tuple estimates or optimizer suggestions."
     }
   }
 }

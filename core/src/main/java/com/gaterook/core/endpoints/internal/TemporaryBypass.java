@@ -30,7 +30,7 @@ public final class TemporaryBypass {
 
   public static Instant activeUntil(EndpointToolEntity row, EndpointEntity endpoint, ConnectionConfig connection,
       ToolPairs.Offered offered, boolean readOnly, Instant now) {
-    if (row == null || row.getTemporaryBypass() == null || readOnly || endpoint.getEnv() == Env.PROD
+    if (row == null || row.getTemporaryBypass() == null || ToolPairs.requiresLocalApproval(offered.definition()) || readOnly || endpoint.getEnv() == Env.PROD
         || connection.env() == Env.PROD || row.getMode() == Mode.OFF || row.getMode() == Mode.BYPASS) {
       return null;
     }

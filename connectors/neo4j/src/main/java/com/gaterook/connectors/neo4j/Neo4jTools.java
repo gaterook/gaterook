@@ -14,6 +14,7 @@ final class Neo4jTools {
   static final String SCHEMA = "neo4j_schema";
   static final String QUERY = "neo4j_query";
   static final String EXPLAIN = "neo4j_explain";
+  static final String ROUTINES = "neo4j_list_routines";
   static final String EXECUTE = "neo4j_execute";
 
   private Neo4jTools() {}
@@ -32,6 +33,9 @@ final class Neo4jTools {
             + "notifications and totals. profile runs a read that neo4j_query would run, with PROFILE in a READ "
             + "transaction, and adds rows, db hits and page cache hits per operator; its rows are discarded.",
             ResultShape.JSON, true),
+        read(schemas, ROUTINES, "List executable procedures or functions",
+            "List procedure names and modes, or function names and categories, visible to the current database user.",
+            ResultShape.TABLE, false),
         // No outputSchema: the answer may be an approval handle (report 01).
         ToolDefinition.builder(EXECUTE)
             .title("Change the graph (needs approval)")

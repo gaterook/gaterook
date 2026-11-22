@@ -1,5 +1,6 @@
 package com.gaterook.connectors.athena;
 
+import com.gaterook.connectors.support.TrinoRuntimeHistory;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -37,7 +38,7 @@ final class AthenaSql {
   enum Kind { READ, CHANGE, FORBIDDEN, UNREADABLE }
 
   /** What a name in a statement stands for: which of its parts are the catalog and the database. */
-  enum Role { CATALOG, DATABASE, TABLE, COLUMN, FUNCTION }
+  enum Role { CATALOG, DATABASE, TABLE, COLUMN, FUNCTION, HISTORY_CANDIDATE }
 
   /** A name as written: its parts, quoted ones without their quotes. */
   record Name(List<String> parts) {
@@ -56,7 +57,7 @@ final class AthenaSql {
       int qualified = switch (role) {
         case CATALOG -> 1;
         case DATABASE -> 2;
-        case TABLE, FUNCTION -> 3;
+        case TABLE, FUNCTION, HISTORY_CANDIDATE -> 3;
         case COLUMN -> 4;
       };
       return parts.size() >= qualified ? parts.getFirst().toLowerCase(Locale.ROOT) : null;
@@ -70,7 +71,7 @@ final class AthenaSql {
       int fromEnd = switch (role) {
         case CATALOG -> 0;
         case DATABASE -> 1;
-        case TABLE, FUNCTION -> 2;
+        case TABLE, FUNCTION, HISTORY_CANDIDATE -> 2;
         case COLUMN -> 3;
       };
       int index = parts.size() - fromEnd;
@@ -1046,6 +1047,11 @@ final class AthenaSql {
       }
       Name fn = name(t, k);
       int after = k + tokens(fn);
+      if (TrinoRuntimeHistory.restricted(fn.parts(), null, null) && (fn.parts().size() > 1
+          || k > 0 && (t.get(k - 1).is("FROM") || t.get(k - 1).is("JOIN") || t.get(k - 1).is("USING")
+              || t.get(k - 1).is("TABLE") || t.get(k - 1).punct(',')))) {
+        refs.add(new Ref(fn, Role.HISTORY_CANDIDATE));
+      }
       if (after >= t.size() || !t.get(after).punct('(')) {
         continue;
       }

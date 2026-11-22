@@ -30,3 +30,5 @@ The differences GateRook accounts for: CockroachDB names itself in a session par
 The `cockroach` profile of the [Docker test services](../test-services/README.md#cockroachdb) runs one CockroachDB node with TLS for the connector's integration test. JVM checks do not establish native-image or installer compatibility, nor behaviour against multi-node clusters or CockroachDB Cloud.
 
 Cockroach Labs documents [PostgreSQL compatibility](https://www.cockroachlabs.com/docs/stable/postgresql-compatibility), [authentication](https://www.cockroachlabs.com/docs/stable/authentication), [`EXPLAIN`](https://www.cockroachlabs.com/docs/stable/explain) and [privileges](https://www.cockroachlabs.com/docs/stable/security-reference/authorization).
+
+See [SQL diagnostics and transactional batches](sql-diagnostics.md) for index health and the transaction requirements.

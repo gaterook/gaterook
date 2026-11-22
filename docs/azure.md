@@ -160,3 +160,17 @@ A query may read only the connection's sources. GateRook refuses `workspace()`, 
 ## Limits
 
 `azure_monitor` caps the time range at the Cloud policy's **Longest time range** (and at what Azure keeps: 30 days of alerts, 90 days of Activity Log), the metric data points at **Data points per call** (a coarser interval is chosen when needed), and items at **Items per call**. GateRook spends only a share of Resource Manager, Resource Graph, Azure Monitor and Log Analytics request limits, which people and other tools share.
+
+### Send messages, change table entities and manage App Configuration
+
+Each tool takes the exact ARM resource ID in a subscription covered by the connection. GateRook verifies the service, resource, region and standard data endpoint with Resource Manager before sending data. A person approves each change and its exact request. Storage, Service Bus and App Configuration use separate Entra ID audiences.
+
+| Tool | Target and operation |
+| --- | --- |
+| `azure_queue_send` | A Storage queue. Sends UTF-8 text as one XML-escaped message. The approval shows the encoded body. |
+| `azure_servicebus_send` | A Service Bus queue or topic. Sends one UTF-8 message. |
+| `azure_table_change` | A Storage table and exact partition and row keys. Create an entity or replace or delete it using the quoted `odata.etag` returned by `azure_storage_read` with `query_entities`. |
+| `azure_appconfig_read` | A configuration store, key and optional label. Reads a plain setting or a feature flag and its ETag. Masks recognized secrets and Key Vault references. |
+| `azure_appconfig_change` | A configuration store, key and optional label. Create an absent setting or flag, or replace or delete one matching its ETag. Feature flag keys use `.appconfig.featureflag/<id>`. |
+
+The identity needs Resource Manager read access to the named resources plus the corresponding data role, such as Storage Queue Data Message Sender, Storage Table Data Contributor, Azure Service Bus Data Sender, or App Configuration Data Reader or Data Owner. [App Configuration access with Microsoft Entra ID](https://learn.microsoft.com/en-us/azure/azure-app-configuration/concept-enable-rbac)

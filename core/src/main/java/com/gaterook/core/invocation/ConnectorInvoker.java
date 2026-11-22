@@ -4,6 +4,7 @@ import com.gaterook.connector.api.ActionPreview;
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.Connector;
 import com.gaterook.connector.api.ConnectorException;
+import com.gaterook.connector.api.ConnectorManifest;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.Limits;
 import com.gaterook.connector.api.PreparedAction;
@@ -16,6 +17,7 @@ import com.gaterook.core.connectors.CallContexts;
 import com.gaterook.core.connectors.CallListener;
 import com.gaterook.core.connectors.ConnectorRegistry;
 import com.gaterook.core.invocation.internal.ApprovedContext;
+import com.gaterook.core.platform.ConnectorCaller;
 import com.gaterook.core.platform.MaskPolicy;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.Taint;
@@ -63,7 +65,12 @@ public class ConnectorInvoker {
 
   /** One call. */
   public record Request(String callId, ConnectionConfig cfg, ToolCall call, Limits limits, MaskPolicy mask,
-      String traceId, String traceparent, ExecutionAllowed executionAllowed) {
+      String traceId, String traceparent, ExecutionAllowed executionAllowed, ConnectorCaller caller) {
+
+    public Request(String callId, ConnectionConfig cfg, ToolCall call, Limits limits, MaskPolicy mask,
+        String traceId, String traceparent, ExecutionAllowed executionAllowed) {
+      this(callId, cfg, call, limits, mask, traceId, traceparent, executionAllowed, null);
+    }
 
     public Request(String callId, ConnectionConfig cfg, ToolCall call, Limits limits, MaskPolicy mask,
         String traceId, String traceparent) {
@@ -100,6 +107,13 @@ public class ConnectorInvoker {
     public boolean truncated() {
       return result.truncated();
     }
+  }
+
+  private static boolean queryControl(Request r, Connector connector) {
+    return r.call() != null && r.call().template() == null
+        && ("sql_activity".equals(r.call().tool()) || "sql_cancel_query".equals(r.call().tool()))
+        && ("postgres".equals(r.cfg().type()) || "mysql".equals(r.cfg().type()))
+        && connector.manifest().kind() == ConnectorManifest.Kind.BUILT_IN;
   }
 
   /** {@code prepare}'s answer, with what only the approver sees masked. */
@@ -192,8 +206,8 @@ public class ConnectorInvoker {
     Taint taint = new Taint();
     CallContext ctx = context(r, taint, PREPARE_TIMEOUT);
     try (var resolver = secrets.resolver(r.cfg(), taint)) {
-      PreparedAction action = guard.run(r.cfg().id(), r.cfg().name(), connector.maxConcurrency(), PREPARE_TIMEOUT,
-          ctx, () -> {
+      PreparedAction action = guard.run(r.cfg().id(), r.cfg().name(), connector.maxConcurrency(), PREPARE_TIMEOUT, null,
+          queryControl(r, connector), ctx, () -> {
             checkExecutionAllowed(r);
             return connector.prepare(r.call(), forCall(r, resolver), resolver, ctx);
           });
@@ -250,7 +264,8 @@ public class ConnectorInvoker {
       // agent sends calls in parallel, so a call waits its turn instead of being refused at once.
       Duration queue = com.gaterook.core.connectors.PeerEndpoints.is(r.cfg().type()) ? ToolGuard.queueWait(timeout)
           : null;
-      ToolResult raw = guard.run(r.cfg().id(), r.cfg().name(), connector.maxConcurrency(), timeout, queue, call,
+      ToolResult raw = guard.run(r.cfg().id(), r.cfg().name(), connector.maxConcurrency(), timeout, queue,
+          kind == Kind.EXECUTE && queryControl(r, connector), call,
           () -> {
         // Check after waiting for connector capacity, immediately before any resource operation.
         checkExecutionAllowed(r);
@@ -354,7 +369,11 @@ public class ConnectorInvoker {
   }
 
   private CallContext context(Request r, Taint taint, Duration timeout, CallListener listener) {
-    return contexts.builder(r.callId(), r.cfg(), r.limits()).trace(r.traceId(), r.traceparent()).timeout(timeout)
+    CallContext.Builder builder = contexts.builder(r.callId(), r.cfg(), r.limits());
+    if (r.caller() != null) {
+      builder.callerScope(contexts.callerScope(r.caller(), r.cfg()));
+    }
+    return builder.trace(r.traceId(), r.traceparent()).timeout(timeout)
         .taint(taint).mask(r.mask()).listener(listener).build();
   }
 

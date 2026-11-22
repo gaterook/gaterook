@@ -9,6 +9,13 @@
     "truncated"
   ],
   "properties": {
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["kind", "passed"],
+        "properties": {"kind": {"enum": ["status", "maxElapsedMs", "header", "json"]}, "passed": {"type": "boolean"}}
+      }
+    },
     "status": {
       "type": "integer"
     },

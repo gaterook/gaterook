@@ -11,6 +11,7 @@ import com.gaterook.connector.api.EndpointView;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.HealthResult;
 import com.gaterook.connector.api.PolicyView;
+import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.Suggestions;
 import com.gaterook.connector.api.TestResult;
@@ -56,7 +57,7 @@ public final class AzureConnector implements Connector {
   /** The connector's own tools; the shared log tools come from {@link AzureLogs}. */
   static final List<String> TOOLS = List.of("azure_describe", CallRequest.READ, CallRequest.CHANGE, "azure_monitor",
       StorageRequest.READ, StorageRequest.CHANGE, ServiceBusRequest.READ, ServiceBusRequest.CHANGE,
-      KeyVaultRequest.TOOL);
+      KeyVaultRequest.TOOL, DataRequest.QUEUE, DataRequest.TABLE, DataRequest.BUS, DataRequest.CONFIG_READ, DataRequest.CONFIG_CHANGE);
 
   private final ConnectorManifest manifest;
   private final CloudCredentials cloud;
@@ -94,7 +95,7 @@ public final class AzureConnector implements Connector {
         .tools(tools)
         .access(new RequiredAccess(List.of("management.azure.com", "login.microsoftonline.com",
             "api.loganalytics.io", "*.blob.core.windows.net", "*.queue.core.windows.net", "*.table.core.windows.net",
-            "*.file.core.windows.net", "*.servicebus.windows.net", "*.vault.azure.net"), List.of("az"),
+            "*.file.core.windows.net", "*.servicebus.windows.net", "*.vault.azure.net", "*.azconfig.io", "*.azconfig.azure.us", "*.azconfig.azure.cn"), List.of("az"),
             List.of("~/.azure")))
         .build();
   }
@@ -153,6 +154,14 @@ public final class AzureConnector implements Connector {
     } catch (Refusal e) {
       return Classification.deny(policy.rule(e.rule), e.getMessage(), e.hint);
     }
+    if (r instanceof DataRequest data) {
+      if (policy.limits() != null && data.args().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > policy.limits().maxRequestBytes()) {
+        return Classification.deny(policy.rule("request_too_large"), "The Azure request exceeds the endpoint's byte limit.", null);
+      }
+      decisions.remember(call.callId(), call.tool(), cfg.id(), cfg.version(), p);
+      return data.read() ? Classification.read() : Classification.mutation("Send the approved request to one Azure resource.",
+          JsonNodeFactory.instance.objectNode().put("azure.resource", data.resource()));
+    }
     if (r instanceof StorageRequest st) {
       long max = policy.limits() == null ? Long.MAX_VALUE : policy.limits().maxRequestBytes();
       if (max > 0 && st.bodyBytes() > max) {
@@ -209,12 +218,33 @@ public final class AzureConnector implements Connector {
         case StorageRequest st -> Actions.storage(st, s, cfg);
         case ServiceBusRequest sb -> Actions.serviceBus(sb, s, cfg);
         case KeyVaultRequest kv -> Actions.keyVault(kv, s, cfg);
+        case DataRequest data -> data.preview(cfg, null);
         default -> throw new IllegalStateException();
       };
     } catch (Settings.InvalidSettingsException | Refusal e) {
       // classify() denies such a call before any request exists; this preview only ever shows what was asked.
       return ActionPreview.of(ActionPreview.Kind.JSON, "json", call.arguments().toString(), cfg.name(),
           call.tool() + " on " + cfg.name());
+    }
+  }
+
+  @Override
+  public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
+    if (!DataRequest.TOOLS.contains(call.tool())) {
+      return PreparedAction.approval(describeAction(call, cfg), null);
+    }
+    AzurePolicy p = decisions.peek(call.callId(), call.tool(), cfg.id(), cfg.version());
+    if (p == null) {
+      return PreparedAction.reject("The Azure policy decision expired. Submit the request again.");
+    }
+    try {
+      Settings s = Settings.parse(cfg);
+      DataRequest data = DataRequest.of(call.tool(), call.arguments(), s, p);
+      ObjectNode target = DataTransfer.resolve(data, call(cfg, s, p, secrets, ctx, true));
+      return PreparedAction.approval(data.preview(cfg, target), null);
+    } catch (Settings.InvalidSettingsException | Refusal e) {
+      return PreparedAction.reject(e.getMessage());
     }
   }
 
@@ -322,6 +352,17 @@ public final class AzureConnector implements Connector {
         yield new ServiceBus(c).run(sb);
       }
       case KeyVaultRequest kv -> new KeyVault(c).run(kv);
+      case DataRequest data -> {
+        if (!data.read() && (ctx.approvalId().isEmpty() || approved.isEmpty()
+            || !cfg.id().equals(approved.get().path("connectionId").asString(""))
+            || cfg.version() != approved.get().path("version").asLong(-1))) {
+          throw ConnectorException.denied("A current human approval for this Azure connection and request is required.");
+        }
+        if (data.args().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > ctx.limits().maxRequestBytes()) {
+          throw ConnectorException.denied("The approved Azure payload exceeds the current endpoint limit.");
+        }
+        yield DataTransfer.run(data, c, approved.orElse(null));
+      }
       default -> throw new IllegalStateException();
     };
   }
@@ -414,6 +455,8 @@ public final class AzureConnector implements Connector {
       case StorageRequest.READ, StorageRequest.CHANGE -> StorageRequest.of(tool, args, s, p);
       case ServiceBusRequest.READ, ServiceBusRequest.CHANGE -> ServiceBusRequest.of(tool, args, s, p);
       case KeyVaultRequest.TOOL -> KeyVaultRequest.of(args, s, p);
+      case DataRequest.QUEUE, DataRequest.TABLE, DataRequest.BUS, DataRequest.CONFIG_READ, DataRequest.CONFIG_CHANGE ->
+          DataRequest.of(tool, args, s, p);
       default -> throw new Refusal("bad_input", "The Azure connector has no tool " + tool + ".", null);
     };
   }

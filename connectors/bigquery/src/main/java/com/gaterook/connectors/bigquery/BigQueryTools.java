@@ -12,6 +12,8 @@ import java.util.List;
 final class BigQueryTools {
 
   static final String LIST_DATASETS = "bigquery_list_datasets";
+  static final String LIST_ROUTINES = "bigquery_list_routines";
+  static final String LIST_MODELS = "bigquery_list_models";
   static final String LIST_TABLES = "bigquery_list_tables";
   static final String DESCRIBE_TABLE = "bigquery_describe_table";
   static final String PREVIEW_ROWS = "bigquery_preview_rows";
@@ -50,7 +52,11 @@ final class BigQueryTools {
             .nature(Nature.MUTATION)
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
             .resultShape(ResultShape.JSON)
-            .build());
+            .build(),
+        read(schemas, LIST_ROUTINES, "List BigQuery routines", "Names, types and languages of routines in one allowed "
+            + "dataset. No routine bodies are returned.", ResultShape.JSON, true),
+        read(schemas, LIST_MODELS, "List BigQuery models", "Names and types of models in one allowed dataset.",
+            ResultShape.JSON, true));
   }
 
   /** @param output whether the tool publishes {@code <name>.output.schema.json} */

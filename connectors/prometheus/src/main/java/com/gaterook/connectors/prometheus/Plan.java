@@ -33,7 +33,10 @@ final class Plan {
     TARGETS("api/v1/targets"),
     RULES("api/v1/rules"),
     ALERTS("api/v1/alerts"),
-    BUILD_INFO("api/v1/status/buildinfo");
+    BUILD_INFO("api/v1/status/buildinfo"),
+    RUNTIME_INFO("api/v1/status/runtimeinfo"),
+    TSDB("api/v1/status/tsdb"),
+    EXEMPLARS("api/v1/query_exemplars");
 
     final String path;
 
@@ -162,8 +165,44 @@ final class Plan {
       case PrometheusTools.TARGETS -> targets(args);
       case PrometheusTools.RULES -> rules(args);
       case PrometheusTools.ALERTS -> alerts(args);
+      case PrometheusTools.TSDB -> tsdb(args, s);
+      case PrometheusTools.STATUS -> serverStatus(args);
+      case PrometheusTools.EXEMPLARS -> exemplars(args, s, at);
       default -> throw new Refusal("unknown-tool", "Prometheus has no tool " + tool + ".", null);
     };
+  }
+
+  private static Plan serverStatus(JsonNode args) throws Refusal {
+    String section = choice(args, "section", "build", List.of("build", "runtime"));
+    Builder b = new Builder(PrometheusTools.STATUS, section.equals("build") ? Endpoint.BUILD_INFO : Endpoint.RUNTIME_INFO, args);
+    b.rows = 100;
+    return new Plan(b);
+  }
+
+  private static Plan tsdb(JsonNode args, PrometheusSettings s) throws Refusal {
+    if (s.tenant() != null) {
+      throw new Refusal("tenant-scope", "TSDB status describes the whole server and cannot be isolated to a tenant.", null);
+    }
+    Builder b = new Builder(PrometheusTools.TSDB, Endpoint.TSDB, args);
+    b.rows = rows(args, 10, 100);
+    b.param("limit", Integer.toString(b.rows + 1));
+    return new Plan(b);
+  }
+
+  private static Plan exemplars(JsonNode args, PrometheusSettings s, Instant now) throws Refusal {
+    Builder b = new Builder(PrometheusTools.EXEMPLARS, Endpoint.EXEMPLARS, args);
+    b.query = promql(args);
+    window(b, args, now);
+    b.rows = rows(args, 100, Math.min(s.maxSeries(), 1000));
+    b.param("query", b.query).param("start", iso(b.start)).param("end", iso(b.end));
+    b.arguments.put("start", iso(b.start)).put("end", iso(b.end));
+    return new Plan(b);
+  }
+
+  void checkRange(Duration maxRange) throws Refusal {
+    if (endpoint == Endpoint.EXEMPLARS && maxRange != null && Duration.between(start, end).compareTo(maxRange) > 0) {
+      throw new Refusal("range", "The exemplar window exceeds the current policy's range.", "Shorten start and end.");
+    }
   }
 
   private static Plan query(JsonNode args, PrometheusSettings s, Instant now) throws Refusal {

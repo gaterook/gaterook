@@ -59,7 +59,7 @@ class KubernetesConnectorTest {
 
     assertThat(tools).extracting(ToolDefinition::name).containsExactly("k8s_get", "k8s_logs", "k8s_top",
         "k8s_rollout_history", "k8s_rollout_restart", "k8s_rollout_undo", "k8s_scale", "k8s_apply", "k8s_delete",
-        "k8s_exec");
+        "k8s_exec", "k8s_api_resources", "k8s_patch", "k8s_job_from_cronjob");
     assertTool(tools.get(0), "k8s_get", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
     assertTool(tools.get(1), "k8s_logs", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, false);
     assertTool(tools.get(2), "k8s_top", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
@@ -70,6 +70,7 @@ class KubernetesConnectorTest {
     assertTool(tools.get(7), "k8s_apply", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
     assertTool(tools.get(8), "k8s_delete", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
     assertTool(tools.get(9), "k8s_exec", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(10), "k8s_api_resources", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
     assertThat(tools.get(0).outputSchema().at("/properties/cursor/type").toString()).contains("null");
     assertThat(tools.get(2).outputSchema().at("/properties/rows/items/required").toString())
         .isEqualTo("[\"name\",\"cpuMillicores\",\"memoryBytes\"]");
@@ -110,14 +111,15 @@ class KubernetesConnectorTest {
   void theVerbsOfThePolicyNameEveryTool() {
     tools.jackson.databind.JsonNode verbs = connector.manifest().policySchema().at("/properties/verbs");
     List<String> all = List.of("get", "list", "describe", "logs", "top", "rollout-restart", "rollout-undo", "scale",
-        "apply", "delete", "exec");
+        "apply", "delete", "exec", "patch", "create-job");
 
     assertThat(verbs.at("/items/enum").valueStream().map(v -> v.asString()).toList()).isEqualTo(all);
     assertThat(verbs.path("default").valueStream().map(v -> v.asString()).toList()).isEqualTo(all);
     assertThat(verbs.path("x-stricter").asString()).isEqualTo("intersect");
     assertThat(verbs.path("x-empty").asString()).isEqualTo("all");
     assertThat(List.of(K8sPolicy.GET, K8sPolicy.LIST, K8sPolicy.DESCRIBE, K8sPolicy.LOGS, K8sPolicy.TOP,
-        K8sPolicy.RESTART, K8sPolicy.UNDO, K8sPolicy.SCALE, K8sPolicy.APPLY, K8sPolicy.DELETE, K8sPolicy.EXEC))
+        K8sPolicy.RESTART, K8sPolicy.UNDO, K8sPolicy.SCALE, K8sPolicy.APPLY, K8sPolicy.DELETE, K8sPolicy.EXEC,
+        K8sPolicy.PATCH, K8sPolicy.CREATE_JOB))
         .isEqualTo(all);
   }
 

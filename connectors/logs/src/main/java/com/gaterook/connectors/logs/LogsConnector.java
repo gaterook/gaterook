@@ -119,11 +119,16 @@ public final class LogsConnector implements Connector {
   public List<ToolDefinition> previewTools(ConnectionConfig cfg) {
     return LogsTools.forBackend(manifest.tools(), cfg.config().path("backend").asString(""), true).stream()
         .filter(tool -> supportsTool(tool.name(), cfg))
-        .filter(tool -> !Discovery.isTool(tool.name()) || TYPE.equals(cfg.type())).toList();
+        .filter(tool -> TYPE.equals(cfg.type())
+            || !(Discovery.isTool(tool.name()) || tool.name().equals(LogsRequest.Tool.CONTEXT.id))).toList();
   }
 
   @Override
   public boolean supportsTool(String tool, ConnectionConfig cfg) {
+    if (LogsRequest.Tool.PATTERNS.id.equals(tool)) {
+      return cfg.config() != null && List.of("loki", "cloudwatch", "opensearch")
+          .contains(cfg.config().path("backend").asString(""));
+    }
     if (!OpenSearchRequest.isTool(tool)) {
       return true;
     }
@@ -289,6 +294,9 @@ public final class LogsConnector implements Connector {
     LogsRequest r;
     try {
       Optional<JsonNode> approved = ctx.approved() ? ctx.approvedPayload() : Optional.empty();
+      if (ctx.approved() && (approved.isEmpty() || !call.tool().equals(approved.get().path("tool").asString("")))) {
+        throw ConnectorException.denied("The authorized log operation does not match the requested tool.");
+      }
       r = approved.isPresent()
           ? LogsRequest.ofPayload(approved.get(), s, cfg.env(), ctx.limits(), limits, ctx.clock().instant())
           : LogsRequest.of(call, s, cfg.env(), ctx.limits(), limits, ctx.clock().instant());
@@ -296,8 +304,12 @@ public final class LogsConnector implements Connector {
       throw ConnectorException.badInput(e.getMessage() + (e.hint == null ? "" : " " + e.hint));
     }
     Backend backend = backend(s, cfg, secrets, ctx, route(cfg, secrets, ctx));
-    return r.tool() == LogsRequest.Tool.SEARCH ? Search.run(backend, r, s, cfg, ctx) : Tail.run(backend, r, s, cfg,
-        ctx);
+    return switch (r.tool()) {
+      case SEARCH -> Search.run(backend, r, s, cfg, ctx);
+      case TAIL -> Tail.run(backend, r, s, cfg, ctx);
+      case CONTEXT -> LogContext.run(backend, r, s, ctx);
+      case PATTERNS -> LogPatterns.run(backend, r, s, ctx);
+    };
   }
 
   /**

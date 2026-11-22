@@ -33,6 +33,8 @@ final class K8sPolicy {
   static final String UNDO = "rollout-undo";
   static final String SCALE = "scale";
   static final String APPLY = "apply";
+  static final String PATCH = "patch";
+  static final String CREATE_JOB = "create-job";
   static final String DELETE = "delete";
   /** {@code k8s_exec}: a command in a running container, which can read what is mounted there (RBAC: pods/exec). */
   static final String EXEC = "exec";

@@ -422,6 +422,13 @@ final class QdrantBackend extends VectorBackend {
         return new ServiceHttp.Request("DELETE", endpoint(cfg).uri(collectionPath(change.target())), null, null,
             "Qdrant's deletion of collection " + change.target(), true);
       }
+      case Change.METADATA -> {
+        JsonNode record = change.records().get(0);
+        ObjectNode body = F.objectNode();
+        body.putArray("points").add(record.get("id"));
+        body.set("payload", record.get("metadata"));
+        return post(cfg, points(change.target()) + "/payload", body, "Update Qdrant point metadata", true, "wait", "true");
+      }
       case Change.DELETE_WHERE -> {
         ObjectNode body = F.objectNode();
         body.set("filter", filter(filterOf(change)));
@@ -453,6 +460,11 @@ final class QdrantBackend extends VectorBackend {
   }
 
   @Override
+  boolean updatesMetadata() {
+    return true;
+  }
+
+  @Override
   ObjectNode changed(Change change, ServiceHttp.Response r) throws ConnectorException {
     JsonNode body = ServiceHttp.json(r, "Qdrant's answer");
     if (change.ofTarget()) {
@@ -470,6 +482,8 @@ final class QdrantBackend extends VectorBackend {
     ObjectNode out = F.objectNode();
     if (Change.DELETE_WHERE.equals(change.op())) {
       out.put("note", "Qdrant deleted the points that matched without saying how many.");
+    } else if (Change.METADATA.equals(change.op())) {
+      out.put("accepted", true);
     } else {
       out.put("delete".equals(change.op()) ? "deleted" : "upserted", change.count());
     }

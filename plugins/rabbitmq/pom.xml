@@ -5,7 +5,7 @@
   for a person's approval. connector-api and Jackson are provided by the host (parent-first); HTTP goes through the
   host's guarded ExecContext.egress(). No other library.
 
-  The JAR is the catalog's package gw-rabbitmq-0.3.0.jar (manifest src/main/resources/mcp-gateway-plugin.json); the
+  The JAR is the catalog's package gw-rabbitmq-0.4.0.jar (manifest src/main/resources/mcp-gateway-plugin.json); the
   fixed outputTimestamp makes the build reproducible, so the SHA-256 the catalog pins can be checked by a rebuild.
   Built by step K6.
 -->
@@ -71,6 +71,6 @@
   </dependencies>
 
   <build>
-    <finalName>gw-rabbitmq-0.3.0</finalName>
+    <finalName>gw-rabbitmq-0.4.0</finalName>
   </build>
 </project>

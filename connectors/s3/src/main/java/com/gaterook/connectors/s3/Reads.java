@@ -646,11 +646,11 @@ final class Reads {
     }
     if (!notEncoded(h)) {
       throw ConnectorException.badInput(where + " is stored with Content-Encoding " + h.contentEncoding() + " ("
-          + h.describe() + "): s3_read_object reads plain text only.");
+          + h.describe() + "): a stored object with content encoding cannot be inspected.");
     }
+    if (binaryFormat(args)) return binaryObject(c, bucket, key, version, policy, h, offset, maxBytes);
     if (!Names.text(h.contentType(), key)) {
-      throw ConnectorException.badInput(where + " is " + h.describe() + ": not text, and s3_read_object reads text "
-          + "only. s3_head_object shows its metadata.");
+      throw ConnectorException.badInput(where + " is " + h.describe() + ". Use format base64 to read a complete bounded binary object.");
     }
     String charset = Names.charset(h.contentType());
     Charset decoding = StandardCharsets.UTF_8;
@@ -730,6 +730,80 @@ final class Reads {
         + ")" : "") + "\n";
     return ToolResult.json(out, header + sanitized);
   }
+
+  static boolean binaryFormat(JsonNode args) throws Refusal {
+    String format = Args.text(args, "format");
+    if (format == null || "text".equals(format)) return false;
+    if ("base64".equals(format)) return true;
+    throw Refusal.badArgument("format must be text or base64");
+  }
+
+  /** A binary result is one complete, conditionally fetched object, so a byte range cannot split a masked value. */
+  private ToolResult binaryObject(S3Api.Call c, String bucket, String key, String version, String policy, Head head,
+      long offset, long maxBytes) throws ConnectorException {
+    long max = Math.min(maxBytes, Math.max(0, (budget(c.ctx()) - 4096L) * 3 / 4));
+    if (offset != 0 || head.size() < 0 || head.size() > max) {
+      throw ConnectorException.badInput("Binary reads require one complete object within maxBytes and the response limit.");
+    }
+    if (version == null && (head.etag() == null || head.etag().isBlank())) {
+      throw ConnectorException.denied("A version or ETag is required to read binary content.");
+    }
+    S3Request r = S3Request.of("GetObject", "GET", bucket, key);
+    if (version != null) r = r.param("versionId", version);
+    if (head.etag() != null) r = r.header("if-match", head.etag());
+    var answer = api.send(c, r, policy, Math.max(1, head.size()));
+    if (answer.status() != 200) throw S3Api.error(answer, r, c, false);
+    if (answer.truncated() || answer.body().length != head.size()) {
+      throw ConnectorException.denied("The complete stored bytes could not be verified.");
+    }
+    String encoded = java.util.Base64.getEncoder().encodeToString(answer.body());
+    // Check the decoded view too: encoding a credential, personal data or a masked field must not release it.
+    Charset charset = inspectionCharset(answer.body());
+    String decoded = new String(answer.body(), charset);
+    JsonNode decodedView = F.stringNode(decoded);
+    JsonNode encodedView = F.stringNode(encoded);
+    JsonNode rawUtf8 = charset == StandardCharsets.UTF_8 ? decodedView : F.stringNode(new String(answer.body(), StandardCharsets.UTF_8));
+    if (!decodedView.equals(c.ctx().masked(decodedView)) || !encodedView.equals(c.ctx().masked(encodedView))
+        || rawUtf8 != decodedView && !rawUtf8.equals(c.ctx().masked(rawUtf8))) {
+      throw ConnectorException.denied("The object contains data that would be masked. Binary content is withheld.");
+    }
+    String trimmed = (decoded.startsWith("\uFEFF") ? decoded.substring(1) : decoded).stripLeading();
+    String mediaType = head.contentType() == null ? "" : head.contentType().split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
+    if (trimmed.startsWith("{") || trimmed.startsWith("[") || key.toLowerCase(Locale.ROOT).endsWith(".json")
+        || mediaType.equals("application/json") || mediaType.endsWith("+json")) {
+      try {
+        JsonNode tree = BINARY_JSON.readTree(answer.body());
+        if (!tree.equals(c.ctx().masked(tree))) throw ConnectorException.denied("The object contains masked fields.");
+      } catch (tools.jackson.core.JacksonException e) {
+        throw ConnectorException.denied("The object looks like structured data but its fields could not be verified.");
+      }
+    }
+    var out = F.objectNode().put("bucket", bucket).put("key", key).put("base64", encoded)
+        .put("bytes", head.size()).put("offset", 0).put("truncated", false);
+    put(out, "etag", head.etag());
+    put(out, "versionId", head.versionId());
+    put(out, "contentType", head.contentType());
+    return ToolResult.json(out, "Read " + head.size() + " bytes from s3://" + bucket + "/" + Names.shown(key) + ".");
+  }
+
+  /** JSON permits Unicode byte order marks. Null-byte patterns also identify its UTF-16/32 forms without a mark. */
+  private static Charset inspectionCharset(byte[] bytes) {
+    if (bytes.length >= 4) {
+      int word = java.nio.ByteBuffer.wrap(bytes).getInt();
+      if (word == 0x0000FEFF || word != 0 && (word & 0xFFFFFF00) == 0) return StandardCharsets.UTF_32BE;
+      if (word == 0xFFFE0000 || word != 0 && (word & 0x00FFFFFF) == 0) return StandardCharsets.UTF_32LE;
+    }
+    if (bytes.length >= 2) {
+      int pair = Short.toUnsignedInt(java.nio.ByteBuffer.wrap(bytes).getShort());
+      if (pair == 0xFEFF || pair != 0 && (pair & 0xFF00) == 0) return StandardCharsets.UTF_16BE;
+      if (pair == 0xFFFE || pair != 0 && (pair & 0x00FF) == 0) return StandardCharsets.UTF_16LE;
+    }
+    return StandardCharsets.UTF_8;
+  }
+
+  private static final tools.jackson.databind.json.JsonMapper BINARY_JSON = tools.jackson.databind.json.JsonMapper.builder()
+      .enable(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+      .enable(tools.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
 
   /** The key of {@code s3_read_object}: valid, and not a file that holds keys or credentials more often than not. */
   static String readableKey(JsonNode args) throws Refusal {

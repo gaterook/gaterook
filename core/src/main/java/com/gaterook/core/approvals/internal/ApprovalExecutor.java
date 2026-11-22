@@ -19,6 +19,7 @@ import com.gaterook.core.connectors.ConnectorRegistry;
 import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
 import com.gaterook.core.invocation.ConnectorInvoker;
+import com.gaterook.core.platform.ConnectorCaller;
 import com.gaterook.core.platform.CallTracing;
 import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.PrincipalStatus;
@@ -316,7 +317,7 @@ public class ApprovalExecutor implements DisposableBean {
               () -> {
                 // The re-check above ran a moment ago; a teammate's grant is asked again right before the resource.
                 return snapshots.requirePair(a.getEndpointId(), a.getPrincipalKind(), a.getPrincipalId(), pair);
-              }),
+              }, new ConnectorCaller(a.getPrincipalKind(), a.getPrincipalId(), a.getEndpointId())),
           new ConnectorInvoker.Approval(id, prepared, action.payload()));
       if (!outcome.ok()) {
         span.error(outcome.errorKind().name());

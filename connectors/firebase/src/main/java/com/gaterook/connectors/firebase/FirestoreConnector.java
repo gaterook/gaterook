@@ -89,7 +89,7 @@ public final class FirestoreConnector implements Connector {
         .configSchema(schemas.load("config"))
         .tools(FirestoreTools.definitions(schemas))
         // The loopback names: a dev connection's Firestore emulator on this computer, and nothing else there.
-        .access(new ConnectorManifest.RequiredAccess(List.of("firestore.googleapis.com", "oauth2.googleapis.com",
+        .access(new ConnectorManifest.RequiredAccess(List.of("firestore.googleapis.com", "firebaserules.googleapis.com", "oauth2.googleapis.com",
             "iamcredentials.googleapis.com", "localhost", "127.0.0.1", "[::1]"), List.of(), List.of(
             "~/.config/gcloud/application_default_credentials.json")))
         .build();
@@ -115,6 +115,16 @@ public final class FirestoreConnector implements Connector {
       return switch (call.tool()) {
         case FirestoreTools.LIST_COLLECTIONS -> {
           parent(args);
+          yield Classification.read();
+        }
+        case FirestoreTools.LIST_INDEXES, FirestoreTools.CREATE_INDEX, FirestoreTools.DELETE_INDEX -> {
+          FirestoreIndexes indexes = FirestoreIndexes.parse(call.tool(), args, s);
+          yield FirestoreIndexes.change(call.tool())
+              ? Classification.mutation("Changes a composite index.", F.objectNode().put("collectionGroup", indexes.group()))
+              : Classification.read();
+        }
+        case FirestoreTools.RULES_READ, FirestoreTools.RULES_CHECK -> {
+          FirestoreRules.validate(call.tool(), args, s, policy.limits() == null ? 128 * 1024 : policy.limits().maxRequestBytes());
           yield Classification.read();
         }
         case FirestoreTools.GET_DOCUMENT -> {
@@ -211,6 +221,14 @@ public final class FirestoreConnector implements Connector {
 
   @Override
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
+    if (FirestoreIndexes.change(call.tool())) {
+      try {
+        FirestoreSettings s = FirestoreSettings.of(cfg);
+        return FirestoreIndexes.parse(call.tool(), call.arguments(), s).preview(call.tool(), call.arguments(), cfg, s);
+      } catch (ConnectorException | Refusal e) {
+        return notRunnable(cfg, call.tool(), e.getMessage());
+      }
+    }
     if (FirestoreTools.WRITE.equals(call.tool())) {
       try {
         FirestoreSettings s = FirestoreSettings.of(cfg);
@@ -437,6 +455,10 @@ public final class FirestoreConnector implements Connector {
       return switch (call.tool()) {
         case FirestoreTools.LIST_COLLECTIONS -> listCollections(c, s, arguments(call, ctx));
         case FirestoreTools.GET_DOCUMENT -> getDocument(c, s, arguments(call, ctx));
+        case FirestoreTools.LIST_INDEXES, FirestoreTools.CREATE_INDEX, FirestoreTools.DELETE_INDEX ->
+            FirestoreIndexes.run(call.tool(), arguments(call, ctx), api, s, c);
+        case FirestoreTools.RULES_READ, FirestoreTools.RULES_CHECK ->
+            FirestoreRules.run(call.tool(), arguments(call, ctx), s, c, api);
         case FirestoreTools.QUERY -> query(c, s, arguments(call, ctx));
         case FirestoreTools.COUNT -> count(c, s, arguments(call, ctx));
         case FirestoreTools.WRITE -> write(c, s, ctx);

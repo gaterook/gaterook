@@ -104,12 +104,13 @@ class BigQueryConnectorTest {
         .at("/x-card/description").asString());
     assertThat(bigquery.manifest().tools()).extracting(ToolDefinition::name).containsExactly("bigquery_list_datasets",
         "bigquery_list_tables", "bigquery_describe_table", "bigquery_preview_rows", "bigquery_dry_run",
-        "bigquery_query", "bigquery_execute");
-    ToolDefinition execute = bigquery.manifest().tools().getLast();
+        "bigquery_query", "bigquery_execute", "bigquery_list_routines", "bigquery_list_models",
+        "bigquery_job_history", "bigquery_job_status", "bigquery_job_cancel");
+    ToolDefinition execute = bigquery.manifest().tools().get(6);
     assertThat(execute.mutating()).isTrue();
     assertThat(execute.readOnlyModeAllowed()).isFalse();
     assertThat(execute.defaultMode()).isEqualTo(ToolDefinition.Mode.APPROVAL);
-    for (ToolDefinition t : bigquery.manifest().tools().subList(0, bigquery.manifest().tools().size() - 1)) {
+    for (ToolDefinition t : bigquery.manifest().tools().stream().filter(t -> !t.mutating()).toList()) {
       assertThat(t.nature()).as(t.name()).isEqualTo(ToolDefinition.Nature.READ);
       assertThat(t.annotations()).as(t.name()).isEqualTo(ToolDefinition.Annotations.read());
       assertThat(List.of(t.defaultMode(), t.prodDefaultMode())).as(t.name())
@@ -233,7 +234,6 @@ class BigQueryConnectorTest {
         "SELECT * FROM `other-project.sales.INFORMATION_SCHEMA.TABLES`",
         "SELECT * FROM `other-project` . sales.INFORMATION_SCHEMA.TABLES",
         "SELECT * FROM `region-us`.INFORMATION_SCHEMA.SCHEMATA", "SELECT * FROM INFORMATION_SCHEMA.SCHEMATA",
-        "SELECT * FROM `region-eu`.INFORMATION_SCHEMA.JOBS_BY_PROJECT",
         "SELECT * FROM sales.orders o JOIN hr.information_schema.columns c ON true")) {
       Classification c = classify("bigquery_query", sql(read), "sales");
       assertThat(c.kind()).as(read).isEqualTo(Classification.Kind.DENY);
@@ -323,8 +323,140 @@ class BigQueryConnectorTest {
     // A table off the list, read through a view or a join.
     google.on("POST /projects/" + P + "/jobs", dryRun("SELECT", 10, P + ".sales.orders", P + ".hr.salaries"));
     assertThatThrownBy(() -> bigquery.execute(call("bigquery_query", sql("SELECT * FROM sales.v")),
-        config(Env.DEV, "sales"), secrets, TestCtx.of())).hasMessageContaining(P + ".hr");
+        config(Env.DEV, "sales"), secrets, TestCtx.of())).hasMessageContaining("outside the datasets of this connection");
     assertThat(google.to("POST /projects/" + P + "/queries")).isEmpty();
+  }
+
+  @Test
+  void readsAndApprovedChangesRecheckTheViewsReportedByBigQuery() throws Exception {
+    ConnectionConfig cfg = config(Env.DEV, "sales");
+    ToolCall read = call("bigquery_query", sql("SELECT * FROM sales.summary"));
+    ToolCall change = call("bigquery_execute", sql("UPDATE sales.orders SET total = (SELECT SUM(total) FROM sales.v)"));
+    google.on("POST /projects/" + P + "/jobs", dryRun("SELECT", 1024, "PRECISE", null,
+        List.of(P + ".private_data.nested_view"), "", P + ".sales.orders"));
+    ConnectorException denied = thrown(() -> bigquery.execute(read, cfg, secrets, TestCtx.of()));
+    assertThat(denied.kind()).isEqualTo(ConnectorException.Kind.DENIED);
+    assertThat(denied.getMessage()).doesNotContain("private_data", "nested_view");
+
+    google.on("POST /projects/" + P + "/jobs", dryRun("UPDATE", 1024, P + ".sales.orders"));
+    PreparedAction prepared = bigquery.prepare(change, cfg, secrets, TestCtx.of());
+    assertThat(prepared.outcome()).isEqualTo(PreparedAction.Outcome.APPROVAL);
+    google.on("POST /projects/" + P + "/jobs", dryRun("UPDATE", 1024, "PRECISE", null,
+        List.of(P + ".private_data.nested_view"), "", P + ".sales.orders"));
+    assertThat(bigquery.prepare(change, cfg, secrets, TestCtx.of()).outcome()).isEqualTo(PreparedAction.Outcome.REJECT);
+    assertThat(thrown(() -> bigquery.execute(change, cfg, secrets, TestCtx.of().approved(prepared.preview().payload())))
+        .kind()).isEqualTo(ConnectorException.Kind.DENIED);
+    assertThat(google.to("POST /projects/" + P + "/queries")).isEmpty();
+  }
+
+  @Test
+  void jobControlChecksTheCallingClientAndRechecksTheProviderJobAtApproval() throws Exception {
+    ConnectionConfig cfg = config(Env.DEV, "sales");
+    String ref = "{\"projectId\":\"" + P + "\",\"jobId\":\"job1\",\"location\":\"EU\"}";
+    google.on("POST /projects/" + P + "/jobs", dryRun("SELECT", 10, P + ".sales.orders"))
+        .on("POST /projects/" + P + "/queries", "{\"jobReference\":" + ref + ",\"jobComplete\":true,"
+            + "\"schema\":{\"fields\":[]},\"rows\":[]}");
+    TestCtx owner = TestCtx.of().caller("one");
+    TestCtx outsider = TestCtx.of().caller("two");
+    bigquery.execute(call("bigquery_query", sql("SELECT * FROM sales.orders")), cfg, secrets, owner);
+    ToolCall history = call("bigquery_job_history", "{}");
+    JsonNode list = bigquery.execute(history, cfg, secrets, owner).structuredContent().path("jobs");
+    assertThat(list).hasSize(1);
+    assertThat(list.get(0).path("jobId").asString()).isEqualTo("job1");
+    assertThat(bigquery.execute(history, cfg, secrets, outsider).structuredContent().path("jobs")).isEmpty();
+    assertThat(thrown(() -> bigquery.execute(history, cfg, secrets, TestCtx.of())).kind())
+        .isEqualTo(ConnectorException.Kind.DENIED);
+    String args = "{\"handle\":\"" + list.get(0).path("handle").asString() + "\"}";
+    ToolCall status = call("bigquery_job_status", args);
+    ToolCall cancel = call("bigquery_job_cancel", args);
+    String get = "GET /projects/" + P + "/jobs/job1";
+    String stop = "POST /projects/" + P + "/jobs/job1/cancel";
+    assertThat(thrown(() -> bigquery.execute(status, cfg, secrets, outsider)).kind())
+        .isEqualTo(ConnectorException.Kind.DENIED);
+    assertThat(google.to(get)).isEmpty();
+    google.on(get, "{\"jobReference\":" + ref + ",\"statistics\":{\"query\":{\"totalBytesBilled\":\"123456\"}},"
+        + "\"status\":{\"state\":\"DONE\",\"errorResult\":{\"reason\":\"invalidQuery\",\"message\":\"sensitive SQL text\"}}}");
+    JsonNode failed = bigquery.execute(status, cfg, secrets, owner).structuredContent();
+    assertThat(failed.path("state").asString()).isEqualTo("FAILED");
+    assertThat(failed.path("bytesBilled").asLong()).isEqualTo(123456L);
+    assertThat(failed.path("errorCode").asString()).isEqualTo("invalidQuery");
+    assertThat(failed.toString()).doesNotContain("sensitive SQL text");
+    int inspected = google.to(get).size();
+    var cached = bigquery.execute(history, cfg, secrets, owner).structuredContent().at("/jobs/0");
+    assertThat(cached.path("bytesBilled").asLong()).isEqualTo(123456L);
+    assertThat(cached.path("checkedAt").isString()).isTrue();
+    assertThat(google.to(get)).hasSize(inspected);
+    google.on(get, "{\"jobReference\":" + ref + ",\"statistics\":{\"query\":{\"totalBytesBilled\":\"-1\"}},"
+        + "\"status\":{\"state\":\"DONE\",\"errorResult\":{\"reason\":\"privateSqlFragment\"}}}");
+    var unusual = bigquery.execute(status, cfg, secrets, owner).structuredContent();
+    assertThat(unusual.path("errorCode").asString()).isEqualTo("other");
+    assertThat(unusual.has("bytesBilled")).isFalse();
+    assertThat(unusual.toString()).doesNotContain("privateSqlFragment");
+    google.on(get, "{\"jobReference\":" + ref + ",\"status\":{\"state\":\"RUNNING\"}}");
+    assertThat(bigquery.execute(status, cfg, secrets, owner).structuredContent().path("state").asString())
+        .isEqualTo("RUNNING");
+    JsonNode payload = bigquery.prepare(cancel, cfg, secrets, owner).preview().payload();
+    assertThat(thrown(() -> bigquery.execute(cancel, cfg, secrets, outsider.approved(payload).caller("two"))).kind())
+        .isEqualTo(ConnectorException.Kind.DENIED);
+    google.on(get, "{\"jobReference\":" + ref.replace("EU", "US") + ",\"status\":{\"state\":\"RUNNING\"}}");
+    assertThat(thrown(() -> bigquery.execute(cancel, cfg, secrets, owner.approved(payload).caller("one"))).kind())
+        .isEqualTo(ConnectorException.Kind.DENIED);
+    google.on(get, "{\"jobReference\":" + ref + ",\"status\":{\"state\":\"DONE\"}}");
+    assertThat(thrown(() -> bigquery.execute(cancel, cfg, secrets, owner.approved(payload).caller("one"))).kind())
+        .isEqualTo(ConnectorException.Kind.DENIED);
+    assertThat(google.to(stop)).isEmpty();
+    google.on(get, "{\"jobReference\":" + ref + ",\"status\":{\"state\":\"RUNNING\"}}").on(stop, "{}");
+    bigquery.execute(cancel, cfg, secrets, owner.approved(payload).caller("one"));
+    assertThat(google.to(stop)).hasSize(1);
+    bigquery.onConnectionRemoved(cfg.id());
+    assertThat(thrown(() -> bigquery.execute(status, cfg, secrets, owner)).kind())
+        .isEqualTo(ConnectorException.Kind.DENIED);
+  }
+
+  @Test
+  void anInitialJobReceiptMustMatchTheSubmittedProjectAndConfiguredLocation() throws Exception {
+    ConnectionConfig cfg = config(Env.DEV, "sales");
+    TestCtx owner = TestCtx.of().caller("one");
+    ToolCall query = call("bigquery_query", sql("SELECT * FROM sales.orders"));
+    ToolCall history = call("bigquery_job_history", "{}");
+    String start = "POST /projects/" + P + "/queries";
+    google.on("POST /projects/" + P + "/jobs", dryRun("SELECT", 10, P + ".sales.orders"));
+    String receipt = "{\"jobReference\":{\"projectId\":\"%s\",\"jobId\":\"job1\",\"location\":\"%s\"},"
+        + "\"jobComplete\":%s,\"schema\":{\"fields\":[]},\"rows\":[]}";
+    for (String invalid : List.of(receipt.formatted(P, "US", false),
+        receipt.formatted("another-project", "EU", false), receipt.formatted(P, "invalid region", false))) {
+      google.on(start, invalid);
+      assertThat(thrown(() -> bigquery.execute(query, cfg, secrets, owner)).kind()).isEqualTo(ConnectorException.Kind.DENIED);
+    }
+    assertThat(google.to("GET /projects/" + P + "/queries/job1")).isEmpty();
+    assertThat(bigquery.execute(history, cfg, secrets, owner).structuredContent().path("jobs")).isEmpty();
+    ((ObjectNode) cfg.config()).remove("location");
+    google.on(start, receipt.formatted(P, "us-west1", true));
+    bigquery.execute(query, cfg, secrets, owner);
+    assertThat(bigquery.execute(history, cfg, secrets, owner).structuredContent().path("jobs")).hasSize(1);
+  }
+
+  @Test
+  void metadataListingsStayWithinOneDatasetAndOmitDefinitionsAndTrainingDetails() throws Exception {
+    for (String kind : List.of("routine", "model")) {
+      String name = "bigquery_list_" + kind + "s";
+      String path = "GET /projects/" + P + "/datasets/sales/" + kind + "s";
+      String value = "{\"" + kind + "s\":[{\"" + kind + "Reference\":{\"projectId\":\"" + P
+          + "\",\"datasetId\":\"sales\",\"" + kind + "Id\":\"example\"},\"" + kind + "Type\":\"EXAMPLE\","
+          + "\"definitionBody\":\"private source\",\"trainingRuns\":[\"private data\"]}],\"nextPageToken\":\"more\"}";
+      google.on(path, value);
+      ConnectionConfig cfg = config(Env.DEV, "sales");
+      ToolCall listing = call(name, "{\"dataset\":\"sales\"}");
+      JsonNode result = bigquery.execute(listing, cfg, secrets, TestCtx.of()).structuredContent();
+      assertThat(result.path(kind + "s").get(0).path("name").asString()).isEqualTo("example");
+      assertThat(result.has("nextCursor")).isTrue();
+      assertThat(result.toString()).doesNotContain("private", "definitionBody", "trainingRuns");
+      assertThat(thrown(() -> bigquery.execute(call(name, "{\"dataset\":\"other\"}"), cfg, secrets, TestCtx.of()))
+          .kind()).isEqualTo(ConnectorException.Kind.DENIED);
+      google.on(path, value.replace("\"datasetId\":\"sales\"", "\"datasetId\":\"other\""));
+      assertThat(thrown(() -> bigquery.execute(listing, cfg, secrets, TestCtx.of())).kind())
+          .isEqualTo(ConnectorException.Kind.DENIED);
+    }
   }
 
   @Test
@@ -861,4 +993,32 @@ class BigQueryConnectorTest {
       assertThat(noTokenServer.requests).isEmpty();
     }
   }
+  @Test
+  void providerJobHistoryIsReservedForClientScopedTools() throws Exception {
+    String history = "SELECT * FROM `region-us.INFORMATION_SCHEMA.JOBS_TIMELINE_BY_PROJECT`";
+    assertThat(classify("bigquery_query", sql(history)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("bigquery_execute", sql("INSERT INTO audit " + history)).kind())
+        .isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("bigquery_dry_run", sql(history)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("bigquery_query", sql("SELECT * FROM sales.jobs")).kind())
+        .isEqualTo(Classification.Kind.READ);
+    assertThat(classify("bigquery_query", sql("SELECT * FROM sales.INFORMATION_SCHEMA.TABLES")).kind())
+        .isEqualTo(Classification.Kind.READ);
+    assertThat(classify("bigquery_preview_rows", "{\"table\":\"INFORMATION_SCHEMA.JOBS\"}").kind())
+        .isEqualTo(Classification.Kind.DENY);
+    ConnectionConfig cfg = config(Env.DEV);
+    ToolCall readCall = call("bigquery_query", sql(history));
+    ToolCall writeCall = call("bigquery_execute", sql("INSERT INTO audit " + history));
+    assertThat(bigquery.prepare(writeCall, cfg, secrets, TestCtx.of()).outcome())
+        .isEqualTo(PreparedAction.Outcome.REJECT);
+    assertThatThrownBy(() -> bigquery.execute(readCall, cfg, secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    TestCtx reviewed = TestCtx.of().approved(bigquery.describeAction(writeCall, cfg).payload());
+    assertThatThrownBy(() -> bigquery.execute(writeCall, cfg, secrets, reviewed))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    assertThat(google.requests).isEmpty();
+  }
+
 }

@@ -66,6 +66,7 @@ public final class GcpConnector implements Connector {
   private final CloudCredentials cloud;
   private final Clock clock;
   private final CloudLocal local;
+  private final WorkloadInvocation.Sender workloadSender;
   private final CloudLogs logs;
   private final Decisions decisions = new Decisions();
   private final Discovery discovery = new Discovery();
@@ -85,6 +86,11 @@ public final class GcpConnector implements Connector {
 
   /** @param local what this computer's gcloud knows, for the form's suggestions (tests: their own files) */
   GcpConnector(CloudCredentials cloud, Clock clock, CloudLocal local) {
+    this(cloud, clock, local, GoogleApi::invokeWorkload);
+  }
+
+  GcpConnector(CloudCredentials cloud, Clock clock, CloudLocal local, WorkloadInvocation.Sender workloadSender) {
+    this.workloadSender = Objects.requireNonNull(workloadSender);
     this.cloud = Objects.requireNonNull(cloud, "cloud");
     this.clock = Objects.requireNonNull(clock, "clock");
     this.local = Objects.requireNonNull(local, "local");
@@ -102,7 +108,7 @@ public final class GcpConnector implements Connector {
         .policySchema(schemas.load("policy"))
         .tools(tools)
         // Files this connector may read outside its own config ("Needs access to" on the catalog card).
-        .access(new RequiredAccess(List.of("*.googleapis.com"), List.of(), List.of(
+        .access(new RequiredAccess(List.of("*.googleapis.com", "*.run.app", "*.cloudfunctions.net"), List.of(), List.of(
             "~/.config/gcloud/application_default_credentials.json")))
         .build();
   }
@@ -145,6 +151,28 @@ public final class GcpConnector implements Connector {
     }
     if (GcpTools.api(call.tool())) {
       return classifyApi(call, cfg, s, p, policy);
+    }
+    if (call.tool().equals(WorkloadInvocation.TOOL)) {
+      try {
+        WorkloadInvocation request = WorkloadInvocation.of(call.arguments(), p,
+            policy.limits() == null ? 256 * 1024 : policy.limits().maxRequestBytes());
+        decisions.remember(call.callId(), call.tool(), cfg.id(), cfg.version(), p);
+        return Classification.mutation("Invokes an HTTP workload.",
+            JsonNodeFactory.instance.objectNode().put("gcp.resource", request.resource()));
+      } catch (Refusal e) {
+        return Classification.deny(policy.rule(e.rule), e.getMessage(), e.hint);
+      }
+    }
+    if (call.tool().equals(StorageChange.TOOL)) {
+      try {
+        StorageChange change = StorageChange.of(call.arguments(), p,
+            policy.limits() == null ? 256 * 1024 : policy.limits().maxRequestBytes());
+        decisions.remember(call.callId(), call.tool(), cfg.id(), cfg.version(), p);
+        return Classification.mutation("Changes a Cloud Storage object.", JsonNodeFactory.instance.objectNode()
+            .put("operation", change.operation()).put("bucket", change.target().bucket()));
+      } catch (Refusal e) {
+        return Classification.deny(policy.rule(e.rule), e.getMessage(), e.hint);
+      }
     }
     if (call.tool().equals(StorageRead.TOOL)) {
       try {
@@ -207,6 +235,12 @@ public final class GcpConnector implements Connector {
       if (CloudLogs.isTool(call.tool())) {
         return logs.describeAction(call, cfg, s);
       }
+      if (call.tool().equals(WorkloadInvocation.TOOL)) {
+        return WorkloadInvocation.of(call.arguments(), GcpPolicy.defaults(cfg.env()), 256 * 1024).preview(cfg, null);
+      }
+      if (call.tool().equals(StorageChange.TOOL)) {
+        return StorageChange.of(call.arguments(), GcpPolicy.defaults(cfg.env()), 256 * 1024).preview(cfg);
+      }
       if (call.tool().equals(StorageRead.TOOL)) {
         StorageRead r = StorageRead.of(call.arguments(), GcpPolicy.defaults(cfg.env()));
         return Actions.storage(r, s, cfg);
@@ -235,7 +269,7 @@ public final class GcpConnector implements Connector {
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
-    if (!GcpTools.api(call.tool())) {
+    if (!GcpTools.api(call.tool()) && !StorageChange.TOOL.equals(call.tool()) && !WorkloadInvocation.TOOL.equals(call.tool())) {
       return PreparedAction.approval(describeAction(call, cfg), null);
     }
     Settings s;
@@ -248,6 +282,25 @@ public final class GcpConnector implements Connector {
     if (p == null) {
       return PreparedAction.reject("GateRook has no policy decision for this call, so nothing is prepared. Call "
           + call.tool() + " again.");
+    }
+    if (WorkloadInvocation.TOOL.equals(call.tool())) {
+      try {
+        WorkloadInvocation request = WorkloadInvocation.of(call.arguments(), p, ctx.limits().maxRequestBytes());
+        Call c = call(cfg, s, p, secrets, ctx);
+        var deployment = request.resolve(c, new ApiCall(c, discovery, new ApiCall.Membership()));
+        return PreparedAction.approval(request.preview(cfg, deployment), null);
+      } catch (Refusal e) {
+        return PreparedAction.reject(e.forAgent());
+      }
+    }
+    if (StorageChange.TOOL.equals(call.tool())) {
+      try {
+        StorageChange change = StorageChange.of(call.arguments(), p, ctx.limits().maxRequestBytes());
+        new ApiCall(call(cfg, s, p, secrets, ctx), discovery, new ApiCall.Membership()).requireBucket(change.target().bucket());
+        return PreparedAction.approval(change.preview(cfg), null);
+      } catch (Refusal e) {
+        return PreparedAction.reject(e.forAgent());
+      }
     }
     ApiRequest r;
     try {
@@ -304,7 +357,8 @@ public final class GcpConnector implements Connector {
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
     if (!call.tool().equals("gcp_describe") && !call.tool().equals("gcp_metrics") && !CloudLogs.isTool(call.tool())
-        && !GcpTools.api(call.tool()) && !call.tool().equals(StorageRead.TOOL)) {
+        && !GcpTools.api(call.tool()) && !call.tool().equals(StorageRead.TOOL) && !call.tool().equals(StorageChange.TOOL)
+        && !call.tool().equals(WorkloadInvocation.TOOL)) {
       throw ConnectorException.badInput("The GCP connector has no tool " + call.tool() + ".");
     }
     Settings s;
@@ -325,6 +379,22 @@ public final class GcpConnector implements Connector {
     }
     if (CloudLogs.isTool(call.tool())) {
       return logs.execute(call, cfg, s, p, secrets, ctx);
+    }
+    if (StorageChange.TOOL.equals(call.tool()) || WorkloadInvocation.TOOL.equals(call.tool())) {
+      if (ctx.approvalId().isEmpty() || approved.isEmpty() || !cfg.id().equals(args.path("connectionId").asString("")) || cfg.version() != args.path("version").asLong(-1)) {
+        throw ConnectorException.denied("A current approval for this object and connection is required.");
+      }
+      try {
+        Call c = call(cfg, s, p, secrets, ctx);
+        if (WorkloadInvocation.TOOL.equals(call.tool())) {
+          WorkloadInvocation request = WorkloadInvocation.of(args, p, ctx.limits().maxRequestBytes());
+          return request.invoke(c, new ApiCall(c, discovery, new ApiCall.Membership()), args, workloadSender);
+        }
+        StorageChange change = StorageChange.of(args, p, ctx.limits().maxRequestBytes());
+        return change.run(c, new ApiCall(c, discovery, new ApiCall.Membership()));
+      } catch (Refusal e) {
+        throw ConnectorException.denied(e.forAgent());
+      }
     }
     if (call.tool().equals(StorageRead.TOOL)) {
       StorageRead read;

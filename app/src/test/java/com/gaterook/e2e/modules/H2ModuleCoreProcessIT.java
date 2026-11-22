@@ -95,6 +95,11 @@ class H2ModuleCoreProcessIT {
           .containsEntry("h2_execute", "APPROVAL").hasSize(4);
       assertThat(module.api.tool("orders", "orders-h2", "h2_query").path("declaredBy").isNull()).isTrue();
 
+      JsonNode history = module.api.call(20, "h2_query",
+          "{\"connection\":\"orders-h2\",\"sql\":\"SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS\"}");
+      assertThat(history.at("/result/isError").asBoolean()).as(history.toString()).isTrue();
+      assertThat(history.at("/result/content/0/text").asString()).contains("history");
+
       JsonNode rows = module.api.call(2, "h2_query", "{\"connection\":\"orders-h2\",\"sql\":"
           + "\"SELECT ID, TOTAL FROM ORDERS ORDER BY ID\"}");
       assertThat(rows.at("/result/isError").asBoolean()).as(rows.toString()).isFalse();

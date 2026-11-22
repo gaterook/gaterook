@@ -80,7 +80,7 @@ class ConnectorInvokerTimingTest {
     int concurrency = connector.maxConcurrency();
     // An ordinary connection's calls don't queue (no queue wait): only a teammate's share's do.
     when(guard.run(eq(CFG.id()), eq(CFG.name()), eq(concurrency), eq(LIMITS.toolTimeout()),
-        org.mockito.ArgumentMatchers.isNull(), any(), any()))
+        org.mockito.ArgumentMatchers.isNull(), eq(false), any(), any()))
         .thenThrow(ConnectorException.unavailable("The connection is busy.", null));
 
     ConnectorInvoker.Outcome outcome = invoker(connector, guard).execute(REQUEST);

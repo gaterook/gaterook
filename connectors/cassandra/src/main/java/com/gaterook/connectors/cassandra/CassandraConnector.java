@@ -114,6 +114,10 @@ public final class CassandraConnector implements Connector {
     }
     Env env = policy.env() == null ? cfg.env() : policy.env();
     switch (call.tool()) {
+      case CassandraTools.CLUSTER -> {
+        var refusal = CassandraDiagnostics.clusterScope(call.arguments(), s, env);
+        return refusal == null ? Classification.read() : deny(policy, refusal);
+      }
       case CassandraTools.LIST_KEYSPACES -> {
         String keyspace = call.string("keyspace");
         if (keyspace == null) {
@@ -137,6 +141,10 @@ public final class CassandraConnector implements Connector {
       }
       case CassandraTools.QUERY, CassandraTools.EXECUTE -> {
         boolean read = CassandraTools.QUERY.equals(call.tool());
+        if (read) {
+          String issue = CassandraDiagnostics.traceProblem(call.arguments());
+          if (issue != null) return Classification.deny(policy.rule("bad-argument"), issue, null);
+        }
         CassandraRules.Refusal values = CassandraRules.values(call.arguments().get("values"));
         if (values != null) {
           return deny(policy, values);
@@ -147,6 +155,10 @@ public final class CassandraConnector implements Connector {
           return deny(policy, r);
         }
         if (read) {
+          if (call.arguments().path("trace").asBoolean(false)) {
+            return Classification.mutation("Record this SELECT in Cassandra's trace tables",
+                F.objectNode().put("requiresHumanApproval", true));
+          }
           return Classification.read();
         }
         ObjectNode facts = F.objectNode().put("statement", st.verb()).put("target", target(st, s));
@@ -232,12 +244,14 @@ public final class CassandraConnector implements Connector {
     // A read tool an endpoint put in Approval: its arguments are the whole action.
     ObjectNode args = call.arguments().deepCopy();
     if (CassandraTools.QUERY.equals(call.tool())) {
+      boolean trace = args.path("trace").asBoolean(false);
+      if (trace) fields.add(new Field("Trace", "Cassandra records this SELECT on the server."));
       return ActionPreview.of(ActionPreview.Kind.SQL, "sql", Objects.requireNonNullElse(call.string("statement"), ""),
               where, shorten(call.tool() + " on " + cfg.name(), 120))
           .withFields(fields)
           .withPayload(F.objectNode().set("arguments", args))
           .withFacets(Map.of("tool", call.tool()))
-          .withImpact(List.of(new Field("Reads", "Rows, no change")));
+          .withImpact(List.of(new Field("Reads", trace ? "Rows, with a server-side trace record" : "Rows, no change")));
     }
     return ActionPreview.of(ActionPreview.Kind.JSON, "json", args.toString(), where,
             shorten(call.tool() + " on " + cfg.name(), 120))
@@ -307,6 +321,11 @@ public final class CassandraConnector implements Connector {
       throws ConnectorException {
     CassandraSettings s = CassandraSettings.of(cfg);
     return switch (call.tool()) {
+      case CassandraTools.CLUSTER -> {
+        var args = arguments(call, ctx);
+        check(CassandraDiagnostics.clusterScope(args, s, ctx.env()));
+        yield CassandraDiagnostics.cluster(sessions.session(cfg, s, secrets, ctx), s, args, ctx);
+      }
       case CassandraTools.LIST_KEYSPACES -> listKeyspaces(cfg, s, secrets, ctx, arguments(call, ctx));
       case CassandraTools.DESCRIBE_TABLE -> describeTable(cfg, s, secrets, ctx, arguments(call, ctx));
       case CassandraTools.QUERY -> query(cfg, s, secrets, ctx, arguments(call, ctx));
@@ -446,12 +465,20 @@ public final class CassandraConnector implements Connector {
     String statement = args.path("statement").asString("");
     Cql.Statement st = Cql.read(statement);
     check(CassandraRules.statement(st, s, true, ctx.env()));
+    String issue = CassandraDiagnostics.traceProblem(args);
+    if (issue != null) throw ConnectorException.badInput(issue);
+    boolean trace = args.path("trace").asBoolean(false);
+    if (trace && (!ctx.approved() || ctx.approvalId().isEmpty()
+        || ctx.approvedPayload().filter(p -> p.path("arguments").equals(args)).isEmpty())) {
+      throw ConnectorException.denied("A person must approve the exact SELECT before Cassandra records its trace.");
+    }
     JsonNode values = args.get("values");
     check(CassandraRules.values(values));
     int limit = Math.max(1, Math.min(args.path("limit").asInt(DEFAULT_LIMIT), ctx.limits().maxRows()));
     ObjectNode request = F.objectNode().put("statement", statement).put("consistency", s.readConsistency());
     request.set("values", values == null ? F.nullNode() : values);
     request.put("keyspace", s.keyspace());
+    if (trace) request.put("trace", true);
     String hash = Cursors.hash(request);
     ByteBuffer state = null;
     int skip = 0;
@@ -469,6 +496,7 @@ public final class CassandraConnector implements Connector {
     CqlSession session = sessions.session(cfg, s, secrets, ctx);
     Statement<?> stmt = bind(session, statement, values, ctx, false)
         .setPageSize(Math.min(MAX_FETCH, skip + limit))
+        .setTracing(trace)
         .setPagingState(state)
         .setConsistencyLevel(DefaultConsistencyLevel.valueOf(s.readConsistency()))
         .setIdempotent(true)
@@ -516,6 +544,7 @@ public final class CassandraConnector implements Connector {
       next = Cursors.seal(ctx, CassandraTools.QUERY, cfg.id(), hash, at);
     }
     ObjectNode facts = F.objectNode().put("consistency", s.readConsistency()).put("rows", rows.size());
+    if (trace) facts.set("trace", CassandraDiagnostics.trace(session, rs.getExecutionInfo(), ctx));
     List<String> warnings = rs.getExecutionInfo().getWarnings();
     if (!warnings.isEmpty()) {
       ArrayNode w = facts.putArray("warnings");

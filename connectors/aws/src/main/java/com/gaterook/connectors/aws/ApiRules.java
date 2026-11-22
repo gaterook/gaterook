@@ -123,8 +123,9 @@ final class ApiRules {
       Map.entry("logs", ops("logs_search", "GetLogEvents", "FilterLogEvents", "StartQuery", "GetQueryResults",
           "StartLiveTail", "GetLogRecord", "GetLogObject")),
       Map.entry("lambda", ops(null, "Invoke", "InvokeAsync", "InvokeWithResponseStream")),
-      Map.entry("athena", ops(null, "GetQueryResults", "StartQueryExecution", "StartCalculationExecution",
-          "StartSession")),
+      Map.entry("athena", ops("the Athena connector", "GetQueryResults", "StartQueryExecution", "StartCalculationExecution",
+          "StartSession", "ListQueryExecutions", "GetQueryExecution", "BatchGetQueryExecution", "StopQueryExecution",
+          "GetQueryRuntimeStatistics")),
       Map.entry("ecr", ops(null, "GetDownloadUrlForLayer")),
       Map.entry("stepfunctions", ops(null, "GetActivityTask")),
       Map.entry("swf", ops(null, "PollForActivityTask", "PollForDecisionTask")),
@@ -184,6 +185,10 @@ final class ApiRules {
   static Denial denial(String service, ApiModel.Operation op) {
     String name = op.name();
     String what = service + " " + name;
+    if (service.equals("dynamodb") && name.equals("DeleteTable")) {
+      return new Denial("scope_not_allowed", "DynamoDB table deletion requires an explicitly selected test table.",
+          "Use dynamodb_delete_table on its dev connection.");
+    }
     String credentials = CREDENTIAL_SERVICES.get(service);
     if (credentials != null) {
       return new Denial("credential_issuing", what + " isn't sent: " + credentials + ", and agents never get "
@@ -254,6 +259,7 @@ final class ApiRules {
   /** The operations of {@code service} this class refuses whatever their verb: the session policy denies them too. */
   static Set<String> deniedOperations(String service) {
     java.util.Set<String> out = new java.util.TreeSet<>(CREDENTIAL_OPERATIONS.getOrDefault(service, Set.of()));
+    if (service.equals("dynamodb")) out.add("DeleteTable");
     out.addAll(DATA_PLANE_OPERATIONS.getOrDefault(service, Map.of()).keySet());
     return out;
   }

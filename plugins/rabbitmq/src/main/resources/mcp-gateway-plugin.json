@@ -1,7 +1,7 @@
 {
   "manifestVersion": 1,
   "id": "rabbitmq",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "name": "RabbitMQ",
   "provider": "Community",
   "license": "Apache-2.0",
@@ -157,6 +157,150 @@
       "nature": "MUTATION",
       "resultShape": "JSON",
       "risk": {"privateData": false, "untrustedContent": false, "egress": "CHANNEL"}
+    },
+    {
+      "name": "rabbitmq_peek",
+      "title": "Peek at queue messages",
+      "description": "Get a bounded sample and ask the broker to requeue deliveries. This may change delivery order and redelivery state. Binary bodies are withheld.",
+      "inputSchema": {
+        "x-requires-human-approval": true,
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queue"
+        ],
+        "properties": {
+          "queue": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 5
+          },
+          "payloadBytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4096,
+            "default": 512
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "nature": "MUTATION",
+      "resultShape": "JSON",
+      "risk": {
+        "privateData": true,
+        "untrustedContent": true,
+        "egress": "NONE"
+      }
+    },
+    {
+      "name": "rabbitmq_purge_queue",
+      "title": "Purge a queue",
+      "description": "Remove all ready messages from one named queue at execution. In-flight deliveries are unaffected.",
+      "inputSchema": {
+        "x-requires-human-approval": true,
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queue"
+        ],
+        "properties": {
+          "queue": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "nature": "MUTATION",
+      "resultShape": "JSON",
+      "risk": {
+        "privateData": false,
+        "untrustedContent": false,
+        "egress": "NONE"
+      }
+    },
+    {
+      "name": "rabbitmq_declare_test_queue",
+      "title": "Declare a test queue",
+      "description": "Declare a non-durable queue with the gaterook-test- prefix and bounded expiry and capacity.",
+      "inputSchema": {
+        "x-requires-human-approval": true,
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queue"
+        ],
+        "properties": {
+          "queue": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "nature": "MUTATION",
+      "resultShape": "JSON",
+      "risk": {
+        "privateData": false,
+        "untrustedContent": false,
+        "egress": "NONE"
+      }
+    },
+    {
+      "name": "rabbitmq_delete_test_queue",
+      "title": "Delete a test queue",
+      "description": "Delete an empty, unused queue with the gaterook-test- prefix. The broker checks both conditions when deleting.",
+      "inputSchema": {
+        "x-requires-human-approval": true,
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queue"
+        ],
+        "properties": {
+          "queue": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "nature": "MUTATION",
+      "resultShape": "JSON",
+      "risk": {
+        "privateData": false,
+        "untrustedContent": false,
+        "egress": "NONE"
+      }
     }
   ],
   "access": {"hosts": ["{connection.host}:15672"], "commands": [], "files": []},

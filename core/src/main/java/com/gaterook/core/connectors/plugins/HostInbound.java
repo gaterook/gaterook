@@ -55,6 +55,9 @@ final class HostInbound implements JsonRpcPeer.Handler {
       case Gpp.HANDLES_OPEN -> open(params);
       case Gpp.QUOTA_ACQUIRE -> quota(params);
       case Gpp.MASK_PREVIEW -> masked(params);
+      case Gpp.CALLER_SCOPE -> GppJson.object().put("scope", services(params)
+          .orElseThrow(() -> new RpcException(Gpp.METHOD_NOT_FOUND, "No method " + Gpp.CALLER_SCOPE))
+          .callerScope().orElse(null));
       default -> throw new RpcException(Gpp.METHOD_NOT_FOUND, "No method " + method);
     };
   }

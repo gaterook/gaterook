@@ -1,5 +1,6 @@
 package com.gaterook.connectors.trino;
 
+import java.util.function.Consumer;
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ExecContext;
@@ -173,6 +174,10 @@ final class TrinoHttp implements AutoCloseable {
    *                            change: its outcome is unknown), the connection's errors
    */
   Result run(Call c, String sql, Purpose purpose, Rows rows) throws ConnectorException {
+    return run(c, sql, purpose, rows, null);
+  }
+
+  Result run(Call c, String sql, Purpose purpose, Rows rows, Consumer<String> submitted) throws ConnectorException {
     ExecContext ctx = c.ctx();
     HttpClient http = client(c);
     Headers headers = headers(c, purpose);
@@ -192,6 +197,10 @@ final class TrinoHttp implements AutoCloseable {
     Answer a = send(c, http, headers.apply(HttpRequest.newBuilder(statement))
         .header("Content-Type", "text/plain; charset=utf-8")
         .POST(HttpRequest.BodyPublishers.ofString(sql, StandardCharsets.UTF_8)), purpose, true, null);
+    String issuedId = a.body().path("id").asString("");
+    if (submitted != null && issuedId.matches("[A-Za-z0-9_]{1,128}") && !a.body().path("error").isObject()) {
+      submitted.accept(issuedId);
+    }
     JsonNode columns = null;
     String queryId = null;
     String updateType = null;

@@ -103,6 +103,16 @@ final class RtdbApi {
     }
   }
 
+  JsonNode rules(GoogleHttp.Caller c, RtdbSettings s) throws ConnectorException {
+    URI uri = uri(s, new RtdbPath(List.of(".settings", "rules")), null);
+    try (GoogleHttp.Answer a = send(c, "GET", uri, null, false)) {
+      if (!a.ok()) {
+        throw error(a.status, a.error(), c, false, false);
+      }
+      return a.json(FirestoreConnector.budget(c.ctx()));
+    }
+  }
+
   /** One approved write; a lost answer leaves its outcome unknown and is never retried. */
   void write(GoogleHttp.Caller c, String method, URI uri, byte[] body, boolean personal) throws ConnectorException {
     try (GoogleHttp.Answer a = send(c, method, uri, body, true)) {

@@ -9,9 +9,12 @@
   "required": [
     "project",
     "instance",
-    "database",
-    "credentials"
+    "database"
   ],
+  "allOf": [{
+    "if": {"required": ["advanced"], "properties": {"advanced": {"required": ["emulator"], "properties": {"emulator": {"type": "string", "minLength": 1}}}}},
+    "else": {"required": ["credentials"]}
+  }],
   "properties": {
     "project": {
       "type": "string",
@@ -137,6 +140,14 @@
       "additionalProperties": false,
       "description": "Fine-grained access control. Policies set row limits and timeouts per environment.",
       "properties": {
+        "emulator": {
+          "type": "string",
+          "title": "Local emulator REST endpoint",
+          "description": "Dev connections only. The Spanner emulator's loopback HTTP endpoint, usually http://127.0.0.1:9020. Requests carry no Google credentials.",
+          "x-person-only": true,
+          "maxLength": 128,
+          "examples": ["http://127.0.0.1:9020"]
+        },
         "databaseRole": {
           "type": "string",
           "title": "Database role",

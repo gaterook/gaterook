@@ -36,6 +36,7 @@ class ChangeNoteTest extends CloudflareTestBase {
   static final Map<String, String> CALLS = new LinkedHashMap<>();
 
   static {
+    CALLS.put(CloudflareTools.QUEUE_SEND, "{\"queue\":\"" + RECORD + "\",\"message\":\"test message\"}");
     CALLS.put(CloudflareTools.DNS_CHANGE, "{\"zone\":\"example.com\",\"action\":\"update\",\"record\":\"" + RECORD
         + "\",\"ttl\":600}");
     CALLS.put(CloudflareTools.CACHE_PURGE, "{\"zone\":\"example.com\",\"hosts\":[\"www.example.com\"]}");
@@ -52,6 +53,7 @@ class ChangeNoteTest extends CloudflareTestBase {
   @BeforeEach
   void routes() {
     cf.zones(ACCOUNT, ZONE, "example.com");
+    cf.ok("POST", "/accounts/" + ACCOUNT + "/queues/" + RECORD + "/messages", "{}");
     String record = "{\"id\":\"" + RECORD + "\",\"type\":\"A\",\"name\":\"www.example.com\",\"content\":"
         + "\"192.0.2.10\",\"ttl\":1,\"modified_on\":\"2026-11-10T08:00:00Z\"}";
     cf.ok("GET", "/zones/" + ZONE + "/dns_records/" + RECORD, record);

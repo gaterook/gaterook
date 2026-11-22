@@ -37,13 +37,19 @@ final class CloudflareTools {
   static final String TUNNELS = "cloudflare_tunnels";
   static final String LOGPUSH = "cloudflare_logpush_jobs";
 
+  static final String QUEUES = "cloudflare_queues";
+  static final String QUEUE_SEND = "cloudflare_queue_send";
+  static final String HYPERDRIVE = "cloudflare_hyperdrive";
+  static final String DURABLE_OBJECTS = "cloudflare_durable_objects";
+  static final String ZONE_SECURITY = "cloudflare_zone_security";
+
   static final Set<String> CHANGES = Set.of(DNS_CHANGE, CACHE_PURGE, WORKERS_DEPLOY, KV_CHANGE, D1_EXECUTE,
-      PAGES_DEPLOYMENT);
+      PAGES_DEPLOYMENT, QUEUE_SEND);
   static final Set<String> READS = Set.of(ZONES, DNS_RECORDS, WORKERS, WORKERS_LOGS, KV, D1, PAGES, ANALYTICS,
-      TUNNELS, LOGPUSH);
+      TUNNELS, LOGPUSH, QUEUES, HYPERDRIVE, DURABLE_OBJECTS, ZONE_SECURITY);
   /** Tools whose descriptions name each connection's zones on an endpoint. */
   private static final Set<String> ZONE_TOOLS = Set.of(ZONES, DNS_RECORDS, DNS_CHANGE, CACHE_PURGE, ANALYTICS,
-      LOGPUSH);
+      LOGPUSH, ZONE_SECURITY);
 
   static final String ZONES_TEXT = "List the account's zones (domains) with their status, plan and name servers, or "
       + "read one zone by name or ID: its details and DNSSEC status. Zones outside the connection's list are hidden.";
@@ -121,6 +127,11 @@ final class CloudflareTools {
             PAGES_DEPLOYMENT_TEXT),
         read(schemas, ANALYTICS, "Read Cloudflare zone analytics", ANALYTICS_TEXT),
         read(schemas, TUNNELS, "Read Cloudflare Tunnels", TUNNELS_TEXT),
+        read(schemas, QUEUES, "List Cloudflare queues", "List queue IDs and names in the configured account."),
+        change(schemas, QUEUE_SEND, "Send a Cloudflare Queue message", "Send one bounded text message to a queue after approval."),
+        read(schemas, HYPERDRIVE, "List Hyperdrive configurations", "List configuration IDs and names without origin credentials."),
+        read(schemas, DURABLE_OBJECTS, "List Durable Objects", "List namespace metadata or object IDs in one namespace."),
+        read(schemas, ZONE_SECURITY, "Read zone settings and WAF rules", "Read a zone setting or rule metadata in a selected WAF phase."),
         read(schemas, LOGPUSH, "Read Cloudflare Logpush jobs", LOGPUSH_TEXT));
   }
 

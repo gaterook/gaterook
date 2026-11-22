@@ -74,7 +74,7 @@ final class VectorConnector implements Connector {
         .description(backend.description())
         .configSchema(backend.tunnels() ? SshTunnels.withTunnel(schemas.load(backend.type() + ".config"))
             : schemas.load(backend.type() + ".config"))
-        .tools(VectorTools.definitions(schemas))
+        .tools(VectorTools.definitions(schemas, backend))
         .access(ConnectorManifest.RequiredAccess.none())
         .build();
   }
@@ -116,7 +116,7 @@ final class VectorConnector implements Connector {
           query(args, cfg, Integer.MAX_VALUE);
           return Classification.read();
         }
-        case VectorTools.UPSERT, VectorTools.DELETE, VectorTools.CREATE, VectorTools.DROP -> {
+        case VectorTools.METADATA, VectorTools.UPSERT, VectorTools.DELETE, VectorTools.CREATE, VectorTools.DROP -> {
           Change change = change(call.tool(), args, cfg);
           ObjectNode facts = F.objectNode().put("collection", change.target());
           if (Change.UPSERT.equals(change.op()) || Change.DELETE.equals(change.op())) {
@@ -253,6 +253,10 @@ final class VectorConnector implements Connector {
       return new Change(Change.DROP, collection, null, null, null, null, null);
     }
     String ns = namespace(args);
+    if (VectorTools.METADATA.equals(tool)) {
+      ObjectNode record = metadataRecord(args);
+      return new Change(Change.METADATA, collection, ns, F.arrayNode().add(record), null, null);
+    }
     if (VectorTools.DELETE.equals(tool)) {
       return delete(args, collection, ns);
     }
@@ -348,6 +352,30 @@ final class VectorConnector implements Connector {
     return v.asString();
   }
 
+  private ObjectNode metadataRecord(JsonNode args) throws Refused {
+    if (!backend.updatesMetadata()) {
+      throw new Refused("unsupported", backend.name() + " has no metadata update tool.", null);
+    }
+    JsonNode id = args.get("id");
+    String problem = Args.idText(id);
+    if (problem == null) problem = backend.idProblem(id);
+    if (problem != null) throw new Refused("bad-argument", problem, null);
+    if (!Set.of("connection", "collection", "namespace", "id", "metadata", "note").containsAll(args.propertyNames())) {
+      throw new Refused("bad-argument", "This operation changes only metadata fields of one id.", null);
+    }
+    JsonNode metadata = args.path("metadata");
+    if (!metadata.isObject() || metadata.isEmpty() || ServiceHttp.bytes(metadata).length > 65536) {
+      throw new Refused("bad-argument", "metadata is a nonempty object of at most 64 KiB.", null);
+    }
+    ObjectNode record = F.objectNode();
+    record.set("id", id);
+    record.set("metadata", metadata.deepCopy());
+    if (backend instanceof Recorded rules && rules.recordProblem(record) instanceof String error) {
+      throw new Refused("bad-argument", error, null);
+    }
+    return record;
+  }
+
   /** One record of an upsert, normalized: {@code {id, vector?, metadata?, document?}}. */
   private ObjectNode record(JsonNode r, Set<String> seen) throws Refused {
     if (!r.isObject()) {
@@ -420,6 +448,7 @@ final class VectorConnector implements Connector {
     String where = change.target() + (change.namespace() == null ? "" : " (" + backend.namespaceWord() + " "
         + change.namespace() + ")");
     return switch (change.op()) {
+      case Change.METADATA -> "Updates metadata of record " + change.records().get(0).get("id") + " in " + where;
       case Change.DELETE -> "Deletes " + StoreBackend.count(change.count(), "record") + " from " + where;
       case Change.DELETE_WHERE -> "Deletes the records of " + where + " that match a filter";
       case Change.CREATE -> {
@@ -435,6 +464,7 @@ final class VectorConnector implements Connector {
   /** The tool of a change's op; none for an op the vector_* tools don't make. */
   private static String tool(Change change) {
     return switch (change.op()) {
+      case Change.METADATA -> VectorTools.METADATA;
       case Change.UPSERT -> VectorTools.UPSERT;
       case Change.DELETE, Change.DELETE_WHERE -> VectorTools.DELETE;
       case Change.CREATE -> VectorTools.CREATE;
@@ -444,7 +474,7 @@ final class VectorConnector implements Connector {
   }
 
   private static boolean changes(String tool) {
-    return VectorTools.UPSERT.equals(tool) || VectorTools.DELETE.equals(tool) || VectorTools.CREATE.equals(tool)
+    return VectorTools.METADATA.equals(tool) || VectorTools.UPSERT.equals(tool) || VectorTools.DELETE.equals(tool) || VectorTools.CREATE.equals(tool)
         || VectorTools.DROP.equals(tool);
   }
 
@@ -545,7 +575,13 @@ final class VectorConnector implements Connector {
     } else if (!change.ofTarget()) {
       try {
         found = new Found(backend.existing(c, change), null, null);
+        if (Change.METADATA.equals(change.op()) && !found.existing().contains(change.records().get(0).get("id"))) {
+          return PreparedAction.noChange("The record does not exist in " + change.target() + ".");
+        }
       } catch (ConnectorException e) {
+        if (Change.METADATA.equals(change.op())) {
+          return PreparedAction.reject("Cannot verify the record to update: " + e.getMessage());
+        }
         warnings.add("GateRook couldn't check which ids exist: " + e.getMessage());
       }
     }
@@ -583,6 +619,7 @@ final class VectorConnector implements Connector {
     ServiceHttp.Request request = backend.request(cfg, change);
     ServiceHttp.Endpoint endpoint = backend.changeEndpoint(cfg, change);
     String text = requestText(request, backend.authShown(cfg));
+    boolean metadata = Change.METADATA.equals(change.op());
     boolean delete = "delete".equals(change.op());
     List<Field> fields = new ArrayList<>();
     fields.add(new Field("Collection", change.target()));
@@ -612,7 +649,7 @@ final class VectorConnector implements Connector {
           warnings.add(missing + " of " + (asked == change.count() ? "the " + asked : "the first " + asked)
               + " ids don't exist: deleting them changes nothing.");
         }
-      } else if (!existing.isEmpty()) {
+      } else if (!metadata && !existing.isEmpty()) {
         warnings.add(StoreBackend.count(existing.size(), "record") + " already exist" + (existing.size() == 1 ? "s"
             : "") + " and will be replaced: " + StoreBackend.shorten(existing.toString(), 300) + ".");
       }
@@ -624,7 +661,9 @@ final class VectorConnector implements Connector {
     List<Field> impact = new ArrayList<>();
     impact.add(new Field(delete ? "Deletes" : "Writes", StoreBackend.count(change.count(), "record") + (delete
         ? " by id from " : " to ") + change.target() + " on " + endpoint.target()));
-    if (!delete) {
+    if (metadata) {
+      impact.add(new Field("Existing record", "Merge only the named metadata fields"));
+    } else if (!delete) {
       impact.add(new Field("Existing records", "A record with the same id is replaced whole: its vector and "
           + "metadata"));
     }
@@ -634,14 +673,16 @@ final class VectorConnector implements Connector {
     facets.put("collection", change.target());
     facets.put("records", Integer.toString(change.count()));
     facets.put("op", change.op());
+    ObjectNode payload = change.payload();
+    if (metadata) payload.put("connectionId", cfg.id()).put("connectionVersion", cfg.version());
     return ActionPreview.of(ActionPreview.Kind.HTTP, "http", text, target(cfg) + " · " + change.target(),
-            StoreBackend.shorten((delete ? VectorTools.DELETE : VectorTools.UPSERT) + " on " + cfg.name() + ": "
+            StoreBackend.shorten(tool(change) + " on " + cfg.name() + ": "
                 + summary(change), 120))
         .withFields(fields)
         .withImpact(impact)
         .withWarnings(warnings)
         .withFacets(facets)
-        .withPayload(change.payload());
+        .withPayload(payload);
   }
 
   /** The approver's view of a collection created or deleted, or of a delete by filter. */
@@ -795,6 +836,10 @@ final class VectorConnector implements Connector {
   @Override
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
+    if (VectorTools.METADATA.equals(call.tool())
+        && (!ctx.approved() || ctx.approvalId().filter(id -> !id.isBlank()).isEmpty())) {
+      throw ConnectorException.denied("Not approved: a person must approve " + call.tool() + ".");
+    }
     Call c = call(cfg, secrets, ctx);
     JsonNode args = arguments(call, ctx);
     int maxRows = Math.max(1, ctx.limits().maxRows());
@@ -808,7 +853,7 @@ final class VectorConnector implements Connector {
         }
         case VectorTools.GET -> get(c, get(args, cfg, maxRows));
         case VectorTools.QUERY -> query(c, query(args, cfg, maxRows));
-        case VectorTools.UPSERT, VectorTools.DELETE, VectorTools.CREATE, VectorTools.DROP -> change(c, call.tool());
+        case VectorTools.METADATA, VectorTools.UPSERT, VectorTools.DELETE, VectorTools.CREATE, VectorTools.DROP -> change(c, call.tool());
         default -> throw ConnectorException.badInput(backend.name() + " has no tool " + call.tool() + ".");
       };
     } catch (Refused r) {
@@ -913,6 +958,26 @@ final class VectorConnector implements Connector {
     if (backend.nameProblem(change.target()) != null || !backend.allows(c.cfg(), change.target())) {
       throw ConnectorException.denied(change.target() + " isn't one of the collections of " + c.cfg().name() + ".");
     }
+    if (Change.METADATA.equals(change.op())) {
+      JsonNode payload = ctx.approvedPayload().orElseThrow();
+      if (!backend.updatesMetadata() || !c.cfg().id().equals(payload.path("connectionId").asString(""))
+          || c.cfg().version() != payload.path("connectionVersion").asLong(-1) || change.records().size() != 1
+          || !change.records().get(0).isObject()) {
+        throw ConnectorException.denied("The approved metadata update does not match this connection.");
+      }
+      try {
+        if (!metadataRecord(change.records().get(0)).equals(change.records().get(0))) {
+          throw ConnectorException.denied("Only metadata can be updated.");
+        }
+        namespace(payload);
+      } catch (Refused error) {
+        throw error.exception();
+      }
+      backend.forgetCollection(c.cfg(), change.target());
+      if (!backend.resolve(c, change).equals(change.resolved())) {
+        throw ConnectorException.denied("The collection changed after approval. Prepare the update again.");
+      }
+    }
     checkApproved(change);
     ServiceHttp.Request request = backend.request(c.cfg(), change);
     ServiceHttp.Response response;
@@ -939,6 +1004,8 @@ final class VectorConnector implements Connector {
       case Change.DELETE_WHERE -> "Deleted the records of " + change.target() + " that matched the filter"
           + (out.path("deleted").isNumber() ? " (" + StoreBackend.count(out.get("deleted").asLong(), "record") + ")"
           : "") + ".";
+      case Change.METADATA -> "Submitted the metadata update for record " + change.records().get(0).get("id")
+          + " in " + change.target() + ".";
       case Change.DELETE -> "Deleted " + StoreBackend.count(change.count(), "record") + " from " + change.target()
           + ".";
       default -> "Upserted " + StoreBackend.count(change.count(), "record") + " into " + change.target() + ".";

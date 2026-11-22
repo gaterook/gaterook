@@ -175,6 +175,8 @@ export interface ToolRow {
   readonly version: number;
   /** Active temporary bypass deadline. Absent on older cores. The saved mode remains in storedMode. */
   readonly bypassUntil?: Iso | null;
+  /** Every local execution of this tool requires a person's approval. */
+  readonly requiresHumanApproval?: boolean;
   readonly temporaryBypassAllowed?: boolean;
   readonly temporaryBypassReason?: string | null;
   /**

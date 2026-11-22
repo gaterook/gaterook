@@ -37,6 +37,10 @@
       <groupId>com.squareup.okhttp3</groupId>
       <artifactId>okhttp-jvm</artifactId>
     </dependency>
+    <dependency>
+      <groupId>com.gaterook</groupId>
+      <artifactId>connectors-cloud-auth</artifactId>
+    </dependency>
     <!-- PEM of an internal CA and pinned certificates. -->
     <dependency>
       <groupId>com.squareup.okhttp3</groupId>

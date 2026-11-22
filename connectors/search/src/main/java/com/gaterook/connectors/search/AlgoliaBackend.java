@@ -309,6 +309,44 @@ final class AlgoliaBackend extends SearchBackend {
     return null;
   }
 
+  @Override
+  boolean hasTaskStatus() { return true; }
+
+  @Override
+  ObjectNode task(Call c, String index, long id) throws ConnectorException {
+    var main = writes(c.cfg());
+    var req = ServiceHttp.Request.get(main.uri(index(index) + "/task/" + id), null, "index task status");
+    var reply = send(c, main, req, 64 * 1024);
+    if (!reply.ok()) throw failure(c.cfg(), req, reply);
+    String status = ServiceHttp.json(reply, req.what()).path("status").asString("");
+    if (!java.util.Set.of("published", "notPublished").contains(status)) {
+      throw ConnectorException.resourceError("Algolia returned an unknown task status.", null);
+    }
+    return F.objectNode().put("task", id).put("index", index).put("status", status);
+  }
+
+  private static String relevancePath(String name, JsonNode spec) {
+    return index(name) + "/" + spec.path("family").asString() + "/" + ServiceHttp.seg(spec.path("objectID").asString());
+  }
+
+  JsonNode relevance(Call c, String index, ObjectNode spec) throws ConnectorException {
+    ServiceHttp.Endpoint endpoint = writes(c.cfg());
+    var request = ServiceHttp.Request.get(endpoint.uri(relevancePath(index, spec)), null, "index relevance object");
+    var reply = send(c, endpoint, request, 16384);
+    if (reply.status() == 404) return F.nullNode();
+    if (!reply.ok()) throw failure(c.cfg(), request, reply);
+    JsonNode value = ServiceHttp.json(reply, request.what());
+    if (!spec.path("objectID").equals(value.path("objectID"))) {
+      throw ConnectorException.denied("Algolia returned a different relevance object.");
+    }
+    try {
+      AlgoliaRelevance.validate(spec.get("family").asString(), value);
+    } catch (Args.Refused e) {
+      throw e.exception();
+    }
+    return value;
+  }
+
   private static String index(String name) {
     return "/1/indexes/" + ServiceHttp.seg(name);
   }
@@ -657,6 +695,13 @@ final class AlgoliaBackend extends SearchBackend {
         return new ServiceHttp.Request("DELETE", writes(cfg).uri(index(change.target())), null, null,
             "Algolia's deletion of index " + change.target(), true);
       }
+      case Change.RELEVANCE -> {
+        java.net.URI uri = writes(cfg).uri(relevancePath(change.target(), change.spec()), "forwardToReplicas", "false");
+        if ("delete".equals(change.spec().path("action").asString())) {
+          return new ServiceHttp.Request("DELETE", uri, null, null, "delete index relevance object", true);
+        }
+        return ServiceHttp.Request.json("PUT", uri, null, change.spec().get("value"), "set index relevance object", true);
+      }
       case Change.SETTINGS -> {
         return ServiceHttp.Request.json("PUT", writes(cfg).uri(index(change.target()) + "/settings"), null,
             settingsOf(change), "Algolia's settings of " + change.target(), true);
@@ -690,6 +735,7 @@ final class AlgoliaBackend extends SearchBackend {
     switch (change.op()) {
       case Change.CREATE -> out.put("created", true);
       case Change.DROP -> out.put("deleted", true);
+      case Change.RELEVANCE -> out.put("objectID", change.spec().get("objectID").asString());
       case Change.SETTINGS -> settingsOf(change).propertyNames().forEach(out.putArray("updated")::add);
       default -> out.put("delete".equals(change.op()) ? "deleted" : "indexed", change.count());
     }

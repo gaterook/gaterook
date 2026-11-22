@@ -32,6 +32,7 @@ class KvTest extends CloudflareTestBase {
 
   @Test
   void aJsonValueIsMaskedByItsKeys() throws Exception {
+    cf.ok("GET", NS + "/" + RECORD, "{\"id\":\"" + RECORD + "\",\"title\":\"CACHE\",\"supports_url_encoding\":true}");
     cf.on("GET", NS + "/" + RECORD + "/values/flags%2Fcheckout", r -> FakeCloudflare.raw("application/octet-stream",
         "{\"enabled\":true,\"webhook_secret\":\"whsec_123\",\"rollout\":25}".getBytes(StandardCharsets.UTF_8)));
     JsonNode s = s(read(call(CloudflareTools.KV, "{\"view\":\"value\",\"namespace\":\"" + RECORD + "\",\"key\":"
@@ -90,6 +91,7 @@ class KvTest extends CloudflareTestBase {
 
   @Test
   void keysAreEncodedAsOneSegment() throws Exception {
+    cf.ok("GET", NS + "/" + RECORD, "{\"id\":\"" + RECORD + "\",\"title\":\"CACHE\",\"supports_url_encoding\":true}");
     cf.on("GET", NS + "/" + RECORD + "/values/a%20b%3F%23%2F..", r -> FakeCloudflare.raw("text/plain",
         "x".getBytes(StandardCharsets.UTF_8)));
     read(call(CloudflareTools.KV, "{\"view\":\"value\",\"namespace\":\"" + RECORD + "\",\"key\":\"a b?#/..\"}"),

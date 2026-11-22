@@ -618,6 +618,13 @@ final class PineconeBackend extends VectorBackend implements VectorConnector.Rec
           null, null, "Pinecone's deletion of index " + change.target(), true);
     }
     String host = resolvedHost(cfg, change);
+    if (Change.METADATA.equals(change.op())) {
+      JsonNode record = change.records().get(0);
+      ObjectNode body = F.objectNode().put("namespace", ns(change.namespace()));
+      body.set("id", record.get("id"));
+      body.set("setMetadata", record.get("metadata"));
+      return dataPost(cfg, host, "/vectors/update", body, "Update Pinecone record metadata", true);
+    }
     if (Change.DELETE_WHERE.equals(change.op())) {
       ObjectNode body = F.objectNode();
       body.set("filter", mongo(filterOf(change)));
@@ -695,9 +702,17 @@ final class PineconeBackend extends VectorBackend implements VectorConnector.Rec
   }
 
   @Override
+  boolean updatesMetadata() {
+    return true;
+  }
+
+  @Override
   ObjectNode changed(Change change, ServiceHttp.Response r) throws ConnectorException {
     ObjectNode out = F.objectNode();
     switch (change.op()) {
+      case Change.METADATA -> {
+        return out.put("accepted", true);
+      }
       case Change.CREATE -> {
         // 201 with the index as Pinecone describes it: a serverless index is ready a moment later.
         JsonNode d = r.body().length == 0 ? F.objectNode() : ServiceHttp.json(r, "Pinecone's answer");

@@ -69,6 +69,53 @@ class RabbitMqConnectorTest {
         .body(json).build());
   }
 
+  private TestCalls.Context approvedQueue(com.gaterook.connector.api.ToolCall call,
+      com.gaterook.connector.api.ConnectionConfig cfg) {
+    JsonNode payload = connector.describeAction(call, cfg).payload();
+    return new TestCalls.Context(true) {
+      @Override public java.util.Optional<JsonNode> approvedPayload() { return java.util.Optional.of(payload); }
+    };
+  }
+
+  @Test
+  void queueOperationsBindApprovalAndVhostAndLimitTheVisibleSample() throws Exception {
+    var cfg = TestCalls.local(server.getPort());
+    var secrets = new TestCalls.Secrets();
+    var peek = TestCalls.call("rabbitmq_peek", "{\"queue\":\"orders\",\"count\":2,\"payloadBytes\":5}");
+    var purge = TestCalls.call("rabbitmq_purge_queue", "{\"queue\":\"orders\"}");
+    assertThatThrownBy(() -> connector.execute(purge, cfg, secrets, new TestCalls.Context(false)))
+        .hasMessageContaining("approved");
+    assertThatThrownBy(() -> connector.execute(purge, cfg, secrets, approvedQueue(peek, cfg)))
+        .hasMessageContaining("does not match");
+    var bypass = new TestCalls.Context(true) {
+      @Override public java.util.Optional<String> approvalId() { return java.util.Optional.empty(); }
+      @Override public java.util.Optional<JsonNode> approvedPayload() {
+        return java.util.Optional.of(connector.describeAction(purge, cfg).payload());
+      }
+    };
+    assertThatThrownBy(() -> connector.execute(purge, cfg, secrets, bypass)).hasMessageContaining("person");
+    assertThat(seen).isEmpty();
+    on("POST /api/queues/%2F/orders/get", 200, """
+        [{"payload_encoding":"string","payload":"hello","payload_bytes":15},{"payload_encoding":"base64",
+          "payload":"ZmFrZQ==","payload_bytes":4,"properties":{"headers":{"Authorization":"private-header"}}}]
+        """);
+    var read = connector.execute(peek, cfg, secrets, approvedQueue(peek, cfg));
+    assertThat(seen.getFirst().getBody().utf8()).contains("ack_requeue_true");
+    assertThat(read.structuredContent().at("/messages/0/payloadTruncated").asBoolean()).isTrue();
+    assertThat(read.structuredContent().toString()).contains("hello").doesNotContain("ZmFrZQ==", "private-header");
+    on("DELETE /api/queues/%2F/orders/contents", 204, "");
+    assertThat(connector.execute(purge, cfg, secrets, approvedQueue(purge, cfg)).isError()).isFalse();
+    assertThat(seen.getLast().getHeaders().get("Accept")).contains("*/*");
+    var create = TestCalls.call("rabbitmq_declare_test_queue", "{\"queue\":\"gaterook-test-smoke\"}");
+    on("PUT /api/queues/%2F/gaterook-test-smoke", 201, "");
+    connector.execute(create, cfg, secrets, approvedQueue(create, cfg));
+    assertThat(seen.getLast().getBody().utf8()).contains("x-expires", "x-max-length");
+    var remove = TestCalls.call("rabbitmq_delete_test_queue", "{\"queue\":\"gaterook-test-smoke\"}");
+    on("DELETE /api/queues/%2F/gaterook-test-smoke", 400, "{\"reason\":\"not empty\"}");
+    assertThat(connector.execute(remove, cfg, secrets, approvedQueue(remove, cfg)).isError()).isTrue();
+    assertThat(seen.getLast().getTarget()).endsWith("?if-empty=true&if-unused=true");
+  }
+
   @Test
   void queuesAreListedDeepestFirstWithTheirDeadLetterExchange() throws Exception {
     on("GET /api/queues/%2F", 200, """

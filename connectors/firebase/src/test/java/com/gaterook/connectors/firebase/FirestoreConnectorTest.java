@@ -121,7 +121,9 @@ class FirestoreConnectorTest {
     assertThat(m.configSchema().at("/x-card/description").asString())
         .isEqualTo("Documents, collections, queries and counts. Changes wait for approval.");
     assertThat(m.tools()).extracting(ToolDefinition::name).containsExactly("firestore_list_collections",
-        "firestore_get_document", "firestore_query", "firestore_count", "firestore_write", "firestore_batch_write");
+        "firestore_get_document", "firestore_query", "firestore_count", "firestore_write", "firestore_batch_write",
+        "firestore_list_indexes", "firestore_create_index", "firestore_delete_index", "firestore_read_rules",
+        "firestore_check_rules");
     for (ToolDefinition t : m.tools()) {
       assertThat(t.name()).matches("^firestore_[a-z0-9_]{1,54}$");
       assertThat(t.inputSchema().path("type").asString()).as(t.name()).isEqualTo("object");
@@ -154,6 +156,67 @@ class FirestoreConnectorTest {
       assertThat(List.of(write.defaultMode(), write.prodDefaultMode())).as(change)
           .containsOnly(ToolDefinition.Mode.APPROVAL);
     }
+  }
+
+  @Test
+  void rulesCheckOnlyCompilesTheSubmittedSource() throws Exception {
+    String route = "/v1/projects/acme-stage:test";
+    google.on(route, r -> FakeGoogle.json(200, "{\"issues\":[{\"severity\":\"ERROR\",\"description\":\"syntax error\"}]}"));
+    ToolCall request = call(FirestoreTools.RULES_CHECK, "{\"source\":\"proposed rules\"}");
+    ToolResult result = firestore.execute(request, config(Env.DEV), secrets, TestCtx.of());
+    assertThat(result.structuredContent().path("valid").asBoolean()).isFalse();
+    ObjectNode expected = JsonNodeFactory.instance.objectNode();
+    expected.putObject("source").putArray("files").addObject().put("name", "firestore.rules").put("content", "proposed rules");
+    assertThat(FakeGoogle.body(google.to(route).getFirst())).isEqualTo(expected);
+    request.arguments().putObject("testSuite").putArray("testCases");
+    assertThatThrownBy(() -> firestore.execute(request, config(Env.DEV), secrets, TestCtx.of())).hasMessageContaining("source only");
+    assertThat(google.to(route)).hasSize(1);
+    assertThat(google.api()).allMatch(r -> r.getUrl().encodedPath().equals(route));
+  }
+
+  @Test
+  void rulesReadsOnlyTheExactDatabasesDeployedRuleset() throws Exception {
+    String release = "projects/acme-stage/releases/cloud.firestore";
+    String ruleset = "projects/acme-stage/rulesets/r-1";
+    google.on("/v1/" + release, r -> FakeGoogle.json(200, "{\"name\":\"" + release + "\",\"rulesetName\":\"" + ruleset + "\"}"));
+    google.on("/v1/" + ruleset, r -> FakeGoogle.json(200, "{\"name\":\"" + ruleset + "\",\"source\":{\"files\":[{\"name\":\"rules\",\"content\":\"rules text\"}]}}"));
+    ToolCall read = call(FirestoreTools.RULES_READ, "{}");
+    assertThatThrownBy(() -> firestore.execute(read, config(Env.DEV, "orders"), secrets, TestCtx.of())).hasMessageContaining("every collection");
+    assertThat(firestore.execute(read, config(Env.DEV), secrets, TestCtx.of()).structuredContent().at("/files/0/content").asString())
+        .isEqualTo("rules text");
+    google.on("/v1/" + release, r -> FakeGoogle.json(200, "{\"name\":\"" + release + "\",\"rulesetName\":\"projects/other/rulesets/r-2\"}"));
+    assertThatThrownBy(() -> firestore.execute(read, config(Env.DEV), secrets, TestCtx.of())).hasMessageContaining("did not confirm");
+    assertThat(google.to("/v1/projects/other")).isEmpty();
+  }
+
+  @Test
+  void indexApprovalsStayWithTheGroupAndAreRecheckedWhenExecuted() throws Exception {
+    String root = "projects/acme-stage/databases/(default)/collectionGroups/orders/indexes";
+    google.on("/v1/" + root, r -> r.getMethod().equals("GET")
+        ? FakeGoogle.json(200, "{\"indexes\":[{\"name\":\"" + root + "/IDX\",\"fields\":[],\"state\":\"READY\"}]}")
+        : FakeGoogle.json(200, "{}"));
+    ConnectionConfig cfg = config(Env.DEV, "orders");
+    ToolCall list = call(FirestoreTools.LIST_INDEXES, "{\"collectionGroup\":\"orders\"}");
+    JsonNode indexes = firestore.execute(list, cfg, secrets, TestCtx.of()).structuredContent().path("indexes");
+    assertThat(indexes.get(0).path("indexId").asString()).isEqualTo("IDX");
+    ToolCall create = call(FirestoreTools.CREATE_INDEX, "{\"collectionGroup\":\"orders\",\"fields\":["
+        + "{\"fieldPath\":\"price\",\"mode\":\"ASCENDING\"},{\"fieldPath\":\"tags\",\"mode\":\"CONTAINS\"}]}");
+    JsonNode approved = firestore.prepare(create, cfg, secrets, TestCtx.of()).preview().payload();
+    assertThatThrownBy(() -> firestore.execute(create, cfg, secrets, TestCtx.of().bypassed(approved)))
+        .isInstanceOf(ConnectorException.class);
+    firestore.execute(call(FirestoreTools.CREATE_INDEX, "{}"), cfg, secrets, TestCtx.of().approved(approved));
+    JsonNode definition = FakeGoogle.body(google.to("/v1/" + root).getLast());
+    assertThat(definition.at("/fields/1/arrayConfig").asString()).isEqualTo("CONTAINS");
+    ToolCall delete = call(FirestoreTools.DELETE_INDEX, "{\"collectionGroup\":\"orders\",\"indexId\":\"IDX\"}");
+    JsonNode confirmation = firestore.prepare(delete, cfg, secrets, TestCtx.of()).preview().payload();
+    assertThatThrownBy(() -> firestore.execute(delete, cfg, secrets, TestCtx.of().bypassed(confirmation)))
+        .isInstanceOf(ConnectorException.class);
+    firestore.execute(delete, cfg, secrets, TestCtx.of().approved(confirmation));
+    assertThat(google.to("/v1/" + root + "/IDX").getFirst().getMethod()).isEqualTo("DELETE");
+    assertThatThrownBy(() -> firestore.execute(delete, config(Env.DEV, "/orders"), secrets, TestCtx.of().approved(confirmation)))
+        .hasMessageContaining("entire collection group");
+    assertThatThrownBy(() -> firestore.execute(call(FirestoreTools.LIST_INDEXES, "{\"collectionGroup\":\"-\"}"), cfg, secrets, TestCtx.of()))
+        .hasMessageContaining("specific collection group");
   }
 
   @Test
