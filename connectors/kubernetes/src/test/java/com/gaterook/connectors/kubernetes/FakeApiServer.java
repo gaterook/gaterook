@@ -23,9 +23,12 @@ import java.util.function.Function;
  */
 final class FakeApiServer implements AutoCloseable {
 
-  /** One request as it arrived: the path without the query, the query decoded, headers and body. */
+  /**
+   * One request as it arrived: the path without the query, the query decoded (a repeated name keeps its last value),
+   * headers, body, and the target as sent, path and query undecoded.
+   */
   record Request(String method, String path, Map<String, String> query, Map<String, List<String>> headers,
-      String body) {
+      String body, String target) {
 
     String header(String name) {
       for (Map.Entry<String, List<String>> e : headers.entrySet()) {
@@ -107,7 +110,7 @@ final class FakeApiServer implements AutoCloseable {
       }
     }
     String body = r.getBody() == null ? "" : r.getUtf8Body();
-    return new Request(r.getMethod(), path, query, r.getHeaders().toMultimap(), body);
+    return new Request(r.getMethod(), path, query, r.getHeaders().toMultimap(), body, full);
   }
 
   @Override

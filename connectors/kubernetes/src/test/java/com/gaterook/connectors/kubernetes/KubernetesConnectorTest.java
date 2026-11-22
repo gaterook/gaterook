@@ -58,7 +58,8 @@ class KubernetesConnectorTest {
     List<ToolDefinition> tools = connector.manifest().tools();
 
     assertThat(tools).extracting(ToolDefinition::name).containsExactly("k8s_get", "k8s_logs", "k8s_top",
-        "k8s_rollout_history", "k8s_rollout_restart", "k8s_rollout_undo", "k8s_scale", "k8s_apply", "k8s_delete");
+        "k8s_rollout_history", "k8s_rollout_restart", "k8s_rollout_undo", "k8s_scale", "k8s_apply", "k8s_delete",
+        "k8s_exec");
     assertTool(tools.get(0), "k8s_get", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
     assertTool(tools.get(1), "k8s_logs", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, false);
     assertTool(tools.get(2), "k8s_top", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
@@ -68,6 +69,7 @@ class KubernetesConnectorTest {
     assertTool(tools.get(6), "k8s_scale", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
     assertTool(tools.get(7), "k8s_apply", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
     assertTool(tools.get(8), "k8s_delete", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(9), "k8s_exec", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
     assertThat(tools.get(0).outputSchema().at("/properties/cursor/type").toString()).contains("null");
     assertThat(tools.get(2).outputSchema().at("/properties/rows/items/required").toString())
         .isEqualTo("[\"name\",\"cpuMillicores\",\"memoryBytes\"]");
@@ -76,6 +78,18 @@ class KubernetesConnectorTest {
     assertThat(tools).filteredOn(ToolDefinition::mutating)
         .allSatisfy(t -> assertThat(t.annotations().destructiveHint()).as(t.name()).isTrue());
     assertThat(tools.get(6).annotations().idempotentHint()).as("the same count again changes nothing").isTrue();
+    // A command reaches whatever the container reaches, and answers with what the container holds.
+    assertThat(tools.get(9).annotations().openWorldHint()).isTrue();
+    assertThat(tools.get(9).annotations().idempotentHint()).isFalse();
+    assertThat(tools.get(9).risk()).isEqualTo(new ToolDefinition.Risk(true, true, ToolDefinition.Egress.CHANNEL));
+    assertThat(tools.get(9).resultShape()).isEqualTo(ToolDefinition.ResultShape.TEXT);
+    assertThat(tools.get(9).inputSchema().at("/required").toString())
+        .isEqualTo("[\"connection\",\"pod\",\"command\"]");
+    assertThat(tools.get(9).inputSchema().at("/properties/note").toString()).isEqualTo("{\"type\":\"string\","
+        + "\"maxLength\":500,\"description\":\"Why you need this change. Shown to the approver as unverified.\"}");
+    assertThat(tools.get(9).inputSchema().at("/properties/command/maxItems").asInt()).isEqualTo(64);
+    assertThat(tools.get(9).inputSchema().at("/properties/command/items/maxLength").asInt()).isEqualTo(4096);
+    assertThat(tools.get(9).description()).contains("A command in a container can read the Secrets mounted in it");
     assertThat(tools.get(8).inputSchema().at("/properties/propagationPolicy/enum").toString())
         .isEqualTo("[\"Background\",\"Foreground\",\"Orphan\"]");
     assertThat(KubernetesTools.CHANGES).containsExactlyInAnyOrderElementsOf(tools.stream()
@@ -96,14 +110,15 @@ class KubernetesConnectorTest {
   void theVerbsOfThePolicyNameEveryTool() {
     tools.jackson.databind.JsonNode verbs = connector.manifest().policySchema().at("/properties/verbs");
     List<String> all = List.of("get", "list", "describe", "logs", "top", "rollout-restart", "rollout-undo", "scale",
-        "apply", "delete");
+        "apply", "delete", "exec");
 
     assertThat(verbs.at("/items/enum").valueStream().map(v -> v.asString()).toList()).isEqualTo(all);
     assertThat(verbs.path("default").valueStream().map(v -> v.asString()).toList()).isEqualTo(all);
     assertThat(verbs.path("x-stricter").asString()).isEqualTo("intersect");
     assertThat(verbs.path("x-empty").asString()).isEqualTo("all");
     assertThat(List.of(K8sPolicy.GET, K8sPolicy.LIST, K8sPolicy.DESCRIBE, K8sPolicy.LOGS, K8sPolicy.TOP,
-        K8sPolicy.RESTART, K8sPolicy.UNDO, K8sPolicy.SCALE, K8sPolicy.APPLY, K8sPolicy.DELETE)).isEqualTo(all);
+        K8sPolicy.RESTART, K8sPolicy.UNDO, K8sPolicy.SCALE, K8sPolicy.APPLY, K8sPolicy.DELETE, K8sPolicy.EXEC))
+        .isEqualTo(all);
   }
 
   /** The definition of a config field in the {@code then} branch that declares it ({@code properties} names it true). */
@@ -222,7 +237,8 @@ class KubernetesConnectorTest {
     for (ToolCall change : List.of(
         call("k8s_rollout_undo", "{\"kind\":\"deployment\",\"name\":\"api\"}"),
         call("k8s_scale", "{\"kind\":\"deployment\",\"name\":\"api\",\"replicas\":2}"),
-        call("k8s_delete", "{\"kind\":\"configmap\",\"name\":\"cfg\"}"))) {
+        call("k8s_delete", "{\"kind\":\"configmap\",\"name\":\"cfg\"}"),
+        call("k8s_exec", "{\"pod\":\"api-1\",\"command\":[\"id\"]}"))) {
       assertThatThrownBy(() -> connector.execute(change, dev, secrets(Map.of(K8sSettings.TOKEN, "t")),
           ctx(Env.DEV))).as(change.tool()).isInstanceOfSatisfying(ConnectorException.class, e -> {
             assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED);

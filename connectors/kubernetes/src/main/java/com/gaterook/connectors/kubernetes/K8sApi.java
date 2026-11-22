@@ -2,9 +2,11 @@ package com.gaterook.connectors.kubernetes;
 
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ExecContext;
+import com.gaterook.connectors.support.OutputSanitizer;
 import io.fabric8.kubernetes.client.http.HttpClient;
 import io.fabric8.kubernetes.client.http.HttpRequest;
 import io.fabric8.kubernetes.client.http.HttpResponse;
+import io.fabric8.kubernetes.client.http.WebSocket;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -22,11 +24,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLHandshakeException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -37,7 +41,8 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>Each request gets the time that is left of the call (and at most the connection's request timeout; a read with a
  * budget less); no request is retried by the client (report 08 §1: ten silent retries turned a 50 ms validation error
- * into 19 s). Before each one the API server's address is judged ({@link K8sAddresses}).
+ * into 19 s). Before each one the API server's address is judged ({@link K8sAddresses}). The WebSocket of
+ * {@code k8s_exec} is one more request of the same kind ({@link #webSocket}): same client, same checks, no retry.
  */
 final class K8sApi {
 
@@ -59,6 +64,13 @@ final class K8sApi {
 
   /** Answers larger than this are refused, not parsed: a list that big needs a selector or a limit. */
   static final int MAX_BODY = 16 << 20;
+
+  /**
+   * The subprotocols of the remote command protocol that {@code k8s_exec} speaks, newest first: v5 adds the close of
+   * one channel (channel 255) to v4. Fabric8's WebSocket builder offers one per upgrade, so v4 is a second upgrade.
+   */
+  static final String CHANNEL_V5 = "v5.channel.k8s.io";
+  static final String CHANNEL_V4 = "v4.channel.k8s.io";
 
   private final HttpClient http;
   private final URI server;
@@ -98,6 +110,28 @@ final class K8sApi {
       this.code = code;
       this.reason = reason;
       this.causes = causes;
+    }
+  }
+
+  /**
+   * An upgrade to a WebSocket that gave neither a WebSocket nor a {@code Status}: the server's HTTP answer without one
+   * ({@link #code} 400 and up, its first line in {@link #body}: nothing started), or no clear answer once the request
+   * was sent ({@link #code} -1, or 101 with a handshake the client can't accept: something may have started).
+   */
+  static final class UpgradeException extends Exception {
+    private static final long serialVersionUID = 1L;
+    final int code;
+    final String body;
+
+    UpgradeException(int code, String body, String message, Throwable cause) {
+      super(message, cause);
+      this.code = code;
+      this.body = body;
+    }
+
+    /** Whether the server answered the upgrade with an HTTP error: then nothing behind it started. */
+    boolean refused() {
+      return code >= 400;
     }
   }
 
@@ -231,6 +265,105 @@ final class K8sApi {
     return r.body();
   }
 
+  /**
+   * A WebSocket to {@code path} with {@code query} as it stands (the exec subresource repeats {@code command}),
+   * offering {@code subprotocol}. It is built like every other request of the connection: the API server's address is
+   * judged first ({@link K8sAddresses}), then it carries the connection's bearer token (a credential command's, run
+   * after that check) and goes out on the connection's own client — its TLS trust and client certificate, its proxy at
+   * the address judged when the client was built, no redirects. Never retried.
+   *
+   * @param until when the server must have accepted the upgrade
+   * @throws StatusException the API server refused the upgrade with a {@code Status}: nothing started
+   * @throws UpgradeException neither a WebSocket nor a Status ({@link UpgradeException#refused()} says whether the
+   *     server refused it)
+   * @throws ConnectorException DENIED by the address check, RESOURCE_UNAVAILABLE when the API server couldn't be
+   *     reached or TLS failed, or TIMEOUT when no time was left: the request wasn't sent
+   */
+  WebSocket webSocket(String path, String query, String subprotocol, WebSocket.Listener listener, Instant until,
+      ExecContext ctx) throws StatusException, UpgradeException, ConnectorException {
+    Duration timeout = timeout(ctx, until);
+    // Before the credential command runs and the token leaves: a refused address gets neither.
+    K8sAddresses.of(ctx).check(server, viaProxy);
+    String bearer = token;
+    if (exec != null) {
+      bearer = exec.token(timeout);
+      ctx.taint(bearer);
+    }
+    WebSocket.Builder b = http.newWebSocketBuilder().uri(URI.create(base + path + query)).subprotocol(subprotocol)
+        .connectTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS);
+    if (bearer != null) {
+      b.header("Authorization", "Bearer " + bearer);
+    }
+    CompletableFuture<WebSocket> future = b.buildAsync(listener);
+    ctx.onCancel(() -> future.cancel(true));
+    try {
+      return future.get(timeout.toMillis() + 500, TimeUnit.MILLISECONDS);
+    } catch (InterruptedException e) {
+      future.cancel(true);
+      Thread.currentThread().interrupt();
+      throw new UpgradeException(-1, "", "the call was stopped before the API server answered", e);
+    } catch (TimeoutException e) {
+      // Fabric8 closes a WebSocket that opens after this.
+      future.cancel(true);
+      throw new UpgradeException(-1, "", "no answer in time", e);
+    } catch (CancellationException e) {
+      throw new UpgradeException(-1, "", "the call was cancelled before the API server answered", e);
+    } catch (ExecutionException e) {
+      throw upgradeFailure(e.getCause());
+    }
+  }
+
+  /**
+   * Why an upgrade gave no WebSocket. A refusal's body comes with the JDK's own handshake exception, which Fabric8
+   * keeps as the cause of its own.
+   */
+  private static UpgradeException upgradeFailure(Throwable cause) throws StatusException, ConnectorException {
+    io.fabric8.kubernetes.client.http.WebSocketHandshakeException f8 = find(cause,
+        io.fabric8.kubernetes.client.http.WebSocketHandshakeException.class);
+    java.net.http.WebSocketHandshakeException jdk = find(cause, java.net.http.WebSocketHandshakeException.class);
+    if (f8 != null || jdk != null) {
+      int code = f8 != null ? f8.getResponse().code() : jdk.getResponse().statusCode();
+      String body = jdk != null && jdk.getResponse().body() instanceof String s ? s : "";
+      if (code == 101) {
+        Throwable why = jdk != null && jdk.getCause() != null ? jdk.getCause() : cause;
+        return new UpgradeException(101, "", "it switched protocols with a handshake GateRook can't accept ("
+            + describe(why) + ")", cause);
+      }
+      if (code >= 300 && code < 400) {
+        throw ConnectorException.resourceError("The API server answered the upgrade with a redirect (" + code
+            + "), which GateRook doesn't follow. Check the server URL of the connection.", null);
+      }
+      byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+      if (isStatus(bytes)) {
+        throw status(code, bytes);
+      }
+      String line = body.strip().lines().findFirst().orElse("");
+      return new UpgradeException(code, OutputSanitizer.sanitize(K8sText.cut(line, 200)), "HTTP " + code, cause);
+    }
+    Throwable connect = find(cause, HttpConnectTimeoutException.class, ConnectException.class,
+        UnresolvedAddressException.class, java.net.UnknownHostException.class);
+    if (connect != null) {
+      throw ConnectorException.unavailable("The API server can't be reached: " + describe(connect) + ". Check the "
+          + "address, the VPN and the proxy.", cause);
+    }
+    // A handshake that failed was before the request; a TLS failure later may have come after it.
+    Throwable tls = find(cause, SSLHandshakeException.class);
+    if (tls != null) {
+      throw ConnectorException.unavailable("TLS with the API server failed: " + describe(tls) + ". Check the CA "
+          + "certificate of the connection.", cause);
+    }
+    return new UpgradeException(-1, "", describe(cause), cause);
+  }
+
+  /** Whether {@code body} is a {@code Status} of the API server, the answer of every refusal it makes itself. */
+  private static boolean isStatus(byte[] body) {
+    try {
+      return "Status".equals(JSON.readTree(body).path("kind").asString());
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
   private HttpResponse<InputStream> exchange(String method, String path, Query query, String accept,
       String contentType, String body, ExecContext ctx, Instant until, boolean streaming) throws ConnectorException {
     K8sAddresses addresses = K8sAddresses.of(ctx);
@@ -329,6 +462,16 @@ final class K8sApi {
           + " was sent: it may have been applied. Check with k8s_get before you ask again.", c);
     }
     return ConnectorException.unavailable("The API server can't be reached: " + describe(c) + ".", c);
+  }
+
+  /** The first of {@code t} and its causes that is a {@code type}, or {@code null}. */
+  private static <T extends Throwable> T find(Throwable t, Class<T> type) {
+    for (Throwable c = t; c != null; c = c.getCause() == c ? null : c.getCause()) {
+      if (type.isInstance(c)) {
+        return type.cast(c);
+      }
+    }
+    return null;
   }
 
   @SafeVarargs

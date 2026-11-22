@@ -20,7 +20,8 @@
           "rollout-undo",
           "scale",
           "apply",
-          "delete"
+          "delete",
+          "exec"
         ]
       },
       "default": [
@@ -33,7 +34,8 @@
         "rollout-undo",
         "scale",
         "apply",
-        "delete"
+        "delete",
+        "exec"
       ],
       "x-stricter": "intersect",
       "x-empty": "all"
