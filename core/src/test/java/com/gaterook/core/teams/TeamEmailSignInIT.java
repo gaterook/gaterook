@@ -229,7 +229,8 @@ class TeamEmailSignInIT {
 
   @Test
   void notOfferedWhereTheBuildPinsNoEmailKey() {
-    try (TestCore core = start("team-email-off", null)) {
+    // An empty value pins nothing, the way a build for a service that signs no email identities says so.
+    try (TestCore core = start("team-email-off", "")) {
       Teams teams = core.bean(Teams.class);
       assertThat(teams.status().providers()).doesNotContain("email");
       assertThatThrownBy(() -> teams.startEmailSignIn(ALICE, false)).isInstanceOf(ProblemException.class)
@@ -354,9 +355,7 @@ class TeamEmailSignInIT {
   }
 
   private TestCore start(String name, String emailKeys) {
-    return emailKeys == null
-        ? TestCore.start(name, "--gateway.teams.url=" + service.url("/"))
-        : TestCore.start(name, "--gateway.teams.url=" + service.url("/"), "--gateway.teams.email-keys=" + emailKeys);
+    return TestCore.start(name, "--gateway.teams.url=" + service.url("/"), "--gateway.teams.email-keys=" + emailKeys);
   }
 
   /** Another eight digits than {@code code}. */

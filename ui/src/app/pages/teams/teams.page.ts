@@ -7,6 +7,7 @@ import { EnterpriseOverview } from './enterprise-overview';
 import { CompanyActivity } from './company-activity';
 import { CompanyTeamMembers } from './company-team-members';
 import { InvitationTeamPicker } from './invitation-team-picker';
+import { AddressTags, addresses, domainOf } from './address-tags';
 import { CompanyShareAccess } from './company-share-access';
 import { ActivityApi } from '../../core/api/activity.api';
 import { EventStream } from '../../core/events/event-stream';
@@ -311,26 +312,7 @@ export function offer(rows: readonly Offerable[], preset: SharePreset): Offerabl
   });
 }
 
-/** The addresses in what a person typed or pasted: separated by spaces, commas or semicolons, once each. */
-export function addresses(text: string): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of text.split(/[\s,;]+/)) {
-    const a = raw.trim().replace(/^<|>$/g, '');
-    const key = a.toLowerCase();
-    if (a.length > 0 && !seen.has(key)) {
-      seen.add(key);
-      out.push(a);
-    }
-  }
-  return out;
-}
-
-/** The part of an address after `@`, lowercased, or `''`. */
-export function domainOf(address: string | null | undefined): string {
-  const at = address ? address.lastIndexOf('@') : -1;
-  return at >= 0 ? address!.slice(at + 1).toLowerCase() : '';
-}
+export { addresses, domainOf } from './address-tags';
 
 /** Addresses in a sentence: `a`, `a and b`, `a, b and c`, then `a, b and 3 more`. */
 /**
@@ -352,13 +334,19 @@ export function listOf(items: readonly string[]): string {
 }
 
 /**
- * Whether a company would invite `address` as external: the company names domains, and not the address's. One bound
- * only to Entra tenants can't tell from an address; the person's certificate says it when they join.
+ * Whether a company would invite `address` as external, as the core decides it: not at one of its domains, nor at the
+ * domain of a member who belongs to one of its sources by their certificate (the team service learnt that domain
+ * from their sign-in), when it has domains. One bound only to Entra tenants can't tell from an address, and invites
+ * the rest as external while it admits external members; the person's certificate says it when they join.
  */
 function outsideCompany(o: Org, address: string): boolean {
   if (o.kind !== 'company') return false;
+  const domain = domainOf(address);
   const domains = o.sources.map((s) => s.domain?.toLowerCase()).filter((d): d is string => !!d);
-  return domains.length > 0 && !domains.includes(domainOf(address));
+  if (domains.includes(domain)) return false;
+  const own = (p: OrgPerson) => !!p.organization && o.sources.some((s) => s.provider === p.provider && (s.domain ?? s.tenant) === p.organization);
+  if (o.members.some((m) => own(m.person) && domainOf(m.person.email) === domain)) return false;
+  return domains.length > 0 || o.allowExternal;
 }
 
 /**
@@ -389,7 +377,7 @@ const SHARE_FAILED = "The endpoint wasn't shared.";
  */
 @Component({
   selector: 'gw-teams-page',
-  imports: [CompanyActivity, CompanyTeamMembers, InvitationTeamPicker, NgTemplateOutlet, EnterpriseOverview, CompanySharing, CompanyShareAccess, RouterLink, GwIcon, GwTabs, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwCopy, GwReveal, SharePeoplePicker, ShareAudienceSelect],
+  imports: [AddressTags, CompanyActivity, CompanyTeamMembers, InvitationTeamPicker, NgTemplateOutlet, EnterpriseOverview, CompanySharing, CompanyShareAccess, RouterLink, GwIcon, GwTabs, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwCopy, GwReveal, SharePeoplePicker, ShareAudienceSelect],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page', '[class.gw-page--full]': "companyView() === 'detail'" },
   templateUrl: './teams.page.html',
@@ -776,7 +764,9 @@ export class TeamsPage {
   // The dialogs' fields.
   protected readonly newOrgName = signal('');
   protected readonly newOrgKind = signal<'company' | 'group'>('group');
-  protected readonly inviteText = signal('');
+  /** The addresses entered in Invite people, as tags, and what is typed after them. */
+  protected readonly inviteAddresses = signal<readonly string[]>([]);
+  protected readonly inviteDraft = signal('');
   protected readonly inviteTeams = signal<readonly string[]>([]);
   protected readonly editingInvitation = signal<{ org: string; invitation: OrgWaiting; version: string } | null>(null);
   protected readonly editedTeams = signal<readonly string[]>([]);
@@ -3511,7 +3501,8 @@ export class TeamsPage {
   protected startInvite(opener?: HTMLElement | null): void {
     const o = this.open();
     this.dialogError.set(null);
-    this.inviteText.set('');
+    this.inviteAddresses.set([]);
+    this.inviteDraft.set('');
     this.inviteTeams.set([]);
     this.inviteRole.set('client');
     this.inviteTried.set(false);
@@ -3546,7 +3537,7 @@ export class TeamsPage {
    */
   protected readonly invitePersonal = computed(() => {
     const domains = this.mailDomains();
-    const personal = domains ? addresses(this.inviteText()).filter((a) => looksLikeAddress(a) && domains.public.has(domainOf(a))) : [];
+    const personal = domains ? this.inviteList().filter((a) => looksLikeAddress(a) && domains.public.has(domainOf(a))) : [];
     return {
       joining: personal.filter((a) => domains!.vouched.includes(domainOf(a))),
       never: personal.filter((a) => !domains!.vouched.includes(domainOf(a))),
@@ -3588,40 +3579,49 @@ export class TeamsPage {
     return 'Clients use shared endpoints through a host and never hold credentials.';
   }
 
-  /** What is wrong with the addresses typed into Invite people, or null. */
-  protected readonly inviteError = computed(() => {
+  /** The addresses Invite people sends: the tags, then whatever is typed after them, once each. */
+  protected readonly inviteList = computed(() => addresses([...this.inviteAddresses(), this.inviteDraft()].join(' ')));
+
+  /** What is wrong with the addresses typed into Invite people, and the ones it names, which show as wrong; or null. */
+  protected readonly inviteIssue = computed<{ readonly text: string; readonly addresses: readonly string[] } | null>(() => {
     const o = this.open();
-    const list = addresses(this.inviteText());
-    const bad = list.find((a) => !looksLikeAddress(a));
-    if (list.length === 0) return 'Enter at least one email address.';
-    if (bad) return `“${bad}” isn’t an email address.`;
-    if (list.length > 50) return 'Invite up to 50 people at a time.';
-    if (this.inviteText().trim().split(/[\s,;]+/).filter(Boolean).length > list.length) return 'Enter each email address once.';
+    const list = this.inviteList();
+    const issue = (text: string, named: readonly string[] = []) => ({ text, addresses: named });
+    const bad = list.filter((a) => !looksLikeAddress(a));
+    if (list.length === 0) return issue('Enter at least one email address.');
+    if (bad.length > 0) return issue(bad.length === 1 ? `“${bad[0]}” isn’t an email address.` : `${listOf(bad.map((a) => `“${a}”`))} aren’t email addresses.`, bad);
+    if (list.length > 50) return issue('Invite up to 50 people at a time.');
     if (!o) return null;
     const existing = new Set([...o.members.map(m => m.person.email), ...o.invitations.map(i => i.address)].map(a => a.toLowerCase()));
     const duplicate = list.find(a => existing.has(a.toLowerCase()));
-    if (duplicate) return `${duplicate} is already a member or has a pending invitation.`;
+    if (duplicate) return issue(`${duplicate} is already a member or has a pending invitation.`, [duplicate]);
     const personal = this.invitePersonal();
     if (personal.never.length > 0) {
       const vouched = this.mailDomains()?.vouched ?? [];
-      return `${listOf(personal.never)} can’t accept yet: ${vouched.length > 0 ? `of personal addresses, only ${listOf(vouched)} ones can sign in to GateRook for now` : 'personal addresses can’t sign in to GateRook yet'}.`;
+      return issue(`${listOf(personal.never)} can’t accept yet: ${vouched.length > 0 ? `of personal addresses, only ${listOf(vouched)} ones can sign in to GateRook for now` : 'personal addresses can’t sign in to GateRook yet'}.`, personal.never);
     }
-    if (o.memberLimit > 0 && o.memberCount + list.length > o.memberLimit) return `${o.name} has ${Math.max(0, o.memberLimit - o.memberCount)} places available.`;
+    if (o.memberLimit > 0 && o.memberCount + list.length > o.memberLimit) return issue(`${o.name} has ${Math.max(0, o.memberLimit - o.memberCount)} places available.`);
     if (o.kind === 'company' && !o.allowExternal && !this.inviteExternalChecked()) {
-      if (personal.joining.length === 1) return `${personal.joining[0]} is a personal address, so it can join only as an external member. Turn on Allow external members, or remove it.`;
-      if (personal.joining.length > 1) return `${listOf(personal.joining)} are personal addresses, so they can join only as external members. Turn on Allow external members, or remove them.`;
-      if (list.some(a => outsideCompany(o, a))) return `${o.name} admits only people of its own domains. To invite someone from outside, turn on Allow external members.`;
+      if (personal.joining.length === 1) return issue(`${personal.joining[0]} is a personal address, so it can join only as an external member. Turn on Allow external members, or remove it.`, personal.joining);
+      if (personal.joining.length > 1) return issue(`${listOf(personal.joining)} are personal addresses, so they can join only as external members. Turn on Allow external members, or remove them.`, personal.joining);
+      const outside = list.filter(a => outsideCompany(o, a));
+      if (outside.length > 0) return issue(`${o.name} admits only people of its own domains. To invite someone from outside, turn on Allow external members.`, outside);
     }
     return null;
   });
+
+  /** What is wrong with the addresses typed into Invite people, or null. */
+  protected readonly inviteError = computed(() => this.inviteIssue()?.text ?? null);
 
   /** Invites people: an invitation is the admin's whole say about that person, so the desktop confirms it. */
   protected async invite(event: Event): Promise<void> {
     event.preventDefault();
     this.inviteTried.set(true);
+    this.inviteAddresses.set(this.inviteList());
+    this.inviteDraft.set('');
     const o = this.open();
     if (!o || this.inviteError()) return;
-    const list = addresses(this.inviteText());
+    const list = this.inviteList();
     const teams = this.inviteTeams();
     const role = this.inviteRole();
     if (teams.length > 64 || (teams.length > 1 && (role === 'host' || !this.invitationTeamsSupported()))) return;

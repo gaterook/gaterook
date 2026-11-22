@@ -94,6 +94,24 @@ class TeamsConfigTest {
     assertThat(c.iceHost("turn.cloudflare.com")).isFalse();
   }
 
+  /**
+   * The email-identity key the build pins is the one the Team Service at https://teams.gaterook.com publishes: its RFC
+   * 7638 thumbprint, worked out here again from the published JWK, which must be a point of P-256. It is never the
+   * checkpoint key.
+   */
+  @Test
+  void theBuildPinsTheEmailIdentityKeyOfTheLiveTeamService() {
+    var jwk = com.gaterook.teams.protocol.TeamsJson.object().put("kty", "EC").put("crv", "P-256")
+        .put("x", "VlPPklvYRhO9slf-Y2WKqzuw8qZRooVg7LVkH2GrhcM").put("y", "YmG7YmcfjLXkiNL-bk_20pRHUOI_xgmNjkpt-deVk-E");
+    String thumbprint = com.gaterook.teams.protocol.EcKeys.thumbprint(com.gaterook.teams.protocol.EcKeys.fromJwk(jwk));
+    assertThat(TeamsConfig.EMAIL_KEYS).isEqualTo(thumbprint).isNotEqualTo(CheckpointPins.PINNED);
+    TeamsConfig release = new TeamsConfig("https://teams.gaterook.com", "", "", "", false, "", "", "", "", "", "", "",
+        TeamsConfig.ICE_HOSTS, TeamsConfig.EMAIL_KEYS);
+    assertThat(release.emailKeys()).containsExactly(thumbprint);
+    assertThat(release.emailOffered()).isTrue();
+    assertThat(release.offered()).contains("email");
+  }
+
   @Test
   void anEmailedCodeIsOfferedOnlyWhereTheBuildPinsAnEmailIdentityKey() {
     TeamsConfig none = config("https://teams.gaterook.com", TeamsConfig.ICE_HOSTS);

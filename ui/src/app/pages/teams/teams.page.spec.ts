@@ -7,7 +7,7 @@ import { ActivityApi } from '../../core/api/activity.api';
 import { ApiError } from '../../core/api/api-error';
 import { EndpointsApi } from '../../core/api/endpoints.api';
 import {
-  CopyPreview, DirectoryShare, FirstContact, MailDomains, ManagedShare, NewShare, Org, OrgComputer, OrgHistoryEntry, OrgKey, OrgMember, OrgPerson, OrgPolicy, OrgProposal, OrgProxy, OrgTrustedDomains, PeerPath, ProxyRole, ReceivedShare, Share, ShareInvitation, ShareOffer, ShareRoleRequest,
+  CopyPreview, DirectoryShare, FirstContact, MailDomains, ManagedShare, NewShare, Org, OrgComputer, OrgHistoryEntry, OrgKey, OrgMember, OrgPerson, OrgPolicy, OrgProposal, OrgProxy, OrgSource, OrgTrustedDomains, PeerPath, ProxyRole, ReceivedShare, Share, ShareInvitation, ShareOffer, ShareRoleRequest,
   TeamDevice, TeamInbox, TeamSignIn, TeamsApi, TeamsStatus, ShareToolChange, ShareToolChoice, TransferPlan,
 } from '../../core/api/teams.api';
 import { DesktopBridge, IncomingAnswer, IncomingConnections, TeamAction, TeamActionResult } from '../../core/desktop/desktop-bridge';
@@ -3837,9 +3837,13 @@ describe('organizations as signed histories', () => {
     submit(dialog);
     await settle();
     expect(dialog.querySelector('#tm-invite-err')?.textContent).toContain('“not-an-address” isn’t an email address.');
+    expect(tags(dialog)).toEqual(['dana@acme.example', 'not-an-address (wrong)']);
+    expect(dialog.querySelector('button[aria-label="Remove not-an-address"]')!.getAttribute('aria-describedby')).toBe('tm-invite-err');
+    expect(dialog.querySelector('button[aria-label="Remove dana@acme.example"]')!.hasAttribute('aria-describedby')).toBe(false);
     expect(actions).toEqual([]);
 
-    type(dialog, '#tm-invite-people', 'dana@acme.example, eve@acme.example');
+    dialog.querySelector<HTMLButtonElement>('button[aria-label="Remove not-an-address"]')!.click();
+    type(dialog, '#tm-invite-people', 'eve@acme.example');
     choose(dialog, '#tm-invite-team', PLATFORM);
     await settle();
     submit(dialog);
@@ -3901,10 +3905,22 @@ describe('organizations as signed histories', () => {
     await settle();
     expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['dana@acme.example'] } }]);
     expect(dialog.open).toBe(true);
-    expect(dialog.querySelector<HTMLTextAreaElement>('#tm-invite-people')!.value).toBe('dana@acme.example');
+    expect(tags(dialog)).toEqual(['dana@acme.example']);
     expect(el.querySelector('[role="alert"]')).toBeNull();
     expect(toasts()).toEqual([]);
   });
+
+  /** The tags of Invite people's addresses, each marked when it shows as wrong. */
+  function tags(dialog: HTMLElement): string[] {
+    return Array.from(dialog.querySelectorAll('[aria-label="Addresses to invite"] .gw-tag'))
+      .map((t) => flat(t.querySelector('.gw-tag__label')) + (t.classList.contains('gw-tag--danger') ? ' (wrong)' : ''));
+  }
+
+  /** Removes every tag of Invite people's addresses, then types `text`: the field as if typed from nothing. */
+  function retype(dialog: HTMLElement, text: string): void {
+    for (const remove of Array.from(dialog.querySelectorAll<HTMLButtonElement>('[aria-label="Addresses to invite"] .gw-tag__remove'))) remove.click();
+    type(dialog, '#tm-invite-people', text);
+  }
 
   /** Opens Invite people from the Members card. */
   async function openInvite(el: HTMLElement): Promise<HTMLDialogElement> {
@@ -3936,7 +3952,7 @@ describe('organizations as signed histories', () => {
     expect(box(dialog).getAttribute('aria-describedby')).toBe('tm-invite-external-hint');
     expect(flat(dialog.querySelector('label[for="tm-invite-external"]'))).toBe('Allow external members');
     expect(flat(dialog.querySelector('#tm-invite-external-hint'))).toBe('Applies to all of Acme, not only these invitations: admins may invite addresses outside its domains. Which environments they can use is set in the policy (People outside Acme).');
-    expect(flat(dialog.querySelector('#tm-invite-hint'))).toBe('Separated by commas or spaces. Only addresses of your company\'s domains: external members are off.');
+    expect(flat(dialog.querySelector('#tm-invite-hint'))).toBe('Press Enter, a comma or a space after each address. Only addresses of your company\'s domains: external members are off.');
 
     // An address of another domain points to the box before anything is sent.
     type(dialog, '#tm-invite-people', 'dana@partner.example');
@@ -3974,7 +3990,7 @@ describe('organizations as signed histories', () => {
     type(dialog, '#tm-invite-people', 'dana@acme.example, Sam@Gmail.com');
     await settle();
     expect(box(dialog).checked).toBe(true);
-    expect(flat(dialog.querySelector('#tm-invite-hint'))).toBe('Separated by commas or spaces. Personal addresses, such as gmail.com ones, always join as external members.');
+    expect(flat(dialog.querySelector('#tm-invite-hint'))).toBe('Press Enter, a comma or a space after each address. Personal addresses, such as gmail.com ones, always join as external members.');
 
     // The admin's choice holds while they type.
     flip(box(dialog), false);
@@ -3987,7 +4003,9 @@ describe('organizations as signed histories', () => {
     expect(dialog.querySelector('#tm-invite-people')!.getAttribute('aria-describedby')).toBe('tm-invite-err tm-invite-hint');
     expect(actions).toEqual([]);
 
-    type(dialog, '#tm-invite-people', 'Sam@Gmail.com');
+    expect(tags(dialog)).toEqual(['dana@acme.example', 'Sam@Gmail.com (wrong)', 'lee@gmail.com (wrong)']);
+
+    retype(dialog, 'Sam@Gmail.com');
     await settle();
     submit(dialog);
     await settle();
@@ -4027,11 +4045,36 @@ describe('organizations as signed histories', () => {
     submit(groupDialog);
     await settle();
     expect(flat(groupDialog.querySelector('#tm-invite-err'))).toBe('kim@outlook.com can’t accept yet: of personal addresses, only gmail.com ones can sign in to GateRook for now.');
-    type(groupDialog, '#tm-invite-people', 'sam@gmail.com');
+    retype(groupDialog, 'sam@gmail.com');
     await settle();
     submit(groupDialog);
     await settle();
     expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['sam@gmail.com'] } }]);
+  });
+
+  it('an address at the domain a member of the company’s tenant signs in with is the company’s own in Invite people', async () => {
+    // As the core invites: the team service learnt that domain from the member's sign-in, and admits it as internal.
+    const tenant = '0d9f2c1e-5a7b-4c3d-9e8f-1a2b3c4d5e6f';
+    const lee: OrgPerson = { id: member('lee'), name: 'Lee Park', email: 'lee@acme.onmicrosoft.com', organization: tenant, provider: 'entra' };
+    world.orgs = [org({ allowExternal: false, members: [person(me, 'admin'), person(lee)], memberCount: 2,
+      sources: [...org().sources, { id: `entra:${tenant}`, provider: 'entra', domain: null, tenant }] })];
+    confirm = () => Promise.resolve(DONE);
+    const el = await render();
+    const dialog = await openInvite(el);
+    type(dialog, '#tm-invite-people', 'dana@partner.example, ');
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(flat(dialog.querySelector('#tm-invite-err'))).toBe('Acme admits only people of its own domains. To invite someone from outside, turn on Allow external members.');
+    expect(tags(dialog)).toEqual(['dana@partner.example (wrong)']);
+    expect(actions).toEqual([]);
+
+    retype(dialog, 'dana@acme.onmicrosoft.com');
+    await settle();
+    expect(dialog.querySelector('#tm-invite-err')).toBeNull();
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['dana@acme.onmicrosoft.com'] } }]);
   });
 
   it('a core without the list of public mail domains leaves Invite people as it was', async () => {
@@ -4052,7 +4095,7 @@ describe('organizations as signed histories', () => {
     let dialog = await openInvite(el);
     expect(dialog.open).toBe(true);
     expect(box(dialog)).toBeNull();
-    expect(flat(dialog.querySelector('#tm-invite-hint'))).toBe('Separated by commas or spaces.');
+    expect(flat(dialog.querySelector('#tm-invite-hint'))).toBe('Press Enter, a comma or a space after each address.');
 
     fixture.destroy();
     document.body.innerHTML = '';
@@ -4135,7 +4178,7 @@ describe('organizations as signed histories', () => {
     expect(dialog.open).toBe(true);
     expect(flat(dialog.querySelector('[role="alert"] .gw-alert__title'))).toBe('External members weren’t turned on.');
     expect(flat(dialog.querySelector('[role="alert"] .gw-alert__body'))).toBe('This changed meanwhile. Reload the page and try again.');
-    expect(dialog.querySelector<HTMLTextAreaElement>('#tm-invite-people')!.value).toBe('sam@gmail.com');
+    expect(tags(dialog)).toEqual(['sam@gmail.com']);
     expect(toasts()).toEqual([]);
   });
 
@@ -5565,6 +5608,33 @@ describe('organizations as signed histories', () => {
     el.querySelector<HTMLDialogElement>('#tm-recovery')!.close();
     await settle();
     expect(document.activeElement?.id).toBe('enterprise-company-' + ACME);
+  });
+
+  it('names a Microsoft tenant on its company card by the domain its people sign in with, not by its id', async () => {
+    const tenant = '7b430506-1207-46b9-914e-d8f263e7460e';
+    const other = '0d9f2c1e-5a7b-4c3d-9e8f-1a2b3c4d5e6f';
+    const unknown = '5c3b7a9d-0e1f-4a2b-8c6d-7e9f0a1b2c3d';
+    const lee: OrgPerson = { id: member('lee'), name: 'Lee Park', email: 'lee@partner.example', organization: other, provider: 'entra' };
+    const entra = (id: string, over: Partial<OrgSource> = {}): OrgSource => ({ id: `entra:${id}`, provider: 'entra', domain: null, tenant: id, ...over });
+    world.orgs = [
+      org(),
+      // The admin whose own tenant it is: the address the history says added it.
+      org({ id: `og${'contoso'.padEnd(23, 'c')}`, name: 'Contoso', sources: [entra(tenant, { how: 'create', by: 'vd@contoso.onmicrosoft.com', at: '2026-11-20T10:00:00Z' })] }),
+      // Else a member who belongs to it by their certificate.
+      org({ id: PARTNER, name: 'Partner Co', role: 'member', access: 'client', sources: [entra(other)], members: [person(me), person(lee, 'admin')], memberCount: 2 }),
+      org({ id: `og${'fabrikam'.padEnd(23, 'f')}`, name: 'Fabrikam', sources: [entra(unknown)] }),
+    ];
+    const el = await render();
+    fixture.componentRef.setInput('overviewRoute', true);
+    await settle();
+    const lines = Array.from(el.querySelectorAll('[aria-label="Your companies"] .gw-card__description'));
+    expect(lines.map(flat)).toEqual([
+      'acme.example · You’re an admin',
+      'contoso.onmicrosoft.com · You’re an admin',
+      'partner.example · You’re a member',
+      `${unknown} · You’re an admin`,
+    ]);
+    expect(lines.map((l) => l.getAttribute('title'))).toEqual([null, `Microsoft tenant ${tenant}`, `Microsoft tenant ${other}`, null]);
   });
 
   it('deleting is a change to the admins: asked first, then confirmed in the desktop', async () => {
