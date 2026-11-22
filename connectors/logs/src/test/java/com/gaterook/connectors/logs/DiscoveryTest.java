@@ -141,23 +141,54 @@ class DiscoveryTest {
     assertThat(classify(loki, "logs_fields", "{\"from\":\"now\",\"to\":\"-1h\"}").ruleId()).isEqualTo("dev.logs.range");
     assertThat(classify(loki, "logs_fields", "{\"from\":\"1761136200\"}").ruleId()).isEqualTo("dev.logs.range");
 
-    Discovery names = Discovery.of(Configs.call("logs_fields", "{\"limit\":5000}"), Settings.parse(loki), Env.DEV,
-        TestCtx.dev(), NOW);
+    Discovery names = Discovery.of(Configs.call("logs_fields", "{\"limit\":5000}"), Settings.parse(loki), "logs",
+        Env.DEV, TestCtx.dev(), NOW);
     assertThat(names.limit()).isEqualTo(Discovery.MAX_NAMES);
     assertThat(names.notes()).containsExactly("limit lowered to 1000, the most logs_fields returns");
     assertThat(names.from()).as("the last hour by default").isEqualTo(NOW.minus(Duration.ofHours(1)));
-    Discovery prod = Discovery.of(Configs.call("logs_fields", "{\"limit\":500}"), Settings.parse(loki), Env.PROD,
-        TestCtx.prod(), NOW);
+    Discovery prod = Discovery.of(Configs.call("logs_fields", "{\"limit\":500}"), Settings.parse(loki), "logs",
+        Env.PROD, TestCtx.prod(), NOW);
     assertThat(prod.limit()).isEqualTo(200);
     assertThat(prod.notes()).containsExactly("limit lowered to 200 by the prod policy");
     Discovery values = Discovery.of(Configs.call("logs_field_values", "{\"field\":\"app\"}"), Settings.parse(loki),
-        Env.DEV, TestCtx.dev(), NOW);
+        "logs", Env.DEV, TestCtx.dev(), NOW);
     assertThat(values.limit()).isEqualTo(Discovery.DEFAULT_VALUES);
 
     Discovery insights = Discovery.of(Configs.call("logs_field_values", "{\"field\":\"level\"}"),
-        Settings.parse(backend("cloudwatch")), Env.DEV, TestCtx.dev(), NOW);
+        Settings.parse(backend("cloudwatch")), "logs", Env.DEV, TestCtx.dev(), NOW);
     assertThat(insights.from()).as("a billed Logs Insights query reads 15 minutes by default")
         .isEqualTo(NOW.minus(Duration.ofMinutes(15)));
+  }
+
+  /** A dedicated type's refusals, hints and notes name its own tools, never the Logs connector's. */
+  @Test
+  void aDedicatedTypesMessagesNameItsOwnTools() throws Exception {
+    try (var loki = new BackendConnector("loki", cloud, Clock.fixed(NOW, ZoneOffset.UTC));
+        var azure = new BackendConnector("azure-monitor", cloud, Clock.fixed(NOW, ZoneOffset.UTC))) {
+      ConnectionConfig lokiCfg = typed("loki", backend("loki"));
+      Classification range = loki.classify(Configs.call("loki_labels", "{\"from\":\"-8d\"}"), lokiCfg,
+          Configs.policy(Env.DEV, TestCtx.dev()));
+      assertThat(range.reason()).startsWith("loki_labels reads at most 7 days at once");
+      Classification name = loki.classify(Configs.call("loki_label_values", "{\"field\":\"a/b\"}"), lokiCfg,
+          Configs.policy(Env.DEV, TestCtx.dev()));
+      assertThat(name.ruleId()).isEqualTo("dev.logs.discovery_name");
+      assertThat(name.hint()).isEqualTo("loki_labels lists the names this connection has.");
+      Discovery many = Discovery.of(Configs.call("logs_field_values", "{\"field\":\"app\",\"limit\":500}"),
+          Settings.parse(lokiCfg), "loki", Env.DEV, TestCtx.dev(), NOW);
+      assertThat(many.notes()).containsExactly("limit lowered to 100, the most loki_label_values returns");
+
+      ConnectionConfig azureCfg = typed("azure-monitor", azure());
+      Classification table = azure.classify(Configs.call("azure_logs_field_values", "{\"field\":\"Level\"}"),
+          azureCfg, Configs.policy(Env.DEV, TestCtx.dev()));
+      assertThat(table.hint()).isEqualTo("azure_logs_fields without table lists the tables.");
+      assertThat(azure.describeAction(Configs.call("azure_logs_fields", "{}"), azureCfg).text())
+          .startsWith("azure_logs_fields · az-logs (Azure Monitor Logs");
+    }
+  }
+
+  private static ConnectionConfig typed(String type, ConnectionConfig cfg) {
+    return new ConnectionConfig(cfg.id(), cfg.name(), type, cfg.env(), cfg.version(), cfg.config(),
+        cfg.secretFields(), cfg.metadata());
   }
 
   @Test

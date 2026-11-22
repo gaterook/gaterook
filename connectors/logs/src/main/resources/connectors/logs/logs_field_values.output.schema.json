@@ -16,8 +16,7 @@
         "gcp-logging",
         "cloudwatch",
         "azure-monitor",
-        "opensearch",
-        "elasticsearch"
+        "opensearch"
       ]
     },
     "supported": {

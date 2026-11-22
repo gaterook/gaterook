@@ -464,7 +464,8 @@ final class OpenSearchBackend implements Backend {
     }
     items.sort(Comparator.comparing(Discovered.Item::name));
     return Discovered.of(items, false, false, Page.Stats.requests(1), List.of("Fields from the mappings of "
-        + target(d) + "; logs_field_values counts the values of an aggregatable one."));
+        + target(d) + "; " + DiscoveryTools.valuesName(call.cfg().type()) + " counts the values of an aggregatable "
+        + "one."));
   }
 
   /**
@@ -483,15 +484,16 @@ final class OpenSearchBackend implements Backend {
     JsonNode fields = caps.path("fields");
     List<String> notes = new ArrayList<>();
     String field = d.field();
+    String lister = DiscoveryTools.fieldsName(call.cfg().type());
     if (!fields.has(field)) {
       return Discovered.of(List.of(), false, false, Page.Stats.requests(1), List.of("No index of " + target
-          + " maps " + field + ": logs_fields lists the fields."));
+          + " maps " + field + ": " + lister + " lists the fields."));
     }
     if (!aggregatable(fields.path(field))) {
       if (!aggregatable(fields.path(keyword))) {
         return Discovered.of(List.of(), false, false, Page.Stats.requests(1), List.of(field + " is "
             + String.join("|", fields.path(field).propertyNames()) + ", which " + s.title() + " can't count values "
-            + "of: pick an aggregatable field (a keyword, number, date or boolean) from logs_fields."));
+            + "of: pick an aggregatable field (a keyword, number, date or boolean) from " + lister + "."));
       }
       notes.add(field + " is text: its values are counted from " + keyword + ".");
       field = keyword;

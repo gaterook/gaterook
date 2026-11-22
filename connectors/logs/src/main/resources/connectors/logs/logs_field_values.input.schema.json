@@ -14,12 +14,12 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 512,
-      "description": "The name whose values to list, as logs_fields gives it: a Loki label (app), a CloudWatch Logs field (level, @logStream), a Cloud Logging field path (severity, resource.labels.namespace_name, labels.\"k8s-pod/app\", jsonPayload.level), an Azure Monitor Logs column of table (SeverityLevel, or customDimensions.Region inside a dynamic column), or a search engine field (log.level; a text field is counted by its .keyword subfield)."
+      "description": "The name whose values to list, as logs_fields gives it: a Loki label (app), a CloudWatch Logs field (level, @logStream), a Cloud Logging field path (severity, resource.labels.namespace_name, labels.\"k8s-pod/app\", jsonPayload.level), an Azure Monitor Logs column of table (SeverityLevel, or customDimensions.Region inside a dynamic column), or an OpenSearch field (log.level; a text field is counted by its .keyword subfield)."
     },
     "source": {
       "type": "string",
       "maxLength": 4096,
-      "description": "Optional: one of the connection's sources, as its search takes it: a log group (CloudWatch Logs), a project or log view (Cloud Logging), a workspace ID or Application Insights resource ID (Azure Monitor Logs), or an index pattern (search engines; any index expression with full API access). Omit it for all of them."
+      "description": "Optional: one of the connection's sources, as its search takes it: a log group (CloudWatch Logs), a project or log view (Cloud Logging), a workspace ID or Application Insights resource ID (Azure Monitor Logs), or an OpenSearch index pattern (any index expression with full API access). Omit it for all of them."
     },
     "table": {
       "type": "string",

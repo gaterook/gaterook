@@ -100,8 +100,9 @@ class AzureMonitorDiscoveryTest {
         (ObjectNode) TestCtx.JSON.readTree(args), null);
     Classification c = connector.classify(call, cfg, Configs.policy(Env.STAGE, TestCtx.dev()));
     assertThat(c.kind()).as(c.reason()).isEqualTo(Classification.Kind.READ);
-    return connector.execute(call, cfg, new TestSecrets().with("/credentials/clientSecret", "cnry-logs-secret"),
-        TestCtx.of());
+    // Every answer matches the schema this type publishes for the tool, its backend a constant.
+    return OutputSchema.of(connector.manifest(), tool, connector.execute(call, cfg, new TestSecrets()
+        .with("/credentials/clientSecret", "cnry-logs-secret"), TestCtx.of()));
   }
 
   private static String table(String columns, String rows) {
@@ -118,8 +119,8 @@ class AzureMonitorDiscoveryTest {
     query.set(r -> json(200, table("{\"name\":\"GateRookTable\",\"type\":\"string\"},{\"name\":\"count_\","
         + "\"type\":\"long\"}", "[\"AppTraces\",1200],[\"AppRequests\",340],[\"Heartbeat\",60]")));
 
-    ToolResult r = OutputSchema.fields(run(config("\"workspaces\":[\"" + W1 + "\",\"" + W2 + "\"]"), "logs_fields",
-        "{\"from\":\"2026-11-22T11:00:00Z\",\"to\":\"2026-11-22T12:00:00Z\",\"limit\":2}"));
+    ToolResult r = run(config("\"workspaces\":[\"" + W1 + "\",\"" + W2 + "\"]"), "azure_logs_fields",
+        "{\"from\":\"2026-11-22T11:00:00Z\",\"to\":\"2026-11-22T12:00:00Z\",\"limit\":2}");
 
     List<RecordedRequest> sent = requests.stream().filter(q -> q.getUrl().encodedPath().endsWith("/query")).toList();
     assertThat(sent).hasSize(1);
@@ -142,8 +143,8 @@ class AzureMonitorDiscoveryTest {
         + "\"type\":\"string\"}", "[\"TimeGenerated\",\"datetime\"],[\"Message\",\"string\"],[\"SeverityLevel\","
         + "\"int\"]")));
 
-    JsonNode s = OutputSchema.fields(run(config("\"workspaces\":[\"" + W1 + "\"]"), "logs_fields",
-        "{\"table\":\"AppTraces\"}")).structuredContent();
+    JsonNode s = run(config("\"workspaces\":[\"" + W1 + "\"]"), "azure_logs_fields", "{\"table\":\"AppTraces\"}")
+        .structuredContent();
 
     assertThat(queries().getFirst().path("query").asString()).isEqualTo("['AppTraces']\n| getschema\n| project "
         + "ColumnName, ColumnType");
@@ -160,9 +161,9 @@ class AzureMonitorDiscoveryTest {
             "[\"3\",40],[\"2\",10]")
         : table("{\"name\":\"Value\",\"type\":\"string\"},{\"name\":\"count_\",\"type\":\"long\"}", "[\"2\",50]")));
 
-    ToolResult r = OutputSchema.values(run(config("\"workspaces\":[\"" + W1 + "\"],\"applicationInsights\":[\""
-        + COMPONENT + "\"]"), "logs_field_values", "{\"table\":\"AppTraces\",\"field\":\"SeverityLevel\","
-        + "\"from\":\"2026-11-22T11:00:00Z\",\"to\":\"2026-11-22T12:00:00Z\"}"));
+    ToolResult r = run(config("\"workspaces\":[\"" + W1 + "\"],\"applicationInsights\":[\"" + COMPONENT + "\"]"),
+        "azure_logs_field_values", "{\"table\":\"AppTraces\",\"field\":\"SeverityLevel\",\"from\":"
+        + "\"2026-11-22T11:00:00Z\",\"to\":\"2026-11-22T12:00:00Z\"}");
 
     List<JsonNode> sent = queries();
     assertThat(sent).hasSize(2);
@@ -181,7 +182,7 @@ class AzureMonitorDiscoveryTest {
     query.set(r -> json(200, table("{\"name\":\"Value\",\"type\":\"string\"},{\"name\":\"count_\","
         + "\"type\":\"long\"}", "[\"westeurope\",7]")));
 
-    run(config("\"workspaces\":[\"" + W1 + "\"]"), "logs_field_values", "{\"table\":\"AppRequests\","
+    run(config("\"workspaces\":[\"" + W1 + "\"]"), "azure_logs_field_values", "{\"table\":\"AppRequests\","
         + "\"field\":\"Properties.Region\"}");
 
     assertThat(queries().getFirst().path("query").asString()).contains("by Value = tostring(['Properties']"
@@ -191,14 +192,14 @@ class AzureMonitorDiscoveryTest {
   @Test
   void aSourceOutsideTheConnectionIsDeniedAndATokenOfAnotherTenantSendsNoQuery() {
     ConnectionConfig cfg = config("\"workspaces\":[\"" + W1 + "\"]");
-    ToolCall other = new ToolCall("tc_1", "logs_fields", cfg.name(), (ObjectNode) TestCtx.JSON.readTree(
+    ToolCall other = new ToolCall("tc_1", "azure_logs_fields", cfg.name(), (ObjectNode) TestCtx.JSON.readTree(
         "{\"source\":\"" + W2 + "\"}"), null);
     assertThat(connector.classify(other, cfg, Configs.policy(Env.STAGE, TestCtx.dev())).ruleId())
         .isEqualTo("stage.logs.source_not_allowed");
 
     tokenTenant = "11111111-2222-4333-8444-555555555555";
     query.set(r -> json(200, table("", "")));
-    assertThatThrownBy(() -> run(cfg, "logs_fields", "{}")).isInstanceOfSatisfying(ConnectorException.class,
+    assertThatThrownBy(() -> run(cfg, "azure_logs_fields", "{}")).isInstanceOfSatisfying(ConnectorException.class,
         e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
     assertThat(requests).noneMatch(q -> q.getUrl().encodedPath().endsWith("/query"));
   }
@@ -209,7 +210,7 @@ class AzureMonitorDiscoveryTest {
         + "properties\",\"innererror\":{\"message\":\"'where' operator: Failed to resolve table expression named "
         + "'Nope'\"}}}"));
 
-    assertThatThrownBy(() -> run(config("\"workspaces\":[\"" + W1 + "\"]"), "logs_field_values",
+    assertThatThrownBy(() -> run(config("\"workspaces\":[\"" + W1 + "\"]"), "azure_logs_field_values",
         "{\"table\":\"Nope\",\"field\":\"Level\"}")).isInstanceOfSatisfying(ConnectorException.class, e -> {
           assertThat(e.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT);
           assertThat(e.getMessage()).contains("Failed to resolve table expression named 'Nope'");

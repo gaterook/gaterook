@@ -175,8 +175,8 @@ public final class BackendConnector implements Connector {
     Optional<JsonNode> result = delegate.describe(configuration(cfg), secrets, ctx, object);
     if (result.orElse(null) instanceof ObjectNode details) {
       String before = details.path("discovery").asString("");
-      details.put("discovery", (before.isEmpty() ? "" : before + " ") + "logs_fields lists the names a query can "
-          + "use; logs_field_values lists the values of one.");
+      details.put("discovery", (before.isEmpty() ? "" : before + " ") + DiscoveryTools.fieldsName(type) + " lists "
+          + "the names a query can use; " + DiscoveryTools.valuesName(type) + " lists the values of one.");
       if (isSearch(type)) {
         details.put("scope", "Server credentials and permissions control all REST targets, including body-level "
             + "indices.");
@@ -198,9 +198,12 @@ public final class BackendConnector implements Connector {
     return new ToolCall(call.callId(), internalTool(call.tool()), call.connection(), call.arguments(), call.template());
   }
 
+  /** The Logs connector's operation behind one of this type's names; a name of another type isn't in its manifest. */
   private String internalTool(String tool) {
     if (tool.equals(LogsTools.searchName(type))) return "logs_search";
     if (tool.equals(LogsTools.tailName(type))) return "logs_tail";
+    if (tool.equals(DiscoveryTools.fieldsName(type))) return Discovery.Tool.FIELDS.id;
+    if (tool.equals(DiscoveryTools.valuesName(type))) return Discovery.Tool.VALUES.id;
     return tool;
   }
 

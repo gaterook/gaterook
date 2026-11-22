@@ -206,6 +206,32 @@ class CloudWatchDiscoveryTest {
   }
 
   @Test
+  void theCloudWatchTypeSendsTheSameRequestsUnderItsOwnNames() throws Exception {
+    answers.put("GetLogGroupFields", b -> json("{\"logGroupFields\":[{\"name\":\"level\",\"percent\":40}]}"));
+    answers.put("StartQuery", b -> json("{\"queryId\":\"q-typed\"}"));
+    answers.put("GetQueryResults", b -> json("{\"status\":\"Complete\",\"results\":[" + row("error", 2) + "]}"));
+    try (var cw = new BackendConnector("cloudwatch", cloud)) {
+      ConnectionConfig cfg = Configs.cloudWatch(true);
+      ConnectionConfig typed = new ConnectionConfig(cfg.id(), cfg.name(), "cloudwatch", cfg.env(), cfg.version(),
+          cfg.config(), cfg.secretFields(), cfg.metadata());
+
+      ToolResult fields = OutputSchema.of(cw.manifest(), "cloudwatch_logs_fields", cw.execute(Configs.call(
+          "cloudwatch_logs_fields", "{\"source\":\"/aws/ecs/api\"}"), typed, secrets, TestCtx.of()));
+      assertThat(TestCtx.JSON.readTree(find("GetLogGroupFields").getBody().utf8()).path("logGroupName").asString())
+          .isEqualTo("/aws/ecs/api");
+      assertThat(fields.content().getFirst().text()).contains("List the values of one with "
+          + "cloudwatch_logs_field_values; use them in the queries of cloudwatch_logs_search.");
+
+      ToolResult values = OutputSchema.of(cw.manifest(), "cloudwatch_logs_field_values", cw.execute(Configs.call(
+          "cloudwatch_logs_field_values", "{\"field\":\"level\"}"), typed, secrets, TestCtx.of()));
+      assertThat(TestCtx.JSON.readTree(find("StartQuery").getBody().utf8()).path("queryString").asString())
+          .startsWith("filter ispresent(`level`)\n| stats count(*) as events by `level`");
+      assertThat(values.structuredContent().path("values").toString()).isEqualTo("[{\"value\":\"error\","
+          + "\"count\":2}]");
+    }
+  }
+
+  @Test
   void theReadOnlyClientAndSessionPolicyAllowGetLogGroupFieldsAndStillRefuseChanges() {
     assertThat(CloudWatchBackend.SESSION_POLICY).contains("logs:GetLogGroupFields").contains("logs:Unmask");
     try (Clients clients = new Clients()) {

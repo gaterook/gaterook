@@ -63,8 +63,8 @@ class ElasticsearchConnectorTest {
     assertThat(manifest.group()).isEqualTo("Databases");
     assertThat(manifest.policySchema()).isNull();
     assertThat(manifest.tools()).extracting(ToolDefinition::name)
-        .containsExactly("elasticsearch_indices", "elasticsearch_query", "elasticsearch_request", "logs_fields",
-            "logs_field_values");
+        .containsExactly("elasticsearch_indices", "elasticsearch_query", "elasticsearch_request",
+            "elasticsearch_fields", "elasticsearch_field_values");
     assertThat(manifest.tools()).extracting(ToolDefinition::defaultMode)
         .containsExactly(ToolDefinition.Mode.READ_ONLY, ToolDefinition.Mode.READ_ONLY, ToolDefinition.Mode.APPROVAL,
             ToolDefinition.Mode.READ_ONLY, ToolDefinition.Mode.READ_ONLY);
@@ -72,9 +72,7 @@ class ElasticsearchConnectorTest {
         .containsExactly(ToolDefinition.Mode.READ_ONLY, ToolDefinition.Mode.READ_ONLY, ToolDefinition.Mode.APPROVAL,
             ToolDefinition.Mode.READ_ONLY, ToolDefinition.Mode.READ_ONLY);
     for (var tool : manifest.tools()) {
-      // The discovery tools are one definition on every log and search type: they name no search product at all.
-      assertThat(tool.description()).contains(Discovery.isTool(tool.name()) ? "search engine" : "Elasticsearch")
-          .doesNotContain("OpenSearch", "PPL", "opensearch_");
+      assertThat(tool.description()).contains("Elasticsearch").doesNotContain("OpenSearch", "PPL", "opensearch_");
       assertThat(tool.inputSchema().toString()).doesNotContain("OpenSearch", "logs_search", "logs_tail");
       assertThat(connector.supportsTool(tool.name(), cfg)).isTrue();
     }

@@ -184,6 +184,31 @@ class LokiDiscoveryTest {
   }
 
   @Test
+  void theLokiTypeSendsTheSameRequestsUnderItsOwnNames() throws Exception {
+    answers.put("/loki/api/v1/labels", data(List.of("app", "pod")));
+    answers.put("/loki/api/v1/label/pod/values", data(List.of("api-1")));
+    try (var loki = new BackendConnector("loki", cloud)) {
+      ConnectionConfig typed = new ConnectionConfig(cfg.id(), cfg.name(), "loki", cfg.env(), cfg.version(),
+          cfg.config(), cfg.secretFields(), cfg.metadata());
+      var labelsCall = Configs.call("loki_labels", "{\"query\":\"{app=\\\"api\\\"}\"}");
+      assertThat(loki.classify(labelsCall, typed, Configs.policy(Env.DEV, TestCtx.dev())).kind())
+          .isEqualTo(Classification.Kind.READ);
+      ToolResult labels = OutputSchema.of(loki.manifest(), "loki_labels", loki.execute(labelsCall, typed, secrets,
+          TestCtx.of()));
+      assertThat(requests.getFirst().getUrl().encodedPath()).isEqualTo("/loki/api/v1/labels");
+      assertThat(requests.getFirst().getUrl().queryParameter("query")).isEqualTo("{app=\"api\"}");
+      assertThat(labels.content().getFirst().text()).contains("List the values of one with loki_label_values; use "
+          + "them in the queries of loki_search.");
+
+      ToolResult values = OutputSchema.of(loki.manifest(), "loki_label_values", loki.execute(Configs.call(
+          "loki_label_values", "{\"field\":\"pod\"}"), typed, secrets, TestCtx.of()));
+      assertThat(requests.get(1).getUrl().encodedPath()).isEqualTo("/loki/api/v1/label/pod/values");
+      assertThat(values.structuredContent().path("values").toString()).isEqualTo("[{\"value\":\"api-1\"}]");
+      assertThat(values.structuredContent().path("backend").asString()).isEqualTo("loki");
+    }
+  }
+
+  @Test
   void lokisOwnWordsReachTheAgent() {
     answers.put("/loki/api/v1/labels", "!parse error at line 1, col 2: syntax error: unexpected IDENTIFIER");
 

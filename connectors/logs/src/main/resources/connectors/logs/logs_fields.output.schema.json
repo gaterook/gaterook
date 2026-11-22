@@ -15,8 +15,7 @@
         "gcp-logging",
         "cloudwatch",
         "azure-monitor",
-        "opensearch",
-        "elasticsearch"
+        "opensearch"
       ]
     },
     "supported": {
@@ -77,7 +76,7 @@
           },
           "aggregatable": {
             "type": "boolean",
-            "description": "Search engines: whether logs_field_values can count the field's values."
+            "description": "OpenSearch: whether logs_field_values can count the field's values."
           }
         }
       }

@@ -16,7 +16,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The answer of {@code logs_fields} and {@code logs_field_values}: {@code structuredContent} of their output schemas
+ * The answer of the discovery tools ({@code logs_fields} and {@code logs_field_values} under each type's names, the
+ * same answer for every type): {@code structuredContent} of their output schemas
  * and the same as text. Names and values come from the backend, and values are log content: every one is sanitized
  * like a log line (control characters, ANSI escapes and bidi overrides become visible) and cut to the call's cell
  * size; the core masks the answer as it masks a search's. The list is cut to the call's limit and to the response
@@ -113,19 +114,23 @@ final class DiscoveryResults {
           .append(where).append(range == null ? "" : " · " + range);
       body(text, kept, values, r.sampled());
     }
+    // Loki narrows by a stream selector; every other backend by its sources.
+    String narrow = s instanceof Settings.Loki ? "query" : "source";
     if (reason != null) {
       text.append('\n').append(switch (reason) {
         case "size" -> "The answer's size limit cut the list after " + kept.size() + ": narrow it with "
-            + (values ? "source or a shorter range." : "match or source.");
+            + (values ? narrow + " or a shorter range." : "match or " + narrow + ".");
         case "partial" -> "The backend stopped before it finished: these are what it found in time.";
         case "timeout" -> "The call ran out of time: these are what was found so far.";
         default -> values ? "More values exist than these " + kept.size() + "."
-            : "More names exist than these " + kept.size() + ": narrow them with match or source, or raise limit.";
+            : "More names exist than these " + kept.size() + ": narrow them with match or " + narrow
+                + ", or raise limit.";
       });
     }
     if (!kept.isEmpty()) {
       text.append('\n').append(values ? "Use them in the queries of " + search(cfg) + "."
-          : "List the values of one with logs_field_values; use them in the queries of " + search(cfg) + ".");
+          : "List the values of one with " + Discovery.name(Discovery.Tool.VALUES, cfg.type()) + "; use them in "
+              + "the queries of " + search(cfg) + ".");
     }
     for (String n : d.notes()) {
       text.append("\nNote: ").append(n).append('.');

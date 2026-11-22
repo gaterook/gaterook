@@ -33,7 +33,10 @@ import tools.jackson.databind.node.ObjectNode;
 record Discovery(Tool tool, String source, String table, String field, String selector, String match, Instant from,
     Instant to, int limit, List<String> notes) {
 
-  /** The two tools: the same definitions on every log and search connector type. */
+  /**
+   * The two operations, by the Logs connector's names; each dedicated type publishes them under its own
+   * ({@link DiscoveryTools}).
+   */
   enum Tool {
     FIELDS("logs_fields"), VALUES("logs_field_values");
 
@@ -78,29 +81,37 @@ record Discovery(Tool tool, String source, String table, String field, String se
   /**
    * Checks a call.
    *
+   * @param type   the connection's connector type, whose own tool names the refusals and notes use
    * @param limits the call's limits, or {@code null} where none are known yet (the approval preview): then the
    *               environment's range and line limits aren't checked, the tools' own are
    */
-  static Discovery of(ToolCall call, Settings s, Env env, Limits limits, Instant now) throws LogsRequest.Refusal {
+  static Discovery of(ToolCall call, Settings s, String type, Env env, Limits limits, Instant now)
+      throws LogsRequest.Refusal {
     Tool tool = Tool.of(call.tool());
     if (tool == null) {
       throw new LogsRequest.Refusal("unknown_tool", "The Logs connector has no tool " + call.tool() + ".", null);
     }
-    return check(tool, call.arguments(), s, env, limits, now);
+    return check(tool, call.arguments(), s, type, env, limits, now);
   }
 
   /** The approved form of a call: what {@link #payload} stored, absolute times included. */
-  static Discovery ofPayload(JsonNode payload, Settings s, Env env, Limits limits, Instant now)
+  static Discovery ofPayload(JsonNode payload, Settings s, String type, Env env, Limits limits, Instant now)
       throws LogsRequest.Refusal {
     Tool tool = Tool.of(payload.path("tool").asString(""));
     if (tool == null) {
       throw new LogsRequest.Refusal("unknown_tool", "The approved call names no discovery tool.", null);
     }
-    return check(tool, payload.path("arguments"), s, env, limits, now);
+    return check(tool, payload.path("arguments"), s, type, env, limits, now);
   }
 
-  private static Discovery check(Tool tool, JsonNode args, Settings s, Env env, Limits limits, Instant now)
-      throws LogsRequest.Refusal {
+  /** A tool as the connector type publishes it: {@code loki_labels} for Loki's names, {@code logs_fields} for Logs. */
+  static String name(Tool tool, String type) {
+    return tool == Tool.FIELDS ? DiscoveryTools.fieldsName(type) : DiscoveryTools.valuesName(type);
+  }
+
+  private static Discovery check(Tool tool, JsonNode args, Settings s, String type, Env env, Limits limits,
+      Instant now) throws LogsRequest.Refusal {
+    String fields = name(Tool.FIELDS, type);
     String source = string(args, "source");
     String table = string(args, "table");
     String field = tool == Tool.VALUES ? string(args, "field") : null;
@@ -110,17 +121,18 @@ record Discovery(Tool tool, String source, String table, String field, String se
       throw new LogsRequest.Refusal("discovery_argument", "match is at most " + MAX_MATCH + " characters.", null);
     }
     if (tool == Tool.VALUES && field == null) {
-      throw new LogsRequest.Refusal("discovery_name", "Name the field whose values to list.",
-          "logs_fields lists the names this connection has.");
+      String noun = s instanceof Settings.Loki ? "label" : s instanceof Settings.AzureMonitor ? "column" : "field";
+      throw new LogsRequest.Refusal("discovery_name", "Name the " + noun + " whose values to list.", fields
+          + " lists them.");
     }
     checkSource(s, source);
     if (selector != null && !(s instanceof Settings.Loki)) {
-      throw new LogsRequest.Refusal("discovery_argument", "query takes a Loki stream selector; " + s.title()
-          + " narrows names with source" + (s instanceof Settings.AzureMonitor ? " and table." : "."), null);
+      throw new LogsRequest.Refusal("discovery_argument", "query is a stream selector, which " + s.title()
+          + " doesn't take: narrow names with source" + (s instanceof Settings.AzureMonitor ? " and table." : "."),
+          null);
     }
     if (table != null && !(s instanceof Settings.AzureMonitor)) {
-      throw new LogsRequest.Refusal("discovery_argument", "table names an Azure Monitor Logs table; " + s.title()
-          + " has none.", "Leave table out.");
+      throw new LogsRequest.Refusal("discovery_argument", s.title() + " has no tables.", "Leave table out.");
     }
     if (selector != null) {
       try {
@@ -154,7 +166,7 @@ record Discovery(Tool tool, String source, String table, String field, String se
           if (field != null) {
             if (table == null) {
               throw new LogsRequest.Refusal("discovery_argument", "Azure Monitor Logs values need table, the "
-                  + "table whose column field is.", "logs_fields without table lists the tables.");
+                  + "table whose column field is.", fields + " without table lists the tables.");
             }
             KqlQuery.column(field);
           }
@@ -167,8 +179,7 @@ record Discovery(Tool tool, String source, String table, String field, String se
         }
       }
     } catch (IllegalArgumentException e) {
-      throw new LogsRequest.Refusal("discovery_name", e.getMessage(), "logs_fields lists the names this connection "
-          + "has.");
+      throw new LogsRequest.Refusal("discovery_name", e.getMessage(), fields + " lists the names this connection has.");
     }
 
     Duration cap = tool == Tool.FIELDS ? MAX_FIELDS_RANGE : MAX_VALUES_RANGE;
@@ -184,8 +195,8 @@ record Discovery(Tool tool, String source, String table, String field, String se
           + "2026-10-22T14:00:00+02:00.");
     }
     if (range.length().compareTo(cap) > 0) {
-      throw new LogsRequest.Refusal("range", tool.id + " reads at most " + Actions.human(cap) + " at once; this "
-          + "range is " + Actions.human(range.length()) + ".", "Narrow from and to.");
+      throw new LogsRequest.Refusal("range", name(tool, type) + " reads at most " + Actions.human(cap) + " at once; "
+          + "this range is " + Actions.human(range.length()) + ".", "Narrow from and to.");
     }
     Duration maxRange = limits == null ? null : limits.maxRange();
     if (maxRange != null && range.length().compareTo(maxRange) > 0) {
@@ -199,7 +210,7 @@ record Discovery(Tool tool, String source, String table, String field, String se
     int limit = args.path("limit").isNumber() ? args.path("limit").asInt() : dflt;
     limit = Math.max(1, limit);
     if (limit > max) {
-      notes.add("limit lowered to " + max + ", the most " + tool.id + " returns");
+      notes.add("limit lowered to " + max + ", the most " + name(tool, type) + " returns");
       limit = max;
     }
     if (limits != null && limit > Math.max(1, limits.maxLines())) {

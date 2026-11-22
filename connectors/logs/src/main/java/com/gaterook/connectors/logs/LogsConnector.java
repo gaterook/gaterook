@@ -164,7 +164,7 @@ public final class LogsConnector implements Connector {
     }
     if (Discovery.isTool(call.tool())) {
       try {
-        Discovery.of(call, s, cfg.env(), policy.limits(), clock.instant());
+        Discovery.of(call, s, cfg.type(), cfg.env(), policy.limits(), clock.instant());
       } catch (LogsRequest.Refusal r) {
         return Classification.deny(policy.rule(r.rule), r.getMessage(), r.hint);
       }
@@ -193,7 +193,7 @@ public final class LogsConnector implements Connector {
         return OpenSearchRequest.plan(call, os, null).preview(os, cfg);
       }
       if (Discovery.isTool(call.tool())) {
-        return Discovery.of(call, s, cfg.env(), null, clock.instant().truncatedTo(ChronoUnit.SECONDS))
+        return Discovery.of(call, s, cfg.type(), cfg.env(), null, clock.instant().truncatedTo(ChronoUnit.SECONDS))
             .preview(s, cfg, displayTool);
       }
       LogsRequest r = LogsRequest.of(call, s, cfg.env(), null, LogsRequest.PolicyLimits.defaults(cfg.env()),
@@ -314,8 +314,8 @@ public final class LogsConnector implements Connector {
         throw ConnectorException.denied("The authorized call does not match the requested tool.");
       }
       d = approved.isPresent()
-          ? Discovery.ofPayload(approved.get(), s, cfg.env(), ctx.limits(), ctx.clock().instant())
-          : Discovery.of(call, s, cfg.env(), ctx.limits(), ctx.clock().instant());
+          ? Discovery.ofPayload(approved.get(), s, cfg.type(), cfg.env(), ctx.limits(), ctx.clock().instant())
+          : Discovery.of(call, s, cfg.type(), cfg.env(), ctx.limits(), ctx.clock().instant());
     } catch (LogsRequest.Refusal e) {
       throw ConnectorException.badInput(e.getMessage() + (e.hint == null ? "" : " " + e.hint));
     }

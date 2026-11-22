@@ -175,16 +175,39 @@ class OpenSearchDiscoveryTest {
       server.enqueue(json(200, "{\"aggregations\":{\"values\":{\"sum_other_doc_count\":0,\"buckets\":[{\"key\":"
           + "\"books\",\"doc_count\":2}]}}}"));
 
-      JsonNode s = OutputSchema.values(run(elastic, cfg, "logs_field_values", "{\"field\":\"category\","
-          + "\"source\":\"products\"}")).structuredContent();
+      ToolResult r = OutputSchema.of(elastic.manifest(), "elasticsearch_field_values", run(elastic, cfg,
+          "elasticsearch_field_values", "{\"field\":\"category\",\"source\":\"products\"}"));
 
       assertThat(take().getUrl().encodedPath()).isEqualTo("/products/_field_caps");
       JsonNode body = TestCtx.JSON.readTree(take().getBody().utf8());
       assertThat(body.at("/query/bool/filter").isEmpty()).as("no @timestamp: no range filter").isTrue();
+      JsonNode s = r.structuredContent();
       assertThat(s.path("backend").asString()).isEqualTo("elasticsearch");
       assertThat(s.has("from")).isFalse();
       assertThat(s.path("notes").toString()).contains("has no date field @timestamp");
       assertThat(s.path("values").toString()).isEqualTo("[{\"value\":\"books\",\"count\":2}]");
+      assertThat(r.content().getFirst().text()).contains("elasticsearch_query").doesNotContain("opensearch");
+    }
+  }
+
+  @Test
+  void theOpenSearchTypeListsAnyIndexPatternItsServerUserMayReadUnderItsOwnNames() throws Exception {
+    try (var opensearch = new BackendConnector("opensearch", cloud)) {
+      ConnectionConfig cfg = new ConnectionConfig("c-os", "os", "opensearch", Env.DEV, 1, TestCtx.JSON.readTree("""
+          {"backend":"opensearch","url":"http://127.0.0.1:%d","auth":{"mode":"none"}}""".formatted(
+          server.getPort())), Set.of(), null);
+      server.enqueue(json(200, CAPS));
+
+      ToolResult r = OutputSchema.of(opensearch.manifest(), "opensearch_fields", run(opensearch, cfg,
+          "opensearch_fields", "{\"source\":\"products,orders-*\",\"match\":\"MESSAGE\"}"));
+
+      assertThat(take().getUrl().encodedPath()).isEqualTo("/products,orders-*/_field_caps");
+      assertThat(r.structuredContent().path("names").findValuesAsString("name"))
+          .containsExactly("message", "message.keyword");
+      assertThat(r.structuredContent().path("notes").toString()).contains("opensearch_field_values counts");
+      assertThat(r.content().getFirst().text()).contains("List the values of one with opensearch_field_values; use "
+          + "them in the queries of opensearch_query.");
+      assertThat(opensearch.supportsTool("elasticsearch_fields", cfg)).isFalse();
     }
   }
 

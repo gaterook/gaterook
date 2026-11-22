@@ -212,6 +212,31 @@ class GcpLoggingDiscoveryTest {
         .noneMatch(v -> v.contains("\u001b")).anyMatch(v -> v.contains("info"));
   }
 
+  @Test
+  void theCloudLoggingTypeSendsTheSameRequestsUnderItsOwnNames() throws Exception {
+    logging.put("/v2/entries:list", ENTRIES);
+    try (var gcp = new BackendConnector("gcp-logging", cloud)) {
+      ConnectionConfig cfg = Configs.gcp();
+      ConnectionConfig typed = new ConnectionConfig(cfg.id(), cfg.name(), "gcp-logging", cfg.env(), cfg.version(),
+          cfg.config(), cfg.secretFields(), cfg.metadata());
+
+      ToolResult names = OutputSchema.of(gcp.manifest(), "gcp_logging_fields", gcp.execute(Configs.call(
+          "gcp_logging_fields", "{}"), typed, new TestSecrets(), TestCtx.of().env(Env.PROD)));
+      assertThat(names.structuredContent().path("backend").asString()).isEqualTo("gcp-logging");
+      assertThat(names.content().getFirst().text()).contains("List the values of one with gcp_logging_field_values; "
+          + "use them in the queries of gcp_logging_search.");
+
+      ToolResult values = OutputSchema.of(gcp.manifest(), "gcp_logging_field_values", gcp.execute(Configs.call(
+          "gcp_logging_field_values", "{\"field\":\"resource.type\"}"), typed, new TestSecrets(),
+          TestCtx.of().env(Env.PROD)));
+      JsonNode last = TestCtx.JSON.readTree(logging("/v2/entries:list").getLast().getBody().utf8());
+      assertThat(last.path("filter").asString()).as("every entry has a resource type: no presence test")
+          .startsWith("(resource.type=\"k8s_container\")\nAND timestamp>=");
+      assertThat(values.structuredContent().path("values").toString()).isEqualTo("[{\"value\":\"k8s_container\","
+          + "\"count\":2},{\"value\":\"gce_instance\",\"count\":1}]");
+    }
+  }
+
   private static MockResponse json(int code, String body) {
     return new MockResponse.Builder().code(code).addHeader("Content-Type", "application/json").body(body).build();
   }
