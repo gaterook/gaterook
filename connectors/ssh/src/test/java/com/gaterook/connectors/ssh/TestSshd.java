@@ -65,6 +65,8 @@ final class TestSshd implements AutoCloseable {
   volatile String loginShell = "/bin/sh";
   /** What answers the Docker commands; {@code null}: none, as a host without a docker command. */
   volatile FakeDocker docker;
+  /** A fixed remote operation may be replaced by a harmless fixture command, while recording the real SSH request. */
+  final Map<String, String> commandFixtures = new ConcurrentHashMap<>();
   private final Map<Session, AtomicInteger> openChannels = new ConcurrentHashMap<>();
 
   private TestSshd(SshServer server, KeyPair hostKey) {
@@ -106,6 +108,11 @@ final class TestSshd implements AutoCloseable {
       return sshd.authorizedKeys.stream().anyMatch(k -> KeyUtils.compareKeys(k, key));
     });
     s.setCommandFactory((channel, command) -> {
+      String fixture = sshd.commandFixtures.get(command);
+      if (fixture != null) {
+        sshd.commands.add(command);
+        return new Sh(fixture, sshd);
+      }
       if (!command.equals(FakeDocker.CLI) && !command.equals(FakeDocker.SUDO)) {
         return new Sh(command, sshd);
       }

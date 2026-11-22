@@ -141,7 +141,8 @@ public final class SshConnector implements Connector {
    */
   @Override
   public boolean runsCommand(String tool) {
-    return SshTools.RUN.equals(tool) || SshTools.EXEC.equals(tool) || DockerTools.ACTION.equals(tool);
+    return SshTools.RUN.equals(tool) || SshTools.EXEC.equals(tool) || DockerTools.ACTION.equals(tool)
+        || HostCommands.TOOLS.contains(tool);
   }
 
   private static Duration commandTimeout(Limits limits) {
@@ -176,6 +177,19 @@ public final class SshConnector implements Connector {
       return method;
     }
     return switch (call.tool()) {
+      case HostCommands.HOST, HostCommands.STATUS, HostCommands.JOURNAL, HostCommands.RESTART -> {
+        if (HostCommands.RESTART.equals(call.tool())) {
+          Classification closed = changesAllowed(call.tool(), cfg, s, policy);
+          if (closed != null) yield closed;
+        }
+        try {
+          HostCommands.plan(call, s, policy.limits());
+          yield HostCommands.RESTART.equals(call.tool()) ? Classification.mutation("Restarts systemd unit "
+              + call.string("unit") + " on " + cfg.name()) : Classification.read();
+        } catch (ConnectorException e) {
+          yield Classification.deny(policy.rule("host-operation"), e.getMessage(), null);
+        }
+      }
       case SshTools.RUN -> classifyRun(call, cfg, policy);
       case SshTools.EXEC -> classifyExec(call, cfg, s, policy);
       case DockerTools.PS, DockerTools.LOGS, DockerTools.INSPECT, DockerTools.ACTION ->
@@ -315,6 +329,13 @@ public final class SshConnector implements Connector {
       throw new IllegalArgumentException(e.getMessage(), e);
     }
     String target = cfg.name() + " · " + s.targetLabel();
+    if (HostCommands.TOOLS.contains(call.tool())) {
+      try {
+        return HostCommands.plan(call, s, null).preview(cfg, s);
+      } catch (ConnectorException e) {
+        throw new IllegalArgumentException(e.getMessage(), e);
+      }
+    }
     switch (call.tool()) {
       case DockerTools.PS, DockerTools.LOGS, DockerTools.INSPECT, DockerTools.ACTION -> {
         return DockerTools.describe(call, cfg, s);
@@ -401,9 +422,14 @@ public final class SshConnector implements Connector {
   @Override
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
+    if (HostCommands.RESTART.equals(call.tool())
+        && (!ctx.approved() || ctx.approvalId().filter(id -> !id.isBlank()).isEmpty())) {
+      throw ConnectorException.denied("Not approved: a person must approve " + call.tool() + ".");
+    }
     SshSettings s = SshSettings.of(cfg);
     switch (call.tool()) {
-      case SshTools.RUN, SshTools.EXEC -> {
+      case SshTools.RUN, SshTools.EXEC, HostCommands.HOST, HostCommands.STATUS, HostCommands.JOURNAL,
+          HostCommands.RESTART -> {
         return runCommand(call, cfg, s, secrets, ctx);
       }
       case DockerTools.PS, DockerTools.LOGS, DockerTools.INSPECT, DockerTools.ACTION -> {
@@ -559,7 +585,19 @@ public final class SshConnector implements Connector {
   /** {@code ssh_run} and {@code ssh_exec}: one command line on an exec channel. */
   private ToolResult runCommand(ToolCall call, ConnectionConfig cfg, SshSettings s, SecretResolver secrets,
       ExecContext ctx) throws ConnectorException {
-    Command command = ctx.approved() ? approvedCommand(call, cfg, s, ctx) : readCommand(call, cfg, s, ctx);
+    boolean fixed = HostCommands.TOOLS.contains(call.tool());
+    Command command;
+    if (fixed) {
+      HostCommands.Request request = HostCommands.plan(call, s, ctx.limits());
+      boolean restart = HostCommands.RESTART.equals(call.tool());
+      if ((restart && !ctx.approved()) || (ctx.approved()
+          && !ctx.approvedPayload().filter(request.payload(cfg)::equals).isPresent())) {
+        throw ConnectorException.denied("The SSH operation needs a matching approval for this unit and host.");
+      }
+      command = new Command(call.tool(), request.wire(), !restart, commandTimeout(ctx.limits()), true);
+    } else {
+      command = ctx.approved() ? approvedCommand(call, cfg, s, ctx) : readCommand(call, cfg, s, ctx);
+    }
     String keyId = "gw:" + cfg.name() + ":" + ctx.approvalId().orElse(ctx.callId());
     Duration openWithin = ctx.remaining().minus(STOP_MARGIN).minus(MIN_BUDGET);
     if (openWithin.compareTo(Duration.ofMillis(500)) < 0) {
@@ -605,7 +643,11 @@ public final class SshConnector implements Connector {
       }
       throw ConnectorException.unavailable(what + ".", null);
     }
-    return SshResults.of(cfg, command.runbook(), command.wire(), r, ctx.limits().maxOutputBytes());
+    if (fixed) {
+      r = HostCommands.limitLines(r, ctx.limits().maxLines());
+    }
+    return SshResults.of(cfg, fixed ? null : command.runbook(), command.wire(), r, ctx.limits().maxOutputBytes(),
+        command.label());
   }
 
   /**

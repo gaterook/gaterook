@@ -204,6 +204,20 @@ class LokiIT {
   }
 
   @Test
+  void contextReturnsNearestEntriesForTheSelectedStream() throws Exception {
+    var args = tools.jackson.databind.node.JsonNodeFactory.instance.objectNode().put("query", "{app=\"api\",pod=\"api-1\"}")
+        .put("timestamp", t0.plusSeconds(20).toString()).put("windowSeconds", 3).put("limit", 5);
+    ToolResult result = OutputSchema.valid(CONNECTOR.execute(Configs.call("logs_context", args.toString()),
+        cfg("acme"), NO_SECRETS, TestCtx.of()));
+    List<JsonNode> nearby = entries(result.structuredContent());
+    assertThat(nearby).hasSize(5).allSatisfy(e ->
+        assertThat(e.at("/labels/pod").asString()).isEqualTo("api-1"));
+    assertThat(Fixtures.instants(nearby)).isSorted().allMatch(t ->
+        !t.isBefore(t0.plusSeconds(17)) && !t.isAfter(t0.plusSeconds(23)));
+    assertThat(result.truncated()).isTrue();
+  }
+
+  @Test
   void oneTenantNeverSeesAnother() throws Exception {
     JsonNode s = CONNECTOR.execute(Configs.call("logs_search", "{\"query\":\"{app=\\\"api\\\"}\",\"from\":\"-1h\","
         + "\"limit\":1000}"), cfg("other-team"), NO_SECRETS, TestCtx.of()).structuredContent();

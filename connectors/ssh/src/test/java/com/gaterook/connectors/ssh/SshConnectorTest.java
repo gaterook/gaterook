@@ -79,6 +79,36 @@ class SshConnectorTest {
   }
 
   @Test
+  void fixedServiceOperationsRejectShellSyntaxAndRequireIndependentRestartAuthority() throws Exception {
+    for (String bad : List.of("--system", "*", "../app.service", "app.service;id", "$(id).service", "a b.service")) {
+      var call = new ToolCall("u", HostCommands.STATUS, dev.name(), JsonNodeFactory.instance.objectNode()
+          .put("unit", bad), null);
+      assertThat(connector.classify(call, dev, policy(Env.DEV, null)).kind()).isEqualTo(Classification.Kind.DENY);
+    }
+    ObjectNode config = (ObjectNode) dev.config().deepCopy();
+    config.putArray("restartableUnits").add("worker@dev.service").add("other.service");
+    dev = TestConfigs.connection("c1", "dev-vm", Env.DEV, 3, config);
+    var args = JsonNodeFactory.instance.objectNode().put("unit", "worker@dev.service");
+    var call = new ToolCall("restart", HostCommands.RESTART, dev.name(), args, null);
+    assertThat(connector.classify(call, dev, policy(Env.DEV, "{\"allowExec\":false}")).kind())
+        .isEqualTo(Classification.Kind.DENY);
+    assertThat(connector.classify(call, dev, policy(Env.DEV, "{}")).kind()).isEqualTo(Classification.Kind.MUTATION);
+    var withheld = new ToolCall("x", HostCommands.RESTART, dev.name(), args.deepCopy().put("unit", "private.service"), null);
+    assertThat(connector.classify(withheld, dev, policy(Env.DEV, "{}")).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThatThrownBy(() -> connector.execute(call, dev, new TestSecrets(), TestCtx.read()))
+        .isInstanceOf(ConnectorException.class).hasMessageContaining("person must approve");
+    var preview = connector.describeAction(call, dev);
+    assertThat(preview.text()).contains("systemctl --no-ask-password restart -- 'worker@dev.service'");
+    assertThat(preview.text()).doesNotContain("sudo");
+    var different = new ToolCall("restart", HostCommands.RESTART, dev.name(), args.deepCopy().put("unit", "other.service"), null);
+    var approved = TestCtx.approved(TestCtx.devLimits(), "a", preview.payload());
+    assertThatThrownBy(() -> connector.execute(different, dev, new TestSecrets(), approved))
+        .isInstanceOf(ConnectorException.class).hasMessageContaining("matching approval");
+    var read = new ToolCall("s", HostCommands.STATUS, dev.name(), args, null);
+    assertThat(connector.describeAction(read, dev).text()).contains("--property=Id,LoadState").doesNotContain("Environment");
+  }
+
+  @Test
   void manifestIsTheCatalogCard() {
     ConnectorManifest m = connector.manifest();
 
@@ -100,7 +130,7 @@ class SshConnectorTest {
 
     assertThat(tools).extracting(ToolDefinition::name).containsExactly("ssh_run", "ssh_exec", "ssh_docker_ps",
         "ssh_docker_logs", "ssh_docker_inspect", "ssh_docker_action", "ssh_list_dir", "ssh_read_file",
-        "ssh_write_file");
+        "ssh_write_file", "ssh_host_status", "ssh_systemd_status", "ssh_systemd_journal", "ssh_systemd_restart");
     assertTool(tools.get(0), "ssh_run", Nature.MIXED, Mode.READ_ONLY, Mode.READ_ONLY, false);
     assertTool(tools.get(1), "ssh_exec", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
     assertTool(tools.get(2), "ssh_docker_ps", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);

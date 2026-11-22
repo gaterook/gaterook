@@ -19,14 +19,15 @@ final class VectorTools {
   static final String GET = "vector_get";
   static final String QUERY = "vector_query";
   static final String UPSERT = "vector_upsert";
+  static final String METADATA = "vector_update_metadata";
   static final String DELETE = "vector_delete";
   static final String CREATE = "vector_create_collection";
   static final String DROP = "vector_delete_collection";
 
   private VectorTools() {}
 
-  static List<ToolDefinition> definitions(SchemaResources schemas) {
-    return List.of(
+  static List<ToolDefinition> definitions(SchemaResources schemas, VectorBackend backend) {
+    var tools = new java.util.ArrayList<>(List.of(
         read(schemas, LIST, "List vector collections",
             "Collections agents may use (indexes on Pinecone, classes on Weaviate), with their dimension, metric and "
                 + "size where the store says them cheaply."),
@@ -53,7 +54,13 @@ final class VectorTools {
                 + "dimension from the first records. You approve the exact request. Never retried.", false),
         change(schemas, DROP, "Delete a vector collection (needs approval)",
             "Deletes one collection with every record it holds. You approve the exact request after seeing how many "
-                + "records go with it; this can't be undone. Never retried.", true));
+                + "records go with it; this can't be undone. Never retried.", true)));
+    if (backend.updatesMetadata()) {
+      tools.add(change(schemas, METADATA, "Update record metadata (needs approval)",
+          "Merge named metadata fields of one existing id. The request contains only those fields and the id. "
+              + "See the exact request before approval.", false));
+    }
+    return List.copyOf(tools);
   }
 
   private static ToolDefinition read(SchemaResources schemas, String name, String title, String description) {

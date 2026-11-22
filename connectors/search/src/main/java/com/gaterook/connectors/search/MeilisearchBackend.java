@@ -588,6 +588,27 @@ final class MeilisearchBackend extends SearchBackend {
    * Waits a few seconds for the task Meilisearch accepted a change as, and says how it went in {@code out}: its uid,
    * its status, whether it was applied and Meilisearch's details. A task that failed changed nothing and is thrown.
    */
+  @Override
+  boolean hasTaskStatus() { return true; }
+
+  @Override
+  ObjectNode task(Call c, String index, long id) throws ConnectorException {
+    // /tasks/<id> is global and can return unrelated (including multi-index) tasks. Filter at the server and
+    // verify the response before exposing even a status. Never return task details or document data.
+    JsonNode data = json(c, get(c.cfg(), "/tasks", "index task status", "uids", Long.toString(id), "indexUids", index,
+        "limit", "1"), 128 * 1024);
+    JsonNode task = data.path("results").path(0);
+    if (!index.equals(task.path("indexUid").asString(null)) || !task.path("uid").isIntegralNumber()
+        || id != task.path("uid").asLong()) {
+      throw ConnectorException.badInput("This task is unavailable for the requested index.");
+    }
+    String status = task.path("status").asString("");
+    if (!java.util.Set.of("enqueued", "processing", "succeeded", "failed", "canceled").contains(status)) {
+      throw ConnectorException.resourceError("Meilisearch returned an unknown task status.", null);
+    }
+    return F.objectNode().put("task", id).put("index", index).put("status", status);
+  }
+
   private ObjectNode waitTask(Call c, JsonNode task, ObjectNode out) throws ConnectorException {
     long uid = task.path("taskUid").asLong(-1);
     out.put("task", uid);

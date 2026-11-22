@@ -107,6 +107,32 @@ class SshConnectorIT {
   // ---------------------------------------------------------------------------------------------- host key trust
 
   @Test
+  void fixedServiceReadsAndRestartsUseTheReviewedCommandOnThePinnedSession() throws Exception {
+    var config = TestConfigs.password(sshd.port(), sshd.hostKeyLine());
+    config.putArray("restartableUnits").add("fixture.service");
+    var cfg = TestConfigs.connection("c1", "dev-vm", Env.DEV, 1, config);
+    for (String id : List.of(HostCommands.HOST, HostCommands.STATUS, HostCommands.JOURNAL, HostCommands.RESTART)) {
+      ObjectNode args = JsonNodeFactory.instance.objectNode();
+      if (!id.equals(HostCommands.HOST)) args.put("unit", "fixture.service");
+      ToolCall call = new ToolCall("fixed-" + id, id, cfg.name(), args, null);
+      var preview = connector.describeAction(call, cfg);
+      sshd.commandFixtures.put(preview.text(), "printf 'fixture output'");
+      if (id.equals(HostCommands.RESTART)) {
+        int before = sshd.commands.size();
+        assertThatThrownBy(() -> connector.execute(call, cfg, password(), TestCtx.approved(TestCtx.devLimits(), null,
+            preview.payload()))).hasMessageContaining("person must approve");
+        assertThat(sshd.commands).hasSize(before);
+      }
+      var ctx = id.equals(HostCommands.RESTART) ? TestCtx.approved(TestCtx.devLimits(), "a", preview.payload())
+          : TestCtx.read();
+      var result = connector.execute(call, cfg, password(), ctx);
+      assertThat(out(result).path("stdout").asString()).isEqualTo("fixture output");
+      assertThat(out(result).path("command").asString()).isEqualTo(preview.text());
+      assertThat(sshd.commands).contains(preview.text());
+    }
+  }
+
+  @Test
   void aNewHostKeyIsTrustedOnlyAfterThePersonConfirmsItsFingerprint() throws Exception {
     ObjectNode config = TestConfigs.password(sshd.port(), null);
     TestSecrets secrets = password();

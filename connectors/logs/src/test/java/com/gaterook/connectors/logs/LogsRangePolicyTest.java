@@ -73,6 +73,21 @@ class LogsRangePolicyTest {
   }
 
   @Test
+  void contextRejectsUnconfiguredSourcesAndWindowsBeyondTheCurrentPolicy() {
+    var cfg = Configs.gcp();
+    var timestamp = "\"timestamp\":\"2026-10-22T12:00:00Z\"";
+    var denied = Configs.call("logs_context", "{" + timestamp + ",\"source\":\"projects/other\"}");
+    assertThat(connector.classify(denied, cfg, Configs.policy(Env.DEV, TestCtx.dev())).ruleId())
+        .isEqualTo("dev.logs.source_not_allowed");
+    var args = TestCtx.JSON.createObjectNode().put("query", "{app=\"api\"}").put("windowSeconds", 20)
+        .put("timestamp", "2026-10-22T12:00:00Z");
+    var call = Configs.call("logs_context", args.toString());
+    var cap = TestCtx.withRange(TestCtx.dev(), Duration.ofSeconds(25));
+    assertThat(connector.classify(call, Configs.loki("http://127.0.0.1:3100"), Configs.policy(Env.DEV, cap)).ruleId())
+        .isEqualTo("dev.logs.range");
+  }
+
+  @Test
   void unlimitedLogQlRangeVectorsStillRespectAnExplicitCap() {
     var cfg = Configs.loki("http://127.0.0.1:3100");
     var call = Configs.call("logs_search", """

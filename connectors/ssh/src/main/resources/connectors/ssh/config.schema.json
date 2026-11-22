@@ -91,6 +91,16 @@
         }
       }
     },
+    "restartableUnits": {
+      "type": "array",
+      "title": "Services allowed for restart",
+      "x-person-only": true,
+      "uniqueItems": true,
+      "maxItems": 100,
+      "default": [],
+      "items": {"type": "string", "maxLength": 253, "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,244}\\.service$"},
+      "description": "Exact systemd service names this connection may restart. An empty list permits no restart."
+    },
     "runbooksOnly": {
       "type": "boolean",
       "title": "Runbooks only",

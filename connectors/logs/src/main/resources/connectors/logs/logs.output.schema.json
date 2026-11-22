@@ -12,7 +12,8 @@
         "loki",
         "gcp-logging",
         "cloudwatch",
-        "opensearch"
+        "opensearch",
+        "azure-monitor"
       ]
     },
     "from": {

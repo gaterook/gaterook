@@ -21,6 +21,10 @@ final class Actions {
   }
 
   static ActionPreview preview(LogsRequest r, Settings s, ConnectionConfig cfg, String toolName) {
+    if (r.tool() == LogsRequest.Tool.CONTEXT || r.tool() == LogsRequest.Tool.PATTERNS) {
+      return ActionPreview.of(ActionPreview.Kind.JSON, "json", r.payload().path("arguments").toString(),
+          cfg.name() + " · " + s.target(), toolName + " on " + cfg.name()).withPayload(r.payload());
+    }
     List<String> lines = new ArrayList<>();
     lines.add(toolName + " · " + cfg.name() + " (" + s.title() + " · " + s.target() + " · " + cfg.env().id() + ")");
     long from = Search.nanos(r.from());

@@ -21,16 +21,16 @@
     {
       "kind": "plugin",
       "id": "rabbitmq",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "name": "RabbitMQ",
       "description": "Queue depth, consumers and dead letters. Community code, not reviewed.",
       "icon": "puzzle",
       "group": "HTTP and MCP",
       "signed": false,
-      "requires": {"gateway": ">=0.4.0 & <1.0.0", "connectorApi": ">=2.0.0 & <3.0.0"},
-      "tools": 4,
+      "requires": {"gateway": ">=0.4.0 & <3.0.0", "connectorApi": ">=2.0.0 & <3.0.0"},
+      "tools": 8,
       "access": {"hosts": ["{connection.host}:15672"], "commands": []},
-      "artifact": {"url": "gw-rabbitmq-0.3.0.jar", "sha256": null, "size": null}
+      "artifact": {"url": "gw-rabbitmq-0.4.0.jar", "sha256": null, "size": null}
     },
     {
       "kind": "template",

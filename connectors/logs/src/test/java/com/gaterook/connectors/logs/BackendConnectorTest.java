@@ -31,10 +31,10 @@ class BackendConnectorTest {
     try (var cloud = cloud(); var legacy = new LogsConnector(cloud)) {
       Map<String, List<String>> names = Map.of(
           "gcp-logging", List.of("gcp_logging_search", "gcp_logging_tail", "gcp_logging_fields",
-              "gcp_logging_field_values"),
-          "loki", List.of("loki_search", "loki_tail", "loki_labels", "loki_label_values"),
+              "gcp_logging_field_values", "gcp_logging_context"),
+          "loki", List.of("loki_search", "loki_tail", "loki_labels", "loki_label_values", "loki_context", "loki_patterns"),
           "cloudwatch", List.of("cloudwatch_logs_search", "cloudwatch_logs_tail", "cloudwatch_logs_fields",
-              "cloudwatch_logs_field_values"),
+              "cloudwatch_logs_field_values", "cloudwatch_logs_context", "cloudwatch_logs_patterns"),
           "opensearch", List.of("opensearch_indices", "opensearch_query", "opensearch_request", "opensearch_fields",
               "opensearch_field_values"));
       for (var entry : names.entrySet()) {
@@ -144,7 +144,7 @@ class BackendConnectorTest {
     try (var cloud = cloud(); var legacy = new LogsConnector(cloud)) {
       var preview = legacy.previewTools(Configs.gcp());
       assertThat(preview).extracting(ToolDefinition::name).containsExactly("logs_search", "logs_tail", "logs_fields",
-          "logs_field_values");
+          "logs_field_values", "logs_context");
       for (ToolDefinition tool : preview) {
         assertThat(tool.description()).contains("Google Cloud Logging").doesNotContain("OpenSearch", "Loki", "CloudWatch");
         assertThat(tool.inputSchema().toString()).doesNotContain("OpenSearch", "Loki", "CloudWatch");

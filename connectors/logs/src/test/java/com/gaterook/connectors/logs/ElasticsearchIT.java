@@ -177,6 +177,11 @@ class ElasticsearchIT {
           .path("status").asInt()).isEqualTo(200);
       assertThat(request("PUT", "/" + index + "/_doc/1?refresh=true", "{\"category\":\"books\"}")
           .path("status").asInt()).isEqualTo(201);
+      ObjectNode args = TestCtx.JSON.createObjectNode().put("method", "POST").put("path", "/_query");
+      args.putObject("body").put("query", "FROM " + index + " | KEEP category | LIMIT 5");
+      JsonNode read = execute(Configs.call("elasticsearch_query", args.toString()), TestCtx.of());
+      assertThat(read.path("status").asInt()).as(read.toString()).isEqualTo(200);
+      assertThat(read.at("/body/values/0/0").asString()).isEqualTo("books");
       JsonNode response = request("POST", "/_query",
           TestCtx.JSON.createObjectNode().put("query", "FROM " + index + " | STATS n = COUNT(*)").toString());
       assertThat(response.path("status").asInt()).as(response.toString()).isEqualTo(200);

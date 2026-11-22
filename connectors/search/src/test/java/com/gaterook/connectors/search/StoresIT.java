@@ -196,6 +196,19 @@ class StoresIT {
     assertThat(byId.path("records").get(0).path("metadata").path("city").asString()).isEqualTo("Berlin");
     assertThat(byId.path("records").get(0).has("vector")).isFalse();
 
+    if (((VectorConnector) c).backend().updatesMetadata()) {
+      String args = "{\"collection\": \"" + collection + "\",\"ids\":[" + idJson.get(0) + "],\"includeVectors\":true}";
+      JsonNode before = read(c, cfg, secrets, VectorTools.GET, args).at("/records/0/vector");
+      assertThat(before.isArray()).isTrue();
+      JsonNode update = change(c, cfg, secrets, VectorTools.METADATA, "{\"collection\":\"" + collection
+          + "\",\"id\":" + idJson.get(0) + ",\"metadata\":{\"reviewed\":true}}", null);
+      assertThat(update.path("accepted").asBoolean()).isTrue();
+      JsonNode after = eventually(() -> readQuietly(c, cfg, secrets, VectorTools.GET, args),
+          r -> r.at("/records/0/metadata/reviewed").asBoolean());
+      assertThat(after.at("/records/0/vector")).isEqualTo(before);
+      assertThat(after.at("/records/0/metadata/city").asString()).isEqualTo("Berlin");
+    }
+
     if (filterGet) {
       JsonNode berlin = eventually(() -> readQuietly(c, cfg, secrets, VectorTools.GET, "{\"collection\": \""
           + collection + "\", \"filter\": {\"city\": \"Berlin\"}, \"limit\": 10}"),
@@ -675,15 +688,19 @@ class StoresIT {
       JsonNode created = change(c, cfg, secrets, SearchTools.CREATE, "{\"index\": \"" + index + "\", \"primaryKey\": "
           + "\"id\", \"note\": \"IT\"}", null);
       assertThat(created.path("applied").asBoolean()).isTrue();
+      JsonNode task = read(c, cfg, secrets, SearchTools.TASK, "{\"index\":\"" + index + "\",\"task\":"
+          + created.get("task") + "}");
+      assertThat(task.path("status").asString()).isEqualTo("succeeded");
       PreparedAction taken = prepare(c, cfg, secrets, SearchTools.CREATE, "{\"index\": \"" + index + "\"}");
       assertThat(taken.outcome()).isEqualTo(PreparedAction.Outcome.REJECT);
 
       String settings = "{\"index\": \"" + index + "\", \"settings\": {\"filterableAttributes\": [\"genre\", "
-          + "\"year\"], \"sortableAttributes\": [\"year\"]}}";
+          + "\"year\"], \"sortableAttributes\": [\"year\"], \"synonyms\":{\"phone\":[\"mobile\"]}, \"rankingRules\":[\"words\",\"typo\",\"sort\"]}}";
       Approved configured = approved(c, cfg, secrets, SearchTools.SETTINGS, settings);
       assertThat(configured.fields().get("Changes")).contains("filterableAttributes: [] → [\"genre\",\"year\"]")
           .contains("sortableAttributes: [] → [\"year\"]");
       assertThat(configured.answer().path("applied").asBoolean()).isTrue();
+      assertThat(configured.fields().get("Changes")).contains("synonyms", "mobile", "rankingRules");
       // The same settings again change nothing, so they need no approval.
       assertThat(prepare(c, cfg, secrets, SearchTools.SETTINGS, settings).outcome())
           .isEqualTo(PreparedAction.Outcome.NO_CHANGE);

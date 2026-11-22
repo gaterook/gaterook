@@ -39,6 +39,14 @@ abstract class SearchBackend extends StoreBackend {
     return "indexes";
   }
 
+  boolean hasTaskStatus() {
+    return false;
+  }
+
+  ObjectNode task(Call c, String index, long id) throws ConnectorException {
+    throw ConnectorException.badInput(name() + " has no index task status operation.");
+  }
+
   /** What a field name in a filter, a facet, a sort or a field list may be here. */
   abstract Pattern fieldPattern();
 

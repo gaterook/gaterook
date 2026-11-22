@@ -66,3 +66,9 @@ The file tools never read or write a file named like one that holds keys or cred
 - The unit tests run the scripts with the shell and utilities of the computer that builds (bash as `sh` and BSD on macOS); `SshFilesIT` and `SshDockerIT` take the tools through the module's in-process SSH server; `OpenSshIT` writes, reads and lists with dash and GNU coreutils behind the real OpenSSH 9.6p1 of the [test services](../test-services/README.md) (`scripts/test-services.sh up ssh`, then `-Pservices`). BusyBox and other userlands aren't part of the automated tests. The Docker tools are tested against a fake Docker Engine API (`FakeDocker`), not every Docker version, rootless Docker or Podman.
 
 After installing a build with these tools, restart GateRook and refresh or reconnect the AI client's MCP session if it still shows the previous tool list.
+
+### Linux host and systemd operations
+
+`ssh_host_status` reads uptime and load, memory, local filesystem use, process names by CPU and listening ports. `ssh_systemd_status` returns selected runtime properties of an exact `.service` unit. `ssh_systemd_journal` reads up to 500 recent messages from that unit, subject to the endpoint's line and output limits. Journal reads default to Approval because the messages can contain private data.
+
+`ssh_systemd_restart` restarts one exact unit as the connection's user. The owner lists exact unit names under Services allowed for restart. An empty list permits no restart. The tool requires the Allow any shell command policy, a connection that permits changes outside runbooks, and a human approval for the exact command, host and connection version. The tools use the existing host key verification and command deadline. The fixed commands require the standard Linux utilities and systemd tools on the remote host.

@@ -29,7 +29,7 @@ record LogsRequest(Tool tool, String query, String source, Instant from, Instant
 
   /** The two tools. */
   enum Tool {
-    SEARCH("logs_search"), TAIL("logs_tail");
+    SEARCH("logs_search"), TAIL("logs_tail"), CONTEXT("logs_context"), PATTERNS("logs_patterns");
 
     final String id;
 
@@ -121,6 +121,30 @@ record LogsRequest(Tool tool, String query, String source, Instant from, Instant
       cursor = null;
     }
     List<String> notes = new ArrayList<>();
+    if (tool == Tool.PATTERNS && !(s instanceof Settings.Loki || s instanceof Settings.CloudWatch
+        || (s instanceof Settings.OpenSearch os && !os.indices().isEmpty()))) {
+      throw new Refusal("unsupported_tool", "This connection does not support log patterns.", null);
+    }
+    if (tool == Tool.CONTEXT || tool == Tool.PATTERNS) {
+      if (args.has("cursor")) {
+        throw new Refusal("range", "This operation has no cursor.", null);
+      }
+      if (s instanceof Settings.Loki) {
+        try {
+          query = LogQl.selector(query);
+        } catch (IllegalArgumentException e) {
+          throw new Refusal("query", e.getMessage(), null);
+        }
+      } else if (source == null) {
+        if (s.sources().size() != 1) {
+          throw new Refusal("source_not_allowed", "Choose one configured log source.", null);
+        }
+        source = s.sources().getFirst();
+      }
+    }
+    if (tool == Tool.PATTERNS && s instanceof Settings.CloudWatch cw && cw.insights() && !query.isBlank()) {
+      throw new Refusal("query", "Insights pattern detection takes a source and a time window. Leave query empty.", null);
+    }
     checkSource(s, source);
     checkQuery(tool, s, query);
 
@@ -129,7 +153,28 @@ record LogsRequest(Tool tool, String query, String source, Instant from, Instant
     Duration wait = null;
     Duration maxRange = limits == null ? null : limits.maxRange();
     try {
-      if (tool == Tool.SEARCH) {
+      if (tool == Tool.CONTEXT) {
+        JsonNode radius = args.get("windowSeconds");
+        if (radius != null && (!radius.isIntegralNumber() || !radius.canConvertToInt())) {
+          throw new TimeArg.InvalidTimeException("windowSeconds must be a whole number of seconds.");
+        }
+        int seconds = radius == null ? 30 : radius.asInt();
+        if (seconds < 1 || seconds > 300) {
+          throw new TimeArg.InvalidTimeException("windowSeconds must be between 1 and 300 seconds.");
+        }
+        try {
+          Instant anchor = java.time.OffsetDateTime.parse(args.path("timestamp").asString("")).toInstant();
+          from = anchor.minusSeconds(seconds);
+          to = anchor.plusSeconds(seconds);
+          Search.nanos(from);
+          Math.addExact(Search.nanos(to), 1);
+        } catch (java.time.DateTimeException | ArithmeticException e) {
+          throw new TimeArg.InvalidTimeException("timestamp must be an RFC 3339 timestamp within the log time range.");
+        }
+        if (maxRange != null && Duration.between(from, to).compareTo(maxRange) > 0) {
+          throw new TimeArg.InvalidTimeException("The context window exceeds the current policy's time range.");
+        }
+      } else if (tool == Tool.SEARCH || tool == Tool.PATTERNS) {
         TimeArg.Range range = TimeArg.range(stringOr(args, "from", "-1h"), stringOr(args, "to", "now"), now,
             maxRange);
         from = range.from();
@@ -211,7 +256,7 @@ record LogsRequest(Tool tool, String query, String source, Instant from, Instant
     }
     switch (s) {
       case Settings.CloudWatch c -> {
-        boolean pattern = tool == Tool.TAIL || !c.insights();
+        boolean pattern = tool != Tool.SEARCH || !c.insights();
         if (pattern && query.length() > MAX_FILTER_PATTERN) {
           throw new Refusal("query_too_long", "CloudWatch filter patterns are at most " + MAX_FILTER_PATTERN
               + " characters; this one has " + query.length() + ".", null);
@@ -271,7 +316,7 @@ record LogsRequest(Tool tool, String query, String source, Instant from, Instant
                 + "queries.", "Start with a table, like AppExceptions | where SeverityLevel >= 3.");
           };
         }
-        if (tool == Tool.TAIL && KqlQuery.aggregates(query)) {
+        if (tool != Tool.SEARCH && KqlQuery.aggregates(query)) {
           throw new Refusal("kql_tail_aggregate", "A tail reads log entries; this query aggregates them.",
               "Leave summarize, count and the like out, or use logs_search.");
         }
@@ -288,7 +333,11 @@ record LogsRequest(Tool tool, String query, String source, Instant from, Instant
     if (source != null) {
       a.put("source", source);
     }
-    if (tool == Tool.SEARCH) {
+    if (tool == Tool.CONTEXT) {
+      long radius = Duration.between(from, to).toSeconds() / 2;
+      a.put("timestamp", from.plusSeconds(radius).toString());
+      a.put("windowSeconds", radius);
+    } else if (tool == Tool.SEARCH || tool == Tool.PATTERNS) {
       a.put("from", from.toString());
       a.put("to", to.toString());
     } else {

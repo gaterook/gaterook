@@ -62,7 +62,7 @@ final class SearchConnector implements Connector {
         .description(backend.description())
         .configSchema(backend.tunnels() ? SshTunnels.withTunnel(schemas.load(backend.type() + ".config"))
             : schemas.load(backend.type() + ".config"))
-        .tools(SearchTools.definitions(schemas))
+        .tools(SearchTools.definitions(schemas, backend))
         .access(ConnectorManifest.RequiredAccess.none())
         .build();
   }
@@ -92,6 +92,17 @@ final class SearchConnector implements Connector {
           like(args);
           return Classification.read();
         }
+        case SearchTools.GET_RELEVANCE -> {
+          algolia();
+          index(args, cfg);
+          AlgoliaRelevance.target(args);
+          return Classification.read();
+        }
+        case SearchTools.TASK -> {
+          index(args, cfg);
+          taskId(args);
+          return Classification.read();
+        }
         case SearchTools.DESCRIBE -> {
           index(args, cfg);
           return Classification.read();
@@ -106,7 +117,7 @@ final class SearchConnector implements Connector {
           fields(args, "fields", 100);
           return Classification.read();
         }
-        case SearchTools.INDEX, SearchTools.DELETE, SearchTools.CREATE, SearchTools.DROP, SearchTools.SETTINGS -> {
+        case SearchTools.INDEX, SearchTools.DELETE, SearchTools.CREATE, SearchTools.DROP, SearchTools.SETTINGS, SearchTools.UPDATE_RELEVANCE -> {
           Change change = change(call.tool(), args, cfg);
           ObjectNode facts = F.objectNode().put("index", change.target());
           if (change.ofTarget()) {
@@ -132,6 +143,19 @@ final class SearchConnector implements Connector {
       throw new Refused("bad-argument", "like is a name with * for any characters.", null);
     }
     return like;
+  }
+
+  private AlgoliaBackend algolia() throws Refused {
+    if (backend instanceof AlgoliaBackend a) return a;
+    throw new Refused("unsupported", "This engine has no index-local rule and synonym tool.", null);
+  }
+
+  private long taskId(JsonNode args) throws Refused {
+    JsonNode id = args.path("task");
+    if (!backend.hasTaskStatus() || !id.isIntegralNumber() || !id.canConvertToLong() || id.asLong() < 0) {
+      throw new Refused("bad-argument", "Choose an engine with task status and a non-negative numeric task ID.", null);
+    }
+    return id.asLong();
   }
 
   private String index(JsonNode args, ConnectionConfig cfg) throws Refused {
@@ -230,6 +254,10 @@ final class SearchConnector implements Connector {
       }
       case SearchTools.DROP -> {
         return new Change(Change.DROP, index, null, null, null, null, null);
+      }
+      case SearchTools.UPDATE_RELEVANCE -> {
+        algolia();
+        return new Change(Change.RELEVANCE, index, null, null, null, null, AlgoliaRelevance.spec(args));
       }
       case SearchTools.SETTINGS -> {
         return new Change(Change.SETTINGS, index, null, null, null, null, settings(args));
@@ -343,6 +371,8 @@ final class SearchConnector implements Connector {
         yield "Creates " + noun + (fields == 0 ? "" : " with " + StoreBackend.count(fields, "field"));
       }
       case Change.DROP -> "Deletes " + noun + " with every document";
+      case Change.RELEVANCE -> change.spec().path("action").asString() + " " + change.spec().path("family").asString()
+          + "/" + change.spec().path("objectID").asString() + " in " + noun;
       case Change.SETTINGS -> "Changes " + String.join(", ", SearchBackend.settingsOf(change).propertyNames())
           + " of " + change.target();
       default -> "Indexes " + StoreBackend.count(change.count(), "document") + " into " + change.target();
@@ -356,6 +386,7 @@ final class SearchConnector implements Connector {
       case Change.DELETE -> SearchTools.DELETE;
       case Change.CREATE -> SearchTools.CREATE;
       case Change.DROP -> SearchTools.DROP;
+      case Change.RELEVANCE -> SearchTools.UPDATE_RELEVANCE;
       case Change.SETTINGS -> SearchTools.SETTINGS;
       default -> "";
     };
@@ -363,7 +394,7 @@ final class SearchConnector implements Connector {
 
   private static boolean changes(String tool) {
     return SearchTools.INDEX.equals(tool) || SearchTools.DELETE.equals(tool) || SearchTools.CREATE.equals(tool)
-        || SearchTools.DROP.equals(tool) || SearchTools.SETTINGS.equals(tool);
+        || SearchTools.DROP.equals(tool) || SearchTools.SETTINGS.equals(tool) || SearchTools.UPDATE_RELEVANCE.equals(tool);
   }
 
   /** Checks the documents of a write against the id field looked up, before the approval. */
@@ -525,6 +556,19 @@ final class SearchConnector implements Connector {
     try {
       Call c = call(cfg, secrets, ctx);
       switch (change.op()) {
+        case Change.RELEVANCE -> {
+          AlgoliaBackend a = (AlgoliaBackend) backend;
+          if (!a.exists(c, change.target())) {
+            return PreparedAction.reject("Create the index before changing relevance.");
+          }
+          JsonNode previous = a.relevance(c, change.target(), change.spec());
+          if (previous.equals(change.spec().path("value")) || previous.isNull() && !change.spec().has("value")) {
+            return PreparedAction.noChange("The requested relevance object already has the desired state.");
+          }
+          ObjectNode resolved = F.objectNode().put("connectionId", cfg.id()).put("connectionVersion", cfg.version());
+          resolved.set("previous", previous);
+          change = change.withResolved(resolved);
+        }
         case Change.CREATE -> {
           try {
             if (backend.exists(c, change.target())) {
@@ -572,6 +616,11 @@ final class SearchConnector implements Connector {
     List<Field> impact = new ArrayList<>();
     List<String> warnings = new ArrayList<>();
     switch (change.op()) {
+      case Change.RELEVANCE -> {
+        fields.add(new Field("Previous value", change.resolved().has("previous")
+            ? change.resolved().get("previous").toString() : "Checked during preparation"));
+        impact.add(new Field("Scope", "Only this index and objectID. Replicas are not forwarded this change."));
+      }
       case Change.CREATE -> {
         fields.add(new Field("Id field", SearchBackend.primaryKeyOf(change)));
         List<String> shown = new ArrayList<>();
@@ -655,12 +704,29 @@ final class SearchConnector implements Connector {
   @Override
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
+    if (SearchTools.UPDATE_RELEVANCE.equals(call.tool())
+        && (!ctx.approved() || ctx.approvalId().filter(id -> !id.isBlank()).isEmpty())) {
+      throw ConnectorException.denied("Not approved: a person must approve " + call.tool() + ".");
+    }
     Call c = call(cfg, secrets, ctx);
     JsonNode args = arguments(call, ctx);
     int maxRows = Math.max(1, ctx.limits().maxRows());
     try {
       return switch (call.tool()) {
         case SearchTools.LIST -> list(c, like(args));
+        case SearchTools.GET_RELEVANCE -> {
+          String index = index(args, cfg);
+          ObjectNode target = AlgoliaRelevance.target(args);
+          JsonNode value = algolia().relevance(c, index, target);
+          ObjectNode out = target.put("index", index);
+          out.set("value", value);
+          yield ToolResult.json(out, value.isNull() ? "The relevance object does not exist." : "Index relevance object.");
+        }
+        case SearchTools.TASK -> {
+          String index = index(args, cfg);
+          ObjectNode out = backend.task(c, index, taskId(args));
+          yield ToolResult.json(out, "Task " + out.path("task").asLong() + " in " + index + ": " + out.path("status").asString());
+        }
         case SearchTools.DESCRIBE -> {
           String index = index(args, cfg);
           yield ToolResult.json(backend.describe(c, index), "Index " + index + " of " + cfg.name() + ".");
@@ -680,7 +746,7 @@ final class SearchConnector implements Connector {
           VectorConnector.fit(ctx, list, out);
           yield ToolResult.json(out, StoreBackend.count(list.size(), "document") + " of " + index + ".");
         }
-        case SearchTools.INDEX, SearchTools.DELETE, SearchTools.CREATE, SearchTools.DROP, SearchTools.SETTINGS ->
+        case SearchTools.INDEX, SearchTools.DELETE, SearchTools.CREATE, SearchTools.DROP, SearchTools.SETTINGS, SearchTools.UPDATE_RELEVANCE ->
             change(c, call.tool());
         default -> throw ConnectorException.badInput(backend.name() + " has no tool " + call.tool() + ".");
       };
@@ -757,6 +823,13 @@ final class SearchConnector implements Connector {
       throw ConnectorException.denied(change.target() + " isn't one of the indexes of " + c.cfg().name() + ".");
     }
     checkApproved(change);
+    if (Change.RELEVANCE.equals(change.op())) {
+      if (!(backend instanceof AlgoliaBackend a) || !c.cfg().id().equals(change.resolved().path("connectionId").asString(""))
+          || c.cfg().version() != change.resolved().path("connectionVersion").asLong(-1)
+          || !a.exists(c, change.target()) || !a.relevance(c, change.target(), change.spec()).equals(change.resolved().path("previous"))) {
+        throw ConnectorException.denied("The index, connection or relevance object changed after approval.");
+      }
+    }
     ServiceHttp.Request request = backend.request(c.cfg(), change);
     ServiceHttp.Response response;
     try {
@@ -779,6 +852,7 @@ final class SearchConnector implements Connector {
     return ToolResult.json(out, switch (change.op()) {
       case Change.CREATE -> "Created " + noun + later;
       case Change.DROP -> "Deleted " + noun + " with its documents" + later;
+      case Change.RELEVANCE -> "Submitted the change to " + change.spec().path("objectID").asString() + " in " + noun + later;
       case Change.SETTINGS -> "Changed " + String.join(", ", SearchBackend.settingsOf(change).propertyNames())
           + " of " + change.target() + later;
       default -> (delete ? "Deleted " : "merge".equals(change.op()) ? "Merged " : "Indexed ")
@@ -791,6 +865,12 @@ final class SearchConnector implements Connector {
     try {
       switch (change.op()) {
         case Change.CREATE -> newIndex(change.spec());
+        case Change.RELEVANCE -> {
+          algolia();
+          if (!AlgoliaRelevance.spec(change.spec()).equals(change.spec())) {
+            throw ConnectorException.denied("The approved relevance object is invalid.");
+          }
+        }
         case Change.SETTINGS -> settings(change.spec());
         case Change.DROP -> {
           if (!change.records().isEmpty() || !change.ids().isEmpty()) {

@@ -17,7 +17,7 @@ import tools.jackson.databind.JsonNode;
  * @param runbooksOnly {@code ssh_exec} is refused on this connection whatever the policy says ("Runbooks only")
  */
 record SshSettings(Target target, Credentials credentials, HostKeyConfig hostKeys, Jump jump, Advanced advanced,
-    boolean runbooksOnly) {
+    boolean runbooksOnly, List<String> restartableUnits) {
 
   /** {@code gw@10.20.0.14:22}. */
   record Target(String host, int port, String username) {
@@ -111,7 +111,8 @@ record SshSettings(Target target, Credentials credentials, HostKeyConfig hostKey
         a.path("probeSudo").asBoolean(true));
     // An unset switch is off on every environment: ssh_exec stays available, each command behind an approval.
     boolean runbooksOnly = c.path("runbooksOnly").asBoolean(false);
-    return new SshSettings(target, credentials, hostKeys, jump, advanced, runbooksOnly);
+    return new SshSettings(target, credentials, hostKeys, jump, advanced, runbooksOnly,
+        List.copyOf(cfg.strings("/restartableUnits")));
   }
 
   /** {@code gw@10.20.0.14:22}, with the bastion when there is one: what approvers read as the target. */

@@ -59,7 +59,7 @@ class LogsConnectorTest {
     List<ToolDefinition> tools = connector.manifest().tools();
 
     assertThat(tools).extracting(ToolDefinition::name).containsExactly("logs_search", "logs_tail",
-        "opensearch_indices", "opensearch_query", "opensearch_request", "logs_fields", "logs_field_values");
+        "opensearch_indices", "opensearch_query", "opensearch_request", "logs_fields", "logs_field_values", "logs_context", "logs_patterns");
     assertTool(tools.get(0), "logs_search", Mode.READ_ONLY, Mode.READ_ONLY, true);
     assertTool(tools.get(1), "logs_tail", Mode.READ_ONLY, Mode.READ_ONLY, false);
     assertTool(tools.get(2), "opensearch_indices", Mode.READ_ONLY, Mode.READ_ONLY, true);

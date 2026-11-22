@@ -73,10 +73,15 @@ final class K8sRequests {
   sealed interface Plan permits Read, Change {}
 
   /** A call that only reads: it runs at once, or after approval when the endpoint sends reads through one. */
-  sealed interface Read extends Plan permits Get, Logs, Top, History {}
+  sealed interface Read extends Plan permits Get, Logs, Top, History, Resources {}
+
+  record Resources(KindInfo kind, String field, int limit, List<KindInfo> visible, boolean discovered) implements Read {}
 
   /** A call that changes the cluster: it runs only after a person approved its exact action. */
-  sealed interface Change extends Plan permits Restart, Undo, Scale, Apply, Delete, Exec {}
+  sealed interface Change extends Plan permits Restart, Undo, Scale, Apply, Delete, Exec, Patch, CreateJob {}
+
+  record Patch(KindInfo kind, String name, String namespace, ObjectNode patch) implements Change {}
+  record CreateJob(String cronJob, String name, String namespace) implements Change {}
 
   /**
    * @param namespaces where to look: one namespace, every allowed one for {@code allNamespaces} ({@link K8sPolicy#ALL}
@@ -87,7 +92,8 @@ final class K8sRequests {
       String fieldSelector, int limit, String cursor, boolean wide, boolean events) implements Read {}
 
   /** {@code owner} is set for {@code deployment/api}: one of its pods is picked, like kubectl does. */
-  record Logs(String namespace, String pod, KindInfo owner, String ownerName, String container, int tailLines,
+  record Logs(String namespace, String pod, KindInfo owner, String ownerName, String selector, int podLimit,
+      String container, int tailLines,
       Integer sinceSeconds, boolean previous, boolean timestamps, int maxBytes) implements Read {}
 
   /**
@@ -160,6 +166,7 @@ final class K8sRequests {
 
   static Plan plan(ToolCall call, K8sSettings s, Kinds kinds, K8sPolicy policy) throws Refusal {
     return switch (call.tool()) {
+      case KubernetesTools.RESOURCES -> resources(call, kinds, policy);
       case KubernetesTools.GET -> get(call, s, kinds, policy);
       case KubernetesTools.LOGS -> logs(call, s, kinds, policy);
       case KubernetesTools.TOP -> top(call, s, policy);
@@ -167,6 +174,8 @@ final class K8sRequests {
       case KubernetesTools.RESTART -> restart(call, s, kinds, policy);
       case KubernetesTools.UNDO -> undo(call, s, kinds, policy);
       case KubernetesTools.SCALE -> scale(call, s, kinds, policy);
+      case KubernetesTools.PATCH -> patch(call, s, kinds, policy);
+      case KubernetesTools.CREATE_JOB -> createJob(call, s, policy);
       case KubernetesTools.APPLY -> apply(call, s, kinds, policy);
       case KubernetesTools.DELETE -> delete(call, s, kinds, policy);
       case KubernetesTools.EXEC -> exec(call, s, policy);
@@ -176,6 +185,30 @@ final class K8sRequests {
   }
 
   // ── k8s_get ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+  private static Resources resources(ToolCall call, Kinds kinds, K8sPolicy policy) throws Refusal {
+    String field = call.string("field");
+    String name = call.string("kind");
+    if (field != null && (name == null || !ResourceSchema.validField(field))) {
+      throw bad("field requires kind and a dotted field name, such as spec.containers.image.");
+    }
+    int limit = call.integer("limit", 50);
+    if (limit < 1 || limit > 500) {
+      throw bad("limit must be between 1 and 500.");
+    }
+    if (limit > policy.listMax()) {
+      throw new Refusal(new Problem(policy.rule("list-max"), "limit exceeds the policy's " + policy.listMax()
+          + " rows per list.", "Specify a smaller limit."));
+    }
+    verb(name == null ? K8sPolicy.LIST : K8sPolicy.DESCRIBE, policy);
+    KindInfo selected = name == null ? null : kind(name, kinds, policy);
+    List<KindInfo> visible = selected == null ? kinds.all().stream().filter(policy::resource)
+        .filter(ResourceSchema::validKind).limit(limit + 1L).toList() : List.of(selected);
+    if (selected != null && !ResourceSchema.validKind(selected)) {
+      throw bad("Invalid group or version in the discovery snapshot. Test the connection again.");
+    }
+    return new Resources(selected, field, limit, visible, kinds.discovered());
+  }
 
   private static Get get(ToolCall call, K8sSettings s, Kinds kinds, K8sPolicy policy) throws Refusal {
     KindInfo kind = kind(call.string("kind"), kinds, policy);
@@ -227,14 +260,31 @@ final class K8sRequests {
 
   private static Logs logs(ToolCall call, K8sSettings s, Kinds kinds, K8sPolicy policy) throws Refusal {
     String podArg = call.string("pod");
-    if (podArg == null || podArg.isBlank()) {
-      throw bad("pod is the pod's name, or deployment/<name> to pick one of its pods.");
+    String selector = call.string("labelSelector");
+    if ((podArg == null) == (selector == null)) {
+      throw bad("Give one pod or one labelSelector.");
+    }
+    int podLimit = call.integer("podLimit", 5);
+    if (selector != null) {
+      if (selector.isBlank() || !K8sNames.selector(selector)) {
+        throw bad("labelSelector must be a nonempty line of at most 1,024 characters.");
+      }
+      verb(K8sPolicy.LIST, policy);
+      if (podLimit < 1 || podLimit > 5) {
+        throw bad("podLimit must be between 1 and 5.");
+      }
+      if (podLimit > policy.listMax()) {
+        throw new Refusal(new Problem(policy.rule("list-max"), "podLimit exceeds the policy's list limit.",
+            "Ask for at most " + policy.listMax() + " pods."));
+      }
+    } else if (call.arguments().has("podLimit")) {
+      throw bad("podLimit applies only to labelSelector.");
     }
     KindInfo pods = kinds.resolve("pods").orElseThrow();
     KindInfo owner = null;
     String ownerName = null;
     String pod = podArg;
-    int slash = podArg.indexOf('/');
+    int slash = podArg == null ? -1 : podArg.indexOf('/');
     if (slash >= 0) {
       String kindText = podArg.substring(0, slash);
       ownerName = podArg.substring(slash + 1);
@@ -255,7 +305,7 @@ final class K8sRequests {
       if (!K8sNames.object(owner == null ? pod : ownerName)) {
         throw bad("The name after the / must be the name of one object.");
       }
-    } else if (!K8sNames.object(pod)) {
+    } else if (selector == null && !K8sNames.object(pod)) {
       throw bad("pod must be the name of one pod, like api-7d9c-xk2.");
     }
     verb(K8sPolicy.LOGS, policy);
@@ -278,7 +328,7 @@ final class K8sRequests {
           + policy.logsTailMax() + " lines, or narrow with sinceSeconds."));
     }
     JsonNode since = call.arguments().get("sinceSeconds");
-    return new Logs(ns, pod, owner, ownerName, container, tail, since == null || since.isNull() ? null
+    return new Logs(ns, pod, owner, ownerName, selector, podLimit, container, tail, since == null || since.isNull() ? null
         : since.asInt(), bool(call, "previous", false), bool(call, "timestamps", false),
         call.integer("maxBytes", 262_144));
   }
@@ -575,6 +625,49 @@ final class K8sRequests {
   }
 
   // ── k8s_apply ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  private static Patch patch(ToolCall call, K8sSettings s, Kinds kinds, K8sPolicy policy) throws Refusal {
+    verb(K8sPolicy.PATCH, policy);
+    verb(K8sPolicy.GET, policy);
+    KindInfo kind = kind(call.string("kind"), kinds, policy);
+    if (!kind.namespaced() || forbiddenForApply(kind) || Kinds.builtIn().all().stream().noneMatch(k ->
+        k.kind().equals(kind.kind()) && k.group().equals(kind.group()) && k.plural().equals(kind.plural())
+            && k.version().equals(kind.version()) && k.namespaced())) {
+      throw new Refusal(new Problem(policy.rule("kind-forbidden"), "Patch requires a supported namespaced "
+          + "built-in resource that does not grant access.", null));
+    }
+    String name = call.string("name");
+    if (!K8sNames.object(name)) throw bad("name must identify one existing object.");
+    String ns = namespaces(kind, call.string("namespace"), false, s, policy).getFirst();
+    if (!(call.arguments().get("patch") instanceof ObjectNode patch) || patch.isEmpty()
+        || patch.toString().getBytes(StandardCharsets.UTF_8).length > 65536) {
+      throw bad("patch must be a nonempty JSON merge patch of at most 64 KiB.");
+    }
+    if (patch.has("apiVersion") || patch.has("kind") || patch.has("status")) {
+      throw bad("A patch may not replace apiVersion, kind or status.");
+    }
+    if (patch.has("metadata") && (!(patch.get("metadata") instanceof ObjectNode metadata)
+        || !Set.of("labels", "annotations").containsAll(metadata.propertyNames())
+        || metadata.has("annotations") && !metadata.get("annotations").isObject()
+        || metadata.path("annotations").has(ObjectNormalizer.LAST_APPLIED))) {
+      throw new Refusal(new Problem(policy.rule("protected-metadata"), "A metadata patch may edit named labels or "
+          + "annotations. Ownership and saved manifests are protected.", null));
+    }
+    return new Patch(kind, name, ns, patch.deepCopy());
+  }
+
+  private static CreateJob createJob(ToolCall call, K8sSettings s, K8sPolicy policy) throws Refusal {
+    verb(K8sPolicy.CREATE_JOB, policy);
+    verb(K8sPolicy.GET, policy);
+    KindInfo cron = Kinds.builtIn().resolve("cronjobs.batch").orElseThrow();
+    allowed(cron, policy);
+    allowed(Kinds.builtIn().resolve("jobs.batch").orElseThrow(), policy);
+    String ns = namespaces(cron, call.string("namespace"), false, s, policy).getFirst();
+    if (!K8sNames.namespace(call.string("cronJob")) || !K8sNames.namespace(call.string("name"))) {
+      throw bad("cronJob and name must be DNS labels identifying the source CronJob and the new Job.");
+    }
+    return new CreateJob(call.string("cronJob"), call.string("name"), ns);
+  }
 
   private static Apply apply(ToolCall call, K8sSettings s, Kinds kinds, K8sPolicy policy) throws Refusal {
     List<ObjectNode> objects;

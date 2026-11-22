@@ -86,7 +86,8 @@ public final class PrometheusConnector implements Connector {
           + e.getMessage(), "Ask the person to fix the connection in GateRook.");
     }
     try {
-      Plan.of(call.tool(), call.arguments(), s, clock.instant());
+      Plan.of(call.tool(), call.arguments(), s, clock.instant()).checkRange(
+          policy.limits() == null ? null : policy.limits().maxRange());
       return Classification.read();
     } catch (Plan.Refusal r) {
       return Classification.deny(policy.rule(r.rule), r.getMessage(), r.hint);
@@ -167,6 +168,7 @@ public final class PrometheusConnector implements Connector {
     Plan plan;
     try {
       plan = Plan.of(call.tool(), arguments(call, ctx), s, ctx.clock().instant());
+      plan.checkRange(ctx.limits().maxRange());
     } catch (Plan.Refusal r) {
       throw r.rule.equals("unknown-tool") ? ConnectorException.badInput(r.getMessage())
           : ConnectorException.badInput(r.getMessage() + (r.hint == null ? "" : " " + r.hint));
@@ -179,7 +181,7 @@ public final class PrometheusConnector implements Connector {
       return QueryAnswers.answer(answer, plan, shape, s);
     }
     int depth = switch (plan.endpoint) {
-      case TARGETS, RULES, ALERTS -> 2;
+      case TARGETS, RULES, ALERTS, TSDB -> 2;
       default -> 1;
     };
     PromJson.Tree tree = PromJson.read(answer.body(), answer.cut(), new PromJson.Bounds(depth, shape.rows() + 1));
@@ -199,6 +201,7 @@ public final class PrometheusConnector implements Connector {
       case TARGETS -> ListAnswers.targets(tree, plan, shape, s);
       case RULES -> ListAnswers.rules(tree, plan, shape, s);
       case ALERTS -> ListAnswers.alerts(tree, plan, shape, s);
+      case TSDB, RUNTIME_INFO, BUILD_INFO, EXEMPLARS -> StatusAnswers.read(tree, plan, shape, s);
       default -> throw ConnectorException.badInput("Prometheus has no tool " + call.tool() + ".");
     };
   }

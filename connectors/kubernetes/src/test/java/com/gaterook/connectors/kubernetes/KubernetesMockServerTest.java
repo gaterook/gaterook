@@ -93,6 +93,140 @@ class KubernetesMockServerTest {
   // ── k8s_get ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
+  void mergePatchRequiresItsReviewedDryRunAndUsesAtomicIdentityPreconditions() throws Exception {
+    String path = "/api/v1/namespaces/app-dev/configmaps/settings";
+    String live = """
+        {"apiVersion":"v1","kind":"ConfigMap","metadata":{"namespace":"app-dev","name":"settings",
+         "resourceVersion":"15","uid":"uid-existing"},"data":{"level":"info"}}
+        """;
+    api.json("GET", path, live);
+    api.json("PATCH", path, live.replace("info", "warn"));
+    ToolCall call = call("k8s_patch", """
+        {"kind":"configmaps","name":"settings","patch":{"data":{"level":"warn"}}}
+        """);
+    assertThat(connector.classify(call, cfg, policy(Env.DEV, "{\"verbs\":[\"get\"]}")).kind())
+        .isEqualTo(Classification.Kind.DENY);
+    assertThat(connector.classify(call, cfg, policy(Env.DEV, "{}")).kind()).isEqualTo(Classification.Kind.MUTATION);
+    assertThatThrownBy(() -> run(call, ctx(Env.DEV))).hasMessageContaining("approved");
+    assertThat(api.requests).isEmpty();
+    var prepared = connector.prepare(call, cfg, secrets(token), ctx(Env.DEV));
+    assertThat(prepared.preview().text()).contains("level: info", "level: warn");
+    var bypass = ctx(Env.DEV).approved(prepared.preview().payload(), prepared.preparedState());
+    bypass.bypass = true;
+    int requests = api.requests.size();
+    assertThatThrownBy(() -> run(call, bypass)).hasMessageContaining("person must approve");
+    assertThat(api.requests).hasSize(requests);
+    ToolCall clear = call("k8s_patch", """
+        {"kind":"configmaps","name":"settings","patch":{"metadata":{"annotations":null},"data":{"level":"warn"}}}
+        """);
+    assertThat(connector.classify(clear, cfg, policy(Env.DEV, "{}")).kind()).isEqualTo(Classification.Kind.DENY);
+    var approved = ctx(Env.DEV).approved(prepared.preview().payload(), prepared.preparedState());
+    assertThat(run(call, approved).structuredContent().path("status").asString()).isEqualTo("completed");
+    var writes = api.requests("PATCH", path);
+    assertThat(writes).hasSize(3);
+    assertThat(writes.subList(0, 2)).allSatisfy(r -> assertThat(r.query()).containsEntry("dryRun", "All"));
+    assertThat(writes.getLast().query()).doesNotContainKey("dryRun");
+    assertThat(writes.getLast().header("Content-Type")).contains("merge-patch+json");
+    assertThat(json(writes.getLast().body()).at("/metadata/resourceVersion").asString()).isEqualTo("15");
+    assertThat(json(writes.getLast().body()).at("/metadata/uid").asString()).isEqualTo("uid-existing");
+    api.json("PATCH", path, live.replace("info", "unexpected"));
+    assertThatThrownBy(() -> run(call, approved)).hasMessageContaining("changed after approval");
+    api.json("GET", path, live.replace("uid-existing", "uid-replaced"));
+    api.json("PATCH", path, live.replace("info", "warn").replace("uid-existing", "uid-replaced"));
+    assertThatThrownBy(() -> run(call, approved)).hasMessageContaining("changed after approval");
+    assertThat(api.requests("PATCH", path).stream().filter(r -> !r.query().containsKey("dryRun"))).hasSize(1);
+  }
+
+  @Test
+  void aJobCopiesOnlyTheReviewedCronJobTemplateAndNeverOverwritesAnExistingJob() throws Exception {
+    String source = "/apis/batch/v1/namespaces/app-dev/cronjobs/nightly";
+    String target = "/apis/batch/v1/namespaces/app-dev/jobs";
+    String cron = """
+        {"apiVersion":"batch/v1","kind":"CronJob","metadata":{"namespace":"app-dev","name":"nightly",
+         "resourceVersion":"10","uid":"cron-1"},"spec":{"jobTemplate":{"spec":{"template":{"spec":{
+         "restartPolicy":"Never","containers":[{"name":"worker","image":"sample/worker:1","env":[{"name":"KEY",
+         "value":"private-inline-value"}]}]}}}}}}
+        """;
+    api.json("GET", source, cron);
+    AtomicInteger dryRuns = new AtomicInteger();
+    api.on("POST", target, r -> {
+      if (!r.query().containsKey("dryRun")) return status(409, "AlreadyExists", "The Job name is in use");
+      ObjectNode job = (ObjectNode) json(r.body());
+      String generated = "generated-" + dryRuns.incrementAndGet();
+      job.withObject("metadata").put("uid", generated);
+      job.withObject("/spec/selector/matchLabels").put("batch.kubernetes.io/controller-uid", generated);
+      return ok(job.toString());
+    });
+    var call = call("k8s_job_from_cronjob", "{\"cronJob\":\"nightly\",\"name\":\"manual-run\"}");
+    assertThat(connector.classify(call, cfg, policy(Env.DEV, "{\"resources\":[\"jobs\"]}")).kind())
+        .isEqualTo(Classification.Kind.DENY);
+    assertThat(connector.classify(call, cfg, policy(Env.DEV, "{\"namespaces\":[\"other\"]}")).kind())
+        .isEqualTo(Classification.Kind.DENY);
+    var prepared = connector.prepare(call, cfg, secrets(token), ctx(Env.DEV));
+    assertThat(prepared.preview().text()).contains("sample/worker:1", "manual-run").doesNotContain("private-inline-value");
+    var bypass = ctx(Env.DEV).approved(prepared.preview().payload(), prepared.preparedState());
+    bypass.bypass = true;
+    int requests = api.requests.size();
+    assertThatThrownBy(() -> run(call, bypass)).hasMessageContaining("person must approve");
+    assertThat(api.requests).hasSize(requests);
+    var approved = ctx(Env.DEV).approved(prepared.preview().payload(), prepared.preparedState());
+    assertThatThrownBy(() -> run(call, approved)).hasMessageContaining("in use");
+    assertThat(api.requests("POST", target).stream().filter(r -> !r.query().containsKey("dryRun"))).hasSize(1);
+    api.json("GET", source, cron.replace("worker:1", "worker:2"));
+    assertThatThrownBy(() -> run(call, approved)).hasMessageContaining("changed after approval");
+    api.json("GET", source, cron.replace("\"restartPolicy\":\"Never\"", "\"hostPID\":true,\"restartPolicy\":\"Never\""));
+    assertThatThrownBy(() -> connector.prepare(call, cfg, secrets(token), ctx(Env.DEV))).hasMessageContaining("host-accessing");
+    assertThat(api.requests("POST", target).stream().filter(r -> !r.query().containsKey("dryRun"))).hasSize(1);
+  }
+
+  @Test
+  void resourceInventoryAndFieldsRespectPolicyAndBindTheClassifiedCall() throws Exception {
+    ToolCall list = call("resources", "k8s_api_resources", "{}");
+    var onlyPods = policy(Env.DEV, "{\"resources\":[\"pods\"]}");
+    assertThat(connector.classify(list, cfg, onlyPods).kind()).isEqualTo(Classification.Kind.READ);
+    assertThat(run(list, ctx(Env.DEV)).structuredContent().path("resources").findValuesAsString("kind"))
+        .containsExactly("Pod");
+    assertThatThrownBy(() -> run(list, ctx(Env.DEV))).hasMessageContaining("Classify");
+    ToolCall fields = call("fields", "k8s_api_resources", "{\"kind\":\"pods\",\"field\":\"spec.containers\"}");
+    ToolCall forbidden = call("fields", "k8s_api_resources", "{\"kind\":\"secrets\"}");
+    assertThat(connector.classify(forbidden, cfg, onlyPods).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(connector.classify(fields, cfg, policy(Env.DEV, "{\"verbs\":[\"list\"]}")).kind())
+        .isEqualTo(Classification.Kind.DENY);
+    assertThat(api.requests).isEmpty();
+    api.json("GET", "/openapi/v3/api/v1", """
+        {"components":{"schemas":{
+          "Pod":{"x-kubernetes-group-version-kind":[{"group":"","version":"v1","kind":"Pod"}],
+             "type":"object","properties":{"spec":{"allOf":[{"$ref":"#/components/schemas/Spec"}]}}},
+          "Spec":{"type":"object","properties":{"containers":{"type":"array","items":{"$ref":"#/components/schemas/C"}}}},
+          "C":{"type":"object","required":["image"],"properties":{"image":{"type":"string","description":"Image to run",
+                "default":"private sample"}}}}}}
+        """);
+    assertThat(connector.classify(fields, cfg, onlyPods).kind()).isEqualTo(Classification.Kind.READ);
+    assertThatThrownBy(() -> run(forbidden, ctx(Env.DEV))).hasMessageContaining("Classify");
+    JsonNode result = run(fields, ctx(Env.DEV)).structuredContent();
+    assertThat(result.path("type").asString()).isEqualTo("array");
+    assertThat(result.at("/fields/0/description").asString()).isEqualTo("Image to run");
+    assertThat(result.at("/fields/0/required").asBoolean()).isTrue();
+    assertThat(result.toString()).doesNotContain("private sample");
+    assertThat(api.requests).hasSize(1);
+  }
+
+  @Test
+  void schemaTraversalRejectsExternalAndCyclicReferences() {
+    for (String ref : List.of("https://untrusted.invalid/schema", "#/components/schemas/Pod")) {
+      api.json("GET", "/openapi/v3/api/v1", """
+          {"components":{"schemas":{"Pod":{"x-kubernetes-group-version-kind":[{"group":"","version":"v1","kind":"Pod"}],
+              "$ref":"%s"}}}}
+          """.formatted(ref));
+      ToolCall c = call("k8s_api_resources", "{\"kind\":\"pods\"}");
+      connector.classify(c, cfg, policy(Env.DEV, "{}"));
+      assertThatThrownBy(() -> run(c, ctx(Env.DEV))).hasMessageContaining("schema reference");
+    }
+    assertThat(api.requests).extracting(FakeApiServer.Request::path)
+        .containsExactly("/openapi/v3/api/v1", "/openapi/v3/api/v1");
+  }
+
+  @Test
   void listsWithTheServersColumnsAndPagesWithASealedCursor() throws Exception {
     api.on("GET", "/api/v1/namespaces/app-dev/pods", r -> ok(PODS_TABLE.formatted(
         r.query().containsKey("continue") ? "" : "server-continue-token", "app-dev", "app-dev")));
@@ -369,6 +503,51 @@ class KubernetesMockServerTest {
     assertThat(r.truncatedReason()).isEqualTo("head");
     assertThatThrownBy(() -> run(call("k8s_logs", "{\"pod\":\"api-1\"}"), ctx(Env.DEV)))
         .hasMessageContaining("has containers api, sidecar: pick one with container");
+  }
+
+  @Test
+  void selectorLogsShareTheBudgetAcrossPodsInNameOrder() throws Exception {
+    String path = "/api/v1/namespaces/app-dev/pods";
+    api.json("GET", path, """
+        {"metadata":{"continue":"another-page"},"items":[
+           {"metadata":{"name":"b","namespace":"app-dev"},"spec":{"containers":[{"name":"api"}]}},
+           {"metadata":{"name":"a","namespace":"app-dev"},"spec":{"containers":[{"name":"api"}]}}]}
+        """);
+    for (String name : List.of("a", "b")) {
+      api.on("GET", path + "/" + name + "/log", r -> new MockResponse().setResponseCode(200).setBody("old\nsecond\nlast\n"));
+    }
+    ToolResult result = run(call("k8s_logs", """
+        {"labelSelector":"app=api","tailLines":3,"podLimit":2}
+        """), ctx(Env.DEV));
+
+    assertThat(api.requests("GET", path).getFirst().query()).containsEntry("labelSelector", "app=api")
+        .containsEntry("limit", "2");
+    assertThat(api.requests("GET", path + "/a/log").getFirst().query()).containsEntry("tailLines", "2");
+    assertThat(api.requests("GET", path + "/b/log").getFirst().query()).containsEntry("tailLines", "1");
+    assertThat(result.structuredContent().at("/pods/0/pod").asString()).isEqualTo("a");
+    assertThat(result.structuredContent().at("/pods/1/pod").asString()).isEqualTo("b");
+    assertThat(result.content().getFirst().text()).contains("second\nlast", "More pods matched").doesNotContain("old");
+    assertThat(result.truncatedReason()).isEqualTo("pod_limit");
+  }
+
+  @Test
+  void selectorLogsRejectAmbiguousOrUnboundedTargets() {
+    for (String args : List.of("{\"pod\":\"api\",\"labelSelector\":\"app=api\"}",
+        "{\"labelSelector\":\" \"}", "{\"labelSelector\":\"app=api\",\"podLimit\":6}")) {
+      assertThatThrownBy(() -> run(call("k8s_logs", args), ctx(Env.DEV))).isInstanceOf(ConnectorException.class);
+    }
+    assertThat(api.requests("GET", "/api/v1/namespaces/app-dev/pods")).isEmpty();
+  }
+
+  @Test
+  void selectorLogsRejectAPodOutsideTheRequestedNamespaceBeforeReadingAnyLogs() throws Exception {
+    String path = "/api/v1/namespaces/app-dev/pods";
+    api.json("GET", path, """
+        {"items":[{"metadata":{"name":"ok","namespace":"app-dev"}},{"metadata":{"name":"x","namespace":"other"}}]}
+        """);
+    assertThatThrownBy(() -> run(call("k8s_logs", "{\"labelSelector\":\"app=api\"}"), ctx(Env.DEV)))
+        .hasMessageContaining("invalid scoped pod list");
+    assertThat(api.requests("GET", path + "/ok/log")).isEmpty();
   }
 
   @Test

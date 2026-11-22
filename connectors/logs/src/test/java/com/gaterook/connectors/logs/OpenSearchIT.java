@@ -142,6 +142,17 @@ class OpenSearchIT {
   }
 
   @Test
+  void sampledPatternsHonorTheConfiguredIndexAndScopeFilter() throws Exception {
+    var args = TestCtx.JSON.createObjectNode().put("from", t0.minusSeconds(1).toString())
+        .put("to", t0.plusSeconds(60).toString());
+    var response = CONNECTOR.execute(Configs.call("logs_patterns", args.toString()), cfg(), NO_SECRETS, TestCtx.of());
+    var rows = response.structuredContent();
+    assertThat(rows.path("method").asString()).isEqualTo("sample");
+    assertThat(rows.path("sampleSize").asInt()).isPositive();
+    assertThat(rows.path("patterns").toString()).doesNotContain("secret");
+  }
+
+  @Test
   void pagesThroughTwoIndicesWithoutLosingOrRepeatingADocument() throws Exception {
     String range = "\"from\":\"" + t0.minusSeconds(1) + "\",\"to\":\"" + t0.plusSeconds(60) + "\"";
     List<JsonNode> all = entries(OutputSchema.valid(CONNECTOR.execute(Configs.call("logs_search",
@@ -467,6 +478,11 @@ class OpenSearchIT {
           .path("status").asInt()).isEqualTo(200);
       assertThat(api(full, "PUT", "/" + index + "/_doc/1?refresh=true", "{\"category\":\"books\"}")
           .path("status").asInt()).isEqualTo(201);
+      var args = TestCtx.JSON.createObjectNode().put("method", "POST").put("path", "/_plugins/_ppl");
+      args.putObject("body").put("query", "source=`" + index + "` | fields category | head 5");
+      var read = CONNECTOR.execute(Configs.call("opensearch_query", args.toString()), full, NO_SECRETS, TestCtx.of());
+      assertThat(read.structuredContent().path("status").asInt()).as(read.structuredContent().toString()).isEqualTo(200);
+      assertThat(read.structuredContent().at("/body/datarows/0/0").asString()).isEqualTo("books");
       for (String language : List.of("sql", "ppl")) {
         String query = language.equals("sql") ? "SELECT COUNT(*) AS n FROM `" + index + "`"
             : "source=`" + index + "` | stats count() as n";

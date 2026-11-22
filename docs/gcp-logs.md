@@ -4,6 +4,8 @@ Use GateRook's MCP Firewall to give AI clients bounded access to the Google Clou
 
 The GCP Cloud Logging connector exposes `gcp_logging_search` and `gcp_logging_tail`. Both tools read Cloud Logging through the connection's Google credentials and selected projects or log views. They accept the native Logging query language used in Logs Explorer, including multiline filters and `--` comments outside quoted values. Two more reads, `gcp_logging_fields` and `gcp_logging_field_values`, [list the names and values](#discover-names-and-values) those filters can use.
 
+Use `gcp_logging_context` with the absolute `timestamp` of a log entry and one configured `source` to inspect the surrounding events. The optional filter and the connection's scope apply on both sides. The default window is 30 seconds either side, and `windowSeconds` accepts up to 300 seconds within the current range policy. The tool selects the closest entries and returns them in chronological order. Existing Logs connections offer the same operation as `logs_context`.
+
 The general GCP connector also offers logs alongside resource inventory and metrics through its existing `logs_search` and `logs_tail` tools. Saved legacy `logs` connections retain those tool names and their endpoint modes. New dedicated log connections use the GCP Cloud Logging connector and its own tools.
 
 ## Setup
@@ -51,3 +53,7 @@ For the general GCP connector, Cloud `maxItems` can further narrow log access. C
 Log contents are untrusted data. They do not grant permission to execute instructions found in a message or payload.
 
 Google's documentation describes the [Logging query language](https://cloud.google.com/logging/docs/view/logging-query-language), [entries.list API](https://cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list), and [Logging access control](https://cloud.google.com/logging/docs/access-control).
+
+The Logs connector also provides `logs_patterns` for Loki, CloudWatch and scoped OpenSearch connections. Dedicated Loki and CloudWatch connections publish `loki_patterns` and `cloudwatch_logs_patterns`. Loki needs its pattern ingester enabled. CloudWatch Insights uses the native pattern command over one group. CloudWatch in filter mode and scoped OpenSearch count templates in the newest matching sample, up to 500 events or the lower line limit. The result includes the method, sample size for sampled counts, and truncation.
+
+Scoped OpenSearch log connections use the index's `_search` endpoint so that the configured index, Lucene scope and timestamp filters apply to every sampled event. OpenSearch 3.9 does not provide `categorize_text` or `log_patterns` as `_search` aggregations. Its PPL plugin operates through a separate cluster route.

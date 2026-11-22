@@ -34,7 +34,7 @@ Lists of the environment, the connection, the endpoint and a tool override merge
 | Tool | What it does | Verbs | Default mode |
 | --- | --- | --- | --- |
 | `k8s_get` | One object with its events and rollout status, or a list with the columns of `kubectl get` | `get`, `list`, `describe` | Read only |
-| `k8s_logs` | The last lines of one container's log; `deployment/<name>` picks one of its pods | `logs` | Read only |
+| `k8s_logs` | The last lines of one container's log. Give a pod, a workload such as `deployment/<name>` to pick one pod, or a `labelSelector` to read up to five pods in one namespace | `logs` | Read only |
 | `k8s_top` | CPU in millicores and memory in bytes that pods or nodes use, from `metrics.k8s.io`, with the pods' requests and limits or the nodes' allocatable resources | `top` | Read only |
 | `k8s_rollout_history` | The revisions of a deployment, statefulset or daemonset; with `revision`, its pod template | `get` and `list` | Read only |
 | `k8s_rollout_restart` | `kubectl rollout restart` of a deployment, statefulset or daemonset | `rollout-restart` | Approval |
@@ -43,6 +43,8 @@ Lists of the environment, the connection, the endpoint and a tool override merge
 | `k8s_apply` | Server-side apply of a manifest, at most 20 objects | `apply` | Approval |
 | `k8s_delete` | `kubectl delete` of one object | `delete` | Approval |
 | `k8s_exec` | One command in a running container, like `kubectl exec` without `-i` and `-t`: its stdout, stderr and exit code | `exec` | Approval |
+
+With a label selector, `k8s_logs` requires both the `logs` and `list` policy verbs and access to pods in the requested namespace. `podLimit` is one to five, within the policy's limit for lists. Selected logs are grouped by pod name, with the line and byte budgets divided among the pods. The result reports when more pods match or when a deadline or size limit cuts a log.
 
 The default modes are the same on every environment. Each tool checks the namespace and the resources it touches: `k8s_top` those of pods or nodes, `k8s_exec` those of pods, `k8s_rollout_history` the workload's and its revisions' (`replicasets` or `controllerrevisions`). Answers never show `managedFields` or the `kubectl.kubernetes.io/last-applied-configuration` annotation; Secret values and containers' environment values are masked, in a revision's pod template too. A cluster without metrics-server answers `k8s_top` with "metrics-server is not installed or not ready".
 
@@ -84,3 +86,13 @@ A command in a container can read what the container can: the Secrets mounted in
 Unit tests run every tool against an API server stand-in over verified TLS: the requests sent, their preconditions, refusals by policy, execution only after approval and changes after approval. `KubeApiServerIT` (`-Pkube-api`) runs against kube-apiserver and etcd 1.37 without controllers, with the pinned envtest binaries for Linux x86-64; it compares the apply diff with `kubectl diff --server-side` and rolls back to revisions made by hand. `K3sKubeletIT` runs against the k3s of the [test services](../test-services/README.md) (`scripts/test-services.sh up k8s`, then `-Pservices`), whose kubelet and controllers run real pods: logs, rollout history and rollbacks of deployments, statefulsets and daemonsets, scaling, deletion, and commands in containers over the API server's v5 WebSocket — exit codes, stdout apart from stderr, a program that isn't there, the line limit, a timeout after which the command still runs, and a replaced pod that runs nothing. A k3s that can't pull images runs the pods of an image imported into it instead (`-Dgateway.it.k3s.image=…`, one with a shell, `sleep`, `seq` and `ps`). The v4 subprotocol, the refusal of v5 by an older API server, and lost connections were tested only against the stand-in.
 
 That k3s runs without metrics-server, so `k8s_top` has met a real cluster only without the metrics API; its readings come from the stand-in. Managed clusters (GKE, EKS, AKS), their IAM authorizers, admission webhooks and the native image weren't tested.
+
+### API resources and field documentation
+
+`k8s_api_resources` lists the resource kinds allowed for the endpoint. It uses the connection's discovery snapshot, including custom resource definitions, and identifies the built-in fallback when a snapshot is unavailable. Listing requires the `list` verb. With `kind`, the tool requires `describe` and reads the cluster's OpenAPI v3 schema for that group and version. An optional dotted `field` such as `spec.containers.image` follows local schema references and array items. Results include documented types, descriptions and required fields within the policy and response limits.
+
+### Patching an object and creating a one-off Job
+
+`k8s_patch` takes a JSON merge patch for an existing namespaced, built-in resource. Both `get` and `patch` must be allowed. A person must approve the server dry-run diff for each patch. The connector repeats the dry run before writing and binds the write to the reviewed object's UID and resource version. Identity, ownership, status, access-granting resources and host-accessing workloads are protected.
+
+`k8s_job_from_cronjob` takes the source `cronJob`, the new Job's `name` and an optional `namespace`. It requires `get` and `create-job`, and access to both CronJobs and Jobs in the namespace. A person must approve each creation. It copies the template into a standalone Job, checks the source identity, version and template again after approval, and uses a create-only request. An existing Job with the same name causes a conflict. The cluster identity needs permission to get CronJobs and create Jobs, including server dry runs.

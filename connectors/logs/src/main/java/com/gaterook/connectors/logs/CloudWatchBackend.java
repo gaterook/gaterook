@@ -100,6 +100,11 @@ final class CloudWatchBackend implements Backend {
   }
 
   @Override
+  public Page before(String query, String source, long fromNs, long toNs, int want) throws ConnectorException {
+    return filter(query, group(source), fromNs, toNs, want, null, false);
+  }
+
+  @Override
   public Page oldest(String query, String source, long fromNs, long toNs, int want) throws ConnectorException {
     return filter(query, group(source), fromNs, toNs, want, null, true);
   }
@@ -138,6 +143,26 @@ final class CloudWatchBackend implements Backend {
   }
 
   // ── Logs Insights ───────────────────────────────────────────────────────────────────────────────────────────
+
+  LogPatterns.Groups patterns(String source, long from, long to, int limit) throws ConnectorException {
+    // Insights' time bounds are in seconds. The fixed filter also enforces the requested millisecond bounds.
+    String query = "filter toMillis(@timestamp) >= " + ceilDiv(from, 1_000_000L)
+        + " and toMillis(@timestamp) <= " + Math.floorDiv(to, 1_000_000L) + " | pattern @message";
+    InsightsRun run = runInsights(query, List.of(source), from, to, limit);
+    List<LogPatterns.Row> rows = new ArrayList<>();
+    for (List<ResultField> fields : run.rows()) {
+      String pattern = value(fields, "@pattern");
+      String n = value(fields, "@sampleCount");
+      try {
+        long count = Long.parseLong(n);
+        if (pattern == null || count < 0) throw new NumberFormatException();
+        rows.add(new LogPatterns.Row(pattern, count));
+      } catch (NumberFormatException e) {
+        throw ConnectorException.resourceError("Insights returned a pattern without a template or count.", null);
+      }
+    }
+    return new LogPatterns.Groups("insights-pattern", rows, null, run.partial());
+  }
 
   private Page insights(String query, String source, long fromNs, long toNs, int want) throws ConnectorException {
     String effective = insightsQuery(query);

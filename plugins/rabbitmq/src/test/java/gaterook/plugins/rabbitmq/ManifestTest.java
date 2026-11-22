@@ -12,7 +12,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * The release as the gateway reads it (catalog entry {@code rabbitmq} 0.3.0, unsigned): the manifest passes the
+ * The release as the gateway reads it (catalog entry {@code rabbitmq} 0.4.0, unsigned): the manifest passes the
  * parser the core and the host share, the code serves exactly its four tools, three reads and one mutation that waits
  * for approval, and it asks for port 15672 of the connection's host only — the kit's review of the unsigned plugin.
  */
@@ -22,7 +22,7 @@ class ManifestTest {
   void theManifestParsesAndTheCodeServesExactlyItsTools() throws Exception {
     PluginManifest manifest = PluginManifest.parse(TestCalls.manifest());
     assertThat(manifest.id()).isEqualTo("rabbitmq");
-    assertThat(manifest.version()).isEqualTo("0.3.0");
+    assertThat(manifest.version()).isEqualTo("0.4.0");
     assertThat(manifest.name()).isEqualTo("RabbitMQ");
     assertThat(manifest.connectorClass()).isEqualTo(RabbitMqConnector.class.getName());
     Map<String, String> served = new LinkedHashMap<>();
@@ -36,11 +36,12 @@ class ManifestTest {
   void threeReadsAndAPublishThatWaitsForApproval() throws Exception {
     PluginManifest manifest = PluginManifest.parse(TestCalls.manifest());
     assertThat(manifest.tools()).extracting(ToolDefinition::name).containsExactly("rabbitmq_queues",
-        "rabbitmq_consumers", "rabbitmq_dead_letters", "rabbitmq_publish");
+        "rabbitmq_consumers", "rabbitmq_dead_letters", "rabbitmq_publish", "rabbitmq_peek", "rabbitmq_purge_queue",
+        "rabbitmq_declare_test_queue", "rabbitmq_delete_test_queue");
     for (ToolDefinition t : manifest.connectorManifest().tools()) {
       assertThat(t.defaultMode()).as(t.name()).isEqualTo(ToolDefinition.Mode.APPROVAL);
       assertThat(t.prodDefaultMode()).as(t.name()).isEqualTo(ToolDefinition.Mode.APPROVAL);
-      boolean publish = t.name().equals("rabbitmq_publish");
+      boolean publish = !List.of("rabbitmq_queues","rabbitmq_consumers","rabbitmq_dead_letters").contains(t.name());
       assertThat(t.nature()).as(t.name()).isEqualTo(publish ? ToolDefinition.Nature.MUTATION
           : ToolDefinition.Nature.READ);
       assertThat(t.annotations().readOnlyHint()).as(t.name()).isEqualTo(!publish);

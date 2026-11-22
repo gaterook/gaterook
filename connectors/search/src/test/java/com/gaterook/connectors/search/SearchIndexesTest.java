@@ -72,11 +72,77 @@ class SearchIndexesTest {
   // ── The tools ───────────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
+  void taskStatusVerifiesTheIndexAndReturnsOnlyTheStatus() throws Exception {
+    try (FakeServer m = new FakeServer()) {
+      m.on("GET /tasks", 200, "{\"results\":[{\"uid\":42,\"indexUid\":\"private\",\"status\":\"failed\"}]}");
+      Connector c = Connectors.meilisearch();
+      var call = TestCtx.call(SearchTools.TASK, "{\"index\":\"series\",\"task\":42}");
+      var cfg = meilisearch(m);
+      assertThatThrownBy(() -> c.execute(call, cfg, MEILI_KEY, TestCtx.of())).hasMessageContaining("unavailable");
+      assertThat(m.to("GET /tasks").getFirst().getUrl().queryParameter("indexUids")).isEqualTo("series");
+      m.on("GET /tasks", 200, "{\"results\":[{\"uid\":42,\"indexUid\":\"series\",\"status\":\"succeeded\","
+          + "\"details\":{\"setting\":\"private detail\"}}]}");
+      assertThat(c.execute(call, cfg, MEILI_KEY, TestCtx.of()).structuredContent().toString())
+          .contains("succeeded").doesNotContain("details");
+    }
+  }
+
+  @Test
+  void algoliaRelevanceBindsOneObjectAndRejectsDriftOrCrossIndexRules() throws Exception {
+    try (FakeServer a = new FakeServer()) {
+      String route = "/1/indexes/products/synonyms/phones";
+      var c = new SearchConnector(new AlgoliaBackend(URI.create(a.url())));
+      var cfg = TestCtx.config("algolia", "{\"applicationId\":\"ABCD1234EF\",\"indexes\":[\"products\"]}");
+      var key = new TestSecrets().with(AlgoliaBackend.API_KEY, "algolia-key-0001");
+      String target = "\"index\":\"products\",\"family\":\"synonyms\",\"objectID\":\"phones\"";
+      String args = "{" + target + ",\"action\":\"set\",\"value\":{\"type\":\"synonym\",\"synonyms\":[\"phone\",\"mobile\"]}}";
+      a.on("GET /1/indexes/products/settings", 200, "{}")
+          .on("GET " + route, 404, "{}").on("PUT " + route, 200, "{\"taskID\":7}")
+          .on("GET /1/indexes/products/task/7", 200, "{\"status\":\"published\"}");
+      var changed = approve(c, cfg, key, SearchTools.UPDATE_RELEVANCE, args);
+      assertThat(changed.answer().get("applied").asBoolean()).isTrue();
+      assertThat(a.to("PUT " + route).getFirst().getUrl().queryParameter("forwardToReplicas")).isEqualTo("false");
+      assertThat(c.execute(TestCtx.call(SearchTools.TASK, "{\"index\":\"products\",\"task\":7}"), cfg, key,
+          TestCtx.of()).structuredContent().path("status").asString()).isEqualTo("published");
+      String value = "{\"objectID\":\"phones\",\"type\":\"synonym\",\"synonyms\":[\"phone\",\"mobile\"]}";
+      a.on("GET " + route, 200, value);
+      assertThat(c.execute(TestCtx.call(SearchTools.GET_RELEVANCE, "{" + target + "}"), cfg, key,
+          TestCtx.of()).structuredContent().get("value")).isEqualTo(TestCtx.JSON.readTree(value));
+      ToolCall deletion = TestCtx.call(SearchTools.UPDATE_RELEVANCE, "{" + target + ",\"action\":\"delete\"}");
+      var prepared = c.prepare(deletion, cfg, key, TestCtx.of());
+      assertThat(prepared.preview().fields()).anyMatch(f -> f.value().contains("mobile"));
+      int before = a.requests.size();
+      assertThatThrownBy(() -> c.execute(deletion, cfg, key, TestCtx.of().bypass(prepared.preview().payload())))
+          .hasMessageContaining("person must approve");
+      assertThat(a.requests).hasSize(before);
+      a.on("GET " + route, 200, value.replace("mobile", "portable"));
+      assertThatThrownBy(() -> c.execute(deletion, cfg, key, TestCtx.of().approved(prepared.preview().payload())))
+          .hasMessageContaining("changed after approval");
+      assertThat(a.to("DELETE " + route)).isEmpty();
+      assertThat(classify(c, cfg, SearchTools.UPDATE_RELEVANCE, args.replace("products", "private")).kind())
+          .isEqualTo(Classification.Kind.DENY);
+      String rule = "{\"index\":\"products\",\"family\":\"rules\",\"objectID\":\"hero\",\"action\":\"set\","
+          + "\"value\":{\"conditions\":[{\"anchoring\":\"is\",\"pattern\":\"phone\"}],"
+          + "\"consequence\":{\"promote\":[{\"objectID\":\"p1\",\"position\":0}]}}}";
+      assertThat(classify(c, cfg, SearchTools.UPDATE_RELEVANCE, rule).kind()).isEqualTo(Classification.Kind.MUTATION);
+      assertThat(classify(c, cfg, SearchTools.UPDATE_RELEVANCE, rule.replace("\"promote\"", "\"params\"")).kind())
+          .isEqualTo(Classification.Kind.DENY);
+    }
+  }
+
+  @Test
   void everyEnginePublishesTheSameChangeToolsWithANoteAndApprovalByDefault() throws Exception {
     List<ToolDefinition> first = null;
     for (Connector c : Connectors.searchEngines()) {
       try (c) {
-        List<ToolDefinition> tools = c.manifest().tools();
+        var optional = switch (c.manifest().id()) {
+          case "algolia" -> List.of(SearchTools.TASK, SearchTools.GET_RELEVANCE, SearchTools.UPDATE_RELEVANCE);
+          case "meilisearch" -> List.of(SearchTools.TASK);
+          default -> List.<String>of();
+        };
+        var all = c.manifest().tools();
+        assertThat(all.subList(9, all.size())).extracting(ToolDefinition::name).containsExactlyElementsOf(optional);
+        List<ToolDefinition> tools = all.subList(0, 9);
         assertThat(tools).extracting(ToolDefinition::name).containsExactly(SearchTools.LIST, SearchTools.DESCRIBE,
             SearchTools.QUERY, SearchTools.GET, SearchTools.INDEX, SearchTools.DELETE, SearchTools.CREATE,
             SearchTools.DROP, SearchTools.SETTINGS);

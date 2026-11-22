@@ -72,7 +72,7 @@ class SchemasTest {
 
   @Test
   void theToolsTakeTheirDocumentedArgumentsAndNothingElse() {
-    Map<String, String> ok = Map.of(
+    Map<String, String> ok = new java.util.HashMap<>(Map.of(
         "prometheus_query", "{\"connection\": \"p\", \"query\": \"up\", \"time\": \"-5m\", \"limit\": 10}",
         "prometheus_query_range", "{\"connection\": \"p\", \"query\": \"up\", \"start\": \"-1h\", \"end\": \"now\", "
             + "\"step\": \"30s\"}",
@@ -82,7 +82,10 @@ class SchemasTest {
         "prometheus_metadata", "{\"connection\": \"p\", \"metric\": \"up\"}",
         "prometheus_targets", "{\"connection\": \"p\", \"state\": \"dropped\", \"scrapePool\": \"node\"}",
         "prometheus_rules", "{\"connection\": \"p\", \"type\": \"record\", \"names\": [\"a\"], \"groups\": [\"g\"]}",
-        "prometheus_alerts", "{\"connection\": \"p\", \"state\": \"pending\"}");
+        "prometheus_alerts", "{\"connection\": \"p\", \"state\": \"pending\"}"));
+    ok.put("prometheus_tsdb_status", "{\"connection\":\"p\"}");
+    ok.put("prometheus_status", "{\"connection\":\"p\",\"section\":\"runtime\"}");
+    ok.put("prometheus_exemplars", "{\"connection\":\"p\",\"query\":\"up\"}");
     try (PrometheusConnector connector = new PrometheusConnector(Clock.systemUTC())) {
       for (ToolDefinition t : connector.manifest().tools()) {
         Schema input = REGISTRY.getSchema(t.inputSchema());
