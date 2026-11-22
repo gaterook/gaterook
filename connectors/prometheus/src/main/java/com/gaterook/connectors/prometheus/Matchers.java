@@ -233,7 +233,8 @@ final class Matchers {
       positive = true;
       if (!m.regex() && m.value().isEmpty()) {
         throw new Plan.Refusal(EVERYTHING, m.text() + " matches every alert without the label " + m.name() + ", so the "
-            + "silence could hide nearly every alert.", "Give the value to silence, such as alertname=\"HighLatency\".");
+            + "silence could hide nearly every alert.", "Give the value to silence, such as "
+            + "alertname=\"HighLatency\".");
       }
       if (m.regex()) {
         String hit = wildcard(m.value());
@@ -269,10 +270,19 @@ final class Matchers {
     return null;
   }
 
-  /** Refuses a regular expression that Alertmanager wouldn't read, anchored as it anchors it. */
-  private static void regex(String value, String where) throws Plan.Refusal {
+  /**
+   * Refuses a regular expression that Alertmanager wouldn't read, anchored as it anchors it, or that would compile to
+   * more than {@link RegexBudget#MAX_INSTRUCTIONS}: its size is estimated before RE2/J expands anything.
+   */
+  static void regex(String value, String where) throws Plan.Refusal {
+    String anchored = "^(?:" + value + ")$";
+    if (!RegexBudget.fits(anchored)) {
+      throw bad(where + " is too large a regular expression once its repetitions are expanded (over "
+          + RegexBudget.MAX_INSTRUCTIONS + " steps): use smaller counts in {n,m}, especially inside other "
+          + "repetitions.");
+    }
     try {
-      Pattern.compile("^(?:" + value + ")$");
+      Pattern.compile(anchored);
     } catch (PatternSyntaxException e) {
       throw bad(where + " isn't a regular expression Alertmanager reads (Go's RE2 syntax): "
           + OutputSanitizer.sanitize(abbreviate(e.getDescription() == null ? e.getMessage() : e.getDescription()))

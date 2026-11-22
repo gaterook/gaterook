@@ -102,7 +102,8 @@ class SilenceRequestTest {
         "{" + MATCHERS + ", \"duration\": \"1h\", \"comment\": \"a\\u001b[2Jb\"}",
         "{" + MATCHERS + ", \"duration\": \"1h\", \"comment\": \"" + "x".repeat(SilenceRequest.MAX_COMMENT + 1) + "\"}",
         "{" + MATCHERS + ", \"duration\": \"1h\", \"comment\": \"c\", \"createdBy\": \"the agent\"}",
-        "{" + MATCHERS + ", \"duration\": \"1h\", \"comment\": \"c\", \"id\": \"5f3c7a1e-2b4d-4c6e-8f10-9a2b3c4d5e6f\"}",
+        "{" + MATCHERS + ", \"duration\": \"1h\", \"comment\": \"c\", \"id\": "
+            + "\"5f3c7a1e-2b4d-4c6e-8f10-9a2b3c4d5e6f\"}",
         "{" + MATCHERS + ", \"duration\": \"1h\", \"comment\": \"c\", \"note\": \"" + "n".repeat(501) + "\"}",
         "{" + MATCHERS + ", \"duration\": \"1h\", \"comment\": \"c\", \"note\": 5}",
         "{" + MATCHERS + ", \"duration\": 3600, \"comment\": \"c\"}")) {

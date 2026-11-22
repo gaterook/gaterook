@@ -22,9 +22,9 @@ import tools.jackson.databind.node.ObjectNode;
  * it names the connection, and no argument sets it. The agent's {@code note} is for the approver and never enters the
  * body.
  *
- * <p>The window: {@code startsAt} (now when left out) and {@code duration} or {@code endsAt}; at least a minute, at most
- * {@link #HARD_MAX} whatever the policy says, and at most the policy's {@code maxSilenceHours} (24 h by default). A
- * start may be up to {@link #MAX_LEAD} ahead and is never in the past when the request is prepared; once approved, a
+ * <p>The window: {@code startsAt} (now when left out) and {@code duration} or {@code endsAt}; at least a minute, at
+ * most {@link #HARD_MAX} whatever the policy says, and at most the policy's {@code maxSilenceHours} (24 h by default).
+ * A start may be up to {@link #MAX_LEAD} ahead and is never in the past when the request is prepared; once approved, a
  * start that has passed is Alertmanager's to move to the moment it receives the silence, which only shortens it.
  */
 final class SilenceRequest {

@@ -1,7 +1,5 @@
 package com.gaterook.connectors.prometheus;
 
-import com.google.re2j.Pattern;
-import com.google.re2j.PatternSyntaxException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -130,11 +128,7 @@ record AlertmanagerRead(String tool, String path, List<Map.Entry<String, String>
         || !Matchers.clean(r.asString())) {
       throw bad("receiver is a regular expression of at most " + MAX_RECEIVER + " characters, such as team-.*.");
     }
-    try {
-      Pattern.compile("^(?:" + r.asString() + ")$");
-    } catch (PatternSyntaxException e) {
-      throw bad("receiver isn't a regular expression Alertmanager reads (Go's RE2 syntax).");
-    }
+    Matchers.regex(r.asString(), "receiver");
     params.add(Map.entry("receiver", r.asString()));
   }
 
