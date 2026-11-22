@@ -85,6 +85,15 @@ class JdbcSqlHistoryTest {
   }
 
   @Test
+  void aProtectedReferenceDeniesTheWholeBatchInEitherOrder() {
+    String unclassified = "COMMENT ON TABLE orders IS 'Example'";
+    String history = "SELECT * FROM pg_stat_activity";
+    for (String batch : List.of(unclassified + "; " + history, history + "; " + unclassified)) {
+      assertThat(SqlClassifier.analyze(batch, SqlSyntax.POSTGRES).kind()).isEqualTo(SqlClassifier.Kind.FORBIDDEN);
+    }
+  }
+
+  @Test
   void everySqlEntryPointRejectsHistoryBeforePreparingWork() throws Exception {
     var db = new JdbcSqlConnector(new PostgresDialect());
     var cfg = Fixtures.config("postgres", Env.DEV, "db.example.test", 5432, "app", "admin", null, null);

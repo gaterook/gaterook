@@ -81,8 +81,8 @@ import net.sf.jsqlparser.util.TablesNamesFinder;
  */
 final class SqlClassifier {
 
-  /** The class of one statement, in increasing order of what it may do. */
-  enum Kind { READ, DML, DDL, FORBIDDEN, UNPARSED }
+  /** An explicit denial takes precedence over every other statement in the same submitted batch. */
+  enum Kind { READ, DML, DDL, UNPARSED, FORBIDDEN }
 
   /**
    * One statement.
