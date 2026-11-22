@@ -176,7 +176,8 @@ class MotoLambdaInvokeIT {
   void anApprovedInvocationRunsTheVersionItsAliasPointedTo() throws Exception {
     ConnectionConfig cfg = stage();
     ToolCall call = Configs.call(LambdaInvokeRequest.TOOL, cfg.name(), "{\"function\":\"" + fn + "\",\"qualifier\":"
-        + "\"live\",\"payload\":{\"orderId\":42,\"lines\":[\"a\",\"b\"]},\"logTail\":true,\"note\":\"Check order 42\"}");
+        + "\"live\",\"payload\":{\"orderId\":42,\"lines\":[\"a\",\"b\"]},\"logTail\":true,"
+        + "\"note\":\"Check order 42\"}");
     String sha = configuration("1").path("CodeSha256").asString();
 
     PreparedAction p = prepare(cfg, call);

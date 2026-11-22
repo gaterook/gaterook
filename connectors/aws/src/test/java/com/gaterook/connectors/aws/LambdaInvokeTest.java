@@ -566,6 +566,23 @@ class LambdaInvokeTest {
   }
 
   @Test
+  void aLateReadBeforeTheInvocationInvokesNothingAndIsNoUnknownOutcome() throws ConnectorException {
+    aws.on(INVOKE, r -> invoked(200, "{}"));
+    ConnectionConfig cfg = Configs.stage();
+    ToolCall call = call(cfg, "{\"function\":\"orders:7\"}");
+    PreparedAction p = prepare(cfg, Configs.policy(Env.STAGE), call);
+    aws.on(BY_ARN, r -> new MockResponse.Builder().code(200).headersDelay(5, TimeUnit.SECONDS).body("{}").build());
+
+    assertThatThrownBy(() -> run(cfg, call, p.preview().payload(), p.preparedState(),
+        TestCtx.of().timeout(Duration.ofMillis(1_500)))).isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_UNAVAILABLE);
+          assertThat(e.getMessage()).isEqualTo("lambda GetFunctionConfiguration of orders:7 didn't answer in time. "
+              + "Not invoked.");
+        });
+    assertThat(aws.to(INVOKE)).isEmpty();
+  }
+
+  @Test
   void aFunctionErrorIsDataAndItsPayloadComesBack() throws ConnectorException {
     aws.on(INVOKE, r -> invoked(200, "{\"errorMessage\":\"order 42 has no lines\",\"errorType\":\"ValueError\","
         + "\"stackTrace\":[\"  File \\\"/var/task/app.py\\\", line 9\"]}", "X-Amz-Function-Error", "Unhandled",

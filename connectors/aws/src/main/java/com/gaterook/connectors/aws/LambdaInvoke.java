@@ -391,10 +391,13 @@ final class LambdaInvoke {
     try {
       now = read(r, pin.functionArn(), pin.functionArn());
     } catch (ConnectorException e) {
-      if (e.kind() == ConnectorException.Kind.BAD_INPUT) {
-        throw ConnectorException.denied(e.getMessage() + " Not invoked.");
-      }
-      throw e;
+      // Nothing was invoked: a late read is no unknown outcome, and a function that is gone no longer runs as approved.
+      ConnectorException.Kind kind = switch (e.kind()) {
+        case BAD_INPUT -> ConnectorException.Kind.DENIED;
+        case TIMEOUT -> ConnectorException.Kind.RESOURCE_UNAVAILABLE;
+        default -> e.kind();
+      };
+      throw new ConnectorException(kind, e.getMessage() + " Not invoked.", e);
     }
     String what = "Function " + r.label();
     String why = now.unusable(r.label());
@@ -622,8 +625,9 @@ final class LambdaInvoke {
     URI uri = ApiCall.uri(call, endpoint.url(), wire);
     Duration left = call.ctx().remaining().minus(Call.MARGIN);
     if (left.isNegative() || left.isZero()) {
-      throw ConnectorException.timeout("No time was left for " + what + (invocation ? ", so the function wasn't "
-          + "invoked." : "."));
+      // Before sending: an invocation that never left isn't an unknown outcome.
+      String message = "No time was left for " + what + (invocation ? ", so the function wasn't invoked." : ".");
+      throw invocation ? ConnectorException.unavailable(message, null) : ConnectorException.timeout(message);
     }
     HttpRequest.Builder b = HttpRequest.newBuilder(uri)
         .timeout(left.compareTo(ApiCall.MAX_REQUEST) > 0 ? ApiCall.MAX_REQUEST : left)
