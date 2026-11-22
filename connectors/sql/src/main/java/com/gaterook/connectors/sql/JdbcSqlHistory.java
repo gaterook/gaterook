@@ -14,6 +14,7 @@ public final class JdbcSqlHistory implements SqlHistoryPolicy {
   private static final Pattern ORACLE_HISTORY =
       Pattern.compile("(dba|cdb|awr[a-z_]*)_(hist_)?(sql.*|active_sess_history|reports.*)");
   private static final Pattern STATEMENTS_EXTENSION = Pattern.compile("pg_stat_statements(?:_[0-9_]+)?");
+  static final String STATEMENT_TYPE = "system query history";
   static final String REFUSAL = "System query history is restricted to the authenticated client and connection. "
       + "Use the connector's own activity or job tools when available.";
   private static final Pattern MARKS = Pattern.compile("\\p{M}+");

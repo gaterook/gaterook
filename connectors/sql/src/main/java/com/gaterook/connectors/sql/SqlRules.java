@@ -284,7 +284,7 @@ final class SqlRules {
     for (StatementFacts s : a.statements()) {
       if (s.kind() == Kind.FORBIDDEN) {
         String reason = switch (s.type()) {
-          case JdbcSqlHistory.REFUSAL -> JdbcSqlHistory.REFUSAL;
+          case JdbcSqlHistory.STATEMENT_TYPE -> JdbcSqlHistory.REFUSAL;
           case "SELECT" -> "SELECT … INTO OUTFILE isn't allowed: it writes a file on the database server.";
           case SqlClassifier.VARIABLE_ASSIGNMENT -> "Assigning a user variable (@v := …, INTO @v) isn't allowed: it "
               + "would outlive the call in a shared session.";
