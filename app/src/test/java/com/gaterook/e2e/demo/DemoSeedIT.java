@@ -73,8 +73,8 @@ class DemoSeedIT {
       assertThat(dev.connections()).isEqualTo(8);
       // No tool starts Off, so the two that are Off on dev are a person's choices: the kit's Setup changes of the day,
       // which the seed replays with their reasons (their rows are checked below).
-      assertThat(dev.tools()).as("66 tools: 29 read only · 35 approval · 2 off").isEqualTo(
-          new EndpointService.ToolCounts(29, 35, 2));
+      assertThat(dev.tools()).as("67 tools: 29 read only · 36 approval · 2 off").isEqualTo(
+          new EndpointService.ToolCounts(29, 36, 2));
       assertThat(core.getBean(EndpointSnapshotService.class).bySlug("dev").orElseThrow().pairs())
           .filteredOn(p -> p.mode() == Mode.OFF).extracting(p -> p.tool().name() + " on " + p.connectionName())
           .containsExactlyInAnyOrder("ssh_exec on dev-vm", "http_get on billing-api");

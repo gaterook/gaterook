@@ -42,7 +42,7 @@ class BuiltInConnectorCatalogTest {
   /** Current built-in tool counts used by the runtime connector catalog. */
   private static final Map<String, Integer> TOOLS_PER_CONNECTOR = orderedMap(
       "PostgreSQL", 7, "MySQL", 7, "Oracle Database", 7, "SQL Server", 7, "SQLite", 7, "MongoDB", 12, "Redis", 19, "Amazon DynamoDB", 7, "Google BigQuery", 7, "Google Cloud Spanner", 5, "Snowflake", 6, "Amazon Redshift", 5, "Databricks SQL", 6, "Trino / Presto", 6, "Amazon Athena", 6, "Cloud Firestore", 6, "Firebase Realtime Database", 2, "Azure Cosmos DB", 7, "Apache Cassandra", 4, "Neo4j", 4, "Prometheus", 9, "InfluxDB", 5, "Pinecone", 8, "Qdrant", 8, "Milvus", 8, "Weaviate", 8, "Chroma", 8, "Algolia", 9, "Meilisearch", 9, "Typesense", 9, "Azure AI Search", 9, "SSH", 9, "Logs", 5, "SSH log files", 3,
-      "Kubernetes", 9, "GCP", 7, "AWS", 4, "Azure", 11, "Cloudflare", 16, "S3 object storage", 12, "HTTP API", 2, "GCP Cloud Logging", 2, "AWS CloudWatch", 2,
+      "Kubernetes", 9, "GCP", 7, "AWS", 5, "Azure", 11, "Cloudflare", 16, "S3 object storage", 12, "HTTP API", 2, "GCP Cloud Logging", 2, "AWS CloudWatch", 2,
       "Azure Monitor Logs", 2, "Loki", 2, "OpenSearch", 3, "Elasticsearch", 3);
 
   /** The names of the connectors that connectors/delivery.json delivers as modules: absent without -Pall-bundled. */
@@ -84,7 +84,7 @@ class BuiltInConnectorCatalogTest {
           "k8s_rollout_undo", Mode.APPROVAL, "k8s_scale", Mode.APPROVAL, "k8s_apply", Mode.APPROVAL,
           "k8s_delete", Mode.APPROVAL),
       "aws", Map.of("aws_describe", Mode.READ_ONLY, "aws_metrics", Mode.READ_ONLY, "aws_api_read", Mode.READ_ONLY,
-          "aws_api_change", Mode.APPROVAL),
+          "aws_api_change", Mode.APPROVAL, "aws_lambda_invoke", Mode.APPROVAL),
       "http", Map.of("http_get", Mode.OFF, "http_request", Mode.APPROVAL));
 
   /** Names a tool of each built-in family must start with; reserved for them against plugins and MCP servers. */
@@ -210,7 +210,7 @@ class BuiltInConnectorCatalogTest {
     modes.merge(Mode.READ_ONLY, 2, Integer::sum);
 
     assertThat(modes).containsExactlyInAnyOrderEntriesOf(
-        Map.of(Mode.READ_ONLY, 29, Mode.APPROVAL, 36, Mode.OFF, 1));
+        Map.of(Mode.READ_ONLY, 29, Mode.APPROVAL, 37, Mode.OFF, 1));
   }
 
   @Test
@@ -231,10 +231,10 @@ class BuiltInConnectorCatalogTest {
         }
       }
     }
-    // 225 with every connector; the tools of a module-delivered one are its own (no shared family).
+    // 226 with every connector; the tools of a module-delivered one are its own (no shared family).
     int absent = ConnectorDelivery.inProcess() ? 0
         : MODULE_DELIVERED_NAMES.stream().mapToInt(TOOLS_PER_CONNECTOR::get).sum();
-    assertThat(seen).hasSize(225 - absent);
+    assertThat(seen).hasSize(226 - absent);
   }
 
   @Test

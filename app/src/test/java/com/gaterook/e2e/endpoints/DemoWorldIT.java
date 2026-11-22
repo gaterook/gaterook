@@ -175,7 +175,7 @@ class DemoWorldIT {
     EndpointService.Summary dev = endpoints.get("dev");
     assertThat(dev.url()).endsWith("/mcp/dev");
     assertThat(dev.connections()).isEqualTo(8);
-    assertThat(dev.tools()).as("29 read only · 36 approval · 1 off").isEqualTo(new EndpointService.ToolCounts(29, 36,
+    assertThat(dev.tools()).as("29 read only · 37 approval · 1 off").isEqualTo(new EndpointService.ToolCounts(29, 37,
         1));
     assertThat(dev.tokensActive()).isEqualTo(2);
     Map<String, Mode> modes = snapshots.bySlug("dev").orElseThrow().pairs().stream()
@@ -219,6 +219,7 @@ class DemoWorldIT {
         Map.entry("dev-cluster k8s_delete", Mode.APPROVAL),
         Map.entry("aws-stage aws_describe", Mode.READ_ONLY), Map.entry("aws-stage aws_metrics", Mode.READ_ONLY),
         Map.entry("aws-stage aws_api_read", Mode.READ_ONLY), Map.entry("aws-stage aws_api_change", Mode.APPROVAL),
+        Map.entry("aws-stage aws_lambda_invoke", Mode.APPROVAL),
         Map.entry("billing-api http_get", Mode.OFF), Map.entry("billing-api http_request", Mode.APPROVAL)));
     assertThat(jdbc.queryForObject("select count(*) from setup_change where what = 'mode' and endpoint_slug = 'dev' "
         + "and subject = 'http_get on billing-api, endpoint dev'", Integer.class)).isEqualTo(1);
@@ -419,7 +420,7 @@ class DemoWorldIT {
     EndpointService.Summary dev = endpoints.get("dev");
     assertThat(dev.connections()).isEqualTo(7);
     assertThat(dev.tools()).as("dev-db's 6 read only and 1 approval are gone").isEqualTo(
-        new EndpointService.ToolCounts(23, 35, 1));
+        new EndpointService.ToolCounts(23, 36, 1));
     assertThat(endpoints.get("sql-mix").connections()).isEqualTo(1);
   }
 

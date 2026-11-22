@@ -143,8 +143,8 @@ class ConnectorCatalogApiIT {
       new KitCard("Cloud", "gcp", null, "GCP", "cloud", "built-in", 7,
           "Resources, metrics, Cloud Logging and any Google Cloud API, with the connection's Google identity. "
               + "Changes wait for approval."),
-      new KitCard("Cloud", "aws", null, "AWS", "cloud", "built-in", 4,
-          "Resources, statuses, metrics and any AWS API, with AssumeRole. Changes wait for approval."),
+      new KitCard("Cloud", "aws", null, "AWS", "cloud", "built-in", 5,
+          "Resources, statuses, metrics, any AWS API and Lambda invocations, with AssumeRole. Changes wait for approval."),
       new KitCard("Cloud", "azure", null, "Azure", "cloud", "built-in", 11,
           "Resources, Resource Manager calls, Azure Monitor, Storage data, Service Bus dead letters and Key Vault "
               + "expiry, with the connection's Entra ID identity. Changes wait for approval."),
