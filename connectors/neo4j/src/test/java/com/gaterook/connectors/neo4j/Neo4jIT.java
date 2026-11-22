@@ -63,7 +63,8 @@ class Neo4jIT {
     try (Session s = admin.session()) {
       s.run("MATCH (n) DETACH DELETE n").consume();
       for (String drop : List.of("DROP INDEX it_person_name IF EXISTS", "DROP INDEX it_item_i IF EXISTS",
-          "DROP CONSTRAINT it_person_id IF EXISTS")) {
+          "DROP CONSTRAINT it_person_id IF EXISTS", "DROP INDEX it_explain_never IF EXISTS",
+          "DROP CONSTRAINT it_explain_never_c IF EXISTS")) {
         s.run(drop).consume();
       }
       s.run("CREATE INDEX it_person_name IF NOT EXISTS FOR (p:Person) ON (p.name)").consume();
@@ -379,6 +380,293 @@ class Neo4jIT {
         cfg, secrets(), TestCtx.of());
     assertThat(broken.outcome()).isEqualTo(PreparedAction.Outcome.REJECT);
     assertThat(broken.message()).startsWith("Neo4j refused the statement: Invalid input");
+  }
+
+  // ── Plans and profiles ──────────────────────────────────────────────────────────────────────────────────────
+
+  /** The real driver behind the seam, recording the access mode of every transaction, what ran and every commit. */
+  static final class Recording implements Bolt.Source {
+    final DriverBolt bolt = new DriverBolt();
+    final List<AccessMode> modes = new java.util.concurrent.CopyOnWriteArrayList<>();
+    final List<String> statements = new java.util.concurrent.CopyOnWriteArrayList<>();
+    final java.util.concurrent.atomic.AtomicInteger commits = new java.util.concurrent.atomic.AtomicInteger();
+
+    @Override
+    public Bolt.Lease lease(ConnectionConfig cfg, Neo4jSettings settings, Neo4jAuth auth,
+        com.gaterook.connector.api.ExecContext ctx) throws ConnectorException {
+      Bolt.Lease lease = bolt.lease(cfg, settings, auth, ctx);
+      return new Bolt.Lease() {
+        @Override
+        public Bolt.Client client() {
+          Bolt.Client client = lease.client();
+          return (mode, database, timeout, metadata, fetchSize) -> {
+            modes.add(mode);
+            Bolt.Tx tx = client.begin(mode, database, timeout, metadata, fetchSize);
+            return new Bolt.Tx() {
+              @Override
+              public Bolt.Run run(String cypher, Map<String, Object> parameters) {
+                statements.add(cypher);
+                return tx.run(cypher, parameters);
+              }
+
+              @Override
+              public void commit() {
+                commits.incrementAndGet();
+                tx.commit();
+              }
+
+              @Override
+              public void close() {
+                tx.close();
+              }
+            };
+          };
+        }
+
+        @Override
+        public void close() {
+          lease.close();
+        }
+      };
+    }
+
+    @Override
+    public Bolt.Lease fresh(Neo4jSettings settings, Neo4jAuth auth, com.gaterook.connector.api.ExecContext ctx)
+        throws ConnectorException {
+      return bolt.fresh(settings, auth, ctx);
+    }
+
+    @Override
+    public void evict(String connectionId) {
+      bolt.evict(connectionId);
+    }
+
+    @Override
+    public void close() {
+      bolt.close();
+    }
+  }
+
+  static ToolResult explain(Neo4jConnector connector, ConnectionConfig cfg, Map<String, Object> args, TestCtx ctx)
+      throws Exception {
+    ToolCall c = call(Neo4jTools.EXPLAIN, args);
+    assertThat(connector.classify(c, cfg, new PolicyView(Env.DEV, "dev.neo4j", JsonNodeFactory.instance.objectNode(),
+        TestCtx.dev())).kind()).as(args.toString()).isEqualTo(Classification.Kind.READ);
+    return connector.execute(c, cfg, secrets(), ctx);
+  }
+
+  /** What the IT can see of the graph and its schema: any of the writes the tests plan would change it. */
+  static String graph() {
+    try (Session s = admin.session()) {
+      Map<String, Object> seen = new LinkedHashMap<>();
+      for (String q : List.of("MATCH (n) RETURN count(n) AS nodes, sum(size(keys(n))) AS properties",
+          "MATCH ()-[r]->() RETURN count(r) AS relationships",
+          "MATCH (n) UNWIND labels(n) AS l WITH l ORDER BY l RETURN collect(DISTINCT l) AS labels",
+          "MATCH (p:Person) WHERE p.flagged IS NOT NULL OR p.name IS NULL RETURN count(p) AS touched",
+          "SHOW INDEXES YIELD name ORDER BY name RETURN collect(name) AS indexes",
+          "SHOW CONSTRAINTS YIELD name ORDER BY name RETURN collect(name) AS constraints")) {
+        seen.putAll(s.run(q).single().asMap());
+      }
+      return seen.toString();
+    }
+  }
+
+  @Test
+  void aPlanShowsTheIndexSeekNeo4jChoosesAndRunsNothing() throws Exception {
+    String before = graph();
+    ToolResult r = explain(CONNECTOR, plain(), Map.of("cypher", "MATCH (p:Person {name: $name})-[:KNOWS]->(f) "
+        + "RETURN f.name AS friend", "parameters", Map.of("name", "Ada")), TestCtx.of());
+    JsonNode s = r.structuredContent();
+    assertThat(s.path("profiled").asBoolean(true)).isFalse();
+    assertThat(s.path("queryType").asString()).isEqualTo("r");
+    assertThat(s.path("planner").asString()).isEqualTo("COST");
+    assertThat(s.path("operators").toString()).contains("\"operator\":\"NodeIndexSeek\"",
+        "RANGE INDEX p:Person(name) WHERE name = $name");
+    assertThat(s.path("indexes").toString()).isEqualTo("[{\"operator\":\"NodeIndexSeek\",\"index\":\"RANGE INDEX "
+        + "p:Person(name)\",\"type\":\"RANGE\",\"entityType\":\"NODE\",\"labelOrType\":\"Person\",\"properties\":"
+        + "[\"name\"]}]");
+    assertThat(s.path("labels").toString()).isEqualTo("[\"Person\"]");
+    assertThat(s.path("relationshipTypes").toString()).isEqualTo("[\"KNOWS\"]");
+    assertThat(s.at("/totals/operators").asInt()).isEqualTo(s.path("operators").size());
+    assertThat(s.at("/plan/operatorType").asString()).isEqualTo("ProduceResults");
+    assertThat(s.at("/plan/arguments/string-representation").asString()).contains("NodeIndexSeek");
+    assertThat(r.content().getFirst().text()).startsWith("Plan of the statement on neo4j: read only (r). Nothing "
+        + "ran.").contains("Indexes: RANGE INDEX p:Person(name) (NodeIndexSeek).");
+    // The uniqueness constraint's index, and a scan where no index helps.
+    JsonNode unique = explain(CONNECTOR, plain(), Map.of("cypher", "MATCH (p:Person {id: 1}) RETURN p"),
+        TestCtx.of()).structuredContent();
+    assertThat(unique.at("/indexes/0/operator").asString()).isEqualTo("NodeUniqueIndexSeek");
+    assertThat(unique.at("/indexes/0/type").asString()).isEqualTo("UNIQUE");
+    assertThat(unique.at("/indexes/0/properties").toString()).isEqualTo("[\"id\"]");
+    JsonNode scan = explain(CONNECTOR, plain(), Map.of("cypher", "MATCH (i:Item) WHERE i.text STARTS WITH 'x' RETURN "
+        + "count(i)"), TestCtx.of()).structuredContent();
+    assertThat(scan.path("indexes")).isEmpty();
+    assertThat(scan.path("scans").toString()).contains("NodeByLabelScan", "i:Item");
+    assertThat(graph()).isEqualTo(before);
+  }
+
+  @Test
+  void aWritesPlanLeavesTheGraphUnchangedAndItsReadTransactionStillRefusesTheWrite() throws Exception {
+    List<String> writes = List.of("MATCH (p:Person {id: 1}) SET p.flagged = true RETURN p",
+        "CREATE (:Disguised {x: 1})", "MERGE (d:Disguised {x: 2}) RETURN d", "MATCH (i:Item) DETACH DELETE i",
+        "MATCH (p:Person) REMOVE p.name", "FOREACH (x IN [1, 2] | CREATE (:Disguised {x: x}))",
+        "CALL () { CREATE (:Disguised) } RETURN 1 AS one", "CREATE INDEX it_explain_never FOR (n:Disguised) ON (n.x)",
+        "DROP INDEX it_person_name", "DROP CONSTRAINT it_person_id",
+        "CREATE CONSTRAINT it_explain_never_c FOR (n:Disguised) REQUIRE n.x IS UNIQUE");
+    String before = graph();
+    try (Recording recording = new Recording(); Neo4jConnector connector = new Neo4jConnector(recording)) {
+      for (String write : writes) {
+        JsonNode s = explain(connector, plain(), Map.of("cypher", write), TestCtx.of()).structuredContent();
+        assertThat(s.path("queryType").asString()).as(write).isIn("rw", "w", "s");
+        assertThat(s.path("operators")).as(write).isNotEmpty();
+      }
+      assertThat(recording.modes).hasSize(writes.size()).allSatisfy(m -> assertThat(m).isEqualTo(AccessMode.READ));
+      assertThat(recording.statements).hasSize(writes.size()).allSatisfy(st -> assertThat(st).startsWith("EXPLAIN "));
+      assertThat(recording.commits.get()).isZero();
+    }
+    assertThat(graph()).as("EXPLAIN runs nothing, a write's included").isEqualTo(before);
+    // After the EXPLAIN of a write, its READ transaction still refuses the write itself.
+    ConnectionConfig cfg = plain();
+    Neo4jSettings s = Neo4jSettings.of(cfg);
+    TestCtx ctx = TestCtx.of();
+    try (DriverBolt bolt = new DriverBolt(); Bolt.Lease lease = bolt.fresh(s, Neo4jAuth.resolve(s, secrets(), ctx),
+        ctx)) {
+      for (String write : writes) {
+        try (Bolt.Tx tx = lease.client().begin(AccessMode.READ, "neo4j", Duration.ofSeconds(5), Map.of(), 1)) {
+          ToolResult plan = Neo4jConnector.explain(tx, write, Map.of(), false, ctx, "neo4j", true);
+          assertThat(plan.structuredContent().path("queryType").asString()).as(write).isIn("rw", "w", "s");
+          assertThatThrownBy(() -> tx.run(write, Map.of()).consume()).as(write)
+              .isInstanceOfSatisfying(RuntimeException.class, e -> {
+                ConnectorException c = Neo4jErrors.read(e, s, Duration.ofSeconds(5));
+                assertThat(c.kind()).isEqualTo(ConnectorException.Kind.DENIED);
+                assertThat(c.getMessage()).startsWith("Neo4j refused a write in a read transaction: Writing in read "
+                    + "access mode not allowed");
+              });
+        }
+      }
+    }
+    assertThat(graph()).isEqualTo(before);
+  }
+
+  @Test
+  void aProfileOfAReadReportsItsDbHitsWithoutItsRows() throws Exception {
+    String before = graph();
+    try (Recording recording = new Recording(); Neo4jConnector connector = new Neo4jConnector(recording)) {
+      ToolResult r = explain(connector, plain(), Map.of("cypher", "MATCH (p:Person {name: $name})-[:KNOWS]->(f) "
+          + "RETURN f.name AS friend", "parameters", Map.of("name", "Ada"), "profile", true), TestCtx.of());
+      JsonNode s = r.structuredContent();
+      assertThat(s.path("profiled").asBoolean()).isTrue();
+      assertThat(s.path("queryType").asString()).isEqualTo("r");
+      assertThat(s.at("/totals/rows").asLong()).isEqualTo(1);
+      assertThat(s.at("/totals/dbHits").asLong()).isPositive();
+      assertThat(s.at("/totals").has("pageCacheHits")).isTrue();
+      long sum = 0;
+      for (JsonNode o : s.path("operators")) {
+        assertThat(o.has("rows")).as(o.toString()).isTrue();
+        assertThat(o.has("dbHits")).as(o.toString()).isTrue();
+        sum += o.path("dbHits").asLong();
+      }
+      assertThat(sum).isEqualTo(s.at("/totals/dbHits").asLong());
+      assertThat(s.at("/indexes/0/index").asString()).isEqualTo("RANGE INDEX p:Person(name)");
+      // The read returned Bob; neither the answer nor its text holds him.
+      assertThat(s.toString()).doesNotContain("Bob");
+      assertThat(r.content().getFirst().text()).doesNotContain("Bob").contains("returned 1 row, not shown");
+      assertThat(recording.modes).containsExactly(AccessMode.READ);
+      assertThat(recording.statements).containsExactly(
+          "EXPLAIN MATCH (p:Person {name: $name})-[:KNOWS]->(f) RETURN f.name AS friend",
+          "PROFILE MATCH (p:Person {name: $name})-[:KNOWS]->(f) RETURN f.name AS friend");
+      assertThat(recording.commits.get()).isZero();
+    }
+    JsonNode all = explain(CONNECTOR, plain(), Map.of("cypher", "MATCH (n) WHERE n.score > 0.1 RETURN n",
+        "profile", true), TestCtx.of()).structuredContent();
+    assertThat(all.path("scans").toString()).contains("AllNodesScan");
+    assertThat(all.at("/totals/dbHits").asLong()).isGreaterThanOrEqualTo(32);
+    assertThat(graph()).isEqualTo(before);
+  }
+
+  @Test
+  void aProfileOfAWriteIsRefusedByTheReaderByNeo4jsPlanAndByTheReadTransaction() throws Exception {
+    ConnectionConfig cfg = plain();
+    String write = "MATCH (p:Person {id: 1}) SET p.flagged = true RETURN p";
+    String before = graph();
+    // 1. The reader: classify refuses it before any I/O, and execute refuses it again.
+    assertThat(CONNECTOR.classify(call(Neo4jTools.EXPLAIN, Map.of("cypher", write, "profile", true)), cfg,
+        new PolicyView(Env.DEV, "dev.neo4j", JsonNodeFactory.instance.objectNode(), TestCtx.dev())).ruleId())
+        .isEqualTo("dev.neo4j.profile-writes");
+    assertThatThrownBy(() -> CONNECTOR.execute(call(Neo4jTools.EXPLAIN, Map.of("cypher", write, "profile", true)),
+        cfg, secrets(), TestCtx.of())).isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind())
+        .isEqualTo(ConnectorException.Kind.DENIED));
+    Neo4jSettings s = Neo4jSettings.of(cfg);
+    TestCtx ctx = TestCtx.of();
+    List<String> disguised = List.of(write, "FOREACH (x IN [1] | CREATE (:Disguised {x: x}))",
+        "MERGE (d:Disguised {x: 1}) RETURN d", "CALL () { CREATE (:Disguised) } RETURN 1 AS one");
+    try (DriverBolt bolt = new DriverBolt(); Bolt.Lease lease = bolt.fresh(s, Neo4jAuth.resolve(s, secrets(), ctx),
+        ctx)) {
+      // 2. Past the reader: Neo4j's EXPLAIN doesn't call it read only, so no PROFILE runs.
+      for (String w : disguised) {
+        try (Bolt.Tx tx = lease.client().begin(AccessMode.READ, "neo4j", Duration.ofSeconds(5), Map.of(), 1)) {
+          assertThatThrownBy(() -> Neo4jConnector.explain(tx, w, Map.of(), true, ctx, "neo4j", true)).as(w)
+              .isInstanceOfSatisfying(ConnectorException.class, e -> {
+                assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED);
+                assertThat(e.getMessage()).contains("not read only: profile doesn't run it");
+              });
+        }
+      }
+      // 3. Past the reader and the plan check: the READ transaction refuses the PROFILE's write itself.
+      for (String w : disguised) {
+        try (Bolt.Tx tx = lease.client().begin(AccessMode.READ, "neo4j", Duration.ofSeconds(5), Map.of(), 1)) {
+          assertThatThrownBy(() -> Neo4jConnector.explain(tx, w, Map.of(), true, ctx, "neo4j", false)).as(w)
+              .isInstanceOfSatisfying(RuntimeException.class, e -> {
+                ConnectorException c = Neo4jErrors.read(e, s, Duration.ofSeconds(5));
+                assertThat(c.kind()).isEqualTo(ConnectorException.Kind.DENIED);
+                assertThat(c.getMessage()).startsWith("Neo4j refused a write in a read transaction: Writing in read "
+                    + "access mode not allowed");
+              });
+        }
+      }
+    }
+    assertThat(graph()).isEqualTo(before);
+    assertThat(count("MATCH (d:Disguised) RETURN count(d)")).isZero();
+    // A profile is bounded by the call's timeout like any read.
+    ConnectionConfig slow = config("bolt://127.0.0.1:" + TestServices.port("GW_NEO4J_PORT"), Env.DEV,
+        JsonNodeFactory.instance.objectNode().set("advanced", JsonNodeFactory.instance.objectNode()
+            .put("transactionTimeoutMs", 1_000)));
+    long started = System.nanoTime();
+    assertThatThrownBy(() -> explain(CONNECTOR, slow, Map.of("cypher", "UNWIND range(1, 2000000000) AS x WITH x "
+        + "WHERE x % 7 = 3 RETURN count(x) AS n", "profile", true), TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.TIMEOUT);
+          assertThat(e.getMessage()).startsWith("The profiled read ran longer than 1 s");
+        });
+    assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(8));
+  }
+
+  @Test
+  void notificationsComeWithTheirCodeKindAndPlace() throws Exception {
+    JsonNode s = explain(CONNECTOR, plain(), Map.of("cypher", "MATCH (a:Person), (b:Item) WHERE a.nmae = 1 RETURN a, "
+        + "b"), TestCtx.of()).structuredContent();
+    Map<String, JsonNode> byCode = new LinkedHashMap<>();
+    s.path("notifications").forEach(n -> byCode.put(n.path("code").asString(), n));
+    assertThat(byCode).containsKeys("03N90", "01N52");
+    assertThat(byCode.get("03N90").path("category").asString()).isEqualTo("PERFORMANCE");
+    assertThat(byCode.get("03N90").path("severity").asString()).isEqualTo("INFORMATION");
+    assertThat(byCode.get("03N90").path("description").asString()).contains("cartesian product");
+    assertThat(byCode.get("03N90").at("/position/line").asInt()).isEqualTo(1);
+    assertThat(byCode.get("01N52").path("category").asString()).isEqualTo("UNRECOGNIZED");
+    assertThat(byCode.get("01N52").path("severity").asString()).isEqualTo("WARNING");
+    assertThat(byCode.get("01N52").path("description").asString()).contains("nmae");
+    assertThat(s.path("operatorCounts").has("CartesianProduct")).isTrue();
+    String missing = explain(CONNECTOR, plain(), Map.of("cypher", "MATCH (n:Persn) RETURN n"), TestCtx.of())
+        .structuredContent().path("notifications").toString();
+    assertThat(missing).contains("01N50", "Persn");
+    String deprecated = explain(CONNECTOR, plain(), Map.of("cypher", "MATCH (n:Person) RETURN id(n) AS i"),
+        TestCtx.of()).structuredContent().path("notifications").toString();
+    assertThat(deprecated).contains("\"category\":\"DEPRECATION\"");
+    // A plan needs no parameter values; Neo4j says which are missing.
+    ToolResult unbound = explain(CONNECTOR, plain(), Map.of("cypher", "MATCH (p:Person {name: $who}) RETURN p"),
+        TestCtx.of());
+    assertThat(unbound.structuredContent().path("notifications").toString()).contains("01N60", "who");
+    assertThat(unbound.content().getFirst().text()).contains("\n- 01N60 ");
   }
 
   // ── Limits and timeouts ─────────────────────────────────────────────────────────────────────────────────────
