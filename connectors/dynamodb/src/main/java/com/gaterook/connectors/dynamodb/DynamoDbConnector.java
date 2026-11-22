@@ -86,8 +86,10 @@ public final class DynamoDbConnector implements Connector {
         .description("Tables, Query, Scan, PartiQL and batch writes on Amazon DynamoDB. Changes wait for approval.")
         .configSchema(schemas.load("config"))
         .tools(DynamoTools.definitions(schemas))
-        .access(new ConnectorManifest.RequiredAccess(List.of("dynamodb.*.amazonaws.com", "sts.*.amazonaws.com"),
-            List.of(), List.of("~/.aws/config", "~/.aws/credentials")))
+        // The loopback names are the dev-only local endpoint's (DynamoSettings.LOOPBACK), as Firestore lists its
+        // emulator's.
+        .access(new ConnectorManifest.RequiredAccess(List.of("dynamodb.*.amazonaws.com", "sts.*.amazonaws.com",
+            "localhost", "127.0.0.1", "[::1]"), List.of(), List.of("~/.aws/config", "~/.aws/credentials")))
         .build();
   }
 
