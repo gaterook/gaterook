@@ -20,7 +20,7 @@ While you fill in the form, GateRook suggests the profiles of `~/.aws/config` an
 
 `redshift_job_history` lists the jobs this authenticated client submitted through the current connection revision, with their start times and opaque handles. GateRook keeps up to 2,048 submissions for this connector in memory for 24 hours. When the provider returns the same job identifier and location to two clients on the same connection revision, both lose access to that job. The identifier remains unavailable for 24 hours after its last ambiguous submission. Restarting GateRook or changing the connection clears access to earlier submissions. The history contains no SQL or results.
 
-`redshift_job_status` checks a handle against Redshift. `redshift_job_cancel` requests cancellation of a queued or running job, with Approval as the default. GateRook checks the owner, connection and provider job again when an approved cancellation runs. Check status afterwards to see the outcome.
+`redshift_job_status` checks a handle against Redshift. `redshift_job_cancel` requires a person to approve cancellation of each queued or running job. GateRook checks the owner, connection and provider job again when an approved cancellation runs. Check status afterwards to see the outcome.
 
 ## Bound reads and review exact changes
 

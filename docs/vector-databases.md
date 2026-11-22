@@ -4,7 +4,7 @@ GateRook's MCP Firewall lets AI apps read the collections of Pinecone, Qdrant, M
 
 ## Connect a store
 
-Each store is a built-in connector over its REST API; GateRook uses no vendor SDK. All five share the `vector_*` tools, so an agent learns them once and names the connection it means.
+Each store is a built-in connector over its REST API; GateRook uses no vendor SDK. The stores share the `vector_*` namespace. Each call identifies the connection to use.
 
 | Store | Type | Address | Credentials | Read-only credentials |
 | --- | --- | --- | --- | --- |
@@ -50,7 +50,7 @@ It never writes to find out.
 | `vector_create_collection` | An empty collection with a dimension and a metric | Approval | no |
 | `vector_delete_collection` | One collection with every record it holds | Approval | yes |
 
-The default modes are the same on dev, stage and prod endpoints; no tool defaults to Off or Bypass. All five stores publish the same eight tools.
+Dev, stage and prod endpoints use the default modes shown above. All five stores share eight tools. Chroma, Pinecone and Qdrant also provide metadata-only updates.
 
 A record comes back in one shape whatever the store calls it (point, entity, object, vector, embedding): `{"id", "score", "metadata", "document", "vector"}`. `score` is the store's own: Qdrant's and Pinecone's similarity, Milvus's distance by the index's metric, Weaviate's distance, or its BM25 or hybrid score. Vectors come back only with `includeVectors`.
 

@@ -72,7 +72,7 @@ Without Reader, name the indexes agents may use and GateRook looks documents up 
 | `search_get_relevance` | One Algolia synonym or text-matched query rule by objectID | Read only | no |
 | `search_update_relevance` | Set or delete one Algolia synonym or query rule on an existing index | Approval | yes |
 
-The default modes are the same on dev, stage and prod endpoints; no tool defaults to Off or Bypass. All four engines publish the same nine tools.
+Dev, stage and prod endpoints use the default modes shown above. All four engines share nine tools. Meilisearch also provides task status. Algolia provides task status, synonyms and query rules.
 
 A hit comes back as `{"id", "score", "document"}`. Facets come back as `{field: {value: count}}`. `total` is the engine's count of matches (`totalIsEstimate` for Meilisearch's estimate), and `nextOffset` is the offset of the next page. Highlights and ranking details are left out. An answer stays within the endpoint's response size; hits are dropped from its end and `truncated` says how many.
 

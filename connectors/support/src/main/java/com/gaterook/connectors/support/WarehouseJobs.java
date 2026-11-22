@@ -114,7 +114,7 @@ public final class WarehouseJobs {
     all.add(read(status, "Get my job's status", "Check the provider's status for one job from this client's history.",
         schemas, "status"));
     all.add(ToolDefinition.builder(cancel).title("Cancel my job")
-        .description("Request cancellation of one running job from this client's history. The default mode is Approval.")
+        .description("Ask a person to approve cancellation of one running job from this client's history.")
         .inputSchema(schemas.load("cancel.input")).annotations(ToolDefinition.Annotations.write(true))
         .nature(ToolDefinition.Nature.MUTATION).defaultMode(ToolDefinition.Mode.APPROVAL, ToolDefinition.Mode.APPROVAL)
         .resultShape(ToolDefinition.ResultShape.JSON).build());
