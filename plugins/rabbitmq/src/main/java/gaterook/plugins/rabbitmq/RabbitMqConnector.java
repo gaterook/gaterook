@@ -71,6 +71,13 @@ public final class RabbitMqConnector implements Connector {
       return Classification.deny(policy.rule("unknown-tool"), call.tool() + " isn't a tool of RabbitMQ "
           + manifest.version() + ".", null);
     }
+    if (Redrive.TOOL.equals(call.tool())) {
+      try {
+        return Classification.mutation(Redrive.plan(call, cfg, RabbitConfig.of(cfg), policy.limits()).summary());
+      } catch (ConnectorException e) {
+        return Classification.deny(policy.rule("redrive-route"), e.getMessage(), null);
+      }
+    }
     if (QueueOperations.TOOLS.contains(call.tool())) {
       try {
         QueueOperations.Request r = QueueOperations.plan(call, cfg, RabbitConfig.of(cfg), policy.limits());
@@ -95,6 +102,14 @@ public final class RabbitMqConnector implements Connector {
     }
     String target = cfg.name() + " · " + config.host() + " · vhost " + config.vhost();
     String vhost = config.vhostSegment();
+    if (Redrive.TOOL.equals(call.tool())) {
+      try {
+        return Redrive.plan(call, cfg, config, null).preview(target);
+      } catch (ConnectorException e) {
+        return ActionPreview.of(ActionPreview.Kind.TEXT, "text", e.getMessage(), target, call.tool())
+            .withWarnings(List.of(Redrive.WARNING));
+      }
+    }
     if (QueueOperations.TOOLS.contains(call.tool())) {
       try {
         QueueOperations.Request r = QueueOperations.plan(call, cfg, config, null);
@@ -199,15 +214,19 @@ public final class RabbitMqConnector implements Connector {
       throw ConnectorException.denied(call.tool() + " changes the broker: it runs only after a person "
           + "approved it.");
     }
-    if (QueueOperations.TOOLS.contains(call.tool()) && ctx.approvalId().filter(id -> !id.isBlank()).isEmpty()) {
+    if ((QueueOperations.TOOLS.contains(call.tool()) || Redrive.TOOL.equals(call.tool()))
+        && ctx.approvalId().filter(id -> !id.isBlank()).isEmpty()) {
       throw ConnectorException.denied("A person must approve this queue operation.");
     }
     RabbitClient rabbit = RabbitClient.of(cfg, secrets, ctx);
+    if (Redrive.TOOL.equals(call.tool())) {
+      Redrive plan = Redrive.plan(call, cfg, rabbit.config(), ctx.limits());
+      checkPayload(ctx, plan.payload());
+      return AmqpRedrive.run(plan, rabbit, secrets, ctx);
+    }
     if (QueueOperations.TOOLS.contains(call.tool())) {
       QueueOperations.Request r = QueueOperations.plan(call, cfg, rabbit.config(), ctx.limits());
-      if (ctx.approvedPayload().filter(r.payload()::equals).isEmpty()) {
-        throw ConnectorException.denied("This queue operation does not match the approved request.");
-      }
+      checkPayload(ctx, r.payload());
       return QueueOperations.execute(r, rabbit, ctx);
     }
     return switch (call.tool()) {
@@ -217,6 +236,13 @@ public final class RabbitMqConnector implements Connector {
       case "rabbitmq_publish" -> publish(rabbit, call);
       default -> throw ConnectorException.badInput(call.tool() + " isn't implemented here.");
     };
+  }
+
+  private static void checkPayload(ExecContext ctx, JsonNode expected) throws ConnectorException {
+    // For unsigned plugins GateRook executes the stored, revalidated call and strips the plugin's preview payload.
+    if (ctx.approvedPayload().isPresent() && !expected.equals(ctx.approvedPayload().get())) {
+      throw ConnectorException.denied("This queue operation does not match the approved request.");
+    }
   }
 
   // ── Reads ───────────────────────────────────────────────────────────────────────────────────────────────────
