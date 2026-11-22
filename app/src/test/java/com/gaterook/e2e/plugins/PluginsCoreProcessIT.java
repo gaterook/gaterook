@@ -54,8 +54,8 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code jira_add_comment} waits for approval; the update to 1.3.0 from the catalog loads side by side and rejects that
  * request — "Plugin updated to 1.3.0, ask again" — while the new {@code jira_request_sla} starts Off; Roll back returns
  * to 1.2.0; deleting a plugin a connection uses answers 409. On the way: the plugin's {@code connector_type} row points
- * at its plugin row, its type carries the signed badge, the catalog's template {@code pg-slow-queries} compiles on a
- * PostgreSQL connection as two reads, and a test-only catalog server reviews as {@code node <bin> stdio}.
+ * at its plugin row, its type carries the signed badge, a signed SQL template installs on PostgreSQL and a historical
+ * template requesting system query history is refused. A test-only catalog server reviews as {@code node <bin> stdio}.
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class PluginsCoreProcessIT {
@@ -307,17 +307,31 @@ class PluginsCoreProcessIT {
 
   @Test
   @Order(5)
-  void theCatalogsTemplateCompilesOnPostgresAsTwoReads() throws Exception {
+  void postgresInstallsAnOrdinaryTemplateAndRejectsTheHistoricalQueryMonitor() throws Exception {
     json(admin("POST", "/api/connections", """
         {"name":"dev-db","type":"postgres","env":"dev",
          "config":{"connection":{"host":"db.dev.example","port":5432,"database":"app"},"credentials":{"user":"gw_reader"}},
          "secrets":{"/credentials/password":{"source":"local","value":"cnry-pg-e2e-pass"}}}"""), 201);
-    JsonNode saved = json(admin("POST", "/api/templates",
-        "{\"catalogRef\":\"pg-slow-queries@1.0.0\",\"connection\":\"dev-db\",\"kind\":\"sql-query\"}"), 201);
+    JsonNode saved = json(admin("POST", "/api/templates", """
+        {"catalogRef":"fixture-pg-reads@1.0.0","connection":"dev-db","kind":"sql-query"}"""), 201);
     assertThat(saved.path("compile").path("ok").asBoolean()).as(saved.toString()).isTrue();
     assertThat(saved.path("compile").path("tools")).extracting(t -> t.path("name").asString() + ":"
-        + t.path("nature").asString()).containsExactly("pg_slow_queries:read", "pg_locks:read");
-    assertThat(saved.path("template").path("catalogRef").asString()).isEqualTo("pg-slow-queries@1.0.0");
+        + t.path("nature").asString()).containsExactly("fixture_first_value:read", "fixture_second_value:read");
+    assertThat(saved.path("template").path("catalogRef").asString()).isEqualTo("fixture-pg-reads@1.0.0");
+    JsonNode before = json(admin("GET", "/api/templates", null), 200);
+    assertThat(before).filteredOn(t -> "fixture-pg-reads@1.0.0".equals(t.path("catalogRef").asString()))
+        .extracting(t -> t.path("name").asString()).containsExactlyInAnyOrder("fixture_first_value", "fixture_second_value");
+
+    JsonNode rejected = json(admin("POST", "/api/templates", """
+        {"catalogRef":"pg-slow-queries@1.0.0","connection":"dev-db","kind":"sql-query"}"""), 200);
+    assertThat(rejected.path("template").isNull()).isTrue();
+    JsonNode compile = rejected.path("compile");
+    assertThat(compile.path("ok").asBoolean(true)).isFalse();
+    assertThat(compile.path("tools")).isEmpty();
+    assertThat(compile.path("errors")).extracting(JsonNode::asString).satisfiesExactly(
+        error -> assertThat(error).contains("pg_slow_queries", "System query history is restricted"),
+        error -> assertThat(error).contains("pg_locks", "System query history is restricted"));
+    assertThat(json(admin("GET", "/api/templates", null), 200)).isEqualTo(before);
   }
 
   @Test
@@ -419,13 +433,21 @@ class PluginsCoreProcessIT {
   }
 
   /**
-   * The source index with a test-only MCP entry, signed with the hashes of the JARs and lockfile served; the
+   * The source index with test catalog entries, signed with the hashes of the JARs and lockfile served; the
    * plugins named in {@code unsigned} are listed with {@code signed:false}.
    */
   private static byte[] index(long sequence, List<String> revoked, String... unsigned) throws IOException {
     ObjectNode index = (ObjectNode) CoreProcess.JSON.readTree(Files.readString(catalogDir().resolve("index.json")));
-    ((ArrayNode) index.get("entries")).add(CoreProcess.JSON.readTree(
-        Files.readAllBytes(npmFixture().resolve("catalog-entry.json"))));
+    ArrayNode entries = (ArrayNode) index.get("entries");
+    entries.add(CoreProcess.JSON.readTree(Files.readAllBytes(npmFixture().resolve("catalog-entry.json"))));
+    entries.add(CoreProcess.JSON.readTree("""
+        {"kind":"template","id":"fixture-pg-reads","version":"1.0.0","name":"PostgreSQL fixture reads",
+         "description":"Two constant SQL reads for the catalog installation test.","signed":true,"icon":"file-code",
+         "templateKind":"sql-query","connectionTypes":["postgres"],"tools":2,"definitions":[
+           {"name":"fixture_first_value","sql":"SELECT 1 AS value"},
+           {"name":"fixture_second_value","sql":"SELECT 2 AS value"}]}"""));
+    Path historical = catalogDir().getParent().resolve("core/src/test/resources/plugins/catalog/sign-index/index.json");
+    entries.add(entry(CoreProcess.JSON.readTree(Files.readAllBytes(historical)), "pg-slow-queries"));
     index.put("sequence", sequence);
     ArrayNode r = index.putArray("revoked");
     revoked.forEach(sha -> r.addObject().put("sha256", sha).put("reason", "leaked e2e build"));
