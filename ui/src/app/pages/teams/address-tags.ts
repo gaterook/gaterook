@@ -54,7 +54,8 @@ export function domainOf(address: string | null | undefined): string {
         <input #field class="gw-input" type="text" [id]="fieldId()" autocomplete="off" autocapitalize="none" spellcheck="false"
           enterkeyhint="enter" [attr.autofocus]="autofocus() ? '' : null" [placeholder]="addresses().length ? '' : placeholder()"
           [value]="draft()" [attr.aria-invalid]="invalid() ? 'true' : null" [attr.aria-describedby]="describedBy() || null"
-          (input)="typed(field)" (keydown)="keydown($event, field)" (paste)="paste($event, field)" (blur)="enterTyped(field)">
+          (input)="typed(field, $event)" (compositionend)="typed(field)" (keydown)="keydown($event, field)" (paste)="paste($event, field)"
+          (blur)="enterTyped(field)">
       </div>
     </div>
     <span class="gw-sr-only" role="status">{{ said() }}</span>
@@ -85,8 +86,15 @@ export class AddressTags {
     return this.flagged().some((a) => a.toLowerCase() === key);
   }
 
-  /** Enters what is typed before the last separator; what follows it stays in the field. */
-  protected typed(field: HTMLInputElement): void {
+  /**
+   * Enters what is typed before the last separator; what follows it stays in the field. While an input method composes
+   * text, a space may be part of it: the field waits until the composition ends.
+   */
+  protected typed(field: HTMLInputElement, event?: Event): void {
+    if ((event as InputEvent | undefined)?.isComposing) {
+      this.draft.set(field.value);
+      return;
+    }
     const pieces = field.value.split(SEPARATOR);
     const rest = pieces.pop() ?? '';
     if (pieces.length > 0) {

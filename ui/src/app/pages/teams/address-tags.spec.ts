@@ -92,6 +92,18 @@ describe('address tags', () => {
       .toEqual(['Remove dana@acme.example', 'Remove eve@acme.example', 'Remove frank@acme.example']);
   });
 
+  it('waits while an input method composes text, and enters it once the composition ends', async () => {
+    field().value = 'dana@acme.example ';
+    field().dispatchEvent(new InputEvent('input', { isComposing: true }));
+    await settle();
+    expect(host.list()).toEqual([]);
+    expect(host.draft()).toBe('dana@acme.example ');
+    field().dispatchEvent(new Event('compositionend'));
+    await settle();
+    expect(host.list()).toEqual(['dana@acme.example']);
+    expect(field().value).toBe('');
+  });
+
   it('Enter enters what is typed; only an empty field leaves Enter to the form', async () => {
     await type('dana@acme.example');
     expect(host.list()).toEqual([]);
