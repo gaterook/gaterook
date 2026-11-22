@@ -14,14 +14,16 @@ import okhttp3.HttpUrl;
 import tools.jackson.databind.JsonNode;
 
 /**
- * The settings of one Prometheus connection ({@code config.schema.json}). Everything an agent can't change lives here:
- * the server's URL, the tenant, the credentials' kind, a private CA and the limits of one call.
+ * The settings of one Prometheus or Alertmanager connection ({@code config.schema.json} of each type). Everything an
+ * agent can't change lives here: the server's URL, the tenant, the credentials' kind, a private CA and the limits of
+ * one call.
  *
- * @param base             the server's URL with any path before {@code /api/v1}, always ending in {@code /}
+ * @param base             the server's URL with any path before {@code /api/v1} ({@code /api/v2} for Alertmanager),
+ *                         always ending in {@code /}
  * @param tenant           the {@code X-Scope-OrgID} of Mimir, Cortex and multi-tenant Thanos, or {@code null}
  * @param username         the user of basic authentication, else {@code null}
  * @param caCertificate    the PEM of a private CA, or {@code null}
- * @param maxSeries        the most series one answer holds
+ * @param maxSeries        the most series one answer holds; for Alertmanager, the most alerts or silences
  * @param maxPoints        the most points a range query may ask for per series
  * @param maxResponseBytes the most of one server answer GateRook reads
  */
@@ -30,6 +32,29 @@ record PrometheusSettings(URI base, String tenant, Auth auth, String username, S
 
   /** How GateRook signs in to the server. */
   enum Auth { NONE, BASIC, BEARER }
+
+  /**
+   * The API behind a connection's URL: Prometheus' read API under {@code /api/v1}, or Alertmanager's API v2 under
+   * {@code /api/v2}. Both connector types share the URL rules, the credentials, the tenant and the private CA.
+   *
+   * @param path     the API's path under the URL, which GateRook adds itself
+   * @param example  the URL a message offers
+   * @param limitKey the setting under {@code advanced} for the most items of one answer
+   */
+  enum Api {
+    PROMETHEUS("api/v1", "https://prometheus.example.com", "maxSeries"),
+    ALERTMANAGER("api/v2", "https://alertmanager.example.com", "maxAlerts");
+
+    final String path;
+    final String example;
+    final String limitKey;
+
+    Api(String path, String example, String limitKey) {
+      this.path = path;
+      this.example = example;
+      this.limitKey = limitKey;
+    }
+  }
 
   /** The JSON pointer of the password or token. */
   static final String SECRET = "/auth/secret";
@@ -40,11 +65,18 @@ record PrometheusSettings(URI base, String tenant, Auth auth, String username, S
   static final Pattern TENANT = Pattern.compile("[A-Za-z0-9!._*'()|-]{1,150}");
 
   static PrometheusSettings of(ConnectionConfig cfg) throws ConnectorException {
+    return of(cfg, Api.PROMETHEUS);
+  }
+
+  static PrometheusSettings of(ConnectionConfig cfg, Api api) throws ConnectorException {
     JsonNode c = cfg.config();
-    URI base = base(text(c, "url"), SshTunnels.configured(cfg), SshTunnels.docker(cfg));
+    URI base = base(text(c, "url"), SshTunnels.configured(cfg), SshTunnels.docker(cfg), api);
     String tenant = text(c, "tenant");
     if (tenant != null && !TENANT.matcher(tenant).matches()) {
       throw ConnectorException.badInput("A tenant has letters, digits and !._*'()- only; several are joined by |.");
+    }
+    if (tenant != null && api == Api.ALERTMANAGER && tenant.indexOf('|') >= 0) {
+      throw ConnectorException.badInput("Alertmanager answers for one tenant at a time: give one tenant, without |.");
     }
     String mode = text(c.path("auth"), "mode");
     Auth auth = switch (mode == null ? "none" : mode) {
@@ -69,7 +101,7 @@ record PrometheusSettings(URI base, String tenant, Auth auth, String username, S
           + "-----END CERTIFICATE-----.");
     }
     JsonNode advanced = c.path("advanced");
-    int maxSeries = clamp(advanced.path("maxSeries").asInt(DEFAULT_MAX_SERIES), 1, 10_000);
+    int maxSeries = clamp(advanced.path(api.limitKey).asInt(DEFAULT_MAX_SERIES), 1, 10_000);
     int maxPoints = clamp(advanced.path("maxPoints").asInt(MAX_POINTS), 10, MAX_POINTS);
     int mb = clamp(advanced.path("maxResponseMb").asInt(DEFAULT_RESPONSE_MB), 1, 64);
     return new PrometheusSettings(base, tenant, auth, username, ca, maxSeries, maxPoints, (long) mb << 20);
@@ -89,15 +121,20 @@ record PrometheusSettings(URI base, String tenant, Auth auth, String username, S
     return base(url, tunneled, false);
   }
 
+  static URI base(String url, boolean tunneled, boolean docker) throws ConnectorException {
+    return base(url, tunneled, docker, Api.PROMETHEUS);
+  }
+
   /**
    * @param tunneled the connection goes through an SSH tunnel: "this computer" is then the SSH server's, whose own
    *                 loopback a credential reaches inside the tunnel without crossing a network (docs/ssh-tunnels.md)
    * @param docker   Docker mode: the host is a container's name in a Docker network on the SSH server's own computer,
    *                 which plain http reaches without crossing a network either
+   * @param api      the API behind the URL, whose path GateRook adds: a URL that already holds it is refused
    */
-  static URI base(String url, boolean tunneled, boolean docker) throws ConnectorException {
+  static URI base(String url, boolean tunneled, boolean docker, Api api) throws ConnectorException {
     if (url == null) {
-      throw ConnectorException.badInput("Enter the server's URL, such as https://prometheus.example.com.");
+      throw ConnectorException.badInput("Enter the server's URL, such as " + api.example + ".");
     }
     HttpUrl parsed;
     try {
@@ -127,8 +164,12 @@ record PrometheusSettings(URI base, String tenant, Auth auth, String username, S
     while (path.endsWith("/")) {
       path = path.substring(0, path.length() - 1);
     }
-    if (path.endsWith("/api/v1") || path.contains("/api/v1/")) {
-      throw ConnectorException.badInput("Leave /api/v1 out of the server URL: GateRook adds the API's paths itself.");
+    // Alertmanager's URL holds neither API: its v1 is gone, and a URL ending in it would only ever answer 404.
+    for (String own : api == Api.ALERTMANAGER ? new String[] {"/api/v1", "/api/v2"} : new String[] {"/api/v1"}) {
+      if (path.endsWith(own) || path.contains(own + "/")) {
+        throw ConnectorException.badInput("Leave /" + api.path + " out of the server URL: GateRook adds the API's "
+            + "paths itself.");
+      }
     }
     String origin = parsed.newBuilder().encodedPath("/").build().toString();
     return URI.create(origin.substring(0, origin.length() - 1) + path + "/");

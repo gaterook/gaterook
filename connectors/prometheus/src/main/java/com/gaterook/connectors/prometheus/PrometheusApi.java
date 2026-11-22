@@ -28,16 +28,20 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLHandshakeException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The HTTP side of the connector on {@code java.net.http}. Every request is a GET of a {@link Plan}'s fixed read path
- * under the connection's own URL, with every parameter encoded: no request body, no other method, no other host.
- * Redirects are never followed (a token must not travel to another host), TLS is verified with the system's CAs and
- * an optional private CA, each request runs against the call's deadline, and an answer is read up to the
+ * The HTTP side of the connector on {@code java.net.http}. Every Prometheus request is a GET of a {@link Plan}'s fixed
+ * read path under the connection's own URL, with every parameter encoded: no request body, no other method, no other
+ * host. Redirects are never followed (a token must not travel to another host), TLS is verified with the system's CAs
+ * and an optional private CA, each request runs against the call's deadline, and an answer is read up to the
  * connection's size limit. The password or token is resolved per request and goes to the call's taint.
+ *
+ * <p>The Alertmanager connector sends its requests through {@link #exchange} as well ({@link AlertmanagerApi}): its
+ * reads the same way, and the POST or DELETE of an approved change on a connection of its own, sent once.
  */
 final class PrometheusApi implements AutoCloseable {
 
@@ -94,20 +98,69 @@ final class PrometheusApi implements AutoCloseable {
 
   /** Sends {@code plan} and reads its answer whatever its status. */
   Answer fetch(Call call, Plan plan) throws ConnectorException {
-    ExecContext ctx = call.ctx();
-    Duration left = ctx.remaining().minus(MARGIN);
-    if (left.compareTo(Duration.ofMillis(200)) < 0) {
-      throw ConnectorException.timeout(what(plan) + " had no time left to run.");
-    }
+    Duration left = left(call, what(plan));
     String timeout = plan.evaluates ? Math.max(100, left.minus(TRANSFER).toMillis()) + "ms" : null;
     URI uri = uri(call.settings(), plan, timeout);
+    return exchange(call, Exchange.read(uri, what(plan), plan.evaluates ? " Narrow the selector, shorten the range "
+        + "or raise step." : ""), left);
+  }
+
+  /**
+   * One request: the GET of a read, or the POST or DELETE of a change a person approved.
+   *
+   * @param uri     its URI, built from fixed paths under the connection's URL
+   * @param json    the JSON body of a POST, else {@code null}
+   * @param what    what it is, for messages: {@code the query}, {@code the silences}
+   * @param slow    what to do when it doesn't answer in time, or {@code ""}
+   * @param unknown for a change, what the agent hears when the answer is lost after the request may have arrived (the
+   *                change may have been made), else {@code null}. A change goes on a connection of its own, so no
+   *                connection a server closed while it idled takes it, and nothing retries it
+   */
+  record Exchange(String method, URI uri, byte[] json, String what, String slow, String unknown) {
+
+    static Exchange read(URI uri, String what, String slow) {
+      return new Exchange("GET", uri, null, what, slow, null);
+    }
+
+    boolean change() {
+      return unknown != null;
+    }
+  }
+
+  /** What is left of the call for a request: refused below 200 ms. */
+  static Duration left(Call call, String what) throws ConnectorException {
+    Duration left = call.ctx().remaining().minus(MARGIN);
+    if (left.compareTo(Duration.ofMillis(200)) < 0) {
+      throw ConnectorException.timeout(what + " had no time left to run.");
+    }
+    return left;
+  }
+
+  /**
+   * Sends {@code x} and reads its answer whatever its status. A change's request that may have reached the server
+   * without its answer reaching GateRook (a timeout, a connection that broke after it was made) is
+   * {@code OUTCOME_UNKNOWN}; one that never left (no connection, a failed TLS handshake) is unavailable.
+   *
+   * @param left the time the request may take
+   */
+  Answer exchange(Call call, Exchange x, Duration left) throws ConnectorException {
+    ExecContext ctx = call.ctx();
+    URI uri = x.uri();
     // Where the request goes is judged before any credential is resolved for it; through an SSH tunnel the SSH
     // server resolves and reaches the host, so this computer's answer for it means nothing.
     if (call.tunnel() == null) {
       Addresses.of(ctx).check(uri);
     }
-    HttpRequest.Builder request = HttpRequest.newBuilder(uri).GET().header("Accept", "application/json")
+    HttpRequest.Builder request = HttpRequest.newBuilder(uri).header("Accept", "application/json")
         .timeout(left.compareTo(MAX_REQUEST) > 0 ? MAX_REQUEST : left);
+    if (x.json() != null) {
+      request.method(x.method(), HttpRequest.BodyPublishers.ofByteArray(x.json()))
+          .header("Content-Type", "application/json");
+    } else if (x.method().equals("GET")) {
+      request.GET();
+    } else {
+      request.method(x.method(), HttpRequest.BodyPublishers.noBody());
+    }
     if (call.settings().tenant() != null) {
       request.header("X-Scope-OrgID", call.settings().tenant());
     }
@@ -115,7 +168,8 @@ final class PrometheusApi implements AutoCloseable {
     if (authorization != null) {
       request.header("Authorization", authorization);
     }
-    HttpClient client = client(call.cfg(), call.settings(), proxy(call));
+    HttpClient client = x.change() ? build(call.settings(), proxy(call))
+        : client(call.cfg(), call.settings(), proxy(call));
     long started = System.nanoTime();
     try {
       HttpResponse<InputStream> r = client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
@@ -134,21 +188,40 @@ final class PrometheusApi implements AutoCloseable {
           (System.nanoTime() - started) / 1_000_000, r.headers().firstValue("WWW-Authenticate").orElse(""));
     } catch (HttpConnectTimeoutException e) {
       throw ConnectorException.unavailable("Can't connect to " + host(uri) + " (timed out). Check the URL and that "
-          + "this computer can reach the server.", e);
+          + "this computer can reach the server." + (x.change() ? " Nothing was sent." : ""), e);
     } catch (HttpTimeoutException e) {
-      throw ConnectorException.timeout(what(plan) + " didn't answer in time." + (plan.evaluates ? " Narrow the "
-          + "selector, shorten the range or raise step." : ""));
+      if (x.change()) {
+        throw ConnectorException.outcomeUnknown(x.unknown(), e);
+      }
+      throw ConnectorException.timeout(x.what() + " didn't answer in time." + x.slow());
     } catch (ConnectException e) {
       throw ConnectorException.unavailable("Can't connect to " + host(uri) + ": " + reason(e) + ". Check the URL and "
-          + "that the server is running.", e);
+          + "that the server is running." + (x.change() ? " Nothing was sent." : ""), e);
+    } catch (SSLHandshakeException e) {
+      // The handshake comes before any byte of the request: a change never left.
+      throw ConnectorException.unavailable("The TLS handshake with " + host(uri) + " failed: " + reason(e) + ". If a "
+          + "private CA signed the server's certificate, paste that CA in the connection.", e);
     } catch (SSLException e) {
+      if (x.change()) {
+        throw ConnectorException.outcomeUnknown(x.unknown(), e);
+      }
       throw ConnectorException.unavailable("The TLS handshake with " + host(uri) + " failed: " + reason(e) + ". If a "
           + "private CA signed the server's certificate, paste that CA in the connection.", e);
     } catch (IOException e) {
-      throw ConnectorException.unavailable(what(plan) + " failed: " + reason(e) + ".", e);
+      if (x.change()) {
+        throw ConnectorException.outcomeUnknown(x.unknown(), e);
+      }
+      throw ConnectorException.unavailable(x.what() + " failed: " + reason(e) + ".", e);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      throw ConnectorException.timeout(what(plan) + " was cancelled.");
+      if (x.change()) {
+        throw ConnectorException.outcomeUnknown(x.unknown(), e);
+      }
+      throw ConnectorException.timeout(x.what() + " was cancelled.");
+    } finally {
+      if (x.change()) {
+        client.shutdownNow();
+      }
     }
   }
 
@@ -203,22 +276,27 @@ final class PrometheusApi implements AutoCloseable {
     if (current != null && current.version() == cfg.version() && current.fingerprint().equals(fingerprint)) {
       return current.client();
     }
-    HttpClient.Builder b = HttpClient.newBuilder()
-        .version(HttpClient.Version.HTTP_1_1)
-        .followRedirects(HttpClient.Redirect.NEVER)
-        .proxy(HttpClient.Builder.NO_PROXY)
-        .connectTimeout(Duration.ofSeconds(5));
-    if (ca != null) {
-      b.sslContext(sslContext(ca));
-    }
-    // Through an SSH tunnel's HTTP proxy, which reaches only the server's host and port; TLS stays this client's.
-    HttpClient client = proxy == null ? b.build() : proxy.client(b);
+    HttpClient client = build(s, proxy);
     Versioned replaced = clients.put(cfg.id(), new Versioned(cfg.version(), fingerprint, client));
     if (replaced != null && replaced.client() != client) {
       // Calls in flight on the old version finish; nothing new starts on it.
       replaced.client().shutdown();
     }
     return client;
+  }
+
+  /** A client of the connection that nothing else shares: HTTP/1.1, no proxy, no redirects, its CAs. */
+  private static HttpClient build(PrometheusSettings s, SshTunnels.HttpProxy proxy) throws ConnectorException {
+    HttpClient.Builder b = HttpClient.newBuilder()
+        .version(HttpClient.Version.HTTP_1_1)
+        .followRedirects(HttpClient.Redirect.NEVER)
+        .proxy(HttpClient.Builder.NO_PROXY)
+        .connectTimeout(Duration.ofSeconds(5));
+    if (s.caCertificate() != null) {
+      b.sslContext(sslContext(s.caCertificate()));
+    }
+    // Through an SSH tunnel's HTTP proxy, which reaches only the server's host and port; TLS stays this client's.
+    return proxy == null ? b.build() : proxy.client(b);
   }
 
   /** The HTTP proxy of the call's SSH tunnel to the server's host and port, or {@code null} without one. */

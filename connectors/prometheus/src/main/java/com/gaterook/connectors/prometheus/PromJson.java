@@ -100,17 +100,55 @@ final class PromJson {
    * @throws ConnectorException {@code RESOURCE_ERROR} when the answer isn't Prometheus' JSON
    */
   static Tree read(byte[] body, boolean cut, Bounds bounds) throws ConnectorException {
+    return read(body, cut, bounds, "Prometheus'");
+  }
+
+  /**
+   * Reads an answer that is one JSON object, such as Alertmanager's status.
+   *
+   * @param whose the server's JSON for messages: {@code Prometheus'}, {@code Alertmanager's}
+   */
+  static Tree read(byte[] body, boolean cut, Bounds bounds, String whose) throws ConnectorException {
     Map<JsonNode, Long> totals = new IdentityHashMap<>();
     ObjectNode root = F.objectNode();
     Walk walk = new Walk();
     try (JsonParser p = JSON.createParser(body)) {
       if (p.nextToken() != JsonToken.START_OBJECT) {
-        throw notJson(body);
+        throw notJson(body, whose);
       }
-      fill(p, root, bounds, totals, walk);
+      Deque<Frame> stack = new ArrayDeque<>();
+      stack.push(new Frame(root, 0, Integer.MAX_VALUE));
+      fill(p, stack, root, bounds, totals, walk);
     } catch (JacksonException e) {
       if (!cut) {
-        throw notJson(body);
+        throw notJson(body, whose);
+      }
+    }
+    return new Tree(root, cut && !walk.dataClosed, walk.dropped, totals);
+  }
+
+  /**
+   * Reads an answer that is one JSON list, such as Alertmanager's alerts, groups, silences and receivers: the tree's
+   * {@code data} holds its items, at depth 1 of the bounds, and a body cut before the list ends is said to be cut.
+   */
+  static Tree readList(byte[] body, boolean cut, Bounds bounds, String whose) throws ConnectorException {
+    Map<JsonNode, Long> totals = new IdentityHashMap<>();
+    ObjectNode root = F.objectNode();
+    Walk walk = new Walk();
+    try (JsonParser p = JSON.createParser(body)) {
+      if (p.nextToken() != JsonToken.START_ARRAY) {
+        throw notJson(body, whose);
+      }
+      Deque<Frame> stack = new ArrayDeque<>();
+      Frame top = new Frame(root, 0, Integer.MAX_VALUE);
+      top.items = 1;
+      stack.push(top);
+      ArrayNode data = root.putArray("data");
+      stack.push(new Frame(data, 1, bounds.listDepth() == 1 ? bounds.listItems() : INNER_ITEMS));
+      fill(p, stack, root, bounds, totals, walk);
+    } catch (JacksonException e) {
+      if (!cut) {
+        throw notJson(body, whose);
       }
     }
     return new Tree(root, cut && !walk.dataClosed, walk.dropped, totals);
@@ -122,9 +160,9 @@ final class PromJson {
     boolean dataClosed;
   }
 
-  private static ConnectorException notJson(byte[] body) {
+  private static ConnectorException notJson(byte[] body, String whose) {
     String start = new String(body, 0, Math.min(body.length, 200), java.nio.charset.StandardCharsets.UTF_8);
-    return ConnectorException.resourceError("The server answered with something that isn't Prometheus' JSON"
+    return ConnectorException.resourceError("The server answered with something that isn't " + whose + " JSON"
         + (start.stripLeading().startsWith("<") ? " (an HTML page: a proxy or a sign-in page?)" : "")
         + ". Check the server URL.", null);
   }
@@ -145,10 +183,9 @@ final class PromJson {
     }
   }
 
-  /** Fills {@code root} from the parser at its first token. */
-  private static void fill(JsonParser p, ObjectNode root, Bounds bounds, Map<JsonNode, Long> totals, Walk walk) {
-    Deque<Frame> stack = new ArrayDeque<>();
-    stack.push(new Frame(root, 0, Integer.MAX_VALUE));
+  /** Fills {@code root} from the parser, inside the containers of {@code stack} that are open already. */
+  private static void fill(JsonParser p, Deque<Frame> stack, ObjectNode root, Bounds bounds,
+      Map<JsonNode, Long> totals, Walk walk) {
     long nodes = 0;
     JsonToken t;
     while (!stack.isEmpty() && (t = p.nextToken()) != null) {
