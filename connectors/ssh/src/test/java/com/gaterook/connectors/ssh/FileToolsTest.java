@@ -381,6 +381,19 @@ class FileToolsTest {
   }
 
   @Test
+  void onlyHiddenCharactersWarnNotTheLinesOfAText() throws Exception {
+    Path f = Files.writeString(dir.resolve("lines.conf"), "port=1\n");
+    String hidden = "The new content has invisible or direction-changing characters.";
+
+    assertThat(FileTools.prepare(call(FileTools.WRITE, write(f, "port=2\r\n\tmode=dev\n", "replace")), cfg, settings,
+        TestCtx.read(), host).preview().warnings()).doesNotContain(hidden);
+    assertThat(FileTools.prepare(call(FileTools.WRITE, write(f, "admin=‮eurt\n", "replace")), cfg, settings,
+        TestCtx.read(), host).preview().warnings()).as("a direction override").contains(hidden);
+    assertThat(FileTools.prepare(call(FileTools.WRITE, write(f, "to​ken=1\n", "replace")), cfg, settings,
+        TestCtx.read(), host).preview().warnings()).as("a zero-width space").contains(hidden);
+  }
+
+  @Test
   void identicalContentStillGoesToThePersonSoTheAgentLearnsNothing() throws Exception {
     Path f = Files.writeString(dir.resolve("same.conf"), "same\n");
 

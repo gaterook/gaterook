@@ -361,7 +361,8 @@ final class FileTools {
             : "renamed over the file, only while its SHA-256 is unchanged")));
     impact.add(new ActionPreview.Field("Retried", "No: a write whose answer is lost is reported as unknown"));
     impact.add(new ActionPreview.Field("Changes", "+" + diff.added() + " −" + diff.removed() + " lines"));
-    if (args.content().codePoints().anyMatch(RemotePaths::invisible)) {
+    // Tab, newline and carriage return are the text's own controls (the only ones a write accepts), not hidden ones.
+    if (args.content().codePoints().anyMatch(c -> c != '\t' && c != '\n' && c != '\r' && RemotePaths.invisible(c))) {
       warnings.add("The new content has invisible or direction-changing characters.");
     }
     if (diff.added() + diff.removed() > 2000) {
