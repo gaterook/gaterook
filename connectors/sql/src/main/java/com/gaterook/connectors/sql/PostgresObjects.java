@@ -203,8 +203,10 @@ final class PostgresObjects {
         while (rs.next() && out.size() < SqlObjects.MAX_DESCRIBED) {
           Kind kind = relkind(rs.getString(4));
           ObjectNode parameters = JsonNodeFactory.instance.objectNode();
-          if (kind == Kind.MATERIALIZED_VIEW) {
-            parameters.put("populated", rs.getBoolean(5));
+          boolean populated = rs.getBoolean(5);
+          if (kind == Kind.MATERIALIZED_VIEW && !rs.wasNull()) {
+            // CockroachDB leaves relispopulated NULL.
+            parameters.put("populated", populated);
           }
           if (kind == Kind.SEQUENCE) {
             sequences.add(out.size());

@@ -98,7 +98,8 @@ class SqlPlansTest {
         "├── • scan", "│     actual row count: 2", "│     estimated row count: 2 (100% of the table; stats "
             + "collected 2 minutes ago)", "│     table: orders@orders_pkey", "│     spans: FULL SCAN", "│",
         "└── • scan", "      estimated row count: 1", "      table: items@items_order_idx",
-        "      spans: [/1 - /1]");
+        "      spans: [/1 - /1]", "", "index recommendations: 1", "1. type: index creation",
+        "   SQL command: CREATE INDEX ON app.public.orders (customer) STORING (amount);");
 
     Plan p = SqlPlans.cockroach("EXPLAIN ANALYZE", lines, false, true);
 
@@ -114,6 +115,8 @@ class SqlPlansTest {
     assertThat(p.estimatedRows()).isEqualTo(2);
     assertThat(p.actualTimeMs()).isEqualTo(2);
     assertThat(p.planningTimeMs()).isEqualTo(1);
+    assertThat(p.notes()).containsExactly("CockroachDB recommends: CREATE INDEX ON app.public.orders (customer) "
+        + "STORING (amount);");
     assertThat(SqlPlans.duration("1m2.5s")).isEqualTo(62_500);
     assertThat(SqlPlans.duration("120µs")).isEqualTo(0.12);
   }

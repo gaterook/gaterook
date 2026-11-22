@@ -169,8 +169,11 @@ final class SqlPlans {
       return this;
     }
 
+    /** A note for the agent: at most twenty, each of at most a thousand characters. */
     Builder note(String note) {
-      notes.add(note);
+      if (notes.size() < 20) {
+        notes.add(SqlBounds.cutAt(note, 1_000));
+      }
       return this;
     }
 
@@ -236,7 +239,20 @@ final class SqlPlans {
   static Plan cockroach(String command, List<String> lines, boolean cut, boolean analyze) {
     Builder b = new Builder(command, "text").raw(lines, cut);
     MutableOp current = null;
+    boolean recommendations = false;
     for (String line : lines) {
+      if (line.startsWith("index recommendations:")) {
+        recommendations = true;
+        continue;
+      }
+      if (recommendations) {
+        // "1. type: index creation", then "   SQL command: CREATE INDEX ON …;": the database's own advice.
+        String l = line.strip();
+        if (l.startsWith("SQL command: ")) {
+          b.note("CockroachDB recommends: " + l.substring(13));
+        }
+        continue;
+      }
       int bullet = line.indexOf('•');
       if (bullet >= 0) {
         if (current != null) {
