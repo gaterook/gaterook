@@ -92,7 +92,7 @@ class PluginsCoreProcessIT {
     catalog.start(InetAddress.getByName("127.0.0.1"), 0);
     key = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
     FILES.put("/catalog/gw-jira-service-desk-1.3.0.jar", Files.readAllBytes(jiraJar("1.3.0")));
-    FILES.put("/catalog/gw-rabbitmq-0.4.0.jar", Files.readAllBytes(plugin("rabbitmq", "gw-rabbitmq-0.4.0.jar")));
+    FILES.put("/catalog/gw-rabbitmq-0.5.0.jar", Files.readAllBytes(plugin("rabbitmq", "gw-rabbitmq-0.5.0.jar")));
     FILES.put("/catalog/fixture-mcp.package-lock.json", Files.readAllBytes(npmFixture().resolve("package-lock.json")));
     byte[] index = index(1, List.of());
     FILES.put("/catalog/index.json", index);
@@ -394,6 +394,47 @@ class PluginsCoreProcessIT {
     assertThat(back.path("version").asString()).isEqualTo("1.3.0");
     assertThat(back.path("enabled").asBoolean()).isTrue();
     assertThat(back.path("signed").asBoolean()).isTrue();
+  }
+
+  @Test
+  @Order(9)
+  void redriveShowsTheDuplicateWarningInTheCoreOwnedApprovalBeforeAnyBrokerAccess() throws Exception {
+    String jar = "gw-rabbitmq-0.5.0.jar";
+    JsonNode check = json(multipart("/api/plugins/check", jar, Files.readAllBytes(plugin("rabbitmq", jar))), 200);
+    json(admin("POST", "/api/plugins/install", "{\"stagingId\":\"" + check.path("stagingId").asString()
+        + "\",\"acknowledgeUnsigned\":true}"), 200);
+    json(admin("POST", "/api/connections", """
+        {"name":"test-broker","type":"rabbitmq","env":"dev",
+         "config":{"host":"broker.example.invalid","user":"test-user",
+           "options":{"redrive":{"source":"orders.dlq","destination":"orders"}}},
+         "secrets":{"/password":{"source":"local","value":"test-password"}}}"""), 201);
+    json(admin("POST", "/api/endpoints", "{\"slug\":\"rabbit\",\"startFrom\":\"empty\"}"), 201);
+    json(admin("POST", "/api/endpoints/rabbit/connections/test-broker", "{}"), 200);
+    JsonNode settings = json(admin("GET", "/api/endpoints/rabbit/settings", null), 200);
+    json(admin("PUT", "/api/endpoints/rabbit/settings", "{\"approvalWait\":{\"firstWaitSeconds\":0},\"version\":"
+        + settings.path("version").asLong() + "}"), 200);
+    String bearer = json(admin("POST", "/api/endpoints/rabbit/tokens", "{\"name\":\"e2e\",\"ttlDays\":1}"), 201)
+        .path("token").asString();
+    mcp("rabbit", bearer, """
+        {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},
+         "clientInfo":{"name":"rabbit-test","version":"1"}}}""");
+    String request = """
+        {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"rabbitmq_redrive","arguments":{
+          "connection":"test-broker","source":"orders.dlq","destination":"orders","count":1,
+          "delivery":"at-least-once (duplicates possible)"}}}""";
+    JsonNode call = mcp("rabbit", bearer, request);
+    String handle = call.at("/result/structuredContent/handle").asString();
+    assertThat(handle).as(call.toString()).startsWith("ap_");
+    JsonNode review = json(admin("GET", "/api/approvals/" + handle, null), 200);
+    assertThat(review.path("status").asString()).isEqualTo("pending");
+    JsonNode exact = CoreProcess.JSON.readTree(review.at("/action/text").asString());
+    assertThat(exact.path("source").asString()).isEqualTo("orders.dlq");
+    assertThat(exact.path("destination").asString()).isEqualTo("orders");
+    assertThat(exact.path("count").asInt()).isEqualTo(1);
+    assertThat(exact.path("delivery").asString()).isEqualTo("at-least-once (duplicates possible)");
+    assertThat(review.toString()).doesNotContain("test-password");
+    json(admin("POST", "/api/approvals/" + handle + "/decision", "{\"decision\":\"deny\",\"digest\":\""
+        + review.path("digest").asString() + "\"}"), 200);
   }
 
   private static JsonNode mcp(String slug, String bearer, String message) throws Exception {
