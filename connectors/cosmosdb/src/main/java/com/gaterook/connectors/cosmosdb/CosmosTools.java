@@ -23,6 +23,10 @@ final class CosmosTools {
   static final String EXECUTE = "cosmosdb_execute";
   static final String BATCH = "cosmosdb_batch";
 
+  static final String CREATE = "cosmosdb_create_container";
+  static final String DELETE = "cosmosdb_delete_container";
+  static final String FEED = "cosmosdb_change_feed";
+
   private CosmosTools() {}
 
   static List<ToolDefinition> definitions(SchemaResources schemas) {
@@ -62,7 +66,17 @@ final class CosmosTools {
             .nature(Nature.MUTATION)
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
             .resultShape(ResultShape.JSON)
-            .build());
+            .build(),
+        write(schemas, CREATE, "Create a Cosmos DB container", "Create one container with the approved partition key path."),
+        write(schemas, DELETE, "Delete a Cosmos DB container", "Delete the approved version of a container and its items."),
+        read(schemas, FEED, "Read the Cosmos DB change feed", "List physical partition ranges, then read one range's "
+            + "incremental feed of created and updated items. Continue using nextCursor."));
+  }
+
+  private static ToolDefinition write(SchemaResources schemas, String name, String title, String description) {
+    return ToolDefinition.builder(name).title(title).description(description).inputSchema(schemas.load(name + ".input"))
+        .annotations(Annotations.write(true)).nature(Nature.MUTATION).defaultMode(Mode.APPROVAL, Mode.APPROVAL)
+        .resultShape(ResultShape.JSON).build();
   }
 
   private static ToolDefinition read(SchemaResources schemas, String name, String title, String description) {

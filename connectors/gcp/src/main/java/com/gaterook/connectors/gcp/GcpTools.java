@@ -101,7 +101,16 @@ final class GcpTools {
             .nature(Nature.MUTATION)
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
             .resultShape(ResultShape.JSON)
-            .build());
+            .build(),
+        ToolDefinition.builder(StorageChange.TOOL).title("Change a Cloud Storage text object")
+            .description("Put bounded UTF-8 text or delete one object after approval. Replacements and deletions require "
+                + "the expected generation. New objects use generation zero.")
+            .inputSchema(schemas.load(StorageChange.TOOL + ".input")).annotations(Annotations.write(true))
+            .nature(Nature.MUTATION).defaultMode(Mode.APPROVAL, Mode.APPROVAL).resultShape(ResultShape.JSON).build(),
+        ToolDefinition.builder(WorkloadInvocation.TOOL).title("Invoke a Google HTTP workload")
+            .description("Approve one text POST to the verified endpoint of a named Cloud Run service or HTTP function.")
+            .inputSchema(schemas.load(WorkloadInvocation.TOOL + ".input")).annotations(Annotations.write(true))
+            .nature(Nature.MUTATION).defaultMode(Mode.APPROVAL, Mode.APPROVAL).resultShape(ResultShape.JSON).build());
   }
 
   /** Whether a tool is one of the generic API tools. */
@@ -148,7 +157,7 @@ final class GcpTools {
         enumOf(input, "scope", scopes);
         suffix = " Scopes: " + String.join("; ", scopeLines) + ". Live reads: "
             + String.join(", ", LiveRoutes.services()) + ".";
-      } else if (api(t.name()) || t.name().equals(StorageRead.TOOL)) {
+      } else if (api(t.name()) || t.name().equals(StorageRead.TOOL) || t.name().equals(StorageChange.TOOL)) {
         suffix = " Scopes: " + String.join("; ", scopeLines) + ".";
       } else {
         enumOf(input, "project", projects);

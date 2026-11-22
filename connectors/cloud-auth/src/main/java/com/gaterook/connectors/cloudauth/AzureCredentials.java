@@ -191,6 +191,7 @@ public final class AzureCredentials implements AutoCloseable {
       case KEY_VAULT -> "azure.keyvault";
       case SERVICE_BUS -> "azure.servicebus";
       case SEARCH -> "azure.search";
+      case APP_CONFIG -> "azure.appconfig";
     };
   }
 

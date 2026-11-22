@@ -103,6 +103,10 @@ public final class RtdbConnector implements Connector {
     }
     try {
       return switch (call.tool()) {
+        case RtdbTools.RULES -> {
+          requireRulesScope(s);
+          yield Classification.read();
+        }
         case RtdbTools.GET -> {
           RtdbRead.of(call.arguments(), s, Integer.MAX_VALUE);
           yield Classification.read();
@@ -242,6 +246,10 @@ public final class RtdbConnector implements Connector {
     try {
       return switch (call.tool()) {
         case RtdbTools.GET -> get(c, s, arguments(call, ctx));
+        case RtdbTools.RULES -> {
+          requireRulesScope(s);
+          yield ToolResult.json(api.rules(c, s), "Deployed rules of " + s.place() + ".");
+        }
         case RtdbTools.WRITE -> write(c, s, ctx);
         default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
       };
@@ -277,6 +285,12 @@ public final class RtdbConnector implements Connector {
       return GoogleIdentity.personal(http.credentials(c));
     } catch (ConnectorException e) {
       return false;
+    }
+  }
+
+  private static void requireRulesScope(RtdbSettings s) throws Refusal {
+    if (s.restricted()) {
+      throw new Refusal(Refusal.NOT_ALLOWED_PATH, "Reading database-wide rules needs access to every top-level path.", null);
     }
   }
 

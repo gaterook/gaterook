@@ -88,6 +88,18 @@ class RtdbConnectorTest {
   // ── Tools, settings and routes ──────────────────────────────────────────────────────────────────────────────
 
   @Test
+  void rulesReadRequiresWholeDatabaseScopeAndUsesOnlyTheRulesEndpoint() throws Exception {
+    google.on("/.settings/rules.json", r -> FakeGoogle.json(200, "{\"rules\":{\".read\":false}}"));
+    ToolCall read = call(RtdbTools.RULES, "{}");
+    assertThatThrownBy(() -> rtdb.execute(read, config(Env.DEV, "users"), secrets, TestCtx.of()))
+        .hasMessageContaining("every top-level path");
+    assertThat(google.api()).isEmpty();
+    assertThat(rtdb.execute(read, config(Env.DEV), secrets, TestCtx.of()).structuredContent().at("/rules/.read").asBoolean(true))
+        .isFalse();
+    assertThat(google.to("/.settings/rules.json").getFirst().getMethod()).isEqualTo("GET");
+  }
+
+  @Test
   void publishesAReadAndAWriteThatWaitsForApproval() {
     var m = rtdb.manifest();
     assertThat(m.id()).isEqualTo("firebase-rtdb");
@@ -97,7 +109,7 @@ class RtdbConnectorTest {
     assertThat(m.description()).endsWith(".");
     assertThat(m.configSchema().at("/x-card/description").asString())
         .isEqualTo("Paths, shallow reads and queries. Changes wait for approval.");
-    assertThat(m.tools()).extracting(ToolDefinition::name).containsExactly("rtdb_get", "rtdb_write");
+    assertThat(m.tools()).extracting(ToolDefinition::name).containsExactly("rtdb_get", "rtdb_read_rules", "rtdb_write");
     for (ToolDefinition t : m.tools()) {
       assertThat(t.inputSchema().path("additionalProperties").asBoolean(true)).as(t.name()).isFalse();
       assertThat(t.inputSchema().at("/properties/connection")).as(t.name())

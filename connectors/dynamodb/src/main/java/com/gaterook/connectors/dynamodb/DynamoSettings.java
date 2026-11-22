@@ -144,6 +144,17 @@ record DynamoSettings(String region, AwsSpec credentials, boolean generatedPolic
     return "arn:" + partition() + ":dynamodb:" + region + ":*:table/" + name;
   }
 
+  boolean streamOf(String arn, String table) {
+    String prefix = "arn:" + partition() + ":dynamodb:" + region + ":";
+    return arn.startsWith(prefix) && arn.substring(prefix.length()).matches("[0-9]{12}:table/"
+        + Pattern.quote(table) + "/stream/[A-Za-z0-9:.+-]{1,128}");
+  }
+
+  String streamPolicy(String operation, String arn) {
+    return generatedPolicy
+        ? AwsSessionPolicy.builder().allow(List.of("dynamodb:" + operation), List.of(arn)).toJson() : null;
+  }
+
   private List<String> tableArns(List<String> names) {
     List<String> out = new ArrayList<>();
     for (String name : names) {
@@ -192,10 +203,14 @@ record DynamoSettings(String region, AwsSpec credentials, boolean generatedPolic
    * operation authorizes (AWS's service authorization reference), on that table only; {@code null} without one.
    */
   String batchWritePolicy(String table) {
+    return actionPolicy("BatchWriteItem", table);
+  }
+
+  String actionPolicy(String operation, String table) {
     if (!generatedPolicy) {
       return null;
     }
-    return AwsSessionPolicy.builder().allow(List.of("dynamodb:BatchWriteItem"), List.of(tableArn(table))).toJson();
+    return AwsSessionPolicy.builder().allow(List.of("dynamodb:" + operation), List.of(tableArn(table))).toJson();
   }
 
   /**

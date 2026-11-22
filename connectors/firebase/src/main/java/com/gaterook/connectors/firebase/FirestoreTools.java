@@ -23,6 +23,12 @@ final class FirestoreTools {
   static final String WRITE = "firestore_write";
   static final String BATCH_WRITE = "firestore_batch_write";
 
+  static final String LIST_INDEXES = "firestore_list_indexes";
+  static final String CREATE_INDEX = "firestore_create_index";
+  static final String DELETE_INDEX = "firestore_delete_index";
+  static final String RULES_READ = "firestore_read_rules";
+  static final String RULES_CHECK = "firestore_check_rules";
+
   private FirestoreTools() {}
 
   static List<ToolDefinition> definitions(SchemaResources schemas) {
@@ -60,7 +66,18 @@ final class FirestoreTools {
             .nature(Nature.MUTATION)
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
             .resultShape(ResultShape.JSON)
-            .build());
+            .build(),
+        read(schemas, LIST_INDEXES, "List composite indexes", "Read composite indexes of one permitted collection group.", null),
+        change(schemas, CREATE_INDEX, "Create a composite index", "Start building a composite index with approved fields and query scope."),
+        change(schemas, DELETE_INDEX, "Delete a composite index", "Delete the approved index ID of one permitted collection group."),
+        read(schemas, RULES_READ, "Read deployed Firestore rules", "Get the rule source deployed for this database.", null),
+        read(schemas, RULES_CHECK, "Check Firestore rules syntax", "Compile proposed rules source. No test cases run or documents are read.", null));
+  }
+
+  private static ToolDefinition change(SchemaResources schemas, String name, String title, String description) {
+    return ToolDefinition.builder(name).title(title).description(description).inputSchema(schemas.load(name + ".input"))
+        .annotations(Annotations.write(true)).nature(Nature.MUTATION).defaultMode(Mode.APPROVAL, Mode.APPROVAL)
+        .resultShape(ResultShape.JSON).build();
   }
 
   /** @param output the tool's outputSchema, or {@code null} */

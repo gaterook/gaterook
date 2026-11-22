@@ -88,7 +88,7 @@ public final class DynamoDbConnector implements Connector {
         .tools(DynamoTools.definitions(schemas))
         // The loopback names are the dev-only local endpoint's (DynamoSettings.LOOPBACK), as Firestore lists its
         // emulator's.
-        .access(new ConnectorManifest.RequiredAccess(List.of("dynamodb.*.amazonaws.com", "sts.*.amazonaws.com",
+        .access(new ConnectorManifest.RequiredAccess(List.of("dynamodb.*.amazonaws.com", "streams.dynamodb.*.amazonaws.com", "sts.*.amazonaws.com",
             "localhost", "127.0.0.1", "[::1]"), List.of(), List.of("~/.aws/config", "~/.aws/credentials")))
         .build();
   }
@@ -109,10 +109,19 @@ public final class DynamoDbConnector implements Connector {
       return Classification.deny(policy.rule("bad-config"), e.getMessage(), "Complete the connection's settings.");
     }
     String tool = call.tool();
+    if (TableChange.handles(tool)) {
+      try {
+        TableChange change = TableChange.parse(tool, call.arguments(), cfg, s);
+        return Classification.mutation(change.impact(), F.objectNode().put("table", change.table()));
+      } catch (ConnectorException e) {
+        return Classification.deny(policy.rule("table-change"), e.getMessage(), null);
+      }
+    }
     if (DynamoTools.LIST_TABLES.equals(tool)) {
       return Classification.read();
     }
-    if (DynamoTools.DESCRIBE_TABLE.equals(tool) || DynamoTools.QUERY.equals(tool) || DynamoTools.SCAN.equals(tool)) {
+    if (DynamoTools.DESCRIBE_TABLE.equals(tool) || DynamoTools.QUERY.equals(tool) || DynamoTools.SCAN.equals(tool)
+        || DynamoTools.STREAMS.equals(tool)) {
       String table = call.string("table");
       Classification t = table(table, s, policy);
       if (t != null) {
@@ -220,6 +229,14 @@ public final class DynamoDbConnector implements Connector {
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
     String region = cfg.string("/region");
     DynamoSettings settings = settingsOrNull(cfg);
+    if (TableChange.handles(call.tool())) {
+      try {
+        return TableChange.parse(call.tool(), call.arguments(), cfg, DynamoSettings.of(cfg))
+            .preview(cfg, call.arguments(), null);
+      } catch (ConnectorException e) {
+        return notRunnable(cfg, e.getMessage());
+      }
+    }
     if (DynamoTools.BATCH_WRITE.equals(call.tool())) {
       if (settings == null) {
         return notRunnable(cfg, "the connection's settings are incomplete.");
@@ -308,6 +325,11 @@ public final class DynamoDbConnector implements Connector {
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
+    if (TableChange.handles(call.tool())) {
+      DynamoSettings s = DynamoSettings.of(cfg);
+      return TableChange.parse(call.tool(), call.arguments(), cfg, s)
+          .prepare(api, new DynamoApi.Call(cfg, s, secrets, ctx), call.arguments());
+    }
     if (!DynamoTools.BATCH_WRITE.equals(call.tool())) {
       return PreparedAction.approval(describeAction(call, cfg), null);
     }
@@ -361,10 +383,12 @@ public final class DynamoDbConnector implements Connector {
       case DynamoTools.LIST_TABLES -> listTables(c, args);
       case DynamoTools.DESCRIBE_TABLE -> describeTable(c, checkedTable(args.path("table").asString(null), s));
       case DynamoTools.QUERY -> read(c, call.tool(), args, true);
+      case DynamoTools.STREAMS -> StreamRecords.read(api, c, checkedTable(args.path("table").asString(null), s), args);
       case DynamoTools.SCAN -> read(c, call.tool(), args, false);
       case DynamoTools.PARTIQL -> partiql(c, args);
       case DynamoTools.EXECUTE -> change(c, ctx);
       case DynamoTools.BATCH_WRITE -> batchWrite(c, ctx);
+      case DynamoTools.CREATE, DynamoTools.DELETE, DynamoTools.TTL -> TableChange.execute(call.tool(), api, c);
       default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
     };
   }

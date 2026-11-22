@@ -3,7 +3,10 @@ package com.gaterook.connectors.spanner;
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connectors.cloudauth.GcpSpec;
+import java.net.URI;
+import java.util.Set;
 import java.util.regex.Pattern;
+import com.gaterook.connector.api.Env;
 
 /**
  * The settings of one Spanner connection ({@code config.schema.json}): one database.
@@ -14,7 +17,7 @@ import java.util.regex.Pattern;
  * @param databaseRole the fine-grained access control role whose privileges every session gets ({@code creatorRole}),
  *                     or {@code null}: the credentials' own IAM access
  */
-record SpannerSettings(String project, String instance, String database, String databaseRole, GcpSpec credentials) {
+record SpannerSettings(String project, String instance, String database, String databaseRole, GcpSpec credentials, URI emulator) {
 
   static final Pattern PROJECT = Pattern.compile("[a-z][a-z0-9-]{4,28}[a-z0-9]|[a-z0-9.-]{1,63}:[a-z][a-z0-9-]{4,28}"
       + "[a-z0-9]");
@@ -66,6 +69,13 @@ record SpannerSettings(String project, String instance, String database, String 
       throw ConnectorException.badInput(role + " isn't a database role name: letters, digits and underscores, a letter "
           + "first.");
     }
+    URI emulator = emulator(cfg);
+    if (emulator != null) {
+      if (role != null) {
+        throw ConnectorException.badInput("The emulator does not enforce database roles. Remove the database role.");
+      }
+      return new SpannerSettings(project, instance, database, null, null, emulator);
+    }
     GcpSpec spec;
     try {
       spec = GcpSpec.fromConfig(cfg.config(), "/credentials");
@@ -73,7 +83,36 @@ record SpannerSettings(String project, String instance, String database, String 
       throw ConnectorException.badInput("The Google credentials of " + cfg.name() + " aren't complete: "
           + e.getMessage() + ".");
     }
-    return new SpannerSettings(project, instance, database, role, spec);
+    return new SpannerSettings(project, instance, database, role, spec, null);
+  }
+
+  /** Return a numeric loopback address so DNS cannot redirect an emulator call. */
+  static URI emulator(ConnectionConfig cfg) throws ConnectorException {
+    String value = cfg.string("/advanced/emulator");
+    if (value == null || value.isBlank()) {
+      return null;
+    }
+    if (cfg.env() != Env.DEV) {
+      throw ConnectorException.denied("The Spanner emulator is available only on dev connections.");
+    }
+    URI uri;
+    try {
+      uri = URI.create(value.strip());
+    } catch (IllegalArgumentException e) {
+      throw ConnectorException.badInput("Enter the emulator REST endpoint, for example http://127.0.0.1:9020.");
+    }
+    if (!"http".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
+        || !Set.of("localhost", "127.0.0.1", "[::1]").contains(uri.getHost()) || uri.getPort() < 1
+        || uri.getPort() > 65535 || uri.getUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null
+        || !(uri.getRawPath().isEmpty() || uri.getRawPath().equals("/"))) {
+      throw ConnectorException.badInput("Enter a loopback HTTP REST endpoint with a port and no path, user or query.");
+    }
+    String host = "localhost".equals(uri.getHost()) ? "127.0.0.1" : uri.getHost();
+    return URI.create("http://" + host + ":" + uri.getPort() + "/v1/");
+  }
+
+  String identity() {
+    return emulator == null ? credentials.identity() : "Local Spanner emulator";
   }
 
   /** A suggestion takes an empty value as none. */

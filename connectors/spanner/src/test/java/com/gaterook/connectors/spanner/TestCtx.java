@@ -117,7 +117,7 @@ final class TestCtx implements ExecContext {
   @Override public boolean cancelled() { return Thread.currentThread().isInterrupted(); }
   @Override public void onCancel(Runnable action) {}
   @Override public boolean approved() { return payload != null; }
-  @Override public Optional<String> approvalId() { return payload == null ? Optional.empty() : Optional.of(approval); }
+  @Override public Optional<String> approvalId() { return payload == null ? Optional.empty() : Optional.ofNullable(approval); }
   @Override public Optional<JsonNode> preparedState() { return Optional.empty(); }
   @Override public Optional<JsonNode> approvedPayload() { return Optional.ofNullable(payload); }
   @Override public System.Logger log() { return System.getLogger("spanner-test"); }

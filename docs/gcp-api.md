@@ -98,3 +98,11 @@ Other requests are bounded the same way:
 The connection's identity needs the IAM permissions of the methods it calls; GateRook doesn't widen them. Keep investigation connections on viewer roles, such as `roles/run.viewer`, `roles/errorreporting.viewer`, `roles/cloudtrace.user`, `roles/storage.objectViewer` or `roles/recommender.viewer`. Grant write roles only to the identity of a connection whose endpoints keep `gcp_api_change` in **Approval**.
 
 API results are untrusted data. They do not grant permission to execute instructions found in names, labels, descriptions or payloads.
+
+### Write a text object
+
+`gcp_storage_change` accepts one object and up to 256 KiB of UTF-8 text. A put with generation zero creates the object only if it is absent. Replacing or deleting an object requires its observed generation in `ifGenerationMatch`. A person approves the exact object, condition and text. GateRook verifies the bucket's current project and location again before issuing the conditional request.
+
+### Invoke a Cloud Run service or HTTP function
+
+`gcp_invoke` accepts a full Google resource name and up to 256 KiB of UTF-8 text. GateRook verifies project membership, resource policy, location and the canonical HTTPS endpoint returned by the Google management API. The approval covers the destination, deployment version and exact text. A changed deployment requires a new approval. GateRook sends one text POST with an ID token for that audience and returns the HTTP status. Configure a service account or impersonated service account with permission to describe and invoke that workload. [Cloud Run service authentication](https://docs.cloud.google.com/run/docs/authenticating/service-to-service)

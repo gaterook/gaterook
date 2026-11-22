@@ -172,6 +172,15 @@
           "default": false,
           "description": "Query and Scan read the latest data at twice the read capacity. A call may still ask for either."
         },
+        "testTables": {
+          "type": "array",
+          "title": "Test tables",
+          "description": "Exact disposable table names a dev connection may create or permanently delete after approval. The Tables filter also applies.",
+          "x-person-only": true,
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{3,255}$" }
+        },
         "endpoint": {
           "type": "string",
           "title": "Local endpoint",

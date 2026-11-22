@@ -93,7 +93,7 @@ class SpannerConnectorTest {
   void publishesReadsAndOneApprovedChange() {
     assertThat(spanner.manifest().tools()).extracting(com.gaterook.connector.api.ToolDefinition::name)
         .containsExactly("spanner_list_tables", "spanner_describe_table", "spanner_explain", "spanner_query",
-            "spanner_execute");
+            "spanner_execute", "spanner_batch_dml");
     assertThat(spanner.manifest().description()).isEqualTo(spanner.manifest().configSchema()
         .at("/x-card/description").asString()).contains("query plans");
     for (var t : spanner.manifest().tools()) {
@@ -534,6 +534,35 @@ class SpannerConnectorTest {
     assertThat(dml.path("seqno").asString()).isEqualTo("1");
     assertThat(body(google.to("POST /sessions/s-1:commit").getFirst()).path("transactionId").asString())
         .isEqualTo("dHgx");
+  }
+
+  @Test
+  void emulatorRunsWithoutReadingOrSendingGoogleCredentialsAndRejectsRemoteEndpoints() throws Exception {
+    ConnectionConfig cfg = config();
+    ((ObjectNode) cfg.config()).remove("credentials");
+    String fakeBase = google.cloud.endpoints().service("gcp.spanner").resolve("/").toString();
+    ObjectNode advanced = ((ObjectNode) cfg.config()).putObject("advanced").put("emulator", fakeBase);
+    assertThat(spanner.health(cfg, secrets, TestCtx.of()).state().name()).isIn("HEALTHY", "DEGRADED");
+    assertThat(google.requests).allMatch(r -> r.getHeaders().get("Authorization") == null);
+    assertThat(google.requests).noneMatch(r -> r.getUrl().encodedPath().equals("/token"));
+    ConnectionConfig prod = new ConnectionConfig(cfg.id(), cfg.name(), cfg.type(), Env.PROD, cfg.version(),
+        cfg.config(), cfg.secretFields(), null);
+    assertThatThrownBy(() -> SpannerSettings.of(prod)).hasMessageContaining("dev connections");
+    advanced.put("emulator", "http://service.example:9020");
+    assertThatThrownBy(() -> SpannerSettings.of(cfg)).hasMessageContaining("loopback");
+  }
+
+  @Test
+  void batchRejectsDdlAndRequiresApprovalBeforeContactingSpanner() {
+    ToolCall ddl = call(SpannerTools.BATCH, "{\"statements\":[{\"sql\":\"DROP TABLE Orders\"}]}");
+    ToolCall batch = call(SpannerTools.BATCH, "{\"statements\":[{\"sql\":\"UPDATE Orders SET status='new' WHERE true\"}]}");
+    var payload = TestCtx.JSON.createObjectNode().put("operation", SpannerTools.BATCH).put("connection", config().id())
+        .put("version", config().version()).set("statements", batch.arguments().path("statements"));
+    assertThatThrownBy(() -> spanner.execute(batch, config(), secrets, TestCtx.of().approved(payload, null)))
+        .hasMessageContaining("approval");
+    assertThat(spanner.classify(ddl, config(), policy(Env.DEV)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThatThrownBy(() -> spanner.execute(ddl, config(), secrets, TestCtx.of())).hasMessageContaining("approval");
+    assertThat(google.requests).isEmpty();
   }
 
   @Test

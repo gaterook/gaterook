@@ -38,6 +38,10 @@ Only you set the local endpoint (it is marked `x-person-only`): which program li
 | --- | --- | --- |
 | `dynamodb_list_tables` | Names of the tables agents may use | Read only |
 | `dynamodb_describe_table` | Key schema, secondary indexes, item count, size, billing mode, stream, TTL | Read only |
+| `dynamodb_stream_records` | List shards or page through one shard of an allowed table's currently enabled stream | Read only |
+| `dynamodb_create_table` | Create an on-demand dev test table with one partition key | Approval |
+| `dynamodb_delete_table` | Delete an explicitly designated dev test table and its contents | Approval |
+| `dynamodb_update_ttl` | Enable or disable expiration using the approved timestamp attribute | Approval |
 | `dynamodb_query` | Items of one partition key, with key condition, filter, projection, a table or an index | Read only |
 | `dynamodb_scan` | Items of a whole table or index with an optional filter | Read only; Approval on prod |
 | `dynamodb_partiql` | One PartiQL `SELECT` with `?` parameters | Read only |
@@ -68,3 +72,15 @@ The approval shows the exact request JSON, the mode, the number of puts, deletes
 For local verification, start the opt-in [moto service](../test-services/README.md) with `scripts/test-services.sh up dynamodb` and run the connector's integration test with `-Pservices`. It covers batch writes and transactions, a cancelled transaction, and a connection whose local endpoint is moto while STS points at a closed port. moto emulates DynamoDB and STS but enforces no IAM policy and never leaves items unprocessed: the session policies' contents and unprocessed entries are checked against a fake of the API. JVM checks and emulator tests do not establish native-image or installer compatibility, nor behaviour against AWS itself, DynamoDB Local or LocalStack.
 
 AWS documents the [DynamoDB API](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/Welcome.html), [BatchWriteItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html), [TransactWriteItems](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html), [PartiQL for DynamoDB](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.html), [IAM actions for PartiQL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html), [IAM with DynamoDB transactions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html), [actions, resources and condition keys for DynamoDB](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazondynamodb.html) and [session policies](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies.html#policies_session).
+
+
+Under **Advanced → Test tables**, the connection owner can enter exact disposable table names. A dev connection
+can create or delete those names only when its ordinary Tables filter also permits them. Deletion requires
+`DescribeTable` to confirm the physical table identity at approval and execution. It respects deletion protection.
+TTL changes also recheck table identity. Enabling TTL lets DynamoDB delete expired items asynchronously.
+
+Stream records use `DescribeTable` to locate the current stream. Omit `shard` to list its shards, then pass one
+shard to read from its oldest retained event. Pass `nextCursor` with the same table and shard to continue.
+An empty page can have a continuation. AWS shard iterators expire after 15 minutes. The role needs
+`DescribeStream`, `GetShardIterator` and `GetRecords` on that stream. Each generated session policy grants
+only the corresponding action on the exact resource.

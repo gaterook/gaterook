@@ -26,6 +26,9 @@ While you fill in the form, it takes the endpoint from a connection string paste
 | `cosmosdb_list_databases` | IDs of the databases agents may use | Read only |
 | `cosmosdb_list_containers` | Containers of one database, with their partition key paths | Read only |
 | `cosmosdb_describe_container` | Partition key, indexing policy, default time to live, unique keys and throughput | Read only |
+| `cosmosdb_create_container` | Create an allowed container with a single hash partition key path | Approval |
+| `cosmosdb_delete_container` | Delete the approved version of a container and its items | Approval |
+| `cosmosdb_change_feed` | List physical partition ranges or read created and updated items from one range | Read only |
 | `cosmosdb_query` | One Cosmos DB SQL `SELECT` on one container, with `@name` parameters | Read only |
 | `cosmosdb_read_item` | One item by its id and partition key value, with its `_etag` | Read only |
 | `cosmosdb_execute` | One create, upsert, replace, patch or delete of one item | Approval |
@@ -65,3 +68,11 @@ The connector's tests run against a fake of Cosmos DB's gateway that recomputes 
 The emulator checks no key or token and differs from Azure: it runs `TOP`, `ORDER BY` and aggregates across partitions in one answer, ignores the page size of sorted queries and implements no request units, throughput or data-plane roles. Microsoft Entra ID, Azure Government, Azure operated by 21Vianet, throughput and the gateway's refusals are verified against the fakes only. JVM checks and emulator tests do not establish native-image or installer compatibility, nor behaviour against an Azure Cosmos DB account itself.
 
 Microsoft documents the [Cosmos DB REST API](https://learn.microsoft.com/en-us/rest/api/cosmos-db/), [access control and the master-key token](https://learn.microsoft.com/en-us/rest/api/cosmos-db/access-control-on-cosmosdb-resources), [queries through the REST API](https://learn.microsoft.com/en-us/rest/api/cosmos-db/querying-cosmosdb-resources-using-the-rest-api), [partial document update](https://learn.microsoft.com/en-us/azure/cosmos-db/partial-document-update), [transactional batch](https://learn.microsoft.com/en-us/azure/cosmos-db/transactional-batch), [data-plane roles](https://learn.microsoft.com/en-us/azure/cosmos-db/reference-data-plane-security) and [service limits](https://learn.microsoft.com/en-us/azure/cosmos-db/concepts-limits).
+
+The connection owner sets the account endpoint, including emulator addresses. Container creation and deletion
+use the same database and container filters as ordinary queries. Creation can incur Azure throughput charges.
+A delete approval records the current container ETag. Cosmos DB checks that ETag in the delete request.
+
+To read the incremental change feed, enable cross-partition reads, omit `range` to list physical partition
+ranges, then pass a range ID to read its changes from the beginning. Pass its `nextCursor` to resume or poll.
+This feed reports inserts and updates. A caught-up range can return an empty page with another cursor.

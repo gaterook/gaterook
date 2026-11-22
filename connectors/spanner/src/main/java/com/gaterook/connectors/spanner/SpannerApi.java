@@ -112,7 +112,7 @@ final class SpannerApi {
   }
 
   JsonNode get(Call call, String path, String what) throws ConnectorException {
-    return send(call, HttpRequest.newBuilder(uri(path)).GET(), path, what, false);
+    return send(call, HttpRequest.newBuilder(uri(call, path)).GET(), path, what, false);
   }
 
   /**
@@ -120,16 +120,16 @@ final class SpannerApi {
    * status and JSON. A failure to connect or to sign in still throws.
    */
   Response read(Call call, String path, String what) throws ConnectorException {
-    return exchange(call, HttpRequest.newBuilder(uri(path)).GET(), path, what, false);
+    return exchange(call, HttpRequest.newBuilder(uri(call, path)).GET(), path, what, false);
   }
 
   void delete(Call call, String path, String what) throws ConnectorException {
-    send(call, HttpRequest.newBuilder(uri(path)).DELETE(), path, what, false);
+    send(call, HttpRequest.newBuilder(uri(call, path)).DELETE(), path, what, false);
   }
 
   /** @param change whether the request changes data: a connection lost after sending it leaves the outcome unknown */
   JsonNode post(Call call, String path, ObjectNode body, String what, boolean change) throws ConnectorException {
-    return send(call, HttpRequest.newBuilder(uri(path)).header("Content-Type", "application/json")
+    return send(call, HttpRequest.newBuilder(uri(call, path)).header("Content-Type", "application/json")
         .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))), path, what, change);
   }
 
@@ -139,7 +139,7 @@ final class SpannerApi {
    */
   JsonNode updateDdl(Call call, ObjectNode body, String what) throws ConnectorException {
     String path = call.database() + "/ddl";
-    Response r = exchange(call, HttpRequest.newBuilder(uri(path)).header("Content-Type", "application/json")
+    Response r = exchange(call, HttpRequest.newBuilder(uri(call, path)).header("Content-Type", "application/json")
         .method("PATCH", HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))), path, what, true);
     if (r.status() / 100 == 2) {
       return r.tree();
@@ -156,7 +156,7 @@ final class SpannerApi {
    * closed when the reader stops, which ends the query on Spanner's side too, and at the call's deadline.
    */
   void stream(Call call, String path, ObjectNode body, String what, ResultStream reader) throws ConnectorException {
-    URI uri = uri(path);
+    URI uri = uri(call, path);
     HttpRequest.Builder request = HttpRequest.newBuilder(uri).header("Content-Type", "application/json")
         .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)));
     Duration left = authorize(call, request, uri, what);
@@ -207,22 +207,30 @@ final class SpannerApi {
     }
   }
 
-  private URI uri(String path) {
-    return base().resolve(path);
+  private URI uri(Call call, String path) {
+    URI emulator = call.settings().emulator();
+    return (emulator == null ? base() : emulator).resolve(path);
   }
 
   /** Signs the request for the connection's credentials; the time it may take. */
   private Duration authorize(Call call, HttpRequest.Builder request, URI uri, String what) throws ConnectorException {
-    if (!cloud.sendsGoogleTokensTo(uri)) {
-      // A test endpoint gets tokens only from a test token endpoint (CloudCredentials.sendsGoogleTokensTo).
-      throw ConnectorException.denied("GateRook sends Google tokens only to Google's APIs.");
-    }
-    GoogleCredentials credentials = cloud.gcp(new CloudCredentials.Owner(call.cfg().id(), call.cfg().version(),
-        call.cfg().name()), call.settings().credentials(), SCOPES, call.secrets());
-    for (Map.Entry<String, List<String>> h : CloudCredentials.requestMetadata(credentials, uri, call.ctx()::taint)
-        .entrySet()) {
-      for (String v : h.getValue()) {
-        request.header(h.getKey(), v);
+    URI emulator = call.settings().emulator();
+    if (emulator != null) {
+      if (!emulator.getScheme().equals(uri.getScheme()) || !emulator.getRawAuthority().equals(uri.getRawAuthority())) {
+        throw ConnectorException.denied("The request is outside this connection's emulator.");
+      }
+    } else {
+      if (!cloud.sendsGoogleTokensTo(uri)) {
+        // A test endpoint gets tokens only from a test token endpoint (CloudCredentials.sendsGoogleTokensTo).
+        throw ConnectorException.denied("GateRook sends Google tokens only to Google's APIs.");
+      }
+      GoogleCredentials credentials = cloud.gcp(new CloudCredentials.Owner(call.cfg().id(), call.cfg().version(),
+          call.cfg().name()), call.settings().credentials(), SCOPES, call.secrets());
+      for (Map.Entry<String, List<String>> h : CloudCredentials.requestMetadata(credentials, uri, call.ctx()::taint)
+          .entrySet()) {
+        for (String v : h.getValue()) {
+          request.header(h.getKey(), v);
+        }
       }
     }
     request.header("Accept", "application/json");
@@ -247,7 +255,7 @@ final class SpannerApi {
 
   private Response exchange(Call call, HttpRequest.Builder request, String path, String what, boolean change)
       throws ConnectorException {
-    URI uri = uri(path);
+    URI uri = uri(call, path);
     Duration left = authorize(call, request, uri, what);
     int status;
     byte[] body;
@@ -317,7 +325,7 @@ final class SpannerApi {
       case 400 -> ConnectorException.badInput(what + " refused the statement: " + message);
       case 401 -> ConnectorException.unavailable(what + " refused the token: " + message + ". Sign in again (gcloud "
           + "auth application-default login) or check the key, then test again.", null);
-      case 403 -> ConnectorException.resourceError(what + " denied " + s.credentials().identity() + ": " + message
+      case 403 -> ConnectorException.resourceError(what + " denied " + s.identity() + ": " + message
           + ". Grant roles/spanner.databaseReader on " + s.label() + (s.databaseRole() == null ? ""
           : " and the database role " + s.databaseRole() + " (roles/spanner.fineGrainedAccessUser)") + ".", null);
       case 404 -> ConnectorException.badInput(what + ": not found. " + message);

@@ -214,11 +214,11 @@ class AzureStorageTest {
   void queryEntitiesMasksSecretsAndPagesWithItsContinuation() throws Exception {
     String table = "/acmestage.table.core.windows.net/Orders()";
     azure.on("GET " + table, r -> new MockResponse.Builder().code(200)
-        .addHeader("Content-Type", "application/json;odata=nometadata")
+        .addHeader("Content-Type", "application/json;odata=fullmetadata")
         .addHeader("x-ms-continuation-NextPartitionKey", "1!12!b3JkZXJz")
         .addHeader("x-ms-continuation-NextRowKey", "1!8!NDI=")
         .body("{\"value\":[{\"PartitionKey\":\"orders\",\"RowKey\":\"41\",\"Status\":\"failed\",\"ApiKey\":"
-            + "\"cnry-table-api-key-0001\"}]}").build());
+            + "\"cnry-table-api-key-0001\",\"odata.etag\":\"tag1\",\"odata.id\":\"unneeded metadata\"}]}").build());
 
     ToolResult r = read("{\"action\":\"query_entities\",\"account\":\"" + ACCOUNT + "\",\"table\":\"Orders\","
         + "\"filter\":\"PartitionKey eq 'orders'\",\"select\":[\"PartitionKey\",\"RowKey\",\"Status\",\"ApiKey\"],"
@@ -226,13 +226,15 @@ class AzureStorageTest {
 
     JsonNode s = r.structuredContent();
     assertThat(s.at("/entities/0/Status").asString()).isEqualTo("failed");
+    assertThat(s.at("/entities/0/odata.etag").asString()).isEqualTo("tag1");
+    assertThat(s.at("/entities/0").has("odata.id")).isFalse();
     assertThat(s.at("/entities/0/ApiKey").asString()).isEqualTo(Redactor.MASK);
     assertThat(r.content().getFirst().text()).doesNotContain("cnry-table-api-key-0001");
     RecordedRequest first = azure.to("GET " + table).getFirst();
     assertThat(FakeAzure.param(first, "$filter")).isEqualTo("PartitionKey eq 'orders'");
     assertThat(FakeAzure.param(first, "$select")).isEqualTo("PartitionKey,RowKey,Status,ApiKey");
     assertThat(FakeAzure.param(first, "$top")).isEqualTo("10");
-    assertThat(first.getHeaders().get("Accept")).isEqualTo("application/json;odata=nometadata");
+    assertThat(first.getHeaders().get("Accept")).isEqualTo("application/json;odata=fullmetadata");
     assertThat(first.getHeaders().get("x-ms-version")).isEqualTo(Storage.TABLE_VERSION);
 
     read("{\"action\":\"query_entities\",\"account\":\"" + ACCOUNT + "\",\"table\":\"Orders\",\"filter\":"

@@ -427,7 +427,7 @@ final class Storage {
       }
     }
     Map<String, String> h = headers(r);
-    h.put("Accept", "application/json;odata=nometadata");
+    h.put("Accept", "application/json;odata=fullmetadata");
     h.put("DataServiceVersion", "3.0;NetFx");
     h.put("MaxDataServiceVersion", "3.0;NetFx");
     Arm.Raw answer = send(r, "GET", url(r, r.encodedPath(), q), h, null, MAX_LIST);
@@ -445,6 +445,16 @@ final class Storage {
       throw ConnectorException.unavailable("Azure Storage answered something that isn't JSON.", null);
     }
     ArrayNode entities = body.path("value") instanceof ArrayNode v ? v : JsonNodeFactory.instance.arrayNode();
+    // Azure Tables includes the entity ETag only in full metadata. Keep it for conditional writes.
+    for (JsonNode entity : entities) {
+      if (entity instanceof ObjectNode item) {
+        for (String name : List.copyOf(item.propertyNames())) {
+          if ((name.startsWith("odata.") && !name.equals("odata.etag")) || name.endsWith("@odata.type")) {
+            item.remove(name);
+          }
+        }
+      }
+    }
     int masked = Redactor.redact(entities);
     ObjectNode s = base(r, a);
     s.set("entities", entities);

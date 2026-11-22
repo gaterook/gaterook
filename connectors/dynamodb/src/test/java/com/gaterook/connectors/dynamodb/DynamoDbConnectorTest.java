@@ -91,7 +91,7 @@ class DynamoDbConnectorTest {
     server.start(InetAddress.getByName("127.0.0.1"), 0);
     URI base = URI.create("http://127.0.0.1:" + server.getPort());
     cloud = new CloudCredentials(new CloudEndpoints(null, null, null, base, null, null,
-        Map.of("aws.dynamodb", base)), Clock.systemUTC());
+        Map.of("aws.dynamodb", base, "aws.dynamodbstreams", base)), Clock.systemUTC());
     dynamo = new DynamoDbConnector(cloud);
   }
 
@@ -179,7 +179,7 @@ class DynamoDbConnectorTest {
         .isEqualTo("Tables, Query, Scan, PartiQL and batch writes. Changes wait for approval.");
     assertThat(dynamo.manifest().tools()).extracting(ToolDefinition::name).containsExactly("dynamodb_list_tables",
         "dynamodb_describe_table", "dynamodb_query", "dynamodb_scan", "dynamodb_partiql", "dynamodb_execute",
-        "dynamodb_batch_write");
+        "dynamodb_batch_write", "dynamodb_create_table", "dynamodb_delete_table", "dynamodb_update_ttl", "dynamodb_stream_records");
     ToolDefinition scan = tool("dynamodb_scan");
     assertThat(scan.defaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
     assertThat(scan.prodDefaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
@@ -188,6 +188,84 @@ class DynamoDbConnectorTest {
       assertThat(t.mutating()).as(change).isTrue();
       assertThat(t.readOnlyModeAllowed()).as(change).isFalse();
     }
+  }
+
+  @Test
+  void tableLifecycleNeedsAnExplicitDevTableAndTheOriginallyApprovedPhysicalTable() throws Exception {
+    ConnectionConfig dev = config(Env.DEV, true, "test-*");
+    ToolCall create = call(DynamoTools.CREATE, "{\"table\":\"test-orders\",\"partitionKey\":\"id\"}");
+    ToolCall delete = call(DynamoTools.DELETE, "{\"table\":\"test-orders\"}");
+    assertThat(dynamo.classify(create, dev, policy(Env.DEV)).kind()).isEqualTo(Classification.Kind.DENY);
+    ((ObjectNode) dev.config()).putObject("advanced").putArray("testTables").add("test-orders");
+    ConnectionConfig prod = new ConnectionConfig(dev.id(), dev.name(), dev.type(), Env.PROD, dev.version(),
+        dev.config(), dev.secretFields(), null);
+    assertThat(dynamo.classify(create, prod, policy(Env.PROD)).kind()).isEqualTo(Classification.Kind.DENY);
+    handlers.put("CreateTable", r -> json(200, "{}"));
+    JsonNode approved = dynamo.prepare(create, dev, secrets, TestCtx.of()).preview().payload();
+    assertThatThrownBy(() -> dynamo.execute(create, dev, secrets, TestCtx.of().bypassed(approved)))
+        .isInstanceOf(ConnectorException.class);
+    dynamo.execute(call(DynamoTools.CREATE, "{}"), dev, secrets, TestCtx.of().approved(approved));
+    assertThat(body(to("CreateTable").getFirst()).path("BillingMode").asString()).isEqualTo("PAY_PER_REQUEST");
+    assertThat(policyOf(to("AssumeRole").getLast())).contains("dynamodb:CreateTable", "/test-orders").doesNotContain("*:table/*");
+    String table = "{\"Table\":{\"TableName\":\"test-orders\",\"TableStatus\":\"ACTIVE\",\"TableId\":\"%s\"}}";
+    handlers.put("DescribeTable", r -> json(200, table.formatted("one")));
+    handlers.put("DeleteTable", r -> json(200, "{}"));
+    JsonNode confirmation = dynamo.prepare(delete, dev, secrets, TestCtx.of()).preview().payload();
+    assertThatThrownBy(() -> dynamo.execute(delete, dev, secrets, TestCtx.of().bypassed(confirmation)))
+        .isInstanceOf(ConnectorException.class);
+    handlers.put("DescribeTable", r -> json(200, table.formatted("two")));
+    assertThatThrownBy(() -> dynamo.execute(delete, dev, secrets, TestCtx.of().approved(confirmation)))
+        .hasMessageContaining("changed after approval");
+    assertThat(to("DeleteTable")).isEmpty();
+    handlers.put("DescribeTable", r -> json(200, table.formatted("one")));
+    dynamo.execute(delete, dev, secrets, TestCtx.of().approved(confirmation));
+    assertThat(to("DeleteTable")).hasSize(1);
+    ((ObjectNode) dev.config()).putObject("advanced").putArray("testTables");
+    assertThatThrownBy(() -> dynamo.execute(delete, dev, secrets, TestCtx.of().approved(confirmation)))
+        .hasMessageContaining("exact name");
+    assertThat(to("DeleteTable")).hasSize(1);
+  }
+
+  @Test
+  void ttlUsesTheApprovedAttributeAndChecksTheTableAgain() throws Exception {
+    ConnectionConfig cfg = config(Env.DEV, "orders");
+    ToolCall ttl = call(DynamoTools.TTL, "{\"table\":\"orders\",\"attribute\":\"expiresAt\",\"enabled\":true}");
+    handlers.put("DescribeTable", r -> json(200, "{\"Table\":{\"TableName\":\"orders\",\"TableStatus\":\"ACTIVE\",\"TableId\":\"id\"}}"));
+    handlers.put("UpdateTimeToLive", r -> json(200, "{}"));
+    JsonNode approved = dynamo.prepare(ttl, cfg, secrets, TestCtx.of()).preview().payload();
+    assertThatThrownBy(() -> dynamo.execute(ttl, cfg, secrets, TestCtx.of().bypassed(approved)))
+        .isInstanceOf(ConnectorException.class);
+    dynamo.execute(call(DynamoTools.TTL, "{}"), cfg, secrets, TestCtx.of().approved(approved));
+    JsonNode spec = body(to("UpdateTimeToLive").getFirst()).path("TimeToLiveSpecification");
+    assertThat(spec.path("AttributeName").asString()).isEqualTo("expiresAt");
+    assertThat(spec.path("Enabled").asBoolean()).isTrue();
+    assertThat(to("DescribeTable")).hasSize(2);
+  }
+
+  @Test
+  void streamDiscoveryAndReadingUseTheVisibleTablesCurrentStream() throws Exception {
+    String arn = "arn:aws:dynamodb:eu-central-1:412398765012:table/orders/stream/2026-01-01T00:00:00.000";
+    String describe = "{\"Table\":{\"TableName\":\"orders\",\"LatestStreamArn\":\"%s\",\"StreamSpecification\":{\"StreamEnabled\":true}}}";
+    handlers.put("DescribeTable", r -> json(200, describe.formatted(arn)));
+    handlers.put("DescribeStream", r -> json(200, "{\"StreamDescription\":{\"TableName\":\"orders\",\"StreamArn\":\"" + arn
+        + "\",\"Shards\":[{\"ShardId\":\"shard-1\"}]}}"));
+    handlers.put("GetShardIterator", r -> json(200, "{\"ShardIterator\":\"iterator\"}"));
+    handlers.put("GetRecords", r -> json(200, "{\"NextShardIterator\":\"next\",\"Records\":[{\"dynamodb\":{\"SequenceNumber\":\"10\"}}]}"));
+    ConnectionConfig cfg = config(Env.DEV, true, "orders");
+    ToolCall list = call(DynamoTools.STREAMS, "{\"table\":\"orders\"}");
+    assertThat(dynamo.execute(list, cfg, secrets, TestCtx.of()).structuredContent().path("shards").get(0).asString())
+        .isEqualTo("shard-1");
+    ToolCall read = call(DynamoTools.STREAMS, "{\"table\":\"orders\",\"shard\":\"shard-1\"}");
+    TestCtx ctx = TestCtx.of();
+    JsonNode result = dynamo.execute(read, cfg, secrets, ctx).structuredContent();
+    assertThat(result.path("records").size()).isEqualTo(1);
+    assertThat(policyOf(to("AssumeRole").getLast())).contains("dynamodb:GetRecords", arn).doesNotContain("dynamodb:GetItem");
+    read.arguments().put("cursor", result.path("nextCursor").asString());
+    dynamo.execute(read, cfg, secrets, ctx.next());
+    assertThat(body(to("GetRecords").getLast()).path("ShardIterator").asString()).isEqualTo("next");
+    handlers.put("DescribeTable", r -> json(200, describe.formatted(arn.replace("table/orders", "table/other"))));
+    assertThatThrownBy(() -> dynamo.execute(read, cfg, secrets, ctx.next())).hasMessageContaining("enabled stream");
+    assertThat(to("GetRecords")).hasSize(2);
   }
 
   private ToolDefinition tool(String name) {

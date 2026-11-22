@@ -86,6 +86,14 @@ final class FirestoreApi {
     return http.send(c.ctx(), method, uri, headers, body, what(c), change, c.emulator());
   }
 
+  void delete(GoogleHttp.Caller c, URI uri) throws ConnectorException {
+    try (GoogleHttp.Answer a = send(c, "DELETE", uri, null, true)) {
+      if (!a.ok()) {
+        throw error(a.status, a.error(), c, true);
+      }
+    }
+  }
+
   /** A listing ({@code GET}) whose answer is read whole, up to {@link GoogleHttp#MAX_BODY}. */
   JsonNode get(GoogleHttp.Caller c, URI uri) throws ConnectorException {
     try (GoogleHttp.Answer a = send(c, "GET", uri, null, false)) {

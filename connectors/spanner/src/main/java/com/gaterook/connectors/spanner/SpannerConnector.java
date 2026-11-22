@@ -99,7 +99,7 @@ public final class SpannerConnector implements Connector {
         .configSchema(schemas.load("config"))
         .tools(SpannerTools.definitions(schemas))
         .access(new ConnectorManifest.RequiredAccess(List.of("spanner.googleapis.com", "oauth2.googleapis.com",
-            "iamcredentials.googleapis.com"), List.of(),
+            "iamcredentials.googleapis.com", "127.0.0.1", "[::1]", "localhost"), List.of(),
             List.of("~/.config/gcloud/application_default_credentials.json")))
         .build();
   }
@@ -119,6 +119,12 @@ public final class SpannerConnector implements Connector {
       return Classification.deny(policy.rule("bad-config"), e.getMessage(), "Complete the connection's settings.");
     }
     switch (call.tool()) {
+      case SpannerTools.BATCH -> {
+        String issue = batchProblem(call.arguments().path("statements"), policy.limits() == null ? 256 * 1024 : policy.limits().maxRequestBytes());
+        return issue == null ? Classification.mutation("Executes the approved DML batch in one transaction.",
+            F.objectNode().put("count", call.arguments().path("statements").size()))
+            : Classification.deny(policy.rule("batch-dml"), issue, null);
+      }
       case SpannerTools.LIST_TABLES -> {
         String schema = call.string("schema");
         if (schema != null && !schema.isEmpty() && !SpannerSettings.NAME.matcher(schema).matches()) {
@@ -195,6 +201,17 @@ public final class SpannerConnector implements Connector {
     String where = cfg.name() + " · " + cfg.string("/project") + " · " + cfg.string("/instance") + "/"
         + cfg.string("/database") + (cfg.string("/advanced/databaseRole") == null ? ""
         : " · role " + cfg.string("/advanced/databaseRole"));
+    if (cfg.string("/advanced/emulator") != null) {
+      where += " · emulator " + cfg.string("/advanced/emulator");
+    }
+    if (SpannerTools.BATCH.equals(call.tool())) {
+      JsonNode statements = call.arguments().path("statements");
+      ObjectNode payload = F.objectNode().put("operation", SpannerTools.BATCH).put("connection", cfg.id())
+          .put("version", cfg.version());
+      payload.set("statements", statements.deepCopy());
+      return ActionPreview.of(ActionPreview.Kind.JSON, "json", statements.toString(), where,
+          "Commit " + statements.size() + " DML statements in one transaction").withPayload(payload);
+    }
     JsonNode parameters = call.arguments().path("parameters");
     List<Field> fields = new ArrayList<>();
     if (parameters.isArray() && !parameters.isEmpty()) {
@@ -257,6 +274,7 @@ public final class SpannerConnector implements Connector {
       case SpannerTools.EXPLAIN -> explain(c, arguments(call, ctx));
       case SpannerTools.QUERY -> query(c, arguments(call, ctx));
       case SpannerTools.EXECUTE -> change(c);
+      case SpannerTools.BATCH -> batch(c);
       default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
     };
   }
@@ -852,14 +870,7 @@ public final class SpannerConnector implements Connector {
     String session = openSession(c);
     try {
       boolean pg = postgres(c, session);
-      ObjectNode begin = F.objectNode();
-      begin.putObject("options").putObject("readWrite");
-      begin.putObject("requestOptions").put("transactionTag", "gaterook-change");
-      String transaction = api.post(c, session + ":beginTransaction", begin, "Spanner beginTransaction", false)
-          .path("id").asString("");
-      if (transaction.isEmpty()) {
-        throw ConnectorException.resourceError("Spanner began no transaction for the change.", null);
-      }
+      String transaction = beginChange(c, session);
       ObjectNode body = F.objectNode().put("sql", sql).put("seqno", "1");
       body.putObject("transaction").put("id", transaction);
       Values.encode(parameters, body, pg);
@@ -895,6 +906,84 @@ public final class SpannerConnector implements Connector {
       }
       return ToolResult.json(out, affected + (affected == 1 ? " row" : " rows") + " affected by " + st.type()
           + (at == null ? "" : ", committed at " + at) + ".");
+    } finally {
+      closeSession(c, session);
+    }
+  }
+
+  private String beginChange(SpannerApi.Call c, String session) throws ConnectorException {
+    ObjectNode begin = F.objectNode();
+    begin.putObject("options").putObject("readWrite");
+    begin.putObject("requestOptions").put("transactionTag", "gaterook-change");
+    String transaction = api.post(c, session + ":beginTransaction", begin, "Spanner beginTransaction", false)
+        .path("id").asString("");
+    if (transaction.isEmpty()) {
+      throw ConnectorException.resourceError("Spanner began no transaction for the change.", null);
+    }
+    return transaction;
+  }
+
+  private static String batchProblem(JsonNode statements, long maxBytes) {
+    if (!statements.isArray() || statements.isEmpty() || statements.size() > 100) {
+      return "Provide between 1 and 100 DML statements.";
+    }
+    if (statements.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > maxBytes) {
+      return "The DML batch exceeds this endpoint's request limit.";
+    }
+    for (JsonNode statement : statements) {
+      if (SpannerSql.read(statement.path("sql").asString("")).kind() != SpannerSql.Kind.DML) {
+        return "Each batch entry must be one INSERT, UPDATE or DELETE.";
+      }
+      String problem = Values.problem(statement.path("parameters"));
+      if (problem != null) {
+        return problem;
+      }
+    }
+    return null;
+  }
+
+  private ToolResult batch(SpannerApi.Call c) throws ConnectorException {
+    JsonNode p = c.ctx().approvedPayload().orElse(null);
+    if (!c.ctx().approved() || c.ctx().approvalId().isEmpty() || p == null || !SpannerTools.BATCH.equals(p.path("operation").asString(""))
+        || !c.cfg().id().equals(p.path("connection").asString("")) || c.cfg().version() != p.path("version").asLong(-1)) {
+      throw ConnectorException.denied("A current approval for this DML batch and its connection is required.");
+    }
+    JsonNode statements = p.path("statements");
+    String problem = batchProblem(statements, c.ctx().limits().maxRequestBytes());
+    if (problem != null) {
+      throw ConnectorException.badInput(problem);
+    }
+    String session = openSession(c);
+    try {
+      boolean pg = postgres(c, session);
+      ObjectNode body = F.objectNode().put("seqno", "1");
+      ArrayNode entries = body.putArray("statements");
+      for (JsonNode statement : statements) {
+        ObjectNode entry = entries.addObject().put("sql", statement.path("sql").asString());
+        Values.encode(statement.path("parameters"), entry, pg);
+      }
+      String tx = beginChange(c, session);
+      body.putObject("transaction").put("id", tx);
+      JsonNode results;
+      try {
+        JsonNode answer = api.post(c, session + ":executeBatchDml", body, "Spanner batch DML", false);
+        results = answer.path("resultSets");
+        JsonNode status = answer.path("status");
+        if (!status.isObject() || (status.has("code") && (!status.path("code").isIntegralNumber() || status.path("code").asLong(-1) != 0))
+            || !results.isArray() || results.size() != statements.size()) {
+          throw ConnectorException.resourceError("Spanner did not confirm every DML statement. The batch was rolled back.", null);
+        }
+      } catch (ConnectorException e) {
+        rollback(c, session, tx);
+        throw e;
+      }
+      api.post(c, session + ":commit", F.objectNode().put("transactionId", tx), "Spanner batch commit", true);
+      ObjectNode out = F.objectNode().put("committed", true);
+      ArrayNode counts = out.putArray("rowsAffected");
+      for (JsonNode result : results) {
+        counts.add(count(result.path("stats").path("rowCountExact")));
+      }
+      return ToolResult.json(out, "Committed " + entries.size() + " DML statements.");
     } finally {
       closeSession(c, session);
     }
@@ -1045,7 +1134,7 @@ public final class SpannerConnector implements Connector {
         "Queries in read-only transactions, as " + (s.databaseRole() == null ? "the credentials' IAM access"
             : "database role " + s.databaseRole()), null, List.of(), F.objectNode().put("dialect", pg ? "PostgreSQL"
             : "GoogleSQL"));
-    TestResult result = TestResult.success(latency, "Google Cloud Spanner · " + s.label(), s.credentials().identity(),
+    TestResult result = TestResult.success(latency, "Google Cloud Spanner · " + s.label(), s.identity(),
         permissions).withChecks(checks).withMetadata(F.objectNode().put("serverVersion", "Cloud Spanner")
         .put("dialect", pg ? "PostgreSQL" : "GoogleSQL").put("database", s.databaseName()));
     for (Hint h : hints(cfg.env(), s, visible)) {
@@ -1062,6 +1151,10 @@ public final class SpannerConnector implements Connector {
 
   static List<Hint> hints(Env env, SpannerSettings s, int visible) {
     List<Hint> out = new ArrayList<>();
+    if (s.emulator() != null) {
+      return List.of(new Hint(Severity.INFO, "spanner.emulator", "/advanced/emulator",
+          "This connection uses a local emulator. It has no Google identity or IAM permission checks."));
+    }
     if (env != Env.DEV && s.credentials().source() == GcpSpec.Source.ADC && s.credentials().impersonate() == null) {
       out.add(new Hint(Severity.WARNING, "spanner.personal-credentials", "/credentials/impersonate", "Calls use your "
           + "own Google sign-in. On " + env.id() + ", impersonate a service account with roles/spanner.databaseReader "
@@ -1102,7 +1195,7 @@ public final class SpannerConnector implements Connector {
         + "parameters (@name in GoogleSQL, $1 named p1 in PostgreSQL)");
     out.put("plans", "spanner_explain shows a query's plan without running it (mode plan), or runs it in a read-only "
         + "transaction for its statistics (mode profile)");
-    out.put("changes", "One DML statement or one schema change per spanner_execute, after approval");
+    out.put("changes", "spanner_execute changes one statement; spanner_batch_dml commits up to 100 DML statements after approval");
     if (object != null && !object.isBlank()) {
       out.put("table", "Call spanner_describe_table with table " + object + ".");
     }

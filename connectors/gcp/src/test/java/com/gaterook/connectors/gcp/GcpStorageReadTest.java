@@ -82,6 +82,83 @@ class GcpStorageReadTest {
   }
 
   @Test
+  void conditionalTextWritesVerifyOwnershipAndSendTheApprovedBytesOnly() throws Exception {
+    String dest = "/upload/storage/v1/b/acme-stage-uploads/o";
+    google.on(dest, r -> FakeGoogle.json(200, "{\"generation\":\"24\"}"));
+    ToolCall call = Configs.call(StorageChange.TOOL, cfg.name(), """
+        {"bucket":"acme-stage-uploads","object":"notes/a.txt","operation":"put","text":"café","ifGenerationMatch":"23"}""");
+    assertThat(connector.classify(call, cfg, Configs.policy(Env.STAGE)).kind()).isEqualTo(Classification.Kind.MUTATION);
+    var preview = connector.prepare(call, cfg, new TestSecrets(), TestCtx.of()).preview();
+    assertThatThrownBy(() -> connector.execute(call, cfg, new TestSecrets(), TestCtx.of().bypassed(preview.payload())))
+        .isInstanceOf(ConnectorException.class);
+    assertThat(google.to(dest)).isEmpty();
+    connector.classify(call, cfg, Configs.policy(Env.STAGE));
+    connector.execute(call, cfg, new TestSecrets(), TestCtx.of().approved(preview.payload()));
+    RecordedRequest sent = google.to(dest).getFirst();
+    assertThat(FakeGoogle.param(sent, "ifGenerationMatch")).isEqualTo("23");
+    assertThat(FakeGoogle.param(sent, "name")).isEqualTo("notes/a.txt");
+    assertThat(sent.getBody().utf8()).isEqualTo("café");
+    google.on("/storage/v1/b/acme-stage-uploads", r -> FakeGoogle.json(200, "{\"projectNumber\":\"999\",\"location\":\"EUROPE-WEST1\"}"));
+    connector.classify(call, cfg, Configs.policy(Env.STAGE));
+    assertThatThrownBy(() -> connector.execute(call, cfg, new TestSecrets(), TestCtx.of().approved(preview.payload())))
+        .isInstanceOf(ConnectorException.class);
+    assertThat(google.to(dest)).hasSize(1);
+  }
+
+  @Test
+  void workloadInvocationPinsTheProviderEndpointAndRevisionAndRequiresHumanApproval() throws Exception {
+    connector.close();
+    var posted = new java.util.ArrayList<String>();
+    connector = new GcpConnector(google.cloud, Clock.systemUTC(),
+        new com.gaterook.connectors.cloudauth.CloudLocal(google.cloud.endpoints()), (api, uri, body) -> {
+          posted.add(uri + " " + body);
+          return 204;
+        });
+    String name = "projects/acme-stage/locations/europe-west1/services/reports";
+    String path = "/v2/" + name;
+    String endpoint = "https://reports-123.europe-west1.run.app";
+    var revision = new AtomicReference<>("one");
+    google.on(path, r -> FakeGoogle.json(200, "{\"name\":\"" + name + "\",\"etag\":\"" + revision.get()
+        + "\",\"uri\":\"" + endpoint + "\"}"));
+    ToolCall call = Configs.call(WorkloadInvocation.TOOL, cfg.name(), "{\"resource\":\"//run.googleapis.com/"
+        + name + "\",\"body\":\"¡hola!\"}");
+    assertThat(connector.classify(call, cfg, Configs.policy(Env.STAGE)).kind()).isEqualTo(Classification.Kind.MUTATION);
+    var payload = connector.prepare(call, cfg, new TestSecrets(), TestCtx.of()).preview().payload();
+    assertThatThrownBy(() -> connector.execute(call, cfg, new TestSecrets(), TestCtx.of().bypassed(payload)))
+        .isInstanceOf(ConnectorException.class);
+    revision.set("two");
+    connector.classify(call, cfg, Configs.policy(Env.STAGE));
+    assertThatThrownBy(() -> connector.execute(call, cfg, new TestSecrets(), TestCtx.of().approved(payload)))
+        .hasMessageContaining("changed after approval");
+    assertThat(posted).isEmpty();
+    revision.set("one");
+    connector.classify(call, cfg, Configs.policy(Env.STAGE));
+    assertThat(connector.execute(call, cfg, new TestSecrets(), TestCtx.of().approved(payload))
+        .structuredContent().path("httpStatus").asInt()).isEqualTo(204);
+    assertThat(posted).containsExactly(endpoint + " ¡hola!");
+    google.on(path, r -> FakeGoogle.json(200, "{\"name\":\"" + name + "\",\"etag\":\"one\",\"uri\":\"https://example.org\"}"));
+    connector.classify(call, cfg, Configs.policy(Env.STAGE));
+    assertThatThrownBy(() -> connector.prepare(call, cfg, new TestSecrets(), TestCtx.of())).hasMessageContaining("canonical");
+  }
+
+  @Test
+  void interruptedWorkloadPostsHaveAnUnknownOutcomeAndAreNeverRetried() throws Exception {
+    for (Exception failure : java.util.List.of(new java.io.IOException("lost response"), new InterruptedException("cancelled"))) {
+      var http = org.mockito.Mockito.mock(java.net.http.HttpClient.class);
+      org.mockito.Mockito.when(http.send(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenThrow(failure);
+      try {
+        assertThatThrownBy(() -> GoogleApi.sendWorkload(http, java.net.URI.create("https://reports-example.run.app"),
+            "fixture-id-token", "reviewed bytes", java.time.Duration.ofSeconds(1)))
+            .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN));
+        assertThat(Thread.currentThread().isInterrupted()).isEqualTo(failure instanceof InterruptedException);
+        org.mockito.Mockito.verify(http).send(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+      } finally {
+        Thread.interrupted();
+      }
+    }
+  }
+
+  @Test
   void readsTextOfABucketOfTheConnection() throws Exception {
     ToolResult result = OutputSchema.storageRead(read("""
         {"bucket":"acme-stage-uploads","object":"reports/q3.csv"}"""));

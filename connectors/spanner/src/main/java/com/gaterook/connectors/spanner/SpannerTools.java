@@ -17,6 +17,8 @@ final class SpannerTools {
   static final String QUERY = "spanner_query";
   static final String EXECUTE = "spanner_execute";
 
+  static final String BATCH = "spanner_batch_dml";
+
   private SpannerTools() {}
 
   static List<ToolDefinition> definitions(SchemaResources schemas) {
@@ -43,7 +45,11 @@ final class SpannerTools {
             .nature(Nature.MUTATION)
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
             .resultShape(ResultShape.JSON)
-            .build());
+            .build(),
+        ToolDefinition.builder(BATCH).title("Execute a DML batch").description("Run up to 100 DML statements in one "
+            + "Spanner transaction after approving the exact ordered statements and parameters.")
+            .inputSchema(schemas.load(BATCH + ".input")).annotations(Annotations.write(true)).nature(Nature.MUTATION)
+            .defaultMode(Mode.APPROVAL, Mode.APPROVAL).resultShape(ResultShape.JSON).build());
   }
 
   /** @param output whether the tool publishes {@code <name>.output.schema.json} */
