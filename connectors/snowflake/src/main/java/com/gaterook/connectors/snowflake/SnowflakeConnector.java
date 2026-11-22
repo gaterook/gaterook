@@ -44,9 +44,9 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Snowflake (docs/snowflake.md): {@code snowflake_list_databases}, {@code snowflake_list_schemas},
- * {@code snowflake_describe_table} and {@code snowflake_query} read; {@code snowflake_execute} runs one INSERT, UPDATE,
- * DELETE, MERGE, TRUNCATE or DDL statement that a person approved. Everything goes through Snowflake's SQL API
- * ({@link SnowflakeApi}).
+ * {@code snowflake_describe_table}, {@code snowflake_explain} and {@code snowflake_query} read;
+ * {@code snowflake_execute} runs one INSERT, UPDATE, DELETE, MERGE, TRUNCATE or DDL statement that a person approved.
+ * Everything goes through Snowflake's SQL API ({@link SnowflakeApi}).
  *
  * <p>The route of a call comes from {@link #classify} without I/O ({@link SnowflakeClassifier}). Snowflake has no
  * read-only transaction, so a read is checked again where only Snowflake can tell: before a SELECT runs, Snowflake
@@ -97,8 +97,8 @@ public final class SnowflakeConnector implements Connector {
         .name("Snowflake")
         .icon("database")
         .group("Databases")
-        .description("Databases, schemas, tables and read queries in Snowflake through its SQL API. Changes wait for "
-            + "approval.")
+        .description("Databases, schemas, tables, query plans and read queries in Snowflake through its SQL API. "
+            + "Changes wait for approval.")
         .configSchema(schemas.load("config"))
         .tools(SnowflakeTools.definitions(schemas))
         .access(new ConnectorManifest.RequiredAccess(List.of("*.snowflakecomputing.com"), List.of(), List.of()))
@@ -127,6 +127,8 @@ public final class SnowflakeConnector implements Connector {
       case SnowflakeTools.LIST_SCHEMAS -> refusal(policy, listing(call.arguments(), s, env));
       case SnowflakeTools.DESCRIBE_TABLE -> refusal(policy, described(call.string("table"), s, env));
       case SnowflakeTools.QUERY -> refusal(policy, SnowflakeClassifier.query(SnowflakeClassifier.analyze(
+          call.string("sql")), s, env));
+      case SnowflakeTools.EXPLAIN -> refusal(policy, SnowflakeClassifier.explain(SnowflakeClassifier.analyze(
           call.string("sql")), s, env));
       case SnowflakeTools.EXECUTE -> {
         Statement st = SnowflakeClassifier.analyze(call.string("sql"));
@@ -210,7 +212,8 @@ public final class SnowflakeConnector implements Connector {
       throw new IllegalArgumentException(e.getMessage(), e);
     }
     String target = cfg.name() + " · " + s.account() + (s.namespace() == null ? "" : " · " + s.namespace());
-    if (SnowflakeTools.EXECUTE.equals(call.tool()) || SnowflakeTools.QUERY.equals(call.tool())) {
+    if (SnowflakeTools.EXECUTE.equals(call.tool()) || SnowflakeTools.QUERY.equals(call.tool())
+        || SnowflakeTools.EXPLAIN.equals(call.tool())) {
       return describeSql(call, s, target, cfg.name());
     }
     // A read tool an endpoint put in Approval: its arguments are the whole action.
@@ -243,6 +246,8 @@ public final class SnowflakeConnector implements Connector {
       if (st.type().equals("TRUNCATE") || st.type().startsWith("DROP ")) {
         warnings.add("It removes data; getting it back depends on Time Travel's retention (UNDROP).");
       }
+    } else if (SnowflakeTools.EXPLAIN.equals(call.tool())) {
+      impact.add(new Field("Runs", "Nothing: Snowflake compiles the statement and returns its plan"));
     } else {
       impact.add(new Field("Transaction", "None: Snowflake has no read-only transaction. GateRook checks the "
           + "statement, and Snowflake's plan of a SELECT, before it runs"));
@@ -310,6 +315,7 @@ public final class SnowflakeConnector implements Connector {
       case SnowflakeTools.LIST_SCHEMAS -> listSchemas(cfg, s, secrets, ctx, arguments(call, ctx, s));
       case SnowflakeTools.DESCRIBE_TABLE -> describeTable(cfg, s, secrets, ctx, arguments(call, ctx, s));
       case SnowflakeTools.QUERY -> query(cfg, s, secrets, ctx, call);
+      case SnowflakeTools.EXPLAIN -> explain(cfg, s, secrets, ctx, call);
       case SnowflakeTools.EXECUTE -> change(cfg, s, secrets, ctx);
       default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
     };
@@ -379,9 +385,9 @@ public final class SnowflakeConnector implements Connector {
    * only listed tables.
    */
   private void checkPlan(SnowflakeApi.Call c, String sql, SnowflakeSettings s, String env) throws ConnectorException {
-    Answer explained;
+    Plans.Plan plan;
     try {
-      explained = api.run(c, SnowflakeApi.Statement.read("EXPLAIN USING JSON " + sql, 2));
+      plan = plan(c, sql);
     } catch (SnowflakeApi.Failure f) {
       if (f.kind() != ConnectorException.Kind.BAD_INPUT && f.kind() != ConnectorException.Kind.RESOURCE_ERROR) {
         throw f;
@@ -390,8 +396,6 @@ public final class SnowflakeConnector implements Connector {
       throw new ConnectorException(f.kind(), "GateRook asks Snowflake to plan a SELECT before it runs, and the plan "
           + "failed, so the query didn't run. " + f.getMessage(), null);
     }
-    JsonNode cell = explained.data().path(0).path(0);
-    Plans.Plan plan = Plans.read(cell.isString() ? cell.asString() : null);
     if (!plan.readable()) {
       throw ConnectorException.denied(plan.problem() + " GateRook runs a SELECT only after it read Snowflake's plan.");
     }
@@ -400,16 +404,128 @@ public final class SnowflakeConnector implements Connector {
       throw ConnectorException.denied("Snowflake's plan of this query changes data (" + String.join(", ", changing)
           + "), and snowflake_query only reads. Use snowflake_execute: a person approves the exact statement.");
     }
-    if (s.tables().restricted()) {
-      for (String object : plan.objects()) {
-        ObjectName name = ObjectName.parse(object);
-        ObjectName full = name == null ? null : name.resolve(s.database(), s.schema());
-        if (full == null || !s.tables().allows(full)) {
-          throw ConnectorException.denied(OutputSanitizer.sanitize(object) + " isn't one of the tables agents may "
-              + "use on " + env + ", and Snowflake's plan of this query reads it.");
-        }
+    String off = offTheList(plan, s);
+    if (off != null) {
+      throw ConnectorException.denied(OutputSanitizer.sanitize(off) + " isn't one of the tables agents may use on "
+          + env + ", and Snowflake's plan of this query reads it.");
+    }
+  }
+
+  /** Snowflake's plan of a SELECT: {@code EXPLAIN USING JSON}, which compiles the statement and runs nothing. */
+  private Plans.Plan plan(SnowflakeApi.Call c, String sql) throws ConnectorException {
+    Answer explained = api.run(c, SnowflakeApi.Statement.read("EXPLAIN USING JSON " + sql, 2));
+    JsonNode cell = explained.data().path(0).path(0);
+    return Plans.read(cell.isString() ? cell.asString() : null);
+  }
+
+  /** The first object a plan reads that isn't a table on the connection's list, or {@code null}: none, or no list. */
+  private static String offTheList(Plans.Plan plan, SnowflakeSettings s) {
+    if (!s.tables().restricted()) {
+      return null;
+    }
+    for (String object : plan.objects()) {
+      ObjectName name = ObjectName.parse(object);
+      ObjectName full = name == null ? null : name.resolve(s.database(), s.schema());
+      if (full == null || !s.tables().allows(full)) {
+        return object;
       }
     }
+    return null;
+  }
+
+  /**
+   * {@code snowflake_explain}: Snowflake's plan of one SELECT ({@code EXPLAIN USING JSON}), which compiles the
+   * statement and runs nothing, so no warehouse time is spent. The statement takes {@code snowflake_query}'s checks,
+   * and with a table list every table the plan reads must be on it: a plan that reads one that isn't is refused
+   * without naming it. The answer is a bounded summary ({@link Plans#summary}) and the plan as Snowflake wrote it, when
+   * both fit half the response size; an operation that would change data is reported, as nothing runs.
+   */
+  private ToolResult explain(ConnectionConfig cfg, SnowflakeSettings s, SecretResolver secrets, ExecContext ctx,
+      ToolCall call) throws ConnectorException {
+    String sql = Objects.requireNonNullElse(call.string("sql"), "");
+    if (ctx.approved() && ctx.approvedPayload().isPresent() && ctx.approvedPayload().get().path("sql").isString()) {
+      JsonNode payload = ctx.approvedPayload().get();
+      checkContext(payload, s);
+      sql = payload.get("sql").asString();
+    }
+    Statement st = SnowflakeClassifier.analyze(sql);
+    Refusal refusal = SnowflakeClassifier.explain(st, s, env(ctx));
+    if (refusal != null) {
+      throw ConnectorException.denied(refusal.reason());
+    }
+    Plans.Plan plan = plan(call(cfg, s, secrets, ctx, SnowflakeTools.EXPLAIN), sql);
+    if (!plan.readable()) {
+      throw ConnectorException.denied(plan.problem() + " GateRook shows a plan only after it read it.");
+    }
+    if (offTheList(plan, s) != null) {
+      throw ConnectorException.denied("Snowflake's plan of this query reads a table that isn't one of the tables "
+          + "agents may use on " + env(ctx) + ", perhaps under a view, so GateRook shows nothing of it.");
+    }
+    ObjectNode out = F.objectNode().put("statement", st.type());
+    out.setAll(Plans.summary(plan));
+    boolean fits = plan.root().toString().length() + out.toString().length() <= budget(ctx);
+    if (fits) {
+      out.set("plan", plan.root());
+    } else {
+      out.putNull("plan");
+    }
+    out.put("truncated", !fits || out.has("moreOperations") || out.has("moreTables"));
+    return ToolResult.json(out, explainText(out, fits));
+  }
+
+  /** The plan in a few lines: partitions and bytes, operations, tables, and what is left out. */
+  static String explainText(ObjectNode d, boolean planShown) {
+    StringBuilder text = new StringBuilder(d.path("statement").asString("SELECT"));
+    JsonNode total = d.path("partitionsTotal");
+    JsonNode assigned = d.path("partitionsAssigned");
+    if (total.isNumber() && assigned.isNumber()) {
+      text.append(": Snowflake would scan at most ").append(String.format(Locale.US, "%,d of %,d", assigned.asLong(),
+          total.asLong())).append(total.asLong() == 1 ? " micro-partition" : " micro-partitions");
+      if (total.asLong() > 0) {
+        text.append(String.format(Locale.US, " (%.0f%%)", 100.0 * assigned.asLong() / total.asLong()));
+      }
+      if (d.path("bytesAssigned").isNumber()) {
+        text.append(", ").append(size(d.get("bytesAssigned").asLong()));
+      }
+      text.append('.');
+    } else {
+      text.append(": Snowflake's plan.");
+    }
+    List<String> kinds = new ArrayList<>();
+    d.path("operationCounts").properties().forEach(e -> kinds.add(e.getKey() + (e.getValue().asInt() > 1
+        ? " ×" + e.getValue().asInt() : "")));
+    text.append("\nOperations: ").append(String.join(", ", kinds)).append('.');
+    List<String> tables = new ArrayList<>();
+    d.path("tables").forEach(t -> tables.add(t.asString()));
+    if (!tables.isEmpty()) {
+      text.append("\nReads ").append(String.join(", ", tables.subList(0, Math.min(tables.size(), 20))))
+          .append(tables.size() > 20 || d.has("moreTables") ? ", …" : "").append('.');
+    }
+    if (!d.path("changesData").isEmpty()) {
+      List<String> changing = new ArrayList<>();
+      d.path("changesData").forEach(c -> changing.add(c.asString()));
+      text.append("\nThe plan changes data (").append(String.join(", ", changing)).append("): snowflake_query "
+          + "doesn't run it.");
+    }
+    if (!planShown) {
+      text.append("\nThe plan itself is larger than the size limit and is left out; the operations are its summary.");
+    }
+    return text.append("\nCompiled, not run: no warehouse time was spent.").toString();
+  }
+
+  /** A size in the unit that reads best: {@code 512 bytes}, {@code 2.0 KiB} … {@code 3.5 TiB}. */
+  static String size(long bytes) {
+    if (bytes < 1024) {
+      return String.format(Locale.US, "%,d %s", bytes, bytes == 1 ? "byte" : "bytes");
+    }
+    String[] units = {"KiB", "MiB", "GiB", "TiB", "PiB"};
+    double value = bytes;
+    int unit = -1;
+    while (value >= 1024 && unit < units.length - 1) {
+      value /= 1024;
+      unit++;
+    }
+    return String.format(Locale.US, "%.1f %s", value, units[unit]);
   }
 
   /** The rows of a result as a table, partition after partition, until the limit, the budget or the deadline. */
@@ -494,11 +610,12 @@ public final class SnowflakeConnector implements Connector {
   }
 
   /**
-   * {@code snowflake_list_databases}: {@code SHOW DATABASES}, and with {@code warehouses} {@code SHOW WAREHOUSES}, which
-   * the connector writes itself and runs in the connection's session; SHOW needs no running warehouse. With a table
-   * list, only the databases its entries name are shown: Snowflake lists every database the role sees, up to SHOW's
-   * 10,000, and the list decides about each. Warehouses hold no data, so the list doesn't narrow them, and of their
-   * columns only state, size, clusters, load and suspension are shown (an interactive warehouse's tables aren't).
+   * {@code snowflake_list_databases}: {@code SHOW DATABASES}, and with {@code warehouses} {@code SHOW WAREHOUSES},
+   * which the connector writes itself and runs in the connection's session; SHOW needs no running warehouse. With a
+   * table list, only the databases its entries name are shown: Snowflake lists every database the role sees, up to
+   * SHOW's 10,000, and the list decides about each. Warehouses hold no data, so the list doesn't narrow them, and of
+   * their columns only state, size, clusters, load and suspension are shown (an interactive warehouse's tables
+   * aren't).
    */
   private ToolResult listDatabases(ConnectionConfig cfg, SnowflakeSettings s, SecretResolver secrets, ExecContext ctx,
       JsonNode args) throws ConnectorException {
@@ -1236,6 +1353,8 @@ public final class SnowflakeConnector implements Connector {
         + "warehouse");
     out.put("reads", "One SELECT, WITH … SELECT, SHOW or DESCRIBE per snowflake_query; Snowflake plans a SELECT "
         + "first, and one whose plan changes data is refused");
+    out.put("plans", "snowflake_explain shows Snowflake's plan of one SELECT, compiled and not run: no warehouse "
+        + "time");
     out.put("changes", "One INSERT, UPDATE, DELETE, MERGE, TRUNCATE or DDL statement per snowflake_execute, after "
         + "approval; Snowflake commits it when it ends");
     if (object != null && !object.isBlank()) {

@@ -20,6 +20,8 @@ import java.util.Set;
  *       {@code ->>}, sequences ({@code NEXTVAL}), {@code FOR UPDATE}, and every {@code SYSTEM$} function except the
  *       few that only read ({@link #READ_SYSTEM_FUNCTIONS}). Before it runs a SELECT, Snowflake plans it
  *       ({@link Plans}).</li>
+ *   <li>{@code snowflake_explain} asks Snowflake for the plan of what {@code snowflake_query} may run, a SELECT or
+ *       WITH … SELECT only, under the same checks.</li>
  *   <li>{@code snowflake_execute} runs one INSERT, UPDATE, DELETE, MERGE, TRUNCATE or DDL statement after approval.
  *       It refuses the same control and file statements, and also GRANT, REVOKE and the objects of access and the
  *       account: users, roles, integrations, secrets, network, authentication, password and session policies,
@@ -332,17 +334,36 @@ final class SnowflakeClassifier {
 
   /** Whether {@code snowflake_query} may run the statement; {@code null} when it may. */
   static Refusal query(Statement st, SnowflakeSettings s, String env) {
-    Refusal common = common(st, "snowflake_query");
+    return read(st, s, env, "snowflake_query");
+  }
+
+  /**
+   * Whether {@code snowflake_explain} may ask for the statement's plan; {@code null} when it may: what
+   * {@code snowflake_query} may run, and of that only a SELECT, as SHOW and DESCRIBE have no plan.
+   */
+  static Refusal explain(Statement st, SnowflakeSettings s, String env) {
+    Refusal r = read(st, s, env, "snowflake_explain");
+    if (r == null && !st.type().equals("SELECT")) {
+      return new Refusal("unknown-statement", "snowflake_explain plans one SELECT or WITH … SELECT; " + st.type()
+          + " has no plan.", "Run it with snowflake_query.");
+    }
+    return r;
+  }
+
+  /** The checks of a read, the refusals worded for {@code tool}. */
+  private static Refusal read(Statement st, SnowflakeSettings s, String env, String tool) {
+    Refusal common = common(st, tool);
     if (common != null) {
       return common;
     }
     if (st.kind() == Kind.CHANGE) {
-      return new Refusal("query-writes", "snowflake_query only reads; this is " + st.type() + ".",
+      return new Refusal("query-writes", tool + " only reads; this is " + st.type() + ".",
           "Use snowflake_execute: a person approves the exact statement.");
     }
     if (st.kind() == Kind.UNKNOWN) {
-      return new Refusal("unknown-statement", "snowflake_query runs SELECT, WITH … SELECT, SHOW or DESCRIBE; this is "
-          + st.type() + ".", null);
+      return new Refusal("unknown-statement", (tool.equals("snowflake_query")
+          ? "snowflake_query runs SELECT, WITH … SELECT, SHOW or DESCRIBE"
+          : tool + " plans one SELECT or WITH … SELECT") + "; this is " + st.type() + ".", null);
     }
     Scan scan = st.scan();
     boolean restricted = s.tables().restricted();
@@ -358,10 +379,10 @@ final class SnowflakeClassifier {
         }
       }
       if (t.word("NEXTVAL")) {
-        return new Refusal("forbidden", "NEXTVAL advances a sequence, and snowflake_query only reads.", null);
+        return new Refusal("forbidden", "NEXTVAL advances a sequence, and " + tool + " only reads.", null);
       }
       if (t.word("FOR") && !scan.qualified(i) && scan.at(i + 1) != null && scan.at(i + 1).word("UPDATE")) {
-        return new Refusal("forbidden", "SELECT … FOR UPDATE locks rows, and snowflake_query only reads.", null);
+        return new Refusal("forbidden", "SELECT … FOR UPDATE locks rows, and " + tool + " only reads.", null);
       }
     }
     if (dynamicSystemName(scan)) {

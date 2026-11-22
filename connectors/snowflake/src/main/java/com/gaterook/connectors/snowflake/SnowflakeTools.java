@@ -17,6 +17,7 @@ final class SnowflakeTools {
   static final String LIST_DATABASES = "snowflake_list_databases";
   static final String LIST_SCHEMAS = "snowflake_list_schemas";
   static final String DESCRIBE_TABLE = "snowflake_describe_table";
+  static final String EXPLAIN = "snowflake_explain";
   static final String QUERY = "snowflake_query";
   static final String EXECUTE = "snowflake_execute";
 
@@ -34,6 +35,10 @@ final class SnowflakeTools {
         read(schemas, DESCRIBE_TABLE, "Describe a Snowflake table",
             "Columns, types, nullability, defaults and comments of one table or view, with its row count and size.",
             ResultShape.JSON),
+        read(schemas, EXPLAIN, "Explain a Snowflake query",
+            "Snowflake's plan of one SELECT (EXPLAIN USING JSON): operations, tables, partitions total and assigned "
+                + "and bytes assigned, as a summary with the plan itself. Compiled, not run: no warehouse time. The "
+                + "same checks as snowflake_query.", ResultShape.JSON),
         read(schemas, QUERY, "Run a read-only Snowflake query",
             "One SELECT, WITH … SELECT, SHOW or DESCRIBE. Snowflake plans a SELECT first, and one whose plan changes "
                 + "data is refused. Rows are capped by the endpoint.", ResultShape.TABLE),
