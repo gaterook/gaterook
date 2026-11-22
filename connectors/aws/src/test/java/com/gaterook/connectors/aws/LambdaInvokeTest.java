@@ -246,6 +246,34 @@ class LambdaInvokeTest {
     assertThat(aws.to(INVOKE)).isEmpty();
   }
 
+  @Test
+  void theGenericToolsKeepRefusingInvokeAndPointHere() throws ConnectorException {
+    ConnectionConfig cfg = Configs.stage();
+    PolicyView policy = Configs.policy(Env.STAGE);
+    for (String tool : List.of(ApiRequest.READ, ApiRequest.CHANGE)) {
+      Classification invoke = connector.classify(Configs.call(tool, cfg.name(), "{\"service\":\"lambda\","
+          + "\"operation\":\"Invoke\",\"parameters\":{\"FunctionName\":\"orders\"}}"), cfg, policy);
+      assertThat(invoke.ruleId()).as(tool).isEqualTo("stage.cloud.data_plane");
+      assertThat(invoke.hint()).as(tool).startsWith("Use aws_lambda_invoke instead");
+    }
+    Classification stream = connector.classify(Configs.call(ApiRequest.CHANGE, cfg.name(), "{\"service\":\"lambda\","
+        + "\"operation\":\"InvokeWithResponseStream\",\"parameters\":{\"FunctionName\":\"orders\"}}"), cfg, policy);
+    assertThat(stream.ruleId()).isEqualTo("stage.cloud.data_plane");
+    assertThat(stream.hint()).startsWith("Streaming invokes aren't supported");
+    Classification async = connector.classify(Configs.call(ApiRequest.CHANGE, cfg.name(), "{\"service\":\"lambda\","
+        + "\"operation\":\"invoke-async\",\"parameters\":{\"FunctionName\":\"orders\"}}"), cfg, policy);
+    assertThat(async.ruleId()).isEqualTo("stage.cloud.data_plane");
+    assertThat(async.hint()).contains("invocationType Event");
+    JsonNode described = connector.describe(cfg, Configs.secrets(), TestCtx.of(), "lambda Invoke").orElseThrow()
+        .path("api");
+    assertThat(described.path("access").asString()).isEqualTo("refused");
+    assertThat(described.path("hint").asString()).startsWith("Use aws_lambda_invoke instead");
+    JsonNode service = connector.describe(cfg, Configs.secrets(), TestCtx.of(), "lambda").orElseThrow().path("api");
+    assertThat(service.path("note").asString()).endsWith("Invoke a function with aws_lambda_invoke, which a person "
+        + "approves too.");
+    assertThat(aws.requests).isEmpty();
+  }
+
   // ── prepare ────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
