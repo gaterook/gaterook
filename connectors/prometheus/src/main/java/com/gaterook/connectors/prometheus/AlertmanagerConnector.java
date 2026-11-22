@@ -245,8 +245,10 @@ public final class AlertmanagerConnector implements Connector {
             shape.rows() + 1), AlertmanagerApi.WHOSE), shape, s, filtered);
       }
       case AlertmanagerTools.GROUPS -> {
+        // Every group has an alert, so the groups an answer can hold are as many as its rows; a group keeps the first
+        // alerts of its own list, and the answer counts the rest.
         PrometheusApi.Answer a = api.get(c, r.path(), r.params(), "the alert groups");
-        yield AlertmanagerAnswers.groups(PromJson.readList(a.body(), a.cut(), new PromJson.Bounds(3,
+        yield AlertmanagerAnswers.groups(PromJson.readList(a.body(), a.cut(), new PromJson.Bounds(1,
             shape.rows() + 1), AlertmanagerApi.WHOSE), shape, s, filtered);
       }
       case AlertmanagerTools.SILENCES -> {

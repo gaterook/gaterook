@@ -318,7 +318,8 @@ final class AlertmanagerAnswers {
       }
       text.append(" · cluster ").append(cluster.path("status").asString());
       if (peers.size() > 0) {
-        text.append(", ").append(cluster.path("peerCount").asLong()).append(" peers: ");
+        long peerCount = cluster.path("peerCount").asLong();
+        text.append(", ").append(peerCount).append(peerCount == 1 ? " peer: " : " peers: ");
         List<String> shown = new ArrayList<>();
         for (JsonNode p : peers) {
           shown.add(p.path("name").asString() + " " + p.path("address").asString());
