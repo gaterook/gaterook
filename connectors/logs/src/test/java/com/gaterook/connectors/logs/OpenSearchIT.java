@@ -8,6 +8,7 @@ import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.TestResult;
+import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudEndpoints;
 import java.net.URI;
@@ -283,6 +284,35 @@ class OpenSearchIT {
     assertThat(message.path("notes").toString()).contains("can't count values of");
     assertThat(CONNECTOR.classify(Configs.call("logs_fields", "{\"source\":\"secrets-db\"}"), cfg(),
         Configs.policy(Env.DEV, TestCtx.dev())).ruleId()).isEqualTo("dev.logs.source_not_allowed");
+  }
+
+  /**
+   * The OpenSearch connector type: full API access under the server user's permissions, its own tool names, and the
+   * same requests as the Logs connector's.
+   */
+  @Test
+  void theOpenSearchTypeReadsAnyIndexPatternItsUserMayUnderItsOwnNames() throws Exception {
+    ConnectionConfig cfg = new ConnectionConfig("c-os", "search", "opensearch", Env.DEV, 1, TestCtx.JSON.readTree("""
+        {"backend":"opensearch","url":"%s","auth":{"mode":"none"}}""".formatted(base)), java.util.Set.of(), null);
+    try (BackendConnector opensearch = new BackendConnector("opensearch", CLOUD, Clock.systemUTC())) {
+      JsonNode fields = OutputSchema.of(opensearch.manifest(), "opensearch_fields", opensearch.execute(Configs.call(
+          "opensearch_fields", "{\"source\":\"logs-app-*\",\"match\":\"level\"}"), cfg, NO_SECRETS, TestCtx.of()))
+          .structuredContent();
+      assertThat(fields.path("names").findValuesAsString("name")).containsExactly("log.level");
+      assertThat(fields.path("backend").asString()).isEqualTo("opensearch");
+
+      String range = "\"from\":\"" + t0.minusSeconds(1) + "\",\"to\":\"" + t0.plusSeconds(60) + "\"";
+      ToolResult levels = OutputSchema.of(opensearch.manifest(), "opensearch_field_values", opensearch.execute(
+          Configs.call("opensearch_field_values", "{\"field\":\"log.level\",\"source\":\"logs-app-*\"," + range
+              + "}"), cfg, NO_SECRETS, TestCtx.of()));
+      assertThat(levels.structuredContent().path("values").toString()).isEqualTo("[{\"value\":\"info\",\"count\":41},"
+          + "{\"value\":\"warn\",\"count\":40},{\"value\":\"error\",\"count\":5}]");
+      JsonNode secrets = OutputSchema.of(opensearch.manifest(), "opensearch_field_values", opensearch.execute(
+          Configs.call("opensearch_field_values", "{\"field\":\"message\",\"source\":\"secrets-db\"}"), cfg,
+          NO_SECRETS, TestCtx.of())).structuredContent();
+      assertThat(secrets.path("notes").toString()).as("full API access: the server user's permissions decide")
+          .contains("can't count values of").contains("opensearch_fields");
+    }
   }
 
   @Test

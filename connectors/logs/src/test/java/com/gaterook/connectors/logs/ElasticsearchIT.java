@@ -11,6 +11,7 @@ import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.HealthResult;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
+import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudEndpoints;
 import com.networknt.schema.SchemaRegistry;
@@ -204,26 +205,25 @@ class ElasticsearchIT {
       assertThat(approved(Configs.call("elasticsearch_request", bulk.toString())).at("/body/errors").asBoolean())
           .isFalse();
 
-      ToolCall fieldsCall = Configs.call("logs_fields", "{\"source\":\"" + index + "\"}");
+      ToolCall fieldsCall = Configs.call("elasticsearch_fields", "{\"source\":\"" + index + "\"}");
       assertThat(connector.classify(fieldsCall, config, Configs.policy(Env.DEV, TestCtx.dev())).kind())
           .isEqualTo(Classification.Kind.READ);
-      JsonNode fields = OutputSchema.fields(connector.execute(fieldsCall, config, NO_SECRETS, TestCtx.of()))
-          .structuredContent();
+      ToolResult fieldsResult = OutputSchema.of(connector.manifest(), "elasticsearch_fields",
+          connector.execute(fieldsCall, config, NO_SECRETS, TestCtx.of()));
+      JsonNode fields = fieldsResult.structuredContent();
       assertThat(fields.path("backend").asString()).isEqualTo("elasticsearch");
       assertThat(fields.path("names").toString()).isEqualTo("[{\"name\":\"category\",\"kind\":\"field\",\"type\":"
           + "\"keyword\",\"aggregatable\":true},{\"name\":\"price\",\"kind\":\"field\",\"type\":\"integer\","
           + "\"aggregatable\":true},{\"name\":\"title\",\"kind\":\"field\",\"type\":\"text\",\"aggregatable\":false},"
           + "{\"name\":\"title.keyword\",\"kind\":\"field\",\"type\":\"keyword\",\"aggregatable\":true}]");
+      assertThat(fieldsResult.content().getFirst().text()).contains("elasticsearch_field_values")
+          .doesNotContain("opensearch", "OpenSearch");
 
-      JsonNode categories = OutputSchema.values(connector.execute(Configs.call("logs_field_values",
-          "{\"field\":\"category\",\"source\":\"" + index + "\"}"), config, NO_SECRETS, TestCtx.of()))
-          .structuredContent();
+      JsonNode categories = values("{\"field\":\"category\",\"source\":\"" + index + "\"}");
       assertThat(categories.path("values").toString()).isEqualTo("[{\"value\":\"books\",\"count\":2},"
           + "{\"value\":\"music\",\"count\":1}]");
       assertThat(categories.has("from")).as("the index has no @timestamp: all its documents").isFalse();
-      JsonNode titles = OutputSchema.values(connector.execute(Configs.call("logs_field_values",
-          "{\"field\":\"title\",\"source\":\"" + index + "\"}"), config, NO_SECRETS, TestCtx.of()))
-          .structuredContent();
+      JsonNode titles = values("{\"field\":\"title\",\"source\":\"" + index + "\"}");
       assertThat(titles.path("values").toString()).isEqualTo("[{\"value\":\"Dune\",\"count\":2},"
           + "{\"value\":\"Emma\",\"count\":1}]");
       assertThat(titles.path("notes").toString()).contains("counted from title.keyword");
@@ -238,6 +238,12 @@ class ElasticsearchIT {
     assertThat(result.ok()).as(result.toString()).isTrue();
     assertThat(result.serverVersion()).isEqualTo("Elasticsearch " + TestServices.value("GW_ELASTICSEARCH_TAG"));
     assertThat(connector.health(config, NO_SECRETS, TestCtx.of()).state()).isNotEqualTo(HealthResult.State.UNREACHABLE);
+  }
+
+  /** elasticsearch_field_values, its answer checked against the schema the Elasticsearch type publishes. */
+  private static JsonNode values(String arguments) throws Exception {
+    return OutputSchema.of(connector.manifest(), "elasticsearch_field_values", connector.execute(Configs.call(
+        "elasticsearch_field_values", arguments), config, NO_SECRETS, TestCtx.of())).structuredContent();
   }
 
   private static JsonNode request(String method, String path, String body) throws Exception {
