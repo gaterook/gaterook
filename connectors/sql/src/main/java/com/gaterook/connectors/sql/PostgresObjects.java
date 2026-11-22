@@ -20,9 +20,9 @@ import tools.jackson.databind.node.ObjectNode;
  * Views, materialized views, sequences, routines, triggers and types of PostgreSQL and CockroachDB from
  * {@code pg_catalog}, with every name bound. Objects of PostgreSQL's and CockroachDB's own schemas, and those an
  * extension owns (PostGIS's functions), are left out, as are the sequences of identity columns. Privileges are checked
- * outside a {@code MATERIALIZED} step, as for tables ({@link PostgresCatalog}): views with {@code SELECT}, sequences with
- * {@code USAGE} or {@code SELECT}, routines with {@code EXECUTE}, triggers on tables with {@code SELECT}, types with
- * {@code USAGE}.
+ * outside a {@code MATERIALIZED} step, as for tables ({@link PostgresCatalog}): views with {@code SELECT}, sequences
+ * with {@code USAGE} or {@code SELECT}, routines with {@code EXECUTE}, triggers on tables with {@code SELECT}, types
+ * with {@code USAGE}.
  */
 final class PostgresObjects {
 

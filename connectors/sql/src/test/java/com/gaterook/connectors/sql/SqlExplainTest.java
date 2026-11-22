@@ -279,8 +279,9 @@ class SqlExplainTest {
     MySqlDialect d = new MySqlDialect();
     ServerInfo mysql = ServerInfo.parse("MySQL", "8.4.10");
     ServerInfo maria = ServerInfo.parse("MariaDB", "11.4.5");
-    String[][] cases = {{"false", "MySQL", "EXPLAIN FORMAT=JSON SELECT 1"}, {"true", "MySQL", "EXPLAIN ANALYZE SELECT 1"},
-        {"false", "MariaDB", "EXPLAIN FORMAT=JSON SELECT 1"}, {"true", "MariaDB", "ANALYZE FORMAT=JSON SELECT 1"}};
+    String[][] cases = {{"false", "MySQL", "EXPLAIN FORMAT=JSON SELECT 1"},
+        {"true", "MySQL", "EXPLAIN ANALYZE SELECT 1"}, {"false", "MariaDB", "EXPLAIN FORMAT=JSON SELECT 1"},
+        {"true", "MariaDB", "ANALYZE FORMAT=JSON SELECT 1"}};
     for (String[] c : cases) {
       Statement plain = answering(SqlPlansTest.MYSQL_JSON);
       d.explain(mock(Connection.class), c[1].equals("MySQL") ? mysql : maria,

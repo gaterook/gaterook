@@ -42,7 +42,8 @@ class PostgresPlansAndObjectsIT {
     PG.exec("CREATE OR REPLACE FUNCTION f_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$",
         "DROP TRIGGER IF EXISTS orders_audit ON orders",
         "CREATE TRIGGER orders_audit BEFORE INSERT OR UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION f_audit()",
-        "DO $$ BEGIN CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "DO $$ BEGIN CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); EXCEPTION WHEN duplicate_object THEN NULL; "
+            + "END $$",
         "CREATE MATERIALIZED VIEW IF NOT EXISTS reporting.monthly AS SELECT date_trunc('month', created_at) AS month, "
             + "count(*) AS n FROM orders GROUP BY 1",
         "GRANT SELECT ON reporting.monthly TO ro, rw",

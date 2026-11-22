@@ -176,9 +176,11 @@ class SqlPlansTest {
   void mysqlAnalyzeTreeIsReadLineByLine() {
     String tree = """
         -> Nested loop inner join  (cost=0.25..0.9 rows=1) (actual time=0.0528..0.0735 rows=1 loops=1)
-            -> Filter: ((probe.o.s = 'a') and (probe.o.c is not null))  (cost=0.55 rows=1) (actual time=0.0273..0.0479 rows=1 loops=1)
+            -> Filter: ((probe.o.s = 'a') and (probe.o.c is not null))  (cost=0.55 rows=1) \
+        (actual time=0.0273..0.0479 rows=1 loops=1)
                 -> Index scan on o using PRIMARY  (cost=0.55 rows=3) (actual time=0.00754..0.00854 rows=3 loops=1)
-            -> Single-row index lookup on c using PRIMARY (id=probe.o.c)  (cost=0.35 rows=1) (actual time=0.00225..0.00229 rows=1 loops=1)
+            -> Single-row index lookup on c using PRIMARY (id=probe.o.c)  (cost=0.35 rows=1) \
+        (actual time=0.00225..0.00229 rows=1 loops=1)
             -> Table scan on i  (cost=0.25 rows=2) (never executed)
         """;
 

@@ -175,7 +175,10 @@ final class SqlObjects {
     return listing.truncated() ? result.truncated("row_limit") : result;
   }
 
-  /** {@code f_read(x integer) → integer}, {@code orders_audit on public.orders (AFTER INSERT)}, {@code daily_totals}. */
+  /**
+   * {@code f_read(x integer) → integer}, {@code orders_audit on public.orders (AFTER INSERT)},
+   * {@code daily_totals}.
+   */
   private static String label(Entry e, SqlSyntax syntax) {
     String name = e.signature() != null ? e.signature() : IdentifierRules.quoteIfNeeded(e.name(), syntax);
     StringBuilder s = new StringBuilder(name);

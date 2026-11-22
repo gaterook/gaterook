@@ -14,8 +14,8 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
- * Text that the database wrote, a plan or the source of an object, cut to the call's limits as a query's rows are: every
- * line to {@code maxCellChars} ({@link ResultReader#text}), and all lines together to a share of
+ * Text that the database wrote, a plan or the source of an object, cut to the call's limits as a query's rows are:
+ * every line to {@code maxCellChars} ({@link ResultReader#text}), and all lines together to a share of
  * {@code maxResponseBytes}, counted as the agent gets them (UTF-8 inside JSON strings). A long value is read from the
  * driver only as far as it can be shown.
  */
