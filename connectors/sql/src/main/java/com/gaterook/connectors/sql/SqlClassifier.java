@@ -255,7 +255,8 @@ final class SqlClassifier {
       if (doubt == null) {
         doubt = checked.doubt();
       }
-      String session = sessionState(pieces.get(i), syntax);
+      String session = JdbcSqlHistory.permitsTables(f.tables(), syntax)
+          ? sessionState(pieces.get(i), syntax) : JdbcSqlHistory.REFUSAL;
       facts.add(session == null ? f : new StatementFacts(Kind.FORBIDDEN, session, f.tables(), f.targets(),
           f.functions()));
     }
@@ -339,6 +340,9 @@ final class SqlClassifier {
   static String sessionState(String piece, SqlSyntax syntax) {
     boolean mysql = syntax == SqlSyntax.MYSQL;
     SqlLexer.Scan scan = SqlLexer.scan(piece, syntax);
+    if (!JdbcSqlHistory.permits(syntax.name().toLowerCase(Locale.ROOT), scan)) {
+      return JdbcSqlHistory.REFUSAL;
+    }
     String code = scan.code();
     if (CREATE_TEMPORARY.matcher(code).find()) {
       return TEMPORARY_OBJECT;

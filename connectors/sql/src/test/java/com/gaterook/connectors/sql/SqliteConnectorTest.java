@@ -334,6 +334,27 @@ class SqliteConnectorTest {
   }
 
   @Test
+  void aReviewedRehearsalRollsBackTheAutoincrementCounter() throws Exception {
+    try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + database); Statement st = c.createStatement()) {
+      st.executeUpdate("CREATE TABLE sequence_test (id INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT)");
+      st.executeUpdate("INSERT INTO sequence_test(item) VALUES ('first')");
+    }
+    var cfg = config(Env.DEV);
+    String sql = "INSERT INTO sequence_test(item) VALUES ('second')";
+    var call = Fixtures.call("sql_execute", Fixtures.object().put("sql", sql).put("rehearse", true));
+    var payload = sqlite.describeAction(call, cfg).payload();
+    var writeApproval = context(Env.DEV).approved(Fixtures.object().put("sql", sql));
+    assertThatThrownBy(() -> sqlite.execute(call, cfg, Fixtures.Secrets.none(), writeApproval))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    var result = sqlite.execute(call, cfg, Fixtures.Secrets.none(), context(Env.DEV).approved(payload));
+    assertThat(result.structuredContent().path("committed").asBoolean()).isFalse();
+    assertThat(query("SELECT count(*) FROM sequence_test").table().rows().get(0).get(0).asInt()).isOne();
+    sqlite.execute(Fixtures.sql("sql_execute", sql), cfg, Fixtures.Secrets.none(),
+        context(Env.DEV).approved(Fixtures.object().put("sql", sql)));
+    assertThat(query("SELECT max(id) FROM sequence_test").table().rows().get(0).get(0).asInt()).isEqualTo(2);
+  }
+
+  @Test
   void reviewedSqliteBatchCommitsOrRollsBackEveryStatement() throws Exception {
     var cfg = config(Env.DEV);
     String valid = "UPDATE customers SET name='Rehearsed' WHERE id=1; UPDATE customers SET name='Second' WHERE id=2";

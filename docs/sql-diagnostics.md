@@ -8,6 +8,8 @@ For standalone Oracle and SQL Server modules, these diagnostics require version 
 
 `sql_top_queries` shows recent reads from that scope, longest first. Use the call ID to find the original request in Activity. The connector keeps up to 1,024 completion timings in memory per connector instance for 15 minutes. Pool replacement and application restart end access to the old samples. Neither diagnostic returns SQL text, parameter values, another client's operations, server session IDs or other users’ blocker identities.
 
+Ordinary SQL, query templates, plans and reviewed writes reject direct references to system query-history sources, including on connections with DBA privileges. Examples include PostgreSQL activity and statement statistics, MySQL’s process list, SQL Server Query Store and Oracle’s SQL monitoring views. The connector can still read scoped wait information for the active handles in `sql_activity`. Database grants control access to application views or routines that a database owner has chosen to expose.
+
 `sql_cancel_query` requests cancellation of the exact active read named by its handle. A person must approve every cancellation. GateRook checks the handle during preparation and again before cancellation. A completed read, a reused handle, a new database connection pool or a different caller cannot authorize cancellation. PostgreSQL, SQL Server and Oracle receive the driver's cancellation signal. SQLite interrupts its own connection and checks for cancellation during query execution. On MySQL GateRook disconnects the borrowed session. The original call reports the outcome, and the server may take time to notice a disconnect.
 
 ## Index health
@@ -25,4 +27,5 @@ PostgreSQL also returns estimates of live and dead heap tuples. These estimates 
 - MySQL requires persistent InnoDB tables without triggers. GateRook locks the definitions and verifies the engine plus the login's permission to inspect triggers before the first write. A direct TRIGGER grant on the table or schema, or a global TRIGGER grant, allows the metadata check.
 - SQL Server holds shared table locks until the transaction ends. It requires visible ordinary tables, VIEW DEFINITION permission, and no enabled triggers or incoming foreign keys on the checked tables. SQL Server can hide the referenced constraints from a login with limited metadata access.
 - SQLite requires journaling and ordinary tables. Files containing triggers, virtual tables or shadow tables cannot be batched. A SQLite change with `"rehearse": true` still requires approval and can take locks. It reports row counts and rolls the entire transaction back. A rehearsal that fails also rolls back.
+- PostgreSQL, MySQL and SQL Server can consume sequence or identity values even when row changes roll back. GateRook refuses rehearsal on those engines.
 - Oracle accepts a single statement per call. Oracle DDL may commit implicitly.

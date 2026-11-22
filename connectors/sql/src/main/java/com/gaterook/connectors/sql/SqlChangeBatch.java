@@ -12,6 +12,8 @@ import java.util.TreeSet;
 
 /** Admit bounded DML batches only and verify the tables on the same transaction that will change them. */
 final class SqlChangeBatch {
+  static final String REHEARSAL_UNAVAILABLE =
+      "This connection cannot guarantee a side-effect-free rehearsal. SQLite supports transactional rehearsals.";
   private static final Set<String> DML = Set.of("INSERT", "UPDATE", "DELETE");
 
   private SqlChangeBatch() {}
@@ -22,7 +24,7 @@ final class SqlChangeBatch {
 
   static String problem(SqlClassifier.Analysis analysis, SqlSyntax syntax, boolean rehearse) {
     if (rehearse && syntax != SqlSyntax.SQLITE) {
-      return "This connection cannot guarantee a side-effect-free rehearsal. SQLite supports transactional rehearsals.";
+      return REHEARSAL_UNAVAILABLE;
     }
     if (!rehearse && (analysis.count() <= 1 || syntax == SqlSyntax.POSTGRES)) return null;
     if (syntax == SqlSyntax.ORACLE) return "Oracle runs one statement per sql_execute.";

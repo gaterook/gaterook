@@ -33,7 +33,7 @@ class PostgresNameRulesTest {
   void aCatalogTableIsTheCatalogsInQuotesToo() {
     assertThat(query("SELECT * FROM orders", onlyPublic()).kind()).isEqualTo(Classification.Kind.READ);
     for (String sql : new String[] {"SELECT rolname FROM pg_roles", "SELECT rolname FROM \"pg_roles\"",
-        "SELECT * FROM public.orders o JOIN \"pg_stat_activity\" a ON true"}) {
+        "SELECT * FROM public.orders o JOIN \"pg_class\" a ON true"}) {
       Classification c = query(sql, onlyPublic());
       assertThat(c.kind()).as(sql).isEqualTo(Classification.Kind.DENY);
       assertThat(c.ruleId()).as(sql).isEqualTo("dev.sql.table-not-allowed");

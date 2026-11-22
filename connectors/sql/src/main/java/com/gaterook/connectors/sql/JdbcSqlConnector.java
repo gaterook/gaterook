@@ -498,6 +498,14 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
+    String submittedSql = call.template() == null ? call.string("sql") : call.template().binding().path("sql").asString("");
+    if (submittedSql != null && !JdbcSqlHistory.rawPermitted(syntax(), submittedSql)) {
+      return PreparedAction.reject(JdbcSqlHistory.REFUSAL);
+    }
+    if (call.template() == null && SqlTools.EXECUTE.equals(call.tool())
+        && call.arguments().path("rehearse").asBoolean(false) && syntax() != SqlSyntax.SQLITE) {
+      return PreparedAction.reject(SqlChangeBatch.REHEARSAL_UNAVAILABLE);
+    }
     if (SqlTools.CANCEL.equals(call.tool()) && call.template() == null) {
       ConnectionSettings s = callSettings(call, cfg, null);
       activity.check(owner(cfg, s, ctx), call.string("queryHandle"));
@@ -899,8 +907,8 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
       throw ConnectorException.denied("This statement can't run through GateRook.");
     }
     boolean rehearse = ctx.approvedPayload().map(payload -> payload.path("rehearse").asBoolean(false)).orElse(false);
-    if (ctx.approvedPayload().isEmpty() && call.arguments().path("rehearse").asBoolean(false)) {
-      throw ConnectorException.denied("Approve the rehearsal before running it.");
+    if (call.arguments().path("rehearse").asBoolean(false) && !rehearse) {
+      throw ConnectorException.denied("Approve this statement as a rehearsal before running it.");
     }
     String problem = SqlChangeBatch.problem(a, syntax(), rehearse);
     if (problem != null) throw ConnectorException.denied(problem);

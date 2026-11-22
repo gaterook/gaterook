@@ -23,6 +23,17 @@ final class SqlActivityDriverChecks {
     var anonymous = Fixtures.Context.of(Env.DEV, work);
     var list = Fixtures.call(SqlTools.ACTIVITY, Fixtures.object());
     var settings = ConnectionSettings.of(cfg, connector.dialect());
+    String systemTable = switch (connector.dialect().syntax()) {
+      case POSTGRES -> "pg_catalog.pg_stat_activity";
+      case MYSQL -> "information_schema.PROCESSLIST";
+      case SQLSERVER -> "sys.dm_exec_requests";
+      case ORACLE -> "V$SQL";
+      case SQLITE -> "sqlite_stmt";
+    };
+    var raw = Fixtures.sql(SqlTools.QUERY, "SELECT * FROM " + systemTable);
+    assertThatThrownBy(() -> connector.execute(raw, cfg, secrets,
+        own.approved(Fixtures.object().put("sql", raw.string("sql")))))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
     assertThatThrownBy(() -> connector.execute(list, cfg, secrets, anonymous)).isInstanceOf(ConnectorException.class);
     try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
       var original = threads.submit(() -> connector.runRead(cfg, settings, secrets, own,
