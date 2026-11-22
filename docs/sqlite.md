@@ -18,7 +18,7 @@ GateRook checks the file whenever a connection to it opens, not only at **Test c
 
 ## Bound reads and review exact SQL
 
-The connector provides the same tools as the other SQL connectors: `sql_list_schemas`, `sql_describe_table`, `sql_query` and `sql_execute`. It also supports SQL query templates with bound parameters, row and response limits, statement timeouts and cancellation. Every table is in the `main` schema; SQLite's own `sqlite_*` tables are not listed. `sql_describe_table` returns the columns, primary key, indexes, foreign keys, and the table's `CREATE` statement, which holds its checks and defaults.
+The connector provides the same tools as the other SQL connectors: `sql_list_schemas`, `sql_describe_table`, `sql_list_objects`, `sql_describe_object`, `sql_query`, `sql_explain` and `sql_execute`. It also supports SQL query templates with bound parameters, row and response limits, statement timeouts and cancellation. Every table is in the `main` schema; SQLite's own `sqlite_*` tables are not listed. `sql_describe_table` returns the columns, primary key, indexes, foreign keys, and the table's `CREATE` statement, which holds its checks and defaults.
 
 Reads use their own connections, which open the file read-only (`SQLITE_OPEN_READONLY`) and turn on `query_only`, so SQLite itself refuses writes and temporary tables. Approved changes use separate read-write connections. No connection may attach another database, load an extension, or build a value larger than 64 MiB. Every call turns `trusted_schema` off, so views, triggers, defaults and generated columns stored in the file cannot call functions that have side effects. The SQLite JDBC driver does not enforce statement timeouts itself; GateRook interrupts a statement at its deadline and when the call is cancelled.
 
@@ -30,8 +30,14 @@ When a table allowlist restricts which tables agents may use, SQLite's catalog t
 
 Template parameters bind as SQLite stores values: times are UTC text in the format of SQLite's `datetime()` (`2026-11-01 10:30:00`, with milliseconds when present), dates are `YYYY-MM-DD` text, and booleans are `1` or `0`. Compare a column stored in another format with `datetime(column)`.
 
+## Query plans, views and triggers
+
+`sql_explain` is Read only by default. It shows the plan of one query that `sql_query` would run, checked by the same rules, and must be a query itself (`SELECT`, `WITH … SELECT`, `VALUES`): a write, an `EXPLAIN` of its own and anything refused for `sql_query` are refused. GateRook runs SQLite's `EXPLAIN QUERY PLAN` through the read-only handle and returns the plan as SQLite's shell draws it, with the operators, the tables scanned in full and the indexes used. SQLite plans without running the query and gives no row counts or costs, so `analyze` is refused.
+
+`sql_list_objects` and `sql_describe_object` are Read only by default. They list and describe the file's views and triggers from `sqlite_schema`: a trigger's table and timing, and each object's `CREATE` statement, cut to the call's limits, each line to the cell limit and all of it to the response size. A SQLite file holds no materialized views, functions, procedures, sequences or types; a listing that asks for them says so, and describing one is refused with the reason. With a table allowlist, a view is shown only when the list allows it, as `sql_query` would read it, and a trigger only when the list allows its table; otherwise it is not found.
+
 ## Verify with a local file
 
-SQLite needs no test service: the connector's tests create database files in a temporary folder and check read-only enforcement, approved changes, timeouts, cancellation and the file rules. JVM checks do not establish native-image or installer compatibility.
+SQLite needs no test service: the connector's tests create database files in a temporary folder and check read-only enforcement, approved changes, timeouts, cancellation, the file rules, query plans, and the listing and description of views and triggers. JVM checks do not establish native-image or installer compatibility.
 
 SQLite documents [open flags](https://www.sqlite.org/c3ref/open.html), [`query_only`](https://www.sqlite.org/pragma.html#pragma_query_only), [`trusted_schema`](https://www.sqlite.org/pragma.html#pragma_trusted_schema) and [run-time limits](https://www.sqlite.org/c3ref/c_limit_attached.html).
