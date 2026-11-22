@@ -143,6 +143,8 @@ class BackendConnectorTest {
       for (ToolDefinition tool : preview.subList(0, 2)) {
         assertThat(tool.description()).contains("Google Cloud Logging").doesNotContain("OpenSearch", "Loki", "CloudWatch");
         assertThat(tool.inputSchema().toString()).doesNotContain("OpenSearch", "Loki", "CloudWatch");
+        // The GCP connector's own preview is built from these: it has no discovery tools to point at.
+        assertThat(tool.description()).doesNotContain("logs_fields");
       }
       for (String type : List.of("gcp-logging", "loki", "cloudwatch")) {
         try (var connector = new BackendConnector(type, cloud)) {
@@ -150,6 +152,7 @@ class BackendConnectorTest {
             if (Discovery.isTool(tool.name())) {
               continue;
             }
+            assertThat(tool.description()).contains("logs_fields and logs_field_values");
             assertThat(tool.description()).contains(tool.name()).doesNotContain("opensearch", "call logs_search again", "to logs_tail");
             assertThat(tool.outputSchema().at("/properties/backend/const").asString()).isEqualTo(type);
           }
