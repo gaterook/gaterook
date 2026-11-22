@@ -70,3 +70,5 @@ mvn -B -ntp -pl connectors/sql -am -Dit.test=OracleIT \
 ```
 
 The suite exercises real connection checks, queries, approved writes, read-only enforcement, schema metadata, parameter binding, cancellation and query plans. With the Compose service, `SYSTEM` also creates a view, routines, a trigger, a sequence and a type in the test user's schema to list and describe them, and drops them afterwards; an external fixture skips that test. TCPS certificate verification is not covered by this suite.
+
+See [SQL diagnostics and transactional batches](sql-diagnostics.md) for index health and the transaction requirements.

@@ -23,7 +23,7 @@ import tools.jackson.databind.node.ObjectNode;
  * <ul>
  *   <li>{@code sql_query}: one READ statement, built-in functions only (another function is a request on dev and
  *       stage and refused on prod), tables on the allowlist. A write is refused: it belongs to sql_execute.</li>
- *   <li>{@code sql_execute}: DML or DDL (PostgreSQL up to {@value #MAX_POSTGRES_STATEMENTS} statements in one
+ *   <li>{@code sql_execute}: DML or DDL (PostgreSQL up to {@value #MAX_STATEMENTS} statements in one
  *       transaction, MySQL one), always a request; a read is refused (it needs no approval); DDL is refused where the
  *       policy blocks it; a statement the gateway can't analyze is a request with a warning, refused where DDL is
  *       blocked or an allowlist restricts the tables (neither can be checked).</li>
@@ -37,7 +37,7 @@ import tools.jackson.databind.node.ObjectNode;
  */
 final class SqlRules {
 
-  static final int MAX_POSTGRES_STATEMENTS = 20;
+  static final int MAX_STATEMENTS = 20;
 
   /** The policy of one call. */
   /** @param database the database the call runs in, or {@code null} when the connection names none */
@@ -204,13 +204,12 @@ final class SqlRules {
     if (common != null) {
       return common;
     }
-    if (p.syntax() != SqlSyntax.POSTGRES && a.count() > 1) {
-      return Classification.deny(p.rule("multi-statement"), (p.mysql() ? "MySQL" : p.sqlServer() ? "SQL Server"
-          : p.syntax() == SqlSyntax.SQLITE ? "SQLite" : "Oracle") + " runs one statement per sql_execute; this has "
-          + a.count() + ".", "Send them one by one, each waits for approval.");
+    String batchProblem = SqlChangeBatch.problem(a, p.syntax(), false);
+    if (batchProblem != null) {
+      return Classification.deny(p.rule("multi-statement"), batchProblem, "Submit separate statements for approval.");
     }
-    if (a.count() > MAX_POSTGRES_STATEMENTS) {
-      return Classification.deny(p.rule("too-many-statements"), "sql_execute runs at most " + MAX_POSTGRES_STATEMENTS
+    if (a.count() > MAX_STATEMENTS) {
+      return Classification.deny(p.rule("too-many-statements"), "sql_execute runs at most " + MAX_STATEMENTS
           + " statements in one transaction; this has " + a.count() + ".", "Split the change.");
     }
     if (a.kind() == Kind.UNPARSED) {

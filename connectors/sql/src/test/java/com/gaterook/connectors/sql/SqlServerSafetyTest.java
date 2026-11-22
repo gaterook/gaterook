@@ -211,7 +211,7 @@ class SqlServerSafetyTest {
     assertThat(execute("CREATE TABLE dbo.example (id int)", Fixtures.object().put("denyDdl", true), null).kind())
         .isEqualTo(Classification.Kind.DENY);
     assertThat(execute("DELETE FROM dbo.orders; DELETE FROM dbo.customers", null, null).kind())
-        .isEqualTo(Classification.Kind.DENY);
+        .isEqualTo(Classification.Kind.MUTATION);
     assertThat(execute("SOMETHING THE PARSER DOES NOT KNOW", null, null).kind())
         .isEqualTo(Classification.Kind.DENY);
   }

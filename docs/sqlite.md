@@ -24,7 +24,7 @@ Reads use their own connections, which open the file read-only (`SQLITE_OPEN_REA
 
 The classifier reads SQLite's tokens: `"…"`, `` `…` `` and `[…]` names, `''` inside strings, no backslash escapes, and block comments that do not nest. `INSERT OR IGNORE`, `UPDATE OR REPLACE`, `GLOB`, `MATCH` and `EXPLAIN QUERY PLAN` are analyzed like their standard forms. These statements are refused for every tool: `PRAGMA`, `ATTACH`, `DETACH`, `VACUUM`, `REINDEX`, `ANALYZE`, transaction control, and objects in the `temp` schema. These functions are refused too: `load_extension`, `fts3_tokenizer`, raw page access (`sqlite_dbpage`), and the file and SQL-text functions of the SQLite shell and its extensions.
 
-Writes use `sql_execute`, require approval by default, and run one statement in a transaction that commits after it succeeds. SQLite schema changes are transactional, so a failed one leaves the file as it was. **Enforce foreign keys** is on by default: SQLite checks the file's foreign keys and runs their `ON DELETE` and `ON UPDATE` actions on approved changes, as most apps that use foreign keys do. Turn it off only for a file whose application does not use them. **Lock wait** sets how long a call waits while another program writes to the file.
+Writes use `sql_execute`, require approval by default, and run in a transaction that commits after every statement succeeds. SQLite schema changes are transactional, so a failed one leaves the file as it was. **Enforce foreign keys** is on by default: SQLite checks the file's foreign keys and runs their `ON DELETE` and `ON UPDATE` actions on approved changes, as most apps that use foreign keys do. Turn it off only for a file whose application does not use them. **Lock wait** sets how long a call waits while another program writes to the file.
 
 When a table allowlist restricts which tables agents may use, SQLite's catalog tables and the `pragma_*` table-valued functions are refused, because they describe any table by name. Name a catalog table exactly to open it. Name comparisons follow SQLite: they ignore ASCII case, quoted or not.
 
@@ -41,3 +41,5 @@ Template parameters bind as SQLite stores values: times are UTC text in the form
 SQLite needs no test service: the connector's tests create database files in a temporary folder and check read-only enforcement, approved changes, timeouts, cancellation, the file rules, query plans, and the listing and description of views and triggers. JVM checks do not establish native-image or installer compatibility.
 
 SQLite documents [open flags](https://www.sqlite.org/c3ref/open.html), [`query_only`](https://www.sqlite.org/pragma.html#pragma_query_only), [`trusted_schema`](https://www.sqlite.org/pragma.html#pragma_trusted_schema) and [run-time limits](https://www.sqlite.org/c3ref/c_limit_attached.html).
+
+See [SQL diagnostics and transactional batches](sql-diagnostics.md) for index health and the transaction requirements.

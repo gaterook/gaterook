@@ -44,6 +44,62 @@ abstract class MysqlFamilyIT {
 
   abstract LocalMysql server();
 
+  @Test
+  void reportsStructuralIndexHealthForTheSelectedTable() throws Exception {
+    var cfg = cfg("rw", Env.DEV);
+    var call = Fixtures.call("sql_describe_table", Fixtures.object().put("table", "app.orders").put("indexHealth", true));
+    var health = CONNECTOR.execute(call, cfg, secrets("rw"), ctx()).structuredContent().path("indexHealth");
+    assertThat(health.path("hasPrimaryKey").asBoolean()).isTrue();
+    assertThat(health.path("declaredIndexes").asInt()).isPositive();
+    assertThat(health.path("checkedIndexStatus").asBoolean()).isTrue();
+    assertThat(health.has("indexUsage")).isFalse();
+    var privileged = CONNECTOR.execute(call, cfg("admin", Env.DEV), secrets("admin"), ctx())
+        .structuredContent().path("indexHealth");
+    try (Connection c = server().root(); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
+        "SELECT COUNT(*) FROM performance_schema.setup_instruments WHERE NAME='wait/io/table/sql/handler' AND ENABLED='YES'")) {
+      assertThat(rs.next()).isTrue();
+      if (rs.getInt(1) == 0) {
+        assertThat(privileged.has("indexUsage")).isFalse();
+      } else {
+        assertThat(privileged.path("usageMetric").asString()).isEqualTo("recorded_fetches");
+        assertThat(privileged.path("indexUsage").isArray()).isTrue();
+      }
+    }
+  }
+
+  @Test
+  void mysqlBatchRequiresTransactionalStorageAndRollsBackOnFailure() throws Exception {
+    try (Connection c = server().root(); Statement st = c.createStatement()) {
+      st.execute("CREATE TABLE app.batch_p2(id INT PRIMARY KEY) ENGINE=InnoDB");
+      st.execute("CREATE TABLE app.batch_unlogged(id INT PRIMARY KEY) ENGINE=MyISAM");
+      try {
+        String sql = "INSERT INTO app.batch_p2 VALUES (1); INSERT INTO app.batch_p2 VALUES (2)";
+        var cfg = cfg("admin", Env.DEV);
+        var call = Fixtures.sql("sql_execute", sql);
+        var payload = CONNECTOR.describeAction(call, cfg).payload();
+        assertThatThrownBy(() -> CONNECTOR.execute(call, cfg("rw", Env.DEV), secrets("rw"), ctx().approved(payload)))
+            .hasMessageContaining("verify transactional");
+        assertThat(CONNECTOR.execute(call, cfg, secrets("admin"), ctx().approved(payload))
+            .structuredContent().path("rowsAffected").asInt()).isEqualTo(2);
+        for (String failure : List.of("INSERT INTO app.batch_p2 VALUES (1)",
+            "INSERT INTO app.batch_unlogged VALUES (1)")) {
+          var rejected = Fixtures.sql("sql_execute", "INSERT INTO app.batch_p2 VALUES (3); " + failure);
+          assertThatThrownBy(() -> CONNECTOR.execute(rejected, cfg, secrets("admin"),
+              ctx().approved(CONNECTOR.describeAction(rejected, cfg).payload()))).isInstanceOf(ConnectorException.class);
+          assertThat(count("SELECT count(*) FROM app.batch_p2")).isEqualTo(2);
+          assertThat(count("SELECT count(*) FROM app.batch_unlogged")).isZero();
+        }
+      } finally {
+        st.execute("DROP TABLE app.batch_unlogged, app.batch_p2");
+      }
+    }
+  }
+
+  @Test
+  void cancelsOnlyTheCallingClientsLiveRead() throws Exception {
+    SqlActivityDriverChecks.verify(CONNECTOR, cfg("rw", Env.DEV), secrets("rw"), WORK, "SELECT SLEEP(8)");
+  }
+
   /** A read that runs longer than half a second unless the server stops it. */
   abstract String slowQuery();
 

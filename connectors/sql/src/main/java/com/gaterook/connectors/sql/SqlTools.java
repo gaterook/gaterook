@@ -9,7 +9,7 @@ import com.gaterook.connectors.support.SchemaResources;
 import java.util.List;
 
 /**
- * The seven tools all SQL dialects publish (report 04 §3, kit endpoint-detail). The connectors share names and
+ * Shared SQL tools, including client-scoped activity on each supported dialect. The connectors share names and
  * schemas on purpose: the core merges same-named tools of different types on one endpoint when the schemas are
  * equal up to the {@code connection} enum (ARCHITECTURE.md §5 step 4), and a dialect delivered as a module keeps the
  * compiled-in definition (docs/connector-delivery.md), so no text here names one dialect's behavior alone.
@@ -23,6 +23,10 @@ final class SqlTools {
   static final String EXPLAIN = "sql_explain";
   static final String LIST_OBJECTS = "sql_list_objects";
   static final String DESCRIBE_OBJECT = "sql_describe_object";
+
+  static final String ACTIVITY = "sql_activity";
+  static final String TOP_QUERIES = "sql_top_queries";
+  static final String CANCEL = "sql_cancel_query";
 
   private SqlTools() {}
 
@@ -106,6 +110,26 @@ final class SqlTools {
             .nature(Nature.READ)
             .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY)
             .resultShape(ResultShape.JSON)
-            .build());
+            .build(),
+        ToolDefinition.builder(ACTIVITY)
+            .title("Show my active SQL reads")
+            .description("List your running GateRook SQL reads on this connection and database, with elapsed times "
+                + "and query handles. Query text and parameter values are private.")
+            .inputSchema(schemas.load(ACTIVITY + ".input")).outputSchema(schemas.load(ACTIVITY + ".output"))
+            .annotations(Annotations.read()).nature(Nature.READ).defaultMode(Mode.READ_ONLY, Mode.READ_ONLY)
+            .resultShape(ResultShape.JSON).build(),
+        ToolDefinition.builder(TOP_QUERIES)
+            .title("Show my slowest recent SQL reads")
+            .description("Find your longest completed GateRook SQL reads on this connection and database in the last "
+                + "15 minutes. Match call IDs to Activity. The gateway keeps timings in memory and omits SQL text.")
+            .inputSchema(schemas.load(TOP_QUERIES + ".input")).outputSchema(schemas.load(TOP_QUERIES + ".output"))
+            .annotations(Annotations.read()).nature(Nature.READ).defaultMode(Mode.READ_ONLY, Mode.READ_ONLY)
+            .resultShape(ResultShape.JSON).build(),
+        ToolDefinition.builder(CANCEL)
+            .title("Stop one of my active SQL reads")
+            .description("Request cancellation of one running read listed by sql_activity on this connection and "
+                + "database. The single-use query handle expires when that read ends.")
+            .inputSchema(schemas.load(CANCEL + ".input")).annotations(Annotations.write(false))
+            .nature(Nature.MUTATION).defaultMode(Mode.APPROVAL, Mode.APPROVAL).resultShape(ResultShape.JSON).build());
   }
 }

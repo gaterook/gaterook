@@ -165,9 +165,17 @@ public final class SqliteDialect implements SqlDialect {
     throw new SQLFeatureNotSupportedException("A SQLite file has no users or passwords.");
   }
 
-  /** Interrupts the statement of a call at its deadline: SQLite then answers SQLITE_INTERRUPT. */
+  /** The progress callback also catches a cancellation accepted just before sqlite3_step starts. */
+  static Runnable trackRead(Connection c, long timeoutMs) throws SQLException {
+    var deadline = new Deadline(System.nanoTime() + Math.max(1, timeoutMs) * 1_000_000L);
+    ProgressHandler.setHandler(c.unwrap(SQLiteConnection.class), PROGRESS_STEPS, deadline);
+    return () -> deadline.cancelled = true;
+  }
+
+  /** Interrupts the statement of a call at its deadline or on a scoped cancellation. */
   static final class Deadline extends ProgressHandler {
     private final long deadlineNanos;
+    private volatile boolean cancelled;
 
     Deadline(long deadlineNanos) {
       this.deadlineNanos = deadlineNanos;
@@ -175,7 +183,7 @@ public final class SqliteDialect implements SqlDialect {
 
     @Override
     protected int progress() {
-      return System.nanoTime() - deadlineNanos > 0 ? 1 : 0;
+      return cancelled || System.nanoTime() - deadlineNanos > 0 ? 1 : 0;
     }
   }
 

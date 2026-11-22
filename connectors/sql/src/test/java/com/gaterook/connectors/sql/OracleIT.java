@@ -241,6 +241,19 @@ class OracleIT {
     assertThat(table.path("foreignKeys").get(0).path("refTable").asString()).isEqualTo(CUSTOMERS);
     assertThat(table.path("indexes").findValuesAsString("name")).contains("GW_ORACLE_IT_STATUS_IDX");
     assertThat(PostgresIT.validate(connector.manifest().tools().get(1).outputSchema(), table)).isEmpty();
+    var inspected = Fixtures.call("sql_describe_table", Fixtures.object().put("table", ORDERS).put("indexHealth", true));
+    var health = connector.execute(inspected, cfg(), secrets(), ctx()).structuredContent().path("indexHealth");
+    assertThat(health.path("checkedIndexStatus").asBoolean()).isTrue();
+    if (System.getenv("GW_ORACLE_HOST") == null && TestServices.enabled()) {
+      // The disposable fixture's SYSTEM login can read the statistics dictionary. Keep the probe to the seeded table.
+      try (var c = system()) {
+        var stats = Fixtures.object();
+        var scopedTable = IdentifierRules.table(settings.user().toUpperCase(java.util.Locale.ROOT) + "." + ORDERS, SqlSyntax.ORACLE, null);
+        SqlIndexStatistics.add(c, SqlSyntax.ORACLE, scopedTable, stats, 3, 10, ORDERS, "table");
+        assertThat(stats.path("usageMetric").asString()).isEqualTo("recorded_accesses");
+        assertThat(stats.path("indexUsage").isArray()).isTrue();
+      }
+    }
     JsonNode quoted = connector.execute(Fixtures.call("sql_describe_table", Fixtures.object().put("table", QUOTED)),
         cfg(), secrets(), ctx()).structuredContent();
     assertThat(quoted.path("name").asString()).isEqualTo("GateRook mixed table");
@@ -435,6 +448,13 @@ class OracleIT {
         ctx().with(Fixtures.limits(1, Duration.ofSeconds(5))));
     assertThat(result.table().rows()).hasSize(1);
     assertThat(result.truncatedReason()).isEqualTo("row_limit");
+  }
+
+  @Test
+  void onlyTheCallingClientCanManageItsActiveRead() throws Exception {
+    SqlActivityDriverChecks.verify(connector, cfg(), secrets(), WORK,
+        "WITH n AS (SELECT LEVEL AS i FROM DUAL CONNECT BY LEVEL <= 1000) SELECT COUNT(*) FROM n a CROSS JOIN n b "
+            + "CROSS JOIN n c WHERE MOD(a.i * b.i + c.i, 97) = 0");
   }
 
   @Test

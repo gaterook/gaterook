@@ -53,6 +53,8 @@ final class SqlPools implements AutoCloseable {
 
   /** One connection's pool. */
   final class Pool {
+    final java.util.concurrent.atomic.AtomicBoolean sampling = new java.util.concurrent.atomic.AtomicBoolean();
+    final java.util.UUID activityId = java.util.UUID.randomUUID();
     final String connectionId;
     final PoolKey key;
     final long configVersion;

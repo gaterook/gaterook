@@ -47,16 +47,16 @@ class JdbcSqlConnectorTest {
   }
 
   @Test
-  void allDialectsPublishTheSameSevenTools() {
+  void allSupportedDialectsPublishClientScopedActivity() {
     assertThat(postgres.manifest().tools()).extracting(ToolDefinition::name)
         .containsExactly("sql_list_schemas", "sql_describe_table", "sql_query", "sql_execute", "sql_explain",
-            "sql_list_objects", "sql_describe_object");
+            "sql_list_objects", "sql_describe_object", "sql_activity", "sql_top_queries", "sql_cancel_query");
     // Same schemas, so one endpoint with PostgreSQL and MySQL merges them (ARCHITECTURE.md §5 step 4).
     assertThat(mysql.manifest().tools()).isEqualTo(postgres.manifest().tools());
     try (JdbcSqlConnector oracle = new JdbcSqlConnector(new OracleDialect());
          JdbcSqlConnector sqlite = new JdbcSqlConnector(new SqliteDialect())) {
       assertThat(oracle.manifest().tools()).isEqualTo(postgres.manifest().tools());
-      assertThat(sqlite.manifest().tools()).isEqualTo(postgres.manifest().tools());
+      assertThat(sqlite.manifest().tools()).isEqualTo(oracle.manifest().tools());
     }
     try (JdbcSqlConnector sqlServer = new JdbcSqlConnector(new SqlServerDialect())) {
       assertThat(sqlServer.manifest().tools()).isEqualTo(postgres.manifest().tools());
@@ -95,10 +95,10 @@ class JdbcSqlConnectorTest {
   }
 
   @Test
-  void onlySqlExecuteMutatesAndItWaitsForApproval() {
+  void changesAndCancellationWaitForApproval() {
     for (ToolDefinition t : postgres.manifest().tools()) {
       assertThat(t.inputSchema().at("/required").toString()).as(t.name()).contains("\"connection\"");
-      if (t.name().equals("sql_execute")) {
+      if (t.name().equals("sql_execute") || t.name().equals("sql_cancel_query")) {
         assertThat(t.nature()).isEqualTo(Nature.MUTATION);
         assertThat(t.defaultMode()).isEqualTo(Mode.APPROVAL);
         assertThat(t.readOnlyModeAllowed()).isFalse();

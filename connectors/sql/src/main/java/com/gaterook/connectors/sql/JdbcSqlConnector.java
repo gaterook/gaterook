@@ -50,6 +50,10 @@ import java.util.OptionalLong;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -91,6 +95,7 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
   private final SqlQueryTemplates templates;
   private final SqlPools pools;
   private final SqlExecutor executor;
+  private final SqlActivity activity = new SqlActivity();
   private final TestProbe probe;
   private final CallPolicies policies = new CallPolicies();
   /** SSH tunnels of a server's connections (docs/ssh-tunnels.md); {@code null} for a database file. */
@@ -163,6 +168,8 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
       return SqlRules.template(t.analysis(), p, call.tool());
     }
     return switch (call.tool()) {
+      case SqlTools.ACTIVITY, SqlTools.TOP_QUERIES -> Classification.read();
+      case SqlTools.CANCEL -> Classification.mutation("Stop one of this client's running SQL reads");
       case SqlTools.LIST_SCHEMAS -> {
         policies.remember(call.callId(), p);
         yield Classification.read();
@@ -170,7 +177,15 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
       case SqlTools.DESCRIBE_TABLE -> SqlRules.describe(IdentifierRules.table(Objects.requireNonNullElse(
           call.string("table"), ""), syntax(), p.defaultSchema()), p);
       case SqlTools.QUERY -> SqlRules.query(SqlClassifier.analyze(call.string("sql"), syntax()), p);
-      case SqlTools.EXECUTE -> SqlRules.execute(SqlClassifier.analyze(call.string("sql"), syntax()), p);
+      case SqlTools.EXECUTE -> {
+        Analysis a = SqlClassifier.analyze(call.string("sql"), syntax());
+        Classification verdict = SqlRules.execute(a, p);
+        boolean rehearse = call.arguments().path("rehearse").asBoolean(false);
+        if (verdict.kind() == Classification.Kind.DENY || !SqlChangeBatch.requiresHumanApproval(a, syntax(), rehearse)) yield verdict;
+        String problem = SqlChangeBatch.problem(a, syntax(), rehearse);
+        if (problem != null) yield Classification.deny(p.rule("rehearsal-unavailable"), problem, null);
+        yield Classification.mutation(verdict.reason(), SqlRules.facts(a).put("requiresHumanApproval", true));
+      }
       case SqlTools.EXPLAIN -> SqlRules.explain(SqlClassifier.analyze(call.string("sql"), syntax()), p,
           analyze(call.arguments()), dialect.analyzeRefusal());
       case SqlTools.LIST_OBJECTS -> {
@@ -215,6 +230,10 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
     }
     return switch (call.tool()) {
       case SqlTools.QUERY, SqlTools.EXECUTE -> describeSql(call, cfg, s, target);
+      case SqlTools.CANCEL -> ActionPreview.of(ActionPreview.Kind.JSON, "json", call.arguments().toString(), target,
+              "Stop one running SQL read on " + cfg.name())
+          .withPayload(databasePayload(JsonNodeFactory.instance.objectNode().set("arguments", call.arguments()), cfg, s))
+          .withImpact(List.of(new Field("Query handle", call.string("queryHandle"))));
       case SqlTools.EXPLAIN -> describeExplain(call, cfg, s, target);
       default -> {
         // A read tool an endpoint put in Approval: its arguments are the whole action.
@@ -226,6 +245,12 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
             .withImpact(List.of(new Field("Transaction", readTransaction())));
       }
     };
+  }
+
+  private ObjectNode changePayload(String sql, ToolCall call) {
+    ObjectNode payload = JsonNodeFactory.instance.objectNode().put("sql", sql);
+    if (call.arguments().path("rehearse").asBoolean(false)) payload.put("rehearse", true);
+    return payload;
   }
 
   private ActionPreview describeSql(ToolCall call, ConnectionConfig cfg, ConnectionSettings s, String target) {
@@ -245,7 +270,11 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
       if (!targets.isEmpty()) {
         facets.put("tables", String.join(",", targets));
       }
-      impact.add(new Field("Transaction", transaction(a)));
+      impact.add(new Field("Transaction", call.arguments().path("rehearse").asBoolean(false)
+          ? "Rehearsal: run and roll back every statement" : transaction(a)));
+      if (a.count() > 1 && dialect.sqlServer()) {
+        warnings.add("SQL Server holds a table lock on each target until the transaction ends.");
+      }
       if (!a.parsed()) {
         warnings.add("Not analyzed by the gateway: " + (a.problem() == null ? "it couldn't read this statement."
             : a.problem()) + " Check the exact text above.");
@@ -260,7 +289,7 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
         .withImpact(impact)
         .withWarnings(warnings)
         .withFacets(facets)
-        .withPayload(databasePayload(JsonNodeFactory.instance.objectNode().put("sql", sql), cfg, s));
+        .withPayload(databasePayload(changePayload(sql, call), cfg, s));
   }
 
   /**
@@ -469,6 +498,10 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
+    if (SqlTools.CANCEL.equals(call.tool()) && call.template() == null) {
+      ConnectionSettings s = callSettings(call, cfg, null);
+      activity.check(owner(cfg, s, ctx), call.string("queryHandle"));
+    }
     if (call.template() != null) {
       // A value the template can't take (a time that isn't one, a bound the schema doesn't express) would leave
       // the request without values: nobody approves a statement whose values are unknown.
@@ -678,6 +711,15 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
       return runTemplate(call, cfg, s, secrets, ctx);
     }
     return switch (call.tool()) {
+      case SqlTools.ACTIVITY -> listActivity(cfg, s, secrets, ctx);
+      case SqlTools.TOP_QUERIES -> activity.slowest(owner(cfg, s, ctx), ctx);
+      case SqlTools.CANCEL -> {
+        if (!ctx.approved() || ctx.approvalId().isEmpty() || ctx.approvedPayload().isEmpty()) {
+          throw ConnectorException.denied("Approve the query handle before requesting cancellation.");
+        }
+        String handle = ctx.approvedPayload().get().path("arguments").path("queryHandle").asString("");
+        yield activity.cancel(owner(cfg, s, ctx), handle);
+      }
       case SqlTools.LIST_SCHEMAS -> listSchemas(call, cfg, s, secrets, ctx);
       case SqlTools.DESCRIBE_TABLE -> describeTable(call, cfg, s, secrets, ctx);
       case SqlTools.QUERY -> query(call, cfg, s, secrets, ctx);
@@ -687,6 +729,49 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
       case SqlTools.DESCRIBE_OBJECT -> describeObject(call, cfg, s, secrets, ctx);
       default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
     };
+  }
+
+  private ToolResult listActivity(ConnectionConfig cfg, ConnectionSettings s, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
+    var owner = owner(cfg, s, ctx);
+    var result = activity.list(owner, ctx);
+    var sessions = activity.sessions(owner, result);
+    if (sessions.isEmpty()) return result;
+    var current = pool(cfg, s, secrets, ctx, false);
+    if (!current.activityId.equals(owner.poolId()) || current.active() >= current.hikari.getMaximumPoolSize()) return result;
+    // A new query may consume the last idle slot after the check above. Sample at most once per pool and never
+    // let an optional metadata checkout hold the caller's live handles behind a long-running JDBC statement.
+    long budget = Math.min(500, ctx.remaining().toMillis() - 100);
+    if (budget <= 0 || !current.sampling.compareAndSet(false, true)) return result;
+    var sample = new FutureTask<>(() -> executor.read(current, s, ctx, cfg.name(),
+        (c, server, ms) -> SqlActivity.waits(c, syntax(), server, sessions, ms)));
+    Thread.ofVirtual().name("gw-sql-activity").start(() -> {
+      try {
+        sample.run();
+      } finally {
+        current.sampling.set(false);
+      }
+    });
+    try {
+      activity.addWaits(owner, result, sessions, sample.get(budget, TimeUnit.MILLISECONDS));
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw ConnectorException.timeout("SQL activity inspection was interrupted.");
+    } catch (ExecutionException | TimeoutException ignored) {
+      // The local handle list remains authoritative when the database cannot return optional wait samples.
+    } finally {
+      sample.cancel(true);
+    }
+    return result;
+  }
+
+  private SqlActivity.Owner owner(ConnectionConfig cfg, ConnectionSettings s, ExecContext ctx) throws ConnectorException {
+    if (ctx.callerScope().filter(signed -> !signed.isBlank()).isEmpty()) {
+      throw ConnectorException.denied("This call has no verified client scope for SQL activity.");
+    }
+    SqlPools.Pool current = pools.current(cfg.id(), s.database());
+    return new SqlActivity.Owner(ctx.callerScope().get(), current != null && current.configVersion == cfg.version()
+        ? current.activityId : null);
   }
 
   /** The arguments that run: the approved request's, or the call's. */
@@ -793,7 +878,8 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
     SqlPools.Pool pool = pool(cfg, s, secrets, ctx, false);
     BoundSql executable = executable(statement);
     ResultReader.Read read = executor.read(pool, s, ctx, cfg.name(),
-        (c, server, timeoutMs) -> executor.query(c, ctx, timeoutMs, executable, limit));
+        (c, server, timeoutMs) -> executor.query(c, ctx, timeoutMs, executable, limit, activity,
+            ctx.callerScope().filter(scope -> !scope.isBlank()).map(scope -> new SqlActivity.Owner(scope, pool.activityId)).orElse(null)));
     if (read == null) {
       return ToolResult.table(new ToolResult.Table(List.of(), JsonNodeFactory.instance.arrayNode(), null), null);
     }
@@ -812,7 +898,17 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
     if (a.tooComplex() || a.kind() == Kind.FORBIDDEN || ((oracle() || dialect.sqlServer()) && !a.parsed())) {
       throw ConnectorException.denied("This statement can't run through GateRook.");
     }
-    if (a.count() > (syntax() == SqlSyntax.POSTGRES ? SqlRules.MAX_POSTGRES_STATEMENTS : 1)) {
+    boolean rehearse = ctx.approvedPayload().map(payload -> payload.path("rehearse").asBoolean(false)).orElse(false);
+    if (ctx.approvedPayload().isEmpty() && call.arguments().path("rehearse").asBoolean(false)) {
+      throw ConnectorException.denied("Approve the rehearsal before running it.");
+    }
+    String problem = SqlChangeBatch.problem(a, syntax(), rehearse);
+    if (problem != null) throw ConnectorException.denied(problem);
+    if (SqlChangeBatch.requiresHumanApproval(a, syntax(), rehearse)
+        && (ctx.approvalId().isEmpty() || ctx.approvedPayload().filter(payload -> payload.path("sql").isString()).isEmpty())) {
+      throw ConnectorException.denied("A human must approve the exact SQL batch or rehearsal.");
+    }
+    if (a.count() > SqlRules.MAX_STATEMENTS) {
       throw ConnectorException.denied("Too many statements for one sql_execute.");
     }
     FunctionRules.Verdict v = FunctionRules.check(a.functions(), syntax(), FunctionRules.fromMetadata(cfg.metadata()),
@@ -821,6 +917,23 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
       throw ConnectorException.denied(String.join(", ", v.denied()) + " isn't allowed through GateRook.");
     }
     List<String> types = a.statements().stream().map(StatementFacts::type).toList();
+    if (SqlChangeBatch.requiresHumanApproval(a, syntax(), rehearse)) {
+      var pool = pool(cfg, s, secrets, ctx, true);
+      List<String> statements = SqlLexer.scan(sql, syntax()).statements();
+      if (statements.size() != a.count()) throw ConnectorException.denied("Cannot verify the statements in this batch.");
+      var results = executor.batch(pool, s, ctx, cfg.name(), !rehearse, (c, server, ms) -> {
+        SqlChangeBatch.check(c, syntax(), s, server, a, ctx, ms);
+        List<SqlExecutor.Applied> applied = new ArrayList<>();
+        for (int i = 0; i < statements.size(); i++) {
+          if (ctx.cancelled() || Thread.currentThread().isInterrupted() || ctx.remaining().isZero()) {
+            throw ConnectorException.denied("Batch cancelled before all statements finished.");
+          }
+          applied.addAll(executor.change(c, ctx, ms, BoundSql.plain(statements.get(i)), List.of(types.get(i))));
+        }
+        return applied;
+      });
+      return changeResult(results, !rehearse);
+    }
     return runChange(cfg, s, secrets, ctx, BoundSql.plain(sql), types);
   }
 
@@ -846,8 +959,12 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
 
   /** {@code {committed, rowsAffected, statements:[{type, rowsAffected, returning?}]}} and "1 row updated". */
   static ToolResult changeResult(List<SqlExecutor.Applied> applied) {
+    return changeResult(applied, true);
+  }
+
+  private static ToolResult changeResult(List<SqlExecutor.Applied> applied, boolean committed) {
     ObjectNode out = JsonNodeFactory.instance.objectNode();
-    out.put("committed", true);
+    out.put("committed", committed);
     long total = 0;
     ArrayNode statements = out.putArray("statements");
     List<String> parts = new ArrayList<>();
@@ -865,7 +982,7 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
     out.put("rowsAffected", total);
     String text = applied.size() == 1 ? parts.getFirst() : "Committed " + applied.size() + " statements: "
         + String.join(", ", parts);
-    return ToolResult.json(out, text);
+    return ToolResult.json(out, committed ? text : "Rehearsal rolled back. " + String.join(", ", parts));
   }
 
   /** Rows keyed by column name: the core masks a known-sensitive key ({@code email}) as it would a column. */
@@ -1073,8 +1190,12 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
       throw ConnectorException.denied("Database " + table.schema() + " is not selected for " + cfg.name() + ".");
     }
     SqlPools.Pool pool = pool(cfg, s, secrets, ctx, false);
-    Optional<ObjectNode> found = executor.read(pool, s, ctx, cfg.name(),
-        (c, server, timeoutMs) -> dialect.catalog().forCall(ctx, timeoutMs).describe(c, table));
+    boolean health = arguments(call, ctx).path("indexHealth").asBoolean(false);
+    Optional<ObjectNode> found = executor.read(pool, s, ctx, cfg.name(), (c, server, timeoutMs) -> {
+      var description = dialect.catalog().forCall(ctx, timeoutMs).describe(c, table);
+      if (health && description.isPresent()) SqlIndexHealth.add(c, dialect, server, table, description.get(), ctx, timeoutMs);
+      return description;
+    });
     if (found.isEmpty()) {
       throw ConnectorException.badInput("Table " + IdentifierRules.display(table, syntax()) + " not found on "
           + cfg.name() + ". Call sql_list_schemas to see the tables.");
@@ -1262,8 +1383,8 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
         ? "One validated SELECT per sql_query, always rolled back; use a SELECT-only database user for server-enforced protection"
         : sqlite() ? "One statement per sql_query, through a read-only handle of the file, rolled back"
         : "One statement per sql_query, in a read-only transaction that is rolled back");
-    out.put("changes", (mysql() || oracle() || dialect.sqlServer() || sqlite()) ? "One statement per sql_execute, after approval"
-        : "Up to " + SqlRules.MAX_POSTGRES_STATEMENTS + " statements per sql_execute in one transaction, after "
+    out.put("changes", oracle() ? "One statement per sql_execute, after approval"
+        : "Up to " + SqlRules.MAX_STATEMENTS + " statements per sql_execute in one transaction, after "
         + "approval");
     out.put("plans", dialect.analyzeRefusal() == null ? "sql_explain plans one read query; with analyze it runs the "
         + "query as sql_query would and rolls it back" : "sql_explain plans one read query without running it");
