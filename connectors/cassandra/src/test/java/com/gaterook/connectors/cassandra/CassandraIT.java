@@ -351,6 +351,10 @@ class CassandraIT {
     assertThatThrownBy(() -> connector.execute(rejected, cfg, secrets(cfg), TestCtx.of()))
         .isInstanceOf(ConnectorException.class);
 
+    var earlier = new java.util.HashSet<java.util.UUID>();
+    for (Row row : admin.execute("SELECT session_id FROM system_traces.sessions")) {
+      earlier.add(row.getUuid("session_id"));
+    }
     String allowed = "SELECT id FROM accounts LIMIT 21983";
     var traced = call(CassandraTools.QUERY, JSON.createObjectNode().put("statement", allowed).put("trace", true).toString());
     var review = connector.prepare(traced, cfg, secrets(cfg), TestCtx.of()).preview();
@@ -358,11 +362,11 @@ class CassandraIT {
     long deadline = System.nanoTime() + Duration.ofSeconds(12).toNanos();
     boolean found = false;
     do {
-      for (Row row : admin.execute("SELECT parameters FROM system_traces.sessions")) {
+      for (Row row : admin.execute("SELECT session_id, parameters FROM system_traces.sessions")) {
         var parameters = row.getMap("parameters", String.class, String.class);
         if (parameters != null) {
           assertThat(parameters.values()).noneMatch(v -> v.contains(marker));
-          if (allowed.equals(parameters.get("query"))) {
+          if (!earlier.contains(row.getUuid("session_id")) && allowed.equals(parameters.get("query"))) {
             assertThat(parameters.keySet()).noneMatch(key -> key.startsWith("bound_var_"));
             found = true;
           }
