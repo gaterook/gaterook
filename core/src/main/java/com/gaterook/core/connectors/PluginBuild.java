@@ -11,6 +11,11 @@ public interface PluginBuild {
   /** Whether GateRook signed the build this connector runs. */
   boolean signed();
 
+  /** Whether this build enforces the signed SQL 2.0.1 schema at the boundary to its host. */
+  default boolean legacySqlSchema() {
+    return false;
+  }
+
   /**
    * What a person's confirmation of this build's tools is bound to besides their definitions, when that isn't the
    * connector's version: the version and the package of a connector module that GateRook didn't sign, so that another

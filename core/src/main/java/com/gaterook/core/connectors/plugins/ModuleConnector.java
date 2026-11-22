@@ -17,8 +17,11 @@ import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolResult;
+import com.gaterook.connectors.support.SqlHistoryPolicy;
 import com.gaterook.connectors.support.egress.EgressClients;
 import com.gaterook.core.connectors.EnvironmentPolicies;
+import com.gaterook.core.connectors.LegacySqlModule;
+import com.gaterook.core.platform.SchemaValidator;
 import com.gaterook.core.platform.CanonicalJson;
 import com.gaterook.plugin.protocol.Gpp;
 import com.gaterook.plugin.protocol.GppJson;
@@ -93,6 +96,12 @@ final class ModuleConnector implements Connector, com.gaterook.core.connectors.P
   private final EgressClients egress;
   private final Gate gate;
   private final boolean signed;
+  private final boolean legacySql;
+  private final String packageHash;
+  private final boolean sqlHost;
+  private final SqlHistoryPolicy sqlHistory;
+  private static final String HISTORY_DENIAL =
+      "This database module cannot run this request under the client-scoped SQL history policy.";
   private final List<TemplateKind> templateKinds;
   private final Map<String, Boolean> supports = new ConcurrentHashMap<>();
 
@@ -101,7 +110,8 @@ final class ModuleConnector implements Connector, com.gaterook.core.connectors.P
    *               file, whose word the core doesn't take
    */
   ModuleConnector(PluginManifest module, ConnectorManifest manifest, PluginSupervisor supervisor,
-      SecretCallbackRegistry secrets, EnvironmentPolicies policies, EgressClients egress, Gate gate, boolean signed) {
+      SecretCallbackRegistry secrets, EnvironmentPolicies policies, EgressClients egress, Gate gate, boolean signed,
+      SqlHistoryPolicy sqlHistory) {
     this.module = module;
     this.manifest = manifest;
     this.type = module.type(manifest.id()).orElseThrow(() -> new IllegalArgumentException(manifest.id()
@@ -112,6 +122,11 @@ final class ModuleConnector implements Connector, com.gaterook.core.connectors.P
     this.egress = egress;
     this.gate = gate;
     this.signed = signed;
+    this.sqlHistory = sqlHistory;
+    HostLauncher.Spec spec = supervisor.spec();
+    this.packageHash = spec == null ? null : spec.sha256();
+    this.sqlHost = java.util.Set.of("oracle", "sqlserver", "clickhouse", "h2", "duckdb").contains(manifest.id());
+    this.legacySql = LegacySqlModule.pinned(module.id(), manifest.id(), module.version(), packageHash, signed);
     List<TemplateKind> kinds = new ArrayList<>();
     if (signed) {
       type.templateKinds().forEach(k -> kinds.add(new RemoteKind(k)));
@@ -123,6 +138,11 @@ final class ModuleConnector implements Connector, com.gaterook.core.connectors.P
   @Override
   public boolean signed() {
     return signed;
+  }
+
+  @Override
+  public boolean legacySqlSchema() {
+    return legacySql;
   }
 
   /** A build GateRook didn't sign is known by its version and its package: another build starts unconfirmed. */
@@ -146,8 +166,56 @@ final class ModuleConnector implements Connector, com.gaterook.core.connectors.P
     return module.id();
   }
 
+  private boolean historyAllowed(ToolCall call, ExecContext ctx) {
+    return ModuleSqlHistory.permits(manifest.id(), module.version(), call,
+        ctx == null ? null : ctx.approvedPayload().orElse(null), ctx == null ? null : ctx.preparedState().orElse(null),
+        sqlHistory);
+  }
+
+  private String unsupportedArguments() {
+    return "These arguments are not supported by the installed " + manifest.name() + " module " + module.version() + ".";
+  }
+
+  private boolean legacyArgumentsValid(ToolCall call, ConnectionConfig cfg, JsonNode arguments) {
+    if (!legacySql) {
+      return true;
+    }
+    ToolDefinition tool = type.tool(call.tool()).orElse(null);
+    if (tool == null) {
+      return call.template() != null;
+    }
+    if (!(arguments instanceof ObjectNode object) || object.has("connection") || !cfg.name().equals(call.connection())) {
+      return false;
+    }
+    ObjectNode routed = object.deepCopy().put("connection", cfg.name());
+    return LegacyValidator.INSTANCE.validateBounded(tool.inputSchema(), routed, SchemaValidator.BUDGET).isEmpty();
+  }
+
+  private boolean legacyPayloadValid(ToolCall call, ConnectionConfig cfg, JsonNode payload) {
+    if (!(payload instanceof ObjectNode object)) {
+      return false;
+    }
+    if (call.tool().equals("sql_query") || call.tool().equals("sql_execute")) {
+      return legacyArgumentsValid(call, cfg, payload);
+    }
+    if (!object.has("arguments") || object.size() != (object.has("database") ? 2 : 1)
+        || !(object.get("arguments") instanceof ObjectNode arguments)) {
+      return false;
+    }
+    ObjectNode effective = arguments.deepCopy();
+    if (object.has("database")) {
+      effective.set("database", object.get("database"));
+    }
+    return legacyArgumentsValid(call, cfg, arguments) && legacyArgumentsValid(call, cfg, effective);
+  }
+
+  private static final class LegacyValidator {
+    static final SchemaValidator INSTANCE = new SchemaValidator();
+  }
+
   private String generation() {
-    return supervisor.spec() == null ? module.id() + "@" + module.version() : supervisor.spec().generation();
+    HostLauncher.Spec spec = supervisor.spec();
+    return sqlHost || spec == null ? module.id() + "@" + module.version() : spec.generation();
   }
 
   private boolean can(String capability) {
@@ -157,7 +225,12 @@ final class ModuleConnector implements Connector, com.gaterook.core.connectors.P
   /** A permit on the module's host, started if it sleeps, its package downloaded again if it is missing. */
   private PluginSupervisor.Permit permit(Instant deadline) throws ConnectorException {
     gate.await(deadline);
-    return supervisor.permit(deadline);
+    PluginSupervisor.Permit permit = supervisor.permit(deadline);
+    if (sqlHost && !permit.host().runsPackage(generation(), packageHash)) {
+      permit.close();
+      throw ConnectorException.unavailable("The installed module changed. Call the tool again.", null);
+    }
+    return permit;
   }
 
   @Override
@@ -244,6 +317,12 @@ final class ModuleConnector implements Connector, com.gaterook.core.connectors.P
    */
   @Override
   public Classification classify(ToolCall call, ConnectionConfig cfg, PolicyView policy) {
+    if (!historyAllowed(call, null)) {
+      return Classification.deny(policy.rule("sql-private-history"), HISTORY_DENIAL, null);
+    }
+    if (!legacyArgumentsValid(call, cfg, call.arguments())) {
+      return Classification.deny(policy.rule("module-arguments"), unsupportedArguments(), null);
+    }
     try (PluginSupervisor.Permit permit = permit(deadline(START_BUDGET))) {
       Messages.Classify params = new Messages.Classify(generation(), call, cfg, policy);
       JsonNode result = RemoteConnector.answer(permit, permit.host().request(Gpp.CONNECTOR_CLASSIFY,
@@ -276,6 +355,12 @@ final class ModuleConnector implements Connector, com.gaterook.core.connectors.P
    */
   @Override
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
+    if (!historyAllowed(call, null)) {
+      return callAsAction(call, cfg, HISTORY_DENIAL);
+    }
+    if (!legacyArgumentsValid(call, cfg, call.arguments())) {
+      return callAsAction(call, cfg, unsupportedArguments());
+    }
     try (PluginSupervisor.Permit permit = permit(deadline(START_BUDGET))) {
       Messages.Describe params = new Messages.Describe(generation(), call, cfg);
       JsonNode result = RemoteConnector.answer(permit, permit.host().request(Gpp.CONNECTOR_DESCRIBE_ACTION,
@@ -305,6 +390,12 @@ final class ModuleConnector implements Connector, com.gaterook.core.connectors.P
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver resolver, ExecContext ctx)
       throws ConnectorException {
+    if (!historyAllowed(call, ctx)) {
+      throw ConnectorException.denied(HISTORY_DENIAL);
+    }
+    if (!legacyArgumentsValid(call, cfg, call.arguments())) {
+      throw ConnectorException.badInput(unsupportedArguments());
+    }
     if (!can("prepare")) {
       return PreparedAction.approval(describeAction(call, cfg), null);
     }
@@ -433,6 +524,13 @@ final class ModuleConnector implements Connector, com.gaterook.core.connectors.P
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver resolver, ExecContext ctx)
       throws ConnectorException {
     ToolDefinition tool = type.tool(call.tool()).orElse(null);
+    if (!historyAllowed(call, ctx)) {
+      throw ConnectorException.denied(HISTORY_DENIAL);
+    }
+    if (!legacyArgumentsValid(call, cfg, call.arguments()) || legacySql && tool != null && ctx.approved()
+        && !legacyPayloadValid(call, cfg, ctx.approvedPayload().orElse(null))) {
+      throw ConnectorException.badInput(unsupportedArguments());
+    }
     // A template's tool isn't one of the type's own: what it may change, its binding tells the connector.
     boolean mayChange = tool == null || tool.nature() != ToolDefinition.Nature.READ;
     try (PluginSupervisor.Permit permit = permit(ctx.deadline())) {

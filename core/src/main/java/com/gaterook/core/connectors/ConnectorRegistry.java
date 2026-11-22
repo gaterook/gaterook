@@ -262,7 +262,8 @@ public class ConnectorRegistry implements SmartInitializingSingleton {
             continue;
           }
           String ownPackage = source.packageOf(m.id()).orElse(null);
-          Optional<String> problem = firstPartyProblem(m, fromSources);
+          boolean legacySql = !unverified && usesLegacySqlSchema(connectors.get(m.id()));
+          Optional<String> problem = firstPartyProblem(m, fromSources, legacySql);
           if (problem.isEmpty() && unverified) {
             problem = unverifiedProblem(m, fromSources, packages, ownPackage);
           }
@@ -270,7 +271,7 @@ public class ConnectorRegistry implements SmartInitializingSingleton {
             log.error("Connector type {} is not registered: {}", m.id(), problem.get());
             continue;
           }
-          fromSources.put(m.id(), unverified ? m : inFamily(m));
+          fromSources.put(m.id(), unverified ? m : inFamily(m, legacySql));
           if (ownPackage != null) {
             packages.put(m.id(), ownPackage);
           }
@@ -363,14 +364,14 @@ public class ConnectorRegistry implements SmartInitializingSingleton {
       }
       try {
         ConnectorManifest known = ManifestCodec.read(json.valueToTree(row.getManifest()));
-        Optional<String> problem = known.id().equals(id) ? firstPartyProblem(known, taken)
+        Optional<String> problem = known.id().equals(id) ? firstPartyProblem(known, taken, false)
             : Optional.of("its row describes " + known.id());
         if (problem.isPresent()) {
           log.warn("Connector type {} isn't kept until its connector module arrives: {}", id, problem.get());
           continue;
         }
         // Its shared tools as this build words them: the row has an earlier build's wording.
-        ConnectorManifest current = inFamily(known);
+        ConnectorManifest current = inFamily(known, false);
         Optional<Connector> standIn = handler.standIn(current);
         if (standIn.isPresent()) {
           out.put(id, standIn.get());
@@ -812,7 +813,8 @@ public class ConnectorRegistry implements SmartInitializingSingleton {
    * its name with another type's equal to it, so that the two merge on an endpoint. A module that fails this isn't
    * registered; the start goes on.
    */
-  private Optional<String> firstPartyProblem(ConnectorManifest m, Map<String, ConnectorManifest> earlier) {
+  private Optional<String> firstPartyProblem(ConnectorManifest m, Map<String, ConnectorManifest> earlier,
+      boolean legacySql) {
     if (!TYPE_ID.matcher(m.id()).matches()) {
       return Optional.of("the id is not [a-z][a-z0-9-]{0,47}");
     }
@@ -833,10 +835,10 @@ public class ConnectorRegistry implements SmartInitializingSingleton {
       if (!own.add(t.name())) {
         return Optional.of("tool " + t.name() + " is declared twice");
       }
-      // A tool of a family that a compiled-in type has too may be worded as another build worded it: the family's
-      // definition is the compiled-in one (inFamily). Everything a call depends on must be the same.
+      // Shared names use the compiled-in contract. The two pinned legacy SQL packages enforce their narrower
+      // argument schemas on the selected connection before dispatching to the host.
       ToolDefinition family = familyTools.get(t.name());
-      if (family != null && !sameContract(family, t)) {
+      if (family != null && !familyContract(family, t, legacySql)) {
         String owner = builtIn.values().stream().map(Connector::manifest)
             .filter(o -> o.tools().stream().anyMatch(x -> x.name().equals(t.name()))).map(ConnectorManifest::id)
             .findFirst().orElse("a compiled-in type");
@@ -908,7 +910,7 @@ public class ConnectorRegistry implements SmartInitializingSingleton {
         return Optional.of(m.name() + " is part of this GateRook: the connector type " + m.id() + " can't come from "
             + "a file");
       }
-      Optional<String> problem = firstPartyProblem(m, others);
+      Optional<String> problem = firstPartyProblem(m, others, false);
       if (problem.isEmpty()) {
         problem = unverifiedProblem(m, others, packages, moduleId);
       }
@@ -925,20 +927,28 @@ public class ConnectorRegistry implements SmartInitializingSingleton {
    * {@code m} with the tools it shares with a compiled-in type as that type defines them. A connector module is
    * built on its own day: a tool of a family ({@code sql_query}, which PostgreSQL has in the core and Oracle Database
    * in a module) may be worded there as another build worded it. On an endpoint the two are one tool, so the family
-   * has one definition, the compiled-in one. {@link #firstPartyProblem} lets only a difference of wording through.
+   * has one definition, the compiled-in one. {@link #firstPartyProblem} checks compatibility before registration.
    */
-  private ConnectorManifest inFamily(ConnectorManifest m) {
-    List<ToolDefinition> tools = inFamily(m.tools());
+  private ConnectorManifest inFamily(ConnectorManifest m, boolean legacySql) {
+    List<ToolDefinition> tools = inFamily(m.tools(), legacySql);
     return tools.equals(m.tools()) ? m : new ConnectorManifest(m.id(), m.version(), m.kind(), m.name(), m.icon(),
         m.group(), m.description(), m.configSchema(), m.policySchema(), tools, m.access(), m.dynamicTools(),
         m.connectorApi());
   }
 
-  private List<ToolDefinition> inFamily(List<ToolDefinition> tools) {
+  private static boolean usesLegacySqlSchema(Connector connector) {
+    return connector instanceof PluginBuild build && build.signed() && build.legacySqlSchema();
+  }
+
+  private static boolean familyContract(ToolDefinition family, ToolDefinition tool, boolean legacySql) {
+    return sameContract(family, tool) || legacySql && LegacySqlModule.sameExceptAdditions(family, tool);
+  }
+
+  private List<ToolDefinition> inFamily(List<ToolDefinition> tools, boolean legacySql) {
     List<ToolDefinition> out = new ArrayList<>(tools.size());
     for (ToolDefinition t : tools) {
       ToolDefinition family = familyTools.get(t.name());
-      out.add(family != null && !sameTool(family, t) && sameContract(family, t) ? family : t);
+      out.add(family != null && !sameTool(family, t) && familyContract(family, t, legacySql) ? family : t);
     }
     return out;
   }
@@ -949,7 +959,8 @@ public class ConnectorRegistry implements SmartInitializingSingleton {
    * as one tool whatever build worded the module's.
    */
   public List<ToolDefinition> published(String typeId, List<ToolDefinition> tools) {
-    return typeId == null || builtIn.containsKey(typeId) || familyTools.isEmpty() ? tools : inFamily(tools);
+    return typeId == null || builtIn.containsKey(typeId) || familyTools.isEmpty() ? tools
+        : inFamily(tools, usesLegacySqlSchema(delivered.get(typeId)));
   }
 
   private Optional<String> sourceTypeProblem(ConnectorManifest m, Map<String, ConnectorManifest> earlier) {

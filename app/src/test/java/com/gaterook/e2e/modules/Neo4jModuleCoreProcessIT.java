@@ -45,6 +45,13 @@ class Neo4jModuleCoreProcessIT {
     module = BuiltModule.start(home, built);
   }
 
+  private static int toolCount() throws Exception {
+    if (module.atLeast("2.0.2")) {
+      return 5;
+    }
+    return module.locallyDeclares("neo4j", "neo4j_explain") ? 4 : 3;
+  }
+
   @AfterAll
   static void stop() {
     if (module != null) {
@@ -58,9 +65,9 @@ class Neo4jModuleCoreProcessIT {
     JsonNode card = module.api.card("neo4j");
     assertThat(card.path("name").asString()).isEqualTo("Neo4j");
     assertThat(card.path("kind").asString()).isEqualTo("built-in");
-    assertThat(card.path("tools").asInt()).isEqualTo(4);
+    assertThat(card.path("tools").asInt()).isEqualTo(toolCount());
     assertThat(card.at("/module/installed").asBoolean()).isFalse();
-    assertThat(card.at("/module/sizeBytes").asLong()).isEqualTo(module.jar.length);
+    module.assertCardPackage(card);
 
     JsonNode form = module.api.json(module.api.admin("GET", "/api/connector-types/neo4j/form", null), 200);
     assertThat(form.at("/schema/properties/uri").isObject()).as(form.toString()).isTrue();
@@ -84,9 +91,20 @@ class Neo4jModuleCoreProcessIT {
     assertThat(tested.path("ok").asBoolean()).as(tested.toString()).isTrue();
 
     module.api.endpoint("graph", "graph-dev");
-    assertThat(module.api.modes("graph", "graph-dev")).containsEntry("neo4j_query", "READ_ONLY")
-        .containsEntry("neo4j_schema", "READ_ONLY").containsEntry("neo4j_explain", "READ_ONLY")
-        .containsEntry("neo4j_execute", "APPROVAL").hasSize(4);
+    int count = toolCount();
+    var modes = module.api.modes("graph", "graph-dev");
+    assertThat(modes).containsEntry("neo4j_query", "READ_ONLY")
+        .containsEntry("neo4j_schema", "READ_ONLY").containsEntry("neo4j_execute", "APPROVAL").hasSize(count);
+    if (count >= 4) {
+      assertThat(modes).containsEntry("neo4j_explain", "READ_ONLY");
+    }
+    if (count == 5) {
+      assertThat(modes).containsEntry("neo4j_list_routines", "READ_ONLY");
+      JsonNode routines = module.api.call(20, "neo4j_list_routines",
+          "{\"connection\":\"graph-dev\",\"kind\":\"procedure\",\"prefix\":\"db.labels\"}");
+      assertThat(routines.at("/result/isError").asBoolean(true)).as(routines.toString()).isFalse();
+      assertThat(routines.at("/result/structuredContent").toString()).contains("db.labels");
+    }
 
     // A write sent as a read is refused by the connector's own classification.
     String create = "MERGE (n:" + LABEL + " {id: 'm1'}) SET n.owner = 'ann', n.balance = 120";

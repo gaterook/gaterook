@@ -1,7 +1,10 @@
 package com.gaterook.e2e.modules;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import com.gaterook.e2e.platform.CoreProcess;
 import com.gaterook.plugin.protocol.PluginManifest;
+import com.gaterook.plugin.protocol.Semver;
 import java.io.ByteArrayInputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -10,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import tools.jackson.databind.JsonNode;
 
 /**
  * A connector module's package behind an assembled core, as a release has it: listed by a signed module channel
@@ -91,6 +95,31 @@ final class BuiltModule implements AutoCloseable {
       }
     }
     throw new AssertionError("No " + PluginManifest.FILE + " in the package");
+  }
+
+  /** The published channel and the locally built fixture can carry different versions. */
+  boolean atLeast(String version) throws Exception {
+    String selected = OFFICIAL ? api.module(manifest.id()).path("version").asString() : manifest.version();
+    return Semver.parse(selected).compareTo(Semver.parse(version)) >= 0;
+  }
+
+  /** Unreleased local builds could contain tools added since the last published package of the same version. */
+  boolean locallyDeclares(String type, String tool) {
+    return !OFFICIAL && manifest.types().stream().filter(t -> t.id().equals(type))
+        .flatMap(t -> t.tools().stream()).anyMatch(t -> t.name().equals(tool));
+  }
+
+  /** Checks a downloadable card against the package selected by this core's channel. */
+  void assertCardPackage(JsonNode card) throws Exception {
+    JsonNode selected = api.module(manifest.id());
+    long size = selected.path("sizeBytes").asLong();
+    assertThat(size).isPositive();
+    assertThat(card.at("/module/sizeBytes").asLong()).isEqualTo(size);
+    assertThat(card.at("/module/version").asString()).isEqualTo(selected.path("version").asString());
+    if (!OFFICIAL) {
+      assertThat(size).isEqualTo(jar.length);
+      assertThat(selected.path("version").asString()).isEqualTo(manifest.version());
+    }
   }
 
   /** Starts a channel that lists the package, and a core in {@code home} that reads it. */

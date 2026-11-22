@@ -89,6 +89,11 @@ class DuckDbModuleCoreProcessIT {
         .containsEntry("duckdb_list_tables", "READ_ONLY").containsEntry("duckdb_describe_table", "READ_ONLY")
         .containsEntry("duckdb_execute", "APPROVAL").hasSize(4);
 
+    JsonNode history = module.api.call(20, "duckdb_query",
+        "{\"connection\":\"warehouse\",\"sql\":\"SELECT count(*) FROM duckdb_logs()\"}");
+    assertThat(history.at("/result/isError").asBoolean()).as(history.toString()).isTrue();
+    assertThat(history.at("/result/content/0/text").asString()).contains("history");
+
     JsonNode rows = module.api.call(2, "duckdb_query", "{\"connection\":\"warehouse\",\"sql\":"
         + "\"SELECT id, total FROM orders ORDER BY id\"}");
     assertThat(rows.at("/result/isError").asBoolean(true)).as(rows.toString()).isFalse();
