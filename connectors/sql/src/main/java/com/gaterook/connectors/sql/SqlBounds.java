@@ -6,6 +6,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import tools.jackson.core.util.DefaultIndenter;
+import tools.jackson.core.util.DefaultPrettyPrinter;
+import tools.jackson.core.util.Separators;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -157,6 +160,14 @@ final class SqlBounds {
   /** The bytes of a JSON tree as the agent gets it. */
   static long jsonBytes(JsonNode node) {
     return JSON.writeValueAsBytes(node).length;
+  }
+
+  /** JSON as PostgreSQL writes its plans: an entry or an element a line, two spaces a level. */
+  static String pretty(JsonNode node) {
+    DefaultIndenter lines = new DefaultIndenter("  ", "\n");
+    DefaultPrettyPrinter printer = new DefaultPrettyPrinter(Separators.createDefaultInstance()
+        .withObjectNameValueSpacing(Separators.Spacing.AFTER)).withArrayIndenter(lines).withObjectIndenter(lines);
+    return JSON.writer().with(printer).writeValueAsString(node);
   }
 
   /**

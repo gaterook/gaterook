@@ -57,8 +57,10 @@ class SqlPlansTest {
     assertThat(p.actualRows()).isEqualTo(3);
     assertThat(p.actualTimeMs()).isEqualTo(0.08);
     assertThat(p.planningTimeMs()).isEqualTo(0.2);
-    // The raw plan, pretty-printed: a line each, for the cell limit.
+    // The raw plan, pretty-printed as PostgreSQL prints it: a line each, for the cell limit.
     assertThat(p.raw()).hasSizeGreaterThan(20);
+    assertThat(p.raw().subList(0, 4)).containsExactly("[", "  {", "    \"Plan\": {",
+        "      \"Node Type\": \"Hash Join\",");
 
     ToolResult r = SqlPlans.result(p, "PostgreSQL 16", true, Fixtures.limits(Env.DEV));
     JsonNode s = r.structuredContent();

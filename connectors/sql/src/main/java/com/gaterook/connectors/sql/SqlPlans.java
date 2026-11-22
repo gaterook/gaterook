@@ -954,7 +954,7 @@ final class SqlPlans {
     }
     try {
       JsonNode root = SqlBounds.JSON.readTree(json.text());
-      b.raw(SqlBounds.lines(SqlBounds.JSON.writerWithDefaultPrettyPrinter().writeValueAsString(root)), false);
+      b.raw(SqlBounds.lines(SqlBounds.pretty(root)), false);
       return root;
     } catch (RuntimeException e) {
       b.raw(SqlBounds.lines(json.text()), false).note("The plan couldn't be read as JSON.");
