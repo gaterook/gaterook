@@ -310,9 +310,13 @@ class K3sKubeletIT {
 
   // ── k8s_exec, against a real kubelet ────────────────────────────────────────────────────────────────────────
 
-  /** A pod of {@link #IMAGE} in gw-tools that sleeps, Ready; its only container has the pod's name. */
+  /**
+   * A pod of {@link #IMAGE} in gw-tools that sleeps, Ready; its only container has the pod's name. It stops within a
+   * second, so that the next run's new namespace doesn't wait for it.
+   */
   private static void sleeper(String name) {
-    kubectl("run", name, "--image=" + IMAGE, "--restart=Never", "--", "sh", "-c", "sleep 3600");
+    kubectl("run", name, "--image=" + IMAGE, "--restart=Never", "--overrides={\"spec\":"
+        + "{\"terminationGracePeriodSeconds\":1}}", "--", "sh", "-c", "sleep 3600");
     kubectl("wait", "--for=condition=Ready", "pod/" + name, "--timeout=120s");
   }
 
@@ -361,7 +365,8 @@ class K3sKubeletIT {
     ToolResult cut = connector.execute(many, tools(), secrets(admin()), hundred);
     assertThat(cut.truncatedReason()).isEqualTo("output_limit");
     assertThat(cut.structuredContent().path("mayStillRun").asBoolean()).isTrue();
-    assertThat(cut.content().get(1).text()).startsWith("stdout (the first 292 bytes of at least ").endsWith("\n99\n100");
+    assertThat(cut.content().get(1).text()).startsWith("stdout (the first 292 bytes of at least ")
+        .endsWith("\n99\n100");
 
     ToolCall slow = call("k8s_exec", "{\"pod\":\"exec-long\",\"command\":[\"sh\",\"-c\",\"echo started; sleep 47\"],"
         + "\"timeoutSeconds\":2}");
