@@ -29,7 +29,8 @@ class PersonOnlyTemplatesTest {
     // The comparison found marks (schemas without any would otherwise make it pass for nothing), the trusted host keys
     // of the SSH tunnel (docs/ssh-tunnels.md) among them.
     assertThat(marked).containsOnlyKeys("aws", "azure", "azure-ai-search", "azure-monitor", "http", "kubernetes", "logs", "sqlite",
-        "ssh", "ssh-logs", "chroma", "dynamodb", "elasticsearch", "influxdb", "loki", "meilisearch", "milvus", "mongodb",
+        "ssh", "ssh-logs", "chroma", "dynamodb", "elasticsearch", "firebase-rtdb", "firestore", "influxdb", "loki",
+        "meilisearch", "milvus", "mongodb",
         "mysql", "opensearch", "oracle", "postgres", "prometheus", "qdrant", "redis", "sqlserver", "trino",
         "typesense", "weaviate");
   }

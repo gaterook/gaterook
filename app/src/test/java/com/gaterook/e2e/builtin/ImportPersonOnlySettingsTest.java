@@ -211,12 +211,16 @@ class ImportPersonOnlySettingsTest {
       if (!templates.isEmpty()) marked.put(m.id(), templates);
     });
     assertThat(marked).containsOnlyKeys("kubernetes", "ssh", "ssh-logs", "http", "aws", "azure", "azure-monitor", "logs",
-        "sqlite", "azure-ai-search", "chroma", "dynamodb", "elasticsearch", "influxdb", "loki", "meilisearch", "milvus",
+        "sqlite", "azure-ai-search", "chroma", "dynamodb", "elasticsearch", "firebase-rtdb", "firestore", "influxdb",
+        "loki", "meilisearch", "milvus",
         "mongodb", "mysql", "opensearch", "oracle", "postgres", "prometheus", "qdrant", "redis", "sqlserver", "trino",
         "typesense", "weaviate");
     assertThat(marked.get("sqlite")).containsExactly("/connection/file");
     // A loopback endpoint names whatever listens there: requests signed with the person's AWS credentials go to it.
     assertThat(marked.get("dynamodb")).containsExactly("/advanced/endpoint");
+    // The same for an emulator of the Firebase Local Emulator Suite, which gets the emulators' admin token.
+    assertThat(marked.get("firestore")).containsExactly("/advanced/emulator");
+    assertThat(marked.get("firebase-rtdb")).containsExactly("/advanced/emulator");
     // The SSH tunnel of a server's connection (docs/ssh-tunnels.md): its trusted host keys are the person's alone.
     for (String tunneled : List.of("postgres", "mysql", "sqlserver", "oracle", "mongodb", "redis", "trino",
         "prometheus", "influxdb", "loki", "opensearch", "elasticsearch", "qdrant", "milvus", "weaviate", "chroma",
