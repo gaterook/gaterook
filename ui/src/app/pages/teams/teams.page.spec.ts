@@ -4052,6 +4052,31 @@ describe('organizations as signed histories', () => {
     expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['sam@gmail.com'] } }]);
   });
 
+  it('an address at the domain a member of the company’s tenant signs in with is the company’s own in Invite people', async () => {
+    // As the core invites: the team service learnt that domain from the member's sign-in, and admits it as internal.
+    const tenant = '0d9f2c1e-5a7b-4c3d-9e8f-1a2b3c4d5e6f';
+    const lee: OrgPerson = { id: member('lee'), name: 'Lee Park', email: 'lee@acme.onmicrosoft.com', organization: tenant, provider: 'entra' };
+    world.orgs = [org({ allowExternal: false, members: [person(me, 'admin'), person(lee)], memberCount: 2,
+      sources: [...org().sources, { id: `entra:${tenant}`, provider: 'entra', domain: null, tenant }] })];
+    confirm = () => Promise.resolve(DONE);
+    const el = await render();
+    const dialog = await openInvite(el);
+    type(dialog, '#tm-invite-people', 'dana@partner.example, ');
+    await settle();
+    submit(dialog);
+    await settle();
+    expect(flat(dialog.querySelector('#tm-invite-err'))).toBe('Acme admits only people of its own domains. To invite someone from outside, turn on Allow external members.');
+    expect(tags(dialog)).toEqual(['dana@partner.example (wrong)']);
+    expect(actions).toEqual([]);
+
+    retype(dialog, 'dana@acme.onmicrosoft.com');
+    await settle();
+    expect(dialog.querySelector('#tm-invite-err')).toBeNull();
+    submit(dialog);
+    await settle();
+    expect(actions).toEqual([{ kind: 'org-admit', org: ACME, change: { what: 'invite', addresses: ['dana@acme.onmicrosoft.com'] } }]);
+  });
+
   it('a core without the list of public mail domains leaves Invite people as it was', async () => {
     world.mailDomains = null;
     world.orgs = [org({ allowExternal: false })];

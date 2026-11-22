@@ -334,13 +334,19 @@ export function listOf(items: readonly string[]): string {
 }
 
 /**
- * Whether a company would invite `address` as external: the company names domains, and not the address's. One bound
- * only to Entra tenants can't tell from an address; the person's certificate says it when they join.
+ * Whether a company would invite `address` as external, as the core decides it: not at one of its domains, nor at the
+ * domain of a member who belongs to one of its sources by their certificate (the team service learnt that domain
+ * from their sign-in), when it has domains. One bound only to Entra tenants can't tell from an address, and invites
+ * the rest as external while it admits external members; the person's certificate says it when they join.
  */
 function outsideCompany(o: Org, address: string): boolean {
   if (o.kind !== 'company') return false;
+  const domain = domainOf(address);
   const domains = o.sources.map((s) => s.domain?.toLowerCase()).filter((d): d is string => !!d);
-  return domains.length > 0 && !domains.includes(domainOf(address));
+  if (domains.includes(domain)) return false;
+  const own = (p: OrgPerson) => !!p.organization && o.sources.some((s) => s.provider === p.provider && (s.domain ?? s.tenant) === p.organization);
+  if (o.members.some((m) => own(m.person) && domainOf(m.person.email) === domain)) return false;
+  return domains.length > 0 || o.allowExternal;
 }
 
 /**
