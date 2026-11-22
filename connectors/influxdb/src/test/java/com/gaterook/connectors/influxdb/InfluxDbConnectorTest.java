@@ -187,6 +187,34 @@ class InfluxDbConnectorTest {
   }
 
   @Test
+  void historySourcesAreCheckedAgainstTheRequestedAndExplicitDatabasesBeforeIo() {
+    for (String[] example : new String[][] {
+        {"sql", "metrics", "SELECT * FROM public.\"system\".\"queries\""},
+        {"sql", "_internal", "SELECT * FROM iox.\"query_log\""},
+        {"sql", "metrics", "SELECT * FROM _internal.iox.query_log"},
+        {"sql", "_internal", "SELECT * FROM 'query_log'"},
+        {"sql", "metrics", "SHOW QUERIES"},
+        {"influxql", "metrics", "SHOW QUERIES"},
+        {"influxql", "metrics", "SELECT * FROM \"_internal\"..\"query_log\""},
+        {"influxql", "_internal", "SELECT * FROM /.+/"},
+        {"influxql", "metrics", "SHOW TAG VALUES ON _internal WITH KEY = token_id"},
+        {"influxql", "_internal", "SELECT * FROM query_log"},
+        {"influxql", "metrics", "SELECT * FROM \"system\".\"queries\"" }}) {
+      String arguments = args("language", example[0], "database", example[1], "query", example[2]);
+      assertThat(classify("3", "influxdb_query", arguments).kind()).as(arguments).isEqualTo(Classification.Kind.DENY);
+      assertThatThrownBy(() -> connector.execute(call("influxdb_query", arguments), config("3"), secrets("3"), TestCtx.of()))
+          .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    }
+    assertThat(influx.requests).isEmpty();
+    for (String language : List.of("sql", "influxql")) {
+      assertThat(classify("3", "influxdb_query", args("language", language, "database", "metrics",
+          "query", "SELECT * FROM query_log")).kind()).isEqualTo(Classification.Kind.READ);
+      assertThat(classify("3", "influxdb_query", args("language", language, "database", "_internal",
+          "query", "SELECT * FROM storage_usage")).kind()).isEqualTo(Classification.Kind.READ);
+    }
+  }
+
+  @Test
   void queriesAreReadInTheirLanguage() {
     String sql = "influxdb_query";
     assertThat(classify("3", sql, args("database", "metrics", "query", "SELECT * FROM cpu WHERE host = 'a;b'"))

@@ -36,6 +36,8 @@ Answers are tables with typed cells: an integer is a JSON number only where Java
 
 ### How GateRook reads a statement
 
+Direct queries cannot read server query history through `system.queries`, `SHOW QUERIES` or the `query_log` measurement in the `_internal` database. Give explicit measurement names when reading data in `_internal` so a wildcard cannot include the shared log. [InfluxDB Cloud Dedicated query log](https://docs.influxdata.com/influxdb3/cloud-dedicated/query-data/troubleshoot-and-optimize/query-log/)
+
 InfluxDB has no read-only session. GateRook runs only what its own reading of a statement calls one read, and refuses whatever it can't read with certainty, before anything is sent:
 
 - **SQL** (InfluxDB 3, DataFusion's dialect): one `SELECT`, `WITH … SELECT`, `VALUES`, `SHOW` or `EXPLAIN` without `ANALYZE`, which would run the statement. Refused: a write anywhere in the text (`INSERT`, `UPDATE`, `DELETE`, `MERGE`, `SELECT … INTO`, `COPY`, `CREATE`, `DROP`, `ALTER`, `TRUNCATE`), any other statement, more than one statement, and InfluxDB's `system` tables, which hold other callers' queries. Strings, quoted names, comments and `$name` placeholders are read as tokens; what two SQL dialects could split differently is refused: a backslash right before a quote, a comment inside a comment, prefixed strings (`E'…'`, `U&'…'`, `X'…'`), dollar quoting, backtick names, `#` and `@`, and characters outside ASCII outside quotes.

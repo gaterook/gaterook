@@ -94,6 +94,9 @@ final class SpannerSql {
       return new Statement(Kind.UNREADABLE, "statement", "The statement has no keyword.");
     }
     String first = words.getFirst().toUpperCase(Locale.ROOT);
+    if (referencesQueryHistory(code)) {
+      return new Statement(Kind.FORBIDDEN, first, "Spanner query history and active operations include other callers.");
+    }
     Matcher call = OTHER_SERVICES.matcher(QUOTED.matcher(code).replaceAll(" "));
     if (call.find()) {
       String name = call.group().replaceAll("[\\s(]", "").toUpperCase(Locale.ROOT);
@@ -125,6 +128,48 @@ final class SpannerSql {
           + "settings, procedures and access control stay with people.");
     }
     return new Statement(Kind.UNREADABLE, first, first + " isn't a statement GateRook runs on Spanner.");
+  }
+
+  /** Comments and single-quoted literals have already been removed. Keep qualified names across whitespace and quotes. */
+  private static boolean referencesQueryHistory(String code) {
+    String previous = "";
+    String before = "";
+    for (int i = 0; i < code.length();) {
+      char c = code.charAt(i);
+      if (Character.isWhitespace(c)) {
+        i++;
+        continue;
+      }
+      int end = i + 1;
+      String token;
+      if (c == '"' || c == '`') {
+        end = c == '`' ? code.indexOf('`', end) + 1 : endOfQuoted(code, i);
+        token = code.substring(i + 1, end - 1).toUpperCase(Locale.ROOT);
+        // GoogleSQL also accepts a whole path in a single backtick-quoted token.
+        if (c == '`' && token.contains("SPANNER_SYS.")) {
+          String[] parts = token.split("\\.");
+          for (int part = 1; part < parts.length; part++) {
+            if (parts[part - 1].equals("SPANNER_SYS") && historyTable(parts[part])) return true;
+          }
+        }
+      } else if (isNamePart(c)) {
+        while (end < code.length() && isNamePart(code.charAt(end))) end++;
+        token = code.substring(i, end).toUpperCase(Locale.ROOT);
+      } else {
+        token = String.valueOf(c);
+      }
+      if (before.equals("SPANNER_SYS") && previous.equals(".") && historyTable(token)) return true;
+      before = previous;
+      previous = token;
+      i = end;
+    }
+    return false;
+  }
+
+  private static boolean historyTable(String name) {
+    return name.startsWith("QUERY_STATS_") || name.startsWith("READ_STATS_TOP_") || name.startsWith("TXN_STATS_TOP_")
+        || name.startsWith("LOCK_STATS_TOP_") || name.equals("OLDEST_ACTIVE_QUERIES")
+        || name.equals("ACTIVE_QUERIES_SUMMARY") || name.equals("ACTIVE_PARTITIONED_DMLS");
   }
 
   /** Reads the text by the tokens of both dialects. */
@@ -185,6 +230,9 @@ final class SpannerSql {
         continue;
       }
       if (c == '\'' || c == '"') {
+        if (c == '"' && i >= 2 && sql.regionMatches(true, i - 2, "U&", 0, 2)) {
+          return new Scan(code.toString(), statements, "Use a plain quoted identifier so its schema and name can be checked.");
+        }
         if (i + 2 < n && sql.charAt(i + 1) == c && sql.charAt(i + 2) == c) {
           return new Scan(code.toString(), statements, "A string that starts with three quotes isn't analyzed: "
               + "GoogleSQL reads a triple-quoted string there, PostgreSQL an escaped quote. Pass the value as a "

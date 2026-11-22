@@ -227,7 +227,7 @@ public final class InfluxDbConnector implements Connector {
       return Classification.deny(policy.rule("bad-argument"), problem, null);
     }
     String query = call.string("query");
-    Reading r = reading(language, query);
+    Reading r = reading(language, query, call.string("database"));
     if (r.kind() != InfluxQl.Kind.READ) {
       if (InfluxQl.looksLikeFlux(query)) {
         return Classification.deny(policy.rule("flux-not-supported"), "Flux isn't supported: a Flux script can "
@@ -318,9 +318,9 @@ public final class InfluxDbConnector implements Connector {
     return l;
   }
 
-  static Reading reading(Language language, String query) {
+  static Reading reading(Language language, String query, String database) {
     if (language == Language.SQL) {
-      InfluxSql.Statement st = InfluxSql.read(query);
+      InfluxSql.Statement st = InfluxSql.read(query, database);
       InfluxQl.Kind kind = switch (st.kind()) {
         case READ -> InfluxQl.Kind.READ;
         case WRITE -> InfluxQl.Kind.WRITE;
@@ -330,7 +330,7 @@ public final class InfluxDbConnector implements Connector {
       // SQL on InfluxDB 3 reads the request's database, and only that one.
       return new Reading(kind, st.type(), List.of(), true, st.problem());
     }
-    InfluxQl.Statement st = InfluxQl.read(query);
+    InfluxQl.Statement st = InfluxQl.read(query, database);
     return new Reading(st.kind(), st.type(), st.databases(), st.defaultDatabase(), st.problem());
   }
 
@@ -809,7 +809,7 @@ public final class InfluxDbConnector implements Connector {
     ExecContext ctx = c.ctx();
     String query = args.path("query").asString("");
     Language language = language(args.path("language").asString(null), s);
-    Reading r = reading(language, query);
+    Reading r = reading(language, query, args.path("database").asString(null));
     if (r.kind() != InfluxQl.Kind.READ) {
       throw ConnectorException.denied("influxdb_query runs one statement GateRook reads as a read: " + r.problem());
     }

@@ -260,6 +260,7 @@ class InfluxDbIT {
       approvedWrite(call("influxdb_write", "database", db, "lines", "guard,host=a v=1 1730000000", "precision", "s"),
           cfg, secrets);
       for (String[] statement : new String[][] {{"sql", "DELETE FROM guard"}, {"sql", "DROP TABLE guard"},
+          {"sql", "SELECT * FROM public.system.queries"}, {"influxql", "SHOW QUERIES"},
           {"sql", "SELECT 1; DELETE FROM guard"}, {"sql", "COPY (SELECT * FROM guard) TO 'out.parquet'"},
           {"influxql", "SELECT * INTO guard_copy FROM guard"}, {"influxql", "DROP MEASUREMENT guard"},
           {"influxql", "DELETE FROM guard"}, {"influxql", "SELECT * FROM guard; DROP DATABASE " + db}}) {

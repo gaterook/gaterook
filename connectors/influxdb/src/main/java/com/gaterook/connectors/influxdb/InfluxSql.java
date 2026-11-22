@@ -53,6 +53,10 @@ final class InfluxSql {
   }
 
   static Statement read(String sql) {
+    return read(sql, null);
+  }
+
+  static Statement read(String sql, String database) {
     if (sql == null || sql.isBlank()) {
       return new Statement(Kind.UNREADABLE, "statement", "The statement is empty.");
     }
@@ -85,6 +89,9 @@ final class InfluxSql {
       return new Statement(Kind.FORBIDDEN, first, first + " isn't a statement GateRook runs on InfluxDB: it "
           + "runs SELECT, WITH … SELECT, VALUES, SHOW and EXPLAIN.");
     }
+    if (first.equals("SHOW") && t.size() > 1 && t.get(1).text().equalsIgnoreCase("queries")) {
+      return new Statement(Kind.FORBIDDEN, first, "Server query activity includes other callers.");
+    }
     if (first.equals("EXPLAIN")) {
       Statement explained = explained(t);
       if (explained != null) {
@@ -101,14 +108,36 @@ final class InfluxSql {
                   + "spelled like this keyword (\"" + token.text() + "\").");
         }
       }
-      boolean system = (token.type() == Token.Type.WORD && token.text().equalsIgnoreCase("system"))
-          || (token.type() == Token.Type.QUOTED && token.text().equals("system"));
+      boolean identifier = token.type() == Token.Type.WORD || token.type() == Token.Type.QUOTED;
+      boolean relation = identifier || token.type() == Token.Type.STRING && k > 0 && relationPosition(t.get(k - 1));
+      if (relation && token.text().equalsIgnoreCase("query_log")
+          && ("_internal".equalsIgnoreCase(database) || internalQualifier(t, k))) {
+        return new Statement(Kind.FORBIDDEN, first, "The internal database's query log includes other callers.");
+      }
+      boolean system = (identifier || token.type() == Token.Type.STRING) && token.text().equalsIgnoreCase("system");
       if (system && k + 1 < t.size() && t.get(k + 1).type() == Token.Type.PUNCT && t.get(k + 1).text().equals(".")) {
         return new Statement(Kind.FORBIDDEN, first, "The system tables (queries of other callers, caches, the "
             + "processing engine) stay with people: GateRook doesn't read them.");
       }
     }
     return new Statement(Kind.READ, first, null);
+  }
+
+  private static boolean relationPosition(Token previous) {
+    return previous.type() == Token.Type.PUNCT && Set.of(".", ",", "(").contains(previous.text())
+        || previous.type() == Token.Type.WORD && Set.of("FROM", "JOIN", "TABLE", "IN").contains(
+            previous.text().toUpperCase(Locale.ROOT));
+  }
+
+  private static boolean internalQualifier(List<Token> tokens, int index) {
+    // A catalog.schema.table name and a schema.table name each have at most two qualifiers.
+    for (int depth = 0; depth < 2 && index >= 2 && tokens.get(index - 1).text().equals("."); depth++) {
+      index -= 2;
+      Token part = tokens.get(index);
+      if (part.type() != Token.Type.WORD && part.type() != Token.Type.QUOTED && part.type() != Token.Type.STRING) break;
+      if (part.text().equalsIgnoreCase("_internal")) return true;
+    }
+    return false;
   }
 
   /** {@code EXPLAIN [VERBOSE] [FORMAT x] SELECT …}: a read; {@code EXPLAIN ANALYZE} runs the statement. */

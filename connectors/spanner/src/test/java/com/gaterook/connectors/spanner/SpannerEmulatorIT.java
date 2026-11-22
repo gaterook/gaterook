@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.gaterook.connector.api.ConnectionConfig;
+import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
@@ -224,6 +225,19 @@ class SpannerEmulatorIT {
     assertThat(second.table().rows().toString()).isEqualTo("[[3,\"paid\",\"30\"],[4,\"paid\",\"40\"]]");
     ToolResult fresh = spanner.execute(call("spanner_query", query + "}"), config(DB), secrets, TestCtx.of());
     assertThat(fresh.table().rows().get(0).get(0).asLong()).isZero();
+  }
+
+  @Test
+  void bothDialectsRefuseSystemQueryHistoryAndCanReadOrdinaryTables() throws Exception {
+    for (String database : List.of(DB, PG)) {
+      String query = database.equals(DB) ? "SELECT * FROM SPANNER_SYS.QUERY_STATS_TOP_10MINUTE"
+          : "SELECT * FROM \"spanner_sys\".\"oldest_active_queries\"";
+      assertThatThrownBy(() -> spanner.execute(call("spanner_query", sql(query)), config(database), secrets, TestCtx.of()))
+          .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+      String table = database.equals(DB) ? "Orders" : "orders";
+      assertThat(spanner.execute(call("spanner_query", sql("SELECT COUNT(*) FROM " + table)), config(database),
+          secrets, TestCtx.of()).table().rows().get(0).get(0).asInt()).isPositive();
+    }
   }
 
   @Test

@@ -145,6 +145,30 @@ class SpannerConnectorTest {
   }
 
   @Test
+  void historyAndActiveQueriesCannotBeReadOrProfiledAcrossSessions() {
+    for (String query : List.of("FROM SPANNER_SYS.OLDEST_ACTIVE_QUERIES |> SELECT *",
+        "SELECT * FROM `spanner_sys.query_stats_top_10minute`",
+        "WITH q AS (SELECT * FROM \"spanner_sys\" /* schema */ . \"query_stats_top_hour\") SELECT * FROM q",
+        "SELECT * FROM SPANNER_SYS.ACTIVE_QUERIES_SUMMARY", "SELECT * FROM SPANNER_SYS.ACTIVE_PARTITIONED_DMLS",
+        "SELECT * FROM SPANNER_SYS.READ_STATS_TOP_HOUR", "SELECT * FROM SPANNER_SYS.TXN_STATS_TOP_HOUR",
+        "SELECT * FROM SPANNER_SYS.LOCK_STATS_TOP_HOUR")) {
+      for (String tool : List.of("spanner_query", "spanner_explain")) {
+        assertThat(classify(tool, sql(query)).kind()).as(query).isEqualTo(Classification.Kind.DENY);
+        assertThatThrownBy(() -> spanner.execute(call(tool, sql(query)), config(), secrets, TestCtx.of()))
+            .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+      }
+    }
+    assertThat(google.requests).isEmpty();
+    for (String query : List.of("SELECT * FROM SPANNER_SYS.TABLE_SIZES_STATS_1HOUR",
+        "SELECT * FROM SPANNER_SYS.TXN_STATS_TOTAL_HOUR",
+        "SELECT 'SPANNER_SYS.OLDEST_ACTIVE_QUERIES' AS note", "SELECT * FROM app.query_stats_top_minute")) {
+      assertThat(classify("spanner_query", sql(query)).kind()).as(query).isEqualTo(Classification.Kind.READ);
+    }
+    assertThat(classify("spanner_execute", sql("INSERT INTO reports SELECT * FROM SPANNER_SYS.QUERY_STATS_TOP_HOUR")).kind())
+        .isEqualTo(Classification.Kind.DENY);
+  }
+
+  @Test
   void anApprovalShowsTheExactStatementWithWhatItTouches() {
     ActionPreview p = spanner.describeAction(call("spanner_execute", "{\"sql\": \"DELETE FROM Orders WHERE id = @id\","
         + " \"parameters\": [{\"name\": \"id\", \"type\": \"INT64\", \"value\": 7}]}"), config(Env.PROD, "agent"));
