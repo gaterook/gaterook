@@ -100,13 +100,30 @@ class BigQueryConnectorTest {
     assertThat(bigquery.manifest().id()).isEqualTo("bigquery");
     assertThat(bigquery.manifest().name()).isEqualTo("Google BigQuery");
     assertThat(bigquery.manifest().group()).isEqualTo("Databases");
+    assertThat(bigquery.manifest().description()).isEqualTo(bigquery.manifest().configSchema()
+        .at("/x-card/description").asString());
     assertThat(bigquery.manifest().tools()).extracting(ToolDefinition::name).containsExactly("bigquery_list_datasets",
-        "bigquery_list_tables", "bigquery_describe_table", "bigquery_query", "bigquery_execute");
+        "bigquery_list_tables", "bigquery_describe_table", "bigquery_dry_run", "bigquery_query",
+        "bigquery_execute");
     ToolDefinition execute = bigquery.manifest().tools().getLast();
     assertThat(execute.mutating()).isTrue();
     assertThat(execute.readOnlyModeAllowed()).isFalse();
     assertThat(execute.defaultMode()).isEqualTo(ToolDefinition.Mode.APPROVAL);
-    assertThat(bigquery.manifest().tools().get(3).defaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
+    for (ToolDefinition t : bigquery.manifest().tools().subList(0, bigquery.manifest().tools().size() - 1)) {
+      assertThat(t.nature()).as(t.name()).isEqualTo(ToolDefinition.Nature.READ);
+      assertThat(t.annotations()).as(t.name()).isEqualTo(ToolDefinition.Annotations.read());
+      assertThat(List.of(t.defaultMode(), t.prodDefaultMode())).as(t.name())
+          .containsOnly(ToolDefinition.Mode.READ_ONLY);
+      assertThat(t.title()).as(t.name()).isNotEqualTo(t.name());
+      assertThat(t.name()).matches("^[a-z][a-z0-9_]{0,63}$").startsWith("bigquery_");
+      assertThat(t.inputSchema().path("additionalProperties").asBoolean(true)).as(t.name()).isFalse();
+      assertThat(t.inputSchema().at("/properties/connection")).as(t.name())
+          .isEqualTo(JsonNodeFactory.instance.objectNode().put("type", "string"));
+      assertThat(t.inputSchema().has("oneOf") || t.inputSchema().has("anyOf")).as(t.name()).isFalse();
+    }
+    ToolDefinition dryRun = bigquery.manifest().tools().get(3);
+    assertThat(dryRun.outputSchema()).isNotNull();
+    assertThat(dryRun.description()).contains("nothing runs", "DML and DDL");
   }
 
   @Test
@@ -440,6 +457,186 @@ class BigQueryConnectorTest {
         + "WHERE true")), config(Env.DEV), secrets, TestCtx.of());
     assertThat(refused.outcome()).isEqualTo(PreparedAction.Outcome.REJECT);
     assertThat(refused.message()).contains("Unrecognized name: paidd");
+  }
+
+  // ── Dry runs ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  private static final String RESULT_SCHEMA = "{\"fields\":[{\"name\":\"id\",\"type\":\"INTEGER\",\"mode\":"
+      + "\"REQUIRED\"},{\"name\":\"tags\",\"type\":\"STRING\",\"mode\":\"REPEATED\"}]}";
+
+  @Test
+  void aDryRunAnswersWithBigQuerysOwnFactsAndRunsNothing() throws Exception {
+    google.on("POST /projects/" + P + "/jobs", dryRun("SELECT", 3L << 20, "PRECISE", RESULT_SCHEMA,
+        List.of(P + ".sales.open_orders"), "", P + ".sales.orders", P + ".sales.customers"));
+    String args = "{\"sql\": \"SELECT id, tags FROM sales.open_orders WHERE id > @id\", \"parameters\": [{\"name\": "
+        + "\"id\", \"type\": \"INT64\", \"value\": 7}]}";
+    assertThat(bigquery.classify(call("bigquery_dry_run", args), config(Env.DEV, "sales"), policy(Env.DEV)).kind())
+        .isEqualTo(Classification.Kind.READ);
+    ToolResult r = OutputSchemas.json("bigquery_dry_run", bigquery.execute(call("bigquery_dry_run", args),
+        config(Env.DEV, "sales"), secrets, TestCtx.of()));
+
+    JsonNode sent = body(google.to("POST /projects/" + P + "/jobs").getFirst());
+    assertThat(sent.at("/configuration/dryRun").asBoolean()).isTrue();
+    assertThat(sent.at("/configuration/query/query").asString()).isEqualTo("SELECT id, tags FROM sales.open_orders "
+        + "WHERE id > @id");
+    assertThat(sent.at("/configuration/query/useLegacySql").asBoolean()).isFalse();
+    assertThat(sent.at("/configuration/query/queryParameters/0/parameterType/type").asString()).isEqualTo("INT64");
+    assertThat(sent.at("/configuration/query/queryParameters/0/parameterValue/value").asString()).isEqualTo("7");
+    assertThat(sent.at("/jobReference/location").asString()).isEqualTo("EU");
+    // Nothing but the dry run: no query job, no results.
+    assertThat(google.requests).filteredOn(q -> q.getUrl().encodedPath().contains("/bigquery/v2/")).hasSize(1);
+
+    JsonNode out = r.structuredContent();
+    assertThat(out.path("statementType").asString()).isEqualTo("SELECT");
+    assertThat(out.path("bytesProcessed").asLong()).isEqualTo(3L << 20);
+    assertThat(out.path("bytesAccuracy").asString()).isEqualTo("PRECISE");
+    assertThat(out.path("maxBytesBilled").asLong()).isEqualTo(1L << 30);
+    assertThat(out.path("withinLimit").asBoolean()).isTrue();
+    assertThat(out.path("tables").toString()).isEqualTo("[\"" + P + ".sales.orders\",\"" + P + ".sales.customers\"]");
+    assertThat(out.path("views").toString()).isEqualTo("[\"" + P + ".sales.open_orders\"]");
+    assertThat(out.path("target").isNull()).isTrue();
+    assertThat(out.path("columns").toString()).isEqualTo("[{\"name\":\"id\",\"type\":\"INTEGER\"},{\"name\":\"tags\","
+        + "\"type\":\"ARRAY<STRING>\"}]");
+    assertThat(out.path("runsWith").asString()).isEqualTo("bigquery_query");
+    assertThat(out.path("note").asString()).isEqualTo("A dry run: nothing ran and nothing was billed.");
+    assertThat(r.content().getFirst().text()).startsWith("SELECT: would process 3.0 MiB, within the connection's "
+        + "limit of 1.0 GiB.").contains("Reads " + P + ".sales.orders, " + P + ".sales.customers, " + P
+        + ".sales.open_orders (view).", "Columns: id INTEGER, tags ARRAY<STRING>", "Runs with bigquery_query.")
+        .endsWith("A dry run: nothing ran and nothing was billed.");
+  }
+
+  @Test
+  void aChangeMayBeDryRunAndNamesTheToolThatRunsIt() throws Exception {
+    String text = "CREATE TABLE sales.daily AS SELECT id FROM sales.orders";
+    ToolCall c = call("bigquery_dry_run", sql(text));
+    // Nothing runs, so a change's dry run is a read; its target must still be on the list.
+    assertThat(bigquery.classify(c, config(Env.DEV, "sales"), policy(Env.DEV)).kind())
+        .isEqualTo(Classification.Kind.READ);
+    google.on("POST /projects/" + P + "/jobs", dryRun("CREATE_TABLE_AS_SELECT", 4096, "PRECISE", null, List.of(),
+        "\"ddlTargetTable\":{\"projectId\":\"" + P + "\",\"datasetId\":\"sales\",\"tableId\":\"daily\"}",
+        P + ".sales.orders"));
+    ToolResult r = OutputSchemas.json("bigquery_dry_run", bigquery.execute(c, config(Env.DEV, "sales"), secrets,
+        TestCtx.of()));
+    assertThat(r.structuredContent().path("target").asString()).isEqualTo(P + ".sales.daily");
+    assertThat(r.structuredContent().path("runsWith").asString()).isEqualTo("bigquery_execute");
+    assertThat(r.structuredContent().has("columns")).isFalse();
+    assertThat(r.content().getFirst().text()).contains("Target: " + P + ".sales.daily.",
+        "Runs with bigquery_execute after a person approves it.");
+    assertThat(google.to("POST /projects/" + P + "/queries")).isEmpty();
+
+    // Over the byte limit nothing runs it; a kind of statement GateRook never runs names no tool either.
+    google.on("POST /projects/" + P + "/jobs", dryRun("UPDATE", 3L << 30, "UPPER_BOUND", null, List.of(), "",
+        P + ".sales.orders"));
+    ToolResult over = OutputSchemas.json("bigquery_dry_run", bigquery.execute(call("bigquery_dry_run",
+        sql("UPDATE sales.orders SET paid = true WHERE true")), config(Env.DEV, "sales"), secrets, TestCtx.of()));
+    assertThat(over.structuredContent().path("withinLimit").asBoolean()).isFalse();
+    assertThat(over.structuredContent().path("runsWith").isNull()).isTrue();
+    assertThat(over.content().getFirst().text()).startsWith("UPDATE: would process 3.0 GiB (upper bound), more than "
+        + "the connection's limit of 1.0 GiB.").contains("Over the limit, so GateRook doesn't run it");
+    google.on("POST /projects/" + P + "/jobs", dryRun("SCRIPT", 10));
+    ToolResult script = OutputSchemas.json("bigquery_dry_run", bigquery.execute(call("bigquery_dry_run",
+        sql("SELECT 1")), config(Env.DEV), secrets, TestCtx.of()));
+    assertThat(script.structuredContent().path("runsWith").isNull()).isTrue();
+    assertThat(script.structuredContent().path("bytesAccuracy").isNull()).isTrue();
+    assertThat(script.content().getFirst().text()).contains("GateRook doesn't run what BigQuery reads as SCRIPT");
+  }
+
+  @Test
+  void theStatementReadersRefusalsApplyToADryRun() {
+    for (String text : List.of("SELECT 1; SELECT 2", "DECLARE x INT64", "BEGIN TRANSACTION", "CALL sales.refresh()",
+        "EXPORT DATA OPTIONS(uri='gs://b/*.csv', format='CSV') AS SELECT * FROM sales.orders",
+        "SELECT * FROM EXTERNAL_QUERY('acme.eu.pg', 'SELECT 1')", "SELECT AI.GENERATE('hi', connection_id => 'x')",
+        "CREATE ROW ACCESS POLICY p ON sales.orders GRANT TO ('user:a@b.c') FILTER USING (true)")) {
+      Classification c = classify("bigquery_dry_run", sql(text));
+      assertThat(c.kind()).as(text).isEqualTo(Classification.Kind.DENY);
+      assertThat(c.ruleId()).as(text).isEqualTo("dev.bigquery.forbidden");
+    }
+    for (String text : List.of("SELECT 'open", "SELECT r'a\\'b'", "FROBNICATE sales.orders", " ")) {
+      assertThat(classify("bigquery_dry_run", sql(text)).ruleId()).as(text).isEqualTo("dev.bigquery.unparsed");
+    }
+    assertThat(classify("bigquery_dry_run", "{\"sql\": \"SELECT @id\", \"parameters\": [{\"name\": \"id\", \"type\": "
+        + "\"JSON\", \"value\": 1}]}").ruleId()).isEqualTo("dev.bigquery.bad-argument");
+    // The dataset list, as for bigquery_query and bigquery_execute.
+    assertThat(classify("bigquery_dry_run", sql("SELECT * FROM hr.INFORMATION_SCHEMA.TABLES"), "sales").ruleId())
+        .isEqualTo("dev.bigquery.table-not-allowed");
+    assertThat(classify("bigquery_dry_run", sql("DELETE FROM hr.salaries WHERE true"), "sales").ruleId())
+        .isEqualTo("dev.bigquery.table-not-allowed");
+    assertThat(classify("bigquery_dry_run", sql("DELETE FROM salaries WHERE true"), "sales").ruleId())
+        .isEqualTo("dev.bigquery.table-not-allowed");
+    assertThat(google.requests).isEmpty();
+  }
+
+  /** Whatever the dry run names past the list (a table behind a view, a view, a target) refuses it, naming none. */
+  @Test
+  void aDryRunThatReachesPastTheListIsRefusedWithoutNamingWhatItReaches() {
+    List<String> answers = List.of(
+        dryRun("SELECT", 10, P + ".sales.orders", P + ".hr.salaries"),
+        dryRun("SELECT", 10, "PRECISE", null, List.of(P + ".hr.salary_view"), "", P + ".sales.orders"),
+        dryRun("CREATE_TABLE_AS_SELECT", 10, "PRECISE", null, List.of(), "\"ddlTargetTable\":{\"projectId\":\""
+            + P + "\",\"datasetId\":\"hr\",\"tableId\":\"copy\"}", P + ".sales.orders"),
+        dryRun("ALTER_TABLE", 0, "PRECISE", null, List.of(), "\"ddlDestinationTable\":{\"projectId\":\"" + P
+            + "\",\"datasetId\":\"hr\",\"tableId\":\"moved\"}"),
+        dryRun("SELECT", 10, "other-project.sales.orders"));
+    for (String answer : answers) {
+      google.on("POST /projects/" + P + "/jobs", answer);
+      ConnectorException e = thrown(() -> bigquery.execute(call("bigquery_dry_run", sql("SELECT * FROM sales.v")),
+          config(Env.DEV, "sales"), secrets, TestCtx.of()));
+      assertThat(e.kind()).as(answer).isEqualTo(ConnectorException.Kind.DENIED);
+      assertThat(e.getMessage()).as(answer).contains("outside the datasets of this connection")
+          .doesNotContain("hr", "salar", "other-project", "moved", "copy");
+    }
+    assertThat(google.to("POST /projects/" + P + "/queries")).isEmpty();
+  }
+
+  @Test
+  void aDryRunNamesAtMostAHundredTablesAndSaysHowManyMore() throws Exception {
+    String[] tables = new String[130];
+    for (int i = 0; i < tables.length; i++) {
+      tables[i] = P + ".sales.events_" + i;
+    }
+    google.on("POST /projects/" + P + "/jobs", dryRun("SELECT", 10, tables));
+    ToolResult r = OutputSchemas.json("bigquery_dry_run", bigquery.execute(call("bigquery_dry_run",
+        sql("SELECT * FROM `sales.events_*`")), config(Env.DEV, "sales"), secrets, TestCtx.of()));
+    assertThat(r.structuredContent().path("tables")).hasSize(100);
+    assertThat(r.structuredContent().path("moreTables").asInt()).isEqualTo(30);
+    assertThat(r.content().getFirst().text()).contains("and 110 more");
+  }
+
+  @Test
+  void bigQuerysRefusalOfADryRunSaysWhy() {
+    google.on("POST /projects/" + P + "/jobs", r -> json(400, "{\"error\":{\"code\":400,\"message\":\"Unrecognized "
+        + "name: paidd at [1:8]\",\"errors\":[{\"reason\":\"invalidQuery\"}]}}"));
+    ConnectorException e = thrown(() -> bigquery.execute(call("bigquery_dry_run", sql("SELECT paidd FROM "
+        + "sales.orders")), config(Env.DEV), secrets, TestCtx.of()));
+    assertThat(e.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT);
+    assertThat(e.getMessage()).contains("Unrecognized name: paidd");
+  }
+
+  @Test
+  void aDryRunInApprovalShowsTheExactStatement() {
+    ToolCall c = call("bigquery_dry_run", sql("SELECT 1"));
+    ActionPreview p = bigquery.describeAction(c, config(Env.DEV));
+    assertThat(p.kind()).isEqualTo(ActionPreview.Kind.SQL);
+    assertThat(p.text()).isEqualTo("SELECT 1");
+    assertThat(p.impact()).extracting(ActionPreview.Field::value).containsExactly("Nothing: BigQuery's dry run, free");
+    assertThat(p.payload().path("arguments").path("sql").asString()).isEqualTo("SELECT 1");
+    assertThat(BigQueryApi.size(512)).isEqualTo("512 bytes");
+    assertThat(BigQueryApi.size(1536)).isEqualTo("1.5 KiB");
+    assertThat(BigQueryApi.size(5L << 40)).isEqualTo("5.0 TiB");
+  }
+
+  private static ConnectorException thrown(ThrowingCall c) {
+    try {
+      c.run();
+    } catch (ConnectorException e) {
+      return e;
+    }
+    throw new AssertionError("expected a ConnectorException");
+  }
+
+  @FunctionalInterface
+  private interface ThrowingCall {
+    void run() throws ConnectorException;
   }
 
   @Test

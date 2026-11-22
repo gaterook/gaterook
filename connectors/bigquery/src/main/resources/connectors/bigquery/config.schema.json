@@ -3,7 +3,7 @@
   "title": "Google BigQuery",
   "type": "object",
   "x-card": {
-    "description": "Datasets, tables and GoogleSQL queries with a cost limit. Changes wait for approval."
+    "description": "Datasets, tables, dry runs and GoogleSQL queries with a cost limit. Changes wait for approval."
   },
   "additionalProperties": false,
   "required": [

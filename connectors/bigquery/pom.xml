@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Google BigQuery (docs/bigquery.md): datasets, tables, GoogleSQL SELECT as reads, one approved DML or DDL statement
-  per change. BigQuery's REST API v2 over java.net.http with a token from connectors/cloud-auth (ADC, a service
+  Google BigQuery (docs/bigquery.md): datasets, tables, dry runs and GoogleSQL SELECT as reads, one approved DML or DDL
+  statement per change. BigQuery's REST API v2 over java.net.http with a token from connectors/cloud-auth (ADC, a service
   account key, impersonation). A dry run names the statement type, the tables and the bytes before anything runs.
   No Google client library. Spring only in the .boot subpackage.
 -->
