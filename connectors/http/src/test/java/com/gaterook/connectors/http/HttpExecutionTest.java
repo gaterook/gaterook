@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gaterook.connector.api.ActionPreview;
+import com.gaterook.connector.api.Classification;
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.Env;
@@ -176,6 +177,80 @@ class HttpExecutionTest {
     assertThatThrownBy(() -> HttpSettings.of(cfg("storage", Env.DEV, settings.toString())))
         .isInstanceOf(ConnectorException.class).hasMessageContaining("More secret headers");
     assertThat(server.getRequestCount()).isZero();
+  }
+
+  @Test
+  void warehouseJobManagementStaysWithTheAuthenticatedWarehouseCaller() throws Exception {
+    for (String operation : List.of("ListQueryExecutions", "GetQueryExecution", "BatchGetQueryExecution",
+        "GetQueryResults", "GetQueryResultsStream", "GetQueryRuntimeStatistics", "StopQueryExecution")) {
+      signedOperation("athena", jsonTarget("AmazonAthena." + operation), false);
+    }
+    for (String operation : List.of("ListStatements", "DescribeStatement", "GetStatementResult",
+        "GetStatementResultV2", "CancelStatement")) {
+      signedOperation("redshift-data", jsonTarget("RedshiftData." + operation), false);
+    }
+    signedOperation("athena", jsonTarget("AmazonAthena.ListWorkGroups"), true);
+    signedOperation("redshift-data", jsonTarget("RedshiftData.ListDatabases"), true);
+    signedOperation("athena", jsonTarget("Other.ListWorkGroups"), false);
+    signedOperation("redshift-data", "{\"method\":\"POST\",\"path\":\"/\",\"json\":{}}", false);
+    assertThat(server.getRequestCount()).isZero();
+  }
+
+  @Test
+  void cloudControlResourceChangesRequireTheStructuredAwsConnectorInBothProtocols() throws Exception {
+    for (String service : List.of("cloudformation", "cloudcontrol", "cloudcontrolapi")) {
+      for (String operation : List.of("CreateResource", "UpdateResource", "DeleteResource", "CancelResourceRequest")) {
+        signedOperation(service, jsonTarget("CloudApiService." + operation), false);
+      }
+      signedOperation(service, jsonTarget("CloudApiService.GetResource"), true);
+    }
+    signedOperation("cloudformation", """
+        {"method":"POST","path":"/","form":{"Action":"CreateStack","Version":"2010-05-15"}}
+        """, false);
+    signedOperation("cloudformation", """
+        {"method":"POST","path":"/","body":"Action=DeleteResource","contentType":"application/x-www-form-urlencoded"}
+        """, false);
+    signedOperation("cloudformation", "{\"method\":\"GET\",\"path\":\"/?Action=DeleteStack\"}", false);
+    signedOperation("cloudformation", "{\"method\":\"GET\",\"path\":\"/?Action=DescribeStacks\"}", true);
+    signedOperation("cloudformation", """
+        {"method":"POST","path":"/","form":{"Action":"ListStacks"}}
+        """, true);
+    signedOperation("cloudformation", """
+        {"method":"POST","path":"/?Action=DescribeStacks","form":{"Action":"ListStacks"}}
+        """, false);
+    signedOperation("cloudformation", """
+        {"method":"POST","path":"/?Action=DescribeStacks","headers":{"X-Amz-Target":"CloudApiService.GetResource"}}
+        """, false);
+    signedOperation("execute-api", jsonTarget("RedshiftData.DescribeStatement"), true);
+    assertThat(server.getRequestCount()).isZero();
+  }
+
+  private static String jsonTarget(String target) {
+    return "{\"method\":\"POST\",\"path\":\"/\",\"headers\":{\"X-Amz-Target\":\"" + target + "\"},\"json\":{}}";
+  }
+
+  private void signedOperation(String service, String args, boolean allowed) throws Exception {
+    var baseConfig = advancedAuth("\"type\":\"sigv4\",\"region\":\"eu-west-1\",\"service\":\"" + service
+        + "\",\"accessKeyId\":\"AKIAIOSFODNN7EXAMPLE\"");
+    var fields = (ObjectNode) baseConfig.config().deepCopy();
+    fields.putArray("baseUrls").add(fields.at("/auth/resourceOrigin").asString());
+    var config = cfg("aws", Env.DEV, fields.toString());
+    var settings = HttpSettings.of(config);
+    var call = call("http_request", args);
+    var planned = RequestPlanner.plan(call, config, settings);
+    var result = connector.classify(call, config, Fixtures.policy(Env.DEV, settings.baseUrls().getFirst().toString()));
+    if (allowed) {
+      assertThat(result.kind()).as("%s on %s", args, service).isNotEqualTo(Classification.Kind.DENY);
+      settings.auth().credentials().validateAwsRequest(planned);
+      return;
+    }
+    assertThat(result.kind()).as("%s on %s", args, service).isEqualTo(Classification.Kind.DENY);
+    var resolver = org.mockito.Mockito.mock(com.gaterook.connector.api.SecretResolver.class);
+    var ctx = Fixtures.Context.approved(guard, planned.payload(settings));
+    assertThatThrownBy(() -> connector.execute(call, config, resolver, ctx)).isInstanceOf(ConnectorException.class);
+    assertThatThrownBy(() -> settings.auth().credentials().apply(new okhttp3.Request.Builder(), planned,
+        guard, resolver, ctx)).isInstanceOf(ConnectorException.class);
+    org.mockito.Mockito.verifyNoInteractions(resolver);
   }
 
   @Test

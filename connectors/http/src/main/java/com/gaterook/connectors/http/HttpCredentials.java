@@ -61,6 +61,7 @@ record HttpCredentials(HttpUrl origin, HttpUrl tokenUrl, String clientId, String
   }
 
   void validateAwsRequest(PlannedRequest request) throws Refusal {
+    AwsOperationGuard.validate(target.service(), request);
     for (String name : request.url().queryParameterNames()) {
       if (Set.of("x-amz-credential", "x-amz-signature", "x-amz-security-token", "x-amz-algorithm",
           "x-amz-signedheaders", "x-amz-date", "x-amz-expires").contains(name.toLowerCase(Locale.ROOT))) {
@@ -90,6 +91,11 @@ record HttpCredentials(HttpUrl origin, HttpUrl tokenUrl, String clientId, String
     if (target == null) {
       builder.header("Authorization", "Bearer " + token(guard, secrets, ctx));
       return;
+    }
+    try {
+      validateAwsRequest(request);
+    } catch (Refusal e) {
+      throw ConnectorException.denied(e.getMessage());
     }
     try (var key = secrets.secret(SECRET_KEY)) {
       String session = null;

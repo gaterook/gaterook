@@ -81,3 +81,5 @@ For `http_request`, supply one of `json`, `body`, `form`, `base64` or `multipart
 OAuth client credentials use an HTTPS token URL, a client ID and secret, optional space-separated scopes and an exact resource origin. GateRook exchanges the credentials directly with the configured token URL using HTTP Basic client authentication. The token URL and resource must both be allowed by the environment. GateRook masks the returned bearer token.
 
 AWS Signature Version 4 signs requests for the configured HTTPS resource origin using an access key and optional session token. Set the service and region for custom domains. GateRook signs the final method, URL, body and AWS command headers after applying the connection settings.
+
+AWS-signed HTTP requests for Athena or Redshift Data API job history, status, results and cancellation go through the dedicated warehouse connector, which verifies ownership. CloudFormation and Cloud Control accept only unambiguous read operations over signed HTTP. Use the AWS connector for infrastructure changes so GateRook can check the resource type and scope.
