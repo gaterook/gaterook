@@ -87,7 +87,8 @@ abstract class SqlModuleCoreProcessSteps {
     module.api.endpoint("db", "db-dev");
     assertThat(module.api.modes("db", "db-dev")).containsEntry("sql_query", "READ_ONLY")
         .containsEntry("sql_execute", "APPROVAL").containsEntry("sql_list_schemas", "READ_ONLY")
-        .containsEntry("sql_describe_table", "READ_ONLY").hasSize(4);
+        .containsEntry("sql_describe_table", "READ_ONLY").containsEntry("sql_explain", "READ_ONLY")
+        .containsEntry("sql_list_objects", "READ_ONLY").containsEntry("sql_describe_object", "READ_ONLY").hasSize(7);
 
     JsonNode rows = module.api.call(2, "sql_query", arguments("db-dev", dialect.selectFortyTwo()));
     assertThat(rows.at("/result/isError").asBoolean(true)).as(rows.toString()).isFalse();

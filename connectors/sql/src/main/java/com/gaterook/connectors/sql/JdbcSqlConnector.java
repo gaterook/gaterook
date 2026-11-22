@@ -67,10 +67,16 @@ import tools.jackson.databind.node.ObjectNode;
  * implicitly. SQL Server instead requires strictly analyzed SELECTs and known built-in functions, with rollback;
  * a SELECT-only login supplies server-enforced protection.
  *
+ * <p>{@code sql_explain} gives the statement it explains the rules of {@code sql_query} and runs the dialect's EXPLAIN
+ * in a transaction that is rolled back (READ ONLY, or read-write for Oracle's plan table); with {@code analyze} the
+ * query runs as {@code sql_query} would run it. {@code sql_list_objects} and {@code sql_describe_object} read views,
+ * routines, triggers, sequences and types from the catalog ({@link SqlObjects}).
+ *
  * <p>{@link #execute} gets no policy, so it checks again what it can without one (defence in depth): a read is one
  * analyzed read without denied functions, and without approval only built-in ones; a change needs approval. What only
  * the policy knows — the tables agents may use — {@link #classify} remembers for its call:
- * {@code sql_list_schemas} filters its listing with it.
+ * {@code sql_list_schemas} filters its listing with it, {@code sql_list_objects} and {@code sql_describe_object} the
+ * objects they show.
  */
 public final class JdbcSqlConnector implements Connector, SecretResolver.CredentialRotator {
 
@@ -165,9 +171,32 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
           call.string("table"), ""), syntax(), p.defaultSchema()), p);
       case SqlTools.QUERY -> SqlRules.query(SqlClassifier.analyze(call.string("sql"), syntax()), p);
       case SqlTools.EXECUTE -> SqlRules.execute(SqlClassifier.analyze(call.string("sql"), syntax()), p);
+      case SqlTools.EXPLAIN -> SqlRules.explain(SqlClassifier.analyze(call.string("sql"), syntax()), p,
+          analyze(call.arguments()), dialect.analyzeRefusal());
+      case SqlTools.LIST_OBJECTS -> {
+        Classification c = SqlRules.listObjects(call.arguments().get("kinds"), p);
+        if (c.kind() != Classification.Kind.DENY) {
+          policies.remember(call.callId(), p);
+        }
+        yield c;
+      }
+      case SqlTools.DESCRIBE_OBJECT -> {
+        Classification c = SqlRules.describeObject(call.string("object"), call.string("kind"), p);
+        if (c.kind() != Classification.Kind.DENY) {
+          // Only the catalog tells a view, which the allowlist must allow, or a trigger, whose table it must allow.
+          policies.remember(call.callId(), p);
+        }
+        yield c;
+      }
       default -> Classification.deny(p.rule("unknown-tool"), manifest.name() + " has no tool " + call.tool() + ".",
           null);
     };
+  }
+
+  /** {@code analyze} of a {@code sql_explain} call: only a JSON {@code true} turns it on. */
+  static boolean analyze(JsonNode arguments) {
+    JsonNode n = arguments == null ? null : arguments.get("analyze");
+    return n != null && n.isBoolean() && n.booleanValue();
   }
 
   // ── The exact action ────────────────────────────────────────────────────────────────────────────────────────
@@ -186,6 +215,7 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
     }
     return switch (call.tool()) {
       case SqlTools.QUERY, SqlTools.EXECUTE -> describeSql(call, cfg, s, target);
+      case SqlTools.EXPLAIN -> describeExplain(call, cfg, s, target);
       default -> {
         // A read tool an endpoint put in Approval: its arguments are the whole action.
         ObjectNode args = call.arguments().deepCopy();
@@ -231,6 +261,48 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
         .withWarnings(warnings)
         .withFacets(facets)
         .withPayload(databasePayload(JsonNodeFactory.instance.objectNode().put("sql", sql), cfg, s));
+  }
+
+  /**
+   * {@code sql_explain} put to a person (a function that isn't built in, or Approval chosen for the tool): the query
+   * as written, which is what EXPLAIN plans or, with analyze, runs; the fields say how.
+   */
+  private ActionPreview describeExplain(ToolCall call, ConnectionConfig cfg, ConnectionSettings s, String target) {
+    String sql = Objects.requireNonNullElse(call.string("sql"), "");
+    boolean analyze = analyze(call.arguments());
+    Analysis a = SqlClassifier.analyze(sql, syntax());
+    List<String> warnings = new ArrayList<>(functionWarnings(a, cfg, s));
+    if (!a.parsed()) {
+      warnings.add("Not analyzed by the gateway: " + (a.problem() == null ? "it couldn't read this statement."
+          : a.problem()));
+    }
+    String summary = shorten("sql_explain on " + cfg.name() + ": " + statementTypes(a) + firstTargets(a, s)
+        + (analyze ? " (analyze)" : ""));
+    return ActionPreview.of(ActionPreview.Kind.SQL, "sql", sql, target, summary)
+        .withFields(List.of(new Field("Plan", planWords(analyze))))
+        .withImpact(List.of(new Field("Transaction", dialect.planWrites() ? "Read-write for the plan table, always "
+            + "rolled back" : readTransaction())))
+        .withWarnings(warnings)
+        .withFacets(Map.of("statement", statementTypes(a), "tool", SqlTools.EXPLAIN))
+        .withPayload(databasePayload(JsonNodeFactory.instance.objectNode().put("sql", sql).put("analyze", analyze),
+            cfg, s));
+  }
+
+  /** How the dialect explains, for the approver. */
+  private String planWords(boolean analyze) {
+    String planned = ": the query is planned, not run";
+    String runs = ": the query runs, and its transaction is rolled back";
+    return switch (syntax()) {
+      case POSTGRES -> analyze ? PostgresDialect.EXPLAIN_ANALYZE + " (CockroachDB: EXPLAIN ANALYZE)" + runs
+          : PostgresDialect.EXPLAIN + " (CockroachDB: EXPLAIN)" + planned;
+      case MYSQL -> analyze ? "EXPLAIN ANALYZE (MariaDB: ANALYZE FORMAT=JSON)" + runs : "EXPLAIN FORMAT=JSON"
+          + planned;
+      case SQLITE -> "EXPLAIN QUERY PLAN" + planned;
+      case SQLSERVER -> analyze ? "SET STATISTICS XML ON" + runs : "SET SHOWPLAN_XML ON: the query is compiled, not "
+          + "run";
+      case ORACLE -> "EXPLAIN PLAN SET STATEMENT_ID = '…' INTO " + OracleDialect.PLAN_TABLE + " FOR the query, then "
+          + "DBMS_XPLAN.DISPLAY" + planned;
+    };
   }
 
   private ActionPreview describeTemplate(ToolCall call, ConnectionConfig cfg, ConnectionSettings s, String target) {
@@ -610,6 +682,9 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
       case SqlTools.DESCRIBE_TABLE -> describeTable(call, cfg, s, secrets, ctx);
       case SqlTools.QUERY -> query(call, cfg, s, secrets, ctx);
       case SqlTools.EXECUTE -> change(call, cfg, s, secrets, ctx);
+      case SqlTools.EXPLAIN -> explain(call, cfg, s, secrets, ctx);
+      case SqlTools.LIST_OBJECTS -> listObjects(call, cfg, s, secrets, ctx);
+      case SqlTools.DESCRIBE_OBJECT -> describeObject(call, cfg, s, secrets, ctx);
       default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
     };
   }
@@ -652,6 +727,61 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
     int limit = Math.max(1, Math.min(arguments(call, ctx).path("limit").asInt(DEFAULT_QUERY_LIMIT),
         ctx.limits().maxRows()));
     return runRead(cfg, s, secrets, ctx, BoundSql.plain(sql), limit);
+  }
+
+  /** {@code analyze} as it runs: the approved request's, or the call's. */
+  private static boolean analyze(ToolCall call, ExecContext ctx) {
+    if (ctx.approved() && ctx.approvedPayload().isPresent() && ctx.approvedPayload().get().path("sql").isString()) {
+      return analyze(ctx.approvedPayload().get());
+    }
+    return analyze(call.arguments());
+  }
+
+  /**
+   * {@code sql_explain}: the checks of {@link #query} again (a read the gateway analyzed, in the call's databases, no
+   * denied function, any other function only once approved), the query must be one, then the dialect's EXPLAIN in a
+   * transaction that is rolled back ({@link SqlExecutor#plan}). With analyze the query runs as {@code sql_query}
+   * would run it; a dialect that can't analyze refuses before anything is sent.
+   */
+  private ToolResult explain(ToolCall call, ConnectionConfig cfg, ConnectionSettings s, SecretResolver secrets,
+      ExecContext ctx) throws ConnectorException {
+    String sql = sql(call, ctx);
+    boolean analyze = analyze(call, ctx);
+    Analysis a = SqlClassifier.analyze(sql, syntax());
+    if (!a.parsed() || a.count() != 1 || a.kind() != Kind.READ
+        || !SqlRules.EXPLAINABLE.contains(a.statements().getFirst().type())) {
+      throw ConnectorException.denied("sql_explain only explains one query the gateway reads as a read.");
+    }
+    if (analyze && dialect.analyzeRefusal() != null) {
+      throw ConnectorException.denied(dialect.analyzeRefusal());
+    }
+    checkSelectedTables(a, cfg, s);
+    FunctionRules.Verdict v = FunctionRules.check(a.functions(), syntax(), FunctionRules.fromMetadata(cfg.metadata()),
+        List.of(), s.allowedFunctions());
+    if (!v.denied().isEmpty()) {
+      throw ConnectorException.denied(String.join(", ", v.denied()) + " isn't allowed through GateRook.");
+    }
+    if (dialect.sqlServer() && !v.notBuiltIn().isEmpty()) {
+      throw ConnectorException.denied("SQL Server reads only allow known built-in functions.");
+    }
+    if (!v.notBuiltIn().isEmpty() && !ctx.approved()) {
+      throw ConnectorException.denied("Not approved: " + String.join(", ", v.notBuiltIn()) + " isn't a built-in "
+          + "function, and the database may run it while it plans, so a person approves the call first.");
+    }
+    SqlPools.Pool pool = pool(cfg, s, secrets, ctx, false);
+    BoundSql executable = executable(BoundSql.plain(sql));
+    String[] server = {dialect.displayName()};
+    SqlPlans.Plan plan = executor.plan(pool, s, ctx, cfg.name(), (c, info, timeoutMs) -> {
+      if (info != null) {
+        server[0] = info.label();
+      }
+      return dialect.explain(c, info, new SqlPlans.Request(executable.sql(), analyze,
+          executor.statements(ctx, timeoutMs), SqlBounds.MAX_READ_CHARS));
+    });
+    if (plan.refusal() != null) {
+      throw ConnectorException.badInput(plan.refusal());
+    }
+    return SqlPlans.result(plan, server[0], analyze, ctx.limits());
   }
 
   /**
@@ -953,6 +1083,116 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
     return ToolResult.json(d, describeText(d));
   }
 
+  /**
+   * {@code sql_list_objects}: the kinds the database has, in the schemas the call's allowlist may allow, views and
+   * materialized views only where it allows them, and triggers only where it allows their table
+   * ({@link SqlObjects.Filter}); the kinds it doesn't have are named with the reason.
+   */
+  private ToolResult listObjects(ToolCall call, ConnectionConfig cfg, ConnectionSettings s, SecretResolver secrets,
+      ExecContext ctx) throws ConnectorException {
+    SqlPolicy p = policies.take(call.callId());
+    if (p == null) {
+      // Only classify knows which tables the policy opens; without it the listing could show what it hides.
+      throw ConnectorException.denied("sql_list_objects wasn't classified for this call.");
+    }
+    JsonNode args = arguments(call, ctx);
+    for (JsonNode k : args.path("kinds")) {
+      if (SqlObjects.Kind.of(k.asString("")) == null) {
+        throw ConnectorException.badInput(k.asString("?") + " isn't a kind of object.");
+      }
+    }
+    List<SqlObjects.Kind> kinds = SqlObjects.kinds(args.path("kinds"));
+    String schema = blankToNull(args.path("schema").asString(null));
+    String pattern = blankToNull(args.path("pattern").asString(null));
+    int limit = Math.max(1, Math.min(args.path("limit").asInt(SqlObjects.DEFAULT_LIMIT), SqlObjects.MAX_LIMIT));
+    String onlySchema = null;
+    if (schema != null) {
+      List<Part> parts = IdentifierRules.parts(schema, syntax());
+      if (parts.size() != 1) {
+        throw ConnectorException.badInput(schema + " isn't a schema name.");
+      }
+      onlySchema = IdentifierRules.normalize(parts.getFirst(), syntax());
+    }
+    SqlObjects.Filter filter = new SqlObjects.Filter(p.allowlist(), syntax());
+    String only = onlySchema;
+    record Found(SqlObjects.Listing listing, List<SqlObjects.Skipped> skipped) {}
+    SqlPools.Pool pool = pool(cfg, s, secrets, ctx, false);
+    Found found = executor.read(pool, s, ctx, cfg.name(), (c, server, timeoutMs) -> {
+      SqlCatalog catalog = dialect.catalog().forCall(ctx, timeoutMs);
+      Set<SqlObjects.Kind> present = java.util.EnumSet.noneOf(SqlObjects.Kind.class);
+      List<SqlObjects.Skipped> skipped = new ArrayList<>();
+      for (SqlObjects.Kind k : kinds) {
+        String why = catalog.missing(k, server);
+        if (why == null) {
+          present.add(k);
+        } else {
+          skipped.add(new SqlObjects.Skipped(k, why));
+        }
+      }
+      SqlObjects.Listing listing = present.isEmpty() || (only != null && !filter.schema(only))
+          ? new SqlObjects.Listing(List.of(), false)
+          : catalog.objects(c, server, only, pattern, present, filter, limit);
+      return new Found(listing, List.copyOf(skipped));
+    });
+    return SqlObjects.listing(found.listing(), found.skipped(), syntax(), ctx.limits());
+  }
+
+  /**
+   * {@code sql_describe_object}: the object's schema must be one the allowlist may allow, a view or trigger also its
+   * table; what it doesn't allow is not found, as if it weren't there. Definitions are read up to the response limit
+   * and cut to the call's limits ({@link SqlObjects#description}).
+   */
+  private ToolResult describeObject(ToolCall call, ConnectionConfig cfg, ConnectionSettings s, SecretResolver secrets,
+      ExecContext ctx) throws ConnectorException {
+    SqlPolicy p = policies.take(call.callId());
+    if (p == null) {
+      throw ConnectorException.denied("sql_describe_object wasn't classified for this call.");
+    }
+    JsonNode args = arguments(call, ctx);
+    String written = args.path("object").asString("");
+    String kindName = blankToNull(args.path("kind").asString(null));
+    SqlObjects.Kind kind = kindName == null ? null : SqlObjects.Kind.of(kindName);
+    if (kindName != null && kind == null) {
+      throw ConnectorException.badInput(kindName + " isn't a kind of object.");
+    }
+    TableRef ref = IdentifierRules.table(written, syntax(), s.defaultSchema());
+    if (ref == null || ref.schema() == null) {
+      throw ConnectorException.badInput(ref == null ? written + " isn't an object name: write name, schema.name or "
+          + (mysql() ? "`Mixed`.`Case`." : "\"Mixed\".\"Case\".") : "Qualify " + written + " with its database: "
+          + cfg.name() + " has no default database.");
+    }
+    if (IdentifierRules.otherDatabase(written, syntax(), s.database())) {
+      throw ConnectorException.denied("Object " + written + " is outside the database of this call. Use schema.name.");
+    }
+    if (mysql() && DatabaseSelection.configured(cfg) && !DatabaseSelection.selected(cfg).contains(ref.schema())) {
+      throw ConnectorException.denied("Database " + ref.schema() + " is not selected for " + cfg.name() + ".");
+    }
+    SqlObjects.Filter filter = new SqlObjects.Filter(p.allowlist(), syntax());
+    if (!filter.schema(ref.schema())) {
+      throw ConnectorException.denied(IdentifierRules.display(ref, syntax()) + " is in a schema agents may not use.");
+    }
+    int maxChars = (int) Math.min(SqlBounds.MAX_READ_CHARS, Math.max(16_384, ctx.limits().maxResponseBytes()));
+    record Found(String missing, List<SqlObjects.Description> objects) {}
+    SqlPools.Pool pool = pool(cfg, s, secrets, ctx, false);
+    Found found = executor.read(pool, s, ctx, cfg.name(), (c, server, timeoutMs) -> {
+      SqlCatalog catalog = dialect.catalog().forCall(ctx, timeoutMs);
+      String missing = kind == null ? null : catalog.missing(kind, server);
+      return missing != null ? new Found(missing, List.of())
+          : new Found(null, catalog.describeObject(c, server, ref, kind, maxChars));
+    });
+    if (found.missing() != null) {
+      throw ConnectorException.badInput(found.missing());
+    }
+    List<SqlObjects.Description> allowed = found.objects().stream().filter(filter::allows).toList();
+    if (allowed.isEmpty()) {
+      throw ConnectorException.badInput("Object " + IdentifierRules.display(ref, syntax()) + (kind == null ? ""
+          : " (" + kind.words() + ")") + " not found on " + cfg.name() + ". Call sql_list_objects to see the "
+          + "objects you can use.");
+    }
+    return SqlObjects.description(allowed, found.objects().size() >= SqlObjects.MAX_DESCRIBED, syntax(),
+        ctx.limits());
+  }
+
   /** {@code public.orders (table, ~1,204 rows): id bigint not null, status text · primary key (id) · 2 indexes}. */
   static String describeText(ObjectNode d) {
     StringBuilder out = new StringBuilder();
@@ -1025,8 +1265,15 @@ public final class JdbcSqlConnector implements Connector, SecretResolver.Credent
     out.put("changes", (mysql() || oracle() || dialect.sqlServer() || sqlite()) ? "One statement per sql_execute, after approval"
         : "Up to " + SqlRules.MAX_POSTGRES_STATEMENTS + " statements per sql_execute in one transaction, after "
         + "approval");
+    out.put("plans", dialect.analyzeRefusal() == null ? "sql_explain plans one read query; with analyze it runs the "
+        + "query as sql_query would and rolls it back" : "sql_explain plans one read query without running it");
+    out.put("objects", sqlite() ? "sql_list_objects lists the file's views and triggers; sql_describe_object shows "
+        + "one's definition" : "sql_list_objects lists views, routines, triggers, sequences and types; "
+        + "sql_describe_object shows one's definition");
     if (object != null && !object.isBlank()) {
       out.put("table", "Call sql_describe_table with table " + object + ".");
+      out.put("object", "For a view, routine, trigger or sequence, call sql_describe_object with object " + object
+          + ".");
     }
     return Optional.of(out);
   }

@@ -42,7 +42,21 @@ final class Decisions {
     if (callId == null) {
       return null;
     }
-    Decided d = decided.remove(callId);
+    return current(decided.remove(callId), connectionId, version);
+  }
+
+  /**
+   * The same decision, left in place: {@code prepare} runs between {@code classify} and an {@code execute} that may
+   * follow at once (an explicit Bypass), and both need it.
+   */
+  AwsPolicy peek(String callId, String connectionId, long version) {
+    if (callId == null) {
+      return null;
+    }
+    return current(decided.get(callId), connectionId, version);
+  }
+
+  private static AwsPolicy current(Decided d, String connectionId, long version) {
     if (d == null || System.nanoTime() - d.atNanos() > TTL.toNanos() || !d.connectionId().equals(connectionId)
         || d.version() != version) {
       return null;

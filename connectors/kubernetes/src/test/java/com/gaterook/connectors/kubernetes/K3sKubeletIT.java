@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.Env;
+import com.gaterook.connector.api.Limits;
 import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
@@ -31,7 +32,8 @@ import tools.jackson.databind.JsonNode;
 /**
  * The connector against the k3s of the Compose services ({@code scripts/test-services.sh up k8s}): a cluster with a
  * kubelet and controllers, which the bare kube-apiserver of {@link KubeApiServerIT} doesn't have, so {@code k8s_logs}
- * reads what a running container printed and the revisions {@code k8s_rollout_history} and {@code k8s_rollout_undo}
+ * reads what a running container printed, {@code k8s_exec} runs commands in real containers through the API server's
+ * own WebSocket streaming, and the revisions {@code k8s_rollout_history} and {@code k8s_rollout_undo}
  * read are the ones the deployment, statefulset and daemonset controllers made. A pod prints a numbered line every
  * 200 ms in the namespace {@code gw-logs}; the changes run in {@code gw-tools}; both are made afresh for each run. The
  * Compose k3s runs without metrics-server, so {@code k8s_top} meets a cluster without the metrics API. Skipped without
@@ -41,8 +43,12 @@ class K3sKubeletIT {
 
   private static final String K3S = "gw-test-k3s";
   private static final String TOOLS = "gw-tools";
-  /** The image the ticker pod pulls: the workloads below start without another pull. */
-  private static final String IMAGE = "busybox:1.37";
+  /**
+   * The image the ticker pod pulls: the workloads below start without another pull. A k3s that can't pull runs an
+   * image imported into it instead, one with a shell, {@code sleep}, {@code seq} and {@code ps}
+   * ({@code -Dgateway.it.k3s.image=…}, docs/kubernetes.md).
+   */
+  private static final String IMAGE = System.getProperty("gateway.it.k3s.image", "busybox:1.37");
   private static String kubeconfig;
 
   private KubernetesConnector connector;
@@ -300,6 +306,97 @@ class K3sKubeletIT {
     ToolResult deleted = approveAndRun(cm, prepare(cm));
     assertThat(deleted.content().get(0).text()).isEqualTo("Deleted configmap/scratch in gw-tools on dev-cluster.");
     assertThat(kubectl("get", "configmaps", "-o", "jsonpath={.items[*].metadata.name}")).doesNotContain("scratch");
+  }
+
+  // ── k8s_exec, against a real kubelet ────────────────────────────────────────────────────────────────────────
+
+  /**
+   * A pod of {@link #IMAGE} in gw-tools that sleeps, Ready; its only container has the pod's name. It stops within a
+   * second, so that the next run's new namespace doesn't wait for it.
+   */
+  private static void sleeper(String name) {
+    kubectl("run", name, "--image=" + IMAGE, "--restart=Never", "--overrides={\"spec\":"
+        + "{\"terminationGracePeriodSeconds\":1}}", "--", "sh", "-c", "sleep 3600");
+    kubectl("wait", "--for=condition=Ready", "pod/" + name, "--timeout=120s");
+  }
+
+  @Test
+  void aCommandRunsInARealContainerAndAnswersWithItsOutputAndExitCode() throws Exception {
+    sleeper("exec-target");
+
+    ToolCall fails = call("k8s_exec", "{\"pod\":\"exec-target\",\"command\":[\"sh\",\"-c\",\"echo out; echo err >&2; "
+        + "exit 3\"]}");
+    PreparedAction p = prepare(fails);
+    assertThat(p.preview().impact()).extracting(f -> f.value()).contains("exec-target (its only container)",
+        IMAGE, "Running");
+    ToolResult r = approveAndRun(fails, p);
+    assertThat(r.isError()).as("a non-zero exit is the command's answer").isFalse();
+    assertThat(r.structuredContent().path("exitCode").asInt()).isEqualTo(3);
+    assertThat(r.structuredContent().path("protocol").asString()).isEqualTo(K8sApi.CHANNEL_V5);
+    assertThat(r.content().get(1).text()).isEqualTo("stdout (4 bytes):\nout");
+    assertThat(r.content().get(2).text()).isEqualTo("stderr (4 bytes):\nerr");
+
+    ToolCall host = call("k8s_exec", "{\"pod\":\"exec-target\",\"command\":[\"cat\",\"/etc/hostname\"]}");
+    ToolResult h = approveAndRun(host, prepare(host));
+    assertThat(h.structuredContent().path("exitCode").asInt()).isZero();
+    assertThat(h.content().get(1).text()).isEqualTo("stdout (12 bytes):\nexec-target");
+
+    // A program that isn't there: the cluster's Status, without an exit code.
+    ToolCall missing = call("k8s_exec", "{\"pod\":\"exec-target\",\"command\":[\"no-such-program\"]}");
+    PreparedAction pm = prepare(missing);
+    assertThatThrownBy(() -> approveAndRun(missing, pm)).isInstanceOfSatisfying(ConnectorException.class, e -> {
+      assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_ERROR);
+      assertThat(e.getMessage()).startsWith("The exec in container exec-target of pod/exec-target in gw-tools ended "
+          + "without an exit code.").contains("no-such-program");
+    });
+  }
+
+  @Test
+  void theLimitsAndTheTimeoutStopReadingButNotTheCommand() throws Exception {
+    sleeper("exec-long");
+
+    ToolCall many = call("k8s_exec", "{\"pod\":\"exec-long\",\"command\":[\"seq\",\"1\",\"100000\"]}");
+    PreparedAction pm = prepare(many);
+    K8sTestKit.Ctx hundred = ctx(Env.DEV).approved(pm.preview().payload(), pm.preparedState());
+    Limits l = hundred.limits;
+    hundred.limits = new Limits(l.maxRows(), 100, l.maxResponseBytes(), l.maxRequestBytes(), l.maxOutputBytes(),
+        l.maxStderrBytes(), l.maxCellChars(), l.statementTimeout(), l.commandTimeout(), l.toolTimeout(),
+        l.maxRange());
+    ToolResult cut = connector.execute(many, tools(), secrets(admin()), hundred);
+    assertThat(cut.truncatedReason()).isEqualTo("output_limit");
+    assertThat(cut.structuredContent().path("mayStillRun").asBoolean()).isTrue();
+    assertThat(cut.content().get(1).text()).startsWith("stdout (the first 292 bytes of at least ")
+        .endsWith("\n99\n100");
+
+    ToolCall slow = call("k8s_exec", "{\"pod\":\"exec-long\",\"command\":[\"sh\",\"-c\",\"echo started; sleep 47\"],"
+        + "\"timeoutSeconds\":2}");
+    PreparedAction ps = prepare(slow);
+    assertThatThrownBy(() -> approveAndRun(slow, ps)).isInstanceOfSatisfying(ConnectorException.class, e -> {
+      assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN);
+      assertThat(e.getMessage()).contains("didn't end within 2 s (timeoutSeconds)").endsWith("stdout (8 bytes):\n"
+          + "started\n");
+    });
+    // Closing the stream didn't stop it: the command still runs in the container.
+    assertThat(kubectl("exec", "exec-long", "--", "ps")).contains("sleep 47");
+  }
+
+  @Test
+  void aPodReplacedSinceApprovalRunsNothing() throws Exception {
+    sleeper("exec-replaced");
+    ToolCall touch = call("k8s_exec", "{\"pod\":\"exec-replaced\",\"command\":[\"touch\",\"/tmp/ran\"]}");
+    PreparedAction p = prepare(touch);
+    kubectl("delete", "pod", "exec-replaced", "--grace-period=1", "--wait=true");
+    sleeper("exec-replaced");
+
+    assertThatThrownBy(() -> approveAndRun(touch, p)).isInstanceOfSatisfying(ConnectorException.class, e -> {
+      assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_ERROR);
+      assertThat(e.getMessage()).isEqualTo("pod/exec-replaced in gw-tools was replaced after approval: another pod "
+          + "has its name now. Nothing ran.");
+    });
+    assertThat(kubectl("exec", "exec-replaced", "--", "ls", "/tmp")).doesNotContain("ran");
+    // Approved for the pod that is there now, it runs.
+    approveAndRun(touch, prepare(touch));
+    assertThat(kubectl("exec", "exec-replaced", "--", "ls", "/tmp")).contains("ran");
   }
 
   @Test

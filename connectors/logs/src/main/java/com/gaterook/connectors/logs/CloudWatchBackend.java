@@ -14,6 +14,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -29,8 +30,10 @@ import software.amazon.awssdk.services.cloudwatchlogs.model.DescribeLogGroupsRes
 import software.amazon.awssdk.services.cloudwatchlogs.model.FilterLogEventsRequest;
 import software.amazon.awssdk.services.cloudwatchlogs.model.FilterLogEventsResponse;
 import software.amazon.awssdk.services.cloudwatchlogs.model.FilteredLogEvent;
+import software.amazon.awssdk.services.cloudwatchlogs.model.GetLogGroupFieldsResponse;
 import software.amazon.awssdk.services.cloudwatchlogs.model.GetQueryResultsResponse;
 import software.amazon.awssdk.services.cloudwatchlogs.model.LogGroup;
+import software.amazon.awssdk.services.cloudwatchlogs.model.LogGroupField;
 import software.amazon.awssdk.services.cloudwatchlogs.model.QueryLanguage;
 import software.amazon.awssdk.services.cloudwatchlogs.model.QueryStatus;
 import software.amazon.awssdk.services.cloudwatchlogs.model.ResultField;
@@ -55,7 +58,7 @@ final class CloudWatchBackend implements Backend {
   /** What an assumed role may do in this session, whatever the role itself allows (report 09 §6). */
   static final String SESSION_POLICY = AwsSessionPolicy.builder()
       .allow(List.of("logs:DescribeLogGroups", "logs:FilterLogEvents", "logs:StartQuery", "logs:GetQueryResults",
-          "logs:StopQuery"), List.of())
+          "logs:StopQuery", "logs:GetLogGroupFields"), List.of())
       .deny(List.of("logs:Unmask"), List.of())
       .toJson();
   static final int MAX_PAGES = 3;
@@ -137,15 +140,46 @@ final class CloudWatchBackend implements Backend {
   // ── Logs Insights ───────────────────────────────────────────────────────────────────────────────────────────
 
   private Page insights(String query, String source, long fromNs, long toNs, int want) throws ConnectorException {
-    CloudWatchLogsClient cw = client();
     String effective = insightsQuery(query);
     List<String> groups = source != null ? List.of(source) : s.logGroups();
+    InsightsRun run = runInsights(effective, groups, fromNs, toNs, Math.min(want, 10_000));
+    List<List<ResultField>> rows = run.rows();
+    if (HAS_STATS.matcher(effective).find() || rows.stream().anyMatch(r -> value(r, "@timestamp") == null)) {
+      return new Page(List.of(), false, null, run.partial(), aggregate(rows), run.stats());
+    }
+    List<LogEntry> entries = new ArrayList<>();
+    for (List<ResultField> row : rows) {
+      LogEntry e = insightsEntry(row);
+      if (e.nanos() >= fromNs && e.nanos() <= toNs) {
+        entries.add(e);
+      }
+    }
+    entries.sort(LokiBackend.NEWEST_FIRST);
+    Page p = Page.of(entries, rows.size() >= Math.min(want, 10_000), null, run.stats());
+    return run.partial() == null ? p : p.withPartial(run.partial());
+  }
+
+  /**
+   * What one Logs Insights query returned.
+   *
+   * @param partial {@code "partial"} when the deadline came before the query ended, else {@code null}
+   */
+  private record InsightsRun(List<List<ResultField>> rows, String partial, Page.Stats stats) {}
+
+  /**
+   * One Logs Insights query over {@code groups}, from {@code StartQuery} to its rows: the query as given, always the
+   * CWLI language, the window in whole seconds around the range. Polled until it ends or the deadline is near; the
+   * rows found by then are an answer, marked partial. A query that may still run is stopped on every way out.
+   */
+  private InsightsRun runInsights(String effective, List<String> groups, long fromNs, long toNs, int limit)
+      throws ConnectorException {
+    CloudWatchLogsClient cw = client();
     acquire("StartQuery", 300);
     AwsRequestOverrideConfiguration start = override();
     String queryId = aws("StartQuery", () -> cw.startQuery(r -> groups(r.overrideConfiguration(start)
         .queryLanguage(QueryLanguage.CWLI), groups)
         .startTime(Math.floorDiv(fromNs, 1_000_000_000L)).endTime(ceilDiv(toNs, 1_000_000_000L))
-        .queryString(effective).limit(Math.min(want, 10_000))).queryId());
+        .queryString(effective).limit(limit)).queryId());
     int requests = 1;
     GetQueryResultsResponse res = null;
     // Until AWS says the query ended, it runs (and is billed) there: every way out of the polling stops it, a cancelled
@@ -191,21 +225,7 @@ final class CloudWatchBackend implements Backend {
         : Math.round(res.statistics().bytesScanned());
     long records = res == null || res.statistics() == null || res.statistics().recordsScanned() == null ? -1
         : Math.round(res.statistics().recordsScanned());
-    Page.Stats stats = new Page.Stats(requests, bytes, records);
-    List<List<ResultField>> rows = res == null ? List.of() : res.results();
-    if (HAS_STATS.matcher(effective).find() || rows.stream().anyMatch(r -> value(r, "@timestamp") == null)) {
-      return new Page(List.of(), false, null, partial, aggregate(rows), stats);
-    }
-    List<LogEntry> entries = new ArrayList<>();
-    for (List<ResultField> row : rows) {
-      LogEntry e = insightsEntry(row);
-      if (e.nanos() >= fromNs && e.nanos() <= toNs) {
-        entries.add(e);
-      }
-    }
-    entries.sort(LokiBackend.NEWEST_FIRST);
-    Page p = Page.of(entries, rows.size() >= Math.min(want, 10_000), null, stats);
-    return partial == null ? p : p.withPartial(partial);
+    return new InsightsRun(res == null ? List.of() : res.results(), partial, new Page.Stats(requests, bytes, records));
   }
 
   private LogEntry insightsEntry(List<ResultField> row) {
@@ -535,6 +555,114 @@ final class CloudWatchBackend implements Backend {
     return out;
   }
 
+  // ── Discovery ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Without a source, the connection's log groups, from its settings: no request, and no group of the account that
+   * the connection doesn't name. With one, the fields of that group ({@code GetLogGroupFields}, a free read) and the
+   * share of its events that have each, which CloudWatch Logs computes over the group's last 15 minutes.
+   */
+  @Override
+  public Discovered fields(Discovery d) throws ConnectorException {
+    if (d.source() == null) {
+      List<Discovered.Item> groups = new ArrayList<>();
+      s.logGroups().forEach(g -> groups.add(Discovered.Item.of(g, "logGroup")));
+      return Discovered.of(groups, false, false, Page.Stats.NONE, List.of("Pass a log group as source for its "
+          + "fields."));
+    }
+    String group = d.source();
+    CloudWatchLogsClient cw = client();
+    acquire("GetLogGroupFields", 60);
+    AwsRequestOverrideConfiguration o = override();
+    GetLogGroupFieldsResponse r = aws("GetLogGroupFields", () -> cw.getLogGroupFields(q -> {
+      q.overrideConfiguration(o);
+      if (group.startsWith("arn:")) {
+        q.logGroupIdentifier(group.endsWith(":*") ? group.substring(0, group.length() - 2) : group);
+      } else {
+        q.logGroupName(group);
+      }
+    }));
+    List<LogGroupField> found = new ArrayList<>(r.logGroupFields());
+    found.removeIf(f -> f.name() == null);
+    found.sort(Comparator.comparing((LogGroupField f) -> f.percent() == null ? 0 : f.percent()).reversed()
+        .thenComparing(LogGroupField::name));
+    List<Discovered.Item> items = new ArrayList<>();
+    for (LogGroupField f : found) {
+      items.add(new Discovered.Item(f.name(), "field", null, f.percent() == null ? null : f.percent().doubleValue(),
+          null, null));
+    }
+    return Discovered.of(items, false, false, Page.Stats.requests(1), List.of("CloudWatch Logs reports the fields "
+        + "of the log group's last 15 minutes of events; percent is the share of those events that have the field. "
+        + "In Logs Insights, quote a field with characters other than letters, digits, @, . and _ in backticks."));
+  }
+
+  /**
+   * The most frequent values of one field: a Logs Insights query the gateway writes ({@link #valuesQuery}), the field
+   * quoted, over the call's log group or the connection's, in the call's range. AWS bills Insights by the bytes it
+   * scans, so the range is the call's own (15 minutes by default) and the answer says what was scanned. A connection
+   * that searches with filter patterns doesn't use Insights: values aren't supported there.
+   */
+  @Override
+  public Discovered values(Discovery d) throws ConnectorException {
+    if (!s.insights()) {
+      return Discovered.unsupported("values need a Logs Insights query, and this connection searches with filter "
+          + "patterns (its search API setting), which may be because Insights isn't allowed or wanted. Ask the "
+          + "person to switch the connection to Logs Insights, or read the field in search results.");
+    }
+    String query = valuesQuery(d.field(), d.limit() + 1);
+    if (InsightsQuery.outside(query).isPresent()) {
+      // The field is quoted; a backticked name that still reads as SOURCE, lookup or unmask isn't sent.
+      throw ConnectorException.badInput(d.field() + " can't be used as a field name in a Logs Insights query.");
+    }
+    List<String> groups = d.source() != null ? List.of(d.source()) : s.logGroups();
+    InsightsRun run = runInsights(query, groups, Search.nanos(d.from()), Search.nanos(d.to()), d.limit() + 1);
+    String count = countName(d.field());
+    List<Discovered.Item> items = new ArrayList<>();
+    for (List<ResultField> row : run.rows()) {
+      String value = null;
+      String events = null;
+      for (ResultField f : row) {
+        if (f.field() == null || f.field().equals("@ptr")) {
+          continue;
+        }
+        if (f.field().equals(count)) {
+          events = f.value();
+        } else if (value == null) {
+          value = f.value() == null ? "" : f.value();
+        }
+      }
+      if (value != null && events != null) {
+        try {
+          items.add(Discovered.Item.counted(value, "value", Long.parseLong(events.strip())));
+        } catch (NumberFormatException e) {
+          items.add(Discovered.Item.of(value, "value"));
+        }
+      }
+    }
+    boolean more = items.size() > d.limit();
+    String scanned = run.stats().bytesScanned() >= 0 ? ": " + DiscoveryResults.number(run.stats().bytesScanned())
+        + " bytes scanned." : ".";
+    Discovered found = new Discovered(more ? items.subList(0, d.limit()) : items, more, null, null, true, 0,
+        run.stats(), List.of("A Logs Insights query, which AWS bills by the data it scans" + scanned));
+    return run.partial() == null ? found : found.withPartial(run.partial());
+  }
+
+  /**
+   * The Logs Insights query of a values call: events that have the field, counted by its value, the most frequent
+   * first, {@code limit} rows. The field is quoted ({@link InsightsQuery#field}); nothing else comes from the agent.
+   */
+  static String valuesQuery(String field, int limit) {
+    String f = InsightsQuery.field(field);
+    String count = countName(field);
+    return "filter ispresent(" + f + ")\n| stats count(*) as " + count + " by " + f + "\n| sort " + count
+        + " desc\n| limit " + limit;
+  }
+
+  /** The name of the count column: {@code events}, unless that is the field itself. */
+  private static String countName(String field) {
+    return field.equalsIgnoreCase("events") ? "event_count" : "events";
+  }
+
   // ── Setup helpers: reads only, with the credentials of Test connection ───────────────────────────────────
 
   /** Who the credentials are ({@code sts:GetCallerIdentity}), the role's session when one is assumed. */
@@ -649,7 +777,9 @@ final class CloudWatchBackend implements Backend {
     } catch (ApiCallTimeoutException e) {
       throw ConnectorException.timeout("CloudWatch Logs " + operation + " didn't answer in time.");
     } catch (AwsServiceException e) {
-      String code = e.awsErrorDetails() == null ? "" : e.awsErrorDetails().errorCode();
+      // An answer without an error code (a proxy's or an emulator's HTML page) is told by its status alone.
+      String code = e.awsErrorDetails() == null || e.awsErrorDetails().errorCode() == null ? ""
+          : e.awsErrorDetails().errorCode();
       String message = e.awsErrorDetails() == null || e.awsErrorDetails().errorMessage() == null ? e.getMessage()
           : e.awsErrorDetails().errorMessage();
       throw switch (code) {

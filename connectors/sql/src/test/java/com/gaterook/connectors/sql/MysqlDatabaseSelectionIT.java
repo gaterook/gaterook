@@ -8,6 +8,7 @@ import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.ToolCall;
 import java.nio.file.Path;
 import java.time.Duration;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
@@ -28,6 +29,12 @@ class MysqlDatabaseSelectionIT {
         "CREATE TABLE selection_archive.selection_marker (value VARCHAR(20) NOT NULL)",
         "INSERT INTO selection_archive.selection_marker VALUES ('archive')",
         "GRANT SELECT ON selection_archive.* TO 'ro'@'%'");
+  }
+
+  /** The Compose service is reset once a run: the other classes expect ro to see app alone. */
+  @AfterAll
+  static void drop() throws Exception {
+    MYSQL.exec("DROP DATABASE IF EXISTS selection_archive", "DROP DATABASE IF EXISTS selection_hidden");
   }
 
   @AfterEach

@@ -25,8 +25,9 @@ connects through the tunnel to the name you entered and verifies the certificate
 
 ## Bound reads and review exact SQL
 
-The connector provides the same tools as MySQL: `sql_list_schemas`, `sql_describe_table`, `sql_query` and `sql_execute`.
-It also supports SQL query templates with bound parameters, response limits, cancellation and pooled connections.
+The connector provides the same tools as MySQL: `sql_list_schemas`, `sql_describe_table`, `sql_list_objects`,
+`sql_describe_object`, `sql_query`, `sql_explain` and `sql_execute`. It also supports SQL query templates with bound
+parameters, response limits, cancellation and pooled connections.
 Calls must provide `database` when several databases are selected; approvals retain the selected database and exact
 SQL text. Three- and four-part object names are refused: select the database explicitly and use `schema.table`.
 
@@ -56,6 +57,30 @@ Set **Default schema** to the user's actual database default (normally `dbo`). G
 a connection. With a restricted table allowlist and a different default schema, qualify table names explicitly to
 avoid SQL Server's fallback lookup in `dbo`. Identifier comparisons in GateRook's allowlists are exact, even when the
 server uses a case-insensitive collation.
+
+## Query plans and other objects
+
+`sql_explain` is Read only by default. The query it explains is admitted as `sql_query` admits a read: one analyzed
+`SELECT` or `WITH ... SELECT` with known built-in functions, in the selected database; a write, a `SELECT ... INTO`
+and a function outside the built-in set are refused. GateRook turns `SET SHOWPLAN_XML ON` on the call's session, sends
+the query, which SQL Server compiles and doesn't run, reads the XML plan and turns the option off again, each in a
+batch of its own; a connection whose reset fails is closed, never returned to the pool. The summary gives the
+physical operators, the tables and indexes scanned in full, the index seeks, the estimated rows and cost, and the
+optimizer's missing-index hints. A login needs the `SHOWPLAN` permission; without it the database's refusal is the
+answer.
+
+With `analyze`, GateRook turns `SET STATISTICS XML ON` instead: the query runs as `sql_query` would run it, admitted
+by the same checks and rolled back with the call's transaction, within the statement timeout. Its rows are skipped,
+and the actual plan that follows them adds the actual rows, executions and time of each operator.
+
+`sql_list_objects` and `sql_describe_object` are Read only by default. They read the selected database's catalog,
+which shows a login only what it has some permission on: views, scalar, table-valued and CLR functions, procedures and
+DML triggers (`sys.objects`, with parameters from `sys.parameters` and the trigger's table and events), sequences
+(`sys.sequences`) and user-defined alias and table types (`sys.types`). A module's source comes from
+`OBJECT_DEFINITION`, which needs `VIEW DEFINITION` and shows nothing of an encrypted module; source text is cut to the
+call's limits, each line to the cell limit and all of it to the response size. SQL Server has no materialized views:
+an indexed view is listed with the views. With a table allowlist, only the schemas it names show objects, a view only
+when the list allows it, and a trigger only when the list allows its table.
 
 ## Delivery
 

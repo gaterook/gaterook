@@ -49,7 +49,9 @@ import tools.jackson.databind.node.ObjectNode;
  * ({@link FirestoreWrite#approved}, {@link FirestoreBatch#approved}), never the call's arguments, and is never retried.
  * The token is the connection's Google identity, limited for a key or an impersonated service account to Datastore
  * and Firestore ({@link FirestoreApi#SCOPE}); Google's IAM roles of that identity are the boundary behind the
- * gateway's checks.
+ * gateway's checks. A dev connection may name the Firestore emulator on this computer instead ({@link Emulator}): then
+ * every request goes there, with the emulators' admin token and no Google credentials, nothing goes to Google, and
+ * every target, approval and message names the emulator.
  */
 public final class FirestoreConnector implements Connector {
 
@@ -86,8 +88,9 @@ public final class FirestoreConnector implements Connector {
         .description("Documents, collections, queries and counts on Cloud Firestore. Changes wait for approval.")
         .configSchema(schemas.load("config"))
         .tools(FirestoreTools.definitions(schemas))
+        // The loopback names: a dev connection's Firestore emulator on this computer, and nothing else there.
         .access(new ConnectorManifest.RequiredAccess(List.of("firestore.googleapis.com", "oauth2.googleapis.com",
-            "iamcredentials.googleapis.com"), List.of(), List.of(
+            "iamcredentials.googleapis.com", "localhost", "127.0.0.1", "[::1]"), List.of(), List.of(
             "~/.config/gcloud/application_default_credentials.json")))
         .build();
   }
@@ -232,11 +235,24 @@ public final class FirestoreConnector implements Connector {
     ObjectNode args = call.arguments().deepCopy();
     ObjectNode payload = F.objectNode().put("tool", call.tool());
     payload.set("arguments", args);
-    return ActionPreview.of(ActionPreview.Kind.JSON, "json", args.toString(), cfg.name() + " · "
-            + cfg.string("/project"), shorten(call.tool() + " on " + cfg.name(), 120))
+    Emulator emulator = Emulator.orNull(cfg, Emulator.Kind.FIRESTORE);
+    ActionPreview read = ActionPreview.of(ActionPreview.Kind.JSON, "json", args.toString(), cfg.name() + " · "
+            + (emulator == null ? "" : emulator.label() + " · ") + cfg.string("/project"),
+            shorten(call.tool() + " on " + cfg.name() + (emulator == null ? "" : " (Firestore emulator)"), 120))
         .withPayload(payload)
         .withFacets(Map.of("tool", call.tool()))
         .withImpact(List.of(new Field("Reads", "Documents, no change")));
+    return emulator == null ? read : read.withFields(List.of(emulatorField(emulator)));
+  }
+
+  /** The field of an approval that says where it runs: the emulator on this computer, not Google. */
+  static Field emulatorField(Emulator emulator) {
+    return new Field("Emulator", emulator.subject() + " on this computer, not Google: the emulator's data");
+  }
+
+  /** {@code firestore_write on dev-firestore}, and {@code (Firestore emulator)} after it when it runs there. */
+  private static String on(String tool, ConnectionConfig cfg, FirestoreSettings s) {
+    return tool + " on " + cfg.name() + (s.emulator() == null ? "" : " (Firestore emulator)");
   }
 
   private static ActionPreview notRunnable(ConnectionConfig cfg, String tool, String why) {
@@ -252,6 +268,9 @@ public final class FirestoreConnector implements Connector {
     int n = b.writes().size();
     String writes = n + (n == 1 ? " write" : " writes");
     List<Field> fields = new ArrayList<>();
+    if (s.emulator() != null) {
+      fields.add(emulatorField(s.emulator()));
+    }
     fields.add(new Field("Operation", writes + " in one commit: Firestore applies all of them or none"));
     fields.add(new Field("Writes", b.countsText()));
     for (int i = 0; i < Math.min(n, FirestoreBatch.SHOWN); i++) {
@@ -277,9 +296,8 @@ public final class FirestoreConnector implements Connector {
       warnings.add("Firestore doesn't delete a document's subcollections: their documents stay.");
     }
     return ActionPreview.of(ActionPreview.Kind.JSON, "json", b.text(),
-            cfg.name() + " · " + s.label() + " · " + (n == 1 ? "1 document" : n + " documents"),
-            shorten(FirestoreTools.BATCH_WRITE + " on " + cfg.name() + ": " + writes + " (" + b.countsText() + ")",
-                120))
+            cfg.name() + " · " + s.target() + " · " + (n == 1 ? "1 document" : n + " documents"),
+            shorten(on(FirestoreTools.BATCH_WRITE, cfg, s) + ": " + writes + " (" + b.countsText() + ")", 120))
         .withFields(fields)
         .withImpact(List.of(new Field("Documents", n + (n == 1 ? ", written once" : ", each written once")),
             new Field("Retried", "No: a request whose answer is lost is reported as unknown")))
@@ -309,8 +327,14 @@ public final class FirestoreConnector implements Connector {
     } catch (ConnectorException | Refusal e) {
       return PreparedAction.approval(describeAction(call, cfg), null);
     }
-    GoogleHttp.Caller c = new GoogleHttp.Caller(cfg, s.credentials(), List.of(FirestoreApi.SCOPE), secrets, ctx);
-    return PreparedAction.approval(writePreview(cfg, s, w, exists(c, s, w.document())), null);
+    return PreparedAction.approval(writePreview(cfg, s, w, exists(caller(cfg, s, secrets, ctx), s, w.document())),
+        null);
+  }
+
+  /** One call's way to Firestore: Google with the connection's credentials, or the connection's emulator. */
+  private static GoogleHttp.Caller caller(ConnectionConfig cfg, FirestoreSettings s, SecretResolver secrets,
+      ExecContext ctx) {
+    return new GoogleHttp.Caller(cfg, s.credentials(), List.of(FirestoreApi.SCOPE), secrets, ctx, s.emulator());
   }
 
   /** Whether {@code doc} exists, read with one batchGet; {@link Existence#UNKNOWN} when that read fails. */
@@ -341,6 +365,9 @@ public final class FirestoreConnector implements Connector {
     String count = n + (n == 1 ? " field" : " fields");
     List<Field> fields = new ArrayList<>();
     List<String> warnings = new ArrayList<>();
+    if (s.emulator() != null) {
+      fields.add(emulatorField(s.emulator()));
+    }
     fields.add(new Field("Operation", switch (w.operation()) {
       case "create" -> "Create the document; refused if it exists";
       case "update" -> "Update " + count + "; the others stay. Refused if the document doesn't exist";
@@ -367,9 +394,9 @@ public final class FirestoreConnector implements Connector {
       warnings.add("Firestore doesn't delete the document's subcollections: their documents stay.");
     }
     return ActionPreview.of(ActionPreview.Kind.JSON, "json", w.text(),
-            cfg.name() + " · " + s.label() + " · " + path,
-            shorten(FirestoreTools.WRITE + " on " + cfg.name() + ": " + w.operation() + (w.merge() ? " with merge "
-                : " ") + path, 120))
+            cfg.name() + " · " + s.target() + " · " + path,
+            shorten(on(FirestoreTools.WRITE, cfg, s) + ": " + w.operation() + (w.merge() ? " with merge " : " ")
+                + path, 120))
         .withFields(fields)
         .withImpact(List.of(new Field("Documents", "One: " + path),
             new Field("Retried", "No: a request whose answer is lost is reported as unknown")))
@@ -405,7 +432,7 @@ public final class FirestoreConnector implements Connector {
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
     FirestoreSettings s = FirestoreSettings.of(cfg);
-    GoogleHttp.Caller c = new GoogleHttp.Caller(cfg, s.credentials(), List.of(FirestoreApi.SCOPE), secrets, ctx);
+    GoogleHttp.Caller c = caller(cfg, s, secrets, ctx);
     try {
       return switch (call.tool()) {
         case FirestoreTools.LIST_COLLECTIONS -> listCollections(c, s, arguments(call, ctx));
@@ -444,12 +471,20 @@ public final class FirestoreConnector implements Connector {
     return Math.max(4_096, ctx.limits().maxResponseBytes() * 3 / 4 - 10_240);
   }
 
+  /**
+   * What a cursor's hash covers besides the request: with an emulator, the emulator, so that a cursor of the emulator
+   * never pages Google's data and one of Google never pages the emulator's. Without one the request alone, as before.
+   */
+  private static ObjectNode bound(ObjectNode request, FirestoreSettings s) {
+    return s.emulator() == null ? request : request.put("emulator", s.emulator().shown());
+  }
+
   private ToolResult listCollections(GoogleHttp.Caller c, FirestoreSettings s, JsonNode args)
       throws ConnectorException, Refusal {
     ExecContext ctx = c.ctx();
     FirestorePath parent = parent(args);
     int limit = limit(args, DEFAULT_LIST, 1_000);
-    String hash = Cursors.hash(F.objectNode().put("parent", parent.text()));
+    String hash = Cursors.hash(bound(F.objectNode().put("parent", parent.text()), s));
     String token = null;
     if (args.path("cursor").isString()) {
       token = Cursors.open(ctx, FirestoreTools.LIST_COLLECTIONS, args.get("cursor").asString(), c.cfg().id(), hash)
@@ -484,7 +519,8 @@ public final class FirestoreConnector implements Connector {
       out.put("nextCursor", Cursors.seal(ctx, FirestoreTools.LIST_COLLECTIONS, c.cfg().id(), hash,
           F.stringNode(next)));
     }
-    String where = parent.root() ? "at the root of " + s.label() : "under " + parent.text();
+    String where = parent.root() ? "at the root of " + s.place() : "under " + parent.text()
+        + (s.emulator() == null ? "" : " in " + s.emulator().what());
     String text = ids.isEmpty() ? "No collections agents may use " + where + "."
         : ids.size() + (ids.size() == 1 ? " collection " : " collections ") + where + ": " + String.join(", ", ids)
             + (next == null ? "" : "\nMore collections: pass nextCursor.");
@@ -510,12 +546,13 @@ public final class FirestoreConnector implements Connector {
         }
       }
       if (e.exceeded()) {
-        throw ConnectorException.resourceError("Firestore's answer for " + doc + " is larger than "
+        throw ConnectorException.resourceError(FirestoreApi.what(c) + "'s answer for " + doc + " is larger than "
             + GoogleHttp.size(GoogleHttp.MAX_BODY) + ".", null);
       }
     }
     if (found != null && !name.equals(found.path("name").asString(""))) {
-      throw ConnectorException.resourceError("Firestore answered with another document than " + doc + ".", null);
+      throw ConnectorException.resourceError(FirestoreApi.what(c) + " answered with another document than " + doc
+          + ".", null);
     }
     ObjectNode out = F.objectNode();
     if (found == null) {
@@ -571,7 +608,7 @@ public final class FirestoreConnector implements Connector {
     int limit = limit(args, DEFAULT_LIMIT, ctx.limits().maxRows());
     ObjectNode request = F.objectNode().put("parent", q.parent());
     request.set("query", q.structuredQuery());
-    String hash = Cursors.hash(request);
+    String hash = Cursors.hash(bound(request, s));
     ObjectNode sq = q.structuredQuery().deepCopy();
     if (args.path("cursor").isString()) {
       JsonNode position = Cursors.open(ctx, FirestoreTools.QUERY, args.get("cursor").asString(), c.cfg().id(), hash);
@@ -608,7 +645,7 @@ public final class FirestoreConnector implements Connector {
           continue;
         }
         if (!q.contains(raw.path("name").asString(""), s)) {
-          throw ConnectorException.resourceError("Firestore answered with a document outside the query: "
+          throw ConnectorException.resourceError(FirestoreApi.what(c) + " answered with a document outside the query: "
               + Names.shown(raw.path("name").asString("")) + ".", null);
         }
         if (docs.size() == limit) {
@@ -636,7 +673,7 @@ public final class FirestoreConnector implements Connector {
       }
       if (e.exceeded()) {
         if (docs.isEmpty()) {
-          throw ConnectorException.resourceError("Firestore's answer is larger than "
+          throw ConnectorException.resourceError(FirestoreApi.what(c) + "'s answer is larger than "
               + GoogleHttp.size(GoogleHttp.MAX_BODY) + " before its first document.", null);
         }
         truncated = "size_limit";
@@ -708,11 +745,11 @@ public final class FirestoreConnector implements Connector {
         }
       }
       if (e.exceeded()) {
-        throw ConnectorException.resourceError("Firestore's answer to the aggregation is larger than "
+        throw ConnectorException.resourceError(FirestoreApi.what(c) + "'s answer to the aggregation is larger than "
             + GoogleHttp.size(FirestoreCount.MAX_ANSWER) + ".", null);
       }
     }
-    ArrayNode results = q.results(fields, s.documents(), c.ctx());
+    ArrayNode results = q.results(fields, s.documents(), c.ctx(), FirestoreApi.what(c));
     ObjectNode out = F.objectNode();
     if (q.query().collection() != null) {
       out.put("collection", q.query().collection().text());
@@ -815,7 +852,10 @@ public final class FirestoreConnector implements Connector {
     } catch (ConnectorException e) {
       return TestResult.failure("firestore.settings", e.getMessage(), null);
     }
-    GoogleHttp.Caller c = new GoogleHttp.Caller(cfg, s.credentials(), List.of(FirestoreApi.SCOPE), secrets, ctx);
+    GoogleHttp.Caller c = caller(cfg, s, secrets, ctx);
+    if (s.emulator() != null) {
+      return emulatorTest(cfg, s, c);
+    }
     List<TestResult.Check> checks = new ArrayList<>();
     URI probe = api.uri(s, "listCollectionIds");
     long started = System.nanoTime();
@@ -844,21 +884,8 @@ public final class FirestoreConnector implements Connector {
       return TestResult.failure(code, e.getMessage(), null).withChecks(checks);
     }
     long latency = ms(listed);
-    List<String> visible = new ArrayList<>();
-    for (JsonNode id : r.path("collectionIds")) {
-      String name = id.asString("");
-      if (FirestorePath.problem(name) == null && s.allowsCollection(FirestorePath.ROOT.child(name))) {
-        visible.add(name);
-      }
-    }
-    boolean more = !r.path("nextPageToken").asString("").isEmpty();
-    List<String> first = new ArrayList<>(visible.subList(0, Math.min(5, visible.size())));
-    if (visible.size() > 5 || more) {
-      first.add("…");
-    }
-    checks.add(new TestResult.Check("collections", true, latency, (visible.isEmpty() ? "No collection"
-        : visible.size() + (more ? "+" : "") + (visible.size() == 1 && !more ? " collection" : " collections"))
-        + " at the root that agents may use" + (first.isEmpty() ? "" : ": " + String.join(", ", first))));
+    List<String> visible = visible(r, s);
+    checks.add(collectionsCheck(r, visible, latency));
     TestResult.Permissions permissions = new TestResult.Permissions(TestResult.Level.UNKNOWN,
         "Documents of " + (s.restricted() ? "the connection's collections" : "every collection the credentials may "
             + "read"), "Only writes a person approved", List.of(), null);
@@ -872,6 +899,65 @@ public final class FirestoreConnector implements Connector {
     return result;
   }
 
+  /** The top-level collections of a listing that agents may use. */
+  private static List<String> visible(JsonNode listing, FirestoreSettings s) {
+    List<String> visible = new ArrayList<>();
+    for (JsonNode id : listing.path("collectionIds")) {
+      String name = id.asString("");
+      if (FirestorePath.problem(name) == null && s.allowsCollection(FirestorePath.ROOT.child(name))) {
+        visible.add(name);
+      }
+    }
+    return visible;
+  }
+
+  /** The check of the top-level collections agents may use: how many, the first five by name. */
+  private static TestResult.Check collectionsCheck(JsonNode listing, List<String> visible, long latency) {
+    boolean more = !listing.path("nextPageToken").asString("").isEmpty();
+    List<String> first = new ArrayList<>(visible.subList(0, Math.min(5, visible.size())));
+    if (visible.size() > 5 || more) {
+      first.add("…");
+    }
+    return new TestResult.Check("collections", true, latency, (visible.isEmpty() ? "No collection"
+        : visible.size() + (more ? "+" : "") + (visible.size() == 1 && !more ? " collection" : " collections"))
+        + " at the root that agents may use" + (first.isEmpty() ? "" : ": " + String.join(", ", first)));
+  }
+
+  /**
+   * Test connection of a connection to the emulator: one listing of the top-level collections, which shows that the
+   * emulator answers and what agents may use there. Google is asked nothing, so there is no identity to name.
+   */
+  private TestResult emulatorTest(ConnectionConfig cfg, FirestoreSettings s, GoogleHttp.Caller c) {
+    Emulator emulator = s.emulator();
+    long listed = System.nanoTime();
+    JsonNode r;
+    try {
+      r = api.post(c, api.uri(s, "listCollectionIds"), F.objectNode().put("pageSize", PROBE), false);
+    } catch (ConnectorException e) {
+      String code = e.kind() == ConnectorException.Kind.RESOURCE_UNAVAILABLE
+          || e.kind() == ConnectorException.Kind.TIMEOUT ? "firestore.unreachable" : "firestore.refused";
+      return TestResult.failure(code, e.getMessage(), null).withChecks(List.of(new TestResult.Check("emulator",
+          false, ms(listed), e.getMessage())));
+    }
+    long latency = ms(listed);
+    List<String> visible = visible(r, s);
+    List<TestResult.Check> checks = List.of(new TestResult.Check("emulator", true, latency, emulator.subject()
+        + " answered: no Google sign-in, nothing goes to Google"), collectionsCheck(r, visible, latency));
+    TestResult.Permissions permissions = new TestResult.Permissions(TestResult.Level.UNKNOWN,
+        "Documents of " + (s.restricted() ? "the connection's collections" : "every collection") + " in "
+            + emulator.what(), "Only writes a person approved", List.of(),
+        F.objectNode().put("securityRules", "not applied: GateRook sends the emulators' admin token"));
+    TestResult result = TestResult.success(latency, "Firestore emulator · " + emulator.address() + " · "
+            + s.label(), null, permissions)
+        .withChecks(checks)
+        .withMetadata(F.objectNode().put("serverVersion", "Firestore emulator · " + emulator.address())
+            .put("project", s.project()).put("database", s.database()).put("endpoint", "emulator"));
+    for (Hint h : hints(cfg.env(), s, false, visible.size())) {
+      result = result.withHint(h);
+    }
+    return result;
+  }
+
   /** The project from this computer or the key; signed in, the databases and the top-level collections. */
   @Override
   public Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope) {
@@ -880,7 +966,12 @@ public final class FirestoreConnector implements Connector {
 
   static List<Hint> hints(Env env, FirestoreSettings s, boolean personal, int visible) {
     List<Hint> out = new ArrayList<>();
-    if (s.credentials().impersonate() == null) {
+    if (s.emulator() != null) {
+      out.add(new Hint(Severity.INFO, "firestore.emulator", Emulator.POINTER, "Requests go to "
+          + s.emulator().what() + " on this computer, not to Google: no Google sign-in or token is used. GateRook "
+          + "sends the emulators' admin token (Authorization: Bearer owner), so the emulator's security rules don't "
+          + "apply. Agents see the emulator's data, never production's."));
+    } else if (s.credentials().impersonate() == null) {
       if (env == Env.PROD) {
         out.add(GoogleIdentity.longLived("firestore.long-lived-credentials", s.credentials(), personal,
             "roles/datastore.viewer, or roles/datastore.user for approved changes"));
@@ -892,9 +983,10 @@ public final class FirestoreConnector implements Connector {
     if (visible == 0) {
       out.add(s.restricted()
           ? new Hint(Severity.INFO, "firestore.no-collections", "/collections", "No collection at the root of "
-              + s.label() + " is on the connection's list; collections further down may be.")
-          : new Hint(Severity.WARNING, "firestore.no-collections", "/collections", "The credentials see no "
-              + "collection at the root of " + s.label() + "."));
+              + s.place() + " is on the connection's list; collections further down may be.")
+          : new Hint(Severity.WARNING, "firestore.no-collections", "/collections", (s.emulator() == null
+              ? "The credentials see no collection" : "There is no collection yet") + " at the root of " + s.place()
+              + "."));
     }
     return out;
   }
@@ -903,7 +995,7 @@ public final class FirestoreConnector implements Connector {
   public HealthResult health(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     try {
       FirestoreSettings s = FirestoreSettings.of(cfg);
-      GoogleHttp.Caller c = new GoogleHttp.Caller(cfg, s.credentials(), List.of(FirestoreApi.SCOPE), secrets, ctx);
+      GoogleHttp.Caller c = caller(cfg, s, secrets, ctx);
       long started = System.nanoTime();
       api.post(c, api.uri(s, "listCollectionIds"), F.objectNode().put("pageSize", 1), false);
       return HealthResult.healthy(ms(started));
@@ -918,6 +1010,11 @@ public final class FirestoreConnector implements Connector {
     out.put("project", cfg.string("/project"));
     String database = cfg.string("/database");
     out.put("database", database == null || database.isBlank() ? FirestoreSettings.DEFAULT_DATABASE : database);
+    Emulator emulator = Emulator.orNull(cfg, Emulator.Kind.FIRESTORE);
+    if (emulator != null) {
+      out.put("emulator", emulator.subject() + " on this computer, not Google: test data, and its security rules "
+          + "don't apply to these calls");
+    }
     List<String> collections = cfg.strings("/collections");
     if (collections.isEmpty()) {
       out.put("collections", "Every collection the credentials may read");

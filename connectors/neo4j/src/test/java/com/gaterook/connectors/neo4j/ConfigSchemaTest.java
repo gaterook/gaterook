@@ -29,7 +29,8 @@ class ConfigSchemaTest {
   @Test
   void everySchemaIsValidJsonSchema2020() {
     Schema meta = REGISTRY.getSchema(SchemaLocation.of("https://json-schema.org/draft/2020-12/schema"));
-    for (String name : List.of("config", "neo4j_schema.input", "neo4j_query.input", "neo4j_execute.input")) {
+    for (String name : List.of("config", "neo4j_schema.input", "neo4j_query.input", "neo4j_explain.input",
+        "neo4j_explain.output", "neo4j_execute.input")) {
       JsonNode schema = SCHEMAS.load(name);
       assertThat(meta.validate(schema)).as(name).isEmpty();
       REGISTRY.getSchema(SchemaLocation.of("urn:neo4j:test:" + name), schema).initializeValidators();

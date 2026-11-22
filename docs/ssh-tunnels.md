@@ -9,11 +9,11 @@ A database, search engine or metrics server that only a bastion host can reach c
 | SQL databases | PostgreSQL and the services that use its connector (CockroachDB, YugabyteDB, Amazon Aurora and RDS, Cloud SQL, AlloyDB and the others in [compatible services](compatible-services.md)), MySQL and MariaDB, [SQL Server](sql-server.md), [Oracle Database](oracle.md) |
 | Documents and key-value data | MongoDB, [Redis](redis.md) and Valkey |
 | Data warehouses | [Trino and Presto](trino.md) |
-| Metrics and time series | [Prometheus](prometheus.md) and the services that speak its API, [InfluxDB](influxdb.md) |
+| Metrics and time series | [Prometheus](prometheus.md) and the services that speak its API, [Alertmanager](alertmanager.md), [InfluxDB](influxdb.md) |
 | Search and logs | OpenSearch, Elasticsearch, Loki |
 | Vector databases and search engines | [Qdrant, Milvus, Weaviate, Chroma](vector-databases.md), [Meilisearch and Typesense](search-engines.md) |
 
-A SQLite file, the cloud services reached over their vendor's API (BigQuery, Snowflake, Redshift, DynamoDB, Spanner, Firestore, Cosmos DB, Athena, Databricks, Pinecone, Algolia, Azure AI Search) and the connectors of the cloud platforms have no tunnel: their endpoints are public services. The SSH connector has its own jump host. Apache Cassandra and Neo4j don't offer a tunnel yet.
+A SQLite file, the cloud services reached over their vendor's API (BigQuery, Snowflake, Redshift, DynamoDB, Spanner, Firestore, Cosmos DB, Athena, Databricks, Pinecone, Algolia, Azure AI Search) and the connectors of the cloud platforms have no tunnel: their endpoints are public services. The [SSH connector](ssh.md) has its own jump host, and its Docker tools reach the host's Docker the ways Docker mode below does. Apache Cassandra and Neo4j don't offer a tunnel yet.
 
 ## Set up a connection
 
@@ -81,7 +81,7 @@ How a driver gets its channels depends on what it accepts:
 | Connectors | Transport on this computer |
 | --- | --- |
 | PostgreSQL, MySQL and MariaDB, SQL Server, Redis, the vector databases and search engines, the REST requests of OpenSearch and Elasticsearch | None: the driver's socket factory makes each socket a channel of the session, inside GateRook. |
-| InfluxDB, Prometheus, Trino, Loki, and OpenSearch's and Elasticsearch's other requests | An HTTP proxy on `127.0.0.1` for that tunnel, which forwards only to the server's host and port and only requests that carry its random token. |
+| InfluxDB, Prometheus, Alertmanager, Trino, Loki, and OpenSearch's and Elasticsearch's other requests | An HTTP proxy on `127.0.0.1` for that tunnel, which forwards only to the server's host and port and only requests that carry its random token. |
 | MongoDB | A SOCKS5 proxy on `127.0.0.1` for that tunnel, which asks for its random user name and password and connects to the hosts the driver asks for: the seeds you entered and the members of their replica set. |
 | Oracle Database | A SOCKS5 listener on `127.0.0.1` that exists only while the driver connects, takes one connection to the database's host and port, and stops listening at once. The Oracle driver can't send a SOCKS password of its own. |
 
@@ -120,4 +120,4 @@ Approvals and Activity name the way in: `db.internal:5432/app via bastion.exampl
 
 ## Verify
 
-`SshTunnelsIT` in the SSH connector runs an in-process SSH server that knows a database name this computer doesn't, and checks host-key trust, sign-in, sessions, channel pinning and the loopback proxies. `SshTunnelsDockerIT` adds a fake Docker to that server, answering `docker system dial-stdio` and a Docker API address, and checks Docker mode: names, recreated containers, refusals, the checks and hints, the setup helper, and that nothing of Docker's answers but the few fields GateRook uses goes anywhere. `PostgresTunnelIT` and `PrometheusTunnelIT` also reach their servers in Docker mode through it. Each connector has its own tunnel test against real servers or its fakes: `PostgresTunnelIT`, `MysqlTunnelIT`, `SqlServerTunnelIT`, `OracleTunnelIT`, `MongoTunnelIT`, `RedisTunnelIT`, `SearchTunnelIT` (OpenSearch, Elasticsearch and Loki's client), `InfluxTunnelIT`, `PrometheusTunnelIT`, `TrinoTunnelIT` and `StoreTunnelIT` (the vector databases and search engines). See [development](development.md) for the services and profiles they need.
+`SshTunnelsIT` in the SSH connector runs an in-process SSH server that knows a database name this computer doesn't, and checks host-key trust, sign-in, sessions, channel pinning and the loopback proxies. `SshTunnelsDockerIT` adds a fake Docker to that server, answering `docker system dial-stdio` and a Docker API address, and checks Docker mode: names, recreated containers, refusals, the checks and hints, the setup helper, and that nothing of Docker's answers but the few fields GateRook uses goes anywhere. `PostgresTunnelIT` and `PrometheusTunnelIT` also reach their servers in Docker mode through it. Each connector has its own tunnel test against real servers or its fakes: `PostgresTunnelIT`, `MysqlTunnelIT`, `SqlServerTunnelIT`, `OracleTunnelIT`, `MongoTunnelIT`, `RedisTunnelIT`, `SearchTunnelIT` (OpenSearch, Elasticsearch and Loki's client), `InfluxTunnelIT`, `PrometheusTunnelIT`, `AlertmanagerTunnelIT`, `TrinoTunnelIT` and `StoreTunnelIT` (the vector databases and search engines). See [development](development.md) for the services and profiles they need.

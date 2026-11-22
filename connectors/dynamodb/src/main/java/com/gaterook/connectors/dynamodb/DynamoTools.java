@@ -9,8 +9,9 @@ import com.gaterook.connectors.support.SchemaResources;
 import java.util.List;
 
 /**
- * The tools of the DynamoDB connector (docs/dynamodb.md). Reads are Read only by default; a Scan reads a whole table
- * and pays for every item, so prod asks a person first. A change is one PartiQL statement a person approves.
+ * The tools of the DynamoDB connector (docs/dynamodb.md). Reads are Read only by default. A change is one PartiQL
+ * statement ({@code dynamodb_execute}) or one batch of puts and deletes of one table ({@code dynamodb_batch_write}),
+ * and a person approves the exact request.
  */
 final class DynamoTools {
 
@@ -20,6 +21,7 @@ final class DynamoTools {
   static final String SCAN = "dynamodb_scan";
   static final String PARTIQL = "dynamodb_partiql";
   static final String EXECUTE = "dynamodb_execute";
+  static final String BATCH_WRITE = "dynamodb_batch_write";
 
   private DynamoTools() {}
 
@@ -42,6 +44,17 @@ final class DynamoTools {
             .title("Change items (needs approval)")
             .description("One PartiQL INSERT, UPDATE or DELETE. You approve the exact statement.")
             .inputSchema(schemas.load(EXECUTE + ".input"))
+            .annotations(Annotations.write(true))
+            .nature(Nature.MUTATION)
+            .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
+            .resultShape(ResultShape.JSON)
+            .build(),
+        ToolDefinition.builder(BATCH_WRITE)
+            .title("Write several items (needs approval)")
+            .description("Puts and deletes of items of one table in one request: up to 25 in one BatchWriteItem, where "
+                + "DynamoDB may leave some unprocessed, or with mode transaction up to 100 in one TransactWriteItems, "
+                + "all or nothing, with optional conditions. You approve the exact request.")
+            .inputSchema(schemas.load(BATCH_WRITE + ".input"))
             .annotations(Annotations.write(true))
             .nature(Nature.MUTATION)
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)

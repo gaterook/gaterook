@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   Amazon DynamoDB (docs/dynamodb.md): tables, Query, Scan and PartiQL SELECT as reads, one PartiQL INSERT, UPDATE or
-  DELETE per approved change. DynamoDB's JSON API over java.net.http, signed with SigV4; credentials (access key or
-  profile, AssumeRole with a generated session policy) come from connectors/cloud-auth. No DynamoDB SDK module.
-  Spring only in the .boot subpackage.
+  DELETE, or one BatchWriteItem or TransactWriteItems of puts and deletes, per approved change; a dev connection may
+  use DynamoDB Local or LocalStack instead of AWS. DynamoDB's JSON API over java.net.http, signed with SigV4;
+  credentials (access key or profile, AssumeRole with a generated session policy) come from connectors/cloud-auth. No
+  DynamoDB SDK module. Spring only in the .boot subpackage.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">

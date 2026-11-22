@@ -33,7 +33,8 @@ public final class SqlServerDialect implements SqlDialect {
 
   @Override
   public String description() {
-    return "Microsoft SQL Server: schemas, tables and queries. Writes wait for approval.";
+    return "Microsoft SQL Server: schemas, tables, views, routines, queries and their plans. Writes wait for "
+        + "approval.";
   }
 
   @Override
@@ -130,19 +131,30 @@ public final class SqlServerDialect implements SqlDialect {
 
   /** SHOWPLAN is connection state: enable and disable it in separate batches and never pool a failed reset. */
   static <T> T withShowPlan(Connection c, PlanWork<T> work) throws SQLException {
+    return withSessionOption(c, SHOWPLAN_XML, work);
+  }
+
+  static final String SHOWPLAN_XML = "SHOWPLAN_XML";
+  static final String STATISTICS_XML = "STATISTICS XML";
+
+  /**
+   * A session option of SQL Server's plans ({@code SET SHOWPLAN_XML}, {@code SET STATISTICS XML}) on for {@code work}
+   * only: enabled and disabled in batches of their own; a connection whose reset fails is aborted, never pooled.
+   */
+  static <T> T withSessionOption(Connection c, String option, PlanWork<T> work) throws SQLException {
     try {
       // The server may apply ON before execute or close reports a failure, so setup also needs cleanup.
       try (Statement st = c.createStatement()) {
         st.setEscapeProcessing(false);
         st.setQueryTimeout(5);
-        st.execute("SET SHOWPLAN_XML ON");
+        st.execute("SET " + option + " ON");
       }
       return work.run();
     } finally {
       try (Statement st = c.createStatement()) {
         st.setEscapeProcessing(false);
         st.setQueryTimeout(5);
-        st.execute("SET SHOWPLAN_XML OFF");
+        st.execute("SET " + option + " OFF");
       } catch (SQLException reset) {
         try {
           c.abort(Runnable::run);
@@ -188,6 +200,48 @@ public final class SqlServerDialect implements SqlDialect {
 
   @Override
   public boolean explainNeedsWrite() { return true; }
+
+  /** The column SQL Server names its XML plans with, for {@code SET SHOWPLAN_XML} and {@code SET STATISTICS XML}. */
+  static final String SHOWPLAN_COLUMN = "Microsoft SQL Server 2005 XML Showplan";
+
+  /**
+   * {@code SET SHOWPLAN_XML ON} on the call's session: the SELECT is compiled and its estimated plan returned, never
+   * run. With analyze, {@code SET STATISTICS XML ON}: the SELECT runs as {@code sql_query} would run it, admitted by
+   * the same checks and rolled back with the call's transaction; its rows are skipped, and the actual plan that
+   * follows them is read.
+   */
+  @Override
+  public SqlPlans.Plan explain(Connection c, ServerInfo server, SqlPlans.Request r) throws SQLException {
+    if (!r.analyze()) {
+      SqlBounds.Text xml = withSessionOption(c, SHOWPLAN_XML, () -> {
+        try (Statement st = r.statement(c)) {
+          return SqlPlans.cell(st, r.sql(), r.maxChars());
+        }
+      });
+      return SqlPlans.sqlServer("SET SHOWPLAN_XML ON", xml, false);
+    }
+    SqlBounds.Text xml = withSessionOption(c, STATISTICS_XML, () -> {
+      try (Statement st = r.statement(c)) {
+        SqlBounds.Text plan = null;
+        boolean result = st.execute(r.sql());
+        for (int i = 0; i < 64; i++) {
+          if (result) {
+            try (ResultSet rs = st.getResultSet()) {
+              if (rs.getMetaData().getColumnCount() == 1
+                  && SHOWPLAN_COLUMN.equals(rs.getMetaData().getColumnLabel(1)) && rs.next()) {
+                plan = SqlBounds.read(rs, 1, r.maxChars());
+              }
+            }
+          } else if (st.getUpdateCount() == -1) {
+            break;
+          }
+          result = st.getMoreResults();
+        }
+        return plan;
+      }
+    });
+    return SqlPlans.sqlServer("SET STATISTICS XML ON", xml, true);
+  }
 
   @Override
   public SqlCatalog catalog() { return catalog; }

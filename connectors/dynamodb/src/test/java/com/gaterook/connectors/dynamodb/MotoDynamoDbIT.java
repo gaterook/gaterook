@@ -9,6 +9,7 @@ import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.PolicyView;
+import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
@@ -33,15 +34,17 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The DynamoDB connector against moto 5.2.4's DynamoDB and STS (test-services, profile {@code dynamodb}; run with
- * {@code -Pservices}): tables made through the same JSON API, then every tool as an agent calls it, an approved
- * PartiQL change, and Test connection with and without a role. moto signs nothing and enforces no session policy:
- * the policies' contents are checked against the fake in {@link DynamoDbConnectorTest}.
+ * {@code -Pservices}): tables made through the same JSON API, then every tool as an agent calls it, approved PartiQL
+ * changes, batch writes and transactions, Test connection with and without a role, and a connection whose local
+ * endpoint is moto, with STS on a closed port. moto signs nothing and enforces no session policy: the policies'
+ * contents are checked against the fake in {@link DynamoDbConnectorTest}.
  */
 @Tag("cloud-it")
 class MotoDynamoDbIT {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final TestSecrets SECRETS = new TestSecrets().with("/credentials/secretAccessKey", "moto-secret");
+  private static URI base;
   private static CloudCredentials cloud;
   private static DynamoDbConnector dynamo;
   private static ConnectionConfig cfg;
@@ -50,7 +53,7 @@ class MotoDynamoDbIT {
   static void tables() throws Exception {
     assumeTrue(TestServices.enabled(), "moto runs in the Compose services: scripts/test-services.sh up dynamodb, "
         + "then -Pservices");
-    URI base = URI.create("http://127.0.0.1:" + TestServices.port("GW_MOTO_PORT"));
+    base = URI.create("http://127.0.0.1:" + TestServices.port("GW_MOTO_PORT"));
     HttpClient http = HttpClient.newHttpClient();
     http.send(HttpRequest.newBuilder(base.resolve("/moto-api/reset")).POST(HttpRequest.BodyPublishers.noBody())
         .build(), HttpResponse.BodyHandlers.discarding());
@@ -78,6 +81,13 @@ class MotoDynamoDbIT {
     }
     api.call(setup, "PutItem", (ObjectNode) JSON.readTree("{\"TableName\": \"secrets\", \"Item\": {\"id\": {\"S\": "
         + "\"api-key\"}}}"), null, false);
+    // The batch writes keep to a table of their own: the reads above count the items of orders.
+    api.call(setup, "CreateTable", (ObjectNode) JSON.readTree("""
+        {"TableName": "ledger", "BillingMode": "PAY_PER_REQUEST",
+         "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}],
+         "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}]}"""), null, false);
+    api.call(setup, "PutItem", (ObjectNode) JSON.readTree("{\"TableName\": \"ledger\", \"Item\": {\"id\": {\"S\": "
+        + "\"l-0\"}, \"amount\": {\"N\": \"5\"}}}"), null, false);
   }
 
   @AfterAll
@@ -165,6 +175,103 @@ class MotoDynamoDbIT {
             e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
     assertThat(run("dynamodb_query", "{\"table\": \"orders\", \"keyCondition\": \"customer_id = :c\", \"values\": "
         + "{\":c\": {\"S\": \"c-2\"}}}").structuredContent().path("count").asInt()).isEqualTo(1);
+  }
+
+  private static ConnectionConfig ledger(String endpoint) {
+    ObjectNode c = JsonNodeFactory.instance.objectNode().put("region", "eu-central-1");
+    c.putObject("credentials").put("source", "accessKey").put("accessKeyId", "AKIAIOSFODNN7EXAMPLE");
+    c.putArray("tables").add("ledger");
+    if (endpoint != null) {
+      c.putObject("advanced").put("endpoint", endpoint);
+    }
+    return new ConnectionConfig("conn-moto-ledger" + (endpoint == null ? "" : "-local"), "moto-ledger", "dynamodb",
+        Env.DEV, 1, c, Set.of("/credentials/secretAccessKey"), null);
+  }
+
+  /** Classifies, prepares and describes the change as the core does, then runs the approved payload. */
+  private static ToolResult approve(DynamoDbConnector connector, ConnectionConfig config, String args)
+      throws ConnectorException {
+    ToolCall call = new ToolCall("tc_it", "dynamodb_batch_write", config.name(), (ObjectNode) JSON.readTree(args), null);
+    Classification c = connector.classify(call, config, new PolicyView(Env.DEV, "dev.dynamodb",
+        JsonNodeFactory.instance.objectNode(), TestCtx.dev()));
+    assertThat(c.kind()).as(c.reason()).isEqualTo(Classification.Kind.MUTATION);
+    PreparedAction prepared = connector.prepare(call, config, SECRETS, TestCtx.of());
+    assertThat(prepared.outcome()).as(prepared.message()).isEqualTo(PreparedAction.Outcome.APPROVAL);
+    return connector.execute(call, config, SECRETS, TestCtx.of().approved(prepared.preview().payload()));
+  }
+
+  private static int ledgerCount(DynamoDbConnector connector, ConnectionConfig config, String id)
+      throws ConnectorException {
+    ToolCall call = new ToolCall("tc_it", "dynamodb_query", config.name(), (ObjectNode) JSON.readTree("{\"table\": "
+        + "\"ledger\", \"keyCondition\": \"id = :id\", \"values\": {\":id\": {\"S\": \"" + id + "\"}}}"), null);
+    return connector.execute(call, config, SECRETS, TestCtx.of()).structuredContent().path("count").asInt();
+  }
+
+  @Test
+  void batchWritesAndTransactionsRunAsApproved() throws Exception {
+    ConnectionConfig ledger = ledger(null);
+    JsonNode batch = approve(dynamo, ledger, "{\"table\": \"ledger\", \"operations\": [{\"put\": {\"id\": {\"S\": "
+        + "\"l-1\"}, \"amount\": {\"N\": \"10\"}}}, {\"put\": {\"id\": {\"S\": \"l-2\"}, \"amount\": {\"N\": \"20\"}}}, "
+        + "{\"delete\": {\"id\": {\"S\": \"l-0\"}}}]}").structuredContent();
+    assertThat(batch.path("complete").asBoolean()).as(batch.toString()).isTrue();
+    assertThat(batch.path("written").asInt()).isEqualTo(3);
+    assertThat(ledgerCount(dynamo, ledger, "l-1")).isEqualTo(1);
+    assertThat(ledgerCount(dynamo, ledger, "l-0")).isZero();
+
+    JsonNode tx = approve(dynamo, ledger, "{\"table\": \"ledger\", \"mode\": \"transaction\", \"operations\": [{\"put\": "
+        + "{\"id\": {\"S\": \"l-3\"}, \"amount\": {\"N\": \"30\"}}, \"condition\": \"attribute_not_exists(id)\"}, "
+        + "{\"delete\": {\"id\": {\"S\": \"l-2\"}}, \"condition\": \"amount = :a\", \"values\": {\":a\": {\"N\": "
+        + "\"20\"}}}]}").structuredContent();
+    assertThat(tx.path("committed").asBoolean()).as(tx.toString()).isTrue();
+    assertThat(ledgerCount(dynamo, ledger, "l-3")).isEqualTo(1);
+    assertThat(ledgerCount(dynamo, ledger, "l-2")).isZero();
+
+    // A condition that fails cancels the whole transaction: its other put isn't written either.
+    assertThatThrownBy(() -> approve(dynamo, ledger, "{\"table\": \"ledger\", \"mode\": \"transaction\", "
+        + "\"operations\": [{\"put\": {\"id\": {\"S\": \"l-4\"}, \"amount\": {\"N\": \"40\"}}}, {\"put\": {\"id\": "
+        + "{\"S\": \"l-1\"}, \"amount\": {\"N\": \"11\"}}, \"condition\": \"attribute_not_exists(id)\"}]}"))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_ERROR);
+          assertThat(e.getMessage()).startsWith("DynamoDB cancelled the transaction, so nothing was written.")
+              .contains("Entry 2: ConditionalCheckFailed");
+        });
+    assertThat(ledgerCount(dynamo, ledger, "l-4")).isZero();
+    // DynamoDB refuses a batch whose key schema it doesn't hold, and nothing is written.
+    assertThatThrownBy(() -> dynamo.execute(new ToolCall("tc_it", "dynamodb_batch_write", "moto-ledger",
+        JsonNodeFactory.instance.objectNode(), null), ledger, SECRETS, TestCtx.of().approved(dynamo.describeAction(
+        new ToolCall("tc_it", "dynamodb_batch_write", "moto-ledger", (ObjectNode) JSON.readTree("{\"table\": "
+            + "\"ledger\", \"operations\": [{\"delete\": {\"key\": {\"S\": \"l-1\"}}}]}"), null), ledger).payload())))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.getMessage()).endsWith("Nothing changed."));
+    assertThat(ledgerCount(dynamo, ledger, "l-1")).isEqualTo(1);
+  }
+
+  @Test
+  void aLocalEndpointReachesMotoWithoutAskingStsOrAws() throws Exception {
+    int closed;
+    try (java.net.ServerSocket s = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+      closed = s.getLocalPort();
+    }
+    // No test endpoint of DynamoDB, and STS on a port nobody listens on: only the local endpoint can answer.
+    try (CloudCredentials offline = new CloudCredentials(new CloudEndpoints(null, null, null,
+        URI.create("http://127.0.0.1:" + closed), null, null), Clock.systemUTC())) {
+      DynamoDbConnector local = new DynamoDbConnector(offline);
+      ConnectionConfig config = ledger(base.toString());
+      TestResult t = local.test(config, SECRETS, TestCtx.of());
+      assertThat(t.ok()).as(String.valueOf(t.error())).isTrue();
+      assertThat(t.identity()).isNull();
+      assertThat(t.checks()).extracting(TestResult.Check::name).containsExactly("endpoint", "tables");
+      assertThat(t.checks().get(1).detail()).isEqualTo("1 table agents may use: ledger");
+      assertThat(t.hints()).extracting(TestResult.Hint::code).contains("dynamodb.local-endpoint");
+      JsonNode written = approve(local, config, "{\"table\": \"ledger\", \"mode\": \"transaction\", \"operations\": "
+          + "[{\"put\": {\"id\": {\"S\": \"l-local\"}, \"amount\": {\"N\": \"1\"}}}]}").structuredContent();
+      assertThat(written.path("committed").asBoolean()).isTrue();
+      assertThat(ledgerCount(local, config, "l-local")).isEqualTo(1);
+      ConnectionConfig draft = new ConnectionConfig("draft-moto", "moto-ledger", "dynamodb", Env.DEV, 0,
+          config.config(), config.secretFields(), null);
+      assertThat(local.suggest(draft, SECRETS, TestCtx.of(), com.gaterook.connector.api.Suggestions.Scope.SERVICE)
+          .fields().get(DynamoSuggestions.TABLES).options()).extracting(o -> o.value()).contains("ledger", "orders");
+      assertThat(offline.issued()).isEmpty();
+    }
   }
 
   @Test

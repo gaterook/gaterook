@@ -3,7 +3,7 @@
   "title": "Google Cloud Spanner",
   "type": "object",
   "x-card": {
-    "description": "Tables and GoogleSQL or PostgreSQL queries in read-only transactions. Changes wait for approval."
+    "description": "Tables, query plans and GoogleSQL or PostgreSQL queries in read-only transactions. Changes wait for approval."
   },
   "additionalProperties": false,
   "required": [

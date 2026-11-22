@@ -11,6 +11,7 @@ import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.HealthResult;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
+import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudEndpoints;
 import com.networknt.schema.SchemaRegistry;
@@ -187,11 +188,62 @@ class ElasticsearchIT {
   }
 
   @Test
+  void discoveryListsAnIndexsFieldsAndCountsItsTopValues() throws Exception {
+    String index = "gaterook-elasticsearch-discovery-it-" + UUID.randomUUID();
+    try {
+      assertThat(request("PUT", "/" + index, """
+          {"settings":{"number_of_shards":1,"number_of_replicas":0},
+           "mappings":{"properties":{"category":{"type":"keyword"},"price":{"type":"integer"},
+             "title":{"type":"text","fields":{"keyword":{"type":"keyword"}}}}}}
+          """).path("status").asInt()).isEqualTo(200);
+      ObjectNode bulk = TestCtx.JSON.createObjectNode().put("method", "POST").put("path", "/" + index + "/_bulk")
+          .put("contentType", "application/x-ndjson").put("body",
+              "{\"index\":{\"_id\":\"1\"}}\n{\"category\":\"books\",\"price\":12,\"title\":\"Dune\"}\n"
+                  + "{\"index\":{\"_id\":\"2\"}}\n{\"category\":\"books\",\"price\":18,\"title\":\"Emma\"}\n"
+                  + "{\"index\":{\"_id\":\"3\"}}\n{\"category\":\"music\",\"price\":9,\"title\":\"Dune\"}\n");
+      bulk.putObject("query").put("refresh", true);
+      assertThat(approved(Configs.call("elasticsearch_request", bulk.toString())).at("/body/errors").asBoolean())
+          .isFalse();
+
+      ToolCall fieldsCall = Configs.call("elasticsearch_fields", "{\"source\":\"" + index + "\"}");
+      assertThat(connector.classify(fieldsCall, config, Configs.policy(Env.DEV, TestCtx.dev())).kind())
+          .isEqualTo(Classification.Kind.READ);
+      ToolResult fieldsResult = OutputSchema.of(connector.manifest(), "elasticsearch_fields",
+          connector.execute(fieldsCall, config, NO_SECRETS, TestCtx.of()));
+      JsonNode fields = fieldsResult.structuredContent();
+      assertThat(fields.path("backend").asString()).isEqualTo("elasticsearch");
+      assertThat(fields.path("names").toString()).isEqualTo("[{\"name\":\"category\",\"kind\":\"field\",\"type\":"
+          + "\"keyword\",\"aggregatable\":true},{\"name\":\"price\",\"kind\":\"field\",\"type\":\"integer\","
+          + "\"aggregatable\":true},{\"name\":\"title\",\"kind\":\"field\",\"type\":\"text\",\"aggregatable\":false},"
+          + "{\"name\":\"title.keyword\",\"kind\":\"field\",\"type\":\"keyword\",\"aggregatable\":true}]");
+      assertThat(fieldsResult.content().getFirst().text()).contains("elasticsearch_field_values")
+          .doesNotContain("opensearch", "OpenSearch");
+
+      JsonNode categories = values("{\"field\":\"category\",\"source\":\"" + index + "\"}");
+      assertThat(categories.path("values").toString()).isEqualTo("[{\"value\":\"books\",\"count\":2},"
+          + "{\"value\":\"music\",\"count\":1}]");
+      assertThat(categories.has("from")).as("the index has no @timestamp: all its documents").isFalse();
+      JsonNode titles = values("{\"field\":\"title\",\"source\":\"" + index + "\"}");
+      assertThat(titles.path("values").toString()).isEqualTo("[{\"value\":\"Dune\",\"count\":2},"
+          + "{\"value\":\"Emma\",\"count\":1}]");
+      assertThat(titles.path("notes").toString()).contains("counted from title.keyword");
+    } finally {
+      request("DELETE", "/" + index, null);
+    }
+  }
+
+  @Test
   void reportsElasticsearchVersionAndHealth() {
     TestResult result = connector.test(config, NO_SECRETS, TestCtx.of());
     assertThat(result.ok()).as(result.toString()).isTrue();
     assertThat(result.serverVersion()).isEqualTo("Elasticsearch " + TestServices.value("GW_ELASTICSEARCH_TAG"));
     assertThat(connector.health(config, NO_SECRETS, TestCtx.of()).state()).isNotEqualTo(HealthResult.State.UNREACHABLE);
+  }
+
+  /** elasticsearch_field_values, its answer checked against the schema the Elasticsearch type publishes. */
+  private static JsonNode values(String arguments) throws Exception {
+    return OutputSchema.of(connector.manifest(), "elasticsearch_field_values", connector.execute(Configs.call(
+        "elasticsearch_field_values", arguments), config, NO_SECRETS, TestCtx.of())).structuredContent();
   }
 
   private static JsonNode request(String method, String path, String body) throws Exception {

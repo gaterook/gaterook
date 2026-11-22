@@ -58,30 +58,30 @@ class ConnectorCatalogApiIT {
       Integer tools, String description) {}
 
   private static final List<KitCard> KIT = List.of(
-      new KitCard("Databases", "postgres", null, "PostgreSQL", "database", "built-in", 4,
+      new KitCard("Databases", "postgres", null, "PostgreSQL", "database", "built-in", 7,
           "Read queries, schema, EXPLAIN. Writes wait for approval."),
-      new KitCard("Databases", "mysql", null, "MySQL", "database", "built-in", 4,
+      new KitCard("Databases", "mysql", null, "MySQL", "database", "built-in", 7,
           "MySQL 8 and MariaDB. Read queries, schema, EXPLAIN."),
-      new KitCard("Databases", "oracle", null, "Oracle Database", "database", "built-in", 4,
+      new KitCard("Databases", "oracle", null, "Oracle Database", "database", "built-in", 7,
           "Oracle Database 19c and later. Read queries and schema."),
-      new KitCard("Databases", "sqlserver", null, "SQL Server", "database", "built-in", 4,
+      new KitCard("Databases", "sqlserver", null, "SQL Server", "database", "built-in", 7,
           "Microsoft SQL Server. Read queries, schema, execution plans."),
-      new KitCard("Databases", "sqlite", null, "SQLite", "database", "built-in", 4,
+      new KitCard("Databases", "sqlite", null, "SQLite", "database", "built-in", 7,
           "A SQLite database file on this computer. Read queries and schema."),
-      new KitCard("Databases", "spanner", null, "Google Cloud Spanner", "database", "built-in", 4,
-          "Tables and GoogleSQL or PostgreSQL queries in read-only transactions. Changes wait for approval."),
+      new KitCard("Databases", "spanner", null, "Google Cloud Spanner", "database", "built-in", 5,
+          "Tables, query plans and GoogleSQL or PostgreSQL queries in read-only transactions. Changes wait for approval."),
       new KitCard("Databases", "mongodb", null, "MongoDB", "leaf", "built-in", 12,
           "Find, count, aggregate and explain queries; insert, update and delete documents; manage indexes. Changes "
               + "require approval by default."),
       new KitCard("Databases", "redis", null, "Redis", "layers", "built-in", 19,
           "Read, write and delete values, scan keys by pattern, publish messages and read server info. Changes require "
               + "approval by default."),
-      new KitCard("Databases", "dynamodb", null, "Amazon DynamoDB", "database", "built-in", 6,
-          "Tables, Query, Scan and PartiQL. Changes wait for approval."),
-      new KitCard("Databases", "bigquery", null, "Google BigQuery", "database", "built-in", 5,
-          "Datasets, tables and GoogleSQL queries with a cost limit. Changes wait for approval."),
-      new KitCard("Databases", "snowflake", null, "Snowflake", "database", "built-in", 4,
-          "Read queries, schemas and tables. Changes wait for approval."),
+      new KitCard("Databases", "dynamodb", null, "Amazon DynamoDB", "database", "built-in", 7,
+          "Tables, Query, Scan, PartiQL and batch writes. Changes wait for approval."),
+      new KitCard("Databases", "bigquery", null, "Google BigQuery", "database", "built-in", 7,
+          "Datasets, tables, free row previews and dry runs, and GoogleSQL queries with a cost limit. Changes wait for approval."),
+      new KitCard("Databases", "snowflake", null, "Snowflake", "database", "built-in", 6,
+          "Databases, schemas, tables, query plans and read queries. Changes wait for approval."),
       new KitCard("Databases", "redshift", null, "Amazon Redshift", "database", "built-in", 5,
           "Schemas, tables and SQL queries in read-only transactions. Changes wait for approval."),
       new KitCard("Databases", "databricks", null, "Databricks SQL", "database", "built-in", 6,
@@ -94,14 +94,17 @@ class ConnectorCatalogApiIT {
           "Documents, collections, queries and counts. Changes wait for approval."),
       new KitCard("Databases", "firebase-rtdb", null, "Firebase Realtime Database", "database", "built-in", 2,
           "Paths, shallow reads and queries. Changes wait for approval."),
-      new KitCard("Databases", "cosmosdb", null, "Azure Cosmos DB", "database", "built-in", 6,
-          "Databases, containers, SQL queries and items. Changes wait for approval."),
+      new KitCard("Databases", "cosmosdb", null, "Azure Cosmos DB", "database", "built-in", 7,
+          "Databases, containers, SQL queries, items and batches. Changes wait for approval."),
       new KitCard("Databases", "cassandra", null, "Apache Cassandra", "database", "built-in", 4,
           "Keyspaces, tables and CQL reads on Cassandra and CQL-compatible services. Changes wait for approval."),
-      new KitCard("Databases", "neo4j", null, "Neo4j", "waypoints", "built-in", 3,
+      new KitCard("Databases", "neo4j", null, "Neo4j", "waypoints", "built-in", 4,
           "Cypher reads in read-only transactions, the graph's schema and its nodes and paths. Writes wait for approval."),
       new KitCard("Databases", "prometheus", null, "Prometheus", "activity", "built-in", 9,
           "PromQL queries, series, labels, targets, rules and alerts of Prometheus-compatible servers. Read only."),
+      new KitCard("Databases", "alertmanager", null, "Alertmanager", "bell-ring", "built-in", 6,
+          "Alerts, alert groups, silences and status of Prometheus Alertmanager. Reads are read only; creating or "
+              + "expiring a silence waits for approval."),
       new KitCard("Databases", "influxdb", null, "InfluxDB", "activity", "built-in", 5,
           "Databases, measurements and SQL or InfluxQL reads of InfluxDB 3, 2.x and 1.x. Writes wait for approval."),
       new KitCard("Databases", "pinecone", null, "Pinecone", "scan-search", "built-in", 8,
@@ -114,10 +117,12 @@ class ConnectorCatalogApiIT {
           "Collections and objects of Weaviate and Weaviate Cloud: filtered pages, vector, BM25 and hybrid search through GraphQL. Upserts, deletes and collection changes wait for approval."),
       new KitCard("Databases", "chroma", null, "Chroma", "scan-search", "built-in", 8,
           "Collections and records of Chroma and Chroma Cloud: metadata-filtered pages and nearest-neighbour search by embedding or record. Upserts, deletes and collection changes wait for approval."),
-      new KitCard("Databases", "opensearch", null, "OpenSearch", "database", "built-in", 3,
-          "Query OpenSearch indices and use its REST API. Administrative requests require approval by default."),
-      new KitCard("Databases", "elasticsearch", null, "Elasticsearch", "database", "built-in", 3,
-          "Query Elasticsearch indices and use its REST API. Administrative requests require approval by default."),
+      new KitCard("Databases", "opensearch", null, "OpenSearch", "database", "built-in", 5,
+          "Query OpenSearch indices, list their fields and values, and use its REST API. Administrative requests "
+              + "require approval by default."),
+      new KitCard("Databases", "elasticsearch", null, "Elasticsearch", "database", "built-in", 5,
+          "Query Elasticsearch indices, list their fields and values, and use its REST API. Administrative requests "
+              + "require approval by default."),
       new KitCard("Databases", "algolia", null, "Algolia", "search", "built-in", 9,
           "Indices and records of Algolia: search with filters and facets, records by objectID. Writes and deletes of records, indices and settings wait for approval."),
       new KitCard("Databases", "meilisearch", null, "Meilisearch", "search", "built-in", 9,
@@ -126,25 +131,28 @@ class ConnectorCatalogApiIT {
           "Collections and documents of Typesense and Typesense Cloud: typo-tolerant search with filters, facets and sorting. Writes and deletes of documents, collections and fields wait for approval."),
       new KitCard("Databases", "azure-ai-search", null, "Azure AI Search", "search", "built-in", 9,
           "Indexes and documents of an Azure AI Search service: full-text, filtered and vector search, documents by key. Writes and deletes of documents and indexes, and new fields, wait for approval."),
-      new KitCard("Remote access", "ssh", null, "SSH", "terminal", "built-in", 2,
-          "Runbooks with typed parameters, through an SSH CA or a key."),
-      new KitCard("Logs", "gcp-logging", null, "GCP Cloud Logging", "scroll-text", "built-in", 2,
-          "Search Google Cloud logs with native Logs Explorer filters and scoped credentials."),
-      new KitCard("Logs", "cloudwatch", null, "AWS CloudWatch", "scroll-text", "built-in", 2,
-          "Search AWS CloudWatch log groups with Logs Insights or filter patterns."),
-      new KitCard("Logs", "azure-monitor", null, "Azure Monitor Logs", "scroll-text", "built-in", 2,
-          "Search Log Analytics workspaces and Application Insights with KQL and Entra ID sign-in."),
-      new KitCard("Logs", "loki", null, "Loki", "scroll-text", "built-in", 2,
-          "Search and tail Loki logs with LogQL and scoped credentials."),
+      new KitCard("Remote access", "ssh", null, "SSH", "terminal", "built-in", 9,
+          "Runbooks with typed parameters, Docker containers and files, through an SSH CA or a key."),
+      new KitCard("Logs", "gcp-logging", null, "GCP Cloud Logging", "scroll-text", "built-in", 4,
+          "Search Google Cloud logs with native Logs Explorer filters and scoped credentials, and list their log "
+              + "names, labels and values."),
+      new KitCard("Logs", "cloudwatch", null, "AWS CloudWatch", "scroll-text", "built-in", 4,
+          "Search AWS CloudWatch log groups with Logs Insights or filter patterns, and list their fields and values."),
+      new KitCard("Logs", "azure-monitor", null, "Azure Monitor Logs", "scroll-text", "built-in", 4,
+          "Search Log Analytics workspaces and Application Insights with KQL and Entra ID sign-in, and list their "
+              + "tables, columns and values."),
+      new KitCard("Logs", "loki", null, "Loki", "scroll-text", "built-in", 4,
+          "Search and tail Loki logs with LogQL and scoped credentials, and list their label names and values."),
       new KitCard("Logs", "ssh-logs", null, "SSH log files", "file-text", "built-in", 3,
           "Read and search selected log files over SSH with bounded server-side commands."),
-      new KitCard("Kubernetes", "kubernetes", null, "Kubernetes", "ship-wheel", "built-in", 9,
-          "Pods, logs, events, usage and rollout history; rollouts, scaling, apply and delete with approval."),
+      new KitCard("Kubernetes", "kubernetes", null, "Kubernetes", "ship-wheel", "built-in", 10,
+          "Pods, logs, events, usage and rollout history; rollouts, scaling, apply, delete and commands in containers "
+              + "with approval."),
       new KitCard("Cloud", "gcp", null, "GCP", "cloud", "built-in", 7,
           "Resources, metrics, Cloud Logging and any Google Cloud API, with the connection's Google identity. "
               + "Changes wait for approval."),
-      new KitCard("Cloud", "aws", null, "AWS", "cloud", "built-in", 4,
-          "Resources, statuses, metrics and any AWS API, with AssumeRole. Changes wait for approval."),
+      new KitCard("Cloud", "aws", null, "AWS", "cloud", "built-in", 5,
+          "Resources, statuses, metrics, any AWS API and Lambda invocations, with AssumeRole. Changes wait for approval."),
       new KitCard("Cloud", "azure", null, "Azure", "cloud", "built-in", 11,
           "Resources, Resource Manager calls, Azure Monitor, Storage data, Service Bus dead letters and Key Vault "
               + "expiry, with the connection's Entra ID identity. Changes wait for approval."),
@@ -153,8 +161,9 @@ class ConnectorCatalogApiIT {
       new KitCard("Cloud", "s3", null, "S3 object storage", "archive", "built-in", 12,
           "Buckets and objects on Amazon S3, Cloudflare R2, MinIO and other S3-compatible storage. Writes wait for "
               + "approval."),
-      new KitCard("HTTP and MCP", "http", null, "HTTP API", "globe", "built-in", 2,
-          "One base URL with an allowlist. GET reads; every other method waits for approval."),
+      new KitCard("HTTP and MCP", "http", null, "HTTP API", "globe", "built-in", 5,
+          "One base URL with an allowlist. GET reads, and GraphQL queries on the paths you declare; every other request "
+              + "waits for approval."),
       new KitCard("HTTP and MCP", "mcp-server", null, "External MCP server", "plug", "mcp-server", null,
           "Put any MCP server behind modes, approvals and audit."));
 
@@ -207,14 +216,15 @@ class ConnectorCatalogApiIT {
 
     // Connectors › Installed: one row per type, the MCP server type isn't one (its servers are, with K5).
     List<String> installed = each(catalog.path("installed"), "id");
-    assertThat(installed).containsExactlyElementsOf(ConnectorDelivery.present(List.of("postgres", "mysql", "oracle", "sqlserver", "sqlite", "spanner", "mongodb", "redis", "dynamodb", "bigquery", "snowflake", "redshift", "databricks", "trino", "athena", "firestore", "firebase-rtdb", "cosmosdb", "cassandra", "neo4j", "prometheus", "influxdb", "pinecone", "qdrant", "milvus", "weaviate", "chroma", "opensearch", "elasticsearch", "algolia", "meilisearch", "typesense", "azure-ai-search", "ssh", "gcp-logging", "cloudwatch", "azure-monitor", "loki", "ssh-logs", "kubernetes",
+    assertThat(installed).containsExactlyElementsOf(ConnectorDelivery.present(List.of("postgres", "mysql", "oracle", "sqlserver", "sqlite", "spanner", "mongodb", "redis", "dynamodb", "bigquery", "snowflake", "redshift", "databricks", "trino", "athena", "firestore", "firebase-rtdb", "cosmosdb", "cassandra", "neo4j", "prometheus", "alertmanager", "influxdb", "pinecone", "qdrant", "milvus", "weaviate", "chroma", "opensearch", "elasticsearch", "algolia", "meilisearch", "typesense", "azure-ai-search", "ssh", "gcp-logging", "cloudwatch", "azure-monitor", "loki", "ssh-logs", "kubernetes",
         "gcp", "aws", "azure", "cloudflare", "s3", "http")));
     for (JsonNode row : catalog.path("installed")) {
       assertThat(row.path("state").asString()).isEqualTo("enabled");
       assertThat(row.path("kind").asString()).isEqualTo("built-in");
     }
     assertThat(catalog.path("installed").get(0).path("description").asString())
-        .isEqualTo("Schemas, tables and queries on PostgreSQL 12 and later. Writes wait for approval.");
+        .isEqualTo("Schemas, tables, views, routines, queries and their plans on PostgreSQL 12 and later. Writes wait "
+            + "for approval.");
     assertThat(catalog.path("installed")).allSatisfy(row -> assertThat(row.path("variants").isEmpty()).isTrue());
     assertThat(installed).doesNotContain("logs");
   }
@@ -222,11 +232,12 @@ class ConnectorCatalogApiIT {
   @Test
   void draftToolPreviewsBelongToTheSpecificServiceAndKeepLegacyConnectionsUsable() throws Exception {
     JsonNode google = preview("gcp-logging", "{\"credentials\":{\"source\":\"adc\"}}");
-    assertThat(each(google, "name")).containsExactly("gcp_logging_search", "gcp_logging_tail");
+    assertThat(each(google, "name")).containsExactly("gcp_logging_search", "gcp_logging_tail", "gcp_logging_fields",
+        "gcp_logging_field_values");
     assertThat(google).allSatisfy(tool -> assertThat(tool.path("description").asString())
         .contains("Google Cloud Logging").doesNotContain("OpenSearch", "Loki", "CloudWatch"));
     JsonNode legacy = preview("logs", "{\"backend\":\"gcp-logging\",\"credentials\":{\"source\":\"adc\"}}");
-    assertThat(each(legacy, "name")).containsExactly("logs_search", "logs_tail");
+    assertThat(each(legacy, "name")).containsExactly("logs_search", "logs_tail", "logs_fields", "logs_field_values");
     assertThat(legacy).allSatisfy(tool -> assertThat(tool.path("description").asString())
         .contains("Google Cloud Logging").doesNotContain("OpenSearch", "Loki", "CloudWatch"));
     JsonNode cloud = preview("gcp", "{}");
@@ -236,21 +247,24 @@ class ConnectorCatalogApiIT {
         .doesNotContain("OpenSearch", "Loki", "CloudWatch"));
     assertThat(each(preview("cloudflare", "{\"accountId\":\"0123456789abcdef0123456789abcdef\",\"credentials\":{}}"),
         "name")).containsExactly(CLOUDFLARE_TOOLS.toArray(String[]::new));
-    assertThat(each(preview("loki", "{}"), "name")).containsExactly("loki_search", "loki_tail");
-    assertThat(each(preview("cloudwatch", "{}"), "name"))
-        .containsExactly("cloudwatch_logs_search", "cloudwatch_logs_tail");
+    assertThat(each(preview("loki", "{}"), "name")).containsExactly("loki_search", "loki_tail", "loki_labels",
+        "loki_label_values");
+    assertThat(each(preview("cloudwatch", "{}"), "name")).containsExactly("cloudwatch_logs_search",
+        "cloudwatch_logs_tail", "cloudwatch_logs_fields", "cloudwatch_logs_field_values");
     JsonNode search = preview("opensearch", "{\"url\":\"https://search.example.test\",\"auth\":{\"mode\":\"none\"}}");
-    assertThat(each(search, "name")).containsExactly("opensearch_indices", "opensearch_query", "opensearch_request");
+    assertThat(each(search, "name")).containsExactly("opensearch_indices", "opensearch_query", "opensearch_request",
+        "opensearch_fields", "opensearch_field_values");
     JsonNode elasticsearch = preview("elasticsearch",
         "{\"url\":\"https://elastic.example.test\",\"auth\":{\"mode\":\"apiKey\"}}");
-    assertThat(each(elasticsearch, "name"))
-        .containsExactly("elasticsearch_indices", "elasticsearch_query", "elasticsearch_request");
+    assertThat(each(elasticsearch, "name")).containsExactly("elasticsearch_indices", "elasticsearch_query",
+        "elasticsearch_request", "elasticsearch_fields", "elasticsearch_field_values");
     assertThat(elasticsearch).allSatisfy(tool -> assertThat(tool.path("description").asString())
         .contains("Elasticsearch").doesNotContain("OpenSearch", "opensearch_"));
     JsonNode limited = preview("logs", """
         {"backend":"opensearch","url":"https://search.example.test","auth":{"mode":"none"},
          "apiAccess":"logs","indices":["logs-app-*"]}""");
-    assertThat(each(limited, "name")).containsExactly("logs_search", "logs_tail", "opensearch_indices");
+    assertThat(each(limited, "name")).containsExactly("logs_search", "logs_tail", "opensearch_indices", "logs_fields",
+        "logs_field_values");
     assertThat(send("POST", "/api/connector-types/logs/tools", "{\"config\":null}").status()).isEqualTo(422);
   }
 
@@ -279,13 +293,14 @@ class ConnectorCatalogApiIT {
     assertThat(each(groups, "connection")).contains("catalog-google", "catalog-search", "catalog-elastic");
     for (JsonNode group : groups) {
       if (group.path("connection").asString("").equals("catalog-google")) {
-        assertThat(each(group.path("tools"), "name")).containsExactly("gcp_logging_search", "gcp_logging_tail");
+        assertThat(each(group.path("tools"), "name")).containsExactly("gcp_logging_search", "gcp_logging_tail",
+            "gcp_logging_fields", "gcp_logging_field_values");
       } else if (group.path("connection").asString("").equals("catalog-search")) {
-        assertThat(each(group.path("tools"), "name"))
-            .containsExactly("opensearch_indices", "opensearch_query", "opensearch_request");
+        assertThat(each(group.path("tools"), "name")).containsExactly("opensearch_indices", "opensearch_query",
+            "opensearch_request", "opensearch_fields", "opensearch_field_values");
       } else if (group.path("connection").asString("").equals("catalog-elastic")) {
-        assertThat(each(group.path("tools"), "name"))
-            .containsExactly("elasticsearch_indices", "elasticsearch_query", "elasticsearch_request");
+        assertThat(each(group.path("tools"), "name")).containsExactly("elasticsearch_indices", "elasticsearch_query",
+            "elasticsearch_request", "elasticsearch_fields", "elasticsearch_field_values");
       }
     }
     ToolCatalog.Catalog published = core.getBean(ToolCatalog.class)
@@ -357,13 +372,15 @@ class ConnectorCatalogApiIT {
     assertThat(send("POST", "/api/endpoints/catalog-stored-user/connections/catalog-stored-user", "{}").status())
         .isEqualTo(200);
     EndpointService endpoints = core.getBean(EndpointService.class);
+    List<String> tools = List.of("opensearch_field_values", "opensearch_fields", "opensearch_indices",
+        "opensearch_query", "opensearch_request");
     List<String> grants = endpoints.snapshot("catalog-stored-user").pairs().stream()
         .map(EndpointSnapshot.Pair::rowId).toList();
-    assertThat(grants).hasSize(3).doesNotContainNull();
+    assertThat(grants).hasSameSizeAs(tools).doesNotContainNull();
     JsonNode before = get("/api/connections/catalog-stored-user");
-    assertThat(each(before.path("usedBy"), "tool"))
-        .containsExactly("opensearch_indices", "opensearch_query", "opensearch_request");
-    assertThat(each(before.path("usedBy"), "mode")).containsExactly("READ_ONLY", "READ_ONLY", "APPROVAL");
+    assertThat(each(before.path("usedBy"), "tool")).containsExactlyElementsOf(tools);
+    assertThat(each(before.path("usedBy"), "mode"))
+        .containsExactly("READ_ONLY", "READ_ONLY", "READ_ONLY", "READ_ONLY", "APPROVAL");
 
     // The store stays disconnected: saving and discovering tools must never resolve credentials.
     Answer changed = send("PUT", "/api/connections/catalog-stored-user", """
@@ -385,9 +402,7 @@ class ConnectorCatalogApiIT {
         .containsExactlyElementsOf(grants);
     ToolCatalog.Catalog published = core.getBean(ToolCatalog.class).forEndpoint(endpoints.snapshot("catalog-stored-user"));
     assertThat(published.problems()).isEmpty();
-    assertThat(published.tool("opensearch_indices")).isPresent();
-    assertThat(published.tool("opensearch_query")).isPresent();
-    assertThat(published.tool("opensearch_request")).isPresent();
+    assertThat(tools).allSatisfy(tool -> assertThat(published.tool(tool)).as(tool).isPresent());
   }
 
   @Test

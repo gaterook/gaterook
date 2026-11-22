@@ -19,6 +19,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -153,6 +154,129 @@ final class AzureMonitorBackend implements Backend {
     List<LogEntry> kept = entries.size() > want ? entries.subList(0, want) : entries;
     Page p = Page.of(kept, more, null, stats);
     return partial == null ? p : p.withPartial(partial);
+  }
+
+  // ── Discovery ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Without a table, the tables with rows in the range and how many ({@link #tablesQuery}); with one, its columns and
+   * their types ({@link #columnsQuery}). KQL through the same query API, token and sources as a search: whatever the
+   * connection's identity may search, and nothing else. Over the call's source, or the connection's workspaces in one
+   * request and each component in its own.
+   */
+  @Override
+  public Discovered fields(Discovery d) throws ConnectorException {
+    long from = Search.nanos(d.from());
+    long to = Search.nanos(d.to());
+    if (d.table() == null) {
+      Merged m = each(d, column -> tablesQuery(column, from, to, d.limit() + 1));
+      List<Discovered.Item> items = new ArrayList<>();
+      m.counts().forEach((name, n) -> items.add(Discovered.Item.counted(name, "table", n)));
+      items.sort(Comparator.comparing((Discovered.Item i) -> -i.count()).thenComparing(Discovered.Item::name));
+      return m.answer(items, d.limit(), true, List.of("Tables with rows between from and to, counted; pass one as "
+          + "table for its columns."));
+    }
+    Merged m = each(d, column -> columnsQuery(d.table()));
+    List<Discovered.Item> items = new ArrayList<>();
+    m.types().forEach((name, type) -> items.add(Discovered.Item.typed(name, "column", type)));
+    return m.answer(items, Integer.MAX_VALUE, false, List.of());
+  }
+
+  /**
+   * The most frequent values of a column of a table in the range, counted with KQL ({@link #valuesQuery}): the table
+   * and the column are validated and bracket-quoted, nothing else comes from the agent.
+   */
+  @Override
+  public Discovered values(Discovery d) throws ConnectorException {
+    long from = Search.nanos(d.from());
+    long to = Search.nanos(d.to());
+    Merged m = each(d, column -> valuesQuery(d.table(), d.field(), column, from, to, d.limit() + 1));
+    List<Discovered.Item> items = new ArrayList<>();
+    m.counts().forEach((value, n) -> items.add(Discovered.Item.counted(value, "value", n)));
+    items.sort(Comparator.comparing((Discovered.Item i) -> -i.count()).thenComparing(Discovered.Item::name));
+    return m.answer(items, d.limit(), true, List.of());
+  }
+
+  /**
+   * The tables with rows in a window, the most rows first: {@code union} of every table the identity may read in the
+   * source, counted by the name {@code withsource} adds.
+   */
+  static String tablesQuery(String timeColumn, long fromNs, long toNs, int top) {
+    return "union withsource=GateRookTable *\n| where " + timeColumn + " between (datetime(" + kusto(fromNs, false)
+        + ") .. datetime(" + kusto(toNs, true) + "))\n| summarize count_ = count() by GateRookTable\n| top " + top
+        + " by count_ desc";
+  }
+
+  /** The columns of a table and their types, from its schema: no rows are read. */
+  static String columnsQuery(String table) {
+    return KqlQuery.entity(table) + "\n| getschema\n| project ColumnName, ColumnType";
+  }
+
+  /** The values of a column (or of keys inside a dynamic one) in a window, as text, the most frequent first. */
+  static String valuesQuery(String table, String column, String timeColumn, long fromNs, long toNs, int top) {
+    return KqlQuery.entity(table) + "\n| where " + timeColumn + " between (datetime(" + kusto(fromNs, false)
+        + ") .. datetime(" + kusto(toNs, true) + "))\n| summarize count_ = count() by Value = tostring("
+        + KqlQuery.column(column) + ")\n| top " + top + " by count_ desc";
+  }
+
+  /**
+   * The answers of every source of a call, merged: counts summed by the first column's value, types by column name.
+   *
+   * @param partial whether a source answered partially, or the deadline left a component out
+   */
+  private record Merged(Map<String, Long> counts, Map<String, String> types, int requests, String partial) {
+
+    Discovered answer(List<Discovered.Item> items, int limit, boolean timed, List<String> notes) {
+      boolean more = items.size() > limit;
+      Discovered d = new Discovered(more ? items.subList(0, limit) : items, more, null, null, timed, 0,
+          Page.Stats.requests(requests), notes);
+      return partial == null ? d : d.withPartial(partial);
+    }
+  }
+
+  /** Runs one query per kind of source: the workspaces in one request, then each component, while time is left. */
+  private Merged each(Discovery d, Function<String, String> query) throws ConnectorException {
+    List<String> workspaces = new ArrayList<>();
+    List<String> components = new ArrayList<>();
+    for (String src : d.source() != null ? List.of(d.source()) : s.sources()) {
+      (Settings.AzureMonitor.component(src) ? components : workspaces).add(src);
+    }
+    Map<String, Long> counts = new LinkedHashMap<>();
+    Map<String, String> types = new LinkedHashMap<>();
+    long from = Search.nanos(d.from());
+    long to = Search.nanos(d.to());
+    int requests = 0;
+    String partial = null;
+    List<Answer> answers = new ArrayList<>();
+    if (!workspaces.isEmpty()) {
+      answers.add(query(URI.create(base() + "/v1/workspaces/" + workspaces.getFirst() + "/query"),
+          workspaces.subList(1, workspaces.size()), query.apply("TimeGenerated"), from, to));
+      requests++;
+    }
+    for (String component : components) {
+      if (requests > 0 && call.ctx().remaining().compareTo(Duration.ofSeconds(2)) < 0) {
+        partial = "timeout";
+        break;
+      }
+      answers.add(query(URI.create(base() + "/v1" + encodePath(component) + "/query"), List.of(),
+          query.apply("timestamp"), from, to));
+      requests++;
+    }
+    for (Answer a : answers) {
+      if (a.partial()) {
+        partial = partial == null ? "partial" : partial;
+      }
+      for (JsonNode row : a.rows()) {
+        String first = row.path(0).isNull() ? "" : row.path(0).asString("");
+        JsonNode second = row.path(1);
+        if (second.isNumber()) {
+          counts.merge(first, second.asLong(), Long::sum);
+        } else if (second.isString()) {
+          types.merge(first, second.asString(), (x, y) -> x.equals(y) ? x : x + "|" + y);
+        }
+      }
+    }
+    return new Merged(counts, types, requests, partial);
   }
 
   // ── HTTP ────────────────────────────────────────────────────────────────────────────────────────────────────

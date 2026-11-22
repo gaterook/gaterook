@@ -43,7 +43,7 @@ dev | {"denyPrivileged":true} | k8s_apply | {"manifest":"apiVersion: v1\nkind: P
 dev | {"applyMaxObjects":1} | k8s_apply | {"manifest":"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: b"} | DENY | dev.k8s.too-many-objects
 dev | {} | k8s_apply | {"manifest":"a: &x 1\nb: *x"} | MUTATION | -
 dev | {} | k8s_apply | {"manifest":"apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: w"} | DENY | dev.k8s.kind-unknown
-dev | {} | k8s_exec | {"pod":"api-1"} | DENY | dev.k8s.unknown-tool
+dev | {} | k8s_attach | {"pod":"api-1"} | DENY | dev.k8s.unknown-tool
 dev | {"namespaces":["kube-system","\u0000within-default"]} | k8s_get | {"kind":"pods","namespace":"kube-system"} | READ | -
 dev | {"namespaces":["app-dev","kube-system","\u0000within-default"]} | k8s_get | {"kind":"pods"} | READ | -
 dev | {"namespaces":["app-dev","kube-system","\u0000within-default"]} | k8s_get | {"kind":"pods","namespace":"kube-system"} | READ | -
@@ -109,3 +109,15 @@ dev | {"resources":["pods"]} | k8s_rollout_undo | {"kind":"deployment","name":"a
 prod | {"verbs":["get","list","describe","logs","rollout-restart"]} | k8s_rollout_undo | {"kind":"deployment","name":"api"} | DENY | prod.k8s.verb-not-allowed
 dev | {"namespaces":["app-dev"]} | k8s_rollout_undo | {"kind":"deployment","name":"api","namespace":"other"} | DENY | dev.k8s.namespace-not-allowed
 dev | {} | k8s_rollout_undo | {"kind":"replicaset","name":"api-7c9"} | MUTATION | -
+dev | {} | k8s_exec | {"pod":"api-1","command":["id"]} | MUTATION | -
+prod | {} | k8s_exec | {"pod":"api-1","container":"main","command":["sh","-c","ps aux; df -h"]} | MUTATION | -
+dev | {"verbs":["get","list","describe","logs","top","rollout-restart","rollout-undo","scale","apply","delete"]} | k8s_exec | {"pod":"api-1","command":["id"]} | DENY | dev.k8s.verb-not-allowed
+prod | {"verbs":["get","list","logs"]} | k8s_exec | {"pod":"api-1","command":["id"]} | DENY | prod.k8s.verb-not-allowed
+dev | {"verbs":["get","list","logs"]} | k8s_exec | {"pod":"deployment/api","command":[]} | DENY | dev.k8s.verb-not-allowed
+dev | {"verbs":["exec"]} | k8s_exec | {"pod":"api-1","command":["id"]} | MUTATION | -
+dev | {"namespaces":["app-dev"]} | k8s_exec | {"pod":"api-1","namespace":"kube-system","command":["id"]} | DENY | dev.k8s.namespace-not-allowed
+dev | {"namespaces":["app-dev"]} | k8s_exec | {"pod":"api-1","command":["id"]} | MUTATION | -
+dev | {"resources":["deployments"]} | k8s_exec | {"pod":"api-1","command":["id"]} | DENY | dev.k8s.resource-not-allowed
+dev | {"resources":["pods"]} | k8s_exec | {"pod":"api-1","command":["id"]} | MUTATION | -
+dev | {} | k8s_exec | {"pod":"api-1","command":[]} | MUTATION | -
+dev | {} | k8s_exec | {"pod":"api-1","command":["cat","/etc/hostname"],"timeoutSeconds":301} | MUTATION | -

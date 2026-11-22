@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import org.neo4j.driver.AccessMode;
 import org.neo4j.driver.Record;
+import org.neo4j.driver.Value;
 
 /**
  * What the connector asks of a Neo4j server: explicit transactions and their results. {@link DriverBolt} is the
@@ -87,7 +88,7 @@ interface Bolt {
    *
    * @param queryType {@code r}, {@code rw}, {@code w}, {@code s}, or {@code null} when the server says nothing
    * @param counters  the server's counters that aren't zero ({@code nodesCreated} …)
-   * @param plan      the plan of an {@code EXPLAIN}, or {@code null}
+   * @param plan      the plan of an {@code EXPLAIN}, the profiled plan of a {@code PROFILE}, or {@code null}
    * @param agent     the server's agent ({@code Neo4j/5.26.31}), or {@code null}
    * @param protocol  the Bolt version ({@code 5.8}), or {@code null}
    */
@@ -100,13 +101,47 @@ interface Bolt {
   }
 
   /**
-   * One operator of a plan.
+   * One operator of a plan, with all the operators below it: the whole tree as the server sent it.
    *
+   * @param operator      the operator's name without the database it ran in ({@code NodeIndexSeek})
    * @param estimatedRows the planner's estimate, or {@code null}
    * @param details       the operator's details ({@code n:Person}), or {@code null}
+   * @param identifiers   the variables the operator has at hand
+   * @param arguments     everything the server says of the operator, as it said it ({@code EstimatedRows},
+   *                      {@code Details}, {@code Order}, {@code Memory}, at the root {@code planner}, {@code runtime},
+   *                      {@code string-representation} …): untrusted values
+   * @param profile       what running it cost, for a {@code PROFILE}; {@code null} for a plan alone
    */
-  record Plan(String operator, Double estimatedRows, String details, List<Plan> children) {}
+  record Plan(String operator, Double estimatedRows, String details, List<String> identifiers,
+      Map<String, Value> arguments, Profile profile, List<Plan> children) {
 
-  /** A notification of the server: a warning of the planner (a cartesian product, an unknown label), a deprecation. */
-  record Note(String code, String title, String description, String severity) {}
+    /** An operator of a plan alone, without identifiers or other arguments. */
+    Plan(String operator, Double estimatedRows, String details, List<Plan> children) {
+      this(operator, estimatedRows, details, List.of(), Map.of(), null, children);
+    }
+  }
+
+  /**
+   * What an operator of a profiled plan cost; each is {@code null} where the server doesn't report it (a runtime that
+   * fuses operators reports time per pipeline, Community Edition's runtime none).
+   */
+  record Profile(Long rows, Long dbHits, Long pageCacheHits, Long pageCacheMisses, Duration time) {}
+
+  /**
+   * A notification of the server: a warning of the planner (a cartesian product, an unknown label), a deprecation.
+   *
+   * @param code           the GQL status ({@code 03N90})
+   * @param severity       {@code WARNING}, {@code INFORMATION}, or {@code null}
+   * @param classification what it is about ({@code PERFORMANCE}, {@code UNRECOGNIZED}, {@code DEPRECATION}), or
+   *                       {@code null}
+   * @param line           where in the statement it points, from 1, or {@code null}
+   * @param column         as {@code line}
+   */
+  record Note(String code, String title, String description, String severity, String classification, Integer line,
+      Integer column) {
+
+    Note(String code, String title, String description, String severity) {
+      this(code, title, description, severity, null, null, null);
+    }
+  }
 }

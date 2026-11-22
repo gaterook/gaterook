@@ -2,6 +2,8 @@ package com.gaterook.connectors.kubernetes;
 
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connectors.kubernetes.ManifestParser.ManifestException;
+import com.gaterook.connectors.support.OutputSanitizer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -36,6 +38,12 @@ final class K8sRequests {
   /** {@code DeleteOptions.propagationPolicy}: what happens to the objects the deleted one owns. */
   static final Set<String> PROPAGATION = Set.of("Background", "Foreground", "Orphan");
   static final int MAX_GRACE_SECONDS = 3600;
+  /** {@code k8s_exec}'s argv: at most this many arguments, each at most this many bytes of UTF-8. */
+  static final int MAX_EXEC_ARGS = 64;
+  static final int MAX_EXEC_ARG_BYTES = 4096;
+  /** {@code k8s_exec}'s {@code timeoutSeconds}: its default and the longest tool timeout a policy can set. */
+  static final int DEFAULT_EXEC_TIMEOUT = 30;
+  static final int MAX_EXEC_TIMEOUT = 300;
   private static final Set<String> LOG_OWNERS = Set.of("Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job",
       "ReplicationController");
 
@@ -68,7 +76,7 @@ final class K8sRequests {
   sealed interface Read extends Plan permits Get, Logs, Top, History {}
 
   /** A call that changes the cluster: it runs only after a person approved its exact action. */
-  sealed interface Change extends Plan permits Restart, Undo, Scale, Apply, Delete {}
+  sealed interface Change extends Plan permits Restart, Undo, Scale, Apply, Delete, Exec {}
 
   /**
    * @param namespaces where to look: one namespace, every allowed one for {@code allNamespaces} ({@link K8sPolicy#ALL}
@@ -121,6 +129,22 @@ final class K8sRequests {
     }
   }
 
+  /**
+   * One command in one pod: the argv as the agent gave it, no stdin, no TTY.
+   *
+   * @param container the container the call names, or {@code null}: {@code prepare} picks the pod's only or default
+   *     container and the approval holds the one it picked
+   * @param timeoutSeconds as asked; the call's tool timeout may cut it shorter when it runs
+   */
+  record Exec(String namespace, String pod, String container, List<String> command, int timeoutSeconds)
+      implements Change {
+
+    /** {@code pod/api-7d9c in app-dev}. */
+    String what() {
+      return "pod/" + pod + " in " + namespace;
+    }
+  }
+
   record Apply(List<Item> items, boolean force) implements Change {
     /** One object of the manifest, its namespace set explicitly (an object without one would land in default). */
     record Item(KindInfo kind, ObjectNode object, String namespace, String name) {
@@ -145,6 +169,7 @@ final class K8sRequests {
       case KubernetesTools.SCALE -> scale(call, s, kinds, policy);
       case KubernetesTools.APPLY -> apply(call, s, kinds, policy);
       case KubernetesTools.DELETE -> delete(call, s, kinds, policy);
+      case KubernetesTools.EXEC -> exec(call, s, policy);
       default -> throw new Refusal(new Problem(policy.rule("unknown-tool"), "Kubernetes has no tool " + call.tool()
           + ".", null));
     };
@@ -467,6 +492,86 @@ final class K8sRequests {
         default -> "it hands out access or reshapes the cluster";
       };
     };
+  }
+
+  // ── k8s_exec ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * The policy first — its verb {@code exec}, the pods resource and the namespace, as for {@code k8s_logs} — so that
+   * a policy without {@code exec} denies the call whatever its arguments; then the argv, which is never changed.
+   */
+  private static Exec exec(ToolCall call, K8sSettings s, K8sPolicy policy) throws Refusal {
+    verb(K8sPolicy.EXEC, policy);
+    KindInfo pods = Kinds.builtIn().resolve("pods").orElseThrow();
+    allowed(pods, policy);
+    String ns = namespaces(pods, call.string("namespace"), false, s, policy).get(0);
+    String pod = call.string("pod");
+    if (!K8sNames.object(pod)) {
+      throw bad("pod must be the name of one pod, like api-7d9c-xk2: find it with k8s_get(kind=pods).");
+    }
+    String container = call.string("container");
+    if (container != null && !K8sNames.container(container)) {
+      throw bad("container is the name of one container of the pod.");
+    }
+    List<String> command = command(call.arguments().get("command"));
+    int timeout = DEFAULT_EXEC_TIMEOUT;
+    JsonNode t = call.arguments().get("timeoutSeconds");
+    if (t != null && !t.isNull()) {
+      if (!t.isIntegralNumber() || t.asLong() < 1 || t.asLong() > MAX_EXEC_TIMEOUT) {
+        throw bad("timeoutSeconds is a whole number from 1 to " + MAX_EXEC_TIMEOUT + ".");
+      }
+      timeout = t.asInt();
+    }
+    return new Exec(ns, pod, container, command, timeout);
+  }
+
+  /**
+   * The argv of {@code k8s_exec} exactly as given: 1 to 64 strings of at most 4 KB of UTF-8, the first one not empty.
+   * Tab and newline may appear inside an argument (a script for {@code sh -c}). Other control characters, the line
+   * separators and invisible characters that reorder or hide text, and a lone surrogate (sent, it would become
+   * {@code ?}) are refused, so that what the approver reads is what runs.
+   */
+  static List<String> command(JsonNode n) throws Refusal {
+    if (n == null || !n.isArray() || n.isEmpty() || n.size() > MAX_EXEC_ARGS) {
+      throw bad("command is the program and its arguments: an array of 1 to " + MAX_EXEC_ARGS + " strings, like "
+          + "[\"cat\", \"/etc/hostname\"]. There is no shell unless you name one: [\"sh\", \"-c\", \"…\"].");
+    }
+    List<String> argv = new ArrayList<>();
+    for (int i = 0; i < n.size(); i++) {
+      JsonNode a = n.get(i);
+      if (!a.isString()) {
+        throw bad("command[" + i + "] must be a string.");
+      }
+      String arg = a.asString();
+      int at = unreadable(arg);
+      if (at >= 0) {
+        throw bad("command[" + i + "] has " + String.format(Locale.ROOT, "U+%04X", (int) arg.charAt(at)) + ", a "
+            + (Character.isSurrogate(arg.charAt(at)) ? "lone surrogate" : "control or invisible character")
+            + ": only tab and newline may appear inside an argument.");
+      }
+      if (arg.getBytes(StandardCharsets.UTF_8).length > MAX_EXEC_ARG_BYTES) {
+        throw bad("command[" + i + "] is longer than 4 KB.");
+      }
+      argv.add(arg);
+    }
+    if (argv.getFirst().isEmpty()) {
+      throw bad("command[0] is the program to run and can't be empty.");
+    }
+    return List.copyOf(argv);
+  }
+
+  /** The index of the first character the approver couldn't read as it runs, or -1. */
+  private static int unreadable(String s) {
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (Character.isHighSurrogate(c) && i + 1 < s.length() && Character.isLowSurrogate(s.charAt(i + 1))) {
+        i++;
+      } else if (Character.isSurrogate(c) || c == ' ' || c == ' '
+          || !OutputSanitizer.isClean(String.valueOf(c))) {
+        return i;
+      }
+    }
+    return -1;
   }
 
   // ── k8s_apply ───────────────────────────────────────────────────────────────────────────────────────────────

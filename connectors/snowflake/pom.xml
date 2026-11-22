@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Snowflake (docs/snowflake.md): schemas, tables and one read statement per call, one approved INSERT, UPDATE, DELETE,
-  MERGE or DDL statement per change. Snowflake's SQL API v2 over java.net.http, signed in with a key-pair JWT or a
-  programmatic access token; no JDBC driver and no Snowflake SDK. Spring only in the .boot subpackage.
+  Snowflake (docs/snowflake.md): databases, schemas, tables, query plans and one read statement per call, one approved
+  INSERT, UPDATE, DELETE, MERGE or DDL statement per change. Snowflake's SQL API v2 over java.net.http, signed in with
+  a key-pair JWT or a programmatic access token; no JDBC driver and no Snowflake SDK. Spring only in the .boot
+  subpackage.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">

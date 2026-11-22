@@ -41,7 +41,8 @@ import tools.jackson.databind.node.ObjectNode;
  * with the call's credentials — with a role, AssumeRole carries the session policy of this call ({@link ApiPolicies}).
  * Redirects are never followed and nothing is retried; each request runs against the call's deadline, and an answer is
  * read up to {@link #MAX_BODY}. The answer is read back by protocol ({@link ApiResponse}), masked ({@link ApiMasker}),
- * paged with sealed cursors and kept inside the call's size limit.
+ * paged with sealed cursors and kept inside the call's size limit. {@link LambdaInvoke} sends its requests with the
+ * same URL and signature ({@link #uri}, {@link #sign}).
  */
 final class ApiCall {
 
@@ -166,8 +167,12 @@ final class ApiCall {
         + (u.getRawPath() == null ? "" : u.getRawPath())), e.signingRegion(), e.signingName());
   }
 
-  /** The URL of the request: the endpoint's (a development build's test endpoint instead), the path and query. */
   private URI uri(URI endpoint, ApiWire.Request wire) {
+    return uri(call, endpoint, wire);
+  }
+
+  /** The URL of the request: the endpoint's (a development build's test endpoint instead), the path and query. */
+  static URI uri(Call call, URI endpoint, ApiWire.Request wire) {
     URI test = call.cloud().endpoints().service(TEST_ENDPOINT);
     String base = test != null ? test.getScheme() + "://" + test.getRawAuthority() : endpoint.getScheme() + "://"
         + endpoint.getRawAuthority();
@@ -175,10 +180,20 @@ final class ApiCall {
     return URI.create(base + prefix + wire.target());
   }
 
-  /** SigV4 for the endpoint's service and region: the signer's headers onto the request {@code java.net.http} sends. */
   private void sign(HttpRequest.Builder b, URI uri, ApiWire.Request wire, ApiModel.Endpoint endpoint, ApiRequest r)
       throws ConnectorException {
-    String policy = call.settings().enforcedByAws() ? r.sessionPolicy(call.policy()) : null;
+    sign(call, b, uri, wire, endpoint, call.settings().enforcedByAws() ? r.sessionPolicy(call.policy()) : null);
+  }
+
+  /**
+   * SigV4 for the endpoint's service and region: the signer's headers onto the request {@code java.net.http} sends,
+   * with the call's credentials — with a role, the session AssumeRole opens with {@code policy}.
+   *
+   * @param policy the request's session policy, or {@code null} for the credentials as they are (no role, or none
+   *               generated)
+   */
+  static void sign(Call call, HttpRequest.Builder b, URI uri, ApiWire.Request wire, ApiModel.Endpoint endpoint,
+      String policy) throws ConnectorException {
     AwsCredentials credentials;
     try {
       credentials = CloudCredentials.tainting(call.cloud().aws(new CloudCredentials.Owner(call.cfg().id(),

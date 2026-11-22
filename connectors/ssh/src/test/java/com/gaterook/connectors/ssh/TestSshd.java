@@ -1,5 +1,6 @@
 package com.gaterook.connectors.ssh;
 
+import com.gaterook.connectors.ssh.testing.FakeDocker;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -35,6 +36,9 @@ import org.apache.sshd.server.forward.RejectAllForwardingFilter;
  * An in-process SSH server that runs exec requests with {@code /bin/sh -c} as the test user, like sshd does: no PTY,
  * stdout and stderr apart, the exit status, and {@code signal} requests delivered to the process and its children
  * (OpenSSH ≥ 7.9 signals the process group). It records what it saw, so tests can check what reached the host.
+ *
+ * <p>The Docker tools' two commands ({@code docker system dial-stdio}, with or without {@code sudo -n}) never reach
+ * this computer's own Docker: {@link #docker} answers them, and without one they fail as on a host without Docker.
  */
 final class TestSshd implements AutoCloseable {
 
@@ -59,6 +63,8 @@ final class TestSshd implements AutoCloseable {
    * that names another shell checks what GateRook refuses to send, not how that shell would read it.
    */
   volatile String loginShell = "/bin/sh";
+  /** What answers the Docker commands; {@code null}: none, as a host without a docker command. */
+  volatile FakeDocker docker;
   private final Map<Session, AtomicInteger> openChannels = new ConcurrentHashMap<>();
 
   private TestSshd(SshServer server, KeyPair hostKey) {
@@ -99,7 +105,14 @@ final class TestSshd implements AutoCloseable {
       }
       return sshd.authorizedKeys.stream().anyMatch(k -> KeyUtils.compareKeys(k, key));
     });
-    s.setCommandFactory((channel, command) -> new Sh(command, sshd));
+    s.setCommandFactory((channel, command) -> {
+      if (!command.equals(FakeDocker.CLI) && !command.equals(FakeDocker.SUDO)) {
+        return new Sh(command, sshd);
+      }
+      sshd.commands.add(command);
+      FakeDocker d = sshd.docker;
+      return (d != null ? d : new FakeDocker().deny("sh: 1: docker: not found", 127)).command(command);
+    });
     s.setChannelFactories(List.of(sshd.new LimitedSessions(), DirectTcpipFactory.INSTANCE));
     s.setForwardingFilter(forwarding ? AcceptAllForwardingFilter.INSTANCE : RejectAllForwardingFilter.INSTANCE);
     s.addSessionListener(new SessionListener() {

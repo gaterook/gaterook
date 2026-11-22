@@ -256,6 +256,54 @@ class MotoCloudWatchIT {
     assertThat(ctx.taints).as("the session's keys join the taint").anyMatch(t -> !t.equals(SECRET_KEY));
   }
 
+  /**
+   * Discovery through the SDK and moto. The connection's log groups come from its settings, with no request. moto
+   * 5.2.4 implements neither {@code GetLogGroupFields} nor Insights' {@code stats} (it answers every query with the
+   * events' pointers), so a group's fields end in moto's refusal, told in words, and the values query is checked for
+   * its round trip and its quota, not for counting. The fakes of CloudWatchDiscoveryTest cover the rest.
+   */
+  @Test
+  void discoveryListsTheConnectionsGroupsAndRunsItsValuesQueryThroughInsights() throws Exception {
+    try (BackendConnector cloudWatch = new BackendConnector("cloudwatch", cloud, Clock.systemUTC())) {
+      JsonNode groups = discover(cloudWatch, "cloudwatch_logs_fields", "{}", true, TestCtx.of()).structuredContent();
+      assertThat(groups.path("names").findValuesAsString("name")).as("not /aws/ecs/billing, which moto also has")
+          .containsExactly("/aws/ecs/api");
+
+      TestCtx ctx = TestCtx.of();
+      ToolResult values = discover(cloudWatch, "cloudwatch_logs_field_values", "{\"field\":\"level\",\"from\":\""
+          + t0.minusSeconds(1) + "\",\"to\":\"" + t0.plusSeconds(60) + "\"}", true, ctx);
+      assertThat(values.structuredContent().path("supported").asBoolean()).isTrue();
+      assertThat(values.structuredContent().path("values").isEmpty()).as("moto doesn't run stats").isTrue();
+      assertThat(ctx.quotaKeys).contains("aws:key-akiaiosfodnn7example:eu-central-1:startquery@300");
+
+      JsonNode filter = discover(cloudWatch, "cloudwatch_logs_field_values", "{\"field\":\"level\"}", false,
+          TestCtx.of()).structuredContent();
+      assertThat(filter.path("supported").asBoolean()).as("filter patterns: no Insights query").isFalse();
+
+      assertThatThrownBy(() -> discover(cloudWatch, "cloudwatch_logs_fields", "{\"source\":\"/aws/ecs/api\"}", true,
+          TestCtx.of())).isInstanceOf(ConnectorException.class).hasMessageContaining("GetLogGroupFields");
+      assertThat(cloudWatch.classify(Configs.call("cloudwatch_logs_field_values", "{\"field\":\"level\","
+          + "\"source\":\"/aws/ecs/billing\"}"), typed(cfg(true)), Configs.policy(Env.DEV, TestCtx.dev())).ruleId())
+          .isEqualTo("dev.logs.source_not_allowed");
+    }
+    // A saved legacy Logs connection keeps the Logs connector's names.
+    JsonNode legacy = OutputSchema.fields(connector.execute(Configs.call("logs_fields", "{}"), cfg(true), SECRETS,
+        TestCtx.of())).structuredContent();
+    assertThat(legacy.path("names").findValuesAsString("name")).containsExactly("/aws/ecs/api");
+  }
+
+  /** One discovery call of the CloudWatch connector type, its answer checked against the schema it publishes. */
+  private static ToolResult discover(BackendConnector cloudWatch, String tool, String arguments, boolean insights,
+      TestCtx ctx) throws ConnectorException {
+    return OutputSchema.of(cloudWatch.manifest(), tool, cloudWatch.execute(Configs.call(tool, arguments),
+        typed(cfg(insights)), SECRETS, ctx));
+  }
+
+  private static ConnectionConfig typed(ConnectionConfig cfg) {
+    return new ConnectionConfig(cfg.id(), cfg.name(), "cloudwatch", cfg.env(), cfg.version(), cfg.config(),
+        cfg.secretFields(), cfg.metadata());
+  }
+
   private static ConnectionConfig cfg(boolean insights) {
     return cfg("/aws/ecs/api", insights);
   }

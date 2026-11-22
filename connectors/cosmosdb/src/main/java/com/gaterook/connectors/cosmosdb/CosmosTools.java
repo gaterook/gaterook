@@ -10,7 +10,8 @@ import java.util.List;
 
 /**
  * The tools of the Cosmos DB connector (docs/cosmosdb.md). Reads are Read only by default; a change is one operation
- * on one item that a person approves.
+ * on one item ({@code cosmosdb_execute}) or one transactional batch of operations on items of one partition
+ * ({@code cosmosdb_batch}) that a person approves.
  */
 final class CosmosTools {
 
@@ -20,6 +21,7 @@ final class CosmosTools {
   static final String QUERY = "cosmosdb_query";
   static final String READ_ITEM = "cosmosdb_read_item";
   static final String EXECUTE = "cosmosdb_execute";
+  static final String BATCH = "cosmosdb_batch";
 
   private CosmosTools() {}
 
@@ -45,6 +47,17 @@ final class CosmosTools {
             .description("One create, upsert, replace, patch or delete of one item in one container. You approve the "
                 + "exact request.")
             .inputSchema(schemas.load(EXECUTE + ".input"))
+            .annotations(Annotations.write(true))
+            .nature(Nature.MUTATION)
+            .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
+            .resultShape(ResultShape.JSON)
+            .build(),
+        ToolDefinition.builder(BATCH)
+            .title("Change several items of one partition (needs approval)")
+            .description("Up to 100 creates, upserts, replaces, patches and deletes of items that share one partition "
+                + "key value, as one transactional batch: every operation commits, or none does. You approve the "
+                + "exact request.")
+            .inputSchema(schemas.load(BATCH + ".input"))
             .annotations(Annotations.write(true))
             .nature(Nature.MUTATION)
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)

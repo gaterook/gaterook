@@ -3,9 +3,11 @@ package com.gaterook.e2e.builtin;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.gaterook.connector.api.ApiVersion;
+import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.Connector;
 import com.gaterook.connector.api.ConnectorManifest;
 import com.gaterook.connector.api.ConnectorManifest.Kind;
+import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.connectors.support.BuiltIn;
@@ -31,6 +33,7 @@ import org.springframework.boot.context.annotation.ImportCandidates;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The built-in connector catalog against the kit's demo world: every connector module
@@ -41,9 +44,9 @@ class BuiltInConnectorCatalogTest {
 
   /** Current built-in tool counts used by the runtime connector catalog. */
   private static final Map<String, Integer> TOOLS_PER_CONNECTOR = orderedMap(
-      "PostgreSQL", 4, "MySQL", 4, "Oracle Database", 4, "SQL Server", 4, "SQLite", 4, "MongoDB", 12, "Redis", 19, "Amazon DynamoDB", 6, "Google BigQuery", 5, "Google Cloud Spanner", 4, "Snowflake", 4, "Amazon Redshift", 5, "Databricks SQL", 6, "Trino / Presto", 6, "Amazon Athena", 6, "Cloud Firestore", 6, "Firebase Realtime Database", 2, "Azure Cosmos DB", 6, "Apache Cassandra", 4, "Neo4j", 3, "Prometheus", 9, "InfluxDB", 5, "Pinecone", 8, "Qdrant", 8, "Milvus", 8, "Weaviate", 8, "Chroma", 8, "Algolia", 9, "Meilisearch", 9, "Typesense", 9, "Azure AI Search", 9, "SSH", 2, "Logs", 5, "SSH log files", 3,
-      "Kubernetes", 9, "GCP", 7, "AWS", 4, "Azure", 11, "Cloudflare", 16, "S3 object storage", 12, "HTTP API", 2, "GCP Cloud Logging", 2, "AWS CloudWatch", 2,
-      "Azure Monitor Logs", 2, "Loki", 2, "OpenSearch", 3, "Elasticsearch", 3);
+      "PostgreSQL", 7, "MySQL", 7, "Oracle Database", 7, "SQL Server", 7, "SQLite", 7, "MongoDB", 12, "Redis", 19, "Amazon DynamoDB", 7, "Google BigQuery", 7, "Google Cloud Spanner", 5, "Snowflake", 6, "Amazon Redshift", 5, "Databricks SQL", 6, "Trino / Presto", 6, "Amazon Athena", 6, "Cloud Firestore", 6, "Firebase Realtime Database", 2, "Azure Cosmos DB", 7, "Apache Cassandra", 4, "Neo4j", 4, "Prometheus", 9, "Alertmanager", 6, "InfluxDB", 5, "Pinecone", 8, "Qdrant", 8, "Milvus", 8, "Weaviate", 8, "Chroma", 8, "Algolia", 9, "Meilisearch", 9, "Typesense", 9, "Azure AI Search", 9, "SSH", 9, "Logs", 7, "SSH log files", 3,
+      "Kubernetes", 10, "GCP", 7, "AWS", 5, "Azure", 11, "Cloudflare", 16, "S3 object storage", 12, "HTTP API", 5, "GCP Cloud Logging", 4, "AWS CloudWatch", 4,
+      "Azure Monitor Logs", 4, "Loki", 4, "OpenSearch", 5, "Elasticsearch", 5);
 
   /** The names of the connectors that connectors/delivery.json delivers as modules: absent without -Pall-bundled. */
   private static final Set<String> MODULE_DELIVERED_NAMES = Set.of("Apache Cassandra", "Neo4j");
@@ -57,7 +60,8 @@ class BuiltInConnectorCatalogTest {
   /** Current default modes for the connection types in the demo world's {@code dev} endpoint. */
   private static final Map<String, Map<String, Mode>> DEV_ENDPOINT = Map.of(
       "postgres", Map.of("sql_list_schemas", Mode.READ_ONLY, "sql_describe_table", Mode.READ_ONLY,
-          "sql_query", Mode.READ_ONLY, "sql_execute", Mode.APPROVAL),
+          "sql_query", Mode.READ_ONLY, "sql_execute", Mode.APPROVAL, "sql_explain", Mode.READ_ONLY,
+          "sql_list_objects", Mode.READ_ONLY, "sql_describe_object", Mode.READ_ONLY),
       "mongodb", Map.ofEntries(Map.entry("mongo_find", Mode.READ_ONLY), Map.entry("mongo_aggregate", Mode.READ_ONLY),
           Map.entry("mongo_count", Mode.READ_ONLY), Map.entry("mongo_explain", Mode.READ_ONLY),
           Map.entry("mongo_insert", Mode.APPROVAL), Map.entry("mongo_update", Mode.APPROVAL),
@@ -74,19 +78,22 @@ class BuiltInConnectorCatalogTest {
           Map.entry("redis_lpop", Mode.APPROVAL), Map.entry("redis_rpop", Mode.APPROVAL),
           Map.entry("redis_incrby", Mode.APPROVAL), Map.entry("redis_publish", Mode.APPROVAL),
           Map.entry("redis_xadd", Mode.APPROVAL)),
-      "ssh", Map.of("ssh_run", Mode.READ_ONLY, "ssh_exec", Mode.APPROVAL),
-      "logs", Map.of("logs_search", Mode.READ_ONLY, "logs_tail", Mode.READ_ONLY),
+      "ssh", Map.of("ssh_run", Mode.READ_ONLY, "ssh_exec", Mode.APPROVAL, "ssh_docker_ps", Mode.READ_ONLY,
+          "ssh_docker_logs", Mode.READ_ONLY, "ssh_docker_inspect", Mode.READ_ONLY, "ssh_docker_action", Mode.APPROVAL,
+          "ssh_list_dir", Mode.READ_ONLY, "ssh_read_file", Mode.APPROVAL, "ssh_write_file", Mode.APPROVAL),
+      "logs", Map.of("logs_search", Mode.READ_ONLY, "logs_tail", Mode.READ_ONLY, "logs_fields", Mode.READ_ONLY,
+          "logs_field_values", Mode.READ_ONLY),
       "kubernetes", Map.of("k8s_get", Mode.READ_ONLY, "k8s_logs", Mode.READ_ONLY, "k8s_top", Mode.READ_ONLY,
           "k8s_rollout_history", Mode.READ_ONLY, "k8s_rollout_restart", Mode.APPROVAL,
           "k8s_rollout_undo", Mode.APPROVAL, "k8s_scale", Mode.APPROVAL, "k8s_apply", Mode.APPROVAL,
-          "k8s_delete", Mode.APPROVAL),
+          "k8s_delete", Mode.APPROVAL, "k8s_exec", Mode.APPROVAL),
       "aws", Map.of("aws_describe", Mode.READ_ONLY, "aws_metrics", Mode.READ_ONLY, "aws_api_read", Mode.READ_ONLY,
-          "aws_api_change", Mode.APPROVAL),
+          "aws_api_change", Mode.APPROVAL, "aws_lambda_invoke", Mode.APPROVAL),
       "http", Map.of("http_get", Mode.OFF, "http_request", Mode.APPROVAL));
 
   /** Names a tool of each built-in family must start with; reserved for them against plugins and MCP servers. */
   private static final Map<String, String> TOOL_PREFIX = orderedMap("postgres", "sql_", "mysql", "sql_", "oracle", "sql_", "sqlserver", "sql_", "sqlite", "sql_",
-      "mongodb", "mongo_", "redis", "redis_", "dynamodb", "dynamodb_", "bigquery", "bigquery_", "spanner", "spanner_", "snowflake", "snowflake_", "redshift", "redshift_", "databricks", "databricks_", "trino", "trino_", "athena", "athena_", "firestore", "firestore_", "firebase-rtdb", "rtdb_", "cosmosdb", "cosmosdb_", "cassandra", "cassandra_", "neo4j", "neo4j_", "prometheus", "prometheus_", "influxdb", "influxdb_", "pinecone", "vector_", "qdrant", "vector_", "milvus", "vector_", "weaviate", "vector_", "chroma", "vector_", "algolia", "search_", "meilisearch", "search_", "typesense", "search_", "azure-ai-search", "search_", "ssh", "ssh_", "ssh-logs", "ssh_logs_", "logs", "logs_",
+      "mongodb", "mongo_", "redis", "redis_", "dynamodb", "dynamodb_", "bigquery", "bigquery_", "spanner", "spanner_", "snowflake", "snowflake_", "redshift", "redshift_", "databricks", "databricks_", "trino", "trino_", "athena", "athena_", "firestore", "firestore_", "firebase-rtdb", "rtdb_", "cosmosdb", "cosmosdb_", "cassandra", "cassandra_", "neo4j", "neo4j_", "prometheus", "prometheus_", "alertmanager", "alertmanager_", "influxdb", "influxdb_", "pinecone", "vector_", "qdrant", "vector_", "milvus", "vector_", "weaviate", "vector_", "chroma", "vector_", "algolia", "search_", "meilisearch", "search_", "typesense", "search_", "azure-ai-search", "search_", "ssh", "ssh_", "ssh-logs", "ssh_logs_", "logs", "logs_",
       "kubernetes", "k8s_", "gcp", "gcp_", "aws", "aws_", "azure", "azure_", "cloudflare", "cloudflare_", "s3", "s3_", "http", "http_",
       "gcp-logging", "gcp_logging_", "cloudwatch", "cloudwatch_logs_", "azure-monitor", "azure_logs_", "loki", "loki_", "opensearch", "opensearch_",
       "elasticsearch", "elasticsearch_");
@@ -184,14 +191,16 @@ class BuiltInConnectorCatalogTest {
 
   @Test
   void devEndpointUsesTheCurrentDefaultModes() {
-    // The demo endpoint has 56 tools, 22 read only · 33 approval · 1 off. Defaults of its 8 connection types (none
-    // Off), then the Setup change of 10:40 (http_get on billing-api: Read only → Off), plus the core tools
-    // list_connections and describe_connection, both Read only.
+    // Apply the billing-api override to the defaults of the eight connections, then count both core discovery tools.
     Map<Mode, Integer> modes = new EnumMap<>(Mode.class);
     DEV_ENDPOINT.forEach((type, expected) -> {
-      Map<String, Mode> defaults = byId.get(type).tools().stream()
-          // The demo uses Loki: OpenSearch-only tools do not belong to that connection's catalog.
-          .filter(tool -> !type.equals("logs") || tool.name().startsWith("logs_"))
+      Connector connector = connectors.stream().filter(c -> c.manifest().id().equals(type)).findFirst().orElseThrow();
+      ObjectNode settings = JsonNodeFactory.instance.objectNode();
+      if (type.equals("logs")) {
+        settings.put("backend", "loki");
+      }
+      ConnectionConfig config = new ConnectionConfig(type, type, type, Env.DEV, 1, settings, Set.of(), null);
+      Map<String, Mode> defaults = connector.previewTools(config).stream()
           .collect(Collectors.toMap(ToolDefinition::name, ToolDefinition::defaultMode));
       assertThat(defaults.keySet()).as(type).containsExactlyInAnyOrderElementsOf(expected.keySet());
       expected.forEach((tool, mode) -> {
@@ -207,7 +216,7 @@ class BuiltInConnectorCatalogTest {
     modes.merge(Mode.READ_ONLY, 2, Integer::sum);
 
     assertThat(modes).containsExactlyInAnyOrderEntriesOf(
-        Map.of(Mode.READ_ONLY, 22, Mode.APPROVAL, 33, Mode.OFF, 1));
+        Map.of(Mode.READ_ONLY, 31, Mode.APPROVAL, 38, Mode.OFF, 1));
   }
 
   @Test
@@ -228,10 +237,10 @@ class BuiltInConnectorCatalogTest {
         }
       }
     }
-    // 207 with every connector; the tools of a module-delivered one are its own (no shared family).
+    // 250 with every connector; the tools of a module-delivered one are its own (no shared family).
     int absent = ConnectorDelivery.inProcess() ? 0
         : MODULE_DELIVERED_NAMES.stream().mapToInt(TOOLS_PER_CONNECTOR::get).sum();
-    assertThat(seen).hasSize(207 - absent);
+    assertThat(seen).hasSize(250 - absent);
   }
 
   @Test

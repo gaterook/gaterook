@@ -130,25 +130,38 @@ record SshTunnelSettings(SshSettings.Target target, SshSettings.Credentials cred
     if (access != Docker.Access.API) {
       return new Docker(network, access, null, 0);
     }
-    String address = d.path("apiAddress").asString("").strip();
-    int colon = address.lastIndexOf(':');
-    String apiHost = colon > 0 ? address.substring(0, colon) : "";
+    Docker api = api(network, d.path("apiAddress").asString(""));
+    if (api == null) {
+      throw ConnectorException.badInput("The Docker API address must be on the SSH server's own loopback with a port, "
+          + "such as 127.0.0.1:2375: GateRook asks it over plain HTTP.");
+    }
+    return api;
+  }
+
+  /**
+   * A Docker API address on the SSH server's own loopback ({@code 127.0.0.1:2375}, {@code localhost:2375},
+   * {@code [::1]:2375}), or {@code null} when {@code address} isn't one: GateRook asks it over plain HTTP, so it never
+   * leaves that computer. The SSH connector's Docker tools take the same addresses.
+   */
+  static Docker api(String network, String address) {
+    String a = address == null ? "" : address.strip();
+    int colon = a.lastIndexOf(':');
+    String apiHost = colon > 0 ? a.substring(0, colon) : "";
     if (apiHost.startsWith("[") && apiHost.endsWith("]")) {
       apiHost = apiHost.substring(1, apiHost.length() - 1);
     }
     int apiPort;
     try {
-      apiPort = colon > 0 ? Integer.parseInt(address.substring(colon + 1)) : -1;
+      apiPort = colon > 0 ? Integer.parseInt(a.substring(colon + 1)) : -1;
     } catch (NumberFormatException e) {
       apiPort = -1;
     }
     apiHost = apiHost.toLowerCase(Locale.ROOT);
     if (!(apiHost.equals("localhost") || apiHost.equals("127.0.0.1") || apiHost.equals("::1")) || apiPort < 1
         || apiPort > 65535) {
-      throw ConnectorException.badInput("The Docker API address must be on the SSH server's own loopback with a port, "
-          + "such as 127.0.0.1:2375: GateRook asks it over plain HTTP.");
+      return null;
     }
-    return new Docker(network, access, apiHost, apiPort);
+    return new Docker(network, Docker.Access.API, apiHost, apiPort);
   }
 
   /** {@code deploy@bastion.example.com:22}. */

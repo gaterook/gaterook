@@ -20,6 +20,7 @@ import com.gaterook.connectors.kubernetes.K8sApi.StatusException;
 import com.gaterook.connectors.kubernetes.K8sRequests.Apply;
 import com.gaterook.connectors.kubernetes.K8sRequests.Change;
 import com.gaterook.connectors.kubernetes.K8sRequests.Delete;
+import com.gaterook.connectors.kubernetes.K8sRequests.Exec;
 import com.gaterook.connectors.kubernetes.K8sRequests.Get;
 import com.gaterook.connectors.kubernetes.K8sRequests.History;
 import com.gaterook.connectors.kubernetes.K8sRequests.Logs;
@@ -43,15 +44,16 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * The Kubernetes connector (report 08, ARCHITECTURE.md §3): {@code k8s_get}, {@code k8s_logs}, {@code k8s_top} and
  * {@code k8s_rollout_history} read; {@code k8s_rollout_restart}, {@code k8s_rollout_undo}, {@code k8s_scale},
- * {@code k8s_apply} and {@code k8s_delete} change the cluster and always wait for a person. There is no exec, attach,
- * cp, port-forward or proxy: those requests can't be built.
+ * {@code k8s_apply}, {@code k8s_delete} and {@code k8s_exec} (one command in a container, no stdin, no TTY) change the
+ * cluster and always wait for a person. There is no attach, cp, port-forward or proxy: those requests can't be built.
  *
  * <p>What makes it safe: the connection's own credentials only ({@code Config.empty()}, no kubeconfig of the
  * process, no environment); namespaces, resources and verbs checked by {@code classify} against the environment's
  * policy without I/O; Secrets and the {@code last-applied-configuration} that copies them never shown; the approver
  * reads the command, the pod template's diff or the API server's own dry-run diff, and what runs after approval is
- * that object — held to it by the uid (restart, undo, scale, delete), the hashes of both templates (undo), the
- * {@code resourceVersion} read right before (scale) or the {@code resourceVersion} and hash of the dry run (apply).
+ * that object — held to it by the uid (restart, undo, scale, delete, the pod of an exec), the hashes of both templates
+ * (undo), the {@code resourceVersion} read right before (scale) or the {@code resourceVersion} and hash of the dry run
+ * (apply). The approver of an exec reads its argv and request exactly as they are sent.
  */
 public final class KubernetesConnector implements Connector {
 
@@ -72,7 +74,7 @@ public final class KubernetesConnector implements Connector {
         .icon("ship-wheel")
         .group("Kubernetes")
         .description("Read resources, events, pod logs, resource usage and rollout history. Restarts, rollbacks, "
-            + "scaling, apply and delete wait for approval.")
+            + "scaling, apply, delete and commands in containers wait for approval.")
         .configSchema(schemas.load("config"))
         .policySchema(schemas.load("policy"))
         .tools(KubernetesTools.definitions(schemas))
@@ -137,6 +139,10 @@ public final class KubernetesConnector implements Connector {
       case Delete d -> Classification.mutation("Deletes " + d.what()
           + (d.propagationPolicy().equals("Background") ? "" : " (" + d.propagationPolicy() + ")"),
           facts(d.kind(), d.namespace(), d.name()));
+      // The argv stays out of the reason and the facts: the approver reads it in the exact action.
+      case Exec x -> Classification.mutation("Runs a command in " + (x.container() == null ? ""
+          : "container " + x.container() + " of ") + x.what(), facts(Kinds.builtIn().resolve("pods").orElseThrow(),
+              x.namespace(), x.pod()));
     };
   }
 
@@ -170,6 +176,7 @@ public final class KubernetesConnector implements Connector {
       case Scale sc -> ScaleTool.describe(sc, cfg, target);
       case Apply a -> ApplyTool.describe(a, cfg, target);
       case Delete d -> DeleteTool.describe(d, cfg, target);
+      case Exec x -> ExecTool.describe(x, cfg, target);
     };
   }
 
@@ -201,6 +208,7 @@ public final class KubernetesConnector implements Connector {
         case Scale sc -> ScaleTool.prepare(sc, client.api(), cfg, target, ctx);
         case Apply a -> ApplyTool.prepare(a, client.api(), cfg, target, ctx);
         case Delete d -> DeleteTool.prepare(d, client.api(), cfg, target, ctx);
+        case Exec x -> ExecTool.prepare(x, client.api(), cfg, target, ctx);
       };
     } finally {
       release(cfg, client, ctx);
@@ -249,6 +257,7 @@ public final class KubernetesConnector implements Connector {
         case Scale sc -> ScaleTool.execute(sc, client.api(), cfg, ctx);
         case Apply a -> ApplyTool.execute(a, client.api(), cfg, ctx);
         case Delete d -> DeleteTool.execute(d, client.api(), cfg, ctx);
+        case Exec x -> ExecTool.execute(x, client.api(), cfg, ctx);
       };
     } finally {
       release(cfg, client, ctx);

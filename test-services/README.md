@@ -1,6 +1,6 @@
 # Connector test services
 
-Docker Compose supplies disposable servers for connector integration tests: PostgreSQL, MySQL, MariaDB, Oracle Database, SQL Server, CockroachDB, Trino, the Azure Cosmos DB emulator, Google's Cloud Spanner emulator, Apache Cassandra, MongoDB, Neo4j, Redis, Loki, OpenSearch, Elasticsearch, moto, Prometheus, InfluxDB, Qdrant, Milvus, Weaviate, Chroma, Pinecone's local emulator, Meilisearch, Typesense, Vault, OpenSSH, and k3s. This avoids relying on Linux x86-64 fixture binaries when testing on macOS or another Docker-capable machine.
+Docker Compose supplies disposable servers for connector integration tests: PostgreSQL, MySQL, MariaDB, Oracle Database, SQL Server, CockroachDB, Trino, the Azure Cosmos DB emulator, Google's Cloud Spanner emulator, Apache Cassandra, MongoDB, Neo4j, Redis, Loki, OpenSearch, Elasticsearch, moto, Prometheus, Alertmanager, InfluxDB, Qdrant, Milvus, Weaviate, Chroma, Pinecone's local emulator, Meilisearch, Typesense, Vault, OpenSSH, and k3s. This avoids relying on Linux x86-64 fixture binaries when testing on macOS or another Docker-capable machine.
 
 Services bind to `127.0.0.1`. Credentials are public test fixtures, and service data is disposable. Tests reset databases, users, and server settings; never point this suite at real data.
 
@@ -14,7 +14,7 @@ scripts/test-services.sh run mvn -B -ntp verify -Pservices
 scripts/test-services.sh down
 ```
 
-The default starts everything except Kubernetes, SQL Server, CockroachDB, Trino, the Cosmos DB and Spanner emulators, Cassandra, Neo4j, Prometheus, InfluxDB and the search profile and waits for health checks. Profiles are `sql`, `oracle`, `sqlserver`, `cockroach`, `trino`, `cosmosdb`, `spanner`, `cassandra`, `mongo`, `neo4j`, `redis`, `logs`, `aws`, `dynamodb`, `s3`, `prometheus`, `influxdb`, `search`, `vault`, `ssh`, `k8s`, and `all`:
+The default starts everything except Kubernetes, SQL Server, CockroachDB, Trino, the Cosmos DB and Spanner emulators, Cassandra, Neo4j, Prometheus and Alertmanager, InfluxDB and the search profile and waits for health checks. Profiles are `sql`, `oracle`, `sqlserver`, `cockroach`, `trino`, `cosmosdb`, `spanner`, `cassandra`, `mongo`, `neo4j`, `redis`, `logs`, `aws`, `dynamodb`, `s3`, `prometheus`, `influxdb`, `search`, `vault`, `ssh`, `k8s`, and `all`:
 
 ```bash
 scripts/test-services.sh up sql redis
@@ -62,6 +62,7 @@ The committed [.env](.env) contains image pins, ports, and disposable passwords.
 | `elasticsearch` | Elasticsearch 9.5.5 with security disabled | 55201 | logs |
 | `moto` | moto 5.2.4 AWS emulator (STS, CloudWatch, DynamoDB, S3) | 55500 | logs, aws, dynamodb, s3 |
 | `prometheus` | Prometheus v3.15.1 scraping itself, with a down target, a dropped target and rules | 55909 | prometheus |
+| `alertmanager` | Alertmanager v0.35.0 (pinned by digest), receivers with fixture webhooks and secrets, an inhibition rule | 55093 | prometheus |
 | `influxdb3` | InfluxDB 3 Core 3.12.1 in memory, admin token from `.env` | 55086 | influxdb |
 | `influxdb2` | InfluxDB 2.9.1 set up with organization `acme` and an operator token | 55087 | influxdb |
 | `qdrant` | Qdrant 1.20.0 with an API key and a read-only key | 55633 | search |
@@ -85,7 +86,7 @@ The ignored `run/` directory holds generated certificates, SSH keys/logs, and ku
 
 ## Fixture isolation and platform differences
 
-SQL fixtures recreate their test database and roles. Oracle recreates only its named test tables in the dedicated test user's schema; it never resets other schemas. Oracle data lives in the container's writable layer, survives a restart, and is removed by `down`. MongoDB removes non-system databases/users and resets fail points. Neo4j deletes every node of `neo4j` and recreates its test index and constraint. Redis reloads ACLs, clears statistics/logs and data, and restores changed passwords. Loki uses per-run tenants; Prometheus is only read; OpenSearch recreates test indexes; Elasticsearch creates and deletes uniquely named test indexes; moto resets its emulator state. Vault recreates engines and roles, revoking database leases. SSH tests reset logs and inspect child processes. Kubernetes tests recreate a dedicated namespace and workload.
+SQL fixtures recreate their test database and roles. Oracle recreates only its named test tables in the dedicated test user's schema; it never resets other schemas. Oracle data lives in the container's writable layer, survives a restart, and is removed by `down`. MongoDB removes non-system databases/users and resets fail points. Neo4j deletes every node of `neo4j` and recreates its test index and constraint. Redis reloads ACLs, clears statistics/logs and data, and restores changed passwords. Loki uses per-run tenants; Prometheus is only read; Alertmanager's IT labels its alerts and silences with its run, then resolves and expires them; OpenSearch recreates test indexes; Elasticsearch creates and deletes uniquely named test indexes; moto resets its emulator state. Vault recreates engines and roles, revoking database leases. SSH tests reset logs and inspect child processes. Kubernetes tests recreate a dedicated namespace and workload.
 
 The Compose MongoDB 8.x fixture uses 8.2.4 because the original investigation found a Linux-kernel compatibility problem in 8.0.x; see [SERVER-121912](https://jira.mongodb.org/browse/SERVER-121912). Redis glob matching differs for high bytes between signed-`char` and unsigned-`char` platforms; tests probe the server's behavior rather than assuming the client architecture.
 
@@ -131,12 +132,18 @@ configuration in `prometheus/` scrapes the server itself every 5 seconds, keeps 
 relabeling drops, and evaluates a recording rule and an alert that always fires. It needs no credentials, and no admin,
 lifecycle or remote write endpoint is enabled.
 
+The same profile starts Alertmanager v0.35.0, pinned by digest, without clustering and with its data in a tmpfs. Its
+configuration in `alertmanager/` routes alerts to two receivers whose webhooks go to a port nothing listens on, holds
+an SMTP password and a bearer token that open nothing, and inhibits alerts of a run by another of the same run.
+`AlertmanagerIT` posts its own alerts, labelled with its run, and checks that none of these receiver settings reaches an
+answer of the connector.
+
 ```bash
 scripts/test-services.sh up prometheus
-scripts/test-services.sh run mvn -B -ntp -pl connectors/prometheus -am verify -Pservices,prometheus-it -Dit.test=PrometheusIT -Dfailsafe.failIfNoSpecifiedTests=false
+scripts/test-services.sh run mvn -B -ntp -pl connectors/prometheus -am verify -Pservices,prometheus-it -Dit.test=PrometheusIT,AlertmanagerIT -Dfailsafe.failIfNoSpecifiedTests=false
 ```
 
-The ordinary `services` Maven profile does not enable Prometheus tests. See [Prometheus](../docs/prometheus.md).
+The ordinary `services` Maven profile does not enable Prometheus or Alertmanager tests. See [Prometheus](../docs/prometheus.md) and [Alertmanager](../docs/alertmanager.md).
 
 ## InfluxDB
 

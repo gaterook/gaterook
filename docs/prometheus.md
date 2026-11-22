@@ -31,6 +31,8 @@ While you fill in the form, GateRook offers `http://localhost:9090` when a serve
 
 Every tool reads, on every environment, prod included. GateRook builds no URL of an admin, write or lifecycle endpoint (`/api/v1/admin/…`, remote write, `/-/reload`, `/-/quit`), and PromQL can't change data.
 
+`prometheus_alerts` lists the alerts Prometheus evaluates. What becomes of them, their notifications and silences, is Alertmanager's: the [Alertmanager](alertmanager.md) connector reads it with the same kind of settings and silences alerts after a person approves.
+
 Times are ISO 8601 with an offset or relative to now (`-1h`, `now-30m`, `now`); bare numbers are refused, as seconds and milliseconds would both be plausible. Series lookups, label names and label values cover the last hour unless `start` says otherwise. A range query without a step gets a round one for about 120 points per series (an hour at `30s`). One whose `(end - start) / step + 1` exceeds **Points per series** under **Advanced** (11,000, Prometheus' own limit) is refused before anything is sent, with the smallest step that fits. Each evaluation carries what is left of the call as Prometheus' `timeout`, so the server stops when the call does; its own `--query.timeout` and `--query.max-samples` still apply.
 
 ## Answers

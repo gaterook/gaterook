@@ -15,7 +15,8 @@ import java.util.regex.Pattern;
  *       Sign-In, Cognito Identity and EKS Auth; unauthenticated end-user flows; names that say so, such as
  *       {@code GetAuthorizationToken} or {@code CreatePresignedDomainUrl}; the explicit table), the data plane of
  *       stores that have their own tools or hold customer content ({@link #DATA_PLANE}, {@code @aws.api#dataPlane}),
- *       and what the request layer can't send (streaming bodies, endpoint discovery, required checksums);</li>
+ *       Lambda's invocations among them ({@code aws_lambda_invoke} makes those, one approved call at a time), and
+ *       what the request layer can't send (streaming bodies, endpoint discovery, required checksums);</li>
  *   <li>a read: {@code @smithy.api#readonly}, else a read verb ({@code Describe}, {@code List}, {@code Get},
  *       {@code BatchGet}, {@code Search}, {@code Lookup}), else one of the reads {@link #READS} names;</li>
  *   <li>a change: everything else, which a person approves exactly as it will be sent.</li>
@@ -132,6 +133,15 @@ final class ApiRules {
       Map.entry("kendra", ops(null, "Query", "Retrieve")),
       Map.entry("qbusiness", ops(null, "Chat", "ChatSync", "SearchRelevantContent")));
 
+  /** Hints of refused data-plane operations that need a sentence rather than "Use … instead.". */
+  static final Map<String, Map<String, String>> DATA_PLANE_HINTS = Map.of(
+      "lambda", Map.of(
+          "Invoke", "Use aws_lambda_invoke instead: a person approves the exact invocation, and the version it shows "
+              + "runs.",
+          "InvokeAsync", "InvokeAsync is deprecated: use aws_lambda_invoke with invocationType Event instead.",
+          "InvokeWithResponseStream", "Streaming invokes aren't supported: aws_lambda_invoke runs a function and "
+              + "returns its whole answer."));
+
   /** Reads the model doesn't mark and whose verb isn't a read verb: simulations, tests, validations, estimates. */
   static final Map<String, Set<String>> READS = Map.of(
       "iam", Set.of("SimulatePrincipalPolicy", "SimulateCustomPolicy"),
@@ -196,8 +206,9 @@ final class ApiRules {
     }
     String instead = DATA_PLANE_OPERATIONS.getOrDefault(service, Map.of()).get(name);
     if (instead != null) {
+      String hint = DATA_PLANE_HINTS.getOrDefault(service, Map.of()).get(name);
       return new Denial("data_plane", what + " is a data-plane call, which the AWS API tools don't make.",
-          instead.isEmpty() ? null : "Use " + instead + " instead.");
+          hint != null ? hint : instead.isEmpty() ? null : "Use " + instead + " instead.");
     }
     if (op.dataPlane()) {
       return new Denial("data_plane", what + " is a data-plane call (the model marks it so), which the AWS API tools "

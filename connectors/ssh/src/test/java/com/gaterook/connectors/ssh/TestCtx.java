@@ -23,17 +23,24 @@ final class TestCtx implements ExecContext {
   private final boolean approved;
   private final String approvalId;
   private final JsonNode payload;
+  private final JsonNode state;
   private final List<Runnable> onCancel = new CopyOnWriteArrayList<>();
   private volatile boolean cancelled;
 
   private TestCtx(String callId, Limits limits, Duration timeout, boolean approved, String approvalId,
       JsonNode payload) {
+    this(callId, limits, timeout, approved, approvalId, payload, null);
+  }
+
+  private TestCtx(String callId, Limits limits, Duration timeout, boolean approved, String approvalId,
+      JsonNode payload, JsonNode state) {
     this.callId = callId;
     this.limits = limits;
     this.deadline = Instant.now().plus(timeout);
     this.approved = approved;
     this.approvalId = approvalId;
     this.payload = payload;
+    this.state = state;
   }
 
   /** Dev limits; the tool timeout is the call's deadline. */
@@ -56,6 +63,11 @@ final class TestCtx implements ExecContext {
 
   static TestCtx approved(Limits limits, String approvalId, JsonNode payload) {
     return new TestCtx("tc_test", limits, limits.toolTimeout(), true, approvalId, payload);
+  }
+
+  /** After approval, with what {@code prepare} kept in the request ({@code PreparedAction.preparedState}). */
+  static TestCtx approved(Limits limits, String approvalId, JsonNode payload, JsonNode state) {
+    return new TestCtx("tc_test", limits, limits.toolTimeout(), true, approvalId, payload, state);
   }
 
   /** The deadline the core gives a call of a command tool ({@code ConnectorInvoker}): what the command timeout needs. */
@@ -126,7 +138,7 @@ final class TestCtx implements ExecContext {
 
   @Override
   public Optional<JsonNode> preparedState() {
-    return Optional.empty();
+    return Optional.ofNullable(state);
   }
 
   @Override

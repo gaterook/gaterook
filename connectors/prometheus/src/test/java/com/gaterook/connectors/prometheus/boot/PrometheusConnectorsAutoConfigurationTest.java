@@ -24,7 +24,7 @@ class PrometheusConnectorsAutoConfigurationTest {
     new ApplicationContextRunner()
         .withConfiguration(AutoConfigurations.of(PrometheusConnectorsAutoConfiguration.class))
         .run(ctx -> assertThat(ctx.getBeansOfType(Connector.class).values())
-            .extracting(c -> c.manifest().id()).containsExactly("prometheus"));
+            .extracting(c -> c.manifest().id()).containsExactlyInAnyOrder("prometheus", "alertmanager"));
   }
 
   @Test
@@ -35,5 +35,9 @@ class PrometheusConnectorsAutoConfigurationTest {
         .accepts(hints);
     assertThat(RuntimeHintsPredicates.resource().forResource(
         "connectors/prometheus/prometheus_query_range.input.schema.json")).accepts(hints);
+    assertThat(RuntimeHintsPredicates.resource().forResource("connectors/alertmanager/policy.schema.json"))
+        .accepts(hints);
+    assertThat(RuntimeHintsPredicates.resource().forResource(
+        "connectors/alertmanager/alertmanager_create_silence.input.schema.json")).accepts(hints);
   }
 }

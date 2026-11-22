@@ -2,6 +2,8 @@ package com.gaterook.connectors.firebase;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.gaterook.connector.api.ConnectorException;
+import com.gaterook.connector.api.Env;
 import com.gaterook.connectors.support.SchemaResources;
 import com.networknt.schema.Schema;
 import com.networknt.schema.SchemaLocation;
@@ -157,6 +159,53 @@ class ConfigSchemaTest {
     assertThat(config.validate(named)).isEmpty();
     named.put("database", "Audit");
     assertThat(config.validate(named)).isNotEmpty();
+  }
+
+  @Test
+  void theEmulatorIsOnlyForDevAndOnlyThePersonSetsIt() {
+    Map<String, JsonNode> emulators = Map.of(
+        "Firestore emulator", FIRESTORE.load("config").at("/properties/advanced/properties/emulator"),
+        "Realtime Database emulator", RTDB.load("config").at("/properties/advanced/properties/emulator"));
+    emulators.forEach((title, emulator) -> {
+      assertThat(emulator.path("title").asString()).isEqualTo(title);
+      assertThat(emulator.path("x-person-only").asBoolean()).as(title).isTrue();
+      assertThat(emulator.path("x-forbidden-env").toString()).as(title).isEqualTo("[\"stage\",\"prod\"]");
+      assertThat(emulator.has("default")).as(title + ": no value is allowed on stage or prod").isFalse();
+      assertThat(emulator.path("description").asString()).as(title).startsWith("Dev connections only: the " + title)
+          .contains("instead of Google", "admin token", "Only you set it: an AI import can't.");
+    });
+    assertThat(FIRESTORE.load("config").at("/properties/advanced/x-collapsed").asBoolean()).isTrue();
+    assertThat(RTDB.load("config").at("/properties/advanced/x-collapsed").asBoolean()).isTrue();
+  }
+
+  @Test
+  void theEmulatorPatternAcceptsWhatTheConnectionAccepts() {
+    Schema firestore = REGISTRY.getSchema(FIRESTORE.load("config"));
+    Schema rtdb = REGISTRY.getSchema(RTDB.load("config"));
+    for (String emulator : List.of("http://localhost:8080", "http://localhost:8080/", "https://localhost:9000",
+        "http://127.0.0.1:1", "http://127.0.0.1:65535", "http://[::1]:8080", "http://localhost", "http://localhost:0",
+        "http://localhost:65536", "http://localhost:99999", "http://127.0.0.2:8080", "http://10.0.0.5:8080",
+        "http://localhost.:8080", "http://firebase-emulator:8080", "http://localhost:8080/x", "http://localhost:8080?x",
+        "http://localhost:8080?ns=acme", "http://user@localhost:8080", "ftp://localhost:8080", "localhost:8080",
+        "https://firestore.googleapis.com", "https://acme-default-rtdb.firebaseio.com")) {
+      ObjectNode advanced = TestCtx.JSON.createObjectNode();
+      advanced.putObject("advanced").put("emulator", emulator);
+      ObjectNode fs = (ObjectNode) firestore("demo-acme", "orders");
+      fs.setAll(advanced);
+      ObjectNode db = (ObjectNode) TestCtx.JSON.readTree("{\"databaseUrl\": \"https://demo-acme-default-rtdb"
+          + ".firebaseio.com\", \"credentials\": {\"source\": \"adc\"}}");
+      db.setAll(advanced);
+      for (Emulator.Kind kind : Emulator.Kind.values()) {
+        boolean schema = (kind == Emulator.Kind.FIRESTORE ? firestore.validate(fs) : rtdb.validate(db)).isEmpty();
+        boolean code;
+        try {
+          code = Emulator.parse(emulator, Env.DEV, kind) != null;
+        } catch (ConnectorException e) {
+          code = false;
+        }
+        assertThat(schema).as(kind + " " + emulator).isEqualTo(code);
+      }
+    }
   }
 
   @Test

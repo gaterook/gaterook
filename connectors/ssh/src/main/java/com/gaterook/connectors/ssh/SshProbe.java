@@ -7,6 +7,7 @@ import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.HealthResult;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.TestResult;
+import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -29,7 +30,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Test connection (report 06 §5): TCP, key exchange and the host key, the banner, the sign-in, one read-only probe.
+ * Test connection (report 06 §5): TCP, key exchange and the host key, the banner, the sign-in, one read-only probe,
+ * and on a host with a {@code docker} command (or with a Docker API address) Docker's version for the Docker tools.
  * Nothing is saved. A host key nobody trusted yet stops the test before any credential is resolved: the person
  * compares the fingerprint, "Trust" pins the key (a Setup change) and the test runs again. A pinned key that changed
  * fails with no way to trust it from here.
@@ -97,7 +99,9 @@ final class SshProbe {
       long tp = System.nanoTime();
       Map<String, List<String>> facts = probe(session, s, cfg, deadline, ctx);
       checks.add(check("probe", tp, true, null));
-      return result(cfg, s, banner, latencyMs, login, facts, checks, hostCheck);
+      TestResult.Hint docker = docker(session, s, cfg, facts, deadline, checks);
+      TestResult r = result(cfg, s, banner, latencyMs, login, facts, checks, hostCheck);
+      return docker == null ? r : r.withHint(docker);
     } catch (ConnectorException e) {
       HostKeys.Check failed = jumpCheck != null && jumpCheck.verdict() != HostKeys.Verdict.PINNED
           && jumpCheck.verdict() != HostKeys.Verdict.KNOWN_HOSTS ? jumpCheck : hostCheck;
@@ -198,6 +202,37 @@ final class SshProbe {
     }
     facts.put(LOGIN_SHELL, List.of(shell));
     return facts;
+  }
+
+  /**
+   * Whether the Docker tools can reach Docker: asked only on a host with a docker command, or through a Docker API
+   * address, with {@code GET /version}. A check when Docker answers, else a hint that says why not; nothing on a host
+   * without Docker.
+   */
+  private static TestResult.Hint docker(ClientSession session, SshSettings s, ConnectionConfig cfg,
+      Map<String, List<String>> facts, long deadline, List<TestResult.Check> checks) {
+    SshTunnelSettings.Docker d;
+    try {
+      d = DockerTools.access(cfg);
+    } catch (ConnectorException e) {
+      return new TestResult.Hint(TestResult.Severity.ERROR, "ssh.docker-config", "/docker/access", e.getMessage());
+    }
+    boolean api = d.access() == SshTunnelSettings.Docker.Access.API;
+    if (!api && !facts.getOrDefault("has", List.of()).contains("docker")) {
+      return null;
+    }
+    long t0 = System.nanoTime();
+    Duration budget = Duration.ofMillis(Math.min(3_000, Math.max(500, left(deadline).toMillis() - 500)));
+    try {
+      DockerApi.Engine engine = new DockerApi(session, d, s.target().address(), s.target().username(),
+          BuiltIn.VERSION, DockerApi.Use.TOOLS).engine(budget);
+      checks.add(check("docker", t0, true, "Docker " + (engine.version().isEmpty() ? "" : engine.version() + " ")
+          + "· " + (api ? "Docker API at " + d.apiAddress() : d.access().title)));
+      return null;
+    } catch (SshTunnels.TunnelException e) {
+      return new TestResult.Hint(api ? TestResult.Severity.WARNING : TestResult.Severity.INFO, "ssh.docker",
+          "/docker/access", "The Docker tools can't reach Docker: " + e.getMessage());
+    }
   }
 
   private TestResult result(ConnectionConfig cfg, SshSettings s, String banner, long latencyMs,

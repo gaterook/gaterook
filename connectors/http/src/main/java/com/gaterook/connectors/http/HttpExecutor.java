@@ -77,6 +77,16 @@ final class HttpExecutor {
    */
   static ResponseReader.Answer send(PlannedRequest first, HttpSettings s, SecretResolver secrets, ExecContext ctx,
       boolean follow) throws ConnectorException {
+    return send(first, s, secrets, ctx, follow, first.readMethod());
+  }
+
+  /**
+   * {@link #send(PlannedRequest, HttpSettings, SecretResolver, ExecContext, boolean)} of a request that is a read
+   * whatever its method, such as a GraphQL query sent as a POST ({@code read}): an answer lost after it was sent is a
+   * timeout or an unreachable server, not an unknown outcome.
+   */
+  static ResponseReader.Answer send(PlannedRequest first, HttpSettings s, SecretResolver secrets, ExecContext ctx,
+      boolean follow, boolean read) throws ConnectorException {
     GuardedEgress guard = guard(ctx, s);
     long maxBytes = Math.max(1, ctx.limits().maxResponseBytes());
     PlannedRequest r = first;
@@ -86,7 +96,7 @@ final class HttpExecutor {
       try {
         e = exchange(guard, r, s, secrets, ctx, true, maxBytes, null);
       } catch (IOException ex) {
-        throw translate(ex, r, ctx);
+        throw translate(ex, r, ctx, read);
       }
       ResponseReader.Answer a = e.answer();
       long elapsed = (System.nanoTime() - started) / 1_000_000;
@@ -360,6 +370,11 @@ final class HttpExecutor {
    * never sent again.
    */
   static ConnectorException translate(IOException e, PlannedRequest r, ExecContext ctx) {
+    return translate(e, r, ctx, r.readMethod());
+  }
+
+  /** {@link #translate(IOException, PlannedRequest, ExecContext)}; {@code read}: the request changes nothing. */
+  static ConnectorException translate(IOException e, PlannedRequest r, ExecContext ctx, boolean read) {
     boolean sent = e instanceof SentException se && se.sent;
     boolean canceled = e instanceof SentException se2 && se2.canceled;
     IOException cause = e instanceof SentException && e.getCause() instanceof IOException io ? io : e;
@@ -370,7 +385,7 @@ final class HttpExecutor {
     }
     boolean timedOut = canceled || ctx.cancelled() || cause instanceof SocketTimeoutException
         || (cause instanceof InterruptedIOException && "timeout".equals(cause.getMessage()));
-    if (sent && !r.readMethod()) {
+    if (sent && !read) {
       // The server may have acted on it: never sent again (no retries in the guard), the agent checks first.
       return ConnectorException.outcomeUnknown("Outcome unknown: " + (timedOut ? target + " didn't answer in time"
           : "the connection to " + target + " dropped") + " after the " + r.method() + " was sent. Check before "

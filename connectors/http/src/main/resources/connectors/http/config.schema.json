@@ -44,6 +44,17 @@
       "description": "GET requests here change state: http_get refuses them, every other tool asks a person first. Globs like allowedPaths.",
       "x-agent-visible": true
     },
+    "graphqlPaths": {
+      "type": "array",
+      "title": "GraphQL paths",
+      "items": {
+        "type": "string",
+        "maxLength": 256
+      },
+      "x-person-only": true,
+      "description": "GraphQL endpoints such as /graphql: a query that http_graphql POSTs here runs as a read without approval, a mutation asks a person first. Globs like allowedPaths, and within them. Only you set it: an AI import can't.",
+      "x-agent-visible": true
+    },
     "auth": {
       "type": "object",
       "title": "Credentials",

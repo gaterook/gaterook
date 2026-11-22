@@ -98,17 +98,66 @@ class SshConnectorTest {
   void publishesTheToolsOfTheKit() {
     List<ToolDefinition> tools = connector.manifest().tools();
 
-    assertThat(tools).extracting(ToolDefinition::name).containsExactly("ssh_run", "ssh_exec");
-    assertTool(tools.get(0), "ssh_run", Nature.MIXED, Mode.READ_ONLY, Mode.READ_ONLY);
-    assertTool(tools.get(1), "ssh_exec", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL);
+    assertThat(tools).extracting(ToolDefinition::name).containsExactly("ssh_run", "ssh_exec", "ssh_docker_ps",
+        "ssh_docker_logs", "ssh_docker_inspect", "ssh_docker_action", "ssh_list_dir", "ssh_read_file",
+        "ssh_write_file");
+    assertTool(tools.get(0), "ssh_run", Nature.MIXED, Mode.READ_ONLY, Mode.READ_ONLY, false);
+    assertTool(tools.get(1), "ssh_exec", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(2), "ssh_docker_ps", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
+    assertTool(tools.get(3), "ssh_docker_logs", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
+    assertTool(tools.get(4), "ssh_docker_inspect", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
+    assertTool(tools.get(5), "ssh_docker_action", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(6), "ssh_list_dir", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
+    // A read, but one that waits for a person until they make it Read only: a file can hold credentials.
+    assertTool(tools.get(7), "ssh_read_file", Nature.READ, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(8), "ssh_write_file", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertThat(tools.get(7).readOnlyModeAllowed()).as("the person may switch ssh_read_file to Read only").isTrue();
+    assertThat(tools.get(5).annotations().destructiveHint()).isTrue();
+    assertThat(tools.get(8).annotations().destructiveHint()).isTrue();
   }
 
-  private static void assertTool(ToolDefinition t, String name, Nature nature, Mode dev, Mode prod) {
+  /** The rules of every tool: a name, a title, a schema of the core's form, notes where a person decides. */
+  @Test
+  void everyToolKeepsTheRulesOfTheConnectorApi() {
+    for (ToolDefinition t : connector.manifest().tools()) {
+      String name = t.name();
+      assertThat(name).matches("^ssh_[a-z0-9_]{1,59}$");
+      assertThat(t.title()).as(name).isNotBlank().isNotEqualTo(name);
+      assertThat(t.description()).as(name).isNotBlank();
+      assertThat(t.annotations()).as(name).isNotNull();
+      assertThat(t.annotations().openWorldHint()).as(name).isFalse();
+      JsonNode in = t.inputSchema();
+      assertThat(in.path("type").asString()).as(name).isEqualTo("object");
+      assertThat(in.path("additionalProperties").asBoolean(true)).as(name).isFalse();
+      assertThat(in.at("/properties/connection").toString()).as(name).isEqualTo("{\"type\":\"string\"}");
+      assertThat(in.has("oneOf") || in.has("anyOf")).as(name + ": no top-level oneOf or anyOf").isFalse();
+      assertThat(t.defaultMode()).as(name).isNotIn(Mode.OFF, Mode.BYPASS);
+      assertThat(t.prodDefaultMode()).as(name).isNotIn(Mode.OFF, Mode.BYPASS);
+      boolean waits = t.defaultMode() == Mode.APPROVAL || t.nature() != Nature.READ;
+      if (waits) {
+        assertThat(in.at("/properties/note/type").asString()).as(name + " note").isEqualTo("string");
+        assertThat(in.at("/properties/note/maxLength").asInt()).as(name + " note").isEqualTo(500);
+        assertThat(in.at("/properties/note/description").asString()).as(name + " note")
+            .endsWith("Shown to the approver as unverified.");
+      }
+      if (t.nature() != Nature.READ) {
+        assertThat(t.outputSchema()).as(name + ": a change publishes no output schema").isNull();
+      }
+    }
+    JsonNode notes = connector.manifest().tools().get(7).inputSchema().at("/properties/note");
+    assertThat(notes.path("description").asString()).isEqualTo("Why you need to read it. Shown to the approver as "
+        + "unverified.");
+    assertThat(connector.manifest().tools().get(5).inputSchema().at("/properties/note/description").asString())
+        .isEqualTo("Why you need this change. Shown to the approver as unverified.");
+  }
+
+  private static void assertTool(ToolDefinition t, String name, Nature nature, Mode dev, Mode prod,
+      boolean outputSchema) {
     assertThat(t.name()).isEqualTo(name);
     assertThat(t.nature()).as(name).isEqualTo(nature);
     assertThat(t.defaultMode()).as(name + " dev/stage mode").isEqualTo(dev);
     assertThat(t.prodDefaultMode()).as(name + " prod mode").isEqualTo(prod);
-    assertThat(t.outputSchema()).as(name + " outputSchema").isNull();
+    assertThat(t.outputSchema() != null).as(name + " outputSchema").isEqualTo(outputSchema);
     assertThat(t.inputSchema().at("/properties/connection/type").asString()).as(name).isEqualTo("string");
     assertThat(t.inputSchema().at("/required").toString()).as(name).contains("\"connection\"");
     assertThat(t.annotations().readOnlyHint()).as(name + " readOnlyHint").isEqualTo(nature == Nature.READ);
@@ -356,6 +405,63 @@ class SshConnectorTest {
     assertThatThrownBy(() -> connector.execute(exec("uptime"), dev, new TestSecrets(),
         TestCtx.approved(TestCtx.devLimits(), "ap_1", approved.payload())))
         .hasMessage("The approved request doesn't match this call. Not executed.");
+  }
+
+  @Test
+  void anEndpointPublishesEveryToolWithItsStrictestLimits() {
+    Limits strict = new Limits(100, 200, 512 * 1024, 64 * 1024, 256 * 1024, 64 * 1024, 8192, Duration.ofSeconds(5),
+        Duration.ofSeconds(30), Duration.ofSeconds(5), null);
+    EndpointView view = new EndpointView("prod-tools", Env.PROD, List.of(dev), Map.of("c1", strict), List.of());
+
+    List<ToolDefinition> tools = connector.tools(view);
+
+    assertThat(tools).extracting(ToolDefinition::name).containsExactlyElementsOf(connector.manifest().tools().stream()
+        .map(ToolDefinition::name).toList());
+    assertThat(tools.get(3).description()).endsWith("Here tail is at most 200 lines.");
+    assertThat(tools.get(8).description()).endsWith("Here content may have at most 65,536 bytes.");
+    assertThat(tools.get(3).outputSchema()).isNotNull();
+  }
+
+  @Test
+  void aContainerActionGetsACommandsDeadlineAndTheReadsDont() {
+    assertThat(connector.runsCommand(DockerTools.ACTION)).isTrue();
+    assertThat(connector.runsCommand(DockerTools.LOGS)).isFalse();
+    assertThat(connector.runsCommand(FileTools.WRITE)).isFalse();
+  }
+
+  @Test
+  void theChangesOfDockerAndFilesRunOnlyAfterApprovalAndConnectToNothingBefore() {
+    ToolCall action = new ToolCall("tc_3", DockerTools.ACTION, "dev-vm", JsonNodeFactory.instance.objectNode()
+        .put("container", "web").put("action", "restart").put("note", "n"), null);
+    ToolCall write = new ToolCall("tc_4", FileTools.WRITE, "dev-vm", JsonNodeFactory.instance.objectNode()
+        .put("path", "/etc/app.conf").put("content", "x").put("mode", "replace").put("note", "n"), null);
+
+    assertThat(connector.classify(action, dev, policy(Env.DEV, null)).kind()).isEqualTo(Classification.Kind.MUTATION);
+    assertThat(connector.classify(write, dev, policy(Env.DEV, "{\"allowExec\":false}")).ruleId())
+        .isEqualTo("dev.ssh.exec-not-allowed");
+    for (ToolCall c : List.of(action, write)) {
+      assertThatThrownBy(() -> connector.execute(c, dev, new TestSecrets(), TestCtx.read()))
+          .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind())
+              .isEqualTo(ConnectorException.Kind.DENIED))
+          .hasMessage(c.tool() + " runs only after a person approves it.");
+    }
+  }
+
+  @Test
+  void theNewToolsPreviewWithoutIoAndAReadInApprovalNeedsNoPrepare() throws Exception {
+    ToolCall read = new ToolCall("tc_5", FileTools.READ, "dev-vm", JsonNodeFactory.instance.objectNode()
+        .put("path", "/etc/nginx/nginx.conf"), null);
+    ToolCall ps = new ToolCall("tc_6", DockerTools.PS, "dev-vm", JsonNodeFactory.instance.objectNode(), null);
+
+    ActionPreview p = connector.describeAction(read, dev);
+    ActionPreview d = connector.describeAction(ps, dev);
+    var prepared = connector.prepare(read, dev, new TestSecrets(), TestCtx.read());
+
+    assertThat(p.text()).isEqualTo(RemoteFiles.readCommand("/etc/nginx/nginx.conf", 0, FileTools.DEFAULT_READ));
+    assertThat(p.target()).isEqualTo("dev-vm · deploy@127.0.0.1:1");
+    assertThat(d.text()).isEqualTo("GET /containers/json");
+    assertThat(prepared.preview().text()).isEqualTo(p.text());
+    assertThat(prepared.preparedState()).isNull();
   }
 
   @Test

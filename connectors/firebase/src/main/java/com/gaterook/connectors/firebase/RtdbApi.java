@@ -2,6 +2,7 @@ package com.gaterook.connectors.firebase;
 
 import com.gaterook.connector.api.ConnectorException;
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import tools.jackson.databind.JsonNode;
@@ -13,7 +14,10 @@ import tools.jackson.databind.JsonNode;
  * headers. Its scopes are {@code firebase.database} and {@code userinfo.email} for a key or an impersonated service
  * account; a person's own sign-in keeps the scopes it was given. A development build's test endpoint
  * {@code gcp.firebase-rtdb} replaces the database's origin, with the test credentials that go with it; a token goes
- * only where {@code CloudCredentials.sendsGoogleTokensToRealtimeDatabase} allows.
+ * only where {@code CloudCredentials.sendsGoogleTokensToRealtimeDatabase} allows. A dev connection's Realtime Database
+ * emulator ({@link Emulator}) replaces the origin before both: {@code http://<emulator>/<path>.json?ns=<namespace>},
+ * the database's {@link RtdbSettings#namespace} first in the query, with the emulators' admin token and no Google
+ * token.
  */
 final class RtdbApi {
 
@@ -30,21 +34,59 @@ final class RtdbApi {
     this.http = http;
   }
 
-  /** The database's origin: the test endpoint of a development build, else the connection's database. */
+  /**
+   * The database's origin: the connection's emulator; else the test endpoint of a development build; else the
+   * connection's database.
+   */
   URI base(RtdbSettings s) {
+    if (s.emulator() != null) {
+      return s.emulator().base();
+    }
     URI test = http.cloud().endpoints().service("gcp.firebase-rtdb");
     return test != null ? test : s.database();
   }
 
-  /** {@code <origin>/<path>.json[?<query>]}. */
+  /** {@code <origin>/<path>.json[?<query>]}; with an emulator {@code ?ns=<namespace>[&<query>]}. */
   URI uri(RtdbSettings s, RtdbPath path, String query) {
-    String base = base(s).toString().replaceAll("/$", "");
-    return URI.create(base + path.url() + (query == null || query.isEmpty() ? "" : "?" + query));
+    return URI.create(url(base(s).toString(), s, path, query));
   }
 
-  /** {@code Authorization} alone, refused before any token exists for a host that isn't a database's. */
+  /**
+   * {@code <origin>/<path>.json[?<query>]}, the namespace first with an emulator, which serves every database on one
+   * port and tells them apart by it: the URL a request goes to and an approval shows alike.
+   */
+  static String url(String origin, RtdbSettings s, RtdbPath path, String query) {
+    List<String> parameters = new ArrayList<>();
+    if (s.emulator() != null) {
+      parameters.add("ns=" + Names.encode(s.namespace()));
+    }
+    if (query != null && !query.isEmpty()) {
+      parameters.add(query);
+    }
+    return origin.replaceAll("/$", "") + path.url() + (parameters.isEmpty() ? "" : "?" + String.join("&",
+        parameters));
+  }
+
+  /**
+   * {@code Authorization} alone, refused before any token exists for a host that isn't a database's; for an emulator
+   * its admin token alone, refused for any other URL ({@link Emulator#headers}).
+   */
   Map<String, List<String>> headers(GoogleHttp.Caller c, URI uri) throws ConnectorException {
+    if (c.emulator() != null) {
+      return c.emulator().headers(uri);
+    }
     return http.token(c, uri, http.cloud()::sendsGoogleTokensToRealtimeDatabase, false);
+  }
+
+  /** Who answers, at the start of a sentence: the database, or {@code The Realtime Database emulator at …}. */
+  static String what(GoogleHttp.Caller c) {
+    return c.emulator() == null ? WHAT : c.emulator().subject();
+  }
+
+  private GoogleHttp.Answer send(GoogleHttp.Caller c, String method, URI uri, byte[] body, boolean change)
+      throws ConnectorException {
+    Map<String, List<String>> headers = headers(c, uri);
+    return http.send(c.ctx(), method, uri, headers, body, what(c), change, c.emulator());
   }
 
   /**
@@ -53,19 +95,17 @@ final class RtdbApi {
    */
   JsonNode get(GoogleHttp.Caller c, URI uri, long maxOutput, int maxChars, boolean personal)
       throws ConnectorException, BoundedJson.TooLarge {
-    Map<String, List<String>> headers = headers(c, uri);
-    try (GoogleHttp.Answer a = http.send(c.ctx(), "GET", uri, headers, null, WHAT, false)) {
+    try (GoogleHttp.Answer a = send(c, "GET", uri, null, false)) {
       if (!a.ok()) {
         throw error(a.status, a.error(), c, false, personal);
       }
-      return BoundedJson.read(a.body, GoogleHttp.MAX_BODY, maxOutput, maxChars, WHAT);
+      return BoundedJson.read(a.body, GoogleHttp.MAX_BODY, maxOutput, maxChars, what(c));
     }
   }
 
   /** One approved write; a lost answer leaves its outcome unknown and is never retried. */
   void write(GoogleHttp.Caller c, String method, URI uri, byte[] body, boolean personal) throws ConnectorException {
-    Map<String, List<String>> headers = headers(c, uri);
-    try (GoogleHttp.Answer a = http.send(c.ctx(), method, uri, headers, body, WHAT, true)) {
+    try (GoogleHttp.Answer a = send(c, method, uri, body, true)) {
       if (!a.ok()) {
         throw error(a.status, a.error(), c, true, personal);
       }
@@ -79,8 +119,7 @@ final class RtdbApi {
    * leaves the outcome unknown.
    */
   String push(GoogleHttp.Caller c, URI uri, byte[] body, boolean personal) throws ConnectorException {
-    Map<String, List<String>> headers = headers(c, uri);
-    try (GoogleHttp.Answer a = http.send(c.ctx(), "POST", uri, headers, body, WHAT, true)) {
+    try (GoogleHttp.Answer a = send(c, "POST", uri, body, true)) {
       if (!a.ok()) {
         throw error(a.status, a.error(), c, true, personal);
       }
@@ -95,25 +134,37 @@ final class RtdbApi {
     }
   }
 
-  /** What a refusal of the database means, and what to do about it. */
+  /**
+   * What a refusal of the database means, and what to do about it. An emulator's refusal names the emulator and gives
+   * no advice of Google's (IAM roles, scopes, the console), which it has none of.
+   */
   static ConnectorException error(int status, JsonNode tree, GoogleHttp.Caller c, boolean change, boolean personal) {
     String said = tree == null ? "" : GoogleHttp.sentence(GoogleHttp.excerpt(tree.path("error").asString("")));
     if (said.isBlank()) {
       said = "no reason given";
     }
-    String identity = c.spec().identity();
+    String who = what(c);
+    Emulator emulator = c.emulator();
     if (change && status >= 500) {
-      return ConnectorException.outcomeUnknown(WHAT + " failed with " + status + " during the change, so whether it "
+      return ConnectorException.outcomeUnknown(who + " failed with " + status + " during the change, so whether it "
           + "ran is not known. Check the data before retrying.", null);
     }
+    if (emulator != null && (status == 401 || status == 403 || status == 404)) {
+      URI database = RtdbSettings.database(String.valueOf(c.cfg().string("/databaseUrl")));
+      return ConnectorException.resourceError(who + " refused the request (" + status + "): " + said + ". GateRook "
+          + "asks it for namespace " + (database == null ? "?" : RtdbSettings.namespace(database)) + ", the first "
+          + "label of Database URL, with the emulators' admin token, to which security rules don't apply: check that "
+          + "what listens on " + emulator.address() + " is the " + emulator.kind().title + ".", null);
+    }
+    String identity = c.spec().identity();
     return switch (status) {
       case 400 -> said.contains("Index not defined")
-          ? ConnectorException.badInput(WHAT + " has no index for this orderBy: " + said + ". Order by $key, or add "
+          ? ConnectorException.badInput(who + " has no index for this orderBy: " + said + ". Order by $key, or add "
               + "\".indexOn\" for that child to the database's rules.")
           : said.contains("exceeds the maximum size")
-              ? ConnectorException.resourceError(WHAT + " won't send that much at once: " + said + ". Use "
+              ? ConnectorException.resourceError(who + " won't send that much at once: " + said + ". Use "
                   + "shallow=true, or orderBy with limitToFirst, or a path further down.", null)
-              : ConnectorException.badInput(WHAT + " refused the request: " + said + ".");
+              : ConnectorException.badInput(who + " refused the request: " + said + ".");
       case 401 -> ConnectorException.unavailable(WHAT + " refused the token of " + c.cfg().name() + ": " + said + ". "
           + (personal ? "Your own Google sign-in keeps the scopes it was given: impersonate a service account, or "
               + "sign in with the scopes " + FIREBASE_DATABASE + " and " + USERINFO_EMAIL + " added (gcloud auth "
@@ -125,14 +176,14 @@ final class RtdbApi {
           + "roles/firebasedatabase.viewer to read, roles/firebasedatabase.admin to change data.", null);
       case 404 -> ConnectorException.resourceError("There is no database at " + c.cfg().string("/databaseUrl")
           + ": " + said + ". Check the database URL in the Firebase console.", null);
-      case 412 -> ConnectorException.resourceError(WHAT + " refused the change's condition, so nothing changed: "
+      case 412 -> ConnectorException.resourceError(who + " refused the change's condition, so nothing changed: "
           + said + ".", null);
-      case 423 -> ConnectorException.unavailable(WHAT + " is locked or disabled: " + said + ".", null);
-      case 429 -> ConnectorException.resourceError(WHAT + " has too many requests now: " + said + ". Try again in a "
+      case 423 -> ConnectorException.unavailable(who + " is locked or disabled: " + said + ".", null);
+      case 429 -> ConnectorException.resourceError(who + " has too many requests now: " + said + ". Try again in a "
           + "minute.", null);
       default -> status >= 500
-          ? ConnectorException.unavailable(WHAT + " failed (" + status + "): " + said + ".", null)
-          : ConnectorException.resourceError(WHAT + " answered " + status + ": " + said + ".", null);
+          ? ConnectorException.unavailable(who + " failed (" + status + "): " + said + ".", null)
+          : ConnectorException.resourceError(who + " answered " + status + ": " + said + ".", null);
     };
   }
 }

@@ -788,41 +788,11 @@ class KubernetesMockServerTest {
 
   /** A credential plugin that records each start in {@code counter} and answers with a token. */
   private Path credentialPlugin(Path counter) throws Exception {
-    boolean windows = System.getProperty("os.name").startsWith("Windows");
-    Path plugin = dir.resolve(windows ? "auth-plugin.cmd" : "auth-plugin");
-    if (windows) {
-      String java = Path.of(System.getProperty("java.home"), "bin", "java.exe").toString();
-      String classes = Path.of(FakeExecCredential.class.getProtectionDomain().getCodeSource().getLocation()
-          .toURI()).toString();
-      Files.writeString(plugin, "@echo off\r\n\"" + java.replace("%", "%%") + "\" -cp \""
-          + classes.replace("%", "%%") + "\" " + FakeExecCredential.class.getName() + " \""
-          + counter.toString().replace("%", "%%") + "\"\r\n");
-    } else {
-      Files.writeString(plugin, """
-        #!/bin/sh
-        echo run >> "%s"
-        n=$(wc -l < "%s" | tr -d ' ')
-        printf '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential",'
-        printf '"status":{"token":"cnry-exec-%%s"}}\\n' "$n"
-          """.formatted(counter, counter));
-      assertThat(plugin.toFile().setExecutable(true)).isTrue();
-    }
-    return plugin;
+    return K8sTestKit.credentialPlugin(dir, counter);
   }
 
   /** A kubeconfig of the fake API server whose user signs in with {@code plugin}. */
   private String execKubeconfig(Path plugin) {
-    return """
-        apiVersion: v1
-        kind: Config
-        current-context: dev
-        clusters: [{name: dev, cluster: {server: "%s", certificate-authority-data: %s}}]
-        contexts: [{name: dev, context: {cluster: dev, user: dev}}]
-        users:
-        - name: dev
-          user:
-            exec: {apiVersion: client.authentication.k8s.io/v1, command: %s}
-        """.formatted(api.url(), Base64.getEncoder().encodeToString(api.caPem.getBytes()),
-            K8sTestKit.NODES.textNode(plugin.toString()));
+    return K8sTestKit.execKubeconfig(api, plugin);
   }
 }

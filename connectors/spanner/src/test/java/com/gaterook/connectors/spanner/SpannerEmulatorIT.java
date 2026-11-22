@@ -241,6 +241,56 @@ class SpannerEmulatorIT {
     admin("DELETE", session, null, true);
   }
 
+  /**
+   * The emulator takes {@code queryMode} PLAN and PROFILE but, as its README says, returns no real query plan: PLAN
+   * analyzes the query and answers with its columns, PROFILE runs it and counts its rows. So this covers the request,
+   * the read-only transaction, both dialects' parameters and the statistics; the plan summary is covered by fakes.
+   */
+  @Test
+  void explainPlansAQueryWithoutRunningItAndProfilesItsRun() throws Exception {
+    ToolResult plan = OutputSchemas.json("spanner_explain", spanner.execute(call("spanner_explain", "{\"sql\": "
+        + "\"SELECT CustomerId, Name FROM Customers WHERE CustomerId > @c ORDER BY CustomerId\", \"parameters\": "
+        + "[{\"name\": \"c\", \"type\": \"INT64\", \"value\": 0}]}"), config(DB), secrets, TestCtx.of()));
+    JsonNode p = plan.structuredContent();
+    assertThat(p.path("mode").asString()).isEqualTo("plan");
+    assertThat(p.path("dialect").asString()).isEqualTo("GoogleSQL");
+    assertThat(p.path("columns").toString()).isEqualTo("[{\"name\":\"CustomerId\",\"type\":\"INT64\"},{\"name\":"
+        + "\"Name\",\"type\":\"STRING\"}]");
+    assertThat(p.has("rowsReturned")).isFalse();
+    // The emulator's stand-in for a plan.
+    assertThat(p.path("operators")).extracting(o -> o.path("operator").asString()).containsExactly("No query plan");
+    assertThat(plan.content().getFirst().text()).startsWith("Plan of the query (GoogleSQL): nothing ran");
+
+    ToolResult profile = OutputSchemas.json("spanner_explain", spanner.execute(call("spanner_explain", "{\"sql\": "
+        + "\"SELECT CustomerId, Name FROM Customers ORDER BY CustomerId\", \"mode\": \"profile\"}"), config(DB),
+        secrets, TestCtx.of()));
+    JsonNode q = profile.structuredContent();
+    assertThat(q.path("rowsReturned").asLong()).isEqualTo(2);
+    assertThat(q.path("stats").path("rows_returned").asString()).isEqualTo("2");
+    assertThat(q.path("readTimestamp").asString()).isNotBlank();
+    assertThat(q.toString()).doesNotContain("Ada", "Lin");
+    assertThat(profile.content().getFirst().text()).contains("returned 2 rows, not shown");
+
+    // The tool never sends a change; Spanner would refuse one in the same transaction, plan alone or not.
+    assertThatThrownBy(() -> spanner.execute(call("spanner_explain", sql("DELETE FROM Orders WHERE true")),
+        config(DB), secrets, TestCtx.of())).hasMessageContaining("only plans one statement the gateway reads as a "
+        + "query");
+    String db = "projects/" + PROJECT + "/instances/" + INSTANCE + "/databases/" + DB;
+    String session = admin("POST", db + "/sessions", "{}", false).path("name").asString();
+    JsonNode refused = admin("POST", session + ":executeSql", "{\"sql\":\"DELETE FROM Orders WHERE true\","
+        + "\"queryMode\":\"PLAN\",\"transaction\":{\"singleUse\":{\"readOnly\":{\"strong\":true}}}}", true);
+    assertThat(refused.toString()).containsIgnoringCase("DML statements may not be performed");
+    admin("DELETE", session, null, true);
+
+    ToolResult pg = OutputSchemas.json("spanner_explain", spanner.execute(call("spanner_explain", "{\"sql\": "
+        + "\"SELECT id, amount FROM orders WHERE amount > $1\", \"parameters\": [{\"name\": \"p1\", \"type\": "
+        + "\"NUMERIC\", \"value\": \"10\"}], \"mode\": \"profile\"}"), config(PG), secrets, TestCtx.of()));
+    assertThat(pg.structuredContent().path("dialect").asString()).isEqualTo("PostgreSQL");
+    assertThat(pg.structuredContent().path("columns").toString()).isEqualTo("[{\"name\":\"id\",\"type\":\"bigint\"},"
+        + "{\"name\":\"amount\",\"type\":\"numeric\"}]");
+    assertThat(pg.structuredContent().path("rowsReturned").asLong()).isEqualTo(1);
+  }
+
   @Test
   void anApprovedChangeCommitsOnceAndReturnsItsRows() throws Exception {
     String text = "UPDATE Orders SET Note = 'shipped' WHERE CustomerId = 2 AND OrderId = 5 THEN RETURN OrderId, Note";

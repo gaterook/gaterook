@@ -86,6 +86,18 @@ sealed interface Backend permits LokiBackend, GcpLoggingBackend, CloudWatchBacke
    */
   ObjectNode describe(String object) throws ConnectorException;
 
+  /**
+   * {@code logs_fields}: the names a query of this backend can use, within the connection's scope only (its tenant,
+   * log groups, projects and scope filter, workspaces, index patterns). Bounded by the call's limit and deadline.
+   */
+  Discovered fields(Discovery d) throws ConnectorException;
+
+  /**
+   * {@code logs_field_values}: the values of one name, most frequent first where the backend counts them, read only
+   * from the connection's sources and the call's range. Bounded by the call's limit and deadline.
+   */
+  Discovered values(Discovery d) throws ConnectorException;
+
   static Backend of(Settings s, Call call) {
     return switch (s) {
       case Settings.Loki l -> new LokiBackend(l, call);

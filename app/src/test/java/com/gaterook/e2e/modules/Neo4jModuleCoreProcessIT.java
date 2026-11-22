@@ -58,7 +58,7 @@ class Neo4jModuleCoreProcessIT {
     JsonNode card = module.api.card("neo4j");
     assertThat(card.path("name").asString()).isEqualTo("Neo4j");
     assertThat(card.path("kind").asString()).isEqualTo("built-in");
-    assertThat(card.path("tools").asInt()).isEqualTo(3);
+    assertThat(card.path("tools").asInt()).isEqualTo(4);
     assertThat(card.at("/module/installed").asBoolean()).isFalse();
     assertThat(card.at("/module/sizeBytes").asLong()).isEqualTo(module.jar.length);
 
@@ -85,7 +85,8 @@ class Neo4jModuleCoreProcessIT {
 
     module.api.endpoint("graph", "graph-dev");
     assertThat(module.api.modes("graph", "graph-dev")).containsEntry("neo4j_query", "READ_ONLY")
-        .containsEntry("neo4j_schema", "READ_ONLY").containsEntry("neo4j_execute", "APPROVAL").hasSize(3);
+        .containsEntry("neo4j_schema", "READ_ONLY").containsEntry("neo4j_explain", "READ_ONLY")
+        .containsEntry("neo4j_execute", "APPROVAL").hasSize(4);
 
     // A write sent as a read is refused by the connector's own classification.
     String create = "MERGE (n:" + LABEL + " {id: 'm1'}) SET n.owner = 'ann', n.balance = 120";

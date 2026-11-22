@@ -20,7 +20,9 @@ import tools.jackson.databind.node.JsonNodeFactory;
  * from a pasted service account key or gcloud, and a note while there is neither a Google sign-in nor a key. Signed in
  * as Test connection signs in, with the same {@code datastore} scope: the project's databases in Native mode for
  * Database (the only one filled in when the project has no {@code (default)}), and the database's top-level collections
- * for Collections. One page of each read-only list ({@code databases.list}, {@code listCollectionIds}).
+ * for Collections. One page of each read-only list ({@code databases.list}, {@code listCollectionIds}). With a
+ * Firestore emulator, which needs no sign-in, the project and then the emulator's top-level collections alone: the
+ * emulator makes a database when it is first used and lists none, and Google is asked nothing.
  */
 final class FirestoreSuggestions {
 
@@ -32,7 +34,10 @@ final class FirestoreSuggestions {
   static Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope,
       FirestoreApi api, CloudCredentials cloud, CloudLocal local) {
     Suggestions.Builder out = Suggestions.builder();
-    GoogleLocal.suggest(out, GoogleLocal.projects(cfg, secrets, local, out), "/project", "");
+    // An emulator needs no Google sign-in: the note that this computer has none would only mislead.
+    boolean emulated = Emulator.orNull(cfg, Emulator.Kind.FIRESTORE) != null;
+    GoogleLocal.suggest(out, GoogleLocal.projects(cfg, secrets, local, emulated ? Suggestions.builder() : out),
+        "/project", "");
     if (scope == Suggestions.Scope.SERVICE) {
       service(cfg, secrets, ctx, api, cloud, out);
     }
@@ -51,9 +56,11 @@ final class FirestoreSuggestions {
     // A suggestion's own credentials: nothing of the connection's cache, dropped when the answer is ready.
     ConnectionConfig own = new ConnectionConfig("suggest-" + UUID.randomUUID(), cfg.name(), cfg.type(), cfg.env(), 0,
         cfg.config(), cfg.secretFields(), cfg.metadata());
-    GoogleHttp.Caller c = new GoogleHttp.Caller(own, s.credentials(), List.of(FirestoreApi.SCOPE), secrets, ctx);
+    GoogleHttp.Caller c = new GoogleHttp.Caller(own, s.credentials(), List.of(FirestoreApi.SCOPE), secrets, ctx,
+        s.emulator());
     try {
-      if (databases(api, c, s, out)) {
+      // The emulator has no databases.list: it makes a database when it is first used.
+      if (s.emulator() != null || databases(api, c, s, out)) {
         collections(api, c, s, out);
       }
     } catch (ConnectorException e) {
@@ -130,12 +137,13 @@ final class FirestoreSuggestions {
     }
     boolean complete = r.path("nextPageToken").asString("").isEmpty();
     if (options.isEmpty()) {
-      out.note(s.label() + " has no top-level collection the credentials can see.");
+      out.note(s.emulator() == null ? s.label() + " has no top-level collection the credentials can see."
+          : s.place() + " has no top-level collection yet.");
       return;
     }
-    out.field("/collections", new Suggestions.Field(options, null, s.label(), complete));
+    out.field("/collections", new Suggestions.Field(options, null, s.place(), complete));
     out.note(options.size() + (complete ? "" : "+") + (options.size() == 1 && complete ? " top-level collection"
-        : " top-level collections") + " in " + s.label() + ": choose the ones agents may use, or leave Collections "
+        : " top-level collections") + " in " + s.place() + ": choose the ones agents may use, or leave Collections "
         + "empty for all of them.");
   }
 }

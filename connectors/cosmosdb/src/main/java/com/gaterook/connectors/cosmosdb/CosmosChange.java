@@ -13,8 +13,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * One change of {@code cosmosdb_execute}: one operation on one item of one container, as the exact request Cosmos DB
- * gets.
+ * One change of {@code cosmosdb_execute}, or one operation of a {@code cosmosdb_batch} ({@link CosmosBatch}): one
+ * operation on one item of one container, as the exact request Cosmos DB gets.
  *
  * <ul>
  *   <li>create: {@code POST …/docs} with the item; refused (409) if an item with its id exists in the partition;</li>
@@ -146,7 +146,8 @@ record CosmosChange(String operation, String database, String container, String 
   }
 
   private static ObjectNode operation(JsonNode o, int n) throws Refusal {
-    String at = "Operation " + n;
+    // "Patch operation": in a batch, "Operation n" names the batch's own operations.
+    String at = "Patch operation " + n;
     if (o == null || !o.isObject()) {
       throw Refusal.bad(at + " is an object such as {\"op\": \"set\", \"path\": \"/status\", \"value\": \"paid\"}.",
           null);

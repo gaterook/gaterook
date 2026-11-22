@@ -113,15 +113,35 @@ final class FakeBigQuery implements AutoCloseable {
 
   /** A dry run's answer: {@code statementType}, bytes and the tables it reads ({@code project.dataset.table}). */
   static String dryRun(String type, long bytes, String... tables) {
-    StringBuilder refs = new StringBuilder();
-    for (String t : tables) {
-      String[] p = t.split("\\.");
-      refs.append(refs.isEmpty() ? "" : ",").append("{\"projectId\":\"").append(p[0]).append("\",\"datasetId\":\"")
-          .append(p[1]).append("\",\"tableId\":\"").append(p[2]).append("\"}");
-    }
     return "{\"kind\":\"bigquery#job\",\"status\":{\"state\":\"DONE\"},\"statistics\":{\"totalBytesProcessed\":\""
         + bytes + "\",\"query\":{\"statementType\":\"" + type + "\",\"totalBytesProcessed\":\"" + bytes + "\","
-        + "\"referencedTables\":[" + refs + "]}},\"configuration\":{\"dryRun\":true}}";
+        + "\"referencedTables\":[" + refs("tableId", List.of(tables)) + "]}},\"configuration\":{\"dryRun\":true}}";
+  }
+
+  /**
+   * A dry run's answer with what else BigQuery's JobStatistics2 holds: the estimate's accuracy, the views it reads, a
+   * SELECT's result schema ({@code null}: none) and more fields of {@code statistics.query} ({@code "ddlTargetTable":
+   * {…}}, or empty).
+   */
+  static String dryRun(String type, long bytes, String accuracy, String schema, List<String> views, String extra,
+      String... tables) {
+    return "{\"kind\":\"bigquery#job\",\"status\":{\"state\":\"DONE\"},\"statistics\":{\"totalBytesProcessed\":\""
+        + bytes + "\",\"query\":{\"statementType\":\"" + type + "\",\"totalBytesProcessed\":\"" + bytes + "\","
+        + "\"totalBytesProcessedAccuracy\":\"" + accuracy + "\",\"referencedTables\":["
+        + refs("tableId", List.of(tables)) + "],\"referencedLogicalViews\":[" + refs("tableId", views) + "]"
+        + (schema == null ? "" : ",\"schema\":" + schema) + (extra.isEmpty() ? "" : "," + extra) + "}},"
+        + "\"configuration\":{\"dryRun\":true}}";
+  }
+
+  /** TableReferences of {@code project.dataset.name}, the name under {@code key}. */
+  private static String refs(String key, List<String> names) {
+    StringBuilder refs = new StringBuilder();
+    for (String t : names) {
+      String[] p = t.split("\\.");
+      refs.append(refs.isEmpty() ? "" : ",").append("{\"projectId\":\"").append(p[0]).append("\",\"datasetId\":\"")
+          .append(p[1]).append("\",\"").append(key).append("\":\"").append(p[2]).append("\"}");
+    }
+    return refs.toString();
   }
 
   @Override

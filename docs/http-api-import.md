@@ -1,6 +1,6 @@
 # Put HTTP APIs behind the MCP Firewall
 
-Import selected API operations into GateRook's MCP Firewall to control which tools AI clients can call, restrict their destinations, and review changes before execution by default. Authentication values stored as secrets stay encrypted in GateRook; the AI calls the exposed tools through an endpoint. See the [security model](security.md) for execution controls, audit protection, and their boundaries.
+Import selected API operations into GateRook's MCP Firewall to control which tools AI clients can call, restrict their destinations, and review changes before execution by default. Authentication values stored as secrets stay encrypted in GateRook; the AI calls the exposed tools through an endpoint. See the [security model](security.md) for execution controls, audit protection, and their boundaries, and [HTTP APIs](http-api.md) for the connection, its policy and the built-in tools, GraphQL included: a GraphQL API needs no import, only its declared GraphQL paths.
 
 Open **Connectors → Templates → New template → OpenAPI import**, or choose **Import HTTP API** in the HTTP API connection form. The import wizard turns selected operations in an OpenAPI 3.0 or 3.1 document into MCP tools on a new or existing HTTP API connection.
 

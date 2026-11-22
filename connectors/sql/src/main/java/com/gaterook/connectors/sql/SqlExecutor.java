@@ -27,6 +27,9 @@ import java.util.List;
  * <p>A <b>change</b> runs in a read-write transaction with the same prelude and ends with COMMIT; any error before it
  * rolls back. A connection lost during COMMIT leaves the outcome unknown, and the call says so; it is never retried.
  *
+ * <p>A <b>plan</b> of {@code sql_explain} runs as a read, except where the dialect's EXPLAIN writes its plan (Oracle's
+ * plan table): then its transaction is read-write, and it too always ends with ROLLBACK.
+ *
  * <p>SQLite reads use connections that open the file read-only, changes connections of their own (the pool picks
  * them); its prelude turns {@code query_only} on for reads and starts the statement deadline that the driver's query
  * timeout doesn't enforce.
@@ -89,6 +92,31 @@ final class SqlExecutor {
   <T> T explain(SqlPools.Pool pool, ConnectionSettings s, ExecContext ctx, String connection, Work<T> work)
       throws ConnectorException {
     return inTransaction(pool, s, ctx, connection, !dialect.explainNeedsWrite(), false, work);
+  }
+
+  /**
+   * The plan of one admitted read ({@code sql_explain}): READ ONLY, as {@code sql_query} runs it, or read-write where
+   * the dialect's EXPLAIN writes its plan ({@link SqlDialect#planWrites}, Oracle's plan table); either way it ends
+   * with ROLLBACK.
+   */
+  <T> T plan(SqlPools.Pool pool, ConnectionSettings s, ExecContext ctx, String connection, Work<T> work)
+      throws ConnectorException {
+    return inTransaction(pool, s, ctx, connection, !dialect.planWrites(), false, work);
+  }
+
+  /** Statements of a plan: each with the call's timeout and cancellation, as {@link #statement} makes them. */
+  SqlPlans.Statements statements(ExecContext ctx, long timeoutMs) {
+    return new SqlPlans.Statements() {
+      @Override
+      public Statement plain(Connection c) throws SQLException {
+        return statement(c, ctx, timeoutMs, BoundSql.plain(""));
+      }
+
+      @Override
+      public PreparedStatement prepared(Connection c, String sql) throws SQLException {
+        return (PreparedStatement) statement(c, ctx, timeoutMs, BoundSql.template(sql, List.of()));
+      }
+    };
   }
 
   private <T> T inTransaction(SqlPools.Pool pool, ConnectionSettings s, ExecContext ctx, String connection,

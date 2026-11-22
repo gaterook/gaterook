@@ -4,6 +4,9 @@
   scrape targets, rules and alerts of Prometheus and servers with its HTTP API (VictoriaMetrics, Thanos Query, Grafana
   Mimir, Cortex). Read only: GET requests to fixed paths of /api/v1 over java.net.http, never an admin, write or
   lifecycle endpoint. No Prometheus client library. Spring only in the .boot subpackage.
+
+  Alertmanager (docs/alertmanager.md), a second connector type of this module: alerts, silences and status of its API
+  v2 with the same settings and client, and silences created or expired after a person approves them.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
@@ -38,8 +41,16 @@
       <groupId>tools.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
     </dependency>
+    <!--
+      Alertmanager's regular expressions are Go's RE2: a linear-time engine reads them as Alertmanager does. Already on
+      this module's classpath through connectors-ssh, which uses it for log patterns; declared because it is used here.
+    -->
+    <dependency>
+      <groupId>com.google.re2j</groupId>
+      <artifactId>re2j</artifactId>
+    </dependency>
 
-    <!-- Registration of the built-in bean, .boot subpackage only (ARCHITECTURE.md §2.3). -->
+    <!-- Registration of the built-in beans, .boot subpackage only (ARCHITECTURE.md §2.3). -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-autoconfigure</artifactId>

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "x-card": {
-    "description": "Pods, logs, events, usage and rollout history; rollouts, scaling, apply and delete with approval."
+    "description": "Pods, logs, events, usage and rollout history; rollouts, scaling, apply, delete and commands in containers with approval."
   },
   "additionalProperties": false,
   "required": [

@@ -13,12 +13,14 @@ import com.gaterook.connector.api.SecretUnavailableException;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connectors.support.PersonOnly;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.PublicKey;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -102,6 +104,46 @@ final class K8sTestKit {
 
   static Ctx ctx(Env env) {
     return new Ctx(env);
+  }
+
+  /** A credential plugin in {@code dir} that records each start in {@code counter} and answers with a new token. */
+  static Path credentialPlugin(Path dir, Path counter) throws Exception {
+    boolean windows = System.getProperty("os.name").startsWith("Windows");
+    Path plugin = dir.resolve(windows ? "auth-plugin.cmd" : "auth-plugin");
+    if (windows) {
+      String java = Path.of(System.getProperty("java.home"), "bin", "java.exe").toString();
+      String classes = Path.of(FakeExecCredential.class.getProtectionDomain().getCodeSource().getLocation()
+          .toURI()).toString();
+      Files.writeString(plugin, "@echo off\r\n\"" + java.replace("%", "%%") + "\" -cp \""
+          + classes.replace("%", "%%") + "\" " + FakeExecCredential.class.getName() + " \""
+          + counter.toString().replace("%", "%%") + "\"\r\n");
+    } else {
+      Files.writeString(plugin, """
+        #!/bin/sh
+        echo run >> "%s"
+        n=$(wc -l < "%s" | tr -d ' ')
+        printf '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential",'
+        printf '"status":{"token":"cnry-exec-%%s"}}\\n' "$n"
+          """.formatted(counter, counter));
+      assertThat(plugin.toFile().setExecutable(true)).isTrue();
+    }
+    return plugin;
+  }
+
+  /** A kubeconfig of {@code api} whose user signs in with {@code plugin}. */
+  static String execKubeconfig(FakeApiServer api, Path plugin) {
+    return """
+        apiVersion: v1
+        kind: Config
+        current-context: dev
+        clusters: [{name: dev, cluster: {server: "%s", certificate-authority-data: %s}}]
+        contexts: [{name: dev, context: {cluster: dev, user: dev}}]
+        users:
+        - name: dev
+          user:
+            exec: {apiVersion: client.authentication.k8s.io/v1, command: %s}
+        """.formatted(api.url(), Base64.getEncoder().encodeToString(api.caPem.getBytes(StandardCharsets.UTF_8)),
+            NODES.textNode(plugin.toString()));
   }
 
   /** Values of the connection's secret fields; every value handed out is remembered like the core taints it. */

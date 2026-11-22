@@ -40,16 +40,23 @@ final class TestCtx implements ExecContext {
   private final Clock clock;
   private final Instant deadline;
   private final JsonNode payload;
+  private final JsonNode state;
   private final BiPredicate<String, Integer> quota;
   private final Handles handles;
 
   private TestCtx(Env env, Limits limits, Clock clock, Duration timeout, JsonNode payload,
+      BiPredicate<String, Integer> quota, Handles handles) {
+    this(env, limits, clock, timeout, payload, null, quota, handles);
+  }
+
+  private TestCtx(Env env, Limits limits, Clock clock, Duration timeout, JsonNode payload, JsonNode state,
       BiPredicate<String, Integer> quota, Handles handles) {
     this.env = env;
     this.limits = limits;
     this.clock = clock;
     this.deadline = clock.instant().plus(timeout);
     this.payload = payload;
+    this.state = state;
     this.quota = quota;
     this.handles = handles;
   }
@@ -91,7 +98,13 @@ final class TestCtx implements ExecContext {
   }
 
   TestCtx approved(JsonNode p) {
-    return new TestCtx(env, limits, clock, Duration.between(clock.instant(), deadline), p, quota, handles);
+    return new TestCtx(env, limits, clock, Duration.between(clock.instant(), deadline), p, state, quota, handles);
+  }
+
+  /** The context of an approved change: its payload and the state its {@code prepare} kept. */
+  TestCtx approved(JsonNode p, JsonNode preparedState) {
+    return new TestCtx(env, limits, clock, Duration.between(clock.instant(), deadline), p, preparedState, quota,
+        handles);
   }
 
   /** A context of a later call: the same handle key, a fresh deadline. */
@@ -110,7 +123,7 @@ final class TestCtx implements ExecContext {
   @Override public void onCancel(Runnable action) {}
   @Override public boolean approved() { return payload != null; }
   @Override public Optional<String> approvalId() { return payload == null ? Optional.empty() : Optional.of("ap_x"); }
-  @Override public Optional<JsonNode> preparedState() { return Optional.empty(); }
+  @Override public Optional<JsonNode> preparedState() { return Optional.ofNullable(state); }
   @Override public Optional<JsonNode> approvedPayload() { return Optional.ofNullable(payload); }
   @Override public System.Logger log() { return System.getLogger("prometheus-test"); }
   @Override public Clock clock() { return clock; }

@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -27,6 +28,10 @@ import tools.jackson.databind.node.ObjectNode;
  *       policy blocks it; a statement the gateway can't analyze is a request with a warning, refused where DDL is
  *       blocked or an allowlist restricts the tables (neither can be checked).</li>
  *   <li>A template's statement: like sql_query for a read, like sql_execute for a change.</li>
+ *   <li>{@code sql_explain}: the statement it explains as for sql_query, and it must be a query; {@code analyze}
+ *       only where the dialect runs one for a plan.</li>
+ *   <li>{@code sql_list_objects}, {@code sql_describe_object}: the allowlist opens objects by schema; a view must
+ *       also be on it and a trigger's table too, which execute checks once the catalog names them.</li>
  * </ul>
  * Transaction and session control, denied functions and tables off the allowlist are refused everywhere.
  */
@@ -105,6 +110,91 @@ final class SqlRules {
       return tables;
     }
     return functions(a, p);
+  }
+
+  // ── sql_explain ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** The statements sql_explain explains: queries, as the analysis types them ({@code WITH … SELECT} is SELECT). */
+  static final Set<String> EXPLAINABLE = Set.of("SELECT", "VALUES", "TABLE");
+
+  /**
+   * {@code sql_explain}: the explained statement gets the rules of {@code sql_query} (one read, its tables on the
+   * allowlist and in the call's database, no denied functions, any other function that isn't built in a request), and
+   * it must be a query: an EXPLAIN, SHOW or DESCRIBE of its own is no statement to explain. {@code analyze} runs the
+   * query, so a dialect that never runs one for a plan refuses it.
+   *
+   * @param analyzeRefusal why the dialect can't analyze, or {@code null}
+   */
+  static Classification explain(Analysis a, SqlPolicy p, boolean analyze, String analyzeRefusal) {
+    Classification common = common(a, p, "sql_explain");
+    if (common != null) {
+      return common;
+    }
+    if (a.count() > 1) {
+      return Classification.deny(p.rule("multi-statement"), "sql_explain explains one statement at a time; this has "
+          + a.count() + ".", "Send them one by one.");
+    }
+    if (a.kind() == Kind.UNPARSED) {
+      return Classification.deny(p.rule("unparsed"), detail(a) + " The gateway couldn't analyze it, so it doesn't "
+          + "explain it.", "Rewrite it in plain SQL.");
+    }
+    String type = a.statements().getFirst().type();
+    if (a.kind() != Kind.READ) {
+      return Classification.deny(p.rule("explain-writes"), "sql_explain explains reads only; this is " + type + ".",
+          "A change goes to sql_execute: GateRook estimates its rows before a person approves it.");
+    }
+    if (!EXPLAINABLE.contains(type)) {
+      return Classification.deny(p.rule("explain-not-a-query"), "sql_explain explains one query (SELECT, WITH … "
+          + "SELECT, VALUES or TABLE); this is " + type + ".", "Send the query itself: sql_explain adds the EXPLAIN.");
+    }
+    if (analyze && analyzeRefusal != null) {
+      return Classification.deny(p.rule("explain-analyze"), analyzeRefusal, "Call sql_explain without analyze.");
+    }
+    Classification tables = tables(a, p);
+    if (tables != null) {
+      return tables;
+    }
+    return functions(a, p);
+  }
+
+  // ── sql_list_objects, sql_describe_object ───────────────────────────────────────────────────────────────────
+
+  /** {@code sql_list_objects}: kinds the tool knows; the allowlist narrows the listing itself. */
+  static Classification listObjects(JsonNode kinds, SqlPolicy p) {
+    for (JsonNode k : kinds == null ? JsonNodeFactory.instance.arrayNode() : kinds) {
+      if (SqlObjects.Kind.of(k.asString("")) == null) {
+        return Classification.deny(p.rule("unknown-kind"), k.asString("?") + " isn't a kind of object.",
+            "Use view, materialized_view, function, procedure, trigger, sequence or type.");
+      }
+    }
+    return Classification.read();
+  }
+
+  /**
+   * {@code sql_describe_object}: the object must be in a schema the allowlist may allow, and in the call's database.
+   * A view or materialized view must also be on the allowlist, and a trigger's table, which only the catalog tells:
+   * execute leaves out what isn't.
+   */
+  static Classification describeObject(String written, String kind, SqlPolicy p) {
+    if (kind != null && SqlObjects.Kind.of(kind) == null) {
+      return Classification.deny(p.rule("unknown-kind"), kind + " isn't a kind of object.",
+          "Use view, materialized_view, function, procedure, trigger, sequence or type.");
+    }
+    String text = written == null ? "" : written;
+    TableRef ref = IdentifierRules.table(text, p.syntax(), p.defaultSchema());
+    if (ref == null) {
+      return p.sqlServer() ? Classification.deny(p.rule("object-not-allowed"), "Use an object in the selected "
+          + "database.", "Use schema.name.") : Classification.read();
+    }
+    if (IdentifierRules.otherDatabase(text, p.syntax(), p.database())) {
+      return Classification.deny(p.rule("object-not-allowed"), "An object name must stay in the database of the call: "
+          + text + ".", "Use schema.name.");
+    }
+    if (ref.schema() != null && p.allowlist().restricted() && !p.allowlist().mayAllowSchema(ref.schema())) {
+      return Classification.deny(p.rule("object-not-allowed"), IdentifierRules.display(ref, p.syntax()) + " is in a "
+          + "schema agents may not use on " + p.env() + ".", "Call sql_list_objects to see the objects you can use.");
+    }
+    return Classification.read();
   }
 
   // ── sql_execute ─────────────────────────────────────────────────────────────────────────────────────────────

@@ -2,7 +2,7 @@
   "area": "cosmosdb",
   "module": "connectors/cosmosdb",
   "connectorTypes": ["cosmosdb"],
-  "description": "Touches of the Cosmos DB connector for the native smoke (report 15 §6): the container and database lists and the schemas in the image, without I/O. A touch calls only a tool the core publishes for its connection (cosmosdb_execute isn't offered for a read-only key).",
+  "description": "Touches of the Cosmos DB connector for the native smoke (report 15 §6): the container and database lists and the schemas in the image, without I/O. A touch calls only a tool the core publishes for its connection (cosmosdb_execute and cosmosdb_batch aren't offered for a read-only key).",
   "touches": [
     {
       "name": "cosmosdb-container-not-allowed",

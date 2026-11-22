@@ -30,10 +30,13 @@ class BackendConnectorTest {
   void eachServicePublishesItsOwnToolsAndOpenSearchIsADatabase() {
     try (var cloud = cloud(); var legacy = new LogsConnector(cloud)) {
       Map<String, List<String>> names = Map.of(
-          "gcp-logging", List.of("gcp_logging_search", "gcp_logging_tail"),
-          "loki", List.of("loki_search", "loki_tail"),
-          "cloudwatch", List.of("cloudwatch_logs_search", "cloudwatch_logs_tail"),
-          "opensearch", List.of("opensearch_indices", "opensearch_query", "opensearch_request"));
+          "gcp-logging", List.of("gcp_logging_search", "gcp_logging_tail", "gcp_logging_fields",
+              "gcp_logging_field_values"),
+          "loki", List.of("loki_search", "loki_tail", "loki_labels", "loki_label_values"),
+          "cloudwatch", List.of("cloudwatch_logs_search", "cloudwatch_logs_tail", "cloudwatch_logs_fields",
+              "cloudwatch_logs_field_values"),
+          "opensearch", List.of("opensearch_indices", "opensearch_query", "opensearch_request", "opensearch_fields",
+              "opensearch_field_values"));
       for (var entry : names.entrySet()) {
         try (var connector = new BackendConnector(entry.getKey(), cloud)) {
           var manifest = connector.manifest();
@@ -50,8 +53,11 @@ class BackendConnectorTest {
             assertThat(manifest.configSchema().path("properties").propertyNames())
                 .doesNotContain("resourceNames", "indices", "scopeQuery", "advanced", "timestampField");
             for (ToolDefinition tool : manifest.tools()) {
-              assertThat(legacy.manifest().tools().stream().filter(t -> t.name().equals(tool.name())).findFirst())
-                  .contains(tool);
+              if (!tool.name().endsWith("_fields") && !tool.name().endsWith("_field_values")) {
+                // The REST tools are the Logs connector's own; the discovery tools are OpenSearch's adaptation.
+                assertThat(legacy.manifest().tools().stream().filter(t -> t.name().equals(tool.name())).findFirst())
+                    .contains(tool);
+              }
               assertThat(tool.description()).doesNotContain("log-only", "Log-only", "scopeQuery", "log configuration");
               assertThat(tool.inputSchema().toString()).doesNotContain("log-only", "logs_search", "logs_tail");
             }
@@ -76,7 +82,8 @@ class BackendConnectorTest {
                        "secret":{"$secret":"sec_search_password"}}}""".formatted(type),
               "/auth/username", "/auth/secret"));
           assertThat(connector.previewTools(cfg)).extracting(ToolDefinition::name)
-              .containsExactly(type + "_indices", type + "_query", type + "_request");
+              .containsExactly(type + "_indices", type + "_query", type + "_request", type + "_fields",
+                  type + "_field_values");
           for (ToolDefinition tool : connector.manifest().tools()) {
             assertThat(connector.supportsTool(tool.name(), cfg)).as(tool.name()).isTrue();
           }
@@ -136,19 +143,161 @@ class BackendConnectorTest {
   void descriptionsAndLegacyPreviewsAreSpecificToTheSelectedService() {
     try (var cloud = cloud(); var legacy = new LogsConnector(cloud)) {
       var preview = legacy.previewTools(Configs.gcp());
-      assertThat(preview).extracting(ToolDefinition::name).containsExactly("logs_search", "logs_tail");
+      assertThat(preview).extracting(ToolDefinition::name).containsExactly("logs_search", "logs_tail", "logs_fields",
+          "logs_field_values");
       for (ToolDefinition tool : preview) {
         assertThat(tool.description()).contains("Google Cloud Logging").doesNotContain("OpenSearch", "Loki", "CloudWatch");
         assertThat(tool.inputSchema().toString()).doesNotContain("OpenSearch", "Loki", "CloudWatch");
+        assertThat(tool.outputSchema().at("/properties/backend/const").asString()).isEqualTo("gcp-logging");
+      }
+      // The GCP connector's own preview is built from the legacy search and tail: it has no discovery tool to name.
+      for (ToolDefinition tool : preview.subList(0, 2)) {
+        assertThat(tool.description()).doesNotContain("logs_fields", "gcp_logging_fields");
       }
       for (String type : List.of("gcp-logging", "loki", "cloudwatch")) {
         try (var connector = new BackendConnector(type, cloud)) {
           for (ToolDefinition tool : connector.manifest().tools()) {
-            assertThat(tool.description()).contains(tool.name()).doesNotContain("opensearch", "call logs_search again", "to logs_tail");
             assertThat(tool.outputSchema().at("/properties/backend/const").asString()).isEqualTo(type);
+            if (tool.name().equals(LogsTools.searchName(type)) || tool.name().equals(LogsTools.tailName(type))) {
+              assertThat(tool.description()).contains(DiscoveryTools.fieldsName(type) + " and "
+                  + DiscoveryTools.valuesName(type));
+              assertThat(tool.description()).contains(tool.name())
+                  .doesNotContain("opensearch", "call logs_search again", "to logs_tail");
+            }
           }
         }
       }
+    }
+  }
+
+  /** Each dedicated type's family prefix (reserved by the catalog) and the words that name its product. */
+  private static final Map<String, String> PREFIX = Map.of("gcp-logging", "gcp_logging_", "loki", "loki_",
+      "cloudwatch", "cloudwatch_logs_", "azure-monitor", "azure_logs_", "opensearch", "opensearch_",
+      "elasticsearch", "elasticsearch_");
+  private static final Map<String, List<String>> PRODUCT = Map.of(
+      "gcp-logging", List.of("Google", "Cloud Logging", "GCP", "Logs Explorer"),
+      "loki", List.of("Loki", "LogQL"),
+      "cloudwatch", List.of("CloudWatch", "Logs Insights", "AWS"),
+      "azure-monitor", List.of("Azure", "Log Analytics", "Application Insights", "KQL"),
+      "opensearch", List.of("OpenSearch"),
+      "elasticsearch", List.of("Elasticsearch"));
+
+  /**
+   * Categories supply no shared tool set: each dedicated type publishes the discovery operations under its own family's
+   * names, every tool of it starts with that family's prefix, and no text or schema description of its discovery tools
+   * names another product or the Logs connector's tools. The Logs connector keeps its own names and generic text, and
+   * its setup previews show only the chosen backend.
+   */
+  @Test
+  void eachTypePublishesItsOwnDiscoveryToolsUnderItsPrefixAboutItsOwnProduct() {
+    Map<String, List<String>> discovery = Map.of(
+        "gcp-logging", List.of("gcp_logging_fields", "gcp_logging_field_values"),
+        "loki", List.of("loki_labels", "loki_label_values"),
+        "cloudwatch", List.of("cloudwatch_logs_fields", "cloudwatch_logs_field_values"),
+        "azure-monitor", List.of("azure_logs_fields", "azure_logs_field_values"),
+        "opensearch", List.of("opensearch_fields", "opensearch_field_values"),
+        "elasticsearch", List.of("elasticsearch_fields", "elasticsearch_field_values"));
+    try (var cloud = cloud(); var legacy = new LogsConnector(cloud)) {
+      for (var entry : discovery.entrySet()) {
+        String type = entry.getKey();
+        try (var connector = new BackendConnector(type, cloud)) {
+          List<ToolDefinition> tools = connector.manifest().tools();
+          assertThat(tools).extracting(ToolDefinition::name).allSatisfy(name -> assertThat(name).as(type)
+              .matches("^[a-z][a-z0-9_]{0,63}$").startsWith(PREFIX.get(type)));
+          List<ToolDefinition> own = tools.stream().filter(t -> entry.getValue().contains(t.name())).toList();
+          assertThat(own).extracting(ToolDefinition::name).containsExactlyElementsOf(entry.getValue());
+          for (ToolDefinition tool : own) {
+            assertDiscoveryTool(tool, type);
+            // The Logs connector's own names as whole words: cloudwatch_logs_fields holds "logs_fields".
+            assertThat(text(tool)).as(tool.name()).contains(PRODUCT.get(type).getFirst())
+                .doesNotContainPattern("(?<![a-z_])logs_(fields|field_values|search|tail)(?![a-z_])");
+          }
+          assertThat(own.get(0).inputSchema().at("/properties/table").isMissingNode())
+              .as("table is Azure Monitor's alone").isEqualTo(!type.equals("azure-monitor"));
+          assertThat(own.get(0).inputSchema().at("/properties/query").isMissingNode())
+              .as("the stream selector is Loki's alone").isEqualTo(!type.equals("loki"));
+        }
+      }
+      for (ToolDefinition tool : legacy.manifest().tools()) {
+        if (Discovery.isTool(tool.name())) {
+          assertThat(tool.description()).contains("Loki", "CloudWatch", "Cloud Logging", "Azure Monitor", "OpenSearch");
+          assertThat(tool.outputSchema().at("/properties/backend/enum").size()).isEqualTo(5);
+        }
+      }
+      for (String backend : List.of("gcp-logging", "loki", "cloudwatch", "azure-monitor", "opensearch")) {
+        List<ToolDefinition> preview = legacy.previewTools(Configs.of("draft", Env.DEV, "{\"backend\":\"" + backend
+            + "\"}")).stream().filter(t -> Discovery.isTool(t.name())).toList();
+        assertThat(preview).extracting(ToolDefinition::name).containsExactly("logs_fields", "logs_field_values");
+        preview.forEach(tool -> assertDiscoveryTool(tool, backend));
+      }
+      // The GCP and Azure connectors ask for their own log tools with their own type: they don't publish these.
+      assertThat(legacy.previewTools(typed("gcp", Configs.gcp()))).extracting(ToolDefinition::name)
+          .containsExactly("logs_search", "logs_tail");
+    }
+  }
+
+  /** A discovery tool's contract, and no word of another product in its texts and schema descriptions. */
+  private static void assertDiscoveryTool(ToolDefinition tool, String type) {
+    assertThat(tool.title()).isNotEqualTo(tool.name());
+    assertThat(tool.nature()).isEqualTo(ToolDefinition.Nature.READ);
+    assertThat(tool.annotations()).isEqualTo(ToolDefinition.Annotations.read());
+    assertThat(tool.defaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
+    assertThat(tool.prodDefaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
+    assertThat(tool.risk().untrustedContent()).isTrue();
+    assertThat(tool.inputSchema().path("additionalProperties").asBoolean(true)).isFalse();
+    assertThat(tool.inputSchema().at("/properties/connection").toString()).isEqualTo("{\"type\":\"string\"}");
+    assertThat(tool.outputSchema().at("/properties/backend/const").asString()).as(tool.name()).isEqualTo(type);
+    String text = text(tool);
+    for (var other : PRODUCT.entrySet()) {
+      if (!other.getKey().equals(type)) {
+        assertThat(text).as(tool.name() + " of " + type + " names " + other.getKey())
+            .doesNotContain(other.getValue().toArray(String[]::new));
+      }
+    }
+  }
+
+  /** The title, the description and every description of the tool's schemas. */
+  private static String text(ToolDefinition tool) {
+    StringBuilder out = new StringBuilder(tool.title()).append('\n').append(tool.description());
+    descriptions(tool.inputSchema(), out);
+    descriptions(tool.outputSchema(), out);
+    return out.toString();
+  }
+
+  private static void descriptions(JsonNode schema, StringBuilder out) {
+    if (schema.isObject()) {
+      if (schema.path("description").isString()) {
+        out.append('\n').append(schema.path("description").asString());
+      }
+      schema.forEach(child -> descriptions(child, out));
+    } else if (schema.isArray()) {
+      schema.forEach(child -> descriptions(child, out));
+    }
+  }
+
+  /** A type's own name runs its operation; another type's name is refused there like any unknown tool. */
+  @Test
+  void aDiscoveryNameRunsOnlyOnItsOwnType() {
+    try (var cloud = cloud(); var cw = new BackendConnector("cloudwatch", cloud);
+        var legacy = new LogsConnector(cloud)) {
+      ConnectionConfig cfg = typed("cloudwatch", Configs.cloudWatch(true));
+      assertThat(cw.supportsTool("cloudwatch_logs_fields", cfg)).isTrue();
+      assertThat(cw.classify(Configs.call("cloudwatch_logs_fields", "{}"), cfg, Configs.policy(Env.DEV, TestCtx.dev()))
+          .kind()).isEqualTo(Classification.Kind.READ);
+      for (String foreign : List.of("loki_labels", "gcp_logging_fields", "opensearch_field_values", "logs_fields",
+          "logs_field_values")) {
+        assertThat(cw.supportsTool(foreign, cfg)).as(foreign).isFalse();
+        Classification c = cw.classify(Configs.call(foreign, "{}"), cfg, Configs.policy(Env.DEV, TestCtx.dev()));
+        assertThat(c.kind()).as(foreign).isEqualTo(Classification.Kind.DENY);
+        assertThat(c.ruleId()).isEqualTo("dev.logs.unsupported_tool");
+        assertThatThrownBy(() -> cw.execute(Configs.call(foreign, "{}"), cfg, new TestSecrets(), TestCtx.of()))
+            .isInstanceOf(ConnectorException.class).hasMessage("AWS CloudWatch has no tool " + foreign + ".");
+      }
+      ConnectionConfig logs = Configs.loki("http://127.0.0.1:1");
+      assertThat(legacy.classify(Configs.call("loki_labels", "{}"), logs, Configs.policy(Env.DEV, TestCtx.dev()))
+          .kind()).isEqualTo(Classification.Kind.DENY);
+      assertThatThrownBy(() -> legacy.execute(Configs.call("loki_labels", "{}"), logs, new TestSecrets(),
+          TestCtx.of())).hasMessage("The Logs connector has no tool loki_labels.");
     }
   }
 

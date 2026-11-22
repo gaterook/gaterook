@@ -44,6 +44,6 @@ class SmokeDescriptorTest {
         checked++;
       }
     }
-    assertThat(checked).isEqualTo(2);
+    assertThat(checked).isEqualTo(3);
   }
 }

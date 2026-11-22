@@ -2,7 +2,7 @@
 
 Put Oracle access behind GateRook's MCP Firewall to scope schemas and tools, bound reads, and review database changes before execution by default. Stored connection passwords are encrypted in GateRook, and calls pass through its shared [execution controls and audit protection](security.md). Use database grants and verified TLS alongside these controls.
 
-The built-in **Oracle Database** connector uses JDBC Thin to connect to Oracle Database 19c and later. It exposes the same tools as MySQL: `sql_list_schemas`, `sql_describe_table`, `sql_query` and `sql_execute`, plus parameterized SQL query templates.
+The built-in **Oracle Database** connector uses JDBC Thin to connect to Oracle Database 19c and later. It exposes the same tools as MySQL: `sql_list_schemas`, `sql_describe_table`, `sql_list_objects`, `sql_describe_object`, `sql_query`, `sql_explain` and `sql_execute`, plus parameterized SQL query templates.
 
 ## Connect
 
@@ -20,9 +20,15 @@ A listener that only a bastion host can reach is connected [through an SSH tunne
 
 `sql_query` runs one analyzed read in an explicit read-only transaction and rolls it back when finished. Row, response-size and timeout limits apply. Oracle statement timeouts use JDBC cancellation rounded up to whole seconds. `sql_list_schemas` lists accessible tables and views within the allowlist; `sql_describe_table` returns their columns and constraints. SQL query templates bind parameter values through JDBC; boolean parameters use `1` and `0` for compatibility with Oracle 19c.
 
-`sql_execute` requires approval by default and follows the shared SQL policy. Oracle schema changes commit implicitly and cannot be rolled back; the approval preview identifies this behavior. Oracle plan estimates are unavailable because `EXPLAIN PLAN` writes to a plan table.
+`sql_execute` requires approval by default and follows the shared SQL policy. Oracle schema changes commit implicitly and cannot be rolled back; the approval preview identifies this behavior. The approval of an Oracle change shows no estimated rows: GateRook plans no change before a person approves it.
 
 Use a restricted database user and trusted schemas and views. The connector blocks explicit unknown function calls, procedural PL/SQL and database links. A read-only transaction does not prevent an Oracle autonomous routine from producing side effects, including when a view or an implicit function reference invokes it. Restrict database grants accordingly.
+
+## Query plans and other objects
+
+`sql_explain` is Read only by default. The query it explains gets the rules of `sql_query`: one analyzed `SELECT` or `WITH … SELECT` with built-in functions only, without PL/SQL, package calls, sequences or database links, and an `EXPLAIN` of its own is refused like any other. GateRook builds the statement itself, `EXPLAIN PLAN SET STATEMENT_ID = '<id>' INTO SYS.PLAN_TABLE$ FOR <query>` with an id of its own, then reads the plan's rows and `DBMS_XPLAN.DISPLAY` of that id. `EXPLAIN PLAN` parses and optimizes the query and never runs it. Because it inserts the plan's rows, a `READ ONLY` transaction refuses it (ORA-01456), so this transaction alone is read-write; it always ends with `ROLLBACK`. The rows go into Oracle's own plan table, a temporary table whose rows only the session sees, named in full so that a table called `PLAN_TABLE` in the current schema can't take them, and none of them stays. The summary gives the operators, the tables accessed in full, the indexes, and Oracle's estimated rows and cost; `analyze` is refused, since nothing runs to measure.
+
+`sql_list_objects` and `sql_describe_object` are Read only by default. They read the dictionary views of what the user may access: views and materialized views (`ALL_VIEWS`, `ALL_MVIEWS`), standalone functions and procedures with their arguments (`ALL_ARGUMENTS`), triggers with their tables (`ALL_TRIGGERS`), sequences (`ALL_SEQUENCES`) and types, in the schemas Oracle doesn't maintain. A routine's, a trigger's or a type's source comes from `ALL_SOURCE`, which shows it to the owner and to users who may execute it; source text is cut to the call's limits, each line to the cell limit and all of it to the response size. The routines of packages are not listed. With a table allowlist, only the schemas it names show objects, a view or materialized view only when the list allows it, and a trigger only when the list allows its table.
 
 ## Delivery
 
@@ -63,4 +69,4 @@ mvn -B -ntp -pl connectors/sql -am -Dit.test=OracleIT \
   -Dfailsafe.failIfNoSpecifiedTests=false verify
 ```
 
-The suite exercises real connection checks, queries, approved writes, read-only enforcement, schema metadata, parameter binding and cancellation. TCPS certificate verification is not covered by this suite.
+The suite exercises real connection checks, queries, approved writes, read-only enforcement, schema metadata, parameter binding, cancellation and query plans. With the Compose service, `SYSTEM` also creates a view, routines, a trigger, a sequence and a type in the test user's schema to list and describe them, and drops them afterwards; an external fixture skips that test. TCPS certificate verification is not covered by this suite.

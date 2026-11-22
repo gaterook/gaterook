@@ -121,7 +121,7 @@ class AzureMonitorBackendTest {
     assertThat(connector.manifest().name()).isEqualTo("Azure Monitor Logs");
     assertThat(connector.manifest().group()).isEqualTo("Logs");
     assertThat(connector.manifest().tools()).extracting(ToolDefinition::name)
-        .containsExactly("azure_logs_search", "azure_logs_tail");
+        .containsExactly("azure_logs_search", "azure_logs_tail", "azure_logs_fields", "azure_logs_field_values");
     assertThat(connector.manifest().configSchema().at("/properties/backend/const").asString())
         .isEqualTo("azure-monitor");
     assertThat(connector.manifest().configSchema().at("/properties/trustedCli/x-person-only").asBoolean()).isTrue();

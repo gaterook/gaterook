@@ -44,9 +44,48 @@ class HttpConnectorTest {
     List<ToolDefinition> tools = connector.manifest().tools();
 
     assertThat(tools).extracting(ToolDefinition::name)
-        .containsExactly("http_get", "http_request");
+        .containsExactly("http_get", "http_request", "http_graphql", "http_graphql_mutation", "http_graphql_schema");
     assertTool(tools.get(0), "http_get", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
     assertTool(tools.get(1), "http_request", Nature.MIXED, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(2), "http_graphql", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
+    assertTool(tools.get(3), "http_graphql_mutation", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(4), "http_graphql_schema", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
+  }
+
+  /**
+   * The GraphQL tools follow the module's rules: titles that aren't their names, explicit annotations, the risk of
+   * {@code http_get} for the reads and of {@code http_request} for the mutation, closed inputs with the connection
+   * placeholder, a note on the tool that waits for approval and nowhere else, and names of the family.
+   */
+  @Test
+  void theGraphqlToolsKeepTheModulesRules() {
+    List<ToolDefinition> tools = connector.manifest().tools();
+    ToolDefinition get = tools.get(0);
+    ToolDefinition request = tools.get(1);
+    for (ToolDefinition t : tools.subList(2, 5)) {
+      assertThat(t.name()).matches("^http_[a-z0-9_]{1,59}$");
+      assertThat(t.title()).as(t.name()).isNotBlank().isNotEqualTo(t.name());
+      assertThat(t.description()).as(t.name()).isNotBlank();
+      assertThat(t.annotations().readOnlyHint()).as(t.name()).isNotNull();
+      assertThat(t.annotations().destructiveHint()).as(t.name()).isNotNull();
+      assertThat(t.annotations().idempotentHint()).as(t.name()).isNotNull();
+      assertThat(t.annotations().openWorldHint()).as(t.name()).isTrue();
+      assertThat(t.risk()).as(t.name()).isEqualTo(t.mutating() ? request.risk() : get.risk());
+      assertThat(t.inputSchema().path("type").asString()).isEqualTo("object");
+      assertThat(t.inputSchema().path("additionalProperties").asBoolean(true)).as(t.name()).isFalse();
+      assertThat(t.inputSchema().at("/properties/connection"))
+          .isEqualTo(JsonNodeFactory.instance.objectNode().put("type", "string"));
+      assertThat(t.inputSchema().has("oneOf") || t.inputSchema().has("anyOf")).as(t.name()).isFalse();
+      assertThat(t.inputSchema().at("/properties/note").isMissingNode()).as(t.name()).isEqualTo(!t.mutating());
+    }
+    ToolDefinition mutation = tools.get(3);
+    assertThat(mutation.annotations().destructiveHint()).isTrue();
+    assertThat(mutation.readOnlyModeAllowed()).isFalse();
+    assertThat(mutation.inputSchema().at("/properties/note").toString()).isEqualTo("{\"type\":\"string\","
+        + "\"maxLength\":500,\"description\":\"Why you need this change. Shown to the approver as unverified.\"}");
+    assertThat(tools.get(2).annotations()).isEqualTo(get.annotations());
+    assertThat(tools.get(4).annotations()).isEqualTo(get.annotations());
+    assertThat(request.description()).contains("http_graphql reads queries without approval");
   }
 
   private static void assertTool(ToolDefinition t, String name, Nature nature, Mode dev, Mode prod, boolean output) {
@@ -94,7 +133,15 @@ class HttpConnectorTest {
     assertThat(d.path("baseUrls").toString()).isEqualTo("[\"https://billing.stage.acme.dev/v1\"]");
     assertThat(d.path("allowedPaths").toString()).isEqualTo("[\"/invoices/**\"]");
     assertThat(d.path("mutatingGetPaths").toString()).isEqualTo("[\"/export/run\"]");
+    assertThat(d.path("graphqlPaths").toString()).isEqualTo("[]");
     assertThat(d.path("auth").asString()).isEqualTo("bearer");
     assertThat(d.path("followRedirects").asString()).isEqualTo("off");
+    assertThat(d.path("note").asString()).contains("none is declared, a person adds them");
+
+    ConnectionConfig graphql = Fixtures.cfg("billing-api", Env.STAGE, """
+        {"baseUrls":["https://billing.stage.acme.dev/v1"],"auth":{"type":"bearer"},"graphqlPaths":["/graphql"]}""");
+    var g = connector.describe(graphql, null, null, null).orElseThrow();
+    assertThat(g.path("graphqlPaths").toString()).isEqualTo("[\"/graphql\"]");
+    assertThat(g.path("note").asString()).contains("http_graphql reads a query").doesNotContain("none is declared");
   }
 }

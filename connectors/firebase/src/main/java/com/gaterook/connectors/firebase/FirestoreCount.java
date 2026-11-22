@@ -177,8 +177,9 @@ record FirestoreCount(FirestoreQuery query, List<Aggregation> aggregations, Obje
    *
    * @param fields Firestore's {@code aggregateFields}, or {@code null} when its answer held no result: what nothing
    *               aggregates to, a count and a sum of 0 and an average of {@code null}
+   * @param who    who answered, for messages: {@code Firestore} or the emulator
    */
-  ArrayNode results(JsonNode fields, String documents, ExecContext ctx) throws ConnectorException {
+  ArrayNode results(JsonNode fields, String documents, ExecContext ctx, String who) throws ConnectorException {
     ArrayNode out = F.arrayNode();
     for (Aggregation a : aggregations) {
       JsonNode raw;
@@ -187,12 +188,12 @@ record FirestoreCount(FirestoreQuery query, List<Aggregation> aggregations, Obje
       } else {
         raw = fields.get(a.alias());
         if (raw == null) {
-          throw ConnectorException.resourceError("Firestore answered without the result of " + a.alias() + ".", null);
+          throw ConnectorException.resourceError(who + " answered without the result of " + a.alias() + ".", null);
         }
       }
       JsonNode value = FirestoreValues.plain(raw, documents, ctx.limits().maxCellChars(), 0);
       if (!value.isNumber() && !value.isString() && !value.isNull()) {
-        throw ConnectorException.resourceError("Firestore answered " + a.alias() + " with something that isn't a "
+        throw ConnectorException.resourceError(who + " answered " + a.alias() + " with something that isn't a "
             + "number.", null);
       }
       if (!a.count()) {

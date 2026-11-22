@@ -287,6 +287,123 @@ class SqlServerIT {
     }
   }
 
+  // ── Plans and objects ───────────────────────────────────────────────────────────────────────────────────────
+
+  JsonNode output(String tool) {
+    return connector.manifest().tools().stream().filter(t -> t.name().equals(tool)).findFirst().orElseThrow()
+        .outputSchema();
+  }
+
+  ToolResult run(ConnectionConfig cfg, ToolCall call) throws Exception {
+    Classification c = connector.classify(call, cfg, Fixtures.policy(Env.DEV, null));
+    assertThat(c.kind()).as(String.valueOf(c.reason())).isEqualTo(Classification.Kind.READ);
+    return connector.execute(call, cfg, secrets(cfg.string("/credentials/user")), context());
+  }
+
+  @Test
+  void explainShowsTheEstimatedPlanWithoutRunningTheQueryAndLeavesTheSessionAsItWas() throws Exception {
+    ConnectionConfig cfg = config("sa");
+    ToolResult r = run(cfg, Fixtures.call(SqlTools.EXPLAIN, Fixtures.object().put("sql",
+        "SELECT name FROM dbo.orders WHERE amount > 10")));
+
+    JsonNode s = r.structuredContent();
+    assertThat(PostgresIT.validate(output(SqlTools.EXPLAIN), s)).isEmpty();
+    assertThat(s.path("explain").asString()).isEqualTo("SET SHOWPLAN_XML ON");
+    assertThat(s.path("format").asString()).isEqualTo("xml");
+    assertThat(s.at("/summary/fullScans").toString()).contains("dbo.orders");
+    assertThat(s.at("/summary/estimatedRows").isNumber()).isTrue();
+    assertThat(s.path("plan").toString()).contains("ShowPlanXML");
+    // Compiled, never run: a division by zero only fails when it runs.
+    assertThat(run(cfg, Fixtures.call(SqlTools.EXPLAIN, Fixtures.object().put("sql",
+        "SELECT 1 / 0 AS x FROM dbo.orders"))).structuredContent().at("/summary/operators").size()).isPositive();
+    // SHOWPLAN is off again: the same pool answers a query with its rows.
+    assertThat(query(cfg, "SELECT COUNT(*) FROM dbo.orders").table().rows().get(0).get(0).asInt()).isEqualTo(2);
+
+    // The reader has no SHOWPLAN permission: the database's refusal, in words for the agent.
+    assertThatThrownBy(() -> run(config(READER), Fixtures.call(SqlTools.EXPLAIN, Fixtures.object().put("sql",
+        "SELECT name FROM dbo.orders")))).hasMessageContaining("may not do this");
+    assertThat(query(config(READER), "SELECT COUNT(*) FROM dbo.orders").table().rows().get(0).get(0).asInt())
+        .isEqualTo(2);
+  }
+
+  @Test
+  void analyzeRunsTheAdmittedSelectAndReadsTheActualPlan() throws Exception {
+    ConnectionConfig cfg = config("sa");
+    ToolResult r = run(cfg, Fixtures.call(SqlTools.EXPLAIN, Fixtures.object().put("sql",
+        "SELECT id, name FROM dbo.orders WHERE amount > 10").put("analyze", true)));
+
+    JsonNode s = r.structuredContent();
+    assertThat(PostgresIT.validate(output(SqlTools.EXPLAIN), s)).isEmpty();
+    assertThat(s.path("explain").asString()).isEqualTo("SET STATISTICS XML ON");
+    assertThat(s.path("analyzed").asBoolean()).isTrue();
+    assertThat(s.at("/summary/actualRows").asLong()).isEqualTo(2);
+    assertThat(s.at("/summary/actualTimeMs").isNumber()).isTrue();
+    assertThat(query(cfg, "SELECT COUNT(*) FROM dbo.orders").table().rows().get(0).get(0).asInt()).isEqualTo(2);
+
+    for (String sql : List.of("DELETE FROM dbo.orders", "SELECT dbo.f_unknown(1)", "SELECT * INTO dbo.copy FROM "
+        + "dbo.orders")) {
+      assertThat(connector.classify(Fixtures.call(SqlTools.EXPLAIN, Fixtures.object().put("sql", sql)
+          .put("analyze", true)), cfg, Fixtures.policy(Env.DEV, null)).kind()).as(sql)
+          .isEqualTo(Classification.Kind.DENY);
+    }
+  }
+
+  @Test
+  void listsAndDescribesViewsRoutinesTriggersSequencesAndTypes() throws Exception {
+    try (Connection c = admin(DATABASE); Statement st = c.createStatement()) {
+      st.execute("CREATE OR ALTER FUNCTION dbo.f_double(@x int) RETURNS int AS BEGIN RETURN @x * 2; END");
+      st.execute("CREATE OR ALTER PROCEDURE dbo.p_touch @n int, @m int OUTPUT AS BEGIN SET @m = @n + 1; END");
+      st.execute("CREATE OR ALTER TRIGGER dbo.orders_trg ON dbo.orders AFTER UPDATE AS BEGIN SET NOCOUNT ON; END");
+      st.execute("IF OBJECT_ID('dbo.ticket_seq') IS NULL CREATE SEQUENCE dbo.ticket_seq START WITH 5 INCREMENT BY 5");
+      st.execute("IF TYPE_ID('dbo.short_name') IS NULL CREATE TYPE dbo.short_name FROM nvarchar(20) NOT NULL");
+      st.execute("IF TYPE_ID('dbo.id_list') IS NULL CREATE TYPE dbo.id_list AS TABLE (id int NOT NULL)");
+    }
+    ConnectionConfig cfg = config(READER);
+    ToolResult listed = run(cfg, Fixtures.call(SqlTools.LIST_OBJECTS, Fixtures.object()));
+
+    JsonNode s = listed.structuredContent();
+    assertThat(PostgresIT.validate(output(SqlTools.LIST_OBJECTS), s)).isEmpty();
+    assertThat(s.path("objects").findValuesAsString("name")).contains("order_names", "f_double", "p_touch",
+        "orders_trg", "ticket_seq", "short_name", "id_list");
+    assertThat(s.path("skipped").findValuesAsString("kind")).containsExactly("materialized_view");
+    for (JsonNode o : s.path("objects")) {
+      switch (o.path("name").asString()) {
+        case "f_double" -> {
+          assertThat(o.path("signature").asString()).isEqualTo("[f_double](@x int)");
+          assertThat(o.path("returns").asString()).isEqualTo("int");
+        }
+        case "p_touch" -> assertThat(o.path("signature").asString()).isEqualTo("[p_touch](@n int, @m int OUTPUT)");
+        case "orders_trg" -> {
+          assertThat(o.path("table").asString()).isEqualTo("[dbo].[orders]");
+          assertThat(o.path("timing").asString()).isEqualTo("AFTER UPDATE");
+        }
+        default -> {
+        }
+      }
+    }
+
+    JsonNode view = run(cfg, Fixtures.call(SqlTools.DESCRIBE_OBJECT, Fixtures.object().put("object",
+        "dbo.order_names"))).structuredContent();
+    assertThat(PostgresIT.validate(output(SqlTools.DESCRIBE_OBJECT), view)).isEmpty();
+    assertThat(view.at("/objects/0/definition").asString()).isEqualTo("CREATE VIEW dbo.order_names AS SELECT id, "
+        + "name FROM dbo.orders");
+    JsonNode function = run(cfg, Fixtures.call(SqlTools.DESCRIBE_OBJECT, Fixtures.object().put("object",
+        "f_double"))).structuredContent().at("/objects/0");
+    assertThat(function.path("definition").asString()).contains("RETURN @x * 2");
+    JsonNode sequence = run(cfg, Fixtures.call(SqlTools.DESCRIBE_OBJECT, Fixtures.object().put("object",
+        "ticket_seq"))).structuredContent().at("/objects/0");
+    assertThat(sequence.at("/parameters/start").asLong()).isEqualTo(5);
+    assertThat(sequence.at("/parameters/increment").asLong()).isEqualTo(5);
+    JsonNode alias = run(cfg, Fixtures.call(SqlTools.DESCRIBE_OBJECT, Fixtures.object().put("object",
+        "short_name"))).structuredContent().at("/objects/0");
+    assertThat(alias.path("definition").asString()).isEqualTo("CREATE TYPE [dbo].[short_name] FROM nvarchar(20) "
+        + "NOT NULL");
+    JsonNode table = run(cfg, Fixtures.call(SqlTools.DESCRIBE_OBJECT, Fixtures.object().put("object",
+        "id_list").put("kind", "type"))).structuredContent().at("/objects/0");
+    assertThat(table.path("definition").asString()).isEqualTo("CREATE TYPE [dbo].[id_list] AS TABLE ([id] int NOT "
+        + "NULL)");
+  }
+
   @Test
   void verifiesCertificatesByDefaultAndReportsBadLogins() {
     ConnectionConfig cfg = config(READER);

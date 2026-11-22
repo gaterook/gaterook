@@ -187,6 +187,8 @@ export function signInTarget(type: string): string {
       return 'the cloud account';
     case 'prometheus':
       return 'the metrics server';
+    case 'alertmanager':
+      return 'the Alertmanager';
     case 'databricks':
       return 'the workspace';
     case 's3':

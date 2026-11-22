@@ -44,14 +44,16 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Google Cloud Spanner (docs/spanner.md): one database per connection, its tables, and GoogleSQL or PostgreSQL-dialect
- * reads; {@code spanner_execute} runs one DML or DDL statement a person approved.
+ * Google Cloud Spanner (docs/spanner.md): one database per connection, its tables, the plans of its queries, and
+ * GoogleSQL or PostgreSQL-dialect reads; {@code spanner_execute} runs one DML or DDL statement a person approved.
  *
  * <p>{@link #classify} reads the text by both dialects' tokens ({@link SpannerSql}) and picks the route without I/O.
  * The guarantee of a read comes from Spanner itself: it runs in a single-use read-only transaction, in which Spanner
  * refuses DML, and DDL never goes through a query. A DML change runs in its own read-write transaction, committed once
  * and never retried; a DDL change is one schema change whose operation id derives from the approval, so the same
  * approval can't apply it twice. A connection may name a fine-grained access control role, which every session takes.
+ * {@code spanner_explain} asks for a query's plan in the same kind of read-only transaction: compiled only, or run to
+ * its end for its statistics.
  */
 public final class SpannerConnector implements Connector {
 
@@ -61,6 +63,8 @@ public final class SpannerConnector implements Connector {
   static final long MAX_SKIP = 100_000;
   static final int MAX_TABLES = 1_000;
   static final int MAX_DDL_CHARS = 20_000;
+  /** The columns a plan's answer lists at most. */
+  static final int MAX_PLAN_COLUMNS = 200;
   private static final JsonNodeFactory F = JsonNodeFactory.instance;
   /** What Google's own client asks to learn a database's dialect: valid in both dialects. */
   static final String DIALECT_SQL = "SELECT 'POSTGRESQL' AS DIALECT FROM INFORMATION_SCHEMA.SCHEMATA WHERE "
@@ -90,7 +94,8 @@ public final class SpannerConnector implements Connector {
         .name("Google Cloud Spanner")
         .icon("database")
         .group("Databases")
-        .description("Tables and GoogleSQL or PostgreSQL queries in read-only transactions. Changes wait for approval.")
+        .description("Tables, query plans and GoogleSQL or PostgreSQL queries in read-only transactions. Changes "
+            + "wait for approval.")
         .configSchema(schemas.load("config"))
         .tools(SpannerTools.definitions(schemas))
         .access(new ConnectorManifest.RequiredAccess(List.of("spanner.googleapis.com", "oauth2.googleapis.com",
@@ -128,6 +133,25 @@ public final class SpannerConnector implements Connector {
               "Call spanner_list_tables to see the tables.");
         }
         return Classification.read();
+      }
+      case SpannerTools.EXPLAIN -> {
+        String problem = Values.problem(call.arguments().path("parameters"));
+        if (problem != null) {
+          return Classification.deny(policy.rule("bad-argument"), problem, null);
+        }
+        String mode = call.string("mode");
+        if (mode != null && !mode.equals("plan") && !mode.equals("profile")) {
+          return Classification.deny(policy.rule("bad-argument"), "mode is plan or profile.", null);
+        }
+        SpannerSql.Statement st = SpannerSql.read(call.string("sql"));
+        return switch (st.kind()) {
+          case UNREADABLE -> Classification.deny(policy.rule("unparsed"), st.problem() + " The gateway doesn't plan "
+              + "what it can't read.", "Rewrite it as one plain statement.");
+          case FORBIDDEN -> Classification.deny(policy.rule("forbidden"), st.problem(), null);
+          case READ -> Classification.read();
+          case DML, DDL -> Classification.deny(policy.rule("query-writes"), "spanner_explain plans only queries; this "
+              + "is " + st.type() + ".", "Use spanner_execute: a person approves the exact statement.");
+        };
       }
       case SpannerTools.QUERY, SpannerTools.EXECUTE -> {
         String problem = Values.problem(call.arguments().path("parameters"));
@@ -197,13 +221,17 @@ public final class SpannerConnector implements Connector {
     }
     // A read tool an endpoint put in Approval: its arguments are the whole action.
     ObjectNode args = call.arguments().deepCopy();
-    if (SpannerTools.QUERY.equals(call.tool())) {
+    if (SpannerTools.QUERY.equals(call.tool()) || SpannerTools.EXPLAIN.equals(call.tool())) {
+      Field impact = SpannerTools.QUERY.equals(call.tool()) ? new Field("Reads", "Rows in a read-only transaction, no "
+          + "change") : "profile".equals(call.string("mode")) ? new Field("Reads", "Runs the query to its end in a "
+          + "read-only transaction; statistics, no rows, no change") : new Field("Runs", "Nothing: Spanner's plan of "
+          + "the query");
       return ActionPreview.of(ActionPreview.Kind.SQL, "sql", Objects.requireNonNullElse(call.string("sql"), ""),
               where, shorten(call.tool() + " on " + cfg.name(), 120))
           .withFields(fields)
           .withPayload(F.objectNode().set("arguments", args))
           .withFacets(Map.of("tool", call.tool()))
-          .withImpact(List.of(new Field("Reads", "Rows in a read-only transaction, no change")));
+          .withImpact(List.of(impact));
     }
     return ActionPreview.of(ActionPreview.Kind.JSON, "json", args.toString(), where,
             shorten(call.tool() + " on " + cfg.name(), 120))
@@ -226,6 +254,7 @@ public final class SpannerConnector implements Connector {
     return switch (call.tool()) {
       case SpannerTools.LIST_TABLES -> listTables(c, arguments(call, ctx));
       case SpannerTools.DESCRIBE_TABLE -> describeTable(c, arguments(call, ctx));
+      case SpannerTools.EXPLAIN -> explain(c, arguments(call, ctx));
       case SpannerTools.QUERY -> query(c, arguments(call, ctx));
       case SpannerTools.EXECUTE -> change(c);
       default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
@@ -603,6 +632,153 @@ public final class SpannerConnector implements Connector {
     }
   }
 
+  /**
+   * {@code spanner_explain}: the plan of one query, with {@code spanner_query}'s statement checks and in the same kind
+   * of single-use read-only transaction. {@code plan} asks {@code executeSql} with {@code queryMode: PLAN}, which only
+   * compiles the query: nothing runs and no row is read. {@code profile} streams the query with
+   * {@code queryMode: PROFILE}: it runs to its end, its rows are counted and dropped as they arrive, and the plan comes
+   * with its execution statistics in the last message. Either way the answer is a bounded summary
+   * ({@link QueryPlans}) and the plan as Spanner sent it, when both fit half the response size.
+   */
+  private ToolResult explain(SpannerApi.Call c, JsonNode args) throws ConnectorException {
+    ExecContext ctx = c.ctx();
+    String sql = args.path("sql").asString("");
+    if (SpannerSql.read(sql).kind() != SpannerSql.Kind.READ) {
+      throw ConnectorException.denied("spanner_explain only plans one statement the gateway reads as a query.");
+    }
+    String problem = Values.problem(args.path("parameters"));
+    if (problem != null) {
+      throw ConnectorException.badInput(problem);
+    }
+    String mode = args.path("mode").isString() ? args.get("mode").asString() : "plan";
+    if (!mode.equals("plan") && !mode.equals("profile")) {
+      throw ConnectorException.badInput("mode is plan or profile.");
+    }
+    boolean profile = mode.equals("profile");
+    String session = openSession(c);
+    try {
+      boolean pg = postgres(c, session);
+      ObjectNode body = F.objectNode().put("sql", sql);
+      ObjectNode readOnly = body.putObject("transaction").putObject("singleUse").putObject("readOnly")
+          .put("strong", true);
+      Values.encode(args.path("parameters"), body, pg);
+      body.put("queryMode", profile ? "PROFILE" : "PLAN");
+      body.putObject("requestOptions").put("requestTag", profile ? "gaterook-profile" : "gaterook-plan");
+      JsonNode metadata;
+      JsonNode stats;
+      long counted = 0;
+      if (profile) {
+        readOnly.put("returnReadTimestamp", true);
+        long[] rows = {0};
+        ResultStream stream = new ResultStream(values -> {
+          rows[0]++;
+          return true;
+        });
+        try {
+          api.stream(c, session + ":executeStreamingSql", body, "Spanner query profile", stream);
+        } catch (ConnectorException e) {
+          if (e.kind() == ConnectorException.Kind.TIMEOUT) {
+            throw ConnectorException.timeout("The profiled query didn't finish within the call's time, and its "
+                + "statistics come only at its end. Narrow it, or ask for its plan alone (mode plan).");
+          }
+          throw e;
+        }
+        metadata = stream.metadata() == null ? F.objectNode() : stream.metadata();
+        stats = stream.stats() == null ? F.objectNode() : stream.stats();
+        counted = rows[0];
+      } else {
+        JsonNode r = api.post(c, session + ":executeSql", body, "Spanner query plan", false);
+        metadata = r.path("metadata");
+        stats = r.path("stats");
+      }
+      ObjectNode out = F.objectNode().put("mode", mode).put("dialect", pg ? "PostgreSQL" : "GoogleSQL");
+      ArrayNode columns = out.putArray("columns");
+      for (ToolResult.Column col : Values.columns(metadata.path("rowType"), pg)) {
+        if (columns.size() >= MAX_PLAN_COLUMNS) {
+          break;
+        }
+        columns.addObject().put("name", col.name()).put("type", col.type());
+      }
+      JsonNode queryPlan = stats.path("queryPlan");
+      out.setAll(QueryPlans.summary(queryPlan));
+      if (profile) {
+        out.set("stats", QueryPlans.stats(stats.path("queryStats")));
+        out.put("rowsReturned", counted);
+        String at = metadata.path("transaction").path("readTimestamp").asString(null);
+        if (at != null) {
+          out.put("readTimestamp", at);
+        }
+      }
+      boolean fits = queryPlan.isObject() && queryPlan.toString().length() + out.toString().length()
+          <= Math.max(4_096, ctx.limits().maxResponseBytes() / 2);
+      if (fits) {
+        out.set("plan", queryPlan);
+      } else {
+        out.putNull("plan");
+      }
+      out.put("truncated", (queryPlan.isObject() && !fits) || out.has("moreOperators"));
+      return ToolResult.json(out, explainText(out, queryPlan.isObject(), fits));
+    } finally {
+      closeSession(c, session);
+    }
+  }
+
+  /** The plan in a few lines: what ran, operators, scans, distributed unions, advice, and what is left out. */
+  static String explainText(ObjectNode d, boolean hasPlan, boolean planShown) {
+    boolean profile = d.path("mode").asString("").equals("profile");
+    StringBuilder text = new StringBuilder(profile ? "Profile" : "Plan").append(" of the query (")
+        .append(d.path("dialect").asString()).append("): ");
+    if (profile) {
+      long rows = d.path("rowsReturned").asLong();
+      text.append("it ran to its end in a read-only transaction").append(d.has("readTimestamp") ? " at "
+          + d.get("readTimestamp").asString() : "").append(" and returned ").append(String.format(Locale.US, "%,d",
+          rows)).append(rows == 1 ? " row" : " rows").append(", not shown.");
+      List<String> stats = new ArrayList<>();
+      d.path("stats").properties().forEach(e -> {
+        if (stats.size() < 8) {
+          stats.add(e.getKey().replace('_', ' ') + " " + e.getValue().asString());
+        }
+      });
+      if (!stats.isEmpty()) {
+        text.append("\nStatistics: ").append(String.join(", ", stats)).append('.');
+      }
+    } else {
+      text.append("nothing ran and no row was read.");
+    }
+    if (!hasPlan) {
+      return text.append("\nSpanner sent no query plan.").toString();
+    }
+    List<String> operators = new ArrayList<>();
+    d.path("operatorCounts").properties().forEach(e -> operators.add(e.getKey() + (e.getValue().asInt() > 1
+        ? " ×" + e.getValue().asInt() : "")));
+    text.append("\nOperators: ").append(operators.isEmpty() ? "none" : String.join(", ", operators)).append('.');
+    List<String> scans = new ArrayList<>();
+    for (JsonNode s : d.path("scans")) {
+      if (scans.size() >= 20) {
+        scans.add("…");
+        break;
+      }
+      scans.add(s.path("type").asString() + (s.path("target").isString() ? " of " + s.get("target").asString() : "")
+          + (s.path("fullScan").asBoolean(false) ? " (full scan)" : ""));
+    }
+    if (!scans.isEmpty()) {
+      text.append("\nScans: ").append(String.join(", ", scans)).append('.');
+    }
+    if (d.path("distributedUnions").asInt() > 0) {
+      text.append("\nDistributed unions: ").append(d.get("distributedUnions").asInt()).append('.');
+    }
+    for (JsonNode a : d.path("indexAdvice")) {
+      List<String> ddl = new ArrayList<>();
+      a.path("ddl").forEach(s -> ddl.add(s.asString()));
+      text.append("\nSpanner advises: ").append(String.join("; ", ddl)).append(a.path("improvementFactor").isNumber()
+          ? String.format(Locale.US, " (about %.1f× faster)", a.get("improvementFactor").asDouble()) : "").append('.');
+    }
+    if (!planShown) {
+      text.append("\nThe plan itself is larger than the size limit and is left out; the operators are its summary.");
+    }
+    return text.toString();
+  }
+
   /** The part of the answer rows may fill: three quarters of the response limit, less a margin. */
   private static long budget(ExecContext ctx) {
     return Math.max(4_096, ctx.limits().maxResponseBytes() * 3 / 4 - 2_048);
@@ -924,6 +1100,8 @@ public final class SpannerConnector implements Connector {
     }
     out.put("reads", "One GoogleSQL or PostgreSQL query per spanner_query, in a read-only transaction; pass values as "
         + "parameters (@name in GoogleSQL, $1 named p1 in PostgreSQL)");
+    out.put("plans", "spanner_explain shows a query's plan without running it (mode plan), or runs it in a read-only "
+        + "transaction for its statistics (mode profile)");
     out.put("changes", "One DML statement or one schema change per spanner_execute, after approval");
     if (object != null && !object.isBlank()) {
       out.put("table", "Call spanner_describe_table with table " + object + ".");

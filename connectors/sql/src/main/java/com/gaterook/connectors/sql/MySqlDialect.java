@@ -46,7 +46,7 @@ public final class MySqlDialect implements SqlDialect {
 
   @Override
   public String description() {
-    return "MySQL 8 and MariaDB: schemas, tables and queries. Writes wait for approval.";
+    return "MySQL 8 and MariaDB: schemas, tables, views, routines, queries and their plans. Writes wait for approval.";
   }
 
   @Override
@@ -193,6 +193,45 @@ public final class MySqlDialect implements SqlDialect {
   @Override
   public boolean explainNeedsWrite() {
     return true;
+  }
+
+  /**
+   * {@code EXPLAIN FORMAT=JSON}, in the call's READ ONLY transaction. With analyze, MySQL's {@code EXPLAIN ANALYZE}
+   * (8.0.18 and later, a tree of text) and MariaDB's {@code ANALYZE FORMAT=JSON} run the query there, so a write it
+   * makes is refused as in {@code sql_query}.
+   */
+  @Override
+  public SqlPlans.Plan explain(Connection c, ServerInfo server, SqlPlans.Request r) throws SQLException {
+    boolean maria = server != null && server.mariaDb();
+    String command;
+    if (!r.analyze()) {
+      command = "EXPLAIN FORMAT=JSON";
+    } else if (maria) {
+      command = "ANALYZE FORMAT=JSON";
+    } else if (server != null && !explainAnalyze(server)) {
+      return SqlPlans.Plan.refused("EXPLAIN ANALYZE needs MySQL 8.0.18 or later, and this server is "
+          + server.full() + ". Call sql_explain without analyze.");
+    } else {
+      command = "EXPLAIN ANALYZE";
+    }
+    try (Statement st = r.statement(c)) {
+      SqlBounds.Text text = SqlPlans.cell(st, command + " " + r.sql(), r.maxChars());
+      return r.analyze() && !maria ? SqlPlans.mysqlTree(command, text) : SqlPlans.mysqlJson(command, text,
+          r.analyze());
+    }
+  }
+
+  /** MySQL 8.0.18 brought EXPLAIN ANALYZE. */
+  static boolean explainAnalyze(ServerInfo server) {
+    if (server.major() != 8 || server.minor() != 0) {
+      return server.major() > 8 || (server.major() == 8 && server.minor() > 0);
+    }
+    String[] parts = server.version().split("\\.");
+    try {
+      return parts.length > 2 && Integer.parseInt(parts[2]) >= 18;
+    } catch (NumberFormatException e) {
+      return false;
+    }
   }
 
   @Override

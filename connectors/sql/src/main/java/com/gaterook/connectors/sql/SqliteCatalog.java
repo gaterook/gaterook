@@ -12,8 +12,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -131,6 +134,104 @@ final class SqliteCatalog implements SqlCatalog {
           + "…");
     }
     return Optional.of(out);
+  }
+
+  // ── Views and triggers ──────────────────────────────────────────────────────────────────────────────────────
+
+  /** A SQLite file holds tables, indexes, views and triggers: no routines, sequences or types. */
+  @Override
+  public String missing(SqlObjects.Kind kind, SqlDialect.ServerInfo server) {
+    return switch (kind) {
+      case VIEW, TRIGGER -> null;
+      case MATERIALIZED_VIEW -> "SQLite has no materialized views.";
+      case FUNCTION, PROCEDURE -> "A SQLite file holds no functions or procedures: those it calls are SQLite's own.";
+      case SEQUENCE -> "SQLite has no sequences: sqlite_sequence holds the counters of AUTOINCREMENT tables.";
+      case TYPE -> "SQLite has no user-defined types.";
+    };
+  }
+
+  /** The views and triggers of {@code main}, its own {@code sqlite_*} objects left out. */
+  static final String VIEWS_AND_TRIGGERS = "SELECT name, type, tbl_name, sql FROM main.sqlite_schema "
+      + "WHERE type IN (%s) AND name NOT LIKE 'sqlite\\_%%' ESCAPE '\\'";
+
+  @Override
+  public SqlObjects.Listing objects(Connection c, SqlDialect.ServerInfo server, String onlySchema, String pattern,
+      Set<SqlObjects.Kind> kinds, SqlObjects.Filter allowed, int limit) throws SQLException {
+    String types = types(kinds);
+    if (types.isEmpty() || (onlySchema != null && !"main".equals(onlySchema))) {
+      return new SqlObjects.Listing(List.of(), false);
+    }
+    List<SqlObjects.Entry> all = new ArrayList<>();
+    boolean cut;
+    try (PreparedStatement st = c.prepareStatement(VIEWS_AND_TRIGGERS.formatted(types)
+        + " AND (? IS NULL OR name LIKE ?) ORDER BY name LIMIT " + (SCAN_LIMIT + 1))) {
+      st.setString(1, pattern);
+      st.setString(2, pattern);
+      cut = PostgresObjects.scan(st, rs -> entry(rs.getString(1), rs.getString(2), rs.getString(3),
+          rs.getString(4)), allowed, all);
+    }
+    return SqlObjects.finish(all, limit, cut);
+  }
+
+  @Override
+  public List<SqlObjects.Description> describeObject(Connection c, SqlDialect.ServerInfo server, TableRef name,
+      SqlObjects.Kind kind, int maxChars) throws SQLException {
+    String types = types(kind == null ? Set.of(SqlObjects.Kind.values()) : Set.of(kind));
+    if (types.isEmpty() || !"main".equals(name.schema())) {
+      return List.of();
+    }
+    List<SqlObjects.Description> out = new ArrayList<>();
+    try (PreparedStatement st = c.prepareStatement(VIEWS_AND_TRIGGERS.formatted(types)
+        + " AND name = ? COLLATE NOCASE ORDER BY type")) {
+      st.setString(1, name.name());
+      try (ResultSet rs = st.executeQuery()) {
+        while (rs.next()) {
+          SqlObjects.Entry e = entry(rs.getString(1), rs.getString(2), rs.getString(3), null);
+          String sql = rs.getString(4);
+          String timing = e.kind() == SqlObjects.Kind.TRIGGER ? triggerTiming(sql) : null;
+          out.add(new SqlObjects.Description(e.kind(), "main", e.name(), null, null, null, e.tableSchema(),
+              e.table(), timing, null, null, sql == null ? null : new SqlBounds.Text(SqlBounds.cutAt(sql, maxChars),
+              sql.length() > maxChars), null));
+        }
+      }
+    }
+    return out;
+  }
+
+  private static String types(Set<SqlObjects.Kind> kinds) {
+    List<String> out = new ArrayList<>();
+    if (kinds.contains(SqlObjects.Kind.VIEW)) {
+      out.add("'view'");
+    }
+    if (kinds.contains(SqlObjects.Kind.TRIGGER)) {
+      out.add("'trigger'");
+    }
+    return String.join(", ", out);
+  }
+
+  private static SqlObjects.Entry entry(String name, String type, String table, String sql) {
+    boolean trigger = "trigger".equals(type);
+    return new SqlObjects.Entry(trigger ? SqlObjects.Kind.TRIGGER : SqlObjects.Kind.VIEW, "main", name, null, null,
+        trigger ? "main" : null, trigger ? table : null, trigger ? triggerTiming(sql) : null, null);
+  }
+
+  /** {@code BEFORE INSERT}, {@code AFTER UPDATE OF total}, {@code INSTEAD OF DELETE}, read from a trigger's code. */
+  private static final Pattern TRIGGER_TIMING = Pattern.compile("(?i)\\b(BEFORE|AFTER|INSTEAD\\s+OF)?\\s*"
+      + "(INSERT|DELETE|UPDATE(?:\\s+OF\\s+[^\\s(]+(?:\\s*,\\s*[^\\s(]+)*)?)\\s+ON\\b");
+
+  static String triggerTiming(String sql) {
+    if (sql == null) {
+      return null;
+    }
+    Matcher m = TRIGGER_TIMING.matcher(SqlLexer.scan(sql, SqlSyntax.SQLITE).code());
+    if (!m.find()) {
+      return null;
+    }
+    String when = m.group(1) == null ? "BEFORE" : m.group(1).toUpperCase(Locale.ROOT).replaceAll("\\s+", " ");
+    String event = m.group(2).replaceAll("\\s+", " ");
+    String upper = event.toUpperCase(Locale.ROOT);
+    return when + " " + (upper.startsWith("UPDATE OF ") ? "UPDATE OF " + event.substring(10) : upper)
+        + " FOR EACH ROW";
   }
 
   /** {@code table}, {@code view} or {@code virtual table}. */

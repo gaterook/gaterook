@@ -51,7 +51,8 @@ final class ApiDescribe {
         }
       }
       out.put("note", "Call reads with aws_api_read, which runs them at once; changes with aws_api_change, which waits "
-          + "for a person's approval of the exact request.");
+          + "for a person's approval of the exact request." + (m.name.equals("lambda") ? " Invoke a function with "
+          + "aws_lambda_invoke, which a person approves too." : ""));
       return Optional.of(out);
     }
     ApiModel.Operation op = m.operation(parts[1]);
@@ -65,6 +66,9 @@ final class ApiDescribe {
     if (denial != null) {
       out.put("access", "refused");
       out.put("reason", denial.reason());
+      if (denial.hint() != null) {
+        out.put("hint", denial.hint());
+      }
       return Optional.of(out);
     }
     boolean read = ApiRules.access(m.name, op) == ApiRules.Access.READ;
