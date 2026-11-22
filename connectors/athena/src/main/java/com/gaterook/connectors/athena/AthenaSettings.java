@@ -219,6 +219,11 @@ record AthenaSettings(String region, String workgroup, String catalog, String da
     return "arn:" + partition() + ":s3:::" + m.group(1) + prefix + (prefix.endsWith("*") ? "" : "*");
   }
 
+  /** Narrow job status or cancellation credentials to one action on this connection's workgroup. */
+  String jobPolicy(String action) {
+    return generatedPolicy ? AwsSessionPolicy.builder().allow(List.of(action), List.of(workgroupArn())).toJson() : null;
+  }
+
   /**
    * The session policy of what reading needs ({@code null} without a generated one): queries in this workgroup only,
    * Athena's reads, Glue's names, Glue's tables of the listed databases, S3 reads, Lake Formation's data access, and S3

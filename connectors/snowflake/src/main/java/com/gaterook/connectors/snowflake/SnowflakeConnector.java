@@ -11,6 +11,7 @@ import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.HealthResult;
 import com.gaterook.connector.api.PolicyView;
+import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.Suggestions;
 import com.gaterook.connector.api.TestResult;
@@ -21,11 +22,16 @@ import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.snowflake.SnowflakeApi.Answer;
 import com.gaterook.connectors.snowflake.SnowflakeClassifier.Refusal;
 import com.gaterook.connectors.snowflake.SnowflakeClassifier.Statement;
+import com.gaterook.connectors.support.WarehouseJobs;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.SchemaResources;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -81,6 +87,7 @@ public final class SnowflakeConnector implements Connector {
   private static final JsonNodeFactory F = JsonNodeFactory.instance;
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
+  private final WarehouseJobs jobs = new WarehouseJobs(TYPE);
   private final SnowflakeApi api;
   private final ConnectorManifest manifest;
   private volatile SnowflakeSuggestions.Machine machine = SnowflakeSuggestions.Machine.system();
@@ -100,7 +107,7 @@ public final class SnowflakeConnector implements Connector {
         .description("Databases, schemas, tables, query plans and read queries in Snowflake through its SQL API. "
             + "Changes wait for approval.")
         .configSchema(schemas.load("config"))
-        .tools(SnowflakeTools.definitions(schemas))
+        .tools(jobs.appendTo(SnowflakeTools.definitions(schemas)))
         .access(new ConnectorManifest.RequiredAccess(List.of("*.snowflakecomputing.com"), List.of(), List.of()))
         .build();
   }
@@ -114,6 +121,9 @@ public final class SnowflakeConnector implements Connector {
 
   @Override
   public Classification classify(ToolCall call, ConnectionConfig cfg, PolicyView policy) {
+    if (jobs.handles(call.tool())) {
+      return jobs.classify(call);
+    }
     SnowflakeSettings s;
     try {
       s = SnowflakeSettings.of(cfg);
@@ -205,6 +215,9 @@ public final class SnowflakeConnector implements Connector {
 
   @Override
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
+    if (jobs.handles(call.tool())) {
+      return jobs.preview(call, cfg);
+    }
     SnowflakeSettings s;
     try {
       s = SnowflakeSettings.of(cfg);
@@ -259,6 +272,9 @@ public final class SnowflakeConnector implements Connector {
     if (!change && call.arguments().path("limit").isIntegralNumber()) {
       payload.put("limit", call.arguments().get("limit").asInt());
     }
+    if (SnowflakeTools.QUERY.equals(call.tool()) && call.arguments().path("cursor").isString()) {
+      payload.put("cursor", call.string("cursor"));
+    }
     payload.set("context", contextNode(s));
     Map<String, String> facets = new LinkedHashMap<>();
     facets.put("statement", st.type());
@@ -307,9 +323,32 @@ public final class SnowflakeConnector implements Connector {
   // ── Execution ───────────────────────────────────────────────────────────────────────────────────────────────
 
   @Override
+  public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
+    if (jobs.handles(call.tool())) {
+      var c = call(cfg, SnowflakeSettings.of(cfg), secrets, ctx, call.tool());
+      return jobs.prepare(call, cfg, ctx, api.jobRemote(c));
+    }
+    return Connector.super.prepare(call, cfg, secrets, ctx);
+  }
+
+  @Override
+  public void onConnectionChanged(String connectionId) {
+    jobs.forget(connectionId);
+  }
+
+  @Override
+  public void onConnectionRemoved(String connectionId) {
+    jobs.forget(connectionId);
+  }
+
+  @Override
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
     SnowflakeSettings s = SnowflakeSettings.of(cfg);
+    if (jobs.handles(call.tool())) {
+      return jobs.execute(call, cfg, ctx, api.jobRemote(call(cfg, s, secrets, ctx, call.tool())));
+    }
     return switch (call.tool()) {
       case SnowflakeTools.LIST_DATABASES -> listDatabases(cfg, s, secrets, ctx, arguments(call, ctx, s));
       case SnowflakeTools.LIST_SCHEMAS -> listSchemas(cfg, s, secrets, ctx, arguments(call, ctx, s));
@@ -373,11 +412,38 @@ public final class SnowflakeConnector implements Connector {
     }
     int limit = limit(args, ctx, DEFAULT_QUERY_LIMIT);
     SnowflakeApi.Call c = call(cfg, s, secrets, ctx, call.tool());
+    String binding = cursorBinding(cfg, ctx, sql);
+    if (args.path("cursor").isString()) {
+      JsonNode cursor = ctx.handles().open("snowflake.query", args.path("cursor").asString()).orElse(null);
+      if (binding == null || cursor == null || !binding.equals(cursor.path("binding").asString(null))) {
+        throw ConnectorException.denied("This cursor is invalid, expired, or belongs to another client or query.");
+      }
+      Answer answer = api.savedResult(c, cursor.path("job").asString(""));
+      return table(c, answer, limit, st.type(), binding, cursor.path("partition").asInt(), cursor.path("row").asInt(),
+          cursor.path("sent").asLong());
+    }
     if (st.type().equals("SELECT")) {
       checkPlan(c, sql, s, env(ctx));
     }
-    Answer a = api.run(c, SnowflakeApi.Statement.read(sql, limit + 1));
-    return table(c, a, limit, st.type());
+    int retained = binding == null ? limit + 1 : (int) Math.max(limit + 1, Math.min((long) ctx.limits().maxRows() * 10, 10_000L));
+    Answer a = api.run(c, SnowflakeApi.Statement.read(sql, retained),
+        id -> jobs.submitted(cfg, ctx, new WarehouseJobs.Resource(id, null), "query"));
+    return table(c, a, limit, st.type(), binding, 0, 0, 0);
+  }
+
+  /** Bind continuation to the original SQL and the current authenticated caller and connection revision. */
+  private static String cursorBinding(ConnectionConfig cfg, ExecContext ctx, String sql) {
+    String caller = ctx.callerScope().orElse("");
+    if (caller.isBlank()) {
+      return null;
+    }
+    String value = F.arrayNode().add(cfg.id()).add(cfg.version()).add(caller).add(sql).toString();
+    try {
+      byte[] hash = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+      return HexFormat.of().formatHex(hash);
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   /**
@@ -404,11 +470,7 @@ public final class SnowflakeConnector implements Connector {
       throw ConnectorException.denied("Snowflake's plan of this query changes data (" + String.join(", ", changing)
           + "), and snowflake_query only reads. Use snowflake_execute: a person approves the exact statement.");
     }
-    String off = offTheList(plan, s);
-    if (off != null) {
-      throw ConnectorException.denied(OutputSanitizer.sanitize(off) + " isn't one of the tables agents may use on "
-          + env + ", and Snowflake's plan of this query reads it.");
-    }
+    checkPlanTables(plan, s, env);
   }
 
   /** Snowflake's plan of a SELECT: {@code EXPLAIN USING JSON}, which compiles the statement and runs nothing. */
@@ -418,19 +480,19 @@ public final class SnowflakeConnector implements Connector {
     return Plans.read(cell.isString() ? cell.asString() : null);
   }
 
-  /** The first object a plan reads that isn't a table on the connection's list, or {@code null}: none, or no list. */
-  private static String offTheList(Plans.Plan plan, SnowflakeSettings s) {
+  /** Refuse an off-list object, including one behind a view, without revealing its name. */
+  private static void checkPlanTables(Plans.Plan plan, SnowflakeSettings s, String env) throws ConnectorException {
     if (!s.tables().restricted()) {
-      return null;
+      return;
     }
     for (String object : plan.objects()) {
       ObjectName name = ObjectName.parse(object);
       ObjectName full = name == null ? null : name.resolve(s.database(), s.schema());
       if (full == null || !s.tables().allows(full)) {
-        return object;
+        throw ConnectorException.denied("Snowflake's plan of this query reads a table that isn't one of the tables "
+            + "agents may use on " + env + ".");
       }
     }
-    return null;
   }
 
   /**
@@ -457,10 +519,7 @@ public final class SnowflakeConnector implements Connector {
     if (!plan.readable()) {
       throw ConnectorException.denied(plan.problem() + " GateRook shows a plan only after it read it.");
     }
-    if (offTheList(plan, s) != null) {
-      throw ConnectorException.denied("Snowflake's plan of this query reads a table that isn't one of the tables "
-          + "agents may use on " + env(ctx) + ", perhaps under a view, so GateRook shows nothing of it.");
-    }
+    checkPlanTables(plan, s, env(ctx));
     ObjectNode out = F.objectNode().put("statement", st.type());
     out.setAll(Plans.summary(plan));
     boolean fits = plan.root().toString().length() + out.toString().length() <= budget(ctx);
@@ -529,7 +588,8 @@ public final class SnowflakeConnector implements Connector {
   }
 
   /** The rows of a result as a table, partition after partition, until the limit, the budget or the deadline. */
-  private ToolResult table(SnowflakeApi.Call c, Answer a, int limit, String type) throws ConnectorException {
+  private ToolResult table(SnowflakeApi.Call c, Answer a, int limit, String type, String binding, int partition,
+      int offset, long sent) throws ConnectorException {
     ExecContext ctx = c.ctx();
     List<Values.Column> columns = Values.columns(a.rowType());
     int cell = ctx.limits().maxCellChars();
@@ -537,15 +597,18 @@ public final class SnowflakeConnector implements Connector {
     ArrayNode rows = F.arrayNode();
     long bytes = 0;
     String truncated = null;
-    JsonNode data = a.data();
-    int partition = 0;
+    if (partition < 0 || partition >= a.partitions() || offset < 0) {
+      throw ConnectorException.badInput("The Snowflake result no longer contains this cursor's partition.");
+    }
+    JsonNode data = partition == 0 ? a.data() : api.partition(c, a.handle(), partition);
     read:
     while (true) {
-      for (JsonNode raw : data) {
+      while (offset < data.size()) {
         if (rows.size() >= limit) {
           truncated = "row_limit";
           break read;
         }
+        JsonNode raw = data.get(offset++);
         ArrayNode row = rows.addArray();
         for (int i = 0; i < columns.size(); i++) {
           JsonNode v = Values.cell(raw.get(i), columns.get(i), cell);
@@ -558,6 +621,7 @@ public final class SnowflakeConnector implements Connector {
         }
       }
       partition++;
+      offset = 0;
       if (partition >= a.partitions()) {
         break;
       }
@@ -571,13 +635,28 @@ public final class SnowflakeConnector implements Connector {
       }
       data = api.partition(c, a.handle(), partition);
     }
-    if (truncated == null && a.numRows() > rows.size()) {
+    if ("size_limit".equals(truncated) && offset == data.size()) {
+      partition++;
+      offset = 0;
+      if (partition >= a.partitions()) {
+        truncated = null;
+      }
+    }
+    long total = sent + rows.size();
+    if (truncated == null && a.numRows() > total) {
       truncated = "row_limit";
+    }
+    String cursor = null;
+    if (binding != null && truncated != null && partition < a.partitions() && a.handle() != null) {
+      cursor = ctx.handles().seal("snowflake.query", F.objectNode().put("binding", binding).put("job", a.handle())
+          .put("partition", partition).put("row", offset).put("sent", total), Duration.ofHours(1));
     }
     List<ToolResult.Column> tableColumns = columns.stream().map(Values.Column::tool).toList();
     ObjectNode facts = F.objectNode().put("statement", type);
     List<ToolResult.Content> notes = new ArrayList<>();
-    if (truncated != null) {
+    if (cursor != null) {
+      notes.add(ToolResult.Content.text("Pass nextCursor with the same SQL to continue this result."));
+    } else if (truncated != null) {
       notes.add(ToolResult.Content.text(switch (truncated) {
         case "row_limit" -> "More rows match: narrow the query with WHERE or LIMIT, or pass a higher limit (at most "
             + ctx.limits().maxRows() + " here).";
@@ -585,7 +664,7 @@ public final class SnowflakeConnector implements Connector {
         default -> "Stopped reading at the call's time limit: narrow the query.";
       }));
     }
-    return new ToolResult(notes, facts, false, new ToolResult.Table(tableColumns, rows, null), truncated != null,
+    return new ToolResult(notes, facts, false, new ToolResult.Table(tableColumns, rows, cursor), truncated != null,
         truncated, List.of(), 0, 0, null);
   }
 
@@ -985,7 +1064,8 @@ public final class SnowflakeConnector implements Connector {
       throw ConnectorException.denied(refusal.reason());
     }
     SnowflakeApi.Call c = call(cfg, s, secrets, ctx, SnowflakeTools.EXECUTE);
-    Answer a = api.run(c, SnowflakeApi.Statement.change(sql));
+    Answer a = api.run(c, SnowflakeApi.Statement.change(sql),
+        id -> jobs.submitted(cfg, ctx, new WarehouseJobs.Resource(id, null), "change"));
     return changeResult(st, SnowflakeClassifier.targetDisplay(st, s), a);
   }
 

@@ -22,6 +22,7 @@ import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudLocal;
 import com.gaterook.connectors.cloudauth.GcpSpec;
+import com.gaterook.connectors.support.WarehouseJobs;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.SchemaResources;
@@ -79,6 +80,7 @@ public final class BigQueryConnector implements Connector {
 
   private final CloudCredentials cloud;
   private final CloudLocal local;
+  private final WarehouseJobs jobs = new WarehouseJobs(TYPE);
   private final BigQueryApi api;
   private final ConnectorManifest manifest;
 
@@ -99,7 +101,7 @@ public final class BigQueryConnector implements Connector {
         .description("Datasets, tables, free row previews and dry runs, and GoogleSQL queries with a cost limit. "
             + "Changes wait for approval.")
         .configSchema(schemas.load("config"))
-        .tools(BigQueryTools.definitions(schemas))
+        .tools(jobs.appendTo(BigQueryTools.definitions(schemas)))
         .access(new ConnectorManifest.RequiredAccess(List.of("bigquery.googleapis.com", "oauth2.googleapis.com",
             "iamcredentials.googleapis.com"), List.of(),
             List.of("~/.config/gcloud/application_default_credentials.json")))
@@ -115,6 +117,9 @@ public final class BigQueryConnector implements Connector {
 
   @Override
   public Classification classify(ToolCall call, ConnectionConfig cfg, PolicyView policy) {
+    if (jobs.handles(call.tool())) {
+      return jobs.classify(call);
+    }
     BigQuerySettings s;
     try {
       s = BigQuerySettings.of(cfg);
@@ -126,7 +131,7 @@ public final class BigQueryConnector implements Connector {
       case BigQueryTools.LIST_DATASETS -> {
         return Classification.read();
       }
-      case BigQueryTools.LIST_TABLES -> {
+      case BigQueryTools.LIST_TABLES, BigQueryTools.LIST_ROUTINES, BigQueryTools.LIST_MODELS -> {
         String[] d = s.dataset(call.string("dataset"));
         if (d == null || !BigQuerySettings.DATASET.matcher(d[1]).matches()) {
           return Classification.deny(policy.rule("bad-argument"), "Name a dataset: dataset or project.dataset.",
@@ -337,6 +342,9 @@ public final class BigQueryConnector implements Connector {
 
   @Override
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
+    if (jobs.handles(call.tool())) {
+      return jobs.preview(call, cfg);
+    }
     String where = cfg.name() + " · " + cfg.string("/project")
         + (cfg.string("/location") == null ? "" : " · " + cfg.string("/location"));
     JsonNode parameters = call.arguments().path("parameters");
@@ -387,6 +395,10 @@ public final class BigQueryConnector implements Connector {
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
+    if (jobs.handles(call.tool())) {
+      var c = new BigQueryApi.Call(cfg, BigQuerySettings.of(cfg), secrets, ctx);
+      return jobs.prepare(call, cfg, ctx, jobRemote(c));
+    }
     ActionPreview preview = describeAction(call, cfg);
     boolean change = BigQueryTools.EXECUTE.equals(call.tool());
     boolean query = BigQueryTools.QUERY.equals(call.tool()) && !call.arguments().path("cursor").isString();
@@ -431,9 +443,14 @@ public final class BigQueryConnector implements Connector {
       throws ConnectorException {
     BigQuerySettings s = BigQuerySettings.of(cfg);
     BigQueryApi.Call c = new BigQueryApi.Call(cfg, s, secrets, ctx);
+    if (jobs.handles(call.tool())) {
+      return jobs.execute(call, cfg, ctx, jobRemote(c));
+    }
     return switch (call.tool()) {
       case BigQueryTools.LIST_DATASETS -> listDatasets(c, arguments(call, ctx));
       case BigQueryTools.LIST_TABLES -> listTables(c, arguments(call, ctx));
+      case BigQueryTools.LIST_ROUTINES, BigQueryTools.LIST_MODELS -> listDatasetObjects(c, arguments(call, ctx),
+          call.tool());
       case BigQueryTools.DESCRIBE_TABLE -> describeTable(c, arguments(call, ctx));
       case BigQueryTools.PREVIEW_ROWS -> previewRows(c, arguments(call, ctx));
       case BigQueryTools.DRY_RUN -> dryRunAnswer(c, arguments(call, ctx));
@@ -483,8 +500,7 @@ public final class BigQueryConnector implements Connector {
             + (next == null ? "" : "\nMore datasets: pass nextCursor."));
   }
 
-  private ToolResult listTables(BigQueryApi.Call c, JsonNode args) throws ConnectorException {
-    BigQuerySettings s = c.settings();
+  private String[] listedDataset(BigQuerySettings s, JsonNode args) throws ConnectorException {
     String[] d = s.dataset(args.path("dataset").asString(null));
     if (d == null || !BigQuerySettings.DATASET.matcher(d[1]).matches()) {
       throw ConnectorException.badInput("Name a dataset: dataset or project.dataset.");
@@ -492,6 +508,51 @@ public final class BigQueryConnector implements Connector {
     if (!s.allows(d[0], d[1])) {
       throw ConnectorException.denied(d[0] + "." + d[1] + " isn't one of the datasets of this connection.");
     }
+    return d;
+  }
+
+  private ToolResult listDatasetObjects(BigQueryApi.Call c, JsonNode args, String tool) throws ConnectorException {
+    String[] dataset = listedDataset(c.settings(), args);
+    boolean routines = BigQueryTools.LIST_ROUTINES.equals(tool);
+    String kind = routines ? "routine" : "model";
+    String collection = kind + "s";
+    String reference = kind + "Reference";
+    String type = kind + "Type";
+    String fields = "nextPageToken," + collection + "(" + reference + "," + type + (routines ? ",language)" : ")");
+    String hash = Cursors.hash(F.objectNode().put("project", dataset[0]).put("dataset", dataset[1])
+        .put("version", c.cfg().version()));
+    String page = args.path("cursor").isString() ? Cursors.open(c.ctx(), tool, args.get("cursor").asString(),
+        c.cfg().id(), hash).asString(null) : null;
+    int limit = Math.clamp(args.path("limit").asInt(100), 1, Math.max(1, Math.min(1000, c.ctx().limits().maxRows())));
+    JsonNode answer = api.get(c, BigQueryApi.path("projects", dataset[0], "datasets", dataset[1], collection)
+        + BigQueryApi.query("maxResults", Integer.toString(limit), "pageToken", page, "fields", fields),
+        "BigQuery " + collection + ".list");
+    ObjectNode out = F.objectNode().put("dataset", dataset[0] + "." + dataset[1]);
+    ArrayNode rows = out.putArray(collection);
+    for (JsonNode item : answer.path(collection)) {
+      JsonNode ref = item.path(reference);
+      if (!dataset[0].equals(ref.path("projectId").asString("")) || !dataset[1].equals(ref.path("datasetId")
+          .asString("")) || !ref.path(kind + "Id").isString()) {
+        throw ConnectorException.denied("BigQuery returned an object whose dataset could not be verified.");
+      }
+      if (rows.size() >= limit) {
+        break;
+      }
+      ObjectNode row = rows.addObject().put("name", ref.path(kind + "Id").asString())
+          .put("type", item.path(type).asString("UNKNOWN"));
+      if (routines && item.path("language").isString()) {
+        row.put("language", item.path("language").asString());
+      }
+    }
+    String next = answer.path("nextPageToken").asString(null);
+    if (next != null && !next.isBlank()) {
+      out.put("nextCursor", Cursors.seal(c.ctx(), tool, c.cfg().id(), hash, F.stringNode(next)));
+    }
+    return ToolResult.json(out, rows.size() + " " + collection + " in " + dataset[1] + ".");
+  }
+
+  private ToolResult listTables(BigQueryApi.Call c, JsonNode args) throws ConnectorException {
+    String[] d = listedDataset(c.settings(), args);
     int limit = Math.max(1, Math.min(args.path("limit").asInt(100), 1_000));
     String hash = Cursors.hash(F.objectNode().put("dataset", d[0] + "." + d[1]));
     String token = args.path("cursor").isString() ? Cursors.open(c.ctx(), BigQueryTools.LIST_TABLES,
@@ -727,28 +788,23 @@ public final class BigQueryConnector implements Connector {
    * What BigQuery's dry run said about a statement.
    *
    * @param tables   the tables it reads, as {@code project.dataset.table}, those behind views included
-   * @param refs     {@code [project, dataset, table]} of those tables and of a DDL statement's table or dataset: what
-   *                 a read and a change are checked against
+   * @param refs     the project and dataset of every table, logical view and DDL target the dry run names
    * @param views    the logical views it reads, as {@code project.dataset.view}
-   * @param named    {@code [project, dataset, name]} of the rest it names: those views, the new name of a renamed table
-   *                 and the routine a DDL statement creates or drops
    * @param accuracy how exact {@code bytes} is ({@code PRECISE}, {@code UPPER_BOUND}, …), or {@code null}
    * @param target   a DDL statement's table, dataset or routine as {@code project.dataset…}, or {@code null}
    * @param schema   the columns of a SELECT's result, or a missing node
    */
   record DryRun(String statementType, long bytes, List<String> tables, List<String[]> refs, List<String> views,
-      List<String[]> named, String accuracy, String target, JsonNode schema) {
+      String accuracy, String target, JsonNode schema) {
 
-    /** Whether everything the dry run names lies in a dataset of the connection: tables, views and targets. */
-    boolean onTheList(BigQuerySettings s) {
-      for (List<String[]> list : List.of(refs, named)) {
-        for (String[] ref : list) {
-          if (!s.allows(ref[0], ref[1])) {
-            return false;
-          }
+    /** Check tables, logical views and DDL targets before showing a plan, requesting approval or running SQL. */
+    void checkDatasets(BigQuerySettings s) throws ConnectorException {
+      for (String[] ref : refs) {
+        if (!s.allows(ref[0], ref[1])) {
+          throw ConnectorException.denied("BigQuery's dry run refers to an object outside the datasets of this "
+              + "connection.");
         }
       }
-      return true;
     }
 
     /** A read: BigQuery calls it a SELECT, of datasets on the list, within the byte limit. */
@@ -757,7 +813,7 @@ public final class BigQueryConnector implements Connector {
         throw ConnectorException.denied("BigQuery reads this as " + statementType + ", not a SELECT: bigquery_query "
             + "doesn't run it.");
       }
-      checkTables(s);
+      checkDatasets(s);
       checkBytes(s);
     }
 
@@ -772,17 +828,8 @@ public final class BigQueryConnector implements Connector {
               + "run: scripts, exports, loads, procedures, access policies and reservations stay with people.");
         }
       }
-      checkTables(s);
+      checkDatasets(s);
       checkBytes(s);
-    }
-
-    private void checkTables(BigQuerySettings s) throws ConnectorException {
-      for (String[] ref : refs) {
-        if (!s.allows(ref[0], ref[1])) {
-          throw ConnectorException.denied("The statement uses " + ref[0] + "." + ref[1] + ", which isn't one of the "
-              + "datasets of this connection.");
-        }
-      }
     }
 
     private void checkBytes(BigQuerySettings s) throws ConnectorException {
@@ -815,11 +862,10 @@ public final class BigQueryConnector implements Connector {
       tables.add(ref[0] + "." + ref[1] + "." + ref[2]);
     }
     List<String> views = new ArrayList<>();
-    List<String[]> named = new ArrayList<>();
     for (JsonNode v : q.path("referencedLogicalViews")) {
       String[] ref = {v.path("projectId").asString(""), v.path("datasetId").asString(""),
           v.path("tableId").asString("")};
-      named.add(ref);
+      refs.add(ref);
       views.add(ref[0] + "." + ref[1] + "." + ref[2]);
     }
     String target = null;
@@ -830,11 +876,7 @@ public final class BigQueryConnector implements Connector {
       }
       String[] ref = {t.path("projectId").asString(""), t.path("datasetId").asString(""),
           t.path(field.equals("ddlTargetRoutine") ? "routineId" : "tableId").asString("")};
-      if (field.equals("ddlTargetTable") || field.equals("ddlTargetDataset")) {
-        refs.add(ref);
-      } else {
-        named.add(ref);
-      }
+      refs.add(ref);
       if (target == null && !field.equals("ddlDestinationTable")) {
         target = ref[0] + "." + ref[1] + (ref[2].isEmpty() ? "" : "." + ref[2]);
       }
@@ -842,7 +884,7 @@ public final class BigQueryConnector implements Connector {
     long bytes = Rows.count(q.has("totalBytesProcessed") ? q.get("totalBytesProcessed")
         : r.path("statistics").path("totalBytesProcessed"));
     return new DryRun(q.path("statementType").asString("UNKNOWN"), bytes, List.copyOf(tables), List.copyOf(refs),
-        List.copyOf(views), List.copyOf(named), q.path("totalBytesProcessedAccuracy").asString(null), target,
+        List.copyOf(views), q.path("totalBytesProcessedAccuracy").asString(null), target,
         q.path("schema"));
   }
 
@@ -874,10 +916,7 @@ public final class BigQueryConnector implements Connector {
       }
     }
     DryRun dry = dryRun(c, sql, args.path("parameters"));
-    if (!dry.onTheList(s)) {
-      throw ConnectorException.denied("BigQuery's dry run shows that the statement reaches a table or view outside "
-          + "the datasets of this connection, perhaps behind a view, so GateRook shows nothing of it.");
-    }
+    dry.checkDatasets(s);
     boolean within = dry.bytes() <= s.maxBytesBilled();
     ObjectNode out = F.objectNode().put("statementType", dry.statementType()).put("bytesProcessed", dry.bytes());
     if (dry.accuracy() == null) {
@@ -1048,6 +1087,7 @@ public final class BigQueryConnector implements Connector {
       page = api.post(c, BigQueryApi.path("projects", s.project(), "queries"), body, "BigQuery query", false);
       jobId = page.path("jobReference").path("jobId").asString("");
       location = page.path("jobReference").path("location").asString(s.location());
+      submitted(c, page, "query");
     }
     if (!page.path("jobComplete").asBoolean(false)) {
       page = complete(c, jobId, location, start, limit);
@@ -1176,6 +1216,7 @@ public final class BigQueryConnector implements Connector {
     JsonNode r = api.post(c, BigQueryApi.path("projects", s.project(), "queries"), body, "BigQuery change", true);
     String jobId = r.path("jobReference").path("jobId").asString("");
     String location = r.path("jobReference").path("location").asString(s.location());
+    submitted(c, r, "change");
     String affected = r.path("numDmlAffectedRows").asString(null);
     if (!r.path("jobComplete").asBoolean(false)) {
       affected = awaitChange(c, jobId, location);
@@ -1187,6 +1228,75 @@ public final class BigQueryConnector implements Connector {
     String text = affected == null ? st.type() + " done." : affected + (affected.equals("1") ? " row" : " rows")
         + " affected by " + st.type() + ".";
     return ToolResult.json(out, text);
+  }
+
+  private void submitted(BigQueryApi.Call c, JsonNode response, String operation) throws ConnectorException {
+    JsonNode ref = response.path("jobReference");
+    BigQuerySettings settings = c.settings();
+    String location = ref.path("location").asString("");
+    String id = ref.path("jobId").asString("");
+    if ((ref.has("location") && (!ref.path("location").isString() || !location.matches("[A-Za-z0-9-]{2,40}")
+        || (settings.location() != null && !settings.location().equalsIgnoreCase(location))))
+        || (ref.has("projectId") && !settings.project().equals(ref.path("projectId").asString("")))) {
+      String message = "BigQuery returned a job outside the submitted project or location.";
+      if ("change".equals(operation)) {
+        throw ConnectorException.outcomeUnknown(message + " Inspect the submitted change before retrying.", null);
+      }
+      throw ConnectorException.denied(message);
+    }
+    if (settings.project().equals(ref.path("projectId").asString("")) && !location.isBlank()
+        && id.matches("[A-Za-z0-9_-]{1,1024}")) {
+      var job = new WarehouseJobs.Resource(id, location);
+      jobs.submitted(c.cfg(), c.ctx(), job, operation);
+      if (response.path("status").isObject()) {
+        jobs.observed(c.cfg(), c.ctx(), job, jobStatistics(response.get("status"), response.at("/statistics/query/totalBytesBilled")));
+      } else if (response.path("jobComplete").asBoolean(false) && !response.has("errors")) {
+        jobs.observed(c.cfg(), c.ctx(), job, new WarehouseJobs.Snapshot(WarehouseJobs.State.SUCCEEDED,
+            WarehouseJobs.counter(response.path("totalBytesBilled")), null, null, null));
+      }
+    }
+  }
+
+  private static final java.util.Set<String> JOB_ERROR_CODES = java.util.Set.of("accessDenied", "backendError",
+      "badRequest", "billingNotEnabled", "billingTierLimitExceeded", "blocked", "duplicate", "internalError",
+      "invalid", "invalidQuery", "jobBackendError", "jobInternalError", "jobRateLimitExceeded", "notFound",
+      "notImplemented", "quotaExceeded", "rateLimitExceeded", "resourceInUse", "resourcesExceeded",
+      "responseTooLarge", "stopped", "tableUnavailable", "timeout");
+
+  private static WarehouseJobs.Snapshot jobStatistics(JsonNode state, JsonNode billed) {
+    String code = state.at("/errorResult/reason").asString("");
+    WarehouseJobs.State phase = switch (state.path("state").asString("")) {
+      case "PENDING" -> WarehouseJobs.State.QUEUED;
+      case "RUNNING" -> WarehouseJobs.State.RUNNING;
+      case "DONE" -> !state.path("errorResult").isObject() ? WarehouseJobs.State.SUCCEEDED
+          : "stopped".equals(code) ? WarehouseJobs.State.CANCELLED : WarehouseJobs.State.FAILED;
+      default -> WarehouseJobs.State.UNKNOWN;
+    };
+    String safeCode = !state.path("errorResult").isObject() ? null : JOB_ERROR_CODES.contains(code) ? code : "other";
+    return new WarehouseJobs.Snapshot(phase, WarehouseJobs.counter(billed), null, safeCode, null);
+  }
+
+  private WarehouseJobs.Remote jobRemote(BigQueryApi.Call c) {
+    return new WarehouseJobs.ReportingRemote() {
+      @Override
+      public WarehouseJobs.Snapshot snapshot(WarehouseJobs.Resource job) throws ConnectorException {
+        JsonNode answer = api.get(c, BigQueryApi.path("projects", c.settings().project(), "jobs", job.id())
+            + BigQueryApi.query("location", job.location(), "fields", "jobReference,status(state,errorResult(reason)),statistics(query(totalBytesBilled))"),
+            "BigQuery jobs.get");
+        JsonNode ref = answer.path("jobReference");
+        if (!job.id().equals(ref.path("jobId").asString("")) || !c.settings().project().equals(ref.path("projectId")
+            .asString("")) || !job.location().equalsIgnoreCase(ref.path("location").asString(""))) {
+          throw ConnectorException.denied("BigQuery could not confirm the identity of this job.");
+        }
+        return jobStatistics(answer.path("status"), answer.at("/statistics/query/totalBytesBilled"));
+      }
+
+      @Override
+      public void cancel(WarehouseJobs.Resource job) throws ConnectorException {
+        api.post(c, BigQueryApi.path("projects", c.settings().project(), "jobs", job.id(), "cancel")
+            + BigQueryApi.query("location", job.location()), F.objectNode(), "BigQuery jobs.cancel", true);
+      }
+    };
   }
 
   /** BigQuery's request id for an approved change: a UUID of the approval's id (at most 36 ASCII characters). */
@@ -1355,11 +1465,13 @@ public final class BigQueryConnector implements Connector {
 
   @Override
   public void onConnectionChanged(String connectionId) {
+    jobs.forget(connectionId);
     cloud.evict(connectionId);
   }
 
   @Override
   public void onConnectionRemoved(String connectionId) {
+    jobs.forget(connectionId);
     cloud.evict(connectionId);
   }
 

@@ -25,6 +25,7 @@ import com.gaterook.connectors.athena.AthenaSql.Ref;
 import com.gaterook.connectors.athena.AthenaSql.Role;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudLocal;
+import com.gaterook.connectors.support.WarehouseJobs;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.SchemaResources;
@@ -76,6 +77,7 @@ public final class AthenaConnector implements Connector {
   private static final JsonNodeFactory F = JsonNodeFactory.instance;
 
   private final CloudCredentials cloud;
+  private final WarehouseJobs jobs = new WarehouseJobs(TYPE);
   private final AthenaApi api;
   private final ConnectorManifest manifest;
   private final Map<String, Cached> workgroups = new ConcurrentHashMap<>();
@@ -99,7 +101,7 @@ public final class AthenaConnector implements Connector {
         .description("Data catalogs, databases and SQL reads within a workgroup's limits. Changes wait for "
             + "approval.")
         .configSchema(schemas.load("config"))
-        .tools(AthenaTools.definitions(schemas))
+        .tools(jobs.appendTo(AthenaTools.definitions(schemas)))
         .access(new ConnectorManifest.RequiredAccess(List.of("athena.*.amazonaws.com", "sts.*.amazonaws.com"),
             List.of(), List.of("~/.aws/config", "~/.aws/credentials")))
         .build();
@@ -114,6 +116,9 @@ public final class AthenaConnector implements Connector {
 
   @Override
   public Classification classify(ToolCall call, ConnectionConfig cfg, PolicyView policy) {
+    if (jobs.handles(call.tool())) {
+      return jobs.classify(call);
+    }
     AthenaSettings s;
     try {
       s = AthenaSettings.of(cfg);
@@ -256,6 +261,9 @@ public final class AthenaConnector implements Connector {
 
   @Override
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
+    if (jobs.handles(call.tool())) {
+      return jobs.preview(call, cfg);
+    }
     String where = cfg.name() + " · " + cfg.string("/region") + " · "
         + Objects.requireNonNullElse(cfg.string("/workgroup"), "primary")
         + (cfg.string("/database") == null ? "" : " · " + Objects.requireNonNullElse(cfg.string("/catalog"),
@@ -303,6 +311,10 @@ public final class AthenaConnector implements Connector {
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
+    if (jobs.handles(call.tool())) {
+      var c = new Call(cfg, AthenaSettings.of(cfg), secrets, ctx);
+      return jobs.prepare(call, cfg, ctx, jobRemote(c));
+    }
     ActionPreview preview = describeAction(call, cfg);
     boolean change = AthenaTools.EXECUTE.equals(call.tool());
     if (!change && !AthenaTools.QUERY.equals(call.tool())) {
@@ -490,6 +502,11 @@ public final class AthenaConnector implements Connector {
         throw e;
       }
       String state = exec.path("Status").path("State").asString("");
+      if (("SUCCEEDED".equals(state) || "FAILED".equals(state) || "CANCELLED".equals(state))
+          && id.equals(exec.path("QueryExecutionId").asString(""))
+          && c.settings().workgroup().equals(exec.path("WorkGroup").asString(""))) {
+        jobs.observed(c.cfg(), ctx, new WarehouseJobs.Resource(id, c.settings().workgroup()), jobStatistics(exec));
+      }
       switch (state) {
         case "SUCCEEDED" -> {
           return exec;
@@ -673,6 +690,9 @@ public final class AthenaConnector implements Connector {
       throws ConnectorException {
     AthenaSettings s = AthenaSettings.of(cfg);
     Call c = new Call(cfg, s, secrets, ctx);
+    if (jobs.handles(call.tool())) {
+      return jobs.execute(call, cfg, ctx, jobRemote(c));
+    }
     return switch (call.tool()) {
       case AthenaTools.LIST_CATALOGS -> listCatalogs(c, arguments(call, ctx));
       case AthenaTools.LIST_DATABASES -> listDatabases(c, arguments(call, ctx));
@@ -681,6 +701,43 @@ public final class AthenaConnector implements Connector {
       case AthenaTools.QUERY -> query(c, arguments(call, ctx));
       case AthenaTools.EXECUTE -> change(c);
       default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
+    };
+  }
+
+  private static WarehouseJobs.Snapshot jobStatistics(JsonNode query) {
+    WarehouseJobs.State phase = switch (query.at("/Status/State").asString("")) {
+      case "QUEUED" -> WarehouseJobs.State.QUEUED;
+      case "RUNNING" -> WarehouseJobs.State.RUNNING;
+      case "SUCCEEDED" -> WarehouseJobs.State.SUCCEEDED;
+      case "CANCELLED" -> WarehouseJobs.State.CANCELLED;
+      case "FAILED" -> WarehouseJobs.State.FAILED;
+      default -> WarehouseJobs.State.UNKNOWN;
+    };
+    Long code = WarehouseJobs.counter(query.at("/Status/AthenaError/ErrorType"));
+    Long category = WarehouseJobs.counter(query.at("/Status/AthenaError/ErrorCategory"));
+    return new WarehouseJobs.Snapshot(phase, null, WarehouseJobs.counter(query.at("/Statistics/DataScannedInBytes")),
+        code != null && code <= Integer.MAX_VALUE ? code.toString() : null,
+        category != null && category >= 1 && category <= 3 ? category.intValue() : null);
+  }
+
+  private WarehouseJobs.Remote jobRemote(Call c) {
+    return new WarehouseJobs.ReportingRemote() {
+      @Override
+      public WarehouseJobs.Snapshot snapshot(WarehouseJobs.Resource job) throws ConnectorException {
+        JsonNode query = api.call(c, "GetQueryExecution", F.objectNode().put("QueryExecutionId", job.id()),
+            c.settings().jobPolicy("athena:GetQueryExecution"), false).path("QueryExecution");
+        if (!job.id().equals(query.path("QueryExecutionId").asString("")) || !job.location().equals(query
+            .path("WorkGroup").asString("")) || !job.location().equals(c.settings().workgroup())) {
+          throw ConnectorException.denied("Athena could not confirm this query execution in its workgroup.");
+        }
+        return jobStatistics(query);
+      }
+
+      @Override
+      public void cancel(WarehouseJobs.Resource job) throws ConnectorException {
+        api.call(c, "StopQueryExecution", F.objectNode().put("QueryExecutionId", job.id()),
+            c.settings().jobPolicy("athena:StopQueryExecution"), true);
+      }
     };
   }
 
@@ -911,6 +968,7 @@ public final class AthenaConnector implements Connector {
         checkRead(plan, s);
       }
       id = start(c, st.sql(), policy, UUID.randomUUID().toString(), false);
+      jobs.submitted(c.cfg(), ctx, new WarehouseJobs.Resource(id, s.workgroup()), "query");
       JsonNode exec = await(c, id, policy, false);
       // A tripwire after the plan: what Athena says it ran. A read it reports as a change returns nothing.
       String type = exec.path("StatementType").asString("");
@@ -1042,6 +1100,7 @@ public final class AthenaConnector implements Connector {
     String policy = writePolicy(c, database);
     // Athena runs one request token once: the same approval can't start its statement twice.
     String id = start(c, st.sql(), policy, requestToken(ctx), true);
+    jobs.submitted(c.cfg(), ctx, new WarehouseJobs.Resource(id, s.workgroup()), "change");
     JsonNode exec = await(c, id, policy, true);
     ObjectNode out = F.objectNode().put("committed", true).put("statement", st.type())
         .put("target", st.target().name().text()).put("queryExecutionId", id);
@@ -1272,12 +1331,14 @@ public final class AthenaConnector implements Connector {
 
   @Override
   public void onConnectionChanged(String connectionId) {
+    jobs.forget(connectionId);
     workgroups.remove(connectionId);
     cloud.evict(connectionId);
   }
 
   @Override
   public void onConnectionRemoved(String connectionId) {
+    jobs.forget(connectionId);
     workgroups.remove(connectionId);
     cloud.evict(connectionId);
   }

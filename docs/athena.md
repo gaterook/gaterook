@@ -16,7 +16,16 @@ The workgroup is the cost boundary: Athena charges for the data a query scans, a
 
 While you fill in the form, GateRook suggests the profiles of `~/.aws/config` and fills in the profile's region. Once the form can sign in, it lists the workgroups, data catalogs and databases and offers the workgroup's results location, under a session policy that allows only `athena:ListWorkGroups`, `GetWorkGroup`, `ListDataCatalogs`, `ListDatabases` and Glue's catalog and database names: no query runs. It says so when the workgroup doesn't exist or has no results location.
 
-### Session policies
+### Manage your recent jobs
+
+`athena_job_history` lists the jobs this authenticated client submitted through the current connection revision, with their start times and opaque handles. GateRook keeps up to 2,048 submissions for this connector in memory for 24 hours. When the provider returns the same job identifier and location to two clients on the same connection revision, both lose access to that job. The identifier remains unavailable for 24 hours after its last ambiguous submission. Restarting GateRook or changing the connection clears access to earlier submissions. The history contains no SQL or results.
+
+`athena_job_status` checks a handle against Athena. `athena_job_cancel` requires a human approval to request cancellation of a queued or running job. GateRook checks the owner, connection and provider job again when an approved cancellation runs. Check status afterwards to see the outcome.
+
+Job status reports `bytesScanned` and the numeric Athena error type (`errorCode`) and category when the provider supplies them. History returns the last observed values with `checkedAt`, using the existing submission or query poll and later status checks. Listing history sends no additional provider requests. Error messages and SQL are excluded.
+
+
+## Session policies
 
 With a role, **Session policy** defaults to each call's own permissions, enforced by AWS whatever the role itself may do. On prod it can't be turned off.
 

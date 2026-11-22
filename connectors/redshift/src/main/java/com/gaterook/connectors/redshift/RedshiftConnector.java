@@ -21,6 +21,7 @@ import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudLocal;
+import com.gaterook.connectors.support.WarehouseJobs;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.SchemaResources;
@@ -74,6 +75,7 @@ public final class RedshiftConnector implements Connector {
   private static final int READ_STATEMENT = 2;
 
   private final CloudCredentials cloud;
+  private final WarehouseJobs jobs = new WarehouseJobs(TYPE);
   private final RedshiftApi api;
   private final ConnectorManifest manifest;
   /** What the setup helpers read of this computer: AWS profiles and regions. */
@@ -96,7 +98,7 @@ public final class RedshiftConnector implements Connector {
         .description("Schemas, tables and SQL queries in read-only transactions on Amazon Redshift. Changes wait "
             + "for approval.")
         .configSchema(schemas.load("config"))
-        .tools(RedshiftTools.definitions(schemas))
+        .tools(jobs.appendTo(RedshiftTools.definitions(schemas)))
         // Redshift, Redshift Serverless and Secrets Manager: the setup helpers' listings of the form's names.
         .access(new ConnectorManifest.RequiredAccess(List.of("redshift-data.*.amazonaws.com", "sts.*.amazonaws.com",
             "redshift.*.amazonaws.com", "redshift-serverless.*.amazonaws.com", "secretsmanager.*.amazonaws.com"),
@@ -113,6 +115,9 @@ public final class RedshiftConnector implements Connector {
 
   @Override
   public Classification classify(ToolCall call, ConnectionConfig cfg, PolicyView policy) {
+    if (jobs.handles(call.tool())) {
+      return jobs.classify(call);
+    }
     try {
       RedshiftSettings.of(cfg);
     } catch (ConnectorException e) {
@@ -279,6 +284,9 @@ public final class RedshiftConnector implements Connector {
 
   @Override
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
+    if (jobs.handles(call.tool())) {
+      return jobs.preview(call, cfg);
+    }
     String where = cfg.name() + " · " + Objects.requireNonNullElse(cfg.string("/target/cluster"),
         Objects.requireNonNullElse(cfg.string("/target/workgroup"), "?")) + " · "
         + Objects.requireNonNullElse(cfg.string("/database"), "?");
@@ -336,6 +344,10 @@ public final class RedshiftConnector implements Connector {
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
+    if (jobs.handles(call.tool())) {
+      var c = new RedshiftApi.Call(cfg, RedshiftSettings.of(cfg), secrets, ctx);
+      return jobs.prepare(call, cfg, ctx, jobRemote(c));
+    }
     ActionPreview preview = describeAction(call, cfg);
     boolean change = RedshiftTools.EXECUTE.equals(call.tool());
     boolean query = RedshiftTools.QUERY.equals(call.tool()) && !call.arguments().path("cursor").isString();
@@ -376,7 +388,7 @@ public final class RedshiftConnector implements Connector {
   private List<String> explain(RedshiftApi.Call c, String sql, JsonNode parameters, boolean readOnly)
       throws ConnectorException {
     JsonNode sub = batch(c, List.of(timeout(c.ctx()), readOnly ? "BEGIN READ ONLY" : "BEGIN", "EXPLAIN " + sql,
-        "ROLLBACK"), parameterList(parameters), readOnly);
+        "ROLLBACK"), parameterList(parameters), readOnly, false);
     List<String> lines = new ArrayList<>();
     String token = null;
     for (int page = 0; page < 2; page++) {
@@ -407,6 +419,9 @@ public final class RedshiftConnector implements Connector {
       throws ConnectorException {
     RedshiftSettings s = RedshiftSettings.of(cfg);
     RedshiftApi.Call c = new RedshiftApi.Call(cfg, s, secrets, ctx);
+    if (jobs.handles(call.tool())) {
+      return jobs.execute(call, cfg, ctx, jobRemote(c));
+    }
     return switch (call.tool()) {
       case RedshiftTools.LIST_SCHEMAS -> listSchemas(c, arguments(call, ctx));
       case RedshiftTools.LIST_TABLES -> listTables(c, arguments(call, ctx));
@@ -418,6 +433,40 @@ public final class RedshiftConnector implements Connector {
   }
 
   /** The arguments that run: the approved request's, or the call's. */
+  private WarehouseJobs.Remote jobRemote(RedshiftApi.Call c) {
+    return new WarehouseJobs.Remote() {
+      @Override
+      public WarehouseJobs.State status(WarehouseJobs.Resource job) throws ConnectorException {
+        JsonNode statement = api.call(c, "DescribeStatement", F.objectNode().put("Id", job.id()),
+            c.settings().jobPolicy("redshift-data:DescribeStatement"), false);
+        RedshiftSettings s = c.settings();
+        boolean warehouse = s.cluster() != null ? s.cluster().equals(statement.path("ClusterIdentifier").asString(""))
+            : s.workgroup().equals(statement.path("WorkgroupName").asString(""));
+        if (!warehouse || !job.id().equals(statement.path("Id").asString(""))
+            || !job.location().equals(statement.path("Database").asString(""))) {
+          throw ConnectorException.denied("Redshift could not confirm this statement on the connection's warehouse.");
+        }
+        return switch (statement.path("Status").asString("")) {
+          case "SUBMITTED", "PICKED" -> WarehouseJobs.State.QUEUED;
+          case "STARTED" -> WarehouseJobs.State.RUNNING;
+          case "FINISHED" -> WarehouseJobs.State.SUCCEEDED;
+          case "ABORTED" -> WarehouseJobs.State.CANCELLED;
+          case "FAILED" -> WarehouseJobs.State.FAILED;
+          default -> WarehouseJobs.State.UNKNOWN;
+        };
+      }
+
+      @Override
+      public void cancel(WarehouseJobs.Resource job) throws ConnectorException {
+        JsonNode response = api.call(c, "CancelStatement", F.objectNode().put("Id", job.id()),
+            c.settings().jobPolicy("redshift-data:CancelStatement"), true);
+        if (!response.path("Status").asBoolean(false)) {
+          throw ConnectorException.resourceError("Redshift did not accept cancellation of this statement.", null);
+        }
+      }
+    };
+  }
+
   private static JsonNode arguments(ToolCall call, ExecContext ctx) {
     if (ctx.approved() && ctx.approvedPayload().isPresent() && ctx.approvedPayload().get().has("arguments")) {
       return ctx.approvedPayload().get().get("arguments");
@@ -585,7 +634,7 @@ public final class RedshiftConnector implements Connector {
           F.objectNode().put("statement", id));
     }
     JsonNode sub = batch(c, List.of(timeout(ctx), "BEGIN READ ONLY", sql, "ROLLBACK"),
-        parameterList(args.path("parameters")), true);
+        parameterList(args.path("parameters")), true, true);
     String id = sub.path("Id").asString("");
     ObjectNode facts = F.objectNode().put("statement", id);
     if (sub.path("ResultRows").asLong(-1) >= 0) {
@@ -609,7 +658,8 @@ public final class RedshiftConnector implements Connector {
    * reports that the statement before it ({@code BEGIN READ ONLY} or {@code BEGIN}) finished and the agent's
    * statement finished too. A batch still running at the call's deadline is cancelled.
    */
-  private JsonNode batch(RedshiftApi.Call c, List<String> sqls, ArrayNode parameters, boolean read)
+  private JsonNode batch(RedshiftApi.Call c, List<String> sqls, ArrayNode parameters, boolean read,
+      boolean recordJob)
       throws ConnectorException {
     ExecContext ctx = c.ctx();
     ObjectNode body = c.settings().target();
@@ -628,6 +678,9 @@ public final class RedshiftConnector implements Connector {
     String id = r.path("Id").asString("");
     if (!STATEMENT_ID.matcher(id).matches()) {
       throw ConnectorException.resourceError("Redshift answered the batch without a statement id.", null);
+    }
+    if (recordJob) {
+      jobs.submitted(c.cfg(), ctx, new WarehouseJobs.Resource(id, c.settings().database()), "query");
     }
     JsonNode d = await(c, id, true);
     JsonNode subs = d.path("SubStatements");
@@ -830,6 +883,9 @@ public final class RedshiftConnector implements Connector {
     }
     JsonNode r = api.call(c, "ExecuteStatement", body, c.settings().changePolicy(), true);
     String id = r.path("Id").asString("");
+    if (STATEMENT_ID.matcher(id).matches()) {
+      jobs.submitted(c.cfg(), ctx, new WarehouseJobs.Resource(id, c.settings().database()), "change");
+    }
     JsonNode d;
     try {
       d = STATEMENT_ID.matcher(id).matches() ? await(c, id, false) : null;
@@ -915,7 +971,7 @@ public final class RedshiftConnector implements Connector {
     try {
       JsonNode sub = batch(c, List.of(timeout(ctx), "BEGIN READ ONLY", "SELECT current_user AS db_user, (SELECT "
           + "usesuper FROM pg_user WHERE usename = current_user) AS superuser, version() AS version", "ROLLBACK"),
-          F.arrayNode(), true);
+          F.arrayNode(), true, false);
       JsonNode row = api.call(c, "GetStatementResult", F.objectNode().put("Id", sub.path("Id").asString()),
           s.readPolicy(), false).path("Records").path(0);
       dbUser = OutputSanitizer.sanitize(row.path(0).path("stringValue").asString("?"));
@@ -1021,11 +1077,13 @@ public final class RedshiftConnector implements Connector {
 
   @Override
   public void onConnectionChanged(String connectionId) {
+    jobs.forget(connectionId);
     cloud.evict(connectionId);
   }
 
   @Override
   public void onConnectionRemoved(String connectionId) {
+    jobs.forget(connectionId);
     cloud.evict(connectionId);
   }
 

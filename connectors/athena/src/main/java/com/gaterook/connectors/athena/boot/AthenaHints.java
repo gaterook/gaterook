@@ -12,6 +12,7 @@ class AthenaHints implements RuntimeHintsRegistrar {
   @Override
   public void registerHints(RuntimeHints hints, ClassLoader classLoader) {
     // Tool and connection schemas are read with getResourceAsStream: null in native without this.
+    hints.resources().registerPattern("connectors/warehouse-jobs/*.schema.json");
     hints.resources().registerPattern("connectors/athena/*.schema.json");
   }
 }

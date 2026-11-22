@@ -16,6 +16,12 @@ With a role, **Session policy** defaults to each call's own permissions, which A
 
 While you fill in the form, GateRook suggests the profiles of `~/.aws/config` and fills in the profile's region. Once it can sign in, with the same credentials as Test connection and a session policy that adds only listings, it lists the region's provisioned clusters (`redshift:DescribeClusters`) and Serverless workgroups (`redshift-serverless:ListWorkgroups`, `ListNamespaces`), even before you enter one, and for a secret sign-in the secrets' names and ARNs (`secretsmanager:ListSecrets`, which returns no values). Databases come from the Data API's `ListDatabases` on an available cluster, signed in as the form says, and from a Serverless workgroup's namespace: a suggestion never wakes a workgroup or resumes a paused cluster. **Database** starts as `dev`, the database Redshift creates by default.
 
+## Manage your recent jobs
+
+`redshift_job_history` lists the jobs this authenticated client submitted through the current connection revision, with their start times and opaque handles. GateRook keeps up to 2,048 submissions for this connector in memory for 24 hours. When the provider returns the same job identifier and location to two clients on the same connection revision, both lose access to that job. The identifier remains unavailable for 24 hours after its last ambiguous submission. Restarting GateRook or changing the connection clears access to earlier submissions. The history contains no SQL or results.
+
+`redshift_job_status` checks a handle against Redshift. `redshift_job_cancel` requests cancellation of a queued or running job, with Approval as the default. GateRook checks the owner, connection and provider job again when an approved cancellation runs. Check status afterwards to see the outcome.
+
 ## Bound reads and review exact changes
 
 | Tool | What it does | Default mode |

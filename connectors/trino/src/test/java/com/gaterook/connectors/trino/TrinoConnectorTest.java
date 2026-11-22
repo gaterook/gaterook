@@ -107,8 +107,9 @@ class TrinoConnectorTest {
     assertThat(connector.manifest().group()).isEqualTo("Databases");
     assertThat(connector.manifest().icon()).isEqualTo("database");
     assertThat(connector.manifest().tools()).extracting(ToolDefinition::name).containsExactly("trino_list_catalogs",
-        "trino_list_schemas", "trino_list_tables", "trino_describe_table", "trino_query", "trino_execute");
-    ToolDefinition execute = connector.manifest().tools().getLast();
+        "trino_list_schemas", "trino_list_tables", "trino_describe_table", "trino_query", "trino_execute",
+        "trino_job_history", "trino_job_status", "trino_job_cancel");
+    ToolDefinition execute = connector.manifest().tools().stream().filter(t -> t.name().equals("trino_execute")).findFirst().orElseThrow();
     assertThat(execute.mutating()).isTrue();
     assertThat(execute.readOnlyModeAllowed()).isFalse();
     assertThat(execute.defaultMode()).isEqualTo(ToolDefinition.Mode.APPROVAL);

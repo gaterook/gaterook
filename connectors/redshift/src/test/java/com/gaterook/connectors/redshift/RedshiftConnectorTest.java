@@ -119,8 +119,9 @@ class RedshiftConnectorTest {
     assertThat(redshift.manifest().group()).isEqualTo("Databases");
     assertThat(redshift.manifest().icon()).isEqualTo("database");
     assertThat(redshift.manifest().tools()).extracting(ToolDefinition::name).containsExactly("redshift_list_schemas",
-        "redshift_list_tables", "redshift_describe_table", "redshift_query", "redshift_execute");
-    ToolDefinition execute = redshift.manifest().tools().getLast();
+        "redshift_list_tables", "redshift_describe_table", "redshift_query", "redshift_execute",
+        "redshift_job_history", "redshift_job_status", "redshift_job_cancel");
+    ToolDefinition execute = redshift.manifest().tools().stream().filter(t -> t.name().equals("redshift_execute")).findFirst().orElseThrow();
     assertThat(execute.mutating()).isTrue();
     assertThat(execute.readOnlyModeAllowed()).isFalse();
     assertThat(execute.defaultMode()).isEqualTo(ToolDefinition.Mode.APPROVAL);

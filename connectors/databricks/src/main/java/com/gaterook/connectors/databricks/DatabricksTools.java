@@ -15,6 +15,7 @@ final class DatabricksTools {
   static final String LIST_SCHEMAS = "databricks_list_schemas";
   static final String LIST_TABLES = "databricks_list_tables";
   static final String DESCRIBE_TABLE = "databricks_describe_table";
+  static final String WAREHOUSE_ACTION = "databricks_warehouse_action";
   static final String QUERY = "databricks_query";
   static final String EXECUTE = "databricks_execute";
 
@@ -43,6 +44,12 @@ final class DatabricksTools {
             .nature(Nature.MUTATION)
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
             .resultShape(ResultShape.JSON)
+            .build(),
+        ToolDefinition.builder(WAREHOUSE_ACTION).title("Start or stop the configured SQL warehouse")
+            .description("Start the stopped warehouse or stop the running warehouse. Starting it can incur costs. " +
+                "Stopping it can interrupt other users. Approval is the default.")
+            .inputSchema(schemas.load(WAREHOUSE_ACTION + ".input")).annotations(Annotations.write(true))
+            .nature(Nature.MUTATION).defaultMode(Mode.APPROVAL, Mode.APPROVAL).resultShape(ResultShape.JSON)
             .build());
   }
 

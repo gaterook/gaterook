@@ -121,8 +121,9 @@ class DatabricksConnectorTest {
     assertThat(databricks.manifest().icon()).isEqualTo("database");
     assertThat(databricks.manifest().tools()).extracting(ToolDefinition::name).containsExactly(
         "databricks_list_catalogs", "databricks_list_schemas", "databricks_list_tables", "databricks_describe_table",
-        "databricks_query", "databricks_execute");
-    ToolDefinition execute = databricks.manifest().tools().getLast();
+        "databricks_query", "databricks_execute",
+        "databricks_warehouse_action", "databricks_job_history", "databricks_job_status", "databricks_job_cancel");
+    ToolDefinition execute = databricks.manifest().tools().stream().filter(t -> t.name().equals("databricks_execute")).findFirst().orElseThrow();
     assertThat(execute.mutating()).isTrue();
     assertThat(execute.readOnlyModeAllowed()).isFalse();
     assertThat(execute.defaultMode()).isEqualTo(ToolDefinition.Mode.APPROVAL);
@@ -132,6 +133,31 @@ class DatabricksConnectorTest {
       assertThat(t.nature()).isEqualTo(ToolDefinition.Nature.READ);
       assertThat(t.defaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
     });
+  }
+
+  @Test
+  void warehouseStateAndConnectionAreCheckedBeforeSendingTheApprovedAction() throws Exception {
+    String warehouse = "GET /api/2.0/sql/warehouses/" + WAREHOUSE;
+    String start = "POST /api/2.0/sql/warehouses/" + WAREHOUSE + "/start";
+    ToolCall call = call("databricks_warehouse_action", "{\"action\":\"start\"}");
+    ConnectionConfig cfg = config(Env.DEV);
+    dbx.on(warehouse, "{\"id\":\"" + WAREHOUSE + "\",\"state\":\"STOPPED\"}").on(start, "{}");
+    var approved = databricks.prepare(call, cfg, secrets, TestCtx.of()).preview();
+    assertThat(approved.text()).contains(WAREHOUSE, "/start");
+    assertThatThrownBy(() -> databricks.execute(call, cfg, secrets, TestCtx.of()))
+        .isInstanceOf(ConnectorException.class);
+    assertThatThrownBy(() -> databricks.execute(call, cfg, secrets, TestCtx.of().bypassed(approved.payload())))
+        .isInstanceOf(ConnectorException.class);
+    TestCtx ctx = TestCtx.of().approved(approved.payload());
+    dbx.on(warehouse, "{\"id\":\"" + WAREHOUSE + "\",\"state\":\"RUNNING\"}");
+    assertThatThrownBy(() -> databricks.execute(call, cfg, secrets, ctx)).isInstanceOf(ConnectorException.class);
+    dbx.on(warehouse, "{\"id\":\"other\",\"state\":\"STOPPED\"}");
+    assertThatThrownBy(() -> databricks.execute(call, cfg, secrets, ctx)).isInstanceOf(ConnectorException.class);
+    assertThat(dbx.to(start)).isEmpty();
+    dbx.on(warehouse, "{\"id\":\"" + WAREHOUSE + "\",\"state\":\"STOPPED\"}");
+    databricks.execute(call("databricks_warehouse_action", "{\"action\":\"stop\"}"), cfg, secrets, ctx);
+    assertThat(dbx.to(start)).hasSize(1);
+    assertThat(dbx.to("POST /api/2.0/sql/warehouses/" + WAREHOUSE + "/stop")).isEmpty();
   }
 
   @Test

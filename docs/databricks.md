@@ -16,6 +16,16 @@ Databricks SQL has no read-only session: Unity Catalog's grants are the boundary
 
 While you fill in the form, GateRook offers the workspace profiles of `~/.databrickscfg` (or `DATABRICKS_CONFIG_FILE`): the default profile's host (`DATABRICKS_CONFIG_PROFILE`, else `DEFAULT`), and the `warehouse_id` or `http_path` and `client_id` of the profile whose host the form names. It never reads a token or client secret from the file. Once the form can sign in, it offers the SQL warehouses the identity may use, even before the SQL warehouse ID is entered, and fills in the only one, or the only one running. It also offers the catalogs and the schemas of the default catalog. It fills in a default catalog and schema where Catalogs or Schemas need one: the workspace's default when the list allows it, else the list's only match. These are reads of the REST APIs only: no warehouse starts.
 
+## Start or stop the configured warehouse
+
+`databricks_warehouse_action` accepts `start` for a stopped warehouse or `stop` for a running warehouse. The approval identifies the workspace, warehouse, starting state and impact. Starting compute can incur charges. Stopping compute can interrupt other users and their running queries. GateRook checks the current connection revision, warehouse ID and state before sending the request. Databricks accepts the request asynchronously.
+
+## Manage your recent jobs
+
+`databricks_job_history` lists the jobs this authenticated client submitted through the current connection revision, with their start times and opaque handles. GateRook keeps up to 2,048 submissions for this connector in memory for 24 hours. When the provider returns the same job identifier and location to two clients on the same connection revision, both lose access to that job. The identifier remains unavailable for 24 hours after its last ambiguous submission. Restarting GateRook or changing the connection clears access to earlier submissions. The history contains no SQL or results.
+
+`databricks_job_status` checks a handle against Databricks. `databricks_job_cancel` requests cancellation of a queued or running job, with Approval as the default. GateRook checks the owner, connection and provider job again when an approved cancellation runs. Check status afterwards to see the outcome.
+
 ## Bound reads and review exact changes
 
 | Tool | What it does | Default mode |

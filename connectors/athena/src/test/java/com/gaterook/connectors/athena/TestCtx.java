@@ -90,6 +90,14 @@ final class TestCtx implements ExecContext {
     return new TestCtx(env, limits, clock, Duration.between(clock.instant(), deadline), payload, q, handles);
   }
 
+  private boolean bypass;
+
+  TestCtx bypassed(JsonNode p) {
+    TestCtx c = approved(p);
+    c.bypass = true;
+    return c;
+  }
+
   TestCtx approved(JsonNode p) {
     return new TestCtx(env, limits, clock, Duration.between(clock.instant(), deadline), p, quota, handles);
   }
@@ -97,6 +105,18 @@ final class TestCtx implements ExecContext {
   /** A context of a later call: the same handle key, a fresh deadline. */
   TestCtx next() {
     return new TestCtx(env, limits, clock, limits.toolTimeout(), payload, quota, handles);
+  }
+
+  private String caller;
+
+  TestCtx caller(String scope) {
+    caller = scope;
+    return this;
+  }
+
+  @Override
+  public Optional<String> callerScope() {
+    return Optional.ofNullable(caller);
   }
 
   @Override public String callId() { return "tc_athena_test"; }
@@ -109,7 +129,7 @@ final class TestCtx implements ExecContext {
   @Override public boolean cancelled() { return Thread.currentThread().isInterrupted(); }
   @Override public void onCancel(Runnable action) {}
   @Override public boolean approved() { return payload != null; }
-  @Override public Optional<String> approvalId() { return payload == null ? Optional.empty() : Optional.of("ap_x"); }
+  @Override public Optional<String> approvalId() { return payload == null || bypass ? Optional.empty() : Optional.of("ap_x"); }
   @Override public Optional<JsonNode> preparedState() { return Optional.empty(); }
   @Override public Optional<JsonNode> approvedPayload() { return Optional.ofNullable(payload); }
   @Override public System.Logger log() { return System.getLogger("athena-test"); }

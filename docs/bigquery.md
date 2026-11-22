@@ -14,11 +14,22 @@ While you fill in the form, GateRook fills in the project of a pasted key, or th
 
 Give readers `roles/bigquery.dataViewer` on the datasets and `roles/bigquery.jobUser` on the project. BigQuery has no read-only session: the credentials' roles stay part of the boundary, so a reader should not hold `dataEditor`. Test connection lists the datasets agents may use and runs a dry run of `SELECT 1` to check that the credentials can run jobs.
 
+## Manage your recent jobs
+
+`bigquery_job_history` lists the jobs this authenticated client submitted through the current connection revision, with their start times and opaque handles. GateRook keeps up to 2,048 submissions for this connector in memory for 24 hours. When the provider returns the same job identifier and location to two clients on the same connection revision, both lose access to that job. The identifier remains unavailable for 24 hours after its last ambiguous submission. Restarting GateRook or changing the connection clears access to earlier submissions. The history contains no SQL or results.
+
+`bigquery_job_status` checks a handle against BigQuery. `bigquery_job_cancel` requires a human approval to request cancellation of a queued or running job. GateRook checks the owner, connection and provider job again when an approved cancellation runs. Check status afterwards to see the outcome.
+
+Job status reports `bytesBilled` and a recognized BigQuery failure reason (`errorCode`) when the provider supplies them. History returns the last observed values with `checkedAt`, using the existing submission or query poll and later status checks. Listing history sends no additional provider requests. Error messages and SQL are excluded.
+
+
 ## Bound reads and review exact changes
 
 | Tool | What it does | Cost | Default mode |
 | --- | --- | --- | --- |
 | `bigquery_list_datasets` | Datasets agents may use in the project | Free: metadata | Read only |
+| `bigquery_list_routines` | Routine names, types and languages in an allowed dataset | Free: metadata | Read only |
+| `bigquery_list_models` | Model names and types in an allowed dataset | Free: metadata | Read only |
 | `bigquery_list_tables` | Tables, views and their kinds in one dataset | Free: metadata | Read only |
 | `bigquery_describe_table` | Columns with nested fields, partitioning, clustering, row count, size, and a view's query | Free: metadata | Read only |
 | `bigquery_preview_rows` | Stored rows of one table or table snapshot, optionally some of its columns, with `nextCursor` | Free: no query | Read only |
@@ -26,7 +37,7 @@ Give readers `roles/bigquery.dataViewer` on the datasets and `roles/bigquery.job
 | `bigquery_query` | One GoogleSQL `SELECT`, with named parameters | The bytes it processes, at most **Data per statement** | Read only |
 | `bigquery_execute` | One DML or DDL statement | The bytes it processes, at most **Data per statement** | Approval |
 
-Before a statement runs, BigQuery dry-runs it: free, nothing runs, and BigQuery names the statement type, the tables it reads and the bytes it would process. `bigquery_query` runs only what BigQuery calls a `SELECT`, of tables in the connection's datasets, within **Data per statement** under **Advanced** (10 GiB by default), and runs it with that limit as BigQuery's `maximumBytesBilled`, so BigQuery itself stops a query that would bill more. Tables read through a view count as the tables BigQuery reports. The dry run doesn't name `INFORMATION_SCHEMA` views among them, so while the connection lists datasets GateRook reads those from the statement itself: `dataset.INFORMATION_SCHEMA.…` (or `project.dataset.INFORMATION_SCHEMA.…`) of a dataset on the list runs, and a region's (`region-us.INFORMATION_SCHEMA.…`), a bare one or another dataset's is refused, as it would list what is off the list (every dataset's tables, the project's jobs with their query texts).
+Before a statement runs, BigQuery dry-runs it: free, nothing runs, and BigQuery names the statement type, the tables it reads and the bytes it would process. `bigquery_query` runs only what BigQuery calls a `SELECT`, of tables in the connection's datasets, within **Data per statement** under **Advanced** (10 GiB by default), and runs it with that limit as BigQuery's `maximumBytesBilled`, so BigQuery itself stops a query that would bill more. The dataset check covers every logical view, underlying table and DDL target in the dry run. Changes repeat the check immediately before execution. The dry run doesn't name `INFORMATION_SCHEMA` views among them, so while the connection lists datasets GateRook reads those from the statement itself: `dataset.INFORMATION_SCHEMA.…` (or `project.dataset.INFORMATION_SCHEMA.…`) of a dataset on the list runs, and a region's (`region-us.INFORMATION_SCHEMA.…`), a bare one or another dataset's is refused, as it would list what is off the list (every dataset's tables, the project's jobs with their query texts).
 
 Name tables as `dataset.table` or `project.dataset.table`, and pass values as named parameters (`@since`) of a scalar type: `STRING`, `INT64`, `FLOAT64`, `NUMERIC`, `BIGNUMERIC`, `BOOL`, `DATE`, `DATETIME`, `TIME` or `TIMESTAMP`. Answers keep BigQuery's types: an `INT64` is a JSON number only where JavaScript keeps it exact, `NUMERIC` stays text, a `TIMESTAMP` is ISO 8601 in UTC, `BYTES` show their first 256 bytes in hex, records are objects and repeated fields arrays. A large result returns `nextCursor`, which reads the next rows of the same job without running the query again. A query that outlives its call is cancelled.
 

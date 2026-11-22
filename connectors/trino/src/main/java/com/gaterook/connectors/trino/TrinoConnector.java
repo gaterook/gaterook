@@ -20,6 +20,7 @@ import com.gaterook.connector.api.TestResult.Severity;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.ssh.SshTunnels;
+import com.gaterook.connectors.support.WarehouseJobs;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.SchemaResources;
 import com.gaterook.connectors.trino.TrinoHttp.Call;
@@ -62,6 +63,7 @@ public final class TrinoConnector implements Connector {
   private static final JsonNodeFactory F = JsonNodeFactory.instance;
   private static final Pattern NAME = Pattern.compile("[^\\p{Cntrl}]{1,255}");
 
+  private final WarehouseJobs jobs = new WarehouseJobs(TYPE);
   private final TrinoHttp http = new TrinoHttp();
   /** SSH tunnels of the connections that have one (docs/ssh-tunnels.md). */
   private final SshTunnels tunnels = new SshTunnels();
@@ -75,7 +77,7 @@ public final class TrinoConnector implements Connector {
         .group("Databases")
         .description("Catalogs, schemas and SQL reads checked by Trino's own plan. Changes wait for approval.")
         .configSchema(SshTunnels.withTunnel(schemas.load("config")))
-        .tools(TrinoTools.definitions(schemas))
+        .tools(jobs.appendTo(TrinoTools.definitions(schemas)))
         .access(ConnectorManifest.RequiredAccess.none())
         .build();
   }
@@ -89,6 +91,9 @@ public final class TrinoConnector implements Connector {
 
   @Override
   public Classification classify(ToolCall call, ConnectionConfig cfg, PolicyView policy) {
+    if (jobs.handles(call.tool())) {
+      return jobs.classify(call);
+    }
     TrinoSettings s;
     try {
       s = TrinoSettings.of(cfg);
@@ -239,6 +244,9 @@ public final class TrinoConnector implements Connector {
 
   @Override
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
+    if (jobs.handles(call.tool())) {
+      return jobs.preview(call, cfg);
+    }
     String where = cfg.name() + " · " + where(cfg);
     if (TrinoTools.EXECUTE.equals(call.tool())) {
       TrinoSql.Statement st = TrinoSql.read(call.string("sql"));
@@ -294,6 +302,10 @@ public final class TrinoConnector implements Connector {
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
+    if (jobs.handles(call.tool())) {
+      var c = new Call(cfg, TrinoSettings.of(cfg), secrets, ctx, route(cfg, secrets, ctx));
+      return jobs.prepare(call, cfg, ctx, jobRemote(c));
+    }
     ActionPreview preview = describeAction(call, cfg);
     boolean change = TrinoTools.EXECUTE.equals(call.tool());
     if (!change && !TrinoTools.QUERY.equals(call.tool())) {
@@ -446,6 +458,9 @@ public final class TrinoConnector implements Connector {
       throws ConnectorException {
     TrinoSettings s = TrinoSettings.of(cfg);
     Call c = new Call(cfg, s, secrets, ctx, route(cfg, secrets, ctx));
+    if (jobs.handles(call.tool())) {
+      return jobs.execute(call, cfg, ctx, jobRemote(c));
+    }
     return switch (call.tool()) {
       case TrinoTools.LIST_CATALOGS -> listCatalogs(c, arguments(call, ctx));
       case TrinoTools.LIST_SCHEMAS -> listSchemas(c, arguments(call, ctx));
@@ -458,6 +473,38 @@ public final class TrinoConnector implements Connector {
   }
 
   /** The arguments that run: the approved request's, or the call's. */
+  private WarehouseJobs.Remote jobRemote(Call c) {
+    return new WarehouseJobs.Remote() {
+      @Override
+      public WarehouseJobs.State status(WarehouseJobs.Resource job) throws ConnectorException {
+        List<String> states = new ArrayList<>();
+        String sql = "SELECT state FROM system.runtime.queries WHERE query_id = " + literal(job.id())
+            + " AND user = current_user";
+        http.run(c, sql, Purpose.READ, (columns, row) -> {
+          states.add(row.path(0).asString(""));
+          return states.size() == 1;
+        });
+        if (states.size() != 1) {
+          return WarehouseJobs.State.UNKNOWN;
+        }
+        return switch (states.getFirst()) {
+          case "QUEUED", "WAITING_FOR_RESOURCES", "DISPATCHING", "PLANNING", "STARTING" -> WarehouseJobs.State.QUEUED;
+          case "RUNNING", "FINISHING" -> WarehouseJobs.State.RUNNING;
+          case "FINISHED" -> WarehouseJobs.State.SUCCEEDED;
+          case "FAILED" -> WarehouseJobs.State.FAILED;
+          default -> WarehouseJobs.State.UNKNOWN;
+        };
+      }
+
+      @Override
+      public void cancel(WarehouseJobs.Resource job) throws ConnectorException {
+        String sql = "CALL system.runtime.kill_query(query_id => " + literal(job.id())
+            + ", message => 'Cancelled by the submitting GateRook client')";
+        http.run(c, sql, Purpose.CHANGE, (columns, row) -> true);
+      }
+    };
+  }
+
   private static JsonNode arguments(ToolCall call, ExecContext ctx) {
     if (ctx.approved() && ctx.approvedPayload().isPresent() && ctx.approvedPayload().get().has("arguments")) {
       return ctx.approvedPayload().get().get("arguments");
@@ -669,7 +716,8 @@ public final class TrinoConnector implements Connector {
     int limit = limit(args, DEFAULT_LIMIT, ctx.limits().maxRows());
     long budget = Math.max(4_096, ctx.limits().maxResponseBytes() * 3 / 4 - 2_048);
     Collected rows = new Collected(limit, budget, ctx.limits().maxCellChars());
-    TrinoHttp.Result r = http.run(c, st.sql(), Purpose.READ, rows);
+    TrinoHttp.Result r = http.run(c, st.sql(), Purpose.READ, rows,
+        id -> jobs.submitted(c.cfg(), c.ctx(), new WarehouseJobs.Resource(id, null), "query"));
     ObjectNode facts = F.objectNode();
     if (r.queryId() != null) {
       facts.put("queryId", r.queryId());
@@ -722,7 +770,8 @@ public final class TrinoConnector implements Connector {
     } else {
       definition(c, st);
     }
-    TrinoHttp.Result r = http.run(c, st.sql(), Purpose.CHANGE, (columns, row) -> true);
+    TrinoHttp.Result r = http.run(c, st.sql(), Purpose.CHANGE, (columns, row) -> true,
+        id -> jobs.submitted(c.cfg(), c.ctx(), new WarehouseJobs.Resource(id, null), "change"));
     ObjectNode out = F.objectNode().put("committed", true).put("statement", st.type())
         .put("target", st.target().name().text());
     if (r.queryId() != null) {
@@ -931,12 +980,14 @@ public final class TrinoConnector implements Connector {
 
   @Override
   public void onConnectionChanged(String connectionId) {
+    jobs.forget(connectionId);
     http.evict(connectionId);
     tunnels.forget(connectionId);
   }
 
   @Override
   public void onConnectionRemoved(String connectionId) {
+    jobs.forget(connectionId);
     http.evict(connectionId);
     tunnels.forget(connectionId);
   }
