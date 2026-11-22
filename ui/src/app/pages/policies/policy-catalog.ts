@@ -307,7 +307,7 @@ export const FIELDS: Readonly<Record<string, FieldSpec>> = {
   'k8s.verbs': {
     label: 'Allowed verbs',
     noun: 'allowed verbs',
-    describe: () => [c('rollout restart'), t(', '), c('rollout undo'), t(', '), c('scale'), t(', '), c('apply'), t(' and '), c('delete'), t(' change the cluster and need approval unless their tool uses Bypass. '), c('exec'), t(' runs a command in a container, which can read the Secrets mounted in it, and always needs approval.')],
+    describe: () => [c('rollout restart'), t(', '), c('rollout undo'), t(', '), c('scale'), t(', '), c('apply'), t(' and '), c('delete'), t(' change the cluster. '), c('exec'), t(' runs a command in a container and can read its mounted Secrets. Each call needs approval unless its tool uses Bypass.')],
     tags: {
       list: (env) => `Allowed verbs on ${env}`,
       remove: (v, env) => `Remove verb ${v} on ${env}`,

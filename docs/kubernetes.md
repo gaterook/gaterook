@@ -1,6 +1,6 @@
 # Kubernetes
 
-The built-in **Kubernetes** connector (`kubernetes`) lets AI agents read objects, events, pod logs, resource usage and rollout history, and holds every change — a restart, a rollback, a scale, an apply, a delete or a command in a container — until a person approves the exact action. GateRook calls the API server's REST API itself, with the connection's own credentials: nothing comes from the environment of GateRook, such as `KUBERNETES_*` variables, a pod's service account or the process's proxy settings. The [security model](security.md) explains execution controls, explicit Bypass and the audit trail.
+The built-in **Kubernetes** connector (`kubernetes`) lets AI agents read objects, events, pod logs, resource usage and rollout history, and by default holds every change — a restart, a rollback, a scale, an apply, a delete or a command in a container — until a person approves the exact action. GateRook calls the API server's REST API itself, with the connection's own credentials: nothing comes from the environment of GateRook, such as `KUBERNETES_*` variables, a pod's service account or the process's proxy settings. The [security model](security.md) explains execution controls, explicit Bypass and the audit trail.
 
 ## Connect
 
@@ -44,7 +44,7 @@ Lists of the environment, the connection, the endpoint and a tool override merge
 | `k8s_delete` | `kubectl delete` of one object | `delete` | Approval |
 | `k8s_exec` | One command in a running container, like `kubectl exec` without `-i` and `-t`: its stdout, stderr and exit code | `exec` | Approval |
 
-The modes are the same on every environment. Each tool checks the namespace and the resources it touches: `k8s_top` those of pods or nodes, `k8s_exec` those of pods, `k8s_rollout_history` the workload's and its revisions' (`replicasets` or `controllerrevisions`). Answers never show `managedFields` or the `kubectl.kubernetes.io/last-applied-configuration` annotation; Secret values and containers' environment values are masked, in a revision's pod template too. A cluster without metrics-server answers `k8s_top` with "metrics-server is not installed or not ready".
+The default modes are the same on every environment. Each tool checks the namespace and the resources it touches: `k8s_top` those of pods or nodes, `k8s_exec` those of pods, `k8s_rollout_history` the workload's and its revisions' (`replicasets` or `controllerrevisions`). Answers never show `managedFields` or the `kubectl.kubernetes.io/last-applied-configuration` annotation; Secret values and containers' environment values are masked, in a revision's pod template too. A cluster without metrics-server answers `k8s_top` with "metrics-server is not installed or not ready".
 
 ## What an approval shows
 
@@ -63,7 +63,7 @@ Never offered: attach, stdin or a terminal for a command, copying files, port fo
 
 `k8s_exec` runs one command in a running container of a pod, as `kubectl exec` does without `-i` and `-t`: no stdin, no terminal. `command` is the program and its arguments, sent as they are: there is no shell unless the agent names one, such as `["sh", "-c", "ps aux | head"]`, and then the approver sees the shell and its script. It holds 1 to 64 arguments of at most 4 KB each; tab and newline may appear inside an argument, other control characters, line separators and the invisible characters that reorder or hide text may not. `container` is required when the pod has more than one container and its `kubectl.kubernetes.io/default-container` annotation names none; otherwise its default or only container runs the command.
 
-A command in a container can read what the container can: the Secrets mounted in it, its environment and its ServiceAccount token, and it reaches the networks the pod reaches. That is why `k8s_exec` waits for a person on every environment, also when the policy keeps Secrets closed to `k8s_get`.
+A command in a container can read what the container can: the Secrets mounted in it, its environment and its ServiceAccount token, and it reaches the networks the pod reaches. Restricting `k8s_get` access to Secrets still leaves these available to the command. By default, `k8s_exec` requires approval in every environment. Enabling Bypass for this tool lets permitted commands run without individual approval.
 
 **What the approver sees.** Before anyone is asked, GateRook reads the pod: one that isn't `Running`, is being deleted or whose container isn't running is refused. The approval shows each argument as a JSON string on a line of its own (a newline inside one reads `\n`), the exact request — `GET api/v1/namespaces/<namespace>/pods/<pod>/exec` with one `command` parameter per argument, `container`, `stdout=true` and `stderr=true` — and the namespace, pod, container, image, node, phase and timeout. It names the Secrets the container can read (mounted volumes, a projected ServiceAccount token, environment variables from a Secret) and warns when the argv is a shell script or the pod reaches its node (privileged, host namespaces, `hostPath`). The agent's note is never part of the request.
 
