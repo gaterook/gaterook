@@ -59,11 +59,13 @@ class LogsConnectorTest {
     List<ToolDefinition> tools = connector.manifest().tools();
 
     assertThat(tools).extracting(ToolDefinition::name).containsExactly("logs_search", "logs_tail",
-        "opensearch_indices", "opensearch_query", "opensearch_request");
+        "opensearch_indices", "opensearch_query", "opensearch_request", "logs_fields", "logs_field_values");
     assertTool(tools.get(0), "logs_search", Mode.READ_ONLY, Mode.READ_ONLY, true);
     assertTool(tools.get(1), "logs_tail", Mode.READ_ONLY, Mode.READ_ONLY, false);
     assertTool(tools.get(2), "opensearch_indices", Mode.READ_ONLY, Mode.READ_ONLY, true);
     assertTool(tools.get(3), "opensearch_query", Mode.READ_ONLY, Mode.READ_ONLY, true);
+    assertTool(tools.get(5), "logs_fields", Mode.READ_ONLY, Mode.READ_ONLY, true);
+    assertTool(tools.get(6), "logs_field_values", Mode.READ_ONLY, Mode.READ_ONLY, true);
     ToolDefinition request = tools.get(4);
     assertThat(request.nature()).isEqualTo(Nature.MUTATION);
     assertThat(request.defaultMode()).isEqualTo(Mode.APPROVAL);

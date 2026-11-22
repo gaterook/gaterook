@@ -183,7 +183,8 @@ record LogsRequest(Tool tool, String query, String source, Instant from, Instant
     return new LogsRequest(tool, query, source, from, to, limit, cursor, wait, List.copyOf(notes));
   }
 
-  private static void checkSource(Settings s, String source) throws Refusal {
+  /** A source of the call: one of the connection's ({@link Settings#sources}); a Loki connection has none. */
+  static void checkSource(Settings s, String source) throws Refusal {
     if (source == null) {
       return;
     }

@@ -30,10 +30,11 @@ class BackendConnectorTest {
   void eachServicePublishesItsOwnToolsAndOpenSearchIsADatabase() {
     try (var cloud = cloud(); var legacy = new LogsConnector(cloud)) {
       Map<String, List<String>> names = Map.of(
-          "gcp-logging", List.of("gcp_logging_search", "gcp_logging_tail"),
-          "loki", List.of("loki_search", "loki_tail"),
-          "cloudwatch", List.of("cloudwatch_logs_search", "cloudwatch_logs_tail"),
-          "opensearch", List.of("opensearch_indices", "opensearch_query", "opensearch_request"));
+          "gcp-logging", List.of("gcp_logging_search", "gcp_logging_tail", "logs_fields", "logs_field_values"),
+          "loki", List.of("loki_search", "loki_tail", "logs_fields", "logs_field_values"),
+          "cloudwatch", List.of("cloudwatch_logs_search", "cloudwatch_logs_tail", "logs_fields", "logs_field_values"),
+          "opensearch", List.of("opensearch_indices", "opensearch_query", "opensearch_request", "logs_fields",
+              "logs_field_values"));
       for (var entry : names.entrySet()) {
         try (var connector = new BackendConnector(entry.getKey(), cloud)) {
           var manifest = connector.manifest();
@@ -76,7 +77,8 @@ class BackendConnectorTest {
                        "secret":{"$secret":"sec_search_password"}}}""".formatted(type),
               "/auth/username", "/auth/secret"));
           assertThat(connector.previewTools(cfg)).extracting(ToolDefinition::name)
-              .containsExactly(type + "_indices", type + "_query", type + "_request");
+              .containsExactly(type + "_indices", type + "_query", type + "_request", "logs_fields",
+                  "logs_field_values");
           for (ToolDefinition tool : connector.manifest().tools()) {
             assertThat(connector.supportsTool(tool.name(), cfg)).as(tool.name()).isTrue();
           }
@@ -136,19 +138,59 @@ class BackendConnectorTest {
   void descriptionsAndLegacyPreviewsAreSpecificToTheSelectedService() {
     try (var cloud = cloud(); var legacy = new LogsConnector(cloud)) {
       var preview = legacy.previewTools(Configs.gcp());
-      assertThat(preview).extracting(ToolDefinition::name).containsExactly("logs_search", "logs_tail");
-      for (ToolDefinition tool : preview) {
+      assertThat(preview).extracting(ToolDefinition::name).containsExactly("logs_search", "logs_tail", "logs_fields",
+          "logs_field_values");
+      for (ToolDefinition tool : preview.subList(0, 2)) {
         assertThat(tool.description()).contains("Google Cloud Logging").doesNotContain("OpenSearch", "Loki", "CloudWatch");
         assertThat(tool.inputSchema().toString()).doesNotContain("OpenSearch", "Loki", "CloudWatch");
       }
       for (String type : List.of("gcp-logging", "loki", "cloudwatch")) {
         try (var connector = new BackendConnector(type, cloud)) {
           for (ToolDefinition tool : connector.manifest().tools()) {
+            if (Discovery.isTool(tool.name())) {
+              continue;
+            }
             assertThat(tool.description()).contains(tool.name()).doesNotContain("opensearch", "call logs_search again", "to logs_tail");
             assertThat(tool.outputSchema().at("/properties/backend/const").asString()).isEqualTo(type);
           }
         }
       }
+    }
+  }
+
+  /**
+   * The core publishes same-named tools of two connector types on one endpoint as one tool only when their definitions
+   * are equal: the discovery tools must be the same everywhere, or a Loki and a CloudWatch connection on one endpoint
+   * would lose them on one side.
+   */
+  @Test
+  void theDiscoveryToolsAreOneDefinitionOnEveryType() {
+    try (var cloud = cloud(); var legacy = new LogsConnector(cloud)) {
+      List<ToolDefinition> shared = legacy.manifest().tools().stream().filter(t -> Discovery.isTool(t.name()))
+          .toList();
+      assertThat(shared).extracting(ToolDefinition::name).containsExactly("logs_fields", "logs_field_values");
+      for (String type : List.of("gcp-logging", "loki", "cloudwatch", "azure-monitor", "opensearch", "elasticsearch")) {
+        try (var connector = new BackendConnector(type, cloud)) {
+          assertThat(connector.manifest().tools().stream().filter(t -> Discovery.isTool(t.name())).toList())
+              .as(type).isEqualTo(shared);
+        }
+      }
+      for (ToolDefinition tool : shared) {
+        assertThat(tool.title()).isNotEqualTo(tool.name());
+        assertThat(tool.nature()).isEqualTo(ToolDefinition.Nature.READ);
+        assertThat(tool.annotations()).isEqualTo(ToolDefinition.Annotations.read());
+        assertThat(tool.defaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
+        assertThat(tool.prodDefaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
+        assertThat(tool.outputSchema()).isNotNull();
+        assertThat(tool.risk().untrustedContent()).isTrue();
+        // A search engine card names neither product; the other's tools are its own.
+        assertThat(tool.description() + tool.inputSchema()).doesNotContain("OpenSearch", "Elasticsearch",
+            "opensearch_", "elasticsearch_", "logs_search", "logs_tail");
+      }
+      // The GCP and Azure connectors ask for their own log tools with their own type: they don't publish these.
+      ConnectionConfig asGcp = typed("gcp", Configs.gcp());
+      assertThat(legacy.previewTools(asGcp)).extracting(ToolDefinition::name)
+          .containsExactly("logs_search", "logs_tail");
     }
   }
 

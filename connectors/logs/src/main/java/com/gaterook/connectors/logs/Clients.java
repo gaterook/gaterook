@@ -34,7 +34,7 @@ final class Clients implements AutoCloseable {
 
   /** The only CloudWatch Logs operations the connector may call: reading. Anything else fails before the network. */
   static final Set<String> CLOUDWATCH_OPERATIONS = Set.of("StartQuery", "GetQueryResults", "StopQuery",
-      "FilterLogEvents", "DescribeLogGroups");
+      "FilterLogEvents", "DescribeLogGroups", "GetLogGroupFields");
 
   /** A client built without credentials: a request that forgets its own fails instead of going out unsigned. */
   private static final AwsCredentialsProvider NO_CREDENTIALS = () -> {

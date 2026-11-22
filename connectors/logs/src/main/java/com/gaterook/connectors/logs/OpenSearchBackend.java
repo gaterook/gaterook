@@ -8,10 +8,13 @@ import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.cloudauth.AwsSessionPolicy;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -430,6 +433,122 @@ final class OpenSearchBackend implements Backend {
         .put("path", s.backend().equals("elasticsearch") ? "/_sql" : "/_plugins/_sql")
         .set("body", JSON.readTree("{\"query\":\"SELECT * FROM products LIMIT 10\"}"));
     return out;
+  }
+
+  // ── Discovery ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * The fields of the call's index pattern, or the connection's, with their types and whether they can be
+   * aggregated ({@code _field_caps}, merged across the indices by the server). Metadata fields and plain objects
+   * are left out. The index expression goes into the path only after {@link Discovery} checked it.
+   */
+  @Override
+  public Discovered fields(Discovery d) throws ConnectorException {
+    JsonNode caps = json(send("GET", "/" + target(d) + "/_field_caps?fields=*&ignore_unavailable=true"
+        + "&allow_no_indices=true&filter_path=fields.*.*.type,fields.*.*.aggregatable", null, "reading the fields"),
+        "the fields");
+    List<Discovered.Item> items = new ArrayList<>();
+    for (var field : caps.path("fields").properties()) {
+      String name = field.getKey();
+      List<String> types = new ArrayList<>();
+      boolean aggregatable = false;
+      for (var byType : field.getValue().properties()) {
+        if (!byType.getKey().equals("object")) {
+          types.add(byType.getKey());
+          aggregatable |= byType.getValue().path("aggregatable").asBoolean(false);
+        }
+      }
+      if (!name.startsWith("_") && !types.isEmpty()) {
+        items.add(new Discovered.Item(name, "field", String.join("|", types), null, null, aggregatable));
+      }
+    }
+    items.sort(Comparator.comparing(Discovered.Item::name));
+    return Discovered.of(items, false, false, Page.Stats.requests(1), List.of("Fields from the mappings of "
+        + target(d) + "; logs_field_values counts the values of an aggregatable one."));
+  }
+
+  /**
+   * The most frequent values of one field: a {@code terms} aggregation of {@code size} buckets and no documents, in
+   * the call's range on the connection's timestamp field when the indices have it, with the connection's scope query
+   * as a filter. A text field is counted by its {@code .keyword} subfield when it has one. Bounded by the server's
+   * own search timeout and the call's deadline.
+   */
+  @Override
+  public Discovered values(Discovery d) throws ConnectorException {
+    String target = target(d);
+    String keyword = d.field() + ".keyword";
+    JsonNode caps = json(send("GET", "/" + target + "/_field_caps?fields=" + enc(d.field()) + "," + enc(keyword)
+        + "," + enc(s.timestampField()) + "&ignore_unavailable=true&allow_no_indices=true"
+        + "&filter_path=fields.*.*.type,fields.*.*.aggregatable", null, "reading the field"), "the field");
+    JsonNode fields = caps.path("fields");
+    List<String> notes = new ArrayList<>();
+    String field = d.field();
+    if (!fields.has(field)) {
+      return Discovered.of(List.of(), false, false, Page.Stats.requests(1), List.of("No index of " + target
+          + " maps " + field + ": logs_fields lists the fields."));
+    }
+    if (!aggregatable(fields.path(field))) {
+      if (!aggregatable(fields.path(keyword))) {
+        return Discovered.of(List.of(), false, false, Page.Stats.requests(1), List.of(field + " is "
+            + String.join("|", fields.path(field).propertyNames()) + ", which " + s.title() + " can't count values "
+            + "of: pick an aggregatable field (a keyword, number, date or boolean) from logs_fields."));
+      }
+      notes.add(field + " is text: its values are counted from " + keyword + ".");
+      field = keyword;
+    }
+    boolean timed = fields.path(s.timestampField()).propertyNames().stream()
+        .anyMatch(t -> t.equals("date") || t.equals("date_nanos"));
+    if (!timed) {
+      notes.add(target + " has no date field " + s.timestampField() + ": the values are of all its documents, not "
+          + "of the range.");
+    }
+    ObjectNode body = JsonNodeFactory.instance.objectNode();
+    body.put("size", 0);
+    body.put("track_total_hits", false);
+    body.put("timeout", Math.max(1, Math.min(10, call.ctx().remaining().toSeconds() - 1)) + "s");
+    ArrayNode filter = body.putObject("query").putObject("bool").putArray("filter");
+    if (timed) {
+      ObjectNode range = filter.addObject().putObject("range").putObject(s.timestampField());
+      range.put("gte", GcpLoggingBackend.instant(Search.nanos(d.from())));
+      range.put("lte", GcpLoggingBackend.instant(Search.nanos(d.to())));
+      range.put("format", "strict_date_optional_time_nanos");
+    }
+    if (s.scopeQuery() != null) {
+      filter.addObject().set("query_string", queryString(s.scopeQuery()));
+    }
+    body.putObject("aggs").putObject("values").putObject("terms").put("field", field).put("size", d.limit());
+    JsonNode r = json(send("POST", "/" + target + "/_search?ignore_unavailable=true&allow_no_indices=true"
+        + "&filter_path=aggregations.values.buckets,aggregations.values.sum_other_doc_count,timed_out,"
+        + "_shards.failed", body.toString(), "counting the values"), "counting the values");
+    List<Discovered.Item> items = new ArrayList<>();
+    for (JsonNode bucket : r.at("/aggregations/values/buckets")) {
+      JsonNode key = bucket.has("key_as_string") ? bucket.path("key_as_string") : bucket.path("key");
+      items.add(Discovered.Item.counted(key.isValueNode() ? key.asString() : key.toString(), "value",
+          bucket.path("doc_count").asLong(0)));
+    }
+    boolean more = r.at("/aggregations/values/sum_other_doc_count").asLong(0) > 0;
+    Discovered found = new Discovered(items, more, null, null, timed, 0, Page.Stats.requests(2), notes);
+    boolean partial = r.path("timed_out").asBoolean(false) || r.at("/_shards/failed").asInt(0) > 0;
+    return partial ? found.withPartial("partial") : found;
+  }
+
+  /** The indices of a call: its source, else the connection's index patterns (every index with full API access). */
+  private String target(Discovery d) {
+    return d.source() != null ? d.source() : String.join(",", s.indices());
+  }
+
+  /** Whether any type of a {@code _field_caps} field can be aggregated. */
+  private static boolean aggregatable(JsonNode byType) {
+    for (JsonNode t : byType) {
+      if (t.path("aggregatable").asBoolean(false)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static String enc(String text) {
+    return URLEncoder.encode(text, StandardCharsets.UTF_8).replace("+", "%20");
   }
 
   // ── HTTP ────────────────────────────────────────────────────────────────────────────────────────────────────
