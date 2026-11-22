@@ -1241,9 +1241,10 @@ public final class SshTunnels implements AutoCloseable {
   /**
    * Why a channel didn't open, in the kit's words: the SSH server refused to forward, couldn't reach the target, has
    * no session, or the target isn't the connection's. A {@link ConnectException}, as drivers expect of a refused
-   * connection; {@link #code} for a connector's own messages.
+   * connection; {@link #code} for a connector's own messages. Not final: Docker's change that got no answer
+   * ({@code DockerApi.NoAnswer}) is one too.
    */
-  public static final class TunnelException extends ConnectException {
+  public static class TunnelException extends ConnectException {
     private static final long serialVersionUID = 1L;
     private final String code;
 

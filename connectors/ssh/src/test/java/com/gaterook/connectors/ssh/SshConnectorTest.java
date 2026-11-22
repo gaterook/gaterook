@@ -98,17 +98,66 @@ class SshConnectorTest {
   void publishesTheToolsOfTheKit() {
     List<ToolDefinition> tools = connector.manifest().tools();
 
-    assertThat(tools).extracting(ToolDefinition::name).containsExactly("ssh_run", "ssh_exec");
-    assertTool(tools.get(0), "ssh_run", Nature.MIXED, Mode.READ_ONLY, Mode.READ_ONLY);
-    assertTool(tools.get(1), "ssh_exec", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL);
+    assertThat(tools).extracting(ToolDefinition::name).containsExactly("ssh_run", "ssh_exec", "ssh_docker_ps",
+        "ssh_docker_logs", "ssh_docker_inspect", "ssh_docker_action", "ssh_list_dir", "ssh_read_file",
+        "ssh_write_file");
+    assertTool(tools.get(0), "ssh_run", Nature.MIXED, Mode.READ_ONLY, Mode.READ_ONLY, false);
+    assertTool(tools.get(1), "ssh_exec", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(2), "ssh_docker_ps", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
+    assertTool(tools.get(3), "ssh_docker_logs", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
+    assertTool(tools.get(4), "ssh_docker_inspect", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
+    assertTool(tools.get(5), "ssh_docker_action", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(6), "ssh_list_dir", Nature.READ, Mode.READ_ONLY, Mode.READ_ONLY, true);
+    // A read, but one that waits for a person until they make it Read only: a file can hold credentials.
+    assertTool(tools.get(7), "ssh_read_file", Nature.READ, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertTool(tools.get(8), "ssh_write_file", Nature.MUTATION, Mode.APPROVAL, Mode.APPROVAL, false);
+    assertThat(tools.get(7).readOnlyModeAllowed()).as("the person may switch ssh_read_file to Read only").isTrue();
+    assertThat(tools.get(5).annotations().destructiveHint()).isTrue();
+    assertThat(tools.get(8).annotations().destructiveHint()).isTrue();
   }
 
-  private static void assertTool(ToolDefinition t, String name, Nature nature, Mode dev, Mode prod) {
+  /** The rules of every tool: a name, a title, a schema of the core's form, notes where a person decides. */
+  @Test
+  void everyToolKeepsTheRulesOfTheConnectorApi() {
+    for (ToolDefinition t : connector.manifest().tools()) {
+      String name = t.name();
+      assertThat(name).matches("^ssh_[a-z0-9_]{1,59}$");
+      assertThat(t.title()).as(name).isNotBlank().isNotEqualTo(name);
+      assertThat(t.description()).as(name).isNotBlank();
+      assertThat(t.annotations()).as(name).isNotNull();
+      assertThat(t.annotations().openWorldHint()).as(name).isFalse();
+      JsonNode in = t.inputSchema();
+      assertThat(in.path("type").asString()).as(name).isEqualTo("object");
+      assertThat(in.path("additionalProperties").asBoolean(true)).as(name).isFalse();
+      assertThat(in.at("/properties/connection").toString()).as(name).isEqualTo("{\"type\":\"string\"}");
+      assertThat(in.has("oneOf") || in.has("anyOf")).as(name + ": no top-level oneOf or anyOf").isFalse();
+      assertThat(t.defaultMode()).as(name).isNotIn(Mode.OFF, Mode.BYPASS);
+      assertThat(t.prodDefaultMode()).as(name).isNotIn(Mode.OFF, Mode.BYPASS);
+      boolean waits = t.defaultMode() == Mode.APPROVAL || t.nature() != Nature.READ;
+      if (waits) {
+        assertThat(in.at("/properties/note/type").asString()).as(name + " note").isEqualTo("string");
+        assertThat(in.at("/properties/note/maxLength").asInt()).as(name + " note").isEqualTo(500);
+        assertThat(in.at("/properties/note/description").asString()).as(name + " note")
+            .endsWith("Shown to the approver as unverified.");
+      }
+      if (t.nature() != Nature.READ) {
+        assertThat(t.outputSchema()).as(name + ": a change publishes no output schema").isNull();
+      }
+    }
+    JsonNode notes = connector.manifest().tools().get(7).inputSchema().at("/properties/note");
+    assertThat(notes.path("description").asString()).isEqualTo("Why you need to read it. Shown to the approver as "
+        + "unverified.");
+    assertThat(connector.manifest().tools().get(5).inputSchema().at("/properties/note/description").asString())
+        .isEqualTo("Why you need this change. Shown to the approver as unverified.");
+  }
+
+  private static void assertTool(ToolDefinition t, String name, Nature nature, Mode dev, Mode prod,
+      boolean outputSchema) {
     assertThat(t.name()).isEqualTo(name);
     assertThat(t.nature()).as(name).isEqualTo(nature);
     assertThat(t.defaultMode()).as(name + " dev/stage mode").isEqualTo(dev);
     assertThat(t.prodDefaultMode()).as(name + " prod mode").isEqualTo(prod);
-    assertThat(t.outputSchema()).as(name + " outputSchema").isNull();
+    assertThat(t.outputSchema() != null).as(name + " outputSchema").isEqualTo(outputSchema);
     assertThat(t.inputSchema().at("/properties/connection/type").asString()).as(name).isEqualTo("string");
     assertThat(t.inputSchema().at("/required").toString()).as(name).contains("\"connection\"");
     assertThat(t.annotations().readOnlyHint()).as(name + " readOnlyHint").isEqualTo(nature == Nature.READ);

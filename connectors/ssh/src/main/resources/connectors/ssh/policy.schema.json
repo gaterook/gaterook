@@ -11,7 +11,7 @@
       "default": true,
       "readOnly": true,
       "title": "Runbooks that change state wait for approval",
-      "description": "Always on: a runbook not marked read only and every ssh_exec call wait for a person."
+      "description": "Always on: a runbook not marked read only and every ssh_exec, ssh_docker_action and ssh_write_file call wait for a person."
     },
     "allowExec": {
       "type": "boolean",
@@ -20,7 +20,7 @@
       "x-stricter": "and",
       "x-inherit": false,
       "x-confirm": "danger",
-      "description": "On: every ssh_exec command waits for approval. Off: only runbooks run. Not inherited between environments."
+      "description": "On: every ssh_exec command, container action (ssh_docker_action) and file write (ssh_write_file) waits for approval. Off: only runbooks change the host; Docker and file reads stay available. Not inherited between environments."
     },
     "commandTimeoutSeconds": {
       "type": "integer",

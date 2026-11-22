@@ -34,19 +34,21 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Docker on the SSH server of a tunnel (docs/ssh-tunnels.md, "A server in Docker on the SSH server"): the few GET
- * requests of the Docker Engine API that say where a container is, sent over the tunnel's own SSH session.
+ * Docker on an SSH server: the few GET requests of the Docker Engine API that say where a container is, for a tunnel
+ * (docs/ssh-tunnels.md, "A server in Docker on the SSH server"), and the requests of the SSH connector's Docker tools
+ * (docs/ssh.md, "Docker"), both sent over the connection's own SSH session.
  *
  * <p>Docker is reached one of three ways ({@link SshTunnelSettings.Docker.Access}): an exec channel that runs exactly
  * {@value #CLI}, which the Docker CLI itself runs on a {@code DOCKER_HOST=ssh://} host; the same with {@code sudo -n};
- * or a {@code direct-tcpip} channel to a Docker API address on the SSH server's loopback, meant for a read-only proxy.
- * The command is a constant: nothing from a call, an agent or another setting reaches it, and the channel asks for no
+ * or a {@code direct-tcpip} channel to a Docker API address on the SSH server's loopback, meant for a proxy. The
+ * command is a constant: nothing from a call, an agent or another setting reaches it, and the channel asks for no
  * PTY, no environment and no agent forwarding.
  *
- * <p>Only the requests of {@link Request} exist. An answer is read with limits, then reduced at once to the few fields
- * GateRook uses: Docker's answers carry command lines and labels that can hold secrets
- * ({@code redis-server --requirepass …}), so nothing else of them is kept, logged or shown. Paths carry no version
- * prefix: the engine answers in its own API version.
+ * <p>Only the requests of {@link Request} exist: reads, and the start, stop and restart of one container by its full
+ * ID. An answer is read with limits; a tunnel reduces it at once to the few fields it uses: Docker's answers carry
+ * command lines and labels that can hold secrets ({@code redis-server --requirepass …}), so nothing else of them is
+ * kept, logged or shown. Paths carry no version prefix: the engine answers in its own API version. Nothing is sent
+ * twice: a change whose answer doesn't come back is {@link NoAnswer}.
  */
 final class DockerApi {
 
@@ -55,12 +57,19 @@ final class DockerApi {
   static final int MAX_HEADERS = 64 * 1024;
   static final int MAX_BODY = 4 * 1024 * 1024;
   static final int MAX_STDERR = 4 * 1024;
-  /** How long one request may take, within the call's own deadline. */
+  /** How long one request of a tunnel may take, within the call's own deadline. */
   static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(5);
   /** How long an ended exec may take to report its exit status. */
   private static final long EXIT_WAIT_MS = 1_000;
   private static final SshdSocketAddress ORIGIN = new SshdSocketAddress("127.0.0.1", 0);
   private static final JsonMapper JSON = JsonMapper.builder().build();
+  /** A container's name or ID as Docker allows them in a path, with Docker's leading slash of a name. */
+  private static final java.util.regex.Pattern CONTAINER = java.util.regex.Pattern.compile(
+      "/?[A-Za-z0-9][A-Za-z0-9_.-]{0,254}");
+  private static final java.util.regex.Pattern FULL_ID = java.util.regex.Pattern.compile("[0-9a-f]{64}");
+
+  /** Who asks Docker, for the words of a refusal: a tunnel's lookups, or the SSH connector's Docker tools. */
+  enum Use { TUNNEL, TOOLS }
 
   private final ClientSession session;
   private final SshTunnelSettings.Docker docker;
@@ -68,22 +77,35 @@ final class DockerApi {
   private final String where;
   private final String user;
   private final String userAgent;
+  private final Use use;
 
   DockerApi(ClientSession session, SshTunnelSettings.Docker docker, String where, String user, String version) {
+    this(session, docker, where, user, version, Use.TUNNEL);
+  }
+
+  DockerApi(ClientSession session, SshTunnelSettings.Docker docker, String where, String user, String version,
+      Use use) {
     this.session = session;
     this.docker = docker;
     this.where = where;
     this.user = user;
     this.userAgent = "GateRook/" + (version == null || version.isBlank() ? "dev" : version.strip());
+    this.use = use;
   }
 
   // ── The requests ──────────────────────────────────────────────────────────────────────────────────────────────
 
   /** One request GateRook may send to Docker: the factories below are the only ones there are. */
   static final class Request {
+    final String method;
     final String path;
 
     private Request(String path) {
+      this("GET", path);
+    }
+
+    private Request(String method, String path) {
+      this.method = method;
       this.path = path;
     }
 
@@ -113,13 +135,76 @@ final class DockerApi {
       return new Request("/containers/json?filters=" + filters("{\"status\":[\"running\"]}"));
     }
 
+    /**
+     * The containers, stopped ones too when {@code all} ({@code docker ps}): Docker filters by a name's regular
+     * expression and a label's key, the tools compare values themselves.
+     *
+     * @param nameRegex a Go regular expression of a name, or {@code null}
+     * @param labelKey  a label every container listed has, or {@code null}
+     */
+    static Request containers(boolean all, String nameRegex, String labelKey) {
+      StringBuilder f = new StringBuilder();
+      if (nameRegex != null) {
+        f.append("\"name\":[").append(JSON.writeValueAsString(nameRegex)).append(']');
+      }
+      if (labelKey != null) {
+        f.append(f.isEmpty() ? "" : ",").append("\"label\":[").append(JSON.writeValueAsString(labelKey)).append(']');
+      }
+      String query = (all ? "all=1" : "") + (f.isEmpty() ? "" : (all ? "&" : "") + "filters=" + filters("{" + f
+          + "}"));
+      return new Request("/containers/json" + (query.isEmpty() ? "" : "?" + query));
+    }
+
+    /** One container's whole description ({@code docker inspect}) by its name or ID. */
+    static Request inspect(String container) {
+      return new Request("/containers/" + container(container) + "/json");
+    }
+
+    /**
+     * The last {@code tail} lines of one container's stdout and stderr ({@code docker logs}), by its full ID.
+     *
+     * @param since seconds since the epoch, or {@code null}
+     */
+    static Request logs(String id, int tail, Long since, boolean timestamps) {
+      return new Request("/containers/" + fullId(id) + "/logs?stdout=1&stderr=1&tail=" + tail
+          + (since == null ? "" : "&since=" + since) + (timestamps ? "&timestamps=1" : ""));
+    }
+
+    /** {@code POST /containers/{id}/start}, {@code /stop} or {@code /restart}: one container by its full ID. */
+    static Request action(String id, String action) {
+      if (!List.of("start", "stop", "restart").contains(action)) {
+        throw new IllegalArgumentException("No Docker action " + action);
+      }
+      return new Request("POST", "/containers/" + fullId(id) + "/" + action);
+    }
+
+    /** Whether the request changes something: then it is sent once, and an answer it didn't get is unknown. */
+    boolean changes() {
+      return !"GET".equals(method);
+    }
+
+    private static String container(String ref) {
+      if (ref == null || !CONTAINER.matcher(ref).matches()) {
+        throw new IllegalArgumentException("Not a container's name or ID");
+      }
+      return ref.startsWith("/") ? ref.substring(1) : ref;
+    }
+
+    private static String fullId(String id) {
+      if (id == null || !FULL_ID.matcher(id).matches()) {
+        throw new IllegalArgumentException("Not a container's full ID");
+      }
+      return id;
+    }
+
     private static String filters(String json) {
       return URLEncoder.encode(json, StandardCharsets.UTF_8);
     }
 
+    /** {@code GET /containers/json?all=1}: the request line as it is sent, without the HTTP version. */
     @Override
     public String toString() {
-      return "GET " + path;
+      return method + " " + path;
     }
   }
 
@@ -142,7 +227,7 @@ final class DockerApi {
 
   /** The engine, or a {@link TunnelException} that says why Docker can't be asked. */
   Engine engine(Duration budget) throws TunnelException {
-    Answer a = get(Request.version(), budget);
+    Response a = get(Request.version(), budget);
     JsonNode v = a.json(this, Request.version());
     return new Engine(v.path("Version").asString(""), v.path("ApiVersion").asString(""));
   }
@@ -150,7 +235,7 @@ final class DockerApi {
   /** The network by the connection's name or ID, {@code null} when Docker has none by it. */
   Network network(Duration budget) throws TunnelException {
     Request r = Request.network(docker.network());
-    Answer a = get(r, budget);
+    Response a = get(r, budget);
     if (a.status == 404) {
       return null;
     }
@@ -232,8 +317,12 @@ final class DockerApi {
 
   // ── One request on one channel ────────────────────────────────────────────────────────────────────────────────
 
-  /** A whole answer: its status and body. */
-  private record Answer(int status, byte[] body) {
+  /**
+   * An answer: its status, its body (all of it, or its head when the request allowed a cut), and its type.
+   *
+   * @param cut the body went on past the limit, and only its head is here
+   */
+  record Response(int status, byte[] body, String contentType, boolean cut) {
 
     /** The body as JSON, or why it isn't Docker's answer. */
     JsonNode json(DockerApi api, Request r) throws TunnelException {
@@ -247,50 +336,87 @@ final class DockerApi {
             + " with something other than JSON.", null);
       }
     }
+
+    /** Docker's {@code message} of an error, one line of at most 200 characters, {@code ""} without one. */
+    String message() {
+      return DockerApi.message(body);
+    }
+  }
+
+  /**
+   * The request was sent but no whole answer came back (the stream ended, the channel closed, the time ran out):
+   * whether Docker carried out a change is unknown.
+   */
+  static final class NoAnswer extends TunnelException {
+    private static final long serialVersionUID = 1L;
+
+    NoAnswer(TunnelException cause) {
+      super(cause.code(), cause.getMessage(), cause);
+    }
+  }
+
+  /** {@code r} within {@link #REQUEST_TIMEOUT} and the call's budget, its whole answer up to {@link #MAX_BODY}. */
+  private Response get(Request r, Duration budget) throws TunnelException {
+    return send(r, budget.compareTo(REQUEST_TIMEOUT) < 0 ? budget : REQUEST_TIMEOUT, MAX_BODY, false);
   }
 
   /**
    * {@code r} on a channel of its own: the exec of the Docker CLI, or a channel to the Docker API address. The request
-   * says {@code Connection: close}, so Docker ends the stream after its answer; the channel then closes.
+   * says {@code Connection: close}, so Docker ends the stream after its answer; the channel then closes. Nothing is
+   * retried.
+   *
+   * @param timeout how long the whole request may take
+   * @param maxBody the most of the body that is read
+   * @param cut     a longer body is cut at {@code maxBody} ({@link Response#cut}); otherwise it is refused
+   * @throws NoAnswer when a change was sent and its answer didn't arrive whole
    */
-  private Answer get(Request r, Duration budget) throws TunnelException {
-    long deadline = System.nanoTime() + Math.min(budget.toNanos(), REQUEST_TIMEOUT.toNanos());
+  Response send(Request r, Duration timeout, long maxBody, boolean cut) throws TunnelException {
+    long deadline = System.nanoTime() + Math.max(1, timeout.toNanos());
     Capped stderr = new Capped(MAX_STDERR);
     ClientChannel ch;
     try {
       ch = channel(stderr);
     } catch (IOException | RuntimeException e) {
-      throw new TunnelException("ssh-tunnel.closed", "The SSH tunnel to " + where + " closed. Run the call again.", e);
+      throw new TunnelException("ssh-tunnel.closed", "The " + sshName() + " to " + where + " closed. Run the call "
+          + "again.", e);
     }
+    boolean sent = false;
+    // What the CLI's own end says: Docker was never reached (a plain refusal), or a change may have run (NoAnswer).
+    TunnelException decided = null;
     try {
       ch.setStreaming(ClientChannel.Streaming.Sync);
       OpenFuture opened = ch.open();
       if (!opened.await(left(deadline), TimeUnit.MILLISECONDS)) {
-        throw late(r);
+        throw late(r, timeout);
       }
       if (!opened.isOpened()) {
         throw unopened(opened.getException());
       }
       OutputStream out = ch.getInvertedIn();
-      out.write(("GET " + r.path + " HTTP/1.1\r\nHost: docker\r\nUser-Agent: " + userAgent
-          + "\r\nAccept: application/json\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+      out.write((r.method + " " + r.path + " HTTP/1.1\r\nHost: docker\r\nUser-Agent: " + userAgent
+          + "\r\nAccept: application/json\r\n" + (r.changes() ? "Content-Length: 0\r\n" : "")
+          + "Connection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
       out.flush();
+      sent = true;
       ChannelPipedInputStream pipe = (ChannelPipedInputStream) ch.getInvertedOut();
       InputStream in = new BufferedInputStream(new Timed(pipe, deadline), 8192);
       String status;
       try {
         status = line(in, true);
       } catch (EOFException e) {
-        throw ended(ch, stderr, r, null);
+        decided = ended(ch, stderr, r, null);
+        throw decided;
       }
       if (!status.startsWith("HTTP/1.")) {
-        throw docker.access() == SshTunnelSettings.Docker.Access.API
-            ? new TunnelException("ssh-tunnel.docker-api", how() + " answered " + r + " with something other than "
-                + "HTTP: is it a Docker API?", null)
-            : ended(ch, stderr, r, status);
+        if (docker.access() == SshTunnelSettings.Docker.Access.API) {
+          throw new TunnelException("ssh-tunnel.docker-api", how() + " answered " + r + " with something other than "
+              + "HTTP: is it a Docker API?", null);
+        }
+        decided = ended(ch, stderr, r, status);
+        throw decided;
       }
       try {
-        return read(status, in, r);
+        return read(status, in, r, maxBody, cut);
       } catch (EOFException e) {
         throw new TunnelException("ssh-tunnel.docker-api", how() + "'s answer to " + r + " ended early.", null);
       }
@@ -298,18 +424,23 @@ final class DockerApi {
       if (!(e instanceof java.net.SocketTimeoutException)) {
         Thread.currentThread().interrupt();
       }
-      throw late(r);
+      throw unanswered(r, sent, late(r, timeout));
     } catch (TunnelException e) {
-      throw e;
+      throw e == decided ? e : unanswered(r, sent, e);
     } catch (IOException e) {
-      if (SshErrors.root(e) instanceof SshChannelOpenException open) {
+      if (!sent && SshErrors.root(e) instanceof SshChannelOpenException open) {
         throw unopened(open);
       }
-      throw new TunnelException("ssh-tunnel.closed", "The SSH tunnel to " + where + " closed while GateRook asked "
-          + "Docker. Run the call again.", e);
+      throw unanswered(r, sent, new TunnelException("ssh-tunnel.closed", "The " + sshName() + " to " + where
+          + " closed while GateRook asked Docker. Run the call again.", e));
     } finally {
       ch.close(true);
     }
+  }
+
+  /** A change that was sent and got no whole answer is {@link NoAnswer}; anything else stays as it is. */
+  private static TunnelException unanswered(Request r, boolean sent, TunnelException e) {
+    return sent && r.changes() && !(e instanceof NoAnswer) ? new NoAnswer(e) : e;
   }
 
   private ClientChannel channel(Capped stderr) throws IOException {
@@ -324,9 +455,9 @@ final class DockerApi {
 
   /**
    * The rest of an HTTP/1.1 answer after its status line: headers within {@link #MAX_HEADERS}, a body within
-   * {@link #MAX_BODY}.
+   * {@code maxBody}, which a longer one is refused at or, with {@code cut}, cut at.
    */
-  private Answer read(String status, InputStream in, Request r) throws IOException {
+  private Response read(String status, InputStream in, Request r, long maxBody, boolean cut) throws IOException {
     int code;
     try {
       code = Integer.parseInt(status.substring(9, 12));
@@ -336,12 +467,13 @@ final class DockerApi {
     }
     long length = -1;
     boolean chunked = false;
+    String type = null;
     int headers = status.length();
     while (true) {
       String h = line(in, false);
       headers += h.length() + 2;
       if (headers > MAX_HEADERS) {
-        throw tooLarge(r);
+        throw tooLarge(r, maxBody);
       }
       if (h.isEmpty()) {
         break;
@@ -360,6 +492,8 @@ final class DockerApi {
         }
       } else if (name.equals("transfer-encoding") && value.toLowerCase(Locale.ROOT).contains("chunked")) {
         chunked = true;
+      } else if (name.equals("content-type")) {
+        type = value.toLowerCase(Locale.ROOT);
       }
     }
     ByteArrayOutputStream body = new ByteArrayOutputStream();
@@ -379,28 +513,40 @@ final class DockerApi {
           }
           break;
         }
-        if (n < 0 || body.size() + n > MAX_BODY) {
-          throw tooLarge(r);
+        if (n < 0 || body.size() + n > maxBody) {
+          if (cut && n > 0) {
+            copy(in, body, maxBody - body.size());
+            return new Response(code, body.toByteArray(), type, true);
+          }
+          throw tooLarge(r, maxBody);
         }
         copy(in, body, n);
         line(in, false);
       }
     } else if (length >= 0) {
-      if (length > MAX_BODY) {
-        throw tooLarge(r);
+      if (length > maxBody) {
+        if (cut) {
+          copy(in, body, maxBody);
+          return new Response(code, body.toByteArray(), type, true);
+        }
+        throw tooLarge(r, maxBody);
       }
       copy(in, body, length);
     } else {
       byte[] buf = new byte[8192];
       int n;
       while ((n = in.read(buf)) >= 0) {
-        if (body.size() + n > MAX_BODY) {
-          throw tooLarge(r);
+        if (body.size() + n > maxBody) {
+          if (cut) {
+            body.write(buf, 0, (int) (maxBody - body.size()));
+            return new Response(code, body.toByteArray(), type, true);
+          }
+          throw tooLarge(r, maxBody);
         }
         body.write(buf, 0, n);
       }
     }
-    return new Answer(code, body.toByteArray());
+    return new Response(code, body.toByteArray(), type, false);
   }
 
   /** One line without its CRLF; {@code first}: an end of stream before any byte is an {@link EOFException}. */
@@ -453,32 +599,43 @@ final class DockerApi {
     return docker.access() == SshTunnelSettings.Docker.Access.SUDO ? SUDO : CLI;
   }
 
-  private TunnelException late(Request r) {
-    return new TunnelException("ssh-tunnel.docker-api", how() + " didn't answer " + r + " within "
-        + REQUEST_TIMEOUT.toSeconds() + " s.", null);
+  /** "SSH tunnel" or "SSH session": what carries the requests, in a message. */
+  private String sshName() {
+    return use == Use.TUNNEL ? "SSH tunnel" : "SSH session";
   }
 
-  private TunnelException tooLarge(Request r) {
+  private TunnelException late(Request r, Duration timeout) {
+    long s = Math.max(1, (timeout.toMillis() + 500) / 1000);
+    return new TunnelException("ssh-tunnel.docker-api", how() + " didn't answer " + r + " within " + s + " s.", null);
+  }
+
+  private TunnelException tooLarge(Request r, long maxBody) {
     return new TunnelException("ssh-tunnel.docker-api", how() + " answered " + r + " with more than GateRook reads "
-        + "(" + (MAX_BODY / (1024 * 1024)) + " MB).", null);
+        + "(" + (maxBody >= 1024 * 1024 ? maxBody / (1024 * 1024) + " MB" : maxBody / 1024 + " KB") + ").", null);
   }
 
-  /** A status other than 2xx: a proxy that forbids the request, or Docker's own error. */
-  private TunnelException refused(Request r, int status, byte[] body) {
+  /** Docker's {@code message} of an error, one line of at most 200 characters, {@code ""} without one. */
+  static String message(byte[] body) {
     String said = "";
     try {
       said = JSON.readTree(body).path("message").asString("");
     } catch (JacksonException ignored) {
       // A proxy's own page: its status says enough.
     }
-    said = said.strip().replaceAll("\\s+", " ");
-    if (said.length() > 200) {
-      said = said.substring(0, 200) + "…";
-    }
+    said = com.gaterook.connectors.support.OutputSanitizer.sanitize(said.strip().replaceAll("\\s+", " "));
+    return said.length() > 200 ? said.substring(0, 200) + "…" : said;
+  }
+
+  /** A status other than 2xx: a proxy that forbids the request, or Docker's own error. */
+  TunnelException refused(Request r, int status, byte[] body) {
+    String said = message(body);
     if (status == 401 || status == 403 || status == 405) {
+      String proxy = use == Use.TUNNEL ? "A read-only proxy must allow GET on /version, /networks and /containers."
+          : r.changes() ? "A read-only proxy allows no changes: ssh_docker_action needs the Docker CLI, or a Docker "
+              + "API address that allows POST on /containers/{id}/start, /stop and /restart."
+          : "A read-only proxy must allow GET on /version and /containers for the Docker tools.";
       return new TunnelException("ssh-tunnel.docker-access", how() + " refused " + r + " (" + status + ")"
-          + (said.isEmpty() ? "" : ": " + said) + ". A read-only proxy must allow GET on /version, /networks and "
-          + "/containers.", null);
+          + (said.isEmpty() ? "" : ": " + said) + ". " + proxy, null);
     }
     return new TunnelException("ssh-tunnel.docker-api", how() + " answered " + r + " with " + status
         + (said.isEmpty() ? "" : ": " + said) + ".", null);
@@ -507,18 +664,20 @@ final class DockerApi {
       };
     }
     return new TunnelException("ssh-tunnel.docker-access", "The SSH server " + where + " refused a session channel "
-        + "for " + command() + ", which GateRook runs to ask Docker where the container is. Its MaxSessions may be "
-        + "used up: run the call again.", cause);
+        + "for " + command() + ", which GateRook runs to " + (use == Use.TUNNEL ? "ask Docker where the container is"
+            : "reach Docker") + ". Its MaxSessions may be used up: run the call again.", cause);
   }
 
   /**
    * The stream ended before an answer, or the command printed something else ({@code printed}): for the CLI, its exit
-   * status and stderr say why.
+   * status and stderr say why. When they say that the CLI never reached Docker (sudo refused, no socket access, no
+   * daemon, no docker command), a change wasn't carried out and the refusal is plain; otherwise it may have been.
    */
   private TunnelException ended(ClientChannel ch, Capped stderr, Request r, String printed) {
     if (docker.access() == SshTunnelSettings.Docker.Access.API) {
-      return new TunnelException("ssh-tunnel.docker-access", how() + " closed the connection without answering "
-          + r + ": is it a Docker API?", null);
+      TunnelException e = new TunnelException("ssh-tunnel.docker-access", how() + " closed the connection without "
+          + "answering " + r + ": is it a Docker API?", null);
+      return r.changes() ? new NoAnswer(e) : e;
     }
     ch.waitFor(EnumSet.of(ClientChannelEvent.CLOSED, ClientChannelEvent.EXIT_STATUS), EXIT_WAIT_MS);
     Integer exit = ch.getExitStatus();
@@ -531,6 +690,7 @@ final class DockerApi {
     }
     boolean sudo = docker.access() == SshTunnelSettings.Docker.Access.SUDO;
     String why;
+    boolean reached = false;
     if (sudo && lower.contains("password is required")) {
       why = "sudo asked " + user + " for a password. Allow exactly /usr/bin/docker system dial-stdio without one in "
           + "sudoers (NOPASSWD).";
@@ -553,12 +713,15 @@ final class DockerApi {
     } else if (printed != null) {
       why = command() + " printed something other than Docker's answer: " + first + " The user needs a shell that "
           + "runs docker, and no ForceCommand may replace the command.";
+      reached = true;
     } else {
       why = command() + " ended" + (exit == null ? "" : " with exit status " + exit) + " without an answer"
           + (first.isEmpty() ? "." : ": " + first);
+      reached = true;
     }
-    return new TunnelException("ssh-tunnel.docker-access", "GateRook couldn't ask Docker on " + where + ". " + why,
-        null);
+    TunnelException e = new TunnelException("ssh-tunnel.docker-access", "GateRook couldn't ask Docker on " + where
+        + ". " + why, null);
+    return reached && r.changes() ? new NoAnswer(e) : e;
   }
 
   private static long left(long deadline) {
