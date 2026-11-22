@@ -256,14 +256,15 @@ class ConnectorCatalogApiIT {
         "opensearch_fields", "opensearch_field_values");
     JsonNode elasticsearch = preview("elasticsearch",
         "{\"url\":\"https://elastic.example.test\",\"auth\":{\"mode\":\"apiKey\"}}");
-    assertThat(each(elasticsearch, "name"))
-        .containsExactly("elasticsearch_indices", "elasticsearch_query", "elasticsearch_request");
+    assertThat(each(elasticsearch, "name")).containsExactly("elasticsearch_indices", "elasticsearch_query",
+        "elasticsearch_request", "elasticsearch_fields", "elasticsearch_field_values");
     assertThat(elasticsearch).allSatisfy(tool -> assertThat(tool.path("description").asString())
         .contains("Elasticsearch").doesNotContain("OpenSearch", "opensearch_"));
     JsonNode limited = preview("logs", """
         {"backend":"opensearch","url":"https://search.example.test","auth":{"mode":"none"},
          "apiAccess":"logs","indices":["logs-app-*"]}""");
-    assertThat(each(limited, "name")).containsExactly("logs_search", "logs_tail", "opensearch_indices");
+    assertThat(each(limited, "name")).containsExactly("logs_search", "logs_tail", "opensearch_indices", "logs_fields",
+        "logs_field_values");
     assertThat(send("POST", "/api/connector-types/logs/tools", "{\"config\":null}").status()).isEqualTo(422);
   }
 
@@ -292,13 +293,14 @@ class ConnectorCatalogApiIT {
     assertThat(each(groups, "connection")).contains("catalog-google", "catalog-search", "catalog-elastic");
     for (JsonNode group : groups) {
       if (group.path("connection").asString("").equals("catalog-google")) {
-        assertThat(each(group.path("tools"), "name")).containsExactly("gcp_logging_search", "gcp_logging_tail");
+        assertThat(each(group.path("tools"), "name")).containsExactly("gcp_logging_search", "gcp_logging_tail",
+            "gcp_logging_fields", "gcp_logging_field_values");
       } else if (group.path("connection").asString("").equals("catalog-search")) {
-        assertThat(each(group.path("tools"), "name"))
-            .containsExactly("opensearch_indices", "opensearch_query", "opensearch_request");
+        assertThat(each(group.path("tools"), "name")).containsExactly("opensearch_indices", "opensearch_query",
+            "opensearch_request", "opensearch_fields", "opensearch_field_values");
       } else if (group.path("connection").asString("").equals("catalog-elastic")) {
-        assertThat(each(group.path("tools"), "name"))
-            .containsExactly("elasticsearch_indices", "elasticsearch_query", "elasticsearch_request");
+        assertThat(each(group.path("tools"), "name")).containsExactly("elasticsearch_indices", "elasticsearch_query",
+            "elasticsearch_request", "elasticsearch_fields", "elasticsearch_field_values");
       }
     }
     ToolCatalog.Catalog published = core.getBean(ToolCatalog.class)

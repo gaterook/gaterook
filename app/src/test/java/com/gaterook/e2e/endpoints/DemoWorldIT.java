@@ -175,7 +175,7 @@ class DemoWorldIT {
     EndpointService.Summary dev = endpoints.get("dev");
     assertThat(dev.url()).endsWith("/mcp/dev");
     assertThat(dev.connections()).isEqualTo(8);
-    assertThat(dev.tools()).as("29 read only · 38 approval · 1 off").isEqualTo(new EndpointService.ToolCounts(29, 38,
+    assertThat(dev.tools()).as("31 read only · 38 approval · 1 off").isEqualTo(new EndpointService.ToolCounts(31, 38,
         1));
     assertThat(dev.tokensActive()).isEqualTo(2);
     Map<String, Mode> modes = snapshots.bySlug("dev").orElseThrow().pairs().stream()
@@ -211,6 +211,7 @@ class DemoWorldIT {
         Map.entry("dev-vm ssh_list_dir", Mode.READ_ONLY), Map.entry("dev-vm ssh_read_file", Mode.APPROVAL),
         Map.entry("dev-vm ssh_write_file", Mode.APPROVAL),
         Map.entry("app-logs logs_search", Mode.READ_ONLY), Map.entry("app-logs logs_tail", Mode.READ_ONLY),
+        Map.entry("app-logs logs_fields", Mode.READ_ONLY), Map.entry("app-logs logs_field_values", Mode.READ_ONLY),
         Map.entry("dev-cluster k8s_get", Mode.READ_ONLY), Map.entry("dev-cluster k8s_logs", Mode.READ_ONLY),
         Map.entry("dev-cluster k8s_rollout_restart", Mode.APPROVAL),
         Map.entry("dev-cluster k8s_apply", Mode.APPROVAL),
@@ -420,7 +421,7 @@ class DemoWorldIT {
     EndpointService.Summary dev = endpoints.get("dev");
     assertThat(dev.connections()).isEqualTo(7);
     assertThat(dev.tools()).as("dev-db's 6 read only and 1 approval are gone").isEqualTo(
-        new EndpointService.ToolCounts(23, 37, 1));
+        new EndpointService.ToolCounts(25, 37, 1));
     assertThat(endpoints.get("sql-mix").connections()).isEqualTo(1);
   }
 

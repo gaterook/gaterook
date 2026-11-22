@@ -41,9 +41,9 @@ class BuiltInConnectorCatalogTest {
 
   /** Current built-in tool counts used by the runtime connector catalog. */
   private static final Map<String, Integer> TOOLS_PER_CONNECTOR = orderedMap(
-      "PostgreSQL", 7, "MySQL", 7, "Oracle Database", 7, "SQL Server", 7, "SQLite", 7, "MongoDB", 12, "Redis", 19, "Amazon DynamoDB", 7, "Google BigQuery", 7, "Google Cloud Spanner", 5, "Snowflake", 6, "Amazon Redshift", 5, "Databricks SQL", 6, "Trino / Presto", 6, "Amazon Athena", 6, "Cloud Firestore", 6, "Firebase Realtime Database", 2, "Azure Cosmos DB", 7, "Apache Cassandra", 4, "Neo4j", 4, "Prometheus", 9, "Alertmanager", 6, "InfluxDB", 5, "Pinecone", 8, "Qdrant", 8, "Milvus", 8, "Weaviate", 8, "Chroma", 8, "Algolia", 9, "Meilisearch", 9, "Typesense", 9, "Azure AI Search", 9, "SSH", 9, "Logs", 5, "SSH log files", 3,
-      "Kubernetes", 10, "GCP", 7, "AWS", 5, "Azure", 11, "Cloudflare", 16, "S3 object storage", 12, "HTTP API", 5, "GCP Cloud Logging", 2, "AWS CloudWatch", 2,
-      "Azure Monitor Logs", 2, "Loki", 2, "OpenSearch", 3, "Elasticsearch", 3);
+      "PostgreSQL", 7, "MySQL", 7, "Oracle Database", 7, "SQL Server", 7, "SQLite", 7, "MongoDB", 12, "Redis", 19, "Amazon DynamoDB", 7, "Google BigQuery", 7, "Google Cloud Spanner", 5, "Snowflake", 6, "Amazon Redshift", 5, "Databricks SQL", 6, "Trino / Presto", 6, "Amazon Athena", 6, "Cloud Firestore", 6, "Firebase Realtime Database", 2, "Azure Cosmos DB", 7, "Apache Cassandra", 4, "Neo4j", 4, "Prometheus", 9, "Alertmanager", 6, "InfluxDB", 5, "Pinecone", 8, "Qdrant", 8, "Milvus", 8, "Weaviate", 8, "Chroma", 8, "Algolia", 9, "Meilisearch", 9, "Typesense", 9, "Azure AI Search", 9, "SSH", 9, "Logs", 7, "SSH log files", 3,
+      "Kubernetes", 10, "GCP", 7, "AWS", 5, "Azure", 11, "Cloudflare", 16, "S3 object storage", 12, "HTTP API", 5, "GCP Cloud Logging", 4, "AWS CloudWatch", 4,
+      "Azure Monitor Logs", 4, "Loki", 4, "OpenSearch", 5, "Elasticsearch", 5);
 
   /** The names of the connectors that connectors/delivery.json delivers as modules: absent without -Pall-bundled. */
   private static final Set<String> MODULE_DELIVERED_NAMES = Set.of("Apache Cassandra", "Neo4j");
@@ -78,7 +78,8 @@ class BuiltInConnectorCatalogTest {
       "ssh", Map.of("ssh_run", Mode.READ_ONLY, "ssh_exec", Mode.APPROVAL, "ssh_docker_ps", Mode.READ_ONLY,
           "ssh_docker_logs", Mode.READ_ONLY, "ssh_docker_inspect", Mode.READ_ONLY, "ssh_docker_action", Mode.APPROVAL,
           "ssh_list_dir", Mode.READ_ONLY, "ssh_read_file", Mode.APPROVAL, "ssh_write_file", Mode.APPROVAL),
-      "logs", Map.of("logs_search", Mode.READ_ONLY, "logs_tail", Mode.READ_ONLY),
+      "logs", Map.of("logs_search", Mode.READ_ONLY, "logs_tail", Mode.READ_ONLY, "logs_fields", Mode.READ_ONLY,
+          "logs_field_values", Mode.READ_ONLY),
       "kubernetes", Map.of("k8s_get", Mode.READ_ONLY, "k8s_logs", Mode.READ_ONLY, "k8s_top", Mode.READ_ONLY,
           "k8s_rollout_history", Mode.READ_ONLY, "k8s_rollout_restart", Mode.APPROVAL,
           "k8s_rollout_undo", Mode.APPROVAL, "k8s_scale", Mode.APPROVAL, "k8s_apply", Mode.APPROVAL,
@@ -210,7 +211,7 @@ class BuiltInConnectorCatalogTest {
     modes.merge(Mode.READ_ONLY, 2, Integer::sum);
 
     assertThat(modes).containsExactlyInAnyOrderEntriesOf(
-        Map.of(Mode.READ_ONLY, 29, Mode.APPROVAL, 38, Mode.OFF, 1));
+        Map.of(Mode.READ_ONLY, 31, Mode.APPROVAL, 38, Mode.OFF, 1));
   }
 
   @Test
@@ -231,10 +232,10 @@ class BuiltInConnectorCatalogTest {
         }
       }
     }
-    // 236 with every connector; the tools of a module-delivered one are its own (no shared family).
+    // 250 with every connector; the tools of a module-delivered one are its own (no shared family).
     int absent = ConnectorDelivery.inProcess() ? 0
         : MODULE_DELIVERED_NAMES.stream().mapToInt(TOOLS_PER_CONNECTOR::get).sum();
-    assertThat(seen).hasSize(236 - absent);
+    assertThat(seen).hasSize(250 - absent);
   }
 
   @Test
