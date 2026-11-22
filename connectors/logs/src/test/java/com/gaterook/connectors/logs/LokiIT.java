@@ -327,6 +327,44 @@ class LokiIT {
     assertThat(pods.toString()).contains("api-1").contains("api-2");
   }
 
+  @Test
+  void listsTheTenantsLabelNamesAndValuesAndNothingOfAnotherTenant() throws Exception {
+    String range = "\"from\":\"" + t0.minusSeconds(60) + "\",\"to\":\"" + t0.plusSeconds(120) + "\"";
+    JsonNode names = OutputSchema.fields(CONNECTOR.execute(Configs.call("logs_fields", "{" + range + "}"),
+        cfg("acme"), NO_SECRETS, TestCtx.of())).structuredContent();
+    assertThat(names.path("names").findValuesAsString("name")).contains("app", "pod");
+    assertThat(names.path("names").findValuesAsString("kind")).containsOnly("label");
+
+    JsonNode apps = OutputSchema.values(CONNECTOR.execute(Configs.call("logs_field_values", "{\"field\":\"app\","
+        + range + "}"), cfg("acme"), NO_SECRETS, TestCtx.of())).structuredContent();
+    assertThat(apps.path("values").findValuesAsString("value")).containsExactly("api", "web");
+    assertThat(apps.path("counted").asBoolean()).isFalse();
+
+    // Loki answers label APIs from its index, so its range is approximate: the tail test's stream pushed now may
+    // count as in range. A selector narrows the streams whatever the order of the tests.
+    JsonNode narrowed = OutputSchema.values(CONNECTOR.execute(Configs.call("logs_field_values", "{\"field\":\"app\","
+        + "\"query\":\"{pod=\\\"api-1\\\"}\"," + range + "}"), cfg("acme"), NO_SECRETS, TestCtx.of()))
+        .structuredContent();
+    assertThat(narrowed.path("values").findValuesAsString("value")).as("web has no pod").containsExactly("api");
+    JsonNode pods = OutputSchema.values(CONNECTOR.execute(Configs.call("logs_field_values", "{\"field\":\"pod\","
+        + range + "}"), cfg("acme"), NO_SECRETS, TestCtx.of())).structuredContent();
+    assertThat(pods.path("values").findValuesAsString("value")).contains("api-1", "api-2");
+
+    JsonNode other = OutputSchema.values(CONNECTOR.execute(Configs.call("logs_field_values", "{\"field\":\"app\","
+        + range + "}"), cfg("other-team"), NO_SECRETS, TestCtx.of())).structuredContent();
+    assertThat(other.path("values").findValuesAsString("value")).as("another tenant's streams stay apart")
+        .containsExactly("api");
+  }
+
+  @Test
+  void lokiRefusesABadSelectorInItsOwnWords() {
+    assertThatThrownBy(() -> CONNECTOR.execute(Configs.call("logs_fields", "{\"query\":\"{app=api}\"}"), cfg("acme"),
+        NO_SECRETS, TestCtx.of())).isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT);
+          assertThat(e.getMessage()).startsWith("Loki refused reading label names: ");
+        });
+  }
+
   /** The native smoke's fixture touch ({@code smoke/logs.json}, fixture {@code loki}) holds against this Loki. */
   @Test
   void theSmokeTouchHoldsAgainstThisLoki() throws Exception {

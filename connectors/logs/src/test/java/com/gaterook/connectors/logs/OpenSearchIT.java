@@ -252,6 +252,40 @@ class OpenSearchIT {
   }
 
   @Test
+  void discoveryReadsTheMappingsAndCountsValuesOnlyInsideTheIndexPatterns() throws Exception {
+    JsonNode fields = OutputSchema.fields(CONNECTOR.execute(Configs.call("logs_fields", "{}"), cfg(), NO_SECRETS,
+        TestCtx.of())).structuredContent();
+    Map<String, JsonNode> byName = new java.util.HashMap<>();
+    fields.path("names").forEach(n -> byName.put(n.path("name").asString(), n));
+    assertThat(byName).containsKeys("@timestamp", "log.level", "service.name", "host.name", "message");
+    assertThat(byName.get("@timestamp").path("type").asString()).as("date_nanos in one index, date in the other")
+        .contains("date_nanos").contains("|");
+    assertThat(byName.get("log.level").path("aggregatable").asBoolean()).isTrue();
+    assertThat(byName.get("message").path("aggregatable").asBoolean()).isFalse();
+
+    String range = "\"from\":\"" + t0.minusSeconds(1) + "\",\"to\":\"" + t0.plusSeconds(60) + "\"";
+    JsonNode levels = OutputSchema.values(CONNECTOR.execute(Configs.call("logs_field_values", "{\"field\":"
+        + "\"log.level\"," + range + "}"), cfg(), NO_SECRETS, TestCtx.of())).structuredContent();
+    assertThat(levels.path("values").toString()).isEqualTo("[{\"value\":\"info\",\"count\":41},{\"value\":\"warn\","
+        + "\"count\":40},{\"value\":\"error\",\"count\":5}]");
+    JsonNode services = OutputSchema.values(CONNECTOR.execute(Configs.call("logs_field_values", "{\"field\":"
+        + "\"service.name\"," + range + "}"), cfg(), NO_SECRETS, TestCtx.of())).structuredContent();
+    assertThat(services.path("values").findValuesAsString("value")).as("secrets-db's db is outside the pattern")
+        .containsExactly("api", "worker");
+    JsonNode one = OutputSchema.values(CONNECTOR.execute(Configs.call("logs_field_values", "{\"field\":"
+        + "\"service.name\",\"source\":\"logs-app-millis\"," + range + "}"), cfgWithTwoPatterns(), NO_SECRETS,
+        TestCtx.of())).structuredContent();
+    assertThat(one.path("values").toString()).isEqualTo("[{\"value\":\"worker\",\"count\":43}]");
+
+    JsonNode message = OutputSchema.values(CONNECTOR.execute(Configs.call("logs_field_values", "{\"field\":"
+        + "\"message\"}"), cfg(), NO_SECRETS, TestCtx.of())).structuredContent();
+    assertThat(message.path("values").isEmpty()).isTrue();
+    assertThat(message.path("notes").toString()).contains("can't count values of");
+    assertThat(CONNECTOR.classify(Configs.call("logs_fields", "{\"source\":\"secrets-db\"}"), cfg(),
+        Configs.policy(Env.DEV, TestCtx.dev())).ruleId()).isEqualTo("dev.logs.source_not_allowed");
+  }
+
+  @Test
   void theTestNamesTheVersionAndTheIndices() {
     TestResult r = CONNECTOR.test(cfg(), NO_SECRETS, TestCtx.of());
     assertThat(r.ok()).as(r.toString()).isTrue();

@@ -187,6 +187,52 @@ class ElasticsearchIT {
   }
 
   @Test
+  void discoveryListsAnIndexsFieldsAndCountsItsTopValues() throws Exception {
+    String index = "gaterook-elasticsearch-discovery-it-" + UUID.randomUUID();
+    try {
+      assertThat(request("PUT", "/" + index, """
+          {"settings":{"number_of_shards":1,"number_of_replicas":0},
+           "mappings":{"properties":{"category":{"type":"keyword"},"price":{"type":"integer"},
+             "title":{"type":"text","fields":{"keyword":{"type":"keyword"}}}}}}
+          """).path("status").asInt()).isEqualTo(200);
+      ObjectNode bulk = TestCtx.JSON.createObjectNode().put("method", "POST").put("path", "/" + index + "/_bulk")
+          .put("contentType", "application/x-ndjson").put("body",
+              "{\"index\":{\"_id\":\"1\"}}\n{\"category\":\"books\",\"price\":12,\"title\":\"Dune\"}\n"
+                  + "{\"index\":{\"_id\":\"2\"}}\n{\"category\":\"books\",\"price\":18,\"title\":\"Emma\"}\n"
+                  + "{\"index\":{\"_id\":\"3\"}}\n{\"category\":\"music\",\"price\":9,\"title\":\"Dune\"}\n");
+      bulk.putObject("query").put("refresh", true);
+      assertThat(approved(Configs.call("elasticsearch_request", bulk.toString())).at("/body/errors").asBoolean())
+          .isFalse();
+
+      ToolCall fieldsCall = Configs.call("logs_fields", "{\"source\":\"" + index + "\"}");
+      assertThat(connector.classify(fieldsCall, config, Configs.policy(Env.DEV, TestCtx.dev())).kind())
+          .isEqualTo(Classification.Kind.READ);
+      JsonNode fields = OutputSchema.fields(connector.execute(fieldsCall, config, NO_SECRETS, TestCtx.of()))
+          .structuredContent();
+      assertThat(fields.path("backend").asString()).isEqualTo("elasticsearch");
+      assertThat(fields.path("names").toString()).isEqualTo("[{\"name\":\"category\",\"kind\":\"field\",\"type\":"
+          + "\"keyword\",\"aggregatable\":true},{\"name\":\"price\",\"kind\":\"field\",\"type\":\"integer\","
+          + "\"aggregatable\":true},{\"name\":\"title\",\"kind\":\"field\",\"type\":\"text\",\"aggregatable\":false},"
+          + "{\"name\":\"title.keyword\",\"kind\":\"field\",\"type\":\"keyword\",\"aggregatable\":true}]");
+
+      JsonNode categories = OutputSchema.values(connector.execute(Configs.call("logs_field_values",
+          "{\"field\":\"category\",\"source\":\"" + index + "\"}"), config, NO_SECRETS, TestCtx.of()))
+          .structuredContent();
+      assertThat(categories.path("values").toString()).isEqualTo("[{\"value\":\"books\",\"count\":2},"
+          + "{\"value\":\"music\",\"count\":1}]");
+      assertThat(categories.has("from")).as("the index has no @timestamp: all its documents").isFalse();
+      JsonNode titles = OutputSchema.values(connector.execute(Configs.call("logs_field_values",
+          "{\"field\":\"title\",\"source\":\"" + index + "\"}"), config, NO_SECRETS, TestCtx.of()))
+          .structuredContent();
+      assertThat(titles.path("values").toString()).isEqualTo("[{\"value\":\"Dune\",\"count\":2},"
+          + "{\"value\":\"Emma\",\"count\":1}]");
+      assertThat(titles.path("notes").toString()).contains("counted from title.keyword");
+    } finally {
+      request("DELETE", "/" + index, null);
+    }
+  }
+
+  @Test
   void reportsElasticsearchVersionAndHealth() {
     TestResult result = connector.test(config, NO_SECRETS, TestCtx.of());
     assertThat(result.ok()).as(result.toString()).isTrue();

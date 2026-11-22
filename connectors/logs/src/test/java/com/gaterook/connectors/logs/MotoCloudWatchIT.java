@@ -256,6 +256,39 @@ class MotoCloudWatchIT {
     assertThat(ctx.taints).as("the session's keys join the taint").anyMatch(t -> !t.equals(SECRET_KEY));
   }
 
+  /**
+   * Discovery through the SDK and moto. The connection's log groups come from its settings, with no request. moto
+   * 5.2.4 implements neither {@code GetLogGroupFields} nor Insights' {@code stats} (it answers every query with the
+   * events' pointers), so a group's fields end in moto's refusal, told in words, and the values query is checked for
+   * its round trip and its quota, not for counting. The fakes of CloudWatchDiscoveryTest cover the rest.
+   */
+  @Test
+  void discoveryListsTheConnectionsGroupsAndRunsItsValuesQueryThroughInsights() throws Exception {
+    JsonNode groups = OutputSchema.fields(connector.execute(Configs.call("logs_fields", "{}"), cfg(true), SECRETS,
+        TestCtx.of())).structuredContent();
+    assertThat(groups.path("names").findValuesAsString("name")).as("not /aws/ecs/billing, which moto also has")
+        .containsExactly("/aws/ecs/api");
+
+    TestCtx ctx = TestCtx.of();
+    ToolResult values = OutputSchema.values(connector.execute(Configs.call("logs_field_values", "{\"field\":"
+        + "\"level\",\"from\":\"" + t0.minusSeconds(1) + "\",\"to\":\"" + t0.plusSeconds(60) + "\"}"), cfg(true),
+        SECRETS, ctx));
+    assertThat(values.structuredContent().path("supported").asBoolean()).isTrue();
+    assertThat(values.structuredContent().path("values").isEmpty()).as("moto doesn't run stats").isTrue();
+    assertThat(ctx.quotaKeys).contains("aws:key-akiaiosfodnn7example:eu-central-1:startquery@300");
+
+    JsonNode filter = OutputSchema.values(connector.execute(Configs.call("logs_field_values", "{\"field\":"
+        + "\"level\"}"), cfg(false), SECRETS, TestCtx.of())).structuredContent();
+    assertThat(filter.path("supported").asBoolean()).as("filter patterns: no Insights query").isFalse();
+
+    assertThatThrownBy(() -> connector.execute(Configs.call("logs_fields", "{\"source\":\"/aws/ecs/api\"}"),
+        cfg(true), SECRETS, TestCtx.of())).isInstanceOf(ConnectorException.class)
+        .hasMessageContaining("GetLogGroupFields");
+    assertThat(connector.classify(Configs.call("logs_field_values", "{\"field\":\"level\",\"source\":"
+        + "\"/aws/ecs/billing\"}"), cfg(true), Configs.policy(Env.DEV, TestCtx.dev())).ruleId())
+        .isEqualTo("dev.logs.source_not_allowed");
+  }
+
   private static ConnectionConfig cfg(boolean insights) {
     return cfg("/aws/ecs/api", insights);
   }

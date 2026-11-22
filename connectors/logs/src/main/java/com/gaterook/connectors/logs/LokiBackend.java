@@ -339,8 +339,8 @@ final class LokiBackend implements Backend {
     for (String name : strings(parse(r).path("data"))) {
       items.add(Discovered.Item.of(name, "label"));
     }
-    return Discovered.of(items, false, true, Page.Stats.requests(1), List.of("Loki lists the labels of the index; "
-        + "structured metadata and parsed fields aren't among them."));
+    return Discovered.of(items, false, true, Page.Stats.requests(1), List.of("Loki lists the labels of its index, "
+        + "for streams with entries in or near the range; structured metadata and parsed fields aren't among them."));
   }
 
   /**
@@ -358,7 +358,7 @@ final class LokiBackend implements Backend {
       items.add(Discovered.Item.of(value, "value"));
     }
     return Discovered.of(items, false, true, Page.Stats.requests(1), List.of("Loki doesn't count label values: "
-        + "they are in name order, not by frequency."));
+        + "they are in name order, not by frequency, from its index for streams with entries in or near the range."));
   }
 
   /** {@code start} and {@code end} in nanoseconds and the call's stream selector, as query parameters. */
