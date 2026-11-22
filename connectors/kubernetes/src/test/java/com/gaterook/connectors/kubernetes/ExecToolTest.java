@@ -507,10 +507,10 @@ class ExecToolTest {
       serveExec(ws -> {
         ws.send(frame(1, ""));
         ws.send(frame(1, "partial\n"));
-        // The network drops while the command runs: no close, no Status.
+        // The network drops while the command runs, once the output had time to arrive: no close, no Status.
         Thread.ofVirtual().start(() -> {
           try {
-            Thread.sleep(500);
+            Thread.sleep(1500);
           } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
           }
@@ -651,6 +651,22 @@ class ExecToolTest {
         .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.getMessage()).contains("is GateRook "
             + "itself"));
     assertThat(api.requests("GET", POD_PATH)).hasSize(2);
+  }
+
+  @Test
+  void aRedirectOfTheUpgradeIsNeverFollowed() throws Exception {
+    serve(pod("u-1", "main"));
+    api.on("GET", EXEC_PATH, r -> new MockResponse().setResponseCode(307).setHeader("Location",
+        "https://elsewhere.invalid" + EXEC_PATH));
+    ToolCall call = exec("{\"pod\":\"api-1\",\"command\":[\"id\"]}");
+    PreparedAction p = prepare(call);
+
+    assertThatThrownBy(() -> approved(call, p, ctx(Env.DEV))).isInstanceOfSatisfying(ConnectorException.class, e -> {
+      assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_ERROR);
+      assertThat(e.getMessage()).isEqualTo("The API server answered the upgrade with a redirect (307), which "
+          + "GateRook doesn't follow: nothing ran. Check the server URL of the connection.");
+    });
+    assertThat(api.requests("GET", EXEC_PATH)).hasSize(1);
   }
 
   @Test

@@ -331,7 +331,7 @@ final class K8sApi {
       }
       if (code >= 300 && code < 400) {
         throw ConnectorException.resourceError("The API server answered the upgrade with a redirect (" + code
-            + "), which GateRook doesn't follow. Check the server URL of the connection.", null);
+            + "), which GateRook doesn't follow: nothing ran. Check the server URL of the connection.", null);
       }
       byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
       if (isStatus(bytes)) {
