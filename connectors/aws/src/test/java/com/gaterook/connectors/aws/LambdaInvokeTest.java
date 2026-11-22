@@ -285,7 +285,9 @@ class LambdaInvokeTest {
     PreparedAction p = prepare(cfg, Configs.policy(Env.STAGE), call);
 
     assertThat(p.outcome()).isEqualTo(PreparedAction.Outcome.APPROVAL);
-    RecordedRequest read = aws.to(BY_NAME).getFirst();
+    // By the ARN the session policy names, the connection's account known from its role.
+    assertThat(aws.to(BY_NAME)).isEmpty();
+    RecordedRequest read = aws.to(BY_ARN).getFirst();
     assertThat(read.getMethod()).isEqualTo("GET");
     assertThat(read.getUrl().encodedQuery()).isEqualTo("Qualifier=live");
     assertThat(read.getHeaders().get("Authorization")).contains("Credential=" + FakeAws.SESSION_KEY_ID + "/")
@@ -356,7 +358,7 @@ class LambdaInvokeTest {
       assertThat(p.outcome()).as(e.getValue()).isEqualTo(PreparedAction.Outcome.REJECT);
       assertThat(p.message()).startsWith(e.getValue()).contains("so it isn't invoked");
     }
-    aws.on("/2015-03-31/functions/payments/configuration", r -> lambdaError(404, "ResourceNotFoundException",
+    aws.on(BY_ARN.replace("orders", "payments"), r -> lambdaError(404, "ResourceNotFoundException",
         "Function not found: " + ARN.replace("orders", "payments")));
     PreparedAction missing = prepare(cfg, Configs.policy(Env.STAGE), call(cfg, "{\"function\":\"payments\"}"));
     assertThat(missing.outcome()).isEqualTo(PreparedAction.Outcome.REJECT);
@@ -395,7 +397,8 @@ class LambdaInvokeTest {
     ToolResult result = connector.execute(call, cfg, Configs.secrets(), ctx);
 
     // Read again by the alias, as asked; then exactly one invocation of version 7, not of the alias.
-    RecordedRequest again = aws.to(BY_ARN).getFirst();
+    assertThat(aws.to(BY_ARN)).hasSize(2);
+    RecordedRequest again = aws.to(BY_ARN).getLast();
     assertThat(again.getUrl().encodedQuery()).isEqualTo("Qualifier=live");
     List<RecordedRequest> invocations = aws.to(INVOKE);
     assertThat(invocations).hasSize(1);
@@ -479,7 +482,7 @@ class LambdaInvokeTest {
     ObjectNode swapped = (ObjectNode) payload.deepCopy();
     swapped.putObject("payload").put("orderId", 43);
     denied(() -> run(cfg, call, swapped, state, TestCtx.of()), "isn't the one the approval showed");
-    ObjectNode rehashed = (ObjectNode) swapped.deepCopy();
+    ObjectNode rehashed = swapped.deepCopy();
     rehashed.put("payloadSha256", LambdaInvokeRequest.sha256("{\"orderId\":43}"));
     denied(() -> run(cfg, call, rehashed, state, TestCtx.of()), "doesn't match the request that was approved "
         + "(payloadSha256)");
@@ -686,6 +689,23 @@ class LambdaInvokeTest {
     assertThat(aws.to("AssumeRole")).isEmpty();
     assertThat(aws.to(INVOKE).getFirst().getHeaders().get("Authorization"))
         .contains("Credential=" + Configs.ACCESS_KEY_ID + "/");
+  }
+
+  @Test
+  void withoutAKnownAccountTheFunctionIsReadByNameAndPinnedByTheArnLambdaGives() throws ConnectorException {
+    aws.on(INVOKE, r -> invoked(200, "{}"));
+    ConnectionConfig key = Configs.of("aws-dev", Env.DEV, """
+        {"regions":["eu-central-1"],"credentials":{"source":"accessKey","accessKeyId":"%s"}}"""
+        .formatted(Configs.ACCESS_KEY_ID));
+    ToolCall call = call(key, "{\"function\":\"orders:live\"}");
+
+    PreparedAction p = prepare(key, Configs.policy(Env.DEV), call);
+    run(key, call, p);
+
+    assertThat(aws.to(BY_NAME)).hasSize(1);
+    assertThat(p.preparedState().path("functionArn").asString()).isEqualTo(ARN);
+    assertThat(aws.to(BY_ARN).getFirst().getUrl().encodedQuery()).isEqualTo("Qualifier=live");
+    assertThat(aws.to(INVOKE).getFirst().getUrl().encodedQuery()).isEqualTo("Qualifier=7");
   }
 
   @Test

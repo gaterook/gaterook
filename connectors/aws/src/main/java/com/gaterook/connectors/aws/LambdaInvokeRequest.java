@@ -231,9 +231,9 @@ final class LambdaInvokeRequest {
             + "ARN, and the connection's account isn't known.", "Ask the person to set the Account ID.");
       }
       try {
-        // The invocation's policy names a version, which is never longer than the alias or name it was asked by.
+        // The invocation's session names the version that runs: checked with the longest one.
         ApiPolicies.exact(model, model.operation("GetFunctionConfiguration"), List.of(r.requestedArn()));
-        ApiPolicies.exact(model, model.operation("Invoke"), List.of(r.requestedArn()));
+        ApiPolicies.exact(model, model.operation("Invoke"), List.of(r.functionArn() + ":9999999999"));
       } catch (IllegalStateException e) {
         throw new Refusal("session_policy_too_large", e.getMessage(), null);
       }

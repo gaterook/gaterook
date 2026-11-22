@@ -189,7 +189,8 @@ final class LambdaInvoke {
     Config c;
     Pin pin;
     try {
-      c = read(r, r.named(), r.functionArn());
+      // By its ARN when the account is known: exactly the function the session policy names.
+      c = read(r, r.functionArn() != null ? r.functionArn() : r.named(), r.functionArn());
       String why = c.unusable(r.label());
       if (why != null) {
         return PreparedAction.reject(why);

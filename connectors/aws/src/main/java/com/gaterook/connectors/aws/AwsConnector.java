@@ -55,10 +55,9 @@ import tools.jackson.databind.node.ObjectNode;
  * is a MUTATION too: {@code prepare} reads the function and pins the version and code it runs, {@code execute} checks
  * them again and invokes once, each request under a session policy of its one action on that function. What agents see
  * is narrowed by the environment's Cloud policy — services, regions, ARN masks — applied to the arguments and to every
- * result;
- * secrets in configuration ({@code UserData}, Lambda environments, values the models mark sensitive) are masked before
- * the core masks the rest, and the types whose read returns secret values are never read. Every key and token the
- * credentials resolve to is tainted.
+ * result; secrets in configuration ({@code UserData}, Lambda environments, values the models mark sensitive) are
+ * masked before the core masks the rest, and the types whose read returns secret values are never read. Every key and
+ * token the credentials resolve to is tainted.
  */
 public final class AwsConnector implements Connector {
 
