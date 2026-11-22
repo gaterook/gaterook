@@ -289,8 +289,8 @@ final class FileTools {
           + "replaces text files of up to " + RemoteFiles.bytes(MAX_WRITE) + ", whose diff a person can read.");
     }
     if (now.exists() && now.text() == null) {
-      return PreparedAction.reject(args.path() + " isn't UTF-8 text (" + Sniff.type(now.data()) + "): "
-          + "ssh_write_file replaces text files only.");
+      // Not what the bytes are: before an approval the agent learns nothing of a file's content.
+      return PreparedAction.reject(args.path() + " isn't a UTF-8 text file: ssh_write_file replaces text files only.");
     }
     byte[] content = args.content().getBytes(StandardCharsets.UTF_8);
     String after = sha256(content);

@@ -374,7 +374,8 @@ class FileToolsTest {
     assertThat(FileTools.prepare(call(FileTools.WRITE, write(dir.resolve("none"), "y\n", "replace")), cfg, settings,
         TestCtx.read(), host).message()).contains("doesn't exist: use mode create");
     assertThat(FileTools.prepare(call(FileTools.WRITE, write(bin, "y\n", "replace")), cfg, settings, TestCtx.read(),
-        host).message()).contains("isn't UTF-8 text");
+        host).message()).as("nothing of the content before an approval").isEqualTo(bin + " isn't a UTF-8 text file: "
+            + "ssh_write_file replaces text files only.");
     assertThat(FileTools.prepare(call(FileTools.WRITE, write(dir.resolve("no/such/dir/f"), "y\n", "create")), cfg,
         settings, TestCtx.read(), host).message()).contains("The folder of").contains("doesn't exist");
   }
